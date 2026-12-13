@@ -1,4 +1,5 @@
 import { normalizeErrorMessage } from '../../lightMemory/normalizeErrorMessage';
+import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 
 // Adapted from MiMoCode (XiaomiMiMo/MiMo-Code, MIT license) — session/processor.ts + session/prompt.ts
 // ============================================================================
@@ -537,7 +538,7 @@ export function isBrowserObservationCall(toolCall: { name: string; arguments?: R
 export function isDesktopObservationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
   if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
     const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
-    return action === 'screenshot' || action.startsWith('get_') || action.startsWith('list_');
+    return CUA_READONLY_TOOLS.has(action);
   }
   if (toolCall.name === 'computer_use') {
     const operation = toolCall.arguments?.operation;
@@ -546,13 +547,13 @@ export function isDesktopObservationCall(toolCall: { name: string; arguments?: R
   return false;
 }
 
-/** 判一个调用是否桌面写/交互动作（原生 cua-driver 非观察调用或 computer_use act）。 */
+/** 判一个调用是否桌面写/交互动作（原生 cua-driver 非观察调用或 computer_use act/execute_goal）。 */
 export function isDesktopMutationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
   if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
     const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
-    return action !== 'start_session' && action !== 'end_session' && !isDesktopObservationCall(toolCall);
+    return !CUA_READONLY_TOOLS.has(action);
   }
-  return toolCall.name === 'computer_use' && toolCall.arguments?.operation === 'act';
+  return toolCall.name === 'computer_use' && (toolCall.arguments?.operation === 'act' || toolCall.arguments?.operation === 'execute_goal');
 }
 
 /**

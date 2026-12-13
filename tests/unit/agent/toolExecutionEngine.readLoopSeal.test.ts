@@ -548,19 +548,22 @@ describe('Browser capacity across tool batches', () => {
 });
 
 describe('read budget through step guard rails and engine preflight', () => {
-  function scenario(name = 'Read') {
+  function scenario(defaultName = 'Read') {
     let output = '';
     const { ctx, engine, injectSystemMessage } = makeEngine(async () => ({
       toolCallId: '', success: true, output,
     }), { priorReads: 0 });
     const guard = new DoomLoopGuard();
     let round = 0;
-    async function step(content: string, count = 1, mismatch = false) {
+    async function step(content: string, batch: number | Pick<ToolCall, 'name' | 'arguments'> = 1, mismatch = false) {
+      const count = typeof batch === 'number' ? batch : 1;
+      const call = typeof batch === 'number' ? undefined : batch;
+      const name = call?.name ?? defaultName;
       output = content;
       round++;
       const toolCalls = Array.from({ length: count }, (_, i) => ({
         id: 'call-' + round + '-' + i, name,
-        arguments: name === 'Grep' ? { pattern: 'query' + round } : { file_path: '/tmp/item-' + round + '-' + i },
+        arguments: call?.arguments ?? (name === 'Grep' ? { pattern: 'query' + round } : { file_path: '/tmp/item-' + round + '-' + i }),
       })) as ToolCall[];
       const { outcome, toolAction } = await runToolStepGuardRails({
         ctx, guard, toolCalls, iterations: round, inject: injectSystemMessage,
@@ -579,6 +582,43 @@ describe('read budget through step guard rails and engine preflight', () => {
     }
     return { step, ctx, notices: () => injectSystemMessage.mock.calls.map(([text]) => String(text)) };
   }
+
+  const sameFile = { name: 'Read', arguments: { file_path: '/tmp/voucher.md' } };
+
+  it.each(['zoom', 'check_permissions', 'health_report', 'check_for_update'])(
+    'keeps the read streak and file digest across cua %s', async action => {
+      await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 1 }, async () => {
+        const { step, ctx } = scenario();
+        const detector = ctx.antiPatternDetector;
+        await step('voucher', sameFile);
+        expect(detector.getConsecutiveReadCount()).toBe(1);
+        const observation = { name: 'mcp__cua-driver__' + action, arguments: {} };
+        expect((await step('desktop', observation))[0].success).toBe(true);
+        expect(detector.getConsecutiveReadCount()).toBe(2);
+        expect(ctx.control.readLoopSealActive).toBe(false);
+        expect((await step('voucher', sameFile))[0].success).toBe(true);
+        expect(detector.getConsecutiveReadCount()).toBe(3);
+        expect(detector.getConsecutiveReadCallCount()).toBe(3);
+        expect(ctx.control.readLoopSealActive).toBe(true);
+        expect((await step('blocked'))[0].metadata?.readLoopSeal).toBe(true);
+      });
+    },
+  );
+
+  it('resets the read streak and file digest after a successful cua click', async () => {
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 1 }, async () => {
+      const { step, ctx } = scenario();
+      await step('voucher', sameFile);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(1);
+      const click = { name: 'mcp__cua-driver__click', arguments: { x: 42, y: 56 } };
+      expect((await step('clicked', click))[0].success).toBe(true);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(0);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCallCount()).toBe(0);
+      await step('voucher', sameFile);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(1);
+      expect(ctx.control.readLoopSealActive).toBe(false);
+    });
+  });
 
   it('allows 24 serial Reads with distinct results without soft warnings', async () => {
     const { step, ctx, notices } = scenario();
