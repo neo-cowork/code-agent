@@ -324,7 +324,7 @@ describe('MCPSettings connector focus landing', () => {
     const dialog = screen.getByRole('dialog', { name: 'GitHub' });
     fireEvent.click(within(dialog).getByRole('button', { name: '重新授权' }));
 
-    const feedback = await within(dialog).findByText('GitHub 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。');
+    const feedback = await within(dialog).findByText('GitHub 的授权已失效。请重新连接账号，或先停用它；停用后本轮不会使用它。');
     expect(screen.getByRole('dialog', { name: 'GitHub' })).toBe(dialog);
     expect(scrollIntoView).not.toHaveBeenCalled();
     process.stdout.write(`reauthorization sheet stays open | feedback: ${feedback.textContent}\n`);

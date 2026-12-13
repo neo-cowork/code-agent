@@ -112,7 +112,7 @@ describe('MCPSettings diagnostics table: blocked reason follows the UI language'
     expect(disabled.cell.getAttribute('title')).toBe('release-notes 已停用，本轮不会调用。');
     expect(disabled.row.getAttribute('title')).toContain('release-notes 已停用，本轮不会调用。\n在连接器页重新启用后再试。');
     expect(onDemand.cell.textContent).toBe('design-files 需要时自动连接，目前还没连上。');
-    expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去 MCP Settings 检查服务状态后再试。');
+    expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去连接器页检查服务状态后再试。');
   });
 });
 

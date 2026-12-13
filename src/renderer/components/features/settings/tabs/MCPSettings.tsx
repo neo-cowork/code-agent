@@ -858,7 +858,7 @@ export const MCPSettings: React.FC = () => {
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
-                                  {getMcpAuthenticationRecoveryShortHint(server)}
+                                  {getMcpAuthenticationRecoveryShortHint(server, t.capabilitySheet.quick)}
                                 </span>
                               )}
                             </div>
@@ -869,7 +869,7 @@ export const MCPSettings: React.FC = () => {
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
-                                  {getMcpAuthenticationRecoveryShortHint(server)}
+                                  {getMcpAuthenticationRecoveryShortHint(server, t.capabilitySheet.quick)}
                                 </span>
                               )}
                             </div>

@@ -649,7 +649,7 @@ describe('MCPSettings status', () => {
     // 行尾只剩开关 + 详情：重连/重新授权不再铺在行上
     expect(html).not.toContain(mcpText.management.reconnect);
     expect(html).not.toContain(`>${mcpText.management.reauthorize}<`);
-    expect(html).toContain('禁用 MCP 后内置搜索仍可用');
+    expect(html).toContain('需要重新连接账号；停用后内置搜索仍可使用。');
 
     const sheetActions = getWorkbenchCapabilityQuickActions(authErrorTavilyServer, {
       includeUnselected: true,
