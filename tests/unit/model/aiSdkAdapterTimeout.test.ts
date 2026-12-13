@@ -248,7 +248,29 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(retryInfos[0]).toMatchObject({ kind: 'reconnect', attempt: 1 });
   });
 
-  it('keeps the first-byte deadline across start-step and empty envelope frames before the first output token', async () => {
+  it('lets ordinary streams deliver the first token 90s after start-step without retrying', async () => {
+    vi.mocked(streamText).mockImplementation(() => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step', request: {}, warnings: [] };
+        await new Promise<void>((resolve) => setTimeout(resolve, 90_000));
+        yield { type: 'text-delta', id: 't', text: 'ready' };
+        yield { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    }) as unknown as ReturnType<typeof streamText>);
+    const onInferenceRetry = vi.fn();
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, makeCollector().onStream, undefined, {
+      onInferenceRetry,
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(false);
+    expect((await p).content).toBe('ready');
+    expect(onInferenceRetry).not.toHaveBeenCalled();
+    expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it('foreground command center keeps the first-byte deadline across start-step and empty envelope frames before the first output token', async () => {
     let calls = 0;
     vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
       calls += 1;
@@ -271,6 +293,7 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     const onInferenceRetry = vi.fn();
 
     const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
       firstByteTimeoutMs: 1000,
       inactivityTimeoutMs: 9000,
       onInferenceRetry,
@@ -313,6 +336,7 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     const retryInfos: Array<{ kind: string; attempt: number }> = [];
 
     const p = inferenceViaAiSdk([{ role: 'user', content: 'curl example.com' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
       firstByteTimeoutMs: 1000,
       inactivityTimeoutMs: 1500,
       onInferenceRetry: (info) => retryInfos.push(info),

@@ -1005,8 +1005,9 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // The SDK emits 'start' locally and 'start-step' on HTTP 200 headers before any SSE output token arrives.
-        if (isStreamOutputActivityPart(part)) armWatchdog(inactivityMs, 'stream inactivity');
+        // Only the foreground command center ignores HTTP headers and empty frames.
+        const activity = options?.requireStreamOutputActivity ? isStreamOutputActivityPart(part) : part.type !== 'start';
+        if (activity) armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-start': {

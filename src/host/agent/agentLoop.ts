@@ -233,6 +233,7 @@ export class AgentLoop {
         ? {
             firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
             inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+            requireStreamOutputActivity: true,
             ...config.inferenceOptions,
           }
         : config.inferenceOptions,

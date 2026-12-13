@@ -137,6 +137,7 @@ describe('AgentLoop foreground command-center stream timeouts', () => {
     expect(ctx.inferenceOptions).toEqual({
       firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
       inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+      requireStreamOutputActivity: true,
     });
   });
 
@@ -149,6 +150,7 @@ describe('AgentLoop foreground command-center stream timeouts', () => {
     expect(ctx.inferenceOptions).toEqual({
       firstByteTimeoutMs: 12_000,
       inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+      requireStreamOutputActivity: true,
     });
   });
 
