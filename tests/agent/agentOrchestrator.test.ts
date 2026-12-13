@@ -3113,8 +3113,11 @@ describe('AgentOrchestrator', () => {
         const base = { mode: 'normal' as const, disableAutoAgent: true };
 
         expect(await drive(base)).toBe(`${PHRASE}吧`);
-        expect(await drive(base, { channel: { platform: 'feishu', accountId: 'a', chatId: 'c1' } })).toBeUndefined();
-        expect(await drive(base, { memoryTainted: true })).toBeUndefined();
+        expect(await drive(base, { channel: { platform: 'feishu', accountId: 'a', chatId: 'c1' } })).toBeNull();
+        expect(await drive(base, {
+          automation: { automationId: 'weekly', automationType: 'cron', event: 'stage_ready' },
+        })).toBeNull();
+        expect(await drive(base, { memoryTainted: true })).toBeNull();
         // 定时任务带外部事件载荷：声明的提示词正文保留（载荷不在声明里）
         expect(await drive({ ...base, inputSource: 'automation', initiatingUserText: PHRASE }, { memoryTainted: true }))
           .toBe(PHRASE);
