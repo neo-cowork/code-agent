@@ -60,7 +60,7 @@ import {
   getConnectorCardPresentation,
   localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
-import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
+import { buildWorkbenchMcpRegistryItem, type WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
   findWorkbenchCapabilityHistoryItem,
   resolveWorkbenchCapabilityFromSources,
@@ -114,7 +114,7 @@ export const MCPSettings: React.FC = () => {
     isLoading,
     reload: reloadMcpStatus,
   } = useMcpStatus();
-  const { mcpServers } = useWorkbenchCapabilityRegistry();
+  const { mcpServers: registryMcpServers } = useWorkbenchCapabilityRegistry();
   const { history } = useWorkbenchInsights();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -135,6 +135,13 @@ export const MCPSettings: React.FC = () => {
   const [rawMcpCatalog, setMcpCatalog] = useState<McpCatalogPayload>(getBuiltinMcpCatalogPayload);
   // 目录里的名称/说明/角标按界面语言显示（FB-1301）；云端下发的目录同样经过这里
   const mcpCatalog = useMemo(() => localizeMcpCatalog(rawMcpCatalog, language), [rawMcpCatalog, language]);
+  const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
+  const mcpServers = useMemo(() => registryMcpServers.map((server) => buildWorkbenchMcpRegistryItem({
+    ...server,
+    label: COMPUTER_USE_SERVER_IDS.has(server.id)
+      ? computerUseTitle
+      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames),
+  })), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames, registryMcpServers]);
 
   // 加载云端 MCP 推荐目录（失败时保持内置兜底）
   useEffect(() => {
@@ -301,19 +308,13 @@ export const MCPSettings: React.FC = () => {
     }
   }, [handleToggleServer, beginDiscoverAction, endDiscoverAction]);
 
-  const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
-  const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
-    COMPUTER_USE_SERVER_IDS.has(server.id)
-      ? computerUseTitle
-      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames)
-  ), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames]);
   const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
       id: server.id,
-      cardDisplayName: getCardDisplayName(server),
+      cardDisplayName: server.label,
     });
-  }, [getCardDisplayName]);
+  }, []);
 
   const getStatusIcon = (status: 'connected' | 'connecting' | 'disconnected' | 'error' | 'lazy' | 'not_applicable') => {
     switch (status) {
@@ -361,7 +362,7 @@ export const MCPSettings: React.FC = () => {
           : 'bg-zinc-600';
     const isComputerUse = COMPUTER_USE_SERVER_IDS.has(server.id);
     const riskTier = getMcpRiskTier(server.id);
-    const displayName = getCardDisplayName(server);
+    const displayName = server.label;
     const cardPresentation = getConnectorCardPresentation(
       { ...server, description: translateCatalogText(server.description, language) },
       mcpText.grid.cardStatus,
@@ -798,7 +799,7 @@ export const MCPSettings: React.FC = () => {
                         key={server.id}
                         data-testid={`mcp-diagnostic-row-${server.id}`}
                         className="bg-zinc-900/40 hover:bg-zinc-800/60"
-                        title={getWorkbenchCapabilityTitle({ ...server, label: getCardDisplayName(server) }, { locale: language })}
+                        title={getWorkbenchCapabilityTitle(server, { locale: language })}
                       >
                         <td className="px-3 py-3 align-middle">
                           <div className="flex min-w-0 items-center gap-3">
@@ -810,7 +811,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{getCardDisplayName(server)}</div>
+                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
                             </div>
                           </div>
                         </td>
@@ -884,15 +885,15 @@ export const MCPSettings: React.FC = () => {
                               <Toggle
                                 checked={server.enabled}
                                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
-                                aria-label={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${getCardDisplayName(server)}`}
-                                title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${getCardDisplayName(server)}`}
+                                aria-label={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
+                                title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
                               />
                             )}
                             <McpEnableFeedback state={connected ? undefined : serverInstallStates[server.id]} oauth={isOAuthServer}
                               onCancel={() => void handleCancelServerInstall(server.id)}
                               onRetry={() => void handleToggleServer(server.id, true)} />
                             <WorkbenchCapabilityDetailButton
-                              label={getCardDisplayName(server)}
+                              label={server.label}
                               onClick={() => openCapabilitySheet(server)}
                             />
                           </div>
@@ -968,7 +969,6 @@ export const MCPSettings: React.FC = () => {
       <WorkbenchCapabilitySheetLite
         isOpen={Boolean(activeSheetCapability)}
         capability={activeSheetCapability}
-        displayName={activeSheetTarget?.cardDisplayName}
         historyItem={activeSheetHistory}
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}

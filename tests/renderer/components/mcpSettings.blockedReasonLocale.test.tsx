@@ -161,9 +161,9 @@ describe('MCPSettings registered connector card names', () => {
 
 describe('MCPSettings card detail sheet', () => {
   it.each(['zh', 'en'] as const)('%s: opens under the card name, never the raw id or MCP', (language) => {
-    registryState.servers = names.map(([name]) => ({
-      config: { name, type: 'stdio', enabled: true },
-      status: 'connected',
+    registryState.servers = names.map(([name], index) => ({
+      config: { name, type: 'stdio', enabled: index % 2 === 0 },
+      status: index % 2 === 0 ? 'connected' : 'disconnected',
       toolCount: 5,
       resourceCount: 2,
     }));
@@ -314,7 +314,7 @@ describe('MCPSettings runtime status rows', () => {
     const row = screen.getByTestId('mcp-diagnostic-row-code-index');
     const firstCell = row.querySelector('td')!;
     expect(Array.from(firstCell.querySelectorAll('div.truncate'), (line) => line.textContent)).toEqual([name]);
-    expect(firstCell.textContent).not.toContain('code-index');
+    expect(row.textContent).not.toContain('code-index');
     expect(row.getAttribute('title')?.split('\n')[0]).toBe(name);
     const labels = Array.from(row.querySelectorAll('[aria-label]'), (node) => node.getAttribute('aria-label') ?? '');
     expect(labels.length).toBeGreaterThan(0);
