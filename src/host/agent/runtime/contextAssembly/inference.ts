@@ -52,6 +52,7 @@ import {
 } from '../artifactRepairGuard';
 import { preloadDeferredToolsForTurn } from './deferredToolPreload';
 import { runMaxModeInference } from './inferenceMaxMode';
+import { assertCrossProviderFallbackAllowed } from '../../../model/providerFallbackConsent';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
@@ -158,6 +159,7 @@ async function runEngineInference(
       )
         .catch((err: unknown) => {
           if (isQuotaWaitSuspendError(err)) throw err;
+          if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
           const errMsg = getErrorMessage(err);
         // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
         if (/401|403|unauthorized|forbidden/i.test(errMsg)) {

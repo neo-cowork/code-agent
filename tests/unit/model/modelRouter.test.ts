@@ -2413,25 +2413,34 @@ describe('ModelRouter', () => {
         expect(zhipuProvider.inference).toHaveBeenCalledTimes(1);
       });
 
-      it('(d) still falls back on bare 429 rate limit without usage_limit signal', async () => {
-        const bare429 = Object.assign(new Error('429 Too Many Requests: rate limit exceeded'), { statusCode: 429 });
-        const primaryProvider = { inference: vi.fn().mockRejectedValue(bare429) } as any;
-        const zhipuProvider = {
-          inference: vi.fn().mockResolvedValue({ type: 'text', content: '429 fallback ok', finishReason: 'stop' }),
-        } as any;
-        (router as any).providers.set('xiaomi', primaryProvider);
-        (router as any).providers.set('zhipu', zhipuProvider);
+      it.each([
+        ['(d) bare 429', false, 429, '429 Too Many Requests', 'rate_limit'],
+        ['503 then candidate 402', true, 402, '402 insufficient balance', 'quota'],
+        ['503 then candidate usage_limit 429', true, 429, '429 usage limit reached', 'rate_limit'],
+        ['503 then candidate bare 429', true, 429, 'request denied', 'rate_limit'],
+      ] as const)('stops on %s before another provider', async (_, candidate, statusCode, message, category) => {
+        const blocker = Object.assign(new Error(message), { statusCode });
+        const primary = vi.fn().mockRejectedValue(candidate ? new Error('503 Service Unavailable') : blocker);
+        const second = candidate ? vi.fn().mockRejectedValue(blocker) : vi.fn().mockResolvedValue({ type: 'text', content: 'second' });
+        const third = vi.fn().mockResolvedValue({ type: 'text', content: 'third' });
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        (router as any).providers.set('openai', { inference: third });
 
-        const result = await router.inference(
-          [{ role: 'user', content: 'Summarize notes.txt' }],
-          [],
-          adaptiveXiaomiConfig,
-        );
+        const outcome = await router.inference(
+          [{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig,
+        ).catch(error => error);
 
-        expect(result.content).toBe('429 fallback ok');
-        expect(result.actualProvider).toBe('zhipu');
-        expect(result.fallback?.category).toBe('rate_limit');
-        expect(zhipuProvider.inference).toHaveBeenCalledTimes(1);
+        expect(primary).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(candidate ? 1 : 0);
+        expect(third).toHaveBeenCalledTimes(0);
+        expect(outcome).toBe(blocker);
+        expect(blocker).not.toHaveProperty('modelFallback');
+        expect(broadcastToRendererMock).not.toHaveBeenCalled();
+        const provider = candidate ? 'zhipu' : 'xiaomi';
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringMatching(
+          new RegExp(`Cross-provider fallback refused .*consent_required.*${provider}/.*category=${category}`),
+        ));
       });
 
       it('(e) still falls back on reasoning loop detected model degeneration', async () => {

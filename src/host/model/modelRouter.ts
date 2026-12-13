@@ -47,7 +47,7 @@ import {
 } from './modelRouterTimeouts';
 import { normalizeInferenceOptions } from './modelRouterInferenceOptions';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
-import { classifyModelEnvBlockerClass } from '../permissions/envAssist/classify';
+import { assertCrossProviderFallbackAllowed } from './providerFallbackConsent';
 
 const logger = createLogger('ModelRouter');
 import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback, MessageContent } from './types';
@@ -563,10 +563,10 @@ export class ModelRouter {
           // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
           if (simpleTaskDecision.decision.reason === 'simple-task-free' && /401|403|unauthorized|forbidden/i.test(errMsg)) {
             adaptiveRouter.disableFreeModel(errMsg.split('\n')[0]);
-          } else {
-            logger.warn(`[AdaptiveRouter] Strategy model failed, falling back to default: ${errMsg.split('\n')[0]}`);
           }
           adaptiveRouter.recordOutcome(complexity, adaptedConfig.provider, false, 0);
+          if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
+          logger.warn(`[AdaptiveRouter] Strategy model failed, falling back to default: ${errMsg.split('\n')[0]}`);
           // Fall through to default provider
         }
       }
@@ -602,6 +602,7 @@ export class ModelRouter {
       }
 
       if (!isFallbackEligible(errMsg, errCode)) {
+        if (allowCrossProviderFallback) assertCrossProviderFallbackAllowed(primaryErr, effectiveConfig);
         throw primaryErr;
       }
 
@@ -661,13 +662,7 @@ export class ModelRouter {
         throw primaryErr;
       }
 
-      const envBlockerClass = fallbackCategory === 'quota' ? null : classifyModelEnvBlockerClass(primaryErr);
-      if (fallbackCategory === 'quota' || envBlockerClass !== null) {
-        logger.warn(
-          `[ModelRouter] Cross-provider fallback refused (consent_required): ${effectiveConfig.provider}/${effectiveConfig.model} (category=${fallbackCategory}, blocker=${envBlockerClass ?? 'quota_exhausted'})`
-        );
-        throw primaryErr;
-      }
+      assertCrossProviderFallbackAllowed(primaryErr, effectiveConfig);
 
       const chain = getFallbackChainForRequest(requestMessages, effectiveConfig.provider);
       if (!chain || chain.length === 0) {
@@ -791,6 +786,7 @@ export class ModelRouter {
           if (PERSISTENT_PROVIDER_ERROR_PATTERN.test(fbMsg) || ARTIFACT_UNUSABLE_RESPONSE_PATTERN.test(fbMsg)) {
             this.recordProviderHardFailure(fallback.provider, fbMsg);
           }
+          assertCrossProviderFallbackAllowed(fallbackErr, fallback);
           fallbackTried.push(fallbackTraceStep(
             fallback.provider,
             fallback.model,
@@ -1036,6 +1032,7 @@ export class ModelRouter {
       try {
         return await this._callProviderWithArtifactFallback(messages, tools, config, onStream, signal, retryOptions);
       } catch (retryErr) {
+        if (config.adaptive && options?.artifactRepairActive) assertCrossProviderFallbackAllowed(retryErr, config);
         const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
         const retryCode = (retryErr as NodeJS.ErrnoException).code;
         const retryCategory = classifyProviderFallbackReason(retryMsg, retryCode);
