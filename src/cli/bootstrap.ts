@@ -107,6 +107,8 @@ let cliDurableRunRuntime: DurableRunApplicationRuntime | null = null;
 let cliDurableProcessInstanceId: string | null = null;
 /** MCP init 的后台 promise（未启用 = null）；首个 agent run 经 whenCLIMcpReady 等它就绪 */
 let mcpInitPromise: Promise<void> | null = null;
+/** 插件系统（内置插件 Browser/validate_html_in_app/出图等 + 本机插件）的后台 promise；--bare = null */
+let pluginsInitPromise: Promise<void> | null = null;
 /** skill 发现阶段的后台 promise（bare 下只装产品内置，仍可等） */
 let skillsInitPromise: Promise<void> | null = null;
 /** MCP 自动装载落定后的已连接名单快照（指纹实况；init 未发起 = 空数组） */
@@ -114,9 +116,9 @@ let mcpConnectedServers: string[] = [];
 /** --bare 纯净模式：跳过宿主机 skills/hooks/MCP，产品内置 skills 仍装载 */
 let cliBareMode = false;
 
-/** 首个 agent run 的 MCP 就绪门：init 已发起时等它完成；未启用/已失败立即返回。 */
-export function whenCLIMcpReady(): Promise<void> {
-  return mcpInitPromise ?? Promise.resolve();
+/** 首个 agent run 的能力就绪门：MCP 与插件系统 init 已发起时等它们完成；未启用/已失败立即返回。 */
+export async function whenCLIMcpReady(): Promise<void> {
+  await Promise.all([mcpInitPromise, pluginsInitPromise]);
 }
 
 /** skill 发现就绪门：fire-and-forget init 已发起时等它完成（指纹快照前用）。 */
@@ -415,6 +417,23 @@ export async function initializeCLIServices(options: InitializeCLIServicesOption
   } catch (error) {
     console.error('Fatal: Failed to import core modules:', error);
     throw error;
+  }
+
+  // 插件系统：与桌面/网页端同一条 initPluginSystem 链路（f11d79b88 只给网页端补了）。
+  // 不初始化时 ToolSearch 能搜到 Browser / validate_html_in_app 等内置插件工具的元数据，
+  // 但没有注册的工具（"searchable metadata has no registered protocol tool"），
+  // Write 交付网页后要求的自查就走不通。--bare 跳过（本机插件目录属宿主机环境）。
+  if (!cliBareMode) {
+    pluginsInitPromise = (async () => {
+      try {
+        const { initPluginSystem } = await import('../host/plugins');
+        await initPluginSystem();
+        cliLog('Plugin system initialized');
+      } catch (error) {
+        const msg = error instanceof Error ? error.message.split('\n')[0] : String(error);
+        cliLog('Plugin system not available (CLI mode):', msg);
+      }
+    })();
   }
 
   // MCP（按需）：computer-use 底座开启时接入 cua-driver / argus 等默认服务器，
@@ -866,6 +885,17 @@ export async function cleanup(): Promise<void> {
     await reapChildProcesses('cli_shutdown');
   } catch (error) {
     console.warn('[CLI] reapChildProcesses failed:', (error as Error).message);
+  }
+
+  // 插件系统：停掉插件目录监听并让插件走 deactivate
+  if (pluginsInitPromise) {
+    try {
+      await pluginsInitPromise;
+      const { shutdownPluginSystem } = await import('../host/plugins');
+      await shutdownPluginSystem();
+    } catch {
+      // 未初始化成功，忽略
+    }
   }
 
   // MCP：断开外部 server 子进程（cua-driver 等），避免 CLI 退出后残留孤儿进程
