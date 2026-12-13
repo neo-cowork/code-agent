@@ -121,7 +121,7 @@ function completionPreamble(line: string): string | undefined {
   if (counts !== 2 && !(path && counts === 1)) return;
   const remaining = operations
     .replace(/未(?:被?(?:修改|改动|创建)(?:其他文件)?|做任何其他读写或命令执行)/g, '')
-    .replace(/未(?:运行|执行)(?:任何)?(?:shell)?命令(?:或(?:修改|改动|创建)其他文件)?/gi, '')
+    .replace(/未(?:运行|执行)(?:任何)?(?:shell(?:命令)?|命令)(?:或(?:修改|改动|创建)其他文件)?/gi, '')
     .replace(/(?:[两二2]次文件操作|全程|严格|总共|共|仅|只|各|调用|使用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
   if (!remaining) return path ?? '';
 }

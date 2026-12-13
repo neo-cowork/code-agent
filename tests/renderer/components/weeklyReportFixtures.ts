@@ -144,4 +144,16 @@ export const foregroundReports = [
     '写入文件路径：`/workspace/docs/summary.md`',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_12fd7651-7b2e-497a-a8e8-373776432ab7\n- Pipeline ID: agent_coder_12fd7651-7b2e-497a-a8e8-373776432ab7\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 完成一个严格限定读写次数的小任务：',
+    '1. 用 Read 工具读取一次 /workspace/docs/README.md（只读这一次，不要重复读，也不要读其他文件）。\n2. 用 Write 工具在同一个目录写入一次 /workspace/docs/summary.md（只写这一次）。内容是基于 README.md 的中文摘要，包含三条要点，每条一行，以「1. 」「2. 」「3. 」开头，正文简洁，不要编造 README 里没有的信息。\n3. 返回结果时，把这三条中文摘要原样列出来，并说明 summary.md 已写入的路径。',
+    '约束：总共只调用一次 Read、一次 Write；不要运行 shell 命令；不要创建其他文件；不要修改 README.md。',
+    'Result:',
+    '\n已完成，共调用一次 Read、一次 Write，未运行 shell、未改动 README.md。',
+    '**三条中文摘要：**',
+    '1. 周一上线的试用版引导已交付，客户反馈设置流程更清晰，但邀请功能让人困惑。\n2. 两处导入失败问题已修复，相关监控仍在持续进行。\n3. 下周团队将简化邀请流程，并在安全评审通过后发布一份指南。',
+    '**写入路径：** `/workspace/docs/summary.md`',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_f35c7b2d-742b-4303-81a3-f87b3df41a9c\n- Pipeline ID: agent_coder_f35c7b2d-742b-4303-81a3-f87b3df41a9c\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];
