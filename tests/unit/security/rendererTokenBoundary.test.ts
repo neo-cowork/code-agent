@@ -187,6 +187,8 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearConfirm', reason: 'i18n 文案键，值为确认文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyCleared', reason: 'i18n 文案键，值为清除成功提示' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessage', reason: 'i18n 文案键，值为提示文案' },
+  { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessageCustom', reason: 'i18n 文案键，值为提示文案' },
+  { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessageOpenAI', reason: 'i18n 文案键，值为提示文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearTitle', reason: 'i18n 文案键，值为弹窗标题' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyDescription', reason: 'i18n 文案键，值为说明文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyDescriptionCustom', reason: 'i18n 文案键，值为说明文案' },

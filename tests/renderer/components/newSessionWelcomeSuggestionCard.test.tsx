@@ -19,14 +19,11 @@ import React, { createRef } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
-});
-
 import { NewSessionWelcome, buildDefaultSuggestions } from '../../../src/renderer/components/features/chat/NewSessionWelcome';
 import { ChatInput, type ChatInputHandle } from '../../../src/renderer/components/features/chat/ChatInput';
 import { extractComposerPlainText, listChipMounts } from '../../../src/renderer/components/features/chat/ChatInput/composerRichTextModel';
+import { languages } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import ipcService from '../../../src/renderer/services/ipcService';
@@ -120,6 +117,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ language: 'zh' });
   localStorage.clear();
   vi.restoreAllMocks();
   useSessionStore.setState({
@@ -144,6 +142,20 @@ describe('FB-580 示例卡 × composer 草稿保育（真实组件组合）', ()
     expect(onSend).not.toHaveBeenCalled();
     expect(extractComposerPlainText(getEditor())).toBe(suggestions[index].prompt);
     expect(document.activeElement).toBe(getEditor());
+  });
+
+  it.each(['zh', 'en'] as const)('无上下文时显示 %s 示例提示，点击只填充草稿', (language) => {
+    useAppStore.setState({ language });
+    const { chat } = languages[language];
+    const onSend = vi.fn();
+    const chatInputRef = createRef<ChatInputHandle>();
+    render(<WelcomeFlowHarness onSend={onSend} chatInputRef={chatInputRef} />);
+
+    expect(screen.getByText(chat.welcomeSubtitle)).toBeTruthy();
+    const card = screen.getByText(chat.suggestions.weeklyReport.title);
+    fireEvent.click(card);
+    expect(extractComposerPlainText(getEditor())).toBe(chat.suggestions.weeklyReport.prompt);
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it('填入后用户改成自己的内容，真实 ChatInput 发送的是改后的文本', () => {

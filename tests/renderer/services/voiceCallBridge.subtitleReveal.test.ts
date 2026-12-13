@@ -369,6 +369,46 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     expect(diagnostics()).toHaveLength(1);
   });
 
+  it('interrupt.pause 先暂停；判定 resume 接着播；等不到判定时兜底也会恢复播放', async () => {
+    const socket = await dialAndOpen();
+    vi.useFakeTimers();
+    sendEvent(socket, { type: 'state', state: 'live' });
+    sendAudio(socket, AUDIO_SECONDS * 3);
+
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-a' });
+    sendEvent(socket, { type: 'interrupt.pause', candidateId: 'turn-a' });
+    expect(pausePlayback).toHaveBeenCalledTimes(1);
+    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-a', classification: 'background', action: 'resume' });
+    expect(resumePlayback).toHaveBeenCalledTimes(1);
+    expect(duckPlayback).toHaveBeenLastCalledWith(false);
+
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-b' });
+    sendEvent(socket, { type: 'interrupt.pause', candidateId: 'turn-b' });
+    expect(pausePlayback).toHaveBeenCalledTimes(2);
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-b' });
+    await vi.advanceTimersByTimeAsync(VOICE_INTERJECTION_DECISION_TIMEOUT_MS);
+    expect(resumePlayback).toHaveBeenCalledTimes(2);
+    expect(duckPlayback).toHaveBeenLastCalledWith(false);
+
+    // 判出打断（hold）后由 Host 反悔窗管，兜底不再替它恢复
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-c' });
+    sendEvent(socket, { type: 'interrupt.pause', candidateId: 'turn-c' });
+    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-c', classification: 'true_interrupt', action: 'hold' });
+    expect(pausePlayback).toHaveBeenCalledTimes(3);
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-c' });
+    await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+    expect(resumePlayback).toHaveBeenCalledTimes(2);
+
+    // 兜底已到点后才来的 pause 不再停（没有计时器会去恢复它）
+    sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-c' });
+    sendAudio(socket, AUDIO_SECONDS);
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-d' });
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-d' });
+    await vi.advanceTimersByTimeAsync(VOICE_INTERJECTION_DECISION_TIMEOUT_MS);
+    sendEvent(socket, { type: 'interrupt.pause', candidateId: 'turn-d' });
+    expect(pausePlayback).toHaveBeenCalledTimes(3);
+  });
+
   it('cancel_discard 后同一 response 的晚到 final/done 不得复活字幕', async () => {
     const socket = await dialAndOpen();
     vi.useFakeTimers();

@@ -43,6 +43,7 @@ import {
   deriveRuleSummaryTitle, isPlaceholderSessionTitle, isProvisionalAutoTitle, stripTitleRequestBoilerplate,
 } from '../../shared/sessionTitlePlaceholder';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
+import { localizeBuiltinRole } from '../../shared/localizeBuiltinRole';
 import { SESSION_WORK_DIRECTORY_TIMEOUTS } from '../../shared/constants/timeouts';
 import { buildHostSessionTitlePrompt } from '../session/sessionTitleHostPrompt';
 import { getDefaultWorkDirectory } from './configPaths';
@@ -385,10 +386,15 @@ function isDegradedFallbackTitle(
 function buildSessionFolderBaseName(options: SessionWorkDirectoryOptions): string {
   const date = new Date(options.now ?? Date.now());
   const mmdd = `${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
-  const prefix = (options.language ?? readUiLanguage()) === 'en' ? 'Task' : '任务';
+  const effectiveLanguage = options.language ?? readUiLanguage();
+  const prefix = effectiveLanguage === 'en' ? 'Task' : '任务';
   // 与 chooseFirstTurnFolderTitle 同一道恢复提示清洗：只剩提示的消息等同空消息，走附件名/untitled。
   const userMessage = stripTelemetryRecoveryNoticeOrResidue(options.userMessage ?? '');
-  const title = sanitizeFolderTitle(usableSessionTitle(options.sessionTitle) ?? '')
+  const rawTitle = usableSessionTitle(options.sessionTitle);
+  const localizedTitle = rawTitle && effectiveLanguage === 'en'
+    ? localizeBuiltinRole(rawTitle, { name: rawTitle }, effectiveLanguage).name
+    : rawTitle;
+  const title = sanitizeFolderTitle(localizedTitle ?? '')
     ?? sanitizeFolderTitle(userMessage)
     ?? (!userMessage.trim() ? attachmentFolderTitle(options.attachments) : undefined)
     ?? 'untitled';

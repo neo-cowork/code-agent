@@ -359,7 +359,7 @@ function buildRuntimeHarness(options: HarnessOptions) {
             logger: logState as never,
             emit: ctx.onEvent,
           };
-          const raw = await executeDelegateTask(call.arguments, toolCtx, allowTool, undefined, true);
+          const raw = await executeDelegateTask(call.arguments, toolCtx, allowTool, undefined, { includeTaskIds: true });
           results.push(raw.ok
             ? { toolCallId: call.id, success: true, output: raw.output, metadata: raw.meta }
             : { toolCallId: call.id, success: false, error: raw.error, metadata: { code: raw.code } });

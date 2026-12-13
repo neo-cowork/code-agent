@@ -139,8 +139,13 @@ export class NativeDesktopService {
     const max = limit && limit > 0 ? limit : 200;
 
     try {
+      // Audio and meetings can create this database before the Rust collector starts.
+      const tables = this.querySqlite(sqlitePath,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'desktop_activity_events';", true);
+      if (!tables.length) return [];
+
       const rows = this.querySqlite<{ raw_json?: string }>(sqlitePath,
-        `SELECT raw_json FROM desktop_activity_events ORDER BY captured_at_ms DESC LIMIT ${Math.max(1, Math.floor(max))};`);
+        `SELECT raw_json FROM desktop_activity_events ORDER BY captured_at_ms DESC LIMIT ${Math.max(1, Math.floor(max))};`, true);
       return rows
         .map((row) => (row.raw_json ? this.parseEventLine(row.raw_json) : null))
         .filter((event): event is DesktopActivityEvent => event !== null);
@@ -275,7 +280,7 @@ export class NativeDesktopService {
 
     try {
       return this.querySqlite<AudioSegment>(sqlitePath,
-        `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${from} AND start_at_ms < ${to} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms ASC LIMIT 200;`);
+        `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${from} AND start_at_ms < ${to} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms ASC LIMIT 200;`, true);
     } catch {
       return [];
     }

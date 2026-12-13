@@ -27,6 +27,7 @@ function setHookState(patch: Record<string, unknown> = {}) {
     clearError: vi.fn(),
     error: null,
     errorCode: null,
+    missingComponent: null,
     lastResult: null,
     inputLevel: 0,
     partialText: '',

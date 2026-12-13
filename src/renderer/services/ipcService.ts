@@ -108,6 +108,29 @@ function createSequencedAgentEventDispatcher(
         return;
       }
     }
+    // Mirrored task_start arrives over /api/events before prePersistUserMessage commits the new user
+    // row to SQLite. Do not fire a sequence_gap snapshot reload on task_start (which would read a stale
+    // pre-persist DB snapshot with activeRun:true and light the finished previous reply); leave any gap
+    // intact so the immediately following persisted user message / turn_start triggers the reload cleanly.
+    if (
+      (event.type as string) === 'task_start'
+      && typeof event.streamEpoch === 'string' && event.streamEpoch.length > 0
+      && typeof event.sessionId === 'string' && event.sessionId.length > 0
+      && Number.isInteger(event.seq) && (event.seq as number) > 0
+      && (activeStreamEpoch === undefined || activeStreamEpoch === event.streamEpoch)
+    ) {
+      activeStreamEpoch = event.streamEpoch;
+      const prev = lastSeqBySession.get(event.sessionId);
+      if (prev !== undefined && (event.seq as number) <= prev) {
+        recordStreamingPerformanceCounter('stream.ipc.duplicate_dropped');
+        return;
+      }
+      if ((prev === undefined && event.seq === 1) || (prev !== undefined && event.seq === prev + 1)) {
+        lastSeqBySession.set(event.sessionId, event.seq as number);
+      }
+      callback(event);
+      return;
+    }
     // EventBridge 原样转发 background_task_ledger_changed：只有 type/data/timestamp/sessionId，
     // 没有 streamEpoch/seq。正常完成的终态只在这条推送上，listTasks 一直失败时它是停止键
     // 能收回的唯一事实。给它补进共享序号会和 /api/run 的批次交错，后面的真事件会被当成

@@ -3,6 +3,13 @@ import { formatConnectorPresetBlockSentence, getConnectorPresetBlockParts } from
 import type { Translations } from '../i18n';
 import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
+export function isUserDeniedStep(metadata: Record<string, unknown> | null | undefined): boolean {
+  if (metadata?.denialSource === 'user') return true;
+  const reason = readHostReasonFromMetadata(metadata);
+  return typeof reason !== 'string' && (reason?.code === HostReasonCode.PermissionDeniedByUser
+    || reason?.code === HostReasonCode.PermissionSkippedAfterUserDenial);
+}
+
 export interface HostReasonCopy {
   summary: string;
   detail?: string;

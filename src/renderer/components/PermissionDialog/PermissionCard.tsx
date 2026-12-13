@@ -561,9 +561,9 @@ export function PermissionCard({
         { id: 'deny', label: p.optionDeny, shortcut: 'n' },
       ]
     : quietFace
-    ? [{ id: 'once', label: p.allow }, { id: 'deny', label: p.notNow }]
+    ? [{ id: 'once', label: p.allow }, { id: 'deny', label: p.notNow, hint: p.denyHint }]
     : isDangerous
-    ? [{ id: 'once', label: p.allow, shortcut: 'y' }, { id: 'deny', label: p.notNow, shortcut: 'n' }]
+    ? [{ id: 'once', label: p.allow, shortcut: 'y' }, { id: 'deny', label: p.notNow, hint: p.denyHint, shortcut: 'n' }]
     : appGrantCard
       ? appOptions
       : options;

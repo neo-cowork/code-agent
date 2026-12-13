@@ -768,11 +768,12 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
 
   // 单轮文件交付豁免复杂/多维：真正的大型报告仍走既有后台/派发路径，前台直达只收窄
   // 「点名文件 + 一轮可成」的小交付。
+  const asksForSlides = hasAnyKeyword(normalizedPrompt, pptKeywords);
   const isExistingOfficeFileOperation = OFFICE_FILE_OPERATION_RE.test(prompt);
   const hasOfficeDeliverableVerb = !isExistingOfficeFileOperation && OFFICE_DELIVERABLE_VERB_RE.test(prompt);
-  const isWordFileDeliverable = (hasOfficeDeliverableVerb && OFFICE_DOC_DELIVERABLE_RE.test(prompt))
-    || (!isExistingOfficeFileOperation && WORD_MINUTES_DELIVERABLE_RE.test(prompt));
-  const isExcelFileDeliverable = hasOfficeDeliverableVerb && OFFICE_SHEET_DELIVERABLE_RE.test(prompt);
+  const isWordFileDeliverable = !asksForSlides && ((hasOfficeDeliverableVerb && OFFICE_DOC_DELIVERABLE_RE.test(prompt))
+    || (!isExistingOfficeFileOperation && WORD_MINUTES_DELIVERABLE_RE.test(prompt)));
+  const isExcelFileDeliverable = !asksForSlides && hasOfficeDeliverableVerb && OFFICE_SHEET_DELIVERABLE_RE.test(prompt);
   const isOfficeFileDeliverable = isWordFileDeliverable || isExcelFileDeliverable;
   const isComplexTask = complexKeywords.some((k) => normalizedPrompt.includes(k));
   const isMultiDimension = matchedDimensions.length >= 2 && !isBoundedComparison;
@@ -789,7 +790,7 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
     isAuditTask: auditKeywords.some((k) => normalizedPrompt.includes(k)),
     isReviewTask: hasExpressedReviewIntent(prompt, reviewKeywords),
     isPlanningTask: planningKeywords.some((k) => normalizedPrompt.includes(k)),
-    isPPTTask: hasPPTFile || hasAnyKeyword(normalizedPrompt, pptKeywords),
+    isPPTTask: hasPPTFile || asksForSlides,
     isDataTask: hasDataFile || dataKeywords.some((k) => normalizedPrompt.includes(k)),
     isExcelTask: (hasDataFile && allExtensions.some(ext => ['.xlsx', '.xls'].includes(ext))) ||
                  hasAnyKeyword(normalizedPrompt, excelStrongKeywords) ||

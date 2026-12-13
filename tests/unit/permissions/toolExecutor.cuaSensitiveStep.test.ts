@@ -839,13 +839,14 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       expect(result.success).toBe(true);
     });
 
-    it('without element_index the paste chord has no signal in this window (driver 0.14.2 gap, spec §8): old grant chain', async () => {
+    it('without element_index the paste chord falls back to the window\'s 「密码」 input label and hands back (full matrix: toolExecutor.cuaSensitiveImplicitTarget.test.ts)', async () => {
       resolverState.getDefinition.mockReturnValue(cuaActionDefinition('press_key'));
       const { executor, requestPermission } = makeExecutor(true);
       const result = await executor.execute('mcp__cua-driver__press_key', at({ key: 'v', modifiers: ['cmd'] }), { sessionId: 's1' });
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      expect(requestPermission.mock.calls[0][0].details.sensitiveStep).toEqual({ kind: 'password', elementLabel: '密码', appName: RR146.name });
+      expect(resolverState.execute).not.toHaveBeenCalled();
       expect(result.success).toBe(true);
-      expect(requestPermission).not.toHaveBeenCalled();
-      expect(resolverState.execute).toHaveBeenCalledTimes(1);
     });
   });
 });

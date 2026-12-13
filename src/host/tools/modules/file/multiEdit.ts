@@ -3,7 +3,7 @@
 //
 // 旧版: src/host/tools/file/multiEdit.ts (registered as 'Edit')
 // 复刻所有 legacy 行为：
-// - file_path 必须先 Read（fileReadTracker）— 除非 force=true
+// - 当前代理必须先 Read 或 Write 该文件（fileReadTracker）— 除非 force=true
 // - external modification 检测
 // - smart quote 标准化匹配
 // - 资源锁（exclusive）
@@ -149,8 +149,8 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
       };
     }
 
-    // Safety: file 必须先 Read
-    if (!force && !fileReadTracker.hasBeenRead(filePath)) {
+    const readRecord = fileReadTracker.getReadRecord(filePath, actorId);
+    if (!force && !readRecord) {
       return {
         ok: false,
         error:
@@ -161,7 +161,6 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
         code: 'NOT_READ',
       };
     }
-    const readRecord = fileReadTracker.getReadRecord(filePath);
     const forceAudit = force
       ? {
           action: 'edit_force',
@@ -197,8 +196,8 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
 
     try {
       // Safety: external modification 检测
-      if (!force && fileReadTracker.hasBeenRead(filePath)) {
-        const modCheck = await checkExternalModification(filePath);
+      if (!force) {
+        const modCheck = await checkExternalModification(filePath, actorId);
         if (modCheck.modified) {
           return {
             ok: false,
@@ -328,11 +327,17 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
         };
       }
 
+      if (ctx.neoTag?.fileOutput) {
+        const currentTarget = resolveToolWriteTarget(filePath, ctx);
+        if (!currentTarget.allowed) {
+          return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
+        }
+      }
       await atomicWriteFile(filePath, content, 'utf-8');
 
       const stats = await fs.stat(filePath);
       const newDigest = computeContentDigest(content);
-      fileReadTracker.updateAfterEdit(filePath, stats.mtimeMs, stats.size, newDigest);
+      fileReadTracker.updateAfterEdit(filePath, stats.mtimeMs, stats.size, newDigest, actorId);
 
       const lineCount = content.split('\n').length;
       let output = `Edited ${filePath}: ${edits.length} edit(s) applied, ${totalReplacements} total replacement(s). File has ${lineCount} lines.\n`;

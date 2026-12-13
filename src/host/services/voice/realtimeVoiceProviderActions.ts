@@ -1,4 +1,7 @@
-import { REALTIME_VOICE_PROVIDER_PROFILES } from '../../../shared/constants/realtimeVoiceProviders';
+import {
+  createCustomRealtimeVoiceProfile,
+  REALTIME_VOICE_PROVIDER_PROFILES,
+} from '../../../shared/constants/realtimeVoiceProviders';
 import type { IPCResponse } from '../../../shared/ipc';
 import type { HostProviderActionContribution } from '../capabilities/hostCapabilityContributions';
 import { getDashscopeApiKey } from '../media/imageGenerationService';
@@ -36,11 +39,16 @@ export function createRealtimeVoiceProviderActionContribution(): HostProviderAct
           defaultVoice: profile.defaultVoice,
           inputSampleRate: profile.inputSampleRate,
         }));
-        const custom = listCustomRealtimeVoiceProviders().map((provider) => ({
-          ...provider,
-          builtIn: false,
-          configured: hasCustomRealtimeVoiceProviderApiKey(provider.id),
-        }));
+        const custom = listCustomRealtimeVoiceProviders().map((provider) => {
+          const { models, defaultModel } = createCustomRealtimeVoiceProfile(provider);
+          return {
+            ...provider,
+            builtIn: false,
+            configured: hasCustomRealtimeVoiceProviderApiKey(provider.id),
+            models,
+            defaultModel,
+          };
+        });
         return { success: true, data: [...builtins, ...custom] };
       }
       if (action === 'test_realtime_voice_provider') {

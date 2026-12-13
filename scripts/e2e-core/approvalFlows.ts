@@ -195,7 +195,7 @@ export const f06: FlowDef = {
   steps: [
     { text: '触发审批卡。', run: (env) => askAndWaitForCard(env, PROMPT_DENY) },
     {
-      text: '点「暂不」。',
+      text: '点「不允许」。',
       run: async (env) => {
         const card = await currentPermissionCard(env.page);
         if (!card) throw new Error('拒绝前审批卡已离开页面');
@@ -204,7 +204,7 @@ export const f06: FlowDef = {
         const onPermissionCard = async () => { throw new Error('拒绝后又弹出审批卡（重试了动作）'); };
         await driveTurn(env.page, { mayBeIdle: true, onPermissionCard }, TURN_TIMEOUT_MS);
         await settleBackground(env.page, onPermissionCard, TURN_TIMEOUT_MS);
-        if (await env.page.getByTestId('permission-card').count() > 0) throw new Error('点「暂不」后审批卡还在');
+        if (await env.page.getByTestId('permission-card').count() > 0) throw new Error('点「不允许」后审批卡还在');
       },
     },
     {

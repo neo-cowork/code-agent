@@ -5,7 +5,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../s
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
 import { settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
-import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
+import { releaseFailedChildWithoutWake, backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
 import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
@@ -23,7 +23,7 @@ import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shar
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
-import type { AgentRunOptions } from '../../research/types';
+import type { BackgroundRunOptions } from '../../task/backgroundApproval';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
@@ -110,7 +110,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
@@ -148,7 +148,7 @@ export interface SpawnSessionTaskInput {
   workspaceScope: WorkspaceScope;
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
@@ -991,7 +991,7 @@ export class SessionCommandCenter {
     // Settle the slot synchronously so a retry cannot reuse an already terminal task.
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
-    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
+    if (!backgroundChildSettled(task, status) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
       void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
@@ -1033,11 +1033,10 @@ export class SessionCommandCenter {
         clearSessionCommandTaskMarker(task.id);
       }
     }
-    let wakeSkipped = 'wake_skipped_delete_incomplete';
+    let wakeSkipped = '';
     if (task.leftoverPaths) {
-      // The plain result and failure notification already report the outcome. A wake
-      // turn would also emit a generic completion notification for the same session.
-      logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
+      // Terminal projection owns the parent reply, including retries. No second model turn.
+      wakeSkipped = 'delete_incomplete_fixed_reply';
     } else if (task.sensitiveStepReport) {
       wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
@@ -1045,8 +1044,8 @@ export class SessionCommandCenter {
       wakeSkipped = 'wake_skipped_stop_note_delivered';
       logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id });
     } else {
-      wakeSkipped = '';
       void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
+        releaseFailedChildWithoutWake(task.sessionId, task.id);
         logger.warn('Failed to wake text foreground brain after task settlement', {
           taskId: task.id,
           message: error instanceof Error ? error.message : String(error),
@@ -1055,6 +1054,7 @@ export class SessionCommandCenter {
     }
     // No wake will report this child, so the banner it withheld for one is settled here.
     if (wakeSkipped && !task.browserTakeoverWaiting) {
+      releaseFailedChildWithoutWake(task.sessionId, task.id);
       void settleWakeCompletionNotice({
         sessionId: task.sessionId,
         taskId: task.id,

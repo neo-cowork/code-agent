@@ -403,7 +403,7 @@ describe('MCPSettings status', () => {
     expect(html).toContain(`12${mcpText.management.countToolSuffix}`);
     expect(html).toContain(`3${mcpText.management.countResourceSuffix}`);
     expect(html).toContain(mcpText.trustSummary.approvalNotice);
-    expect(html).toContain('查看 github 详情');
+    expect(html).toContain('查看 GitHub 详情');
     expect(html).not.toContain('Alma');
   });
 
@@ -649,7 +649,7 @@ describe('MCPSettings status', () => {
     // 行尾只剩开关 + 详情：重连/重新授权不再铺在行上
     expect(html).not.toContain(mcpText.management.reconnect);
     expect(html).not.toContain(`>${mcpText.management.reauthorize}<`);
-    expect(html).toContain('禁用 MCP 后内置搜索仍可用');
+    expect(html).toContain('需要重新连接账号；停用后内置搜索仍可使用。');
 
     const sheetActions = getWorkbenchCapabilityQuickActions(authErrorTavilyServer, {
       includeUnselected: true,
@@ -838,7 +838,7 @@ describe('MCPSettings status', () => {
     mcpServers = [oauthNotionServer];
 
     render(React.createElement(MCPSettings));
-    fireEvent.click(screen.getAllByLabelText('查看 notion 详情')[0]);
+    fireEvent.click(screen.getAllByLabelText('查看 Notion 详情')[0]);
     fireEvent.click(screen.getByText('退出授权'));
 
     expect(mockRunQuickAction).toHaveBeenCalledWith(

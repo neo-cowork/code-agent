@@ -16,6 +16,7 @@ export interface StallNotice {
 }
 
 const streamTicks = new Map<string, number>();
+const streamProgressAt = new Map<string, number>();
 const thinkingTicks = new Map<string, number>();
 const decisionHolds = new Map<string, number>();
 
@@ -33,12 +34,19 @@ export function stallClockHeld(sessionId: string): boolean {
   return (decisionHolds.get(sessionId) ?? 0) > 0;
 }
 
+/** 可见进展：计数进卡住快照，落下的时刻是空闲时长的起点（不是轮询看到它的那一拍）。 */
 export function noteStreamProgress(sessionId: string): void {
   streamTicks.set(sessionId, (streamTicks.get(sessionId) ?? 0) + 1);
+  streamProgressAt.set(sessionId, Date.now());
 }
 
 export function streamProgressOf(sessionId: string): number {
   return streamTicks.get(sessionId) ?? 0;
+}
+
+/** 最近一次可见进展落下的时刻；这一轮还没有过就是 undefined。 */
+export function streamProgressAtOf(sessionId: string): number | undefined {
+  return streamProgressAt.get(sessionId);
 }
 
 /** 思考增量：证明模型还活着，但不是回答进展，不重置卡住时钟。 */
@@ -52,6 +60,7 @@ export function streamThinkingOf(sessionId: string): number {
 
 export function clearStreamProgress(sessionId: string): void {
   streamTicks.delete(sessionId);
+  streamProgressAt.delete(sessionId);
   thinkingTicks.delete(sessionId);
 }
 
@@ -65,10 +74,21 @@ class StallObserver {
     this.lastProgressAt = now;
   }
 
-  noteProgress(key: string, now: number): boolean {
+  /**
+   * 快照的 key 变了 = 有进展，空闲时钟从进展落下的那一刻（progressAt）重新起算。轮询最多晚一个
+   * 检查间隔才看到，按拍记会把空闲时长少算那么多。
+   */
+  noteProgress(key: string, now: number, progressAt?: number): boolean {
     if (key === this.progressKey) return false;
+    const first = this.progressKey === '';
     this.progressKey = key;
-    this.lastProgressAt = now;
+    // 时刻说不清（快照没给、不比已记的新、或将来的）就按现在算：刚发生的进展不能被算成已经空闲很久。
+    // 头一拍的 clear 不算进展：开跑那一刻已经记下了，它只是清掉上一轮留下的提示。
+    if (progressAt !== undefined && progressAt <= now && (first || progressAt > this.lastProgressAt)) {
+      this.lastProgressAt = Math.max(progressAt, this.lastProgressAt);
+    } else if (!first) {
+      this.lastProgressAt = now;
+    }
     this.level = 'none';
     return true;
   }
@@ -115,7 +135,8 @@ export interface ForegroundStallWatch {
 }
 
 export function startForegroundStallWatch(input: {
-  snapshot: () => { progressKey: string; phase: StallPhase; detail: string; held: boolean };
+  /** progressAt：进展落下的时刻；缺省或不可信（比已记的早、将来的）时按看到它的那一拍算。 */
+  snapshot: () => { progressKey: string; phase: StallPhase; detail: string; held: boolean; progressAt?: number };
   emit: (notice: StallNotice) => void;
   clear: () => void;
   now?: () => number;
@@ -130,7 +151,7 @@ export function startForegroundStallWatch(input: {
       if (observer.hold(at)) input.clear();
       return;
     }
-    if (observer.noteProgress(snap.progressKey, at)) input.clear();
+    if (observer.noteProgress(snap.progressKey, at, snap.progressAt)) input.clear();
     const notice = observer.tick(at, snap.phase, snap.detail);
     if (notice) input.emit(notice);
   }, input.intervalMs ?? FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);

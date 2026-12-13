@@ -5,8 +5,6 @@ import type { ContextCompressionSignalData, Message, ToolCall } from '@shared/co
 import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
-import { stripStreamRecoveryMarker } from '../../../utils/streamRecoveryMessage';
-import { streamInterruptionReasonFromContent } from '../../../utils/streamInterruptionPresentation';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
@@ -24,20 +22,11 @@ import {
   projectGoalCompletePresentation,
   type GoalCompletePresentationData,
 } from '../../../utils/goalCompletePresentation';
-
-/**
- * 这些 agent 事件不构成「宿主还在跑」的证据：终态由各自分支负责把运行态放下，
- * 在这里抢先点亮会让刚结束的轮次又闪一下运行中。台账推送只改任务行，不是回合还在跑。
- */
-const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
-  'agent_complete',
-  'agent_cancelled',
-  'subagent_run_end',
-  'error',
-  'input_redirected',
-  'background_task_ledger_changed',
-  'task_complete', 'turn_end', 'stream_end', 'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
-]);
+import {
+  flushDeferredRunningRuntime,
+  isNewTurnRearmAgentEvent,
+  shouldLightSessionFromAgentEvent,
+} from '../../../stores/foreignTurnLiveStateGuard';
 import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';
 import { buildModelFallbackNoticeMessage } from '../../../components/features/chat/fallbackNotice';
@@ -50,11 +39,11 @@ import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 import type { AgentEvent, ConversationStreamEventActions } from './streamEventTypes';
 import { applyOwnedStopMarker } from './ownedStopMarker';
-import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
+import { applyCommittedAssistantMessage } from './assistantCommitTarget';
+import { isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
 import {
   getBooleanField,
   isRecord,
-  isTurnNeutralMessage,
   normalizeAssistantMessagePayload,
   normalizeHookStartedData,
   normalizeHookTriggerData,
@@ -563,6 +552,7 @@ export function applyConversationStreamEvent(
               ...(userMessage.source ? { source: userMessage.source } : {}),
               ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
               ...(userMessage.metadata ? { metadata: userMessage.metadata } : {}),
+              ...(userMessage.isMeta ? { isMeta: true } : {}),
             });
           }
           break;
@@ -602,81 +592,14 @@ export function applyConversationStreamEvent(
           break;
         }
 
-        const targetMessageId = resolveStreamTargetId(state, messageData.turnId || state.currentTurnMessageId);
-        const targetMessage = targetMessageId
-          ? getFreshMessages().find(m => m.id === targetMessageId)
-          : getFreshMessages()[getFreshMessages().length - 1];
-
-        if (targetMessage?.role === 'assistant') {
-          if (messageData.id && messageData.id !== targetMessage.id
-            && getFreshMessages().some((message) => message.id === messageData.id)) break;
-          const close = buildCloseAfterSealedTools({ draft: targetMessage, commit: messageData, now: now() });
-          if (close) {
-            actions.addMessage(close);
-            state.committedAssistantMessageIds.add(close.id);
-            state.currentTurnMessageId = close.id;
-            break;
-          }
-          state.committedAssistantMessageIds.add(targetMessage.id);
-          if (messageData.id) state.committedAssistantMessageIds.add(messageData.id);
-          // 续答终稿落到分段消息 = 恢复完成，消除断流信号（B1 同消息 commit 同理）
-          actions.notifyStreamResumeActivity?.(targetMessage.id);
-          // Tool preludes and interruption markers still use the live turn ID.
-          const replyId = messageData.id && !messageData.toolCalls?.length
-            && messageData.content?.trim() && !streamInterruptionReasonFromContent(messageData.content)
-            ? messageData.id : targetMessage.id;
-          if (state.currentTurnMessageId === targetMessage.id) state.currentTurnMessageId = replyId;
-          let mergedToolCalls = targetMessage.toolCalls;
-          if (messageData.toolCalls && messageData.toolCalls.length > 0) {
-            const existingToolCalls = targetMessage.toolCalls || [];
-            if (existingToolCalls.length > 0) {
-              const fromEvent = new Map<string, ToolCall>(
-                messageData.toolCalls.map((tc: ToolCall) => [tc.id, tc] as [string, ToolCall]),
-              );
-              mergedToolCalls = existingToolCalls.map((existing: ToolCall) => {
-                const fresh = fromEvent.get(existing.id);
-                if (!fresh) return existing;
-                return {
-                  ...existing,
-                  shortDescription: fresh.shortDescription ?? existing.shortDescription,
-                  stepLabel: fresh.stepLabel ?? existing.stepLabel,
-                  targetContext: fresh.targetContext ?? existing.targetContext,
-                  expectedOutcome: fresh.expectedOutcome ?? existing.expectedOutcome,
-                  guiTakeoverDisclosure: fresh.guiTakeoverDisclosure ?? existing.guiTakeoverDisclosure,
-                  arguments: fresh.arguments ?? existing.arguments,
-                };
-              });
-              const existingIds = new Set(existingToolCalls.map((tc: ToolCall) => tc.id));
-              const newOnes = messageData.toolCalls.filter(
-                (tc: ToolCall) => !existingIds.has(tc.id)
-              );
-              if (newOnes.length > 0) {
-                mergedToolCalls = [...mergedToolCalls, ...newOnes];
-              }
-            } else {
-              mergedToolCalls = messageData.toolCalls;
-            }
-          }
-
-          const recoveryUpdate = stripStreamRecoveryMarker(targetMessage);
-          const draftMetadata = 'metadata' in recoveryUpdate ? recoveryUpdate.metadata : targetMessage.metadata;
-          actions.updateMessage(targetMessage.id, {
-            // The persisted reply keeps its turn correlation and clears any recovery marker.
-            ...recoveryUpdate,
-            id: replyId,
-            ...(messageData.metadata ? { metadata: { ...draftMetadata, ...messageData.metadata } } : {}),
-            // The commit timestamp closes the duration even when all output uses one draft.
-            timestamp: Math.max(targetMessage.timestamp, now()),
-            content: mergeCommittedAssistantContent(targetMessage.content || '', messageData.content || ''),
-            toolCalls: mergedToolCalls,
-            ...(messageData.reasoning !== undefined ? { reasoning: messageData.reasoning } : {}),
-            ...(messageData.thinking !== undefined ? { thinking: messageData.thinking } : {}),
-            ...(messageData.isMeta !== undefined ? { isMeta: messageData.isMeta } : {}),
-            ...(messageData.contentParts ? { contentParts: messageData.contentParts } : {}),
-            ...(messageData.artifacts ? { artifacts: messageData.artifacts } : {}),
-            ...(messageData.modelDecision ? { modelDecision: messageData.modelDecision } : {}),
-          });
-        }
+        applyCommittedAssistantMessage({
+          messageData,
+          state,
+          actions,
+          resolveStreamTargetId,
+          mergeCommittedAssistantContent,
+          now,
+        });
       }
       break;
 
@@ -739,33 +662,13 @@ export const useConversationStreamEffects = ({
         }
       };
 
-      // 以宿主为准补齐运行态：只要收到一个属于某会话的「还在跑」类事件，而前端却认为它空闲，
-      // 那就是前端错了——轮次不一定由前端发起（队列抽干、崩溃恢复、别的窗口）。
-      //
-      // 不能只认 turn_start：刷新后是全新页面，没有 Last-Event-ID 就不重放，turn_start
-      // 往往在 SSE 连上之前就广播完了，新页面只接得到中段的增量事件（2026-08-01 C3 真机：
-      // 刷新后宿主 drain 起的那一轮全程在写库，屏幕却一直空闲、排队卡还邀请你「立即发送」）。
-      // 终态事件不在此列——它们由各自分支负责把运行态放下。
-      //
       // 终态粘滞（2026-10-16 表格卡真跑）：终局已应用后，run 自己的尾巴（收尾钩子
       // hook_started、关流 stream_end）不是「还在跑」的证据——它们来得比 agent_complete
       // 还晚，重淋一次 running 就没人再收（Stop/侧栏 spinner/整理行三面卡死到 reload）。
-      // turn_start 是新 run 的第一个事件，也是唯一的再武装信号；刷新重附着不受影响
-      // （新页面没应用过终局，守卫放行，C3 语义保留）。
-      if (event.type === 'turn_start' && eventSessionId) {
+      // turn_start 或镜像到达的新用户消息在进入分支前先解除终态粘滞；运行态点亮放在 switch
+      // 之后（终态分支提前 return，新消息/新草稿先落入 store 再点亮，避免首帧旧回复闪流式）。
+      if (eventSessionId && isNewTurnRearmAgentEvent(event)) {
         useTerminalRunGuardStore.getState().rearmForNewRun(eventSessionId);
-      }
-      // Approvals and messages outside the visible turn do not establish that it is running.
-      const outsideTurnEvent = (event.type === 'permission_request' && isRecord(event.data) && event.data.outsideAgentTurn === true)
-        || (event.type === 'message' && isTurnNeutralMessage(event.data));
-      if (
-        eventSessionId
-        && !outsideTurnEvent && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
-        && !useTerminalRunGuardStore.getState().hasTerminal(eventSessionId)
-        && !useAppStore.getState().isSessionProcessing(eventSessionId)
-      ) {
-        useAppStore.getState().setSessionProcessing(eventSessionId, true);
-        useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });
       }
 
       switch (event.type) {
@@ -826,8 +729,8 @@ export const useConversationStreamEffects = ({
 
         case 'doom_loop_handback': {
           logHandledEvent();
-          const offered = (event.data as { sessionId?: string }).sessionId;
-          if (offered) useDoomLoopHandbackStore.getState().offer(offered);
+          const { sessionId: offered, reason } = event.data as { sessionId?: string; reason?: 'observation_stall' };
+          if (offered) useDoomLoopHandbackStore.getState().offer(offered, reason);
           break;
         }
 
@@ -1142,6 +1045,13 @@ export const useConversationStreamEffects = ({
             },
           );
           break;
+      }
+
+      // 以宿主为准补齐运行态（队列抽干、崩溃恢复、另一标签页镜像；刷新重附着 C3 语义保留）。
+      if (shouldLightSessionFromAgentEvent(event, eventSessionId)) {
+        useAppStore.getState().setSessionProcessing(eventSessionId, true);
+        useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });
+        flushDeferredRunningRuntime(eventSessionId);
       }
     });
 

@@ -31,7 +31,7 @@ import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
-import { didBackgroundCompletionWakeFail, isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
+import { backgroundWakeForSession, didBackgroundCompletionWakeFail, isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
 import { withholdHelperCompletionNotice } from './backgroundWakeCompletionNotice';
 
 const logger = createLogger('BackgroundTaskTerminal');
@@ -113,6 +113,8 @@ export async function notifyForegroundTaskComplete(
     toolsUsed: data.toolsUsed || [],
     ...(data.succeeded !== undefined ? { succeeded: data.succeeded } : {}),
   }, { userInitiated });
+  const wake = backgroundWakeForSession(sessionId);
+  if (wake?.taskId && data.succeeded === false) wake.failureNotified = true;
   logger.info('Foreground completion notice processed', { sessionId, userInitiated });
 }
 

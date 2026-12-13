@@ -1023,6 +1023,24 @@ describe('成员对话页', () => {
       expect(screen.getByTestId('member-dispatched-task').textContent).toContain('Add the image Original to the card.');
       expect(screen.getByTestId('member-dispatched-task').textContent).not.toContain('uploads/abc');
     });
+    it('renders a summary-only report as Markdown when resultMarkdown is absent', async () => {
+      invokeMock.mockReset();
+      invokeMock.mockResolvedValue([]);
+      const task: Task = {
+        id: 'pricing', sessionId: 'session-1', source: 'session_command_center', title: 'Pricing V2',
+        summary: '**Deliverable:** pricing.html __Plans covered: 4__',
+        status: 'completed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+      };
+      useBackgroundTaskStore.setState({ tasks: [task] });
+      useMemberViewStore.setState({ viewingMemberId: task.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => {
+        const output = screen.getByTestId('member-final-output');
+        expect(output.querySelector('strong')?.textContent).toBe('Deliverable:');
+        expect(output.textContent).toContain('Deliverable: pricing.html Plans covered: 4');
+        expect(output.textContent).not.toMatch(/\*\*|__/);
+      });
+    });
     it('delegate_task 后台任务（真实载荷形状）：summary 是 240 字单行，完整结果在 metadata.resultMarkdown，页面不出现孤立 ``` 且 ls 折叠', async () => {
       invokeMock.mockReset();
       invokeMock.mockResolvedValue([]);

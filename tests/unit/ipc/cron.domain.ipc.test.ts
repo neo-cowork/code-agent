@@ -108,6 +108,25 @@ describe('attended schedule drafts through the cron IPC route', () => {
     expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
   });
 
+  const metadata = { sourceSessionId: sessionId, handoffPrompt: 'X', nextStage: { prompt: 'X' } };
+
+  it('strips both handoff fields from a tool draft at createJob', async () => {
+    const { ref } = register();
+    await call('ackScheduleDraft', { ...ref, status: 'prepared', draft: input });
+    await call('ackScheduleDraft', { ...ref, status: 'shown' });
+    h.service.createJob.mockImplementationOnce(async job => ({ id: 'j1', ...(job as object) }));
+    const response = await call('createJob', { ...input, metadata, scheduleDraftRequest: ref });
+    expect(response).toEqual({
+      success: true, data: { id: 'j1', ...input, metadata: { sourceSessionId: sessionId } },
+    });
+  });
+
+  it('preserves a composer handoff without a draft request', async () => {
+    const job = { ...input, metadata: { sourceSessionId: sessionId, handoffPrompt: 'X', nextStage: { prompt: 'X' } } };
+    expect(await call('createJob', job)).toMatchObject({ success: true });
+    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith({ ...input, metadata });
+  });
+
   it('rejects a missing or inaccessible session and invalidates a discarded draft', async () => {
     const { ref, result } = register();
     h.getSession.mockResolvedValueOnce(null);
@@ -166,10 +185,100 @@ describe('scheduled preapproval review for existing tasks', () => {
     getPolicyEngine().loadUserRules({ nlRules: [rule, addedRule] });
     h.service.getJob.mockReturnValueOnce({ action, metadata });
 
-    expect(cronRunPreapproval(action, metadata).initiatingUserText).toBeNull();
+    const addedRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === addedRule.rule)?.id;
+    expect(addedRuleId).toBeDefined();
+    const runPreapproval = cronRunPreapproval(action, metadata);
+    expect(runPreapproval.initiatingUserText).toBeNull();
+    expect(runPreapproval.cronPreapprovedRuleIds).not.toContain(addedRuleId);
+    expect(runPreapproval.cronReviewedRuleIds).not.toContain(addedRuleId);
     expect(await call('getSchedulePreapproval', lookup)).toMatchObject({
       success: true,
-      data: { rules: expect.arrayContaining([expect.objectContaining({ rule: addedRule.rule, phrases: addedRule.phrases })]) },
+      data: {
+        checked: [0],
+        rules: expect.arrayContaining([expect.objectContaining({ rule: addedRule.rule, phrases: addedRule.phrases })]),
+      },
+    });
+  });
+
+  it('forwards zero-checked, partial-checked, and raw null confirmations through createJob and updateJob', async () => {
+    const secondRule = { behavior: 'preapprove' as const, rule: 'Write(reports/*.md)', phrases: ['weekly brief'] };
+    getPolicyEngine().loadUserRules({ nlRules: [rule, secondRule] });
+    const { preview } = getCronPreapprovalReview(action);
+    const zeroChecked = `${preview.confirmation}:`;
+    const firstOnly = `${preview.confirmation}:0`;
+
+    const readRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === rule.rule)?.id;
+    const writeRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === secondRule.rule)?.id;
+    expect(readRuleId).toBeDefined();
+    expect(writeRuleId).toBeDefined();
+    const reviewedRuleIds = [readRuleId!, writeRuleId!].sort();
+
+    h.service.createJob.mockImplementationOnce(async (input, confirmation) => {
+      const created = input as { action: AgentAction };
+      const metadata = cronPreapprovalMetadata(created.action, undefined, undefined, confirmation as string | null);
+      return { id: 'zero-checked-job', action: created.action, metadata };
+    });
+    const zeroRes = await call('createJob', {
+      name: 'Zero grant job',
+      action,
+      preapprovalConfirmation: zeroChecked,
+    });
+    expect(zeroRes).toMatchObject({
+      success: true,
+      data: {
+        id: 'zero-checked-job',
+        metadata: {
+          preapprovedPrompt: {
+            fingerprint: expect.any(String),
+            rules: [],
+            reviewedRuleIds,
+          },
+        },
+      },
+    });
+    expect(h.service.createJob).toHaveBeenLastCalledWith({ name: 'Zero grant job', action }, zeroChecked);
+
+    h.service.createJob.mockImplementationOnce(async (input, confirmation) => {
+      const created = input as { action: AgentAction };
+      const metadata = cronPreapprovalMetadata(created.action, undefined, undefined, confirmation as string | null);
+      return { id: 'null-rejected-job', action: created.action, metadata };
+    });
+    expect(await call('createJob', {
+      name: 'Null rejected job',
+      action,
+      preapprovalConfirmation: null,
+    })).toEqual({
+      success: false,
+      error: { code: 'CRON_PREAPPROVAL_CHANGED', message: 'CRON_PREAPPROVAL_CHANGED' },
+    });
+
+    let updatedMetadata: Record<string, unknown> | undefined;
+    h.service.updateJob.mockImplementationOnce(async (_id, updates, confirmation) => {
+      const proposed = updates as { action: AgentAction };
+      updatedMetadata = cronPreapprovalMetadata(proposed.action, undefined, { action }, confirmation as string | null);
+      return { id: jobId, updated: true };
+    });
+    const partialRes = await call('updateJob', {
+      jobId,
+      updates: { action },
+      preapprovalConfirmation: firstOnly,
+    });
+    expect(partialRes).toMatchObject({ success: true });
+    expect(h.service.updateJob).toHaveBeenLastCalledWith(jobId, { action }, firstOnly);
+    expect(cronRunPreapproval(action, updatedMetadata)).toEqual({
+      cronPreapprovedRuleIds: [readRuleId],
+      cronReviewedRuleIds: reviewedRuleIds,
+      initiatingUserText: action.prompt,
+    });
+
+    // Adding a third matching rule invalidates initiatingUserText for the partial-checked job too.
+    const thirdRule = { behavior: 'preapprove' as const, rule: 'Bash(npm publish *)', phrases: ['weekly brief'] };
+    getPolicyEngine().loadUserRules({ nlRules: [rule, secondRule, thirdRule] });
+    expect(getPolicyEngine().getRules().some((item) => item.userNlRule?.rule === thirdRule.rule)).toBe(true);
+    expect(cronRunPreapproval(action, updatedMetadata)).toEqual({
+      cronPreapprovedRuleIds: [readRuleId],
+      cronReviewedRuleIds: reviewedRuleIds,
+      initiatingUserText: null,
     });
   });
 });

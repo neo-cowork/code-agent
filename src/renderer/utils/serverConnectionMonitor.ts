@@ -29,8 +29,10 @@ import {
   useServerConnectionStore,
 } from '../stores/serverConnectionStore';
 
+const RELOAD_HOLD_MS = 1_500;
 /** 本轮故障内是否已经刷新过一次——「每次故障恰好一次 reload」的防环标记。 */
 let reloadedForOutage = false;
+let reloadScheduledAt = 0;
 /** 探测循环是否在跑（ok 态不打扰，也不该有定时器）。 */
 let probing = false;
 let probeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -50,6 +52,7 @@ function reloadPageOnce(): void {
   if (typeof window === 'undefined' || typeof window.location?.reload !== 'function') {
     return;
   }
+  reloadScheduledAt = Date.now();
   window.location.reload();
 }
 
@@ -127,6 +130,7 @@ function runProbe(): void {
 function startProbing(): void {
   probing = true;
   reloadedForOutage = false;
+  reloadScheduledAt = 0;
   consecutiveProbeFailures = 0;
   outageStartedAt = Date.now();
   useServerConnectionStore.getState().setStatus('ok');
@@ -166,4 +170,10 @@ export function getServerReloadHint(text: (typeof languages)['en']['serverConnec
 /** /api/run 网络失败时替代裸 `Load failed` 的人话文案（跟随当前语言设置）。 */
 export function getServerReconnectingMessage(): string {
   return languages[useAppStore.getState().language].serverConnection.sendRetryHint;
+}
+
+/** 恢复刷新已触发、页面即将卸载的短暂窗口（ms）：避免旧页抢发会被浏览器 abort 的自动重放请求。 */
+export function getServerReloadHoldRemainingMs(now = Date.now()): number {
+  if (reloadScheduledAt <= 0) return 0;
+  return Math.max(0, reloadScheduledAt + RELOAD_HOLD_MS - now);
 }

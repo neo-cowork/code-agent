@@ -723,6 +723,67 @@ describe('voiceSessionService 互斥与挂断', () => {
     }
   });
 
+  it('用户还在说：攒够 2 个字先问一次判官，判冲助手来就先暂停，不算判定、不取消上游', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'to_assistant';
+    voiceJudge.calls = [];
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-early-pause');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-count';
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-count' });
+      lastOnEvent?.({ type: 'assistant.transcript', responseId: 'resp-count', text: '一、二、三、四、五', done: false });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-early' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-early', playing: true, playedMs: 2_000, queuedMs: 8_000,
+      })), false);
+      const events = () => client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-early', text: '请', done: false });
+      await Promise.resolve();
+      expect(voiceJudge.calls).toEqual([]);
+
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-early', text: '请改', done: false });
+      await vi.waitFor(() => expect(events()).toEqual(expect.arrayContaining([
+        { type: 'interrupt.pause', candidateId: 'turn-early' },
+      ])));
+      expect(voiceJudge.calls).toEqual([{ text: '请改', assistantSaying: '一、二、三、四、五' }]);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-early', text: '请改成从一数到', done: false });
+      await Promise.resolve();
+      expect(voiceJudge.calls).toHaveLength(1);
+      expect(interruptMock).not.toHaveBeenCalled();
+      expect(events().some((event) => event.type === 'interrupt.decision')).toBe(false);
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
+  it('用户还在说：判官判不是冲助手来的 → 不暂停', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'not_to_assistant';
+    voiceJudge.calls = [];
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-early-tv');
+      upstreamResponding = true;
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-tv' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-tv' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-tv', playing: true, playedMs: 2_000, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-tv', text: '今晚八点准时播出', done: false });
+      await vi.waitFor(() => expect(voiceJudge.calls).toHaveLength(1));
+      await Promise.resolve();
+      const events = client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+      expect(events.some((event) => event.type === 'interrupt.pause')).toBe(false);
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
   it('插话判官放行的半截话：派活歧义闸读的是放行的这一句，不是上一句', async () => {
     voiceJudge.ready = true;
     voiceJudge.verdict = 'to_assistant';

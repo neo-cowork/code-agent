@@ -13,6 +13,10 @@ export const INFERENCE_TIMEOUTS = {
   ARTIFACT_COMPACT_RETRY_FIRST_BYTE_MS: 20_000,
   /** 同上：无数据间隔超时 */
   ARTIFACT_COMPACT_RETRY_INACTIVITY_MS: 45_000,
+  /** 前台指挥面（仅轻读与 delegate_task 派发）流式首字节超时 */
+  FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
+  /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
+  FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
 } as const;
 
 /** MCP 连接超时配置 */
@@ -806,6 +810,17 @@ export const JEV_HOSTED_TIMEOUTS = {
 export const CRON_REVIEW_INBOX_TIMEOUTS = {
   /** 页面可见时的轮询间隔：定时任务在页面停着时跑完，数字无需切页就更新 */
   POLL_INTERVAL: 10_000,
+} as const;
+
+/**
+ * 侧栏定时运行逐行终态的补查节奏：会话终态先落库，执行记录随后才收尾，
+ * 按会话查到的执行记录还停在 running/pending 时隔一会儿再查，次数用完就停在中性显示。
+ */
+export const CRON_RUN_OUTCOME_TIMEOUTS = {
+  /** 两次补查之间的间隔 (ms) */
+  SETTLE_RECHECK_INTERVAL: 2_000,
+  /** 最多补查次数（约 10 秒），不无限轮询 */
+  SETTLE_RECHECK_LIMIT: 5,
 } as const;
 
 /** 渲染端系统通知投递超时 */
