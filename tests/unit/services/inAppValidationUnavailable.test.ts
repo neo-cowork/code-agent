@@ -7,6 +7,13 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const visualSmokeMock = vi.hoisted(() => ({
+  run: vi.fn(async () => ({ attempted: false, skipped: true, passed: true, failures: [], checks: ['browser visual smoke skipped: no browser'] })),
+}));
+vi.mock('../../../src/host/agent/runtime/browser/visualSmoke', () => ({
+  runBrowserVisualSmoke: visualSmokeMock.run,
+}));
 import {
   IN_APP_VALIDATION_UNAVAILABLE,
   getPendingInAppValidationCount,
@@ -34,7 +41,7 @@ describe('runInAppValidation without a renderer', () => {
     expect(getPendingInAppValidationCount()).toBe(0);
   });
 
-  it('工具壳把它归成 PANEL_UNAVAILABLE，与「验证跑了但没过」区分开', async () => {
+  it('工具壳把它归成 PANEL_UNAVAILABLE（无头浏览器也起不来时），与「验证跑了但没过」区分开', async () => {
     const result = await executeValidateHtmlInApp(
       { html: HTML, steps: STEPS },
       { sessionId: 'test', abortSignal: new AbortController().signal } as never,
@@ -67,5 +74,34 @@ describe('runInAppValidation without a renderer', () => {
 
     await expect(pending).resolves.toHaveLength(1);
     expect(getPendingInAppValidationCount()).toBe(0);
+  });
+
+  it('没有界面但无头浏览器可用时，用无头浏览器跑同一套步骤并回报结果', async () => {
+    visualSmokeMock.run.mockResolvedValueOnce({
+      attempted: true,
+      passed: true,
+      failures: [],
+      checks: [],
+      diagnostics: {
+        interactions: [{
+          action: STEPS[0].action, label: 'click', viewport: 'desktop', passed: true,
+          checks: ['clicked #b'], failures: [], durationMs: 3,
+        }],
+      },
+    } as never);
+
+    const result = await executeValidateHtmlInApp(
+      { html: HTML, steps: STEPS },
+      { sessionId: 'test', abortSignal: new AbortController().signal } as never,
+      (async () => ({ allow: true })) as never,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.output).toContain('headless browser validation passed: 1/1 steps');
+    const [filePath, options] = visualSmokeMock.run.mock.calls.at(-1) as unknown as [string, { interactions: unknown; allowComputerUseFallback: boolean }];
+    expect(filePath).toMatch(/index\.html$/);
+    expect(options.interactions).toEqual(STEPS);
+    expect(options.allowComputerUseFallback).toBe(false);
   });
 });
