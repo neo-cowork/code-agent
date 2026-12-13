@@ -55,6 +55,12 @@ describe('background task progress details', () => {
     expect(summary).not.toMatch(/\*\*|__/);
   });
 
+  it('cleans a status summary even when the host output already matches the localized text', () => {
+    const call = statusCall('**Deliverable:** pricing.html');
+    call.result!.output = `Pricing V2 — ${en.sessionTaskPresentation.status.completed}: **Deliverable:** pricing.html`;
+    expect(summarizeTool(call, en)).toContain('Deliverable: pricing.html');
+  });
+
   it('preserves literal emphasis characters in inline code', () => {
     const call = statusCall('**Deliverable:** **`__init__.py`**. `src/**/*.ts` and `tests/**/*.ts`.');
     const summary = summarizeTool(call, en);

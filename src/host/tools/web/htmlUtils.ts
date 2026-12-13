@@ -29,6 +29,29 @@ const CONTENT_SELECTORS = [
   '.page-content',
 ];
 
+const MAX_HTML_TITLE_CHARS = 300;
+
+/**
+ * Extract the document <title> text using cheerio.
+ * Collapses whitespace, trims, caps at 300 characters, and returns null when absent or empty.
+ */
+export function extractHtmlTitle(html: string): string | null {
+  if (!html) return null;
+  try {
+    const $ = cheerio.load(html);
+    const $headTitle = $('head title').first();
+    const $title = $headTitle.length > 0 ? $headTitle : $('title').not('svg title').first();
+    if ($title.length === 0) return null;
+    const normalized = $title.text().replace(/\s+/g, ' ').trim();
+    if (!normalized) return null;
+    return normalized.length > MAX_HTML_TITLE_CHARS
+      ? normalized.slice(0, MAX_HTML_TITLE_CHARS)
+      : normalized;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Convert HTML to structured text using cheerio.
  * Removes noise regions, prioritizes content areas, preserves semantic structure.

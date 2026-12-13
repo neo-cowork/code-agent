@@ -2604,6 +2604,41 @@ describe('createAgentRouter', () => {
       }, 3000);
     }
 
+    it('reports awaiting_confirmation for a pending permission in the conflicting session', async () => {
+      const sessionId = 'session-pending-write';
+      const island = new OrchestratorPermissionIsland({
+        getSettings: () => baseSettings as never,
+        isDevModeAutoApproveEnabled: () => false,
+        getExecutionTopology: () => 'main',
+        hasApprovalUi: () => true,
+        onEvent: vi.fn(),
+      });
+      registerForegroundPermissionIsland(sessionId, island);
+      const approval = island.requestPermission({
+        type: 'file_write', tool: 'Write', sessionId, forceConfirm: true, details: { path: '/tmp/weekly.md' },
+      });
+      const conflict = () => { throw new RunSessionConflictError(sessionId); };
+      const start = vi.spyOn(runRegistry, 'start').mockImplementationOnce(conflict);
+      const durable = vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async () => conflict());
+      try {
+        expect(island.hasPendingRequests()).toBe(true);
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'List files first', sessionId }),
+        });
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'RUN_SESSION_CONFLICT', sessionId, conflictReason: 'awaiting_confirmation',
+        });
+      } finally {
+        start.mockRestore();
+        durable.mockRestore();
+        drainForegroundPermissionIsland(sessionId);
+        await approval;
+      }
+    });
+
     it('returns an independent runId and rejects a concurrent start for the same session before SSE 200', async () => {
       const controller = new AbortController();
       const first = await fetch(`${baseUrl}/api/run`, {
@@ -2631,6 +2666,7 @@ describe('createAgentRouter', () => {
         code: 'RUN_SESSION_CONFLICT',
         sessionId: 'session-s2-conflict',
         activeRunId: taskStart?.runId,
+        conflictReason: 'run_unfinished',
       });
       await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalledTimes(1));
       const loopTraceContext = mockCreateAgentLoop.mock.calls[0]?.[7] as {

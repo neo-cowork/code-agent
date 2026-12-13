@@ -1,7 +1,7 @@
 import type { CronEventDecision } from '@shared/contract';
 import { localizeDecisionText, scrubInternalIdentifiers } from '@shared/cronEventDecisionText';
 import { useI18n } from '../../../hooks/useI18n';
-import { cronRecordedAction } from '../../../i18n/cronRecordedAction';
+import { cronRecordedAction } from '@shared/i18n/cronRecordedAction';
 
 export function CronRecordedActions({ rows, disposition }: {
   rows: CronEventDecision[];

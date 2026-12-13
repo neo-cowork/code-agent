@@ -1,3 +1,4 @@
+import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { reconcileAgentNodeLifecycle } from '../../../../../utils/agentNodeLifecycle';
 import { agentNodeLabel, backgroundTaskLabel } from '../../../../../utils/agentRoleLabel';
 import { humanizeToolStep, parseDelegateSessionReceipt } from '../../../../../utils/humanizeToolStep';
@@ -206,6 +207,16 @@ function completedStepCount(step: LastToolStep | undefined, current: number | un
   return count > 0 ? count : undefined;
 }
 
+function taskStepCount(task: Task): number | undefined {
+  const progress = task.progress;
+  const count = progress?.toolSteps ?? completedStepCount(progress?.lastToolStep, progress?.current);
+  // The ledger increments toolSteps at prepare time, before the user can decline the last call.
+  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary) && progress?.lastToolStep?.notRun) {
+    return count && count > 1 ? count - 1 : undefined;
+  }
+  return count;
+}
+
 function taskFailureCause(task: Task): string | undefined {
   const reason = task.failure?.reason;
   if (isAgentFailureCode(reason)) return `code:${reason}`;
@@ -236,7 +247,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     activityIds: taskActivityIds(task),
     sessionId: task.sessionId,
     stepCount: terminal && !incomplete
-      ? task.progress?.toolSteps ?? completedStepCount(task.progress?.lastToolStep, task.progress?.current)
+      ? taskStepCount(task)
       : undefined,
     outputs: task.outputRefs.flatMap((ref) => {
       const output = taskOutput(ref);

@@ -6,6 +6,8 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
+import { hasRecordedCronAction } from '../../cron/cronEventDecisionLedger';
+import { cronRecordedAction } from '../../../shared/i18n/cronRecordedAction';
 import { listCloudCronApprovalInbox } from '../../cron/cronApprovalBridge';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
 import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
@@ -227,7 +229,11 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     ? copy.stageReady(input.title || record.title)
     : copy.eventHeading(statusLabel(copy, input.status ?? record.status), input.title || record.title));
   const lines = [heading];
-  if (input.summary?.trim()) lines.push(input.summary.trim());
+  const recorded = input.event === 'completed' && input.eventId?.startsWith('execution:')
+    && input.sourceRefId && input.resultSessionId
+    && hasRecordedCronAction(input.sourceRefId, input.eventId.slice('execution:'.length), input.resultSessionId);
+  const summary = recorded ? cronRecordedAction[getHostUiLocale()].disposition : input.summary?.trim();
+  if (summary) lines.push(summary);
   if (input.error?.trim()) lines.push(copy.error(input.error.trim()));
   if (input.resultSessionId) lines.push(copy.separateConversation);
   if (handoffPrompt) lines.push(copy.handoffSent(nextStage?.title));

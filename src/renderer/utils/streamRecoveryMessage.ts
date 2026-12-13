@@ -11,7 +11,10 @@
 
 import type { Message, MessageMetadata, SessionStatus, StreamInterruptionReason, ToolCall } from '@shared/contract';
 import type { StreamRecoverySnapshot } from '@shared/contract/session';
-import { deriveStreamInterruptionReason } from './streamInterruptionPresentation';
+import {
+  deriveStreamInterruptionReason,
+  isPersistedStreamInterruptionMessage,
+} from './streamInterruptionPresentation';
 
 /** metadata 标记：这条 assistant 消息是从 streamSnapshot 回填的（非 DB 落库消息）。 */
 const STREAM_RECOVERY_META_KEY = 'streamRecovery';
@@ -149,6 +152,33 @@ export function getStreamRecoveryTurnEnd(messages: Message[], snapshot: StreamRe
   return nextUserIndex < 0 ? messages.length : nextUserIndex;
 }
 
+function stripSnapshotInterruptionMarker(content: string): string {
+  return content
+    .replace(/\[cancelled\]|\[approval-withdrawn\]|\[未完成\s*[—-]\s*切换会话中断\]|\[\s*(?:连接中断|生成中断)\s*[—-]\s*部分回答已保留\s*\]/giu, '')
+    .trim();
+}
+
+function hasPersistedInterruptedSnapshotTurn(
+  turnPrefix: Message[],
+  snapshot: StreamRecoverySnapshot,
+): boolean {
+  const snapshotBody = stripSnapshotInterruptionMarker(snapshot.content);
+  for (let index = turnPrefix.length - 1; index >= 0; index -= 1) {
+    const message = turnPrefix[index];
+    if (message.role === 'user') break;
+    if (isStreamRecoveryMessage(message) || !isPersistedStreamInterruptionMessage(message)) continue;
+    const messageTurnId = message.metadata?.correlation?.turnId?.trim();
+    if (messageTurnId) {
+      if (messageTurnId === snapshot.turnId) return true;
+      continue;
+    }
+    if (snapshotBody && stripSnapshotInterruptionMarker(message.content) === snapshotBody) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function mergeStreamSnapshotIntoMessages(
   messages: Message[],
   snapshot: StreamRecoverySnapshot | null | undefined,
@@ -156,19 +186,22 @@ export function mergeStreamSnapshotIntoMessages(
 ): Message[] {
   if (!snapshot || snapshot.isFinal) return messages;
   if (messages.some((message) => message.id === snapshot.turnId)) return messages;
-  const hasPartial =
-    Boolean(snapshot.content.trim() || snapshot.reasoning.trim()) ||
-    snapshot.toolCalls.some((toolCall) => Boolean(toolCall.name));
+  const hasToolCalls = snapshot.toolCalls.some((toolCall) => Boolean(toolCall.name));
+  const hasPartial = Boolean(snapshot.content.trim() || snapshot.reasoning.trim()) || hasToolCalls;
   if (!hasPartial) return messages;
   const turnEnd = getStreamRecoveryTurnEnd(messages, snapshot);
   const turnPrefix = messages.slice(0, turnEnd);
+  const persistedInterruptedTurn = hasPersistedInterruptedSnapshotTurn(turnPrefix, snapshot);
+  // 续跑起跑后（isSessionActive=true）在新 turn 落首包快照前，磁盘快照仍指向上一次已落库的
+  // 停止 turn；无未决工具时其正文已在落库停止行里，再按活跃快照回填会造出第二份半截正文。
+  if (isSessionActive && persistedInterruptedTurn && !hasToolCalls) return messages;
   return [
     ...turnPrefix,
     buildStreamRecoveryMessage(
       snapshot,
       // A resumed run can inherit its previous stop cause. An explicit restart
-      // still settles the snapshot even when the loaded session is running.
-      isSessionActive && snapshot.interruptionReason !== 'app-restart'
+      // or an already-persisted interrupted turn still settles the snapshot.
+      isSessionActive && !persistedInterruptedTurn && snapshot.interruptionReason !== 'app-restart'
         ? null
         : snapshot.interruptionReason ?? deriveStreamInterruptionReason(turnPrefix, snapshot.turnId),
     ),

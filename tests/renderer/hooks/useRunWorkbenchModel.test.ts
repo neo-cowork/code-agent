@@ -1,3 +1,4 @@
+import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../src/shared/constants';
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
@@ -134,6 +135,15 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it.each(['zh', 'en'] as const)('localizes a declined task in the current UI language (%s)', (language) => {
+    const task = makeLedgerTask({
+      status: 'cancelled', source: 'session_command_center',
+      summary: formatSessionTaskUserDenied(language === 'zh' ? 'en' : 'zh'),
+    });
+    const [row] = buildLedgerTaskRecords([task], 'session-1', language);
+    expect(row.resumeHint).toBe(formatSessionTaskUserDenied(language));
+  });
+
   it('projects a parked browser as user action in tasks and members, then displays claim or failure', () => {
     const task = makeLedgerTask({
       id: 'portal', source: 'session_command_center', sessionId: 'session-1', title: 'Check purchase orders',

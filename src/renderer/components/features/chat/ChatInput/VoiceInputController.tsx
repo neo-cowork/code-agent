@@ -27,6 +27,7 @@ export const VoiceInputController: FC<VoiceInputControllerProps> = ({
     voice.isEnabled,
     voice.isSupported,
     voice.lastResult,
+    voice.missingComponent,
     voice.partialText,
     voice.retry,
     voice.settings,

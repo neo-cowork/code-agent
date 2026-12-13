@@ -201,7 +201,7 @@ describe('DecisionSlot', () => {
     // 高危命令卡默认展开，不再需要点开。
     expect(screen.queryByRole('button', { name: '更多选项与详情' })).toBeNull();
     expect(screen.getByTestId('permission-card-details-scroll').className).toContain('overflow-y-auto');
-    expect(screen.getByTestId('permission-card-face').textContent).toContain('暂不');
+    expect(screen.getByTestId('permission-card-face').textContent).toContain('不允许');
     expect(screen.queryByTestId('permission-card-actions')).toBeNull();
     expect(screen.getByTestId('permission-card').className).not.toContain('px-4');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain(
@@ -264,7 +264,7 @@ describe('DecisionSlot', () => {
     storeState.pendingPermissionSessionId = 'session-current';
     const view = render(<DecisionSlot />);
 
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^暂不$/ }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^不允许$/ }));
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(invoke).not.toHaveBeenCalled();
 

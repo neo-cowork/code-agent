@@ -176,12 +176,13 @@ export const CodeBlock = memo(function CodeBlock({
   const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now();
-  const config = languageConfig[language] || { color: 'text-zinc-400', name: language || 'code' };
+  const isPlainText = ['', 'text', 'plain', 'plaintext'].includes(language.trim().toLowerCase());
+  const config = languageConfig[language] || { color: 'text-zinc-400', name: language };
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length > 3;
   const isLong = lines.length > collapseLines;
   const [copied, setCopied] = useState(false);
-  const [wrapLines, setWrapLines] = useState(false);
+  const [wrapLines, setWrapLines] = useState(isPlainText);
   const [collapsed, setCollapsed] = useState(() => isLong && !isStreaming);
 
   // 仅在初次 mount 时按长度折叠（见上方 useState 初始化），不再在流式过程中
@@ -220,9 +221,11 @@ export const CodeBlock = memo(function CodeBlock({
       <div className="flex items-center justify-between px-4 py-2 bg-zinc-800 border-b border-zinc-700">
         <div className="flex items-center gap-2">
           <Code2 className={`w-3.5 h-3.5 ${config.color}`} />
-          <span className={`text-xs font-medium ${config.color}`}>
-            {config.name}
-          </span>
+          {!isPlainText && (
+            <span className={`text-xs font-medium ${config.color}`}>
+              {config.name}
+            </span>
+          )}
           <span className="text-xs text-zinc-600">
             {interpolatePlural(t.codeBlock.lineCount, lines.length)}
           </span>
@@ -280,7 +283,7 @@ export const CodeBlock = memo(function CodeBlock({
             }
           >
             <LazyShikiCodeBlock
-              className="scrollbar-hidden"
+              className="scrollbar-hidden overflow-x-auto"
               language={language || 'text'}
               showLineNumbers={showLineNumbers}
               customStyle={codeBlockStyle}

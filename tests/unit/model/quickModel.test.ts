@@ -363,7 +363,27 @@ describe('thinking 模型回落时自动关闭思考', () => {
     });
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body.thinking).toEqual({ type: 'disabled' });
+    expect(body.reasoning_effort).toBe('none');
     expect(body.max_tokens).toBe(768);
+  });
+
+  it('neohorse-1.5-flash-preview 在常规 quickTask（如并行度判断/标题生成）同样附带 reasoning_effort:none 且保留默认温度', async () => {
+    mockConfig({
+      fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      keys: { xiaomi: 'xk' },
+      providers: { xiaomi: { enabled: true } },
+    });
+    const fetchMock = mockFetchOnce('{"shouldParallel":false,"confidence":0.9}');
+
+    await expect(quickTask('判断任务并行性', 500)).resolves.toMatchObject({
+      success: true,
+      provider: 'xiaomi',
+      model: 'neohorse-1.5-flash-preview',
+    });
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.thinking).toEqual({ type: 'disabled' });
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.temperature).toBe(0.1);
   });
 
   it('passes the caller abort signal through to fetch', async () => {

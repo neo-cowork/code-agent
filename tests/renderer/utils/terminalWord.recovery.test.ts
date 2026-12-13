@@ -8,7 +8,7 @@ import {
   resolveRunTerminalKey,
 } from '../../../src/renderer/utils/terminalWord';
 
-type Step = { name: string; arguments: Record<string, unknown>; success: boolean; pending?: boolean; streaming?: boolean };
+type Step = { metadata?: Record<string, unknown>; name: string; arguments: Record<string, unknown>; success: boolean; pending?: boolean; streaming?: boolean };
 const read = (path: string, success: boolean): Step => ({ name: 'Read', arguments: { file_path: path }, success });
 const bash = (command: string, success: boolean): Step => ({ name: 'Bash', arguments: { command }, success });
 
@@ -50,7 +50,7 @@ function project(steps: Step[]) {
       nodes: steps.map((step, index) => ({
         id: `node-${index}`, type: 'tool_call', content: '', timestamp: 100 + index,
         toolCall: {
-          id: `call-${index}`, name: step.name, args: step.arguments, success: step.success,
+          id: `call-${index}`, name: step.name, args: step.arguments, success: step.success, metadata: step.metadata,
           result: step.pending ? undefined : 'finished', _streaming: step.streaming,
         },
       })),
@@ -344,5 +344,34 @@ describe('extensionless file targets recovered by a delegate_task prompt', () =>
     const calls = [failedRead({ file_path: 'Makefile' }), failedRead({ file_path: 'a.pdf' })];
     expect(run([...calls, delegate('Read Makefile')], [task()])).toBe('completed-with-warnings');
     expect(run([...calls, delegate('Read Makefile and a.pdf')], [task()])).toBe('completed');
+  });
+});
+
+const deniedRead = { name: 'mcp__memory-kv__kv_get', arguments: { key: 'weekly-report-draft' }, success: false, metadata: { denialSource: 'user' } };
+const deniedCommand = { ...bash('wc -l meeting-notes.md', false), metadata: { hostReason: { code: 'PERMISSION_DENIED_BY_USER', modelText: 'Denied' } } };
+const error = bash('npm test', false);
+
+describe('user denial after recovery', () => {
+  const cases: { name: string; steps: Step[]; expected: string }[] = [
+    { name: 'memory-kv', steps: [deniedRead], expected: 'failed-approval-denied' },
+    { name: 'Bash', steps: [deniedCommand], expected: 'failed-approval-denied' },
+    { name: 'skipped after denial', steps: [{ ...error, metadata: { skipped: true, hostReason: {
+      code: 'PERMISSION_SKIPPED_AFTER_USER_DENIAL', modelText: 'Skipped',
+    } } }], expected: 'failed-approval-denied' },
+    { name: 'tool error', steps: [error], expected: 'failed-tool' },
+    { name: 'mixed failure', steps: [deniedRead, error], expected: 'failed-tool' },
+    { name: 'only denial left', steps: [error, { ...error, success: true }, deniedRead], expected: 'failed-approval-denied' },
+    { name: 'retried denial', steps: [deniedCommand, bash('wc -l meeting-notes.md', true)], expected: 'completed' },
+  ];
+  it.each(cases)('$name', ({ steps, expected }) => {
+    expect(resolveRunTerminalKey(project(steps))).toBe(expected);
+    const calls = steps.map(({ name, arguments: args, success, metadata }, i) => ({
+      id: String(i), name, arguments: args, result: { success, metadata },
+    }));
+    const toolCalls = calls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
+    const toolResults = calls.map(({ id, result }) => ({ toolCallId: id, ...result }));
+    for (const toolStepOutcome of [countToolSteps([{ toolCalls: calls }]), countToolSteps([{ toolCalls }, { toolResults }])]) {
+      expect(resolveBackgroundTerminalKey({ status: 'completed' }, { toolStepOutcome })).toBe(expected);
+    }
   });
 });
