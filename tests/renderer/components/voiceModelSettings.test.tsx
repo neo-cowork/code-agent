@@ -610,7 +610,10 @@ describe('自定义 Provider 表单', () => {
       return Promise.resolve(undefined);
     });
   });
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    i18nState.language = 'zh';
+  });
 
   it('打开添加 Provider 面板并渲染所有字段', async () => {
     render(<VoiceModelSettings />);
@@ -623,6 +626,34 @@ describe('自定义 Provider 表单', () => {
     expect(screen.getByTestId('voice-add-provider-model')).toBeTruthy();
     expect(screen.getByTestId('voice-add-provider-voices')).toBeTruthy();
     expect(screen.getByTestId('voice-add-provider-rate')).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('%s 添加服务时显示本地化校验和连接错误', async (language) => {
+    i18nState.language = language;
+    const copy = (language === 'zh' ? zh : en).voice.settings;
+    render(<VoiceModelSettings />);
+    fireEvent.click(await screen.findByTestId('voice-add-provider'));
+    const test = screen.getByTestId('voice-add-provider-test');
+    fireEvent.click(test);
+    expect(screen.getByTestId('voice-add-provider-test-hint').textContent).toBe(copy.customProviderValidationRequired);
+    expect(invokeDomainMock.mock.calls.some(([, action]) => action === 'test_realtime_voice_provider')).toBe(false);
+    for (const [field, value] of Object.entries({
+      name: 'Acme', endpoint: 'wss://voice.example.com', key: 'example', model: 'acme', voices: 'ada',
+    })) {
+      fireEvent.change(screen.getByTestId(`voice-add-provider-${field}`), { target: { value } });
+    }
+    invokeDomainMock.mockResolvedValueOnce({ success: false, error: 'Realtime Provider endpoint' });
+    fireEvent.click(test);
+    await screen.findByText(copy.customProviderTestHintFailed);
+    expect(screen.getByTestId('voice-add-provider-panel').textContent).not.toContain('Realtime Provider endpoint');
+    const save = screen.getByTestId('voice-add-provider-save') as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(test);
+    await screen.findByText(copy.customProviderTestSuccess);
+    invokeDomainMock.mockRejectedValueOnce(new Error('Provider save failed'));
+    fireEvent.click(save);
+    await screen.findByText(copy.customProviderSaveFailed);
+    expect(save.disabled).toBe(true);
   });
 
   it('选择「需代码适配」路径后保存按钮禁用并显示说明', async () => {
