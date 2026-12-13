@@ -170,8 +170,13 @@ describe('ProjectSettingsDialog', () => {
     expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
     expect(mocks.dialogOpen).not.toHaveBeenCalled();
+    mocks.updateProject.mockRejectedValueOnce({ code: 'PROJECT_UPDATE_FOLDER_TRUST' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
     fireEvent.click(row.getByRole('button', { name: 'Remove' }));
     await screen.findByText(en.sidebarProject.settings.primaryRequired);
+    expect(screen.queryByRole('alert')).toBeNull();
+    mocks.updateProject.mockClear();
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
     fireEvent.change(path, { target: { value: '/repo/new' } });
     fireEvent.click(add);
@@ -193,6 +198,20 @@ describe('ProjectSettingsDialog', () => {
     fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
     await saveReplacement(path);
     expect(mocks.dialogOpen).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original home prefix when editing a folded path on web', async () => {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValueOnce({
+      ...base, sources: [{ ...base.sources[0], path: '/home/example/main', trustState: 'blocked' }],
+    });
+    const row = await blockedRow(true);
+    fireEvent.click(row.getByRole('button', { name: 'Re-select folder' }));
+    const input = row.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('~/main');
+    fireEvent.change(input, { target: { value: '~/new' } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    await saveReplacement('/home/example/new');
   });
 
   it('renders English copy and adds an Additional Source as read-only by default', async () => {

@@ -114,7 +114,14 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         if (!target && usesManualSourcePath) addPathInput.current?.focus();
         return;
       }
-      const path = target && selected === foldHomePrefixForDisplay(target.path) ? target.path : selected;
+      // The editable home shorthand belongs to this row, not the server process.
+      let path = selected;
+      if (usesManualSourcePath && target) {
+        const displayed = foldHomePrefixForDisplay(target.path);
+        if (displayed !== target.path && /^~[\\/]/.test(selected)) {
+          path = target.path.slice(0, target.path.length - displayed.length + 1) + selected.slice(1);
+        }
+      }
       await ipcService.invokeDomain(IPC_DOMAINS.FOLDER_TRUST, 'set', {
         workingDirectory: path,
         state: 'trusted',
@@ -138,7 +145,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         setSourcePath('');
       }
     } catch {
-      setError(copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST);
+      setError(target ? copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST : copy.saveErrors.fallback);
     }
   };
 
@@ -185,6 +192,8 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       setConfirmedDirtySourceIds((current) => [...new Set([...current, sourceId])]);
     }
     setSources((current) => current.filter((entry) => entry !== source));
+    setError(null);
+    if (replacement?.id === sourceId) setReplacement(null);
   };
 
   const setPrimary = (index: number): void => {
