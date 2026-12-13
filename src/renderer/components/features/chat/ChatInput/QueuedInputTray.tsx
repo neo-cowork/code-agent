@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import type { QueuedInput } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
@@ -12,6 +12,7 @@ interface QueuedInputTrayProps {
   sessionId: string | null;
   revision: number;
   editingId: string | null;
+  onEditingGone?: (reason: 'withdrawn' | 'gone') => void;
   onEdit: (input: QueuedInput) => void;
 }
 
@@ -23,6 +24,7 @@ export function QueuedInputTray({
   sessionId,
   revision,
   editingId,
+  onEditingGone,
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
@@ -31,17 +33,33 @@ export function QueuedInputTray({
   const [items, setItems] = useState<QueuedInput[]>([]);
   const [collapsed, setCollapsed] = useState(false);
 
+  // A list request can finish after a withdrawal, a new edit or a session switch.
+  const edit = useRef({ editingId, onEditingGone });
+  const listRevision = useRef(0);
+  useLayoutEffect(() => {
+    edit.current = { editingId, onEditingGone };
+  }, [editingId, onEditingGone]);
+  useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
+
   const refresh = useCallback(async () => {
     if (!sessionId) {
       setItems([]);
       return;
     }
+    const request = ++listRevision.current;
     const listed = await ipcService.invokeDomain<QueuedInput[]>(
       IPC_DOMAINS.QUEUED_INPUT,
       'list',
       { sessionId },
     );
-    setItems(activeItems(listed));
+    if (request !== listRevision.current) return;
+    const active = activeItems(listed);
+    setItems(active);
+    const current = edit.current;
+    if (current.editingId && !active.some(item => item.id === current.editingId)) {
+      current.editingId = null;
+      current.onEditingGone?.('gone');
+    }
   }, [sessionId]);
 
   useEffect(() => {
@@ -62,11 +80,16 @@ export function QueuedInputTray({
   }, [refresh, sessionId]);
 
   const runAction = useCallback(async (action: 'retract' | 'sendNow', id: string) => {
+    if (action === 'retract' && id === edit.current.editingId) {
+      edit.current.editingId = null;
+      edit.current.onEditingGone?.('withdrawn');
+    }
+    const request = ++listRevision.current;
     setItems((current) => current.filter((item) => item.id !== id));
     try {
       await ipcService.invokeDomain(IPC_DOMAINS.QUEUED_INPUT, action, { id });
     } finally {
-      await refresh();
+      if (request === listRevision.current) await refresh();
     }
   }, [refresh]);
 
