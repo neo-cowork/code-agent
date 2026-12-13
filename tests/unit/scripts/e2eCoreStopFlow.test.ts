@@ -20,12 +20,13 @@ vi.mock('../../../scripts/e2e-core/ui', () => ({
   openFolderSession: vi.fn(async () => 'session-f09'),
   sendMessage: sendMessageMock,
   sleep: vi.fn(async () => undefined),
-  waitFor: async (what: string, check: () => Promise<boolean>) => {
+  waitFor: vi.fn(async (what: string, check: () => Promise<boolean>) => {
     for (let i = 0; i < 5; i++) if (await check().catch(() => false)) return;
     throw new Error(`等待超时：${what}`);
-  },
+  }),
 }));
 
+import { waitFor } from '../../../scripts/e2e-core/ui';
 import { f09 } from '../../../scripts/e2e-core/stopFlow';
 
 const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -130,6 +131,32 @@ describe('e2e-core F09 stopFlow', () => {
     env.sessionIds = [];
     await expect(f09.steps[0].run(env)).rejects.toThrow(/助手有可见正文/);
     expect(env.scratch.visibleOutput).toBeUndefined();
+  });
+
+  it('waits through a slow first minute for a visible handoff before checking cancellation', async () => {
+    const ui = await vi.importActual<typeof import('../../../scripts/e2e-core/ui')>('../../../scripts/e2e-core/ui');
+    vi.mocked(waitFor).mockImplementationOnce(ui.waitFor);
+    const env = createEnv();
+    env.sessionIds = [];
+    document.body.innerHTML = STOP_HTML + turn(PLACEHOLDER_NODE);
+    vi.useFakeTimers();
+    try {
+      const ready = f09.steps[0].run(env).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(env.scratch).toEqual({});
+      document.body.innerHTML = STOP_HTML + turn(
+        bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], true), delegationRow('正在派出后台任务'),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await ready).toBeUndefined();
+      expect(env.scratch.delegationTurnId).toBe('t1');
+      expect(env.scratch.visibleOutput).toBeUndefined();
+      document.body.innerHTML = COMPOSER_HTML + turn(cancelledRow);
+      await f09.steps[2].run(env);
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('step 1 approves a pending card and records the visible body text without the sr-only 正在生成 marker', async () => {
