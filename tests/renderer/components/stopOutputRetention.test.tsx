@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import type { Message, StreamRecoverySnapshot } from '../../../src/shared/contract';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
+import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
+import { outcomeWordsZh } from '../../../src/renderer/i18n/outcomeWords';
+
+const user: Message = { id: 'u', role: 'user', content: '抓四个页面做汇总', timestamp: 1 };
+const sentence = '我先把四个页面依次抓下来，再逐页总结。';
+const cancelled = outcomeWordsZh.outcomeWords['cancelled-by-user'].timeline.label;
+afterEach(cleanup);
+
+function snapshot(name: string, content: string): StreamRecoverySnapshot {
+  return {
+    sessionId: 's', turnId: 't', content, reasoning: '', timestamp: 3,
+    toolCalls: [{ id: 'call', name, arguments: '' }],
+    estimatedTokens: 0, isFinal: false, streamStatus: 'incomplete', stableForExecution: false,
+    incompleteToolCallIds: ['call'], interruptionReason: 'user',
+  };
+}
+
+function stopped(messages: Message[], recovery: StreamRecoverySnapshot, live: boolean) {
+  const row: Message = {
+    id: 'db', role: 'assistant', timestamp: 4,
+    content: recovery.content + (recovery.content ? '\n\n' : '') + '[cancelled]',
+    metadata: { correlation: { turnId: recovery.turnId } },
+  };
+  const loaded = mergeStreamSnapshotIntoMessages([...messages, row], recovery);
+  const draft: Message = {
+    ...row, id: recovery.turnId,
+    toolCalls: recovery.toolCalls.map(({ id, name }) => ({ id, name, arguments: {}, _streaming: true })),
+  };
+  const source = live ? mergeSnapshotWithLiveTail(loaded, [...messages, draft]).messages : loaded;
+  render(<TurnCard turn={projectTurns(source, 's', false).turns[0]} sessionId="s" isLastTurn />);
+}
+
+it.each([true, false])('keeps one sentence beside cancelled Bash after Stop (live=%s)', async (live) => {
+  await act(async () => stopped([user], snapshot('Bash', '\n\n' + sentence + '\n\n'), live));
+  expect(document.body.textContent?.split(sentence)).toHaveLength(2);
+  expect(document.body.textContent).not.toContain('[cancelled]');
+  expect(screen.getByTestId('tool-call-row-Bash').textContent).toContain(cancelled);
+});
+
+it.each([true, false])('keeps cancelled delegate_task outside folded ListDirectory (live=%s)', async (live) => {
+  await act(async () => stopped([user, {
+    id: 'listing', role: 'assistant', timestamp: 2, content: '',
+    toolCalls: [{ id: 'list', name: 'ListDirectory', arguments: { path: '.' },
+      result: { toolCallId: 'list', success: true, output: '(empty page)\n\nnextOffset: null' } }],
+  }], snapshot('delegate_task', ''), live));
+  const row = screen.getByTestId('tool-call-row-delegate_task');
+  expect(row.textContent).toContain(cancelled);
+  expect(screen.queryByTestId('tool-call-row-ListDirectory')).toBeNull();
+  const group = screen.getByTestId('tool-group-head-label');
+  expect(group.textContent).toContain('查看了当前工作目录');
+  expect(group.closest('button')?.getAttribute('aria-expanded')).toBe('false');
+  expect(group.closest('button')?.parentElement?.contains(row)).toBe(false);
+});

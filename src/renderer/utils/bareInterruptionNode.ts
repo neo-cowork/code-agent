@@ -35,8 +35,8 @@ function hasStreamRecoveryInSameTurn(
   return all.slice(turnStart, turnEnd).some((message) => {
     const recoveryTurnId = message.metadata?.streamRecovery?.turnId;
     if (!isStreamRecoveryMessage(message)) return false;
-    // 刷新时可能同时读到同一次 Stop 的落库正文和纯文本快照。没有工具行时，正文用落库版本。
-    if (stoppedTurnId && recoveryTurnId === stoppedTurnId && !message.toolCalls?.length) return false;
+    // 同一次 Stop 的快照只负责中断工具行，正文由落库行承载。
+    if (stoppedTurnId && recoveryTurnId === stoppedTurnId) return false;
     return reason !== 'stream-break' || Boolean(message.content?.trim() || message.toolCalls?.length);
   });
 }

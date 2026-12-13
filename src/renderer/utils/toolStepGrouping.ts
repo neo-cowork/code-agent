@@ -6,6 +6,7 @@
 import type { TraceNode } from '@shared/contract/trace';
 import type { Language } from '../i18n';
 import { turnDurationCopy } from '../i18n/turnDuration';
+import { isDelegationTool } from './agentActivity';
 import { foldTurnSessionTaskStatus } from './foldSessionTaskStatus';
 
 // Edit/Write 由 TurnDiffSummary 独立渲染，不进 step label
@@ -83,7 +84,11 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
       continue;
     }
     if (node.type === 'tool_call' && node.toolCall && !isDiffOwnedToolNode(node)) {
+      // Stop 后保留派发行，不能把它收进前后步骤的折叠组。
+      const standalone = node.metadata?.streamInterruptionReason === 'user' && isDelegationTool(node.toolCall.name);
+      if (standalone) flush();
       buffer.push(node);
+      if (standalone) flush();
     } else if (isHoistedTimelineNode(node)) {
       // 横幅保留在原 turn 的固定槽，不打断相邻工具聚合。
       result.push({ kind: 'node', node });
