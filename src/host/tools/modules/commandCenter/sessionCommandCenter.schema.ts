@@ -21,7 +21,7 @@ export const delegateTaskSchema: ToolSchema = {
       lane_key: { type: 'string', description: '同一目标沿用此键' },
       submission_key: { type: 'string', description: '同轮派发重试复用原键' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },
-      confirm_before_run: { type: 'boolean', description: '用户明确要求执行前先批准或确认时传 true，逐次弹审批卡，否则省略。' },
+      confirm_before_run: { type: 'boolean', description: '用户明确要求执行前先批准或确认时传 true，逐次等待批准，否则省略。' },
       queue_when_full: { type: 'boolean', description: '只有用户明确回复要排队后才传 true，否则不传。' },
     },
     required: ['title', 'short_name', 'lane_key', 'submission_key', 'prompt'],

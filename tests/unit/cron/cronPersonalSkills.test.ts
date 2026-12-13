@@ -37,6 +37,36 @@ describe('cron personal skill selection', () => {
     expect(build(optedIn)).toContain('【当前时间】');
   });
 
+  it.each([
+    {
+      prompt: '汇总微信聊天',
+      prefix: '本任务已允许使用这些个人技能：wechat-local-query。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。',
+      gist: '每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。',
+      prohibition: '严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。',
+      defaultRule: '未读取：微信/IM',
+    },
+    {
+      prompt: 'Summarize my unread WeChat messages.',
+      prefix: "This task is allowed to use these personal skills: wechat-local-query. When a skill's description matches a source the task needs, use that skill first to read the source. Its commands still require user approval. Do not claim to have read the source without approval.",
+      gist: 'write only a one-sentence matter gist per item',
+      prohibition: 'Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.',
+      defaultRule: 'Not read: WeChat/IM',
+    },
+  ])('adds the approval and privacy instructions only when opted in ($prompt)', ({ prompt, prefix, gist, prohibition, defaultRule }) => {
+    const build = (ids?: string[]) => buildCronAgentPrompt(prompt, undefined, true,
+      new Date('2026-11-10T08:00:00Z'), undefined, 'Something changes', 'UTC', ids);
+    const optedInLine = build(optedIn).split('\n').find((line) => line.startsWith(prefix));
+    expect(optedInLine).toContain(gist);
+    expect(optedInLine).toContain(prohibition);
+    for (const tag of ['<cron_summary>', '<cron_snapshot>', '<cron_alert>']) {
+      expect(optedInLine).toContain(tag);
+    }
+    const defaultLine = build().split('\n').find((line) => line.includes(defaultRule));
+    expect(defaultLine).toBeDefined();
+    expect(build(optedIn).replace(optedInLine!, defaultLine!)).toBe(build());
+    expect(build(['../invalid'])).toBe(build());
+  });
+
   it('survives job → draft → saved job and clearing; new drafts have no consent', () => {
     const draft = createDefaultCronJobDraft();
     expect(draft.agentAllowedPersonalSkillIds).toEqual([]);

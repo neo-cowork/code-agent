@@ -59,12 +59,7 @@ function makeHealthSummary(overrides: Partial<ArtifactPreviewHealthSummary> = {}
     findings: [],
     failures: [],
     checks: ['artifact preview health passed'],
-    diagnostics: {
-      title: 'fixture',
-      consoleErrors: [],
-      pageErrors: [],
-      viewports: [],
-    },
+    diagnostics: { title: 'fixture', consoleErrors: [], pageErrors: [], viewports: [] },
     route: 'self-started-chrome',
     ...overrides,
   };
@@ -104,41 +99,17 @@ function makeHarness(filePath: string, toolName = 'Write') {
   return { contextAssembly, runFinalizer, toolCall, toolResult };
 }
 
-async function runHook(options: {
-  ctx?: RuntimeContext;
-  filePath: string;
-  toolName?: string;
-}) {
-  const ctx = options.ctx ?? makeCtx();
-  const harness = makeHarness(options.filePath, options.toolName);
-  await maybeRunWebDeliverablePreviewRepair({
-    ctx,
-    contextAssembly: harness.contextAssembly,
-    runFinalizer: harness.runFinalizer,
-    toolCall: harness.toolCall,
-    absolutePath: options.filePath,
-    toolResult: harness.toolResult,
-    healthRunner: previewRepairState.healthRunner,
-  });
+type HookOptions = { ctx?: RuntimeContext; filePath: string; toolName?: string };
+
+async function runHook({ ctx = makeCtx(), filePath, toolName }: HookOptions) {
+  const harness = makeHarness(filePath, toolName);
+  await maybeRunWebDeliverablePreviewRepair({ ctx, ...harness, absolutePath: filePath, healthRunner: previewRepairState.healthRunner });
   return { ctx, ...harness };
 }
 
-async function runLifecycle(options: {
-  ctx?: RuntimeContext;
-  filePath: string;
-  toolName?: string;
-}) {
-  const ctx = options.ctx ?? makeCtx();
-  const harness = makeHarness(options.filePath, options.toolName);
-  await handleModifiedArtifactValidation({
-    ctx,
-    contextAssembly: harness.contextAssembly,
-    runFinalizer: harness.runFinalizer,
-    toolCall: harness.toolCall,
-    normalizedSuccess: true,
-    toolResult: harness.toolResult,
-    artifactRepairRollbackSnapshot: null,
-  });
+async function runLifecycle({ ctx = makeCtx(), filePath, toolName }: HookOptions) {
+  const harness = makeHarness(filePath, toolName);
+  await handleModifiedArtifactValidation({ ctx, ...harness, normalizedSuccess: true, artifactRepairRollbackSnapshot: null });
   return { ctx, ...harness };
 }
 
@@ -167,10 +138,7 @@ describe('webDeliverablePreviewRepair module', () => {
     const { runFinalizer, contextAssembly, toolResult } = await runHook({ filePath: '/tmp/page-a.html' });
 
     expect(previewRepairState.healthRunner).toHaveBeenCalledTimes(1);
-    expect(runFinalizer.emitTaskProgress).toHaveBeenCalledWith(
-      'tool_running',
-      expect.stringContaining('2'),
-    );
+    expect(runFinalizer.emitTaskProgress).toHaveBeenCalledWith('tool_running', expect.stringContaining('2'));
     expect(contextAssembly.injectSystemMessage).toHaveBeenCalledTimes(1);
     const [injected, source] = (contextAssembly.injectSystemMessage as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(injected).toContain('<design-preview-repair kind="web_deliverable">');
@@ -241,11 +209,25 @@ describe('webDeliverablePreviewRepair module', () => {
     expect(third.toolResult.metadata).toBeUndefined();
   });
 
-  it('is byte-identical when the page passes: no events, no injection, no metadata', async () => {
+  it.each([true, false])('records the checked buttons on the Write receipt (responded=%s)', async (responded) => {
+    const health = responded ? makeHealthSummary() : findingsSummary('button_no_response');
+    health.diagnostics!.buttonClick = {
+      checked: true, results: [{ label: 'Start', checked: true, responded, skipped: false }], notReached: 0,
+    };
+    previewRepairState.healthRunner.mockResolvedValueOnce(health);
+    const { toolResult, contextAssembly, runFinalizer } = await runHook({ filePath: '/tmp/buttons.html' });
+    expect(toolResult.output).toBe(`created\nHost self-check (headless browser): clicked 1 of 1 visible buttons; ${+responded} responded, ${+!responded} did not; page errors: 0.`);
+    expect(toolResult.metadata?.hostSelfCheck).toEqual({ clicked: 1, responded: +responded, dead: +!responded, skipped: 0, notReached: 0 });
+    expect(contextAssembly.injectSystemMessage).toHaveBeenCalledTimes(responded ? 0 : 1);
+    expect(runFinalizer.emitTaskProgress).toHaveBeenCalledTimes(responded ? 0 : 1);
+  });
+
+  it('is byte-identical when the button-less page passes: no events, no injection, no metadata', async () => {
     previewRepairState.healthRunner.mockResolvedValue(makeHealthSummary());
 
     const { runFinalizer, contextAssembly, toolResult } = await runHook({ filePath: '/tmp/page-e.html' });
 
+    expect(toolResult.output).toBe('created');
     expect(previewRepairState.healthRunner).toHaveBeenCalledTimes(1);
     expect(runFinalizer.emitTaskProgress).not.toHaveBeenCalled();
     expect(contextAssembly.injectSystemMessage).not.toHaveBeenCalled();
@@ -346,10 +328,7 @@ describe('toolArtifactValidationLifecycle wiring', () => {
 
     expect(gameValidatorState.validateGameArtifact).toHaveBeenCalledTimes(1);
     expect(previewRepairState.healthRunner).toHaveBeenCalledTimes(1);
-    expect(runFinalizer.emitTaskProgress).toHaveBeenCalledWith(
-      'tool_running',
-      expect.stringContaining('3'),
-    );
+    expect(runFinalizer.emitTaskProgress).toHaveBeenCalledWith('tool_running', expect.stringContaining('3'));
     expect(contextAssembly.injectSystemMessage).toHaveBeenCalledTimes(1);
     expect(toolResult.metadata).toMatchObject({
       designPreviewRepair: { stage: 'repair-instructed' },
