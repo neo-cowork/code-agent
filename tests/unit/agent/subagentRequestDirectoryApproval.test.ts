@@ -92,7 +92,13 @@ it.each(['read_only', 'read_write'])('asks once for folder access from a detache
   expect(requests.map(req => req.type)).toEqual(['directory_access']);
   expect(requests[0]).toMatchObject({ tool, details: { path, requestedAccess: access } });
 
-  state.request = { ...requests[0], id: 'folder-request' };
+  expectFolderCard(requests[0], access);
+  // Replay the same module request with only the permission-level type changed.
+  expectFolderCard({ ...requests[0], type: 'file_write' }, access);
+});
+
+function expectFolderCard(request: SubagentPermissionRequest, access: string) {
+  state.request = { ...request, id: 'folder-request' };
   for (const language of ['zh', 'en'] as const) {
     state.language = language;
     const card = render(createElement(PermissionCard));
@@ -105,4 +111,15 @@ it.each(['read_only', 'read_write'])('asks once for folder access from a detache
     expect(text).not.toMatch(/写入文件|将写入|可能覆盖现有内容|约|Write|overwrite/iu);
     card.unmount();
   }
+}
+
+it('does not present a generic executor pre-gate as a folder grant', () => {
+  state.language = 'zh';
+  state.request = {
+    id: 'pre-gate', tool: 'request_directory', type: 'file_write',
+    details: { path: '/Downloads', access: 'read_write' },
+  };
+  const card = render(createElement(PermissionCard));
+  expect(card.container.textContent).not.toContain('允许访问这个文件夹？');
+  expect(card.container.textContent).toContain('Downloads');
 });
