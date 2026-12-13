@@ -319,6 +319,26 @@ describe('录音 → 转写主链路', () => {
     expect(view.result.current.error).toContain('ASR 挂了');
   });
 
+  it('本机缺语音模型：missingComponent 和 errorCode 一起留下，clearError 一起清掉', async () => {
+    ipc.transcribeSpeech.mockResolvedValue({
+      success: false,
+      error: 'Local transcription is not set up: speech model missing (ggml-large-v3-turbo.bin)',
+      code: 'NOT_INITIALIZED',
+      missingComponent: 'speech-model',
+      recoverable: true,
+    });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.isEnabled).toBe(true));
+    await recordAndStop(view);
+    expect(view.result.current.status).toBe('error');
+    expect(view.result.current.errorCode).toBe('NOT_INITIALIZED');
+    expect(view.result.current.missingComponent).toBe('speech-model');
+    expect(view.result.current.canRetry).toBe(true);
+    act(() => view.result.current.clearError());
+    expect(view.result.current.errorCode).toBeNull();
+    expect(view.result.current.missingComponent).toBeNull();
+  });
+
   it('转写服务不可用（返回 null）→ error', async () => {
     ipc.transcribeSpeech.mockResolvedValue(null);
     const view = renderHook(() => useVoiceInput());

@@ -81,7 +81,7 @@ describe('PermissionCard background delete card hides shortcut badges and keyboa
 
     const expandedText = card.textContent ?? '';
     expect(expandedText).not.toMatch(/y[：:]\s*(允许|allow)/i);
-    expect(expandedText).not.toMatch(/n[：:]\s*(暂不|not now)/i);
+    expect(expandedText).not.toMatch(/n[：:]\s*(不允许|don't allow)/i);
     expect(expandedText).not.toContain('recursive_delete_targeted');
     expect(expandedText).not.toContain('Recursive/forced deletion of a specific path');
     expect(expandedText).not.toContain('rm_exit');
