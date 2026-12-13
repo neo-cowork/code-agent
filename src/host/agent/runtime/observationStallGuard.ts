@@ -21,12 +21,21 @@ function observes(ctx: ReadContext, call: GuardToolCall): boolean {
 export class ObservationStallGuard {
   private readonly chains = new Map<string, Chain>();
   private sealedAt?: number;
+  private waiting?: 'first' | 'warned';
 
   constructor(private readonly now: () => number) {}
 
-  reset(): void {
+  reset(keepWatching = false): void {
+    this.waiting = keepWatching ? 'first' : undefined;
     this.chains.clear();
     this.sealedAt = undefined;
+  }
+
+  checkWaitFirst(ctx: ReadContext, calls: GuardToolCall[]): 'nudge' | 'finish' | undefined {
+    if (!this.waiting || !calls.some(call => observes(ctx, call))) return;
+    if (this.waiting === 'warned') return 'finish';
+    this.waiting = 'warned';
+    return 'nudge';
   }
 
   blocks(ctx: ReadContext, calls: GuardToolCall[]): boolean {

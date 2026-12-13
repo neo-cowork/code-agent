@@ -16,6 +16,7 @@ import {
   type GuardToolCall,
 } from './doomLoopGuard';
 import { ObservationStallGuard } from './observationStallGuard';
+import { activateForceFinalResponse } from './toolPreflightGuards';
 import { settleDoomLoopHandback } from './doomLoopHandback';
 import type { JevWarden, JevWardenStepInput } from './jevWarden';
 
@@ -50,14 +51,25 @@ export async function runToolStepGuardRails<TToolAction>(
     observation = new ObservationStallGuard(guard.now);
     observations.set(guard, observation);
   }
+  const blocked = observation.checkWaitFirst(ctx, args.toolCalls);
+  if (blocked) {
+    logger.warn('[ObservationStall] keep-watching: look blocked until a wait');
+    if (blocked === 'finish') {
+      logger.warn('[ObservationStall] keep-watching: second blocked look, forcing final reply');
+      activateForceFinalResponse(ctx, 'observation_stall');
+    } else {
+      inject('Wait first using sleep_until or the Browser wait action in a separate step. Do not look again until then.', 'stagnation-guard');
+    }
+    return { outcome: 'retry' };
+  }
   const stalled = observation.blocks(ctx, args.toolCalls);
   const doomCheck = stalled ? undefined : guard.recordStep(args.toolCalls);
   if (!doomCheck || doomCheck.level === 'doom-loop-abort') {
     const action = await settleDoomLoopHandback(ctx, guard, iterations, (text) => {
       inject(text, 'stagnation-guard');
     }, undefined, stalled ? 'observation_stall' : undefined);
-    observation.reset();
-    return { outcome: action === 'retry' ? 'retry' : 'abort' };
+    observation.reset(action === 'keep-watching');
+    return { outcome: action === 'stop' ? 'abort' : 'retry' };
   }
   const messagesBeforeTools = ctx.messages.length;
   const toolAction = await args.runTools(messagesBeforeTools);
