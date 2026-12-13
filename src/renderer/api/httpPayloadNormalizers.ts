@@ -1,6 +1,7 @@
 // HTTP 响应 JSON 的字段读取，以及抽取/转写端点结果的归一化（从 httpTransport 原样拆出，行为不变）：
 // 服务端返回体不可信，逐字段读、缺省补齐，渲染层拿到的始终是 CommandBridgeAPI 声明的结果形状。
 import type { ElectronAPI as CommandBridgeAPI } from '../../shared/ipc';
+import type { SpeechMissingComponent } from '../../shared/contract/speech';
 
 type ExtractPdfResult = Awaited<ReturnType<CommandBridgeAPI['extractPdfText']>>;
 type ExtractExcelTextResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelText']>>;
@@ -122,6 +123,13 @@ export function normalizeDocxHtmlResult(value: unknown): ExtractDocxHtmlResult {
   };
 }
 
+const SPEECH_MISSING_COMPONENTS: readonly SpeechMissingComponent[] = ['ffmpeg', 'transcription-program', 'speech-model'];
+
+function getSpeechMissingComponent(value: unknown): SpeechMissingComponent | undefined {
+  const field = getStringField(value, 'missingComponent');
+  return SPEECH_MISSING_COMPONENTS.find((component) => component === field);
+}
+
 export function normalizeTranscribeResult(value: unknown): TranscribeSpeechResult {
   if (!isRecord(value)) {
     return { success: false, error: 'HTTP transport: transcribe not available' };
@@ -132,6 +140,7 @@ export function normalizeTranscribeResult(value: unknown): TranscribeSpeechResul
     text: getStringField(value, 'text'),
     error: getStringField(value, 'error'),
     code: getStringField(value, 'code'),
+    missingComponent: getSpeechMissingComponent(value),
     recoverable: typeof value.recoverable === 'boolean' ? value.recoverable : undefined,
     hallucination: typeof value.hallucination === 'boolean' ? value.hallucination : undefined,
     engine: getStringField(value, 'engine') as TranscribeSpeechResult['engine'],
