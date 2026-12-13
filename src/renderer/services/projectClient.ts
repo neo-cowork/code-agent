@@ -143,8 +143,12 @@ export async function replaceMissingProjectFolder(projectId: string, path: strin
   try {
     added = await ipcService.invokeDomain<ProjectDetail>(IPC_DOMAINS.PROJECT, 'addSource', { projectId, revision, path });
   } catch (error) {
-    if (!(error instanceof DomainInvokeError)
-      || !['PROJECT_UPDATE_FOLDER_TRUST', 'PROJECT_UPDATE_PRIMARY_UNWRITABLE'].includes(error.code)) throw error;
+    if (!(error instanceof DomainInvokeError)) throw error;
+    // Folder trust resolves the retained primary with realpath before it
+    // can return a typed trust error for a deleted directory.
+    const missingPath = error.code === 'PROJECT_ERROR' && error.message.startsWith('ENOENT:');
+    if (!missingPath && error.code !== 'PROJECT_UPDATE_FOLDER_TRUST'
+      && error.code !== 'PROJECT_UPDATE_PRIMARY_UNWRITABLE') throw error;
     return updateProject({
       projectId, revision, name: project.name, description: project.description,
       sources: sources.map(source => source.id === old.id

@@ -155,7 +155,7 @@ describe('missing project folder', () => {
     expect(screen.getByTestId('sidebar-folder-missing')).toBeTruthy();
   });
 
-  it.each(['chain', 'atomic', 'failed'] as const)('replaces the missing primary via %s', async (mode) => {
+  it.each(['chain', 'atomic', 'missing', 'failed'] as const)('replaces the missing primary via %s', async (mode) => {
     const old = { id: 'old', role: 'primary', path: '/old', trustFailureKind: 'source_missing' };
     const next = { id: 'new', role: 'primary', path: '/reports' };
     const detail = (sourceRevision: number, sources: unknown[]) => ({ project: { name: 'Reports', sourceRevision }, sources });
@@ -166,6 +166,7 @@ describe('missing project folder', () => {
       if (action === 'detail') return detail(3, [old]);
       calls.push([action, payload]);
       if (action === 'addSource') {
+        if (mode === 'missing') throw new DomainInvokeError('PROJECT_ERROR', 'ENOENT: no such file or directory, realpath');
         if (mode === 'atomic') throw new DomainInvokeError('PROJECT_UPDATE_FOLDER_TRUST', 'Missing');
         return detail(5, [old, { ...next, role: 'additional' }]);
       }
@@ -184,7 +185,7 @@ describe('missing project folder', () => {
         .toEqual({ folderMissing: false, primaryPath: next.path });
     }
     expect(calls[0]).toEqual(['addSource', { projectId: 'p1', revision: 3, path: next.path }]);
-    expect(calls.slice(1)).toEqual(mode === 'atomic' ? [
+    expect(calls.slice(1)).toEqual(mode === 'atomic' || mode === 'missing' ? [
       ['updateProject', { projectId: 'p1', revision: 3, name: 'Reports', sources: [{ path: next.path, role: 'primary', access: 'read_write' }] }],
     ] : [
       ['setPrimarySource', { projectId: 'p1', revision: 5, sourceId: next.id }],
