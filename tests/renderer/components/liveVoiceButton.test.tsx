@@ -44,6 +44,7 @@ const IDLE_VOICE = {
   clearError: vi.fn(),
   error: null,
   errorCode: null,
+  missingComponent: null,
   lastResult: null,
   inputLevel: 0,
   partialText: '',
