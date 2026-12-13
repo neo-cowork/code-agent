@@ -91,6 +91,19 @@ describe('button_no_response click probe', () => {
     ]);
   }, 60_000);
 
+  it('clicks Pause when Start enables it on the same page', async () => {
+    const summary = await runHealth(await writeFixture('timer.html', [
+      '<main><button onclick="this.nextElementSibling.disabled=false">Start</button>',
+      '<button id="pause" disabled onclick="this.disabled=true">Pause</button>',
+      '<button onclick="this.textContent=0">Reset</button></main>',
+    ].join('')));
+    expect(summary.diagnostics?.buttonClick?.results).toMatchObject([
+      { label: 'Start', responded: true },
+      { label: 'Pause', responded: true },
+      { label: 'Reset', responded: true },
+    ]);
+  }, 60_000);
+
   it('skips newly disabled or hidden buttons without losing later targets and caps actual clicks', async () => {
     const summary = await runHealth(await writeFixture('changing.html', [
       '<main><button onclick="this.hidden=true; b.disabled=true; c.hidden=true">Start</button>',

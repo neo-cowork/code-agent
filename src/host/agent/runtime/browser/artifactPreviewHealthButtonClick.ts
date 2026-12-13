@@ -63,7 +63,6 @@ export async function probeArtifactButtonClick(args: {
       const query = {
         visible() {
           return [...document.querySelectorAll('button')].filter((element) => {
-            if (element.matches(':disabled')) return false;
             const rect = element.getBoundingClientRect();
             const style = window.getComputedStyle(element);
             return rect.width > minSize && rect.height > minSize
@@ -86,7 +85,8 @@ export async function probeArtifactButtonClick(args: {
         try {
           const { label, skipped } = await plan.evaluate(({ query }, button) => ({
             label: (button.textContent ?? '').trim().slice(0, 40),
-            skipped: !query.visible().includes(button),
+            // Start can enable an initially disabled Pause on the same load.
+            skipped: button.matches(':disabled') || !query.visible().includes(button),
           }), target);
           if (skipped) {
             results.push({ label, skipped, checked: false });
