@@ -311,10 +311,10 @@ export async function collectArtifactPreviewHealthDiagnosticsFromPage(
     }
 
     // button_no_response 探针（anti-Potemkin）：viewport 循环只读不点，这里回到
-    // 第一个 viewport 点击第一个可见且启用的 <button> 一次，实现与失败语义见
+    // 第一个 viewport 依次点击可见且启用的 <button>，实现与失败语义见
     // artifactPreviewHealthButtonClick.ts（fail-open 但不静默）。
     const buttonClick = viewports.length > 0
-      ? await probeArtifactButtonClick({ page, url, viewport: viewports[0], remainingMs: remaining })
+      ? await probeArtifactButtonClick({ page, url, viewport: viewports[0], remainingMs: () => timeoutMs - (Date.now() - startedAt) })
       : undefined;
 
     return {

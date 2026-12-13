@@ -83,6 +83,35 @@ describe('html_incomplete static truncation check', () => {
 });
 
 describe('button_no_response click probe', () => {
+  it('names only the dead second button after a working first click', async () => {
+    const summary = await runHealth(await writeFixture('second.html',
+      '<main><button onclick="this.textContent=1">Start</button><button> Pause </button></main>'));
+    expect(summary.findings.filter(({ code }) => code === 'button_no_response')).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('Pause') }),
+    ]);
+  }, 60_000);
+
+  it('skips newly disabled or hidden buttons without losing later targets and caps actual clicks', async () => {
+    const summary = await runHealth(await writeFixture('changing.html', [
+      '<main><button onclick="this.hidden=true; b.disabled=true; c.hidden=true">Start</button>',
+      '<button id="b">Pause</button><button id="c">Stop</button>',
+      ...Array.from({ length: 8 }, (_, i) => `<button onclick="this.remove()">${i}</button>`),
+      '</main>',
+    ].join('')));
+    const probe = summary.diagnostics?.buttonClick;
+    expect(probe?.results?.filter(item => item.skipped).map(item => item.label)).toEqual(['Pause', 'Stop']);
+    expect(probe?.results?.filter(item => item.responded)).toHaveLength(8);
+    expect(probe?.notReached).toBe(1);
+    expect(summary.findings.map(item => item.code)).not.toContain('button_no_response');
+  }, 60_000);
+
+  it('stops on navigation without losing earlier findings or clicking the next document', async () => {
+    const summary = await runHealth(await writeFixture('navigate.html',
+      `<main><button>Dead</button><button onclick="location.href='about:blank'">Go</button><button>Last</button></main>`));
+    expect(summary.diagnostics?.buttonClick).toMatchObject({ navigated: true, notReached: 1 });
+    expect(summary.findings.filter(item => item.code === 'button_no_response')).toHaveLength(1);
+  }, 60_000);
+
   it('does not flag a working button that mutates the DOM on click', async () => {
     const filePath = await writeFixture('working-button.html', [
       '<!doctype html><html><head><title>working</title></head><body>',
