@@ -462,15 +462,40 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
     expect(out).toBe(`**周报**\n\n${'数据'.repeat(72)}数\n\n${ZH_NOTE}`);
   });
 
-  it('① falls back to slicing the first paragraph alone when the heading leaves no room for body', () => {
-    // 标题自己就超限：没有后文可带
+  it('keeps the original slice when an oversized heading has no body', () => {
     expect(softLimitChannelReply(`**${'标题'.repeat(100)}**`, 150)).toBe(`**${'标题'.repeat(74)}标\n\n${ZH_NOTE}`);
-    // 标题正好占满上限：正文开头一个字也放不下，照旧只发标题
-    const fullWidthHeading = `**${'标'.repeat(148)}**`;
-    expect(softLimitChannelReply(`${fullWidthHeading}\n\n${'数据'.repeat(300)}`, 150)).toBe(`${fullWidthHeading}\n\n${ZH_NOTE}`);
-    // 标题宽 148.5，扣掉分隔只剩 0.5：放不下正文第一个汉字时也只发标题，不留一行空气
-    const nearlyFullHeading = `**${'标'.repeat(146)}a**`;
-    expect(softLimitChannelReply(`${nearlyFullHeading}\n\n${'数据'.repeat(300)}`, 150)).toBe(`${nearlyFullHeading}\n\n${ZH_NOTE}`);
+  });
+
+  it.each([
+    '**支付平台十二月第一周交易结算及对账系统迁移进展周报**',
+    '__支付平台十二月第一周交易结算及对账系统迁移进展周报__：',
+    '**Payments, settlement and reconciliation migration update**',
+  ])('keeps the first body sentence after a long title %s through the bridge', async (heading) => {
+    const reply = `${heading}\n\n支付接口已完成迁移。${'数据'.repeat(300)}`;
+    const expected = `${heading}\n\n支付接口已完成迁移。\n\n${ZH_NOTE}`;
+    expect(softLimitChannelReply(reply, 150)).toBe(expected);
+    const { sendText } = await runSync(reply);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(expected);
+  });
+
+  it('makes room for the first bullet when only its marker fits', () => {
+    const reply = `# ${'标'.repeat(147)}\n\n- 支付接口已完成迁移。\n- ${'数据'.repeat(300)}`;
+    expect(softLimitChannelReply(reply, 150)).toBe(`# ${'标'.repeat(74)}\n\n- 支付接口已完成迁移。\n\n${ZH_NOTE}`);
+  });
+
+  it.each([
+    [`# ${'标'.repeat(149)}`, `# ${'标'.repeat(74)}`],
+    [`**${'标'.repeat(148)}**`, `**${'标'.repeat(73)}**`],
+    [`**${'标'.repeat(146)}a**`, `**${'标'.repeat(73)}**`],
+    [`__${'标'.repeat(200)}__`, `__${'标'.repeat(73)}__`],
+  ])('reserves body space when the heading exhausts the budget (case %#)', async (heading, shortened) => {
+    const reply = `${heading}\n\n支付接口已完成迁移。${'数据'.repeat(300)}`;
+    const expected = `${shortened}\n\n支付接口已完成迁移。\n\n${ZH_NOTE}`;
+    expect(softLimitChannelReply(reply, 150)).toBe(expected);
+    expect(softLimitChannelReply(`${heading}\n\n${'数据'.repeat(300)}`, 150))
+      .toBe(`${shortened}\n\n${'数据'.repeat(37)}\n\n${ZH_NOTE}`);
+    const { sendText } = await runSync(reply);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(expected);
   });
 
   it('② a heading whose body fits is kept, and an under-limit reply passes untouched', () => {

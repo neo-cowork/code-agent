@@ -340,6 +340,7 @@ describe('normalizeModelDecisionPayload', () => {
       role: null,
       fallbackFrom: null,
     });
+    expect(normalizeModelDecisionPayload({ ...base, fallbackKind: 'bogus' })).not.toHaveProperty('fallbackKind');
   });
 
   it('完整嵌套 payload 驱动所有子 normalizer', () => {
@@ -347,6 +348,8 @@ describe('normalizeModelDecisionPayload', () => {
       ...base,
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',
@@ -447,6 +450,8 @@ describe('normalizeModelDecisionPayload', () => {
     expect(result).toMatchObject({
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',

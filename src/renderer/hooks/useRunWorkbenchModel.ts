@@ -11,6 +11,7 @@
 //   重启后概览与侧栏对同一会话的标题/状态分类/集合一致。
 // ============================================================================
 
+import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
@@ -57,6 +58,7 @@ import {
 } from '../utils/runWorkbenchProjection';
 import { buildWorkflowTimeline } from '../utils/workflowTimeline';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { stripPairedEmphasis } from '../utils/stripPairedEmphasis';
 import { backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from '../utils/agentFailureCopy';
 import { useDurableSwarmRunDetail } from './useDurableSwarmRunDetail';
 
@@ -347,6 +349,9 @@ function backgroundTaskResumeHint(
   // 完成产物由会话流承担唯一展示；右侧概览只保留“已完成”状态。
   // 这里若再返回 final ref/summary，TaskPanel 会把同一产物重新做成结果卡。
   if (task.status === 'completed') return {};
+  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary)) {
+    return { hint: formatSessionTaskUserDenied(language) };
+  }
   const trust = task.failure?.message && matchProjectTrustFailure(task.failure.message);
   if (trust) {
     const { trustKind, folderName } = trust.classification;
@@ -401,7 +406,7 @@ function backgroundTaskResumeHint(
     };
   }
 
-  return task.summary && !isShellBackgroundTask(task) ? { hint: task.summary } : {};
+  return task.summary && !isShellBackgroundTask(task) ? { hint: stripPairedEmphasis(task.summary) } : {};
 }
 
 export function buildLedgerTaskRecords(

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,8 @@ import {
 import { imageProcessModule } from '../../../src/host/plugins/builtin/imageProcess/imageProcess';
 import type { ToolContext } from '../../../src/host/protocol/tools';
 import { requireSharp } from '../../../src/host/runtime/sharpRuntime';
+import { flattenTransparentImagesInModelMessages } from '../../../src/host/services/media/visionImageAlpha';
+import { VISION_IMAGE } from '../../../src/shared/constants/vision';
 
 const TEXT_CAP = 512 * 1024;
 const ONE_PIXEL_PNG = Buffer.from(
@@ -189,6 +192,58 @@ describe('image_process HEIC input', () => {
       await rm(workingDir, { recursive: true, force: true });
     }
   });
+});
+
+// Keep chat coverage alongside the other real-sips cases in the macOS merge queue.
+it.skipIf(process.platform !== 'darwin')('converts real HEIC and HEIF model parts to PNG via sips', async () => {
+  const dir = await tempDir();
+  const sharp = requireSharp();
+  try {
+    const input = path.join(dir, 'sign.png');
+    const output = path.join(dir, 'sign.heic');
+    await sharp({ create: { width: 128, height: 96, channels: 3, background: 'red' } }).png().toFile(input);
+    execFileSync('sips', ['-s', 'format', 'heic', input, '--out', output]);
+    const data = (await readFile(output)).toString('base64');
+    const messages = ['image/heic', 'image/heif'].map(mediaType => ({
+      role: 'user',
+      content: [{ type: 'image' as const, source: { type: 'base64' as const, media_type: mediaType, data } }],
+    }));
+    await flattenTransparentImagesInModelMessages(messages, 100_000);
+    for (const message of messages) {
+      const { source } = message.content[0];
+      expect(source.media_type).toBe('image/png');
+      expect(await sharp(Buffer.from(source.data, 'base64')).metadata())
+        .toMatchObject({ format: 'png', width: 128, height: 96 });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'darwin')('fits a detailed HEIC photo within the vision budget before sending', async () => {
+  const dir = await tempDir();
+  const sharp = requireSharp();
+  try {
+    const input = path.join(dir, 'photo.png');
+    const output = path.join(dir, 'photo.heic');
+    const width = 2048;
+    const height = 1536;
+    await sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } }).png().toFile(input);
+    execFileSync('sips', ['-s', 'format', 'heic', input, '--out', output]);
+    const data = (await readFile(output)).toString('base64');
+    const source = { type: 'base64' as const, media_type: 'image/heic', data };
+    const message = { role: 'user', content: [{ type: 'image' as const, source }] };
+    await flattenTransparentImagesInModelMessages([message], VISION_IMAGE.MAX_BYTES * 2);
+    const result = message.content[0].source;
+    expect(result.media_type).toBe('image/png');
+    const png = Buffer.from(result.data, 'base64');
+    expect(png.length).toBeLessThanOrEqual(VISION_IMAGE.MAX_BYTES);
+    expect(await sharp(png).metadata()).toMatchObject({
+      format: 'png', width: VISION_IMAGE.MAX_EDGE_PX, height: VISION_IMAGE.MAX_EDGE_PX * 3 / 4,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe('previewLegacyOffice', () => {

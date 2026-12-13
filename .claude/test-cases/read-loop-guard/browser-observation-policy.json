@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "allow-browser-navigate-local-data-html",
+      "effect": "allow",
+      "tool": "Browser",
+      "match": {
+        "action": "navigate",
+        "urlPrefix": "data:text/html,"
+      }
+    },
+    {
+      "id": "allow-browser-get-content",
+      "effect": "allow",
+      "tool": "Browser",
+      "match": {
+        "action": "get_content"
+      }
+    },
+    {
+      "id": "allow-browser-screenshot",
+      "effect": "allow",
+      "tool": "Browser",
+      "match": {
+        "action": "screenshot"
+      }
+    }
+  ]
+}

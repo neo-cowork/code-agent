@@ -153,6 +153,10 @@ export function getSearchToReadPreflightBlock(
 
 export function activateForceFinalResponse(ctx: RuntimeContext, reason: string): void {
   if (ctx.control.forceFinalResponseReason) return;
+  if (reason === 'observation_stall') {
+    ctx.control.forceFinalResponse(reason, 'Use only the observations already available. Report the last known state in one plain sentence. Do not use tools or mention internal instructions.');
+    return;
+  }
   const readLoopEvidenceRequirement = reason.startsWith('连续只读操作达到硬阈值')
     ? 'Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
     : '';

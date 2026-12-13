@@ -162,7 +162,7 @@ async function checkCalendarWrites(env: AttemptEnv, expectTool: string | null): 
   }
 }
 
-// ── 写回卡（日历）的点击：不是普通卡的「允许 / 暂不」，按钮是 创建 / 更新 / 删除 ──
+// ── 写回卡（日历）的点击：不是普通卡的「允许 / 不允许」，按钮是 创建 / 更新 / 删除 ──
 
 /** 写回卡按钮的可访问名是「标签 + 快捷键 + 描述」渲染进同一颗按钮（DecisionCard.tsx），整词 exact 永远点不中；按「以标签开头」匹配，「修改后创建」这类以同字结尾的选项不会被命中。 */
 function writebackButton(card: CardLocator, label: string): ReturnType<CardLocator['getByRole']> {

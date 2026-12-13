@@ -3,13 +3,14 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../../../src/host/protocol/tools';
-import { fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
+import { computeContentDigest, fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
 
 vi.mock('../../../../../src/host/tools/lsp/diagnosticsHelper', () => ({
   getPostEditDiagnostics: async () => null,
 }));
 
 import { editModule } from '../../../../../src/host/tools/modules/file/multiEdit';
+import { writeModule } from '../../../../../src/host/tools/modules/file/write';
 import { readModule } from '../../../../../src/host/tools/modules/file/read';
 
 /** Spec copy of the escape sentence. Do not import the production helper: a blank helper would still satisfy toContain(''). */
@@ -123,7 +124,7 @@ describe('multiEditModule evidence metadata', () => {
   it('returns changedFiles and a changed file artifact after editing', async () => {
     const file = path.join(tmpDir, 'note.txt');
     await fs.writeFile(file, 'alpha\nbeta\n', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -171,7 +172,7 @@ describe('multiEditModule evidence metadata', () => {
       '',
     ].join('\n');
     await fs.writeFile(file, original, 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -201,7 +202,7 @@ describe('multiEditModule evidence metadata', () => {
       '};',
       '',
     ].join('\n'), 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -224,7 +225,7 @@ describe('multiEditModule evidence metadata', () => {
   it('falls back to the flexible replacer chain on whitespace-only mismatch (roadmap 1.1)', async () => {
     const file = path.join(tmpDir, 'code.ts');
     await fs.writeFile(file, 'function foo() {\n    return 1;  \n}\n', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -251,7 +252,7 @@ describe('multiEditModule evidence metadata', () => {
       ['class A {', '    method() {', '        return 1;', '    }', '}', ''].join('\n'),
       'utf-8',
     );
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -275,7 +276,7 @@ describe('multiEditModule evidence metadata', () => {
   it('does not swallow middle lines for a trailing-newline two-line old_text (codex audit R4)', async () => {
     const file = path.join(tmpDir, 'two-line.txt');
     await fs.writeFile(file, 'a\nx\nb', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -295,7 +296,7 @@ describe('multiEditModule evidence metadata', () => {
   it('still reports NOT_FOUND when the flexible chain has no match', async () => {
     const file = path.join(tmpDir, 'none.ts');
     await fs.writeFile(file, 'const a = 1;\n', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -314,7 +315,7 @@ describe('multiEditModule evidence metadata', () => {
   it('rejects editing when the read digest is stale', async () => {
     const file = path.join(tmpDir, 'stale-edit.txt');
     await fs.writeFile(file, 'abc', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
     const originalStats = await fs.stat(file);
 
     await fs.writeFile(file, 'xyz', 'utf-8');
@@ -427,7 +428,7 @@ describe('multiEditModule evidence metadata', () => {
   it('reports AMBIGUOUS_MATCH when the fuzzy match occurs multiple times without replace_all', async () => {
     const file = path.join(tmpDir, 'dup.ts');
     await fs.writeFile(file, 'x\n  a();\ny\n  a();\n', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -455,7 +456,7 @@ describe('multiEditModule evidence metadata', () => {
     ].join('\n');
     const file = path.join(tmpDir, 'nested.ts');
     await fs.writeFile(file, original, 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -501,7 +502,7 @@ describe('multiEditModule evidence metadata', () => {
     // 防护：fuzzy 回退仅限单点替换，replace_all 时直接 NOT_FOUND。
     const file = path.join(tmpDir, 'fuzzy-all.ts');
     await fs.writeFile(file, '  a();\n    a();\n', 'utf-8');
-    await fileReadTracker.recordReadWithStats(file);
+    await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
     const handler = await editModule.createHandler();
     const result = await handler.execute(
@@ -533,7 +534,7 @@ describe('multiEditModule evidence metadata', () => {
       await fs.mkdir(path.dirname(sandboxFile), { recursive: true });
       await fs.writeFile(sandboxFile, 'alpha\nbeta\n', 'utf-8');
       const canonicalSandboxFile = await fs.realpath(sandboxFile);
-      await fileReadTracker.recordReadWithStats(canonicalSandboxFile);
+      await fileReadTracker.recordReadWithStats(canonicalSandboxFile, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -564,7 +565,7 @@ describe('multiEditModule evidence metadata', () => {
     it('warns when an edit breaks JSON, without rolling back the write', async () => {
       const file = path.join(tmpDir, 'data.json');
       await fs.writeFile(file, '{\n  "a": 1,\n  "b": 2\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(file);
+      await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -602,10 +603,10 @@ describe('multiEditModule evidence metadata', () => {
     it('stays silent on valid edits to .json and .ts files', async () => {
       const jsonFile = path.join(tmpDir, 'ok.json');
       await fs.writeFile(jsonFile, '{\n  "a": 1,\n  "b": 2\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(jsonFile);
+      await fileReadTracker.recordReadWithStats(jsonFile, { actorId: 'test-session:test-agent' });
       const tsFile = path.join(tmpDir, 'ok.ts');
       await fs.writeFile(tsFile, 'export function foo(): number {\n  return 1;\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(tsFile);
+      await fileReadTracker.recordReadWithStats(tsFile, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const jsonResult = await handler.execute(
@@ -632,7 +633,7 @@ describe('multiEditModule evidence metadata', () => {
     it('does not check non-code extensions (.md)', async () => {
       const file = path.join(tmpDir, 'notes.md');
       await fs.writeFile(file, 'before\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(file);
+      await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -652,7 +653,7 @@ describe('multiEditModule evidence metadata', () => {
     it('stays silent when the issues already existed before the edit (noise guard)', async () => {
       const file = path.join(tmpDir, 'already-broken.json');
       await fs.writeFile(file, '{"a": 1\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(file);
+      await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -673,7 +674,7 @@ describe('multiEditModule evidence metadata', () => {
     it('stays silent when a length-changing edit drifts the position inside a pre-existing JSON error', async () => {
       const file = path.join(tmpDir, 'already-broken-drift.json');
       await fs.writeFile(file, '{\n  "aaa": 1\n  "b": 2\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(file);
+      await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -695,7 +696,7 @@ describe('multiEditModule evidence metadata', () => {
     it('still warns when the edit swaps a pre-existing JSON error for a different kind', async () => {
       const file = path.join(tmpDir, 'already-broken-new-kind.json');
       await fs.writeFile(file, '{a: 1}', 'utf-8');
-      await fileReadTracker.recordReadWithStats(file);
+      await fileReadTracker.recordReadWithStats(file, { actorId: 'test-session:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(
@@ -713,6 +714,54 @@ describe('multiEditModule evidence metadata', () => {
           expect.arrayContaining([expect.stringContaining("Expected ',' or '}'")]),
         );
       }
+    });
+  });
+
+  describe('Edit after Write', () => {
+    let file: string;
+    const edit = async (ctx = makeCtx()) => (await editModule.createHandler()).execute(
+      { file_path: file, edits: [{ old_text: 'alpha', new_text: 'beta' }] },
+      ctx,
+      allowAll,
+    );
+
+    beforeEach(async () => {
+      file = path.join(tmpDir, 'note.txt');
+      const writer = await writeModule.createHandler();
+      expect(await writer.execute({ file_path: file, content: 'alpha' }, makeCtx(), allowAll)).toMatchObject({ ok: true });
+    });
+
+    it('allows same-actor Write then Edit without Read', async () => {
+      expect(await edit()).toMatchObject({ ok: true });
+      expect(await fs.readFile(file, 'utf8')).toBe('beta');
+    });
+
+    it('returns NOT_READ for a sibling agent after Write', async () => {
+      expect(await edit(makeCtx({ agentId: 'agent-b' }))).toMatchObject({ ok: false, code: 'NOT_READ' });
+      expect(await fs.readFile(file, 'utf8')).toBe('alpha');
+    });
+
+    it('returns STALE_FILE after an external change following Write', async () => {
+      await fs.writeFile(file, 'alpha changed');
+      expect(await edit()).toMatchObject({ ok: false, code: 'STALE_FILE' });
+      expect(await fs.readFile(file, 'utf8')).toBe('alpha changed');
+    });
+
+    it('records actor mtime, size and digest on create and overwrite', async () => {
+      async function checkRecord(content: string) {
+        const stats = await fs.stat(file);
+        expect(await fs.readFile(file, 'utf8')).toBe(content);
+        expect(fileReadTracker.getReadRecord(file, 'test-session:test-agent')).toMatchObject({
+          mtime: stats.mtimeMs,
+          size: stats.size,
+          digest: computeContentDigest(content),
+        });
+      }
+      await checkRecord('alpha');
+      const writer = await writeModule.createHandler();
+      const result = await writer.execute({ file_path: file, content: 'café\n' }, makeCtx(), allowAll);
+      expect(result.ok).toBe(true);
+      await checkRecord('café\n');
     });
   });
 });
