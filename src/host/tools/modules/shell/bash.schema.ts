@@ -21,7 +21,7 @@ Git: never \`--force\` push, \`--no-verify\`, \`--no-gpg-sign\`, or change git c
 
 When one request names several files to delete, put every path into ONE \`rm\` command (up to 8 paths, \`-v\` allowed) so the user approves once. Afterwards \`ls\`/\`test -e\` only the paths you just deleted, never kept files, the directory, or grep.
 
-A failed command tells you what to do next. A permission or workspace-scope denial will not pass on a retry — use request_directory or tell the user what access you need. A timeout means split the work or raise \`timeout\`. Never rerun an unchanged command hoping for a different result, and never report success on a non-zero exit.`,
+For a check-only request run the specified command once, unchanged. Nonzero exits already include the status and available stderr. If it fails, report that result directly. Do not create copies or run alternate probes. A permission or workspace-scope denial will not pass on a retry — use request_directory or tell the user what access you need. A timeout means split the work or raise \`timeout\`. Never rerun an unchanged command hoping for a different result, and never report success on a non-zero exit.`,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',

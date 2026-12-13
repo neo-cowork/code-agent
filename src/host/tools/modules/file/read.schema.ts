@@ -4,7 +4,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const readSchema: ToolSchema = {
   name: 'Read',
   description:
-    'Read named files directly by workspace-relative or absolute path. No Glob first. Never Bash cat/head/tail. ' +
+    'Read named files directly by workspace-relative or absolute path. No Glob first. Never Bash cat/head/tail. For a complete file, count numbered lines excluding the empty row added by a final newline. ' +
     'One field, version, or config value: Read limit=20 of that file. ' +
     'Grep must set path to that file, never the repo. ' +
     'default 2000 is wrong for one value. ' +
