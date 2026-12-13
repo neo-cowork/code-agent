@@ -76,7 +76,7 @@ describe.each(['zh', 'en'] as const)('ui.language=%s binary refusal stays user-f
       const file = await writeSample(name);
       const result = await handler.execute(
         { file_path: file },
-        makeCtx(tmpDir, ['Read', 'Blob', 'image_analyze']),
+        makeCtx(tmpDir, ['Read', 'Blob', 'image_analyze', 'Bash']),
         allowAll,
       );
       expect(result.ok).toBe(false);
@@ -106,7 +106,7 @@ describe.each(['zh', 'en'] as const)('ui.language=%s binary refusal stays user-f
       const file = await writeSample(name);
       const result = await handler.execute(
         { action: 'read_text', file_path: file },
-        makeCtx(tmpDir, ['Blob', 'Read', 'image_analyze']),
+        makeCtx(tmpDir, ['Blob', 'Read', 'image_analyze', 'Bash']),
         allowAll,
       );
       expect(result.ok).toBe(false);

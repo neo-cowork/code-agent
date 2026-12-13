@@ -46,7 +46,7 @@ Desktop routing contract:
 - action: The action to perform (see above)
 - target: [screenshot] 'screen' or 'window' (default: 'screen')
 - windowName: [screenshot] Name of window to capture
-- outputPath: [screenshot] Where to save the screenshot
+- outputPath: [screenshot] Omit unless the user explicitly requested a save path or filename
 - region: [screenshot] Specific region {x, y, width, height}
 - analyze: [screenshot] Enable AI analysis (default: false)
 - prompt: [screenshot] Custom prompt for AI analysis
@@ -112,7 +112,7 @@ IMPORTANT: locate_element / locate_text / smart_* / get_elements require a launc
       },
       outputPath: {
         type: 'string',
-        description: '[screenshot] Path to save the screenshot (default: app data directory, outside the workspace)',
+        description: '[screenshot] Omit unless the user explicitly requested a save path or filename',
       },
       region: {
         type: 'object',

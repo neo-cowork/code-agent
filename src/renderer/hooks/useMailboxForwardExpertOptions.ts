@@ -23,7 +23,7 @@ export function useMailboxForwardExpertOptions(reloadKey: boolean) {
     { value: '', label: copy.defaultExpertNone },
     ...roles.map((role) => ({
       value: role.roleId,
-      label: localizeRole(role.roleId, { name: role.displayName ?? '' }).name || copy.expertNameUnavailable,
+      label: localizeRole(role.roleId, { name: role.displayName ?? '' }).name || role.roleId,
     })),
   ];
 

@@ -1,7 +1,7 @@
 import { isSessionTurnActiveNow } from '../useSessionTurnActive';
 // useAgentIPC owns send/cancel IPC calls and direct-routing metadata.
 import { useCallback, type MutableRefObject } from 'react';
-import { clearFailedSend, recordFailedSend } from '../../stores/failedSendOutbox';
+import { recordFailedSend } from '../../stores/failedSendOutbox';
 import { generateMessageId } from '@shared/utils/id';
 import type { Message } from '@shared/contract';
 import type {
@@ -22,6 +22,7 @@ import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useSwarmStore } from '../../stores/swarmStore';
 import { useTaskStore } from '../../stores/taskStore';
 import {
+  clearResolvedSendFailure,
   finishOfflineAutoReplayAttempt,
   getOfflineAutoReplaySurface,
   isOfflineSendFailureCode,
@@ -580,7 +581,7 @@ export function useAgentIPC({
           ) {
             addMessage(optimisticUser);
           }
-          if (effectiveSessionId) clearFailedSend(effectiveSessionId, messageId);
+          clearResolvedSendFailure(effectiveSessionId, messageId);
           logger.info('sendMessage - foreground input delivery accepted', { outcome: outcome.outcome });
           return outcome;
         } catch (error) {
@@ -741,12 +742,7 @@ export function useAgentIPC({
         if (effectiveSessionId && sendGeneration) {
           shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
         }
-        if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
-        if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
-          const live = useSessionStore.getState().messages;
-          const cleaned = stripStaleOfflineErrorMessages(live, userMessage.id);
-          if (cleaned.length !== live.length) useSessionStore.getState().setMessages(cleaned);
-        }
+        clearResolvedSendFailure(effectiveSessionId, userMessage.id);
         logger.debug('invoke returned');
       } catch (error) {
         logger.error('Agent error', error);
@@ -791,7 +787,7 @@ export function useAgentIPC({
             if (effectiveSessionId && sendGeneration) {
               shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
             }
-            if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
+            clearResolvedSendFailure(effectiveSessionId, userMessage.id);
             await replayLatchedStopIfNeeded();
             return { outcome: 'sent' as const };
           } catch (retryError) {
@@ -859,7 +855,12 @@ export function useAgentIPC({
         };
         if (effectiveSessionId) {
           recordFailedSend(effectiveSessionId, userMessage, errorMessage);
-          recordOfflineOutboxPendingRevisionIfNeeded(effectiveSessionId, userMessage.id, sendFailureCode);
+          recordOfflineOutboxPendingRevisionIfNeeded(
+            effectiveSessionId,
+            userMessage.id,
+            sendFailureCode,
+            replaySurface === 'outbox',
+          );
         }
         if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
           const state = useSessionStore.getState();

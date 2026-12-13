@@ -4,14 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
-import { isDelegatedTaskPrompt } from './delegationGuidance';
+import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegationGuidance';
 
 const FILE_ACTION_HREF_RE = /^!(open|preview)(?:([:?])(.*))?$/;
 const HTTP_URL_RE = /^https?:\/\/\S+$/i;
-const ORIGINAL_USER_REQUEST_TAG_RE = /<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/i;
 const USER_STEER_SUFFIX_RE = /\n\n(?:改道要求|补充要求)：([\s\S]*)$/;
-const NEGATED_SCREENSHOT_RE = /(?:不要|不用|无需|不必|别)\s*(?:截图|截屏|截(?:一?[张个份幅]|下)|留证)|\b(?:no|without|do\s+not\s+(?:take|keep|save|include)|don't\s+(?:take|keep|save|include))(?:\s+(?:any|a))?\s+(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/giu;
-const SCREENSHOT_OR_EVIDENCE_REQUEST_RE = /截图|截屏|截(?:一?[张个份幅]|下)|留证|留存[^\n，。,.；;]{0,8}(?:图|证)|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/iu;
+const NEGATED_SCREENSHOT_RE = /(?:不要|不用|无需|不必|别)\s*(?:截图|截屏|截一?[张个份幅下]|留证)|\b(?:no|without|do\s+not\s+(?:take|keep|save|include)|don't\s+(?:take|keep|save|include))(?:\s+(?:any|a))?\s+(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/giu;
+const SCREENSHOT_OR_EVIDENCE_REQUEST_RE = /截图|截屏|截一?[张个份幅下]|留证|留存[^\n，。,.；;]{0,8}(?:图|证)|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/iu;
 
 const SCREENSHOT_SOURCE_TOOLS = new Set([
   'browser',
@@ -28,6 +27,7 @@ const SCREENSHOT_SOURCE_KEYS = new Set(['path', 'screenshotPath', 'screenshot_pa
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 
 const unrequestedScreenshotRuns = new Set<string>();
+const originalUserRequestsByRunId = new Map<string, string>();
 const userSteerInstructionsByTaskId = new Map<string, string[]>();
 
 function setBackgroundRunScreenshotDemotion(runId: string, demoteScreenshots: boolean): void {
@@ -39,6 +39,11 @@ function setBackgroundRunScreenshotDemotion(runId: string, demoteScreenshots: bo
 export function clearAllBackgroundRunScreenshotDemotions(): void {
   unrequestedScreenshotRuns.clear();
   userSteerInstructionsByTaskId.clear();
+  originalUserRequestsByRunId.clear();
+}
+
+export function getBackgroundRunOriginalUserRequest(runId: string | undefined): string | undefined {
+  return runId ? originalUserRequestsByRunId.get(runId) : undefined;
 }
 
 export function shouldDemoteBackgroundRunScreenshots(runId: string | undefined): boolean {
@@ -287,8 +292,8 @@ function extractOriginalUserRequest(task: {
     parts.push(task.options.browserShellDetourUserPrompt.trim());
   }
   if (isDelegatedTaskPrompt(task.prompt)) {
-    const tagMatch = ORIGINAL_USER_REQUEST_TAG_RE.exec(task.prompt);
-    if (tagMatch?.[1]?.trim()) parts.push(tagMatch[1].trim());
+    const originalRequest = delegatedOriginalUserRequest(task.prompt);
+    if (originalRequest) parts.push(originalRequest);
     const steerMatch = USER_STEER_SUFFIX_RE.exec(task.prompt);
     if (steerMatch?.[1]?.trim()) parts.push(steerMatch[1].trim());
   } else if (!parts.length && task.prompt.trim()) {
@@ -319,6 +324,7 @@ export function syncBackgroundTaskScreenshotPolicy(
     existing.push(userInstruction.trim());
     userSteerInstructionsByTaskId.set(task.id, existing);
   }
+  originalUserRequestsByRunId.set(task.id, extractOriginalUserRequest(task));
   setBackgroundRunScreenshotDemotion(task.id, !shouldKeepBackgroundTaskScreenshots(task));
 }
 
@@ -348,6 +354,7 @@ export function prepareSettledBackgroundTaskReport(
   artifacts: NormalizedToolArtifactMeta[];
 } {
   unrequestedScreenshotRuns.delete(task.id);
+  originalUserRequestsByRunId.delete(task.id);
   const keepArtifacts = collectBackgroundTaskDeliverables(artifacts, task);
   userSteerInstructionsByTaskId.delete(task.id);
   const workingDirectory = task.workspaceScope?.primaryRoot;
