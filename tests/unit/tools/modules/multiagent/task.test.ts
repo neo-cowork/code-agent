@@ -319,6 +319,8 @@ describe('Task five-link gates', () => {
 it.each([
   '先向我提问确认语气，再写通知。',
   '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。',
+  '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。',
+  '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。',
   '问我为什么登录 401。',
   'Use the AskUserQuestion tool to confirm the tone, then draft.',
   'Call the ask_user_question tool with two options, then draft.',
@@ -333,6 +335,12 @@ it.each([
   );
 
   expect(result).toMatchObject({ ok: false, code: 'HELPER_CANNOT_ASK_USER' });
+  if (!result.ok) {
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
+  }
   expect(onProgress).not.toHaveBeenCalled();
   expect(taskDedupMock.registerTask).not.toHaveBeenCalled();
   expect(executorExecuteMock).not.toHaveBeenCalled();
@@ -340,6 +348,9 @@ it.each([
 
 it.each([
   'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.',
+  '不要向用户提问，直接写通知。',
+  '别问用户，直接写。',
+  '向用户提出一个建议。',
   '请问我为什么登录 401',
   '请问用户为什么登录返回 401。',
 ])('starts a Task whose prompt does not ask the user a question: %s', async (prompt) => {

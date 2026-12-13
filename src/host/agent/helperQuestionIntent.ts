@@ -7,8 +7,16 @@ const CHINESE_NEGATION = /(?:不要|不需要?|没必要|用不着|(?<![特分])
 const DIRECT_ASK_EN = /\bask(?:ing)?\s+(?:me|(?:the\s+)?user)\b/.source;
 // Match the question verb and the addressee. Skip compounds such as 访问, the polite formula 请问 ("please tell me"), and possessives such as 我的.
 const DIRECT_ASK_ZH = /(?:(?<![访探拜慰请])问(?:\s*(?:一下|下|问))?|询问)\s*(?:我(?![的们方])|用户(?![的们]))/.source;
-// 提问 can separate into 提(出) + a quantified 问题. Keep the recipient and question noun explicit.
-const ADDRESS_QUESTION_ZH = /(?:向|对|给)\s*(?:我|用户)\s*提(?:问|出?\s*(?:(?:(?:[一二两三四五六七八九十几数多0-9]+\s*)?个|一些|任何)\s*)?问题)/.source;
+// The recipient comes first: 向用户提一个简短的问题, 给我提出以下问题, 跟用户确认：「…？」. A description such as
+// 关于语气的 needs a quantifier or demonstrative before it, so 提供/提醒 and 用户提出的问题 never reach the question noun.
+const ZH_QUESTION_DETERMINER = /(?:(?:[一二两三四五六七八九十几数多0-9]+\s*)?个|一些|若干|任何|(?:以下|如下|下面|下列)的?|这(?:几个|个|些)?|那(?:个|些)?)\s*/.source;
+const ZH_QUESTION_MODIFIER = `(?:(?:${ZH_QUESTION_DETERMINER}){1,2}(?:[^\\s，,。；;：:！!？?「“"]{1,10}?的\\s*)?)?(?:(?:简短|简单|具体|关键|重要|小)的?\\s*)?`;
+const ZH_QUOTED_QUESTION = /[:：]?\s*[「“"『][^」”"』\n]*[？?]/.source;
+const ADDRESS_QUESTION_ZH = `(?:向|对|给|跟)\\s*(?:我|用户)\\s*(?:提问|发问|询问(?!的)|${
+  /(?:提出|提|问|发送|发出|发|抛出|抛|确认)(?:\s*一下)?\s*/.source
+}(?:${ZH_QUESTION_MODIFIER}(?:问题|提问)|${ZH_QUOTED_QUESTION})|${/(?:提出|提|问|抛出|抛|确认)(?:\s*一下)?\s*[:：]/.source})`;
+// The same request in English, with the recipient after the question: "put the following question to the user".
+const QUESTION_TO_USER_EN = /(?<!\b(?:how|when|where|why|whether)\s+to\s+)\b(?:pose|put|send)\s+(?:(?:a|an|the|one|two|three|some|few|following|this|these|short|quick|brief|simple|single)\s+)*questions?\s+to\s+(?:me|(?:the\s+)?user)\b/.source;
 const TOOL_NAME = /[`"'「“*]*ask_?user_?question\b[`"'」”*]*/.source;
 // An instruction to use the tool, not a description of who uses it or when.
 const TOOL_USE_EN = /(?<!\b(?:that|which|who|we|they|(?:how|when|where|why|whether)\s+to)\s+)\b(?:use|call|invoke|run)\s+(?:(?:the|a|an|your|this|that)\s+)?/.source;
@@ -26,7 +34,7 @@ const CHOOSE = /(?:^|(?<=[，,。.!?！？：:；;\n]))\s*(?:请|先|再|然后)
 // a structured "needs the user's answer" spawn parameter would remove the guesswork.
 const QUESTION_REQUEST = new RegExp(
   `(?<negated>${ENGLISH_NEGATION}|${CHINESE_NEGATION})?(?:${[
-    DIRECT_ASK_EN, DIRECT_ASK_ZH, ADDRESS_QUESTION_ZH, QUESTION_TOOL, QUESTION_TOOL_LABEL, QUESTION_CARD_EN, QUESTION_CARD_ZH, CHOOSE,
+    DIRECT_ASK_EN, DIRECT_ASK_ZH, ADDRESS_QUESTION_ZH, QUESTION_TO_USER_EN, QUESTION_TOOL, QUESTION_TOOL_LABEL, QUESTION_CARD_EN, QUESTION_CARD_ZH, CHOOSE,
   ].join('|')})`,
   'giu',
 );
