@@ -15,6 +15,7 @@ import type {
 } from '../../../protocol/tools';
 import { WEB_FETCH } from '../../../../shared/constants';
 import {
+  extractHtmlTitle,
   smartHtmlToText,
   smartTruncate,
   buildExtractionPrompt,
@@ -87,6 +88,7 @@ async function executeFetchAction(
     let content = '';
     let extractionMode: 'json' | 'markdown' | 'html' = 'html';
     let usedModel = false;
+    let htmlTitle: string | null = null;
 
     if (contentType.includes('application/json')) {
       extractionMode = 'json';
@@ -113,6 +115,7 @@ async function executeFetchAction(
       }
     } else {
       extractionMode = 'html';
+      htmlTitle = extractHtmlTitle(doc.content);
       const text = smartHtmlToText(doc.content, effectiveUrl);
       const extracted = await extractOrTruncate(text, prompt, maxChars, ctx);
       content = extracted.content;
@@ -120,7 +123,11 @@ async function executeFetchAction(
     }
 
     const cacheNote = doc.fromCache ? ' (cached)' : '';
+    const titleLine = extractionMode === 'html'
+      ? `Title: ${htmlTitle ?? '(none)'}\n`
+      : '';
     const output = `Fetched content from: ${effectiveUrl}${cacheNote}\n` +
+      titleLine +
       `Prompt: ${prompt}\n\n` +
       `Content:\n${content}`;
 
@@ -135,6 +142,7 @@ async function executeFetchAction(
         fromCache: doc.fromCache,
         crossDomainRedirect: doc.crossDomainRedirect,
         extractionMode,
+        ...(extractionMode === 'html' ? { title: htmlTitle } : {}),
         usedModel,
         maxChars,
         provider: doc.provider ?? 'native',

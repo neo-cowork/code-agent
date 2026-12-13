@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import type { AgentTreeSnapshot } from '@shared/contract/agentTree';
 import type { TaskProgressData } from '@shared/contract';
-import type { RunUiStatus } from '../types/runWorkbench';
+import { resolveRunTerminalKey } from '../utils/terminalWord';
+import type { RunUiState, RunUiStatus } from '../types/runWorkbench';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useTaskStore } from '../stores/taskStore';
@@ -14,6 +15,7 @@ export interface TaskActivitySignals {
   taskCount: number;
   taskProgress: TaskProgressData | null;
   runStatus: RunUiStatus;
+  toolStepOutcome?: RunUiState['toolStepOutcome'];
   /**
    * run 状态的存在证据：本轮 turn 已落投影，或会话侧已进入 running/queued。
    * 空会话里 runStatus 是 statusFromInput 的合成 planning（无完成证据时不再
@@ -27,7 +29,9 @@ export function deriveHasTaskActivity(signals: TaskActivitySignals): boolean {
   return signals.agentNodeCount > 0
     || signals.taskCount > 0
     || Boolean(signals.taskProgress)
-    || (isLiveRunStatus(signals.runStatus) && signals.hasRunPresence);
+    // A refused step leaves no artifact or live task. Keep its terminal header visible.
+    || (signals.hasRunPresence && (isLiveRunStatus(signals.runStatus)
+      || resolveRunTerminalKey({ status: signals.runStatus, toolStepOutcome: signals.toolStepOutcome }) === 'failed-approval-denied'));
 }
 
 export interface TaskActivity {
@@ -59,8 +63,9 @@ export function useTaskActivity(): TaskActivity {
       taskCount: runWorkbench.tasks.length,
       taskProgress,
       runStatus: runWorkbench.run.status,
+      toolStepOutcome: runWorkbench.run.toolStepOutcome,
       hasRunPresence,
     }),
     agentTreeSnapshot,
-  }), [agentTreeSnapshot, runWorkbench.run.status, runWorkbench.run.identity.turnId, runWorkbench.tasks.length, taskProgress, hasRunPresence]);
+  }), [agentTreeSnapshot, runWorkbench.run.status, runWorkbench.run.toolStepOutcome, runWorkbench.tasks.length, taskProgress, hasRunPresence]);
 }

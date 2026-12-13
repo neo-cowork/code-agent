@@ -1,7 +1,7 @@
 // ============================================================================
 // HttpFailureMessage - HTTP 失败 → 用户可见一句话（zh/en）
 // ============================================================================
-// transport 层对非 2xx 只保留 status/code 两个稳定信号，文案在这里按语言给；
+// transport 层对非 2xx 只保留状态码、错误码和冲突原因，文案在这里按语言给；
 // HTML 错误页与未捕获异常的文本永远不进气泡。代码位映射（如
 // PROJECT_SOURCE_TRUST）优先于状态位映射；400/422 的业务文案由
 // i18n/agentRunErrors.rejectedRequestMessage 在更上层按 code 分流，这里不重复。
@@ -9,6 +9,7 @@
 // N-FIX-ATTACHMENT-ONLY-SEND-MISSING-PROMPT-FU1 复用同一份映射。
 // ============================================================================
 
+import { RUN_SESSION_CONFLICT_REASON } from '@shared/contract/agentRunErrors';
 import type { Language } from '../i18n';
 import { httpFailureCopy, projectSourceTrustCopy, uploadCopy } from '../i18n/agentRunErrors';
 
@@ -52,6 +53,7 @@ export function readRetryAfterSeconds(headerValue: string | null | undefined, bo
 export interface HttpFailureMessageInput {
   status: number;
   code?: string;
+  conflictReason?: string;
   language: Language;
 }
 
@@ -60,7 +62,11 @@ export function httpFailureMessage(input: HttpFailureMessageInput): string {
   const { status, code, language } = input;
   const pick = (copy: Record<Language, string>): string => copy[language] ?? copy.zh;
   if (code === 'PROJECT_SOURCE_TRUST') return pick(projectSourceTrustCopy);
-  if (code === 'RUN_SESSION_CONFLICT') return pick(httpFailureCopy.sessionHeldByOldRun);
+  if (code === 'RUN_SESSION_CONFLICT') {
+    return pick(input.conflictReason === RUN_SESSION_CONFLICT_REASON.AWAITING_CONFIRMATION
+      ? httpFailureCopy.sessionHeldByOldRun
+      : httpFailureCopy.sessionHeldByUnfinishedRun);
+  }
   if (status === 401 || status === 403) return pick(httpFailureCopy.accessDenied);
   if (status === 409) return pick(httpFailureCopy.busy);
   if (status === 429) return pick(httpFailureCopy.tooManyRequests);
@@ -71,7 +77,7 @@ export function httpFailureMessage(input: HttpFailureMessageInput): string {
 // 带这些 code 的信封 message 是未捕获异常 / 鉴权 / 路由缺失的内部文本，不是业务答复。
 const DOMAIN_ROUTE_FAILURE_CODES = new Set(['HANDLER_ERROR', 'NOT_FOUND', 'FORBIDDEN', 'INTERNAL_SERVER_ERROR']);
 
-function readErrorEnvelope(body: string): { code?: string; message?: string } {
+export function readErrorEnvelope(body: string): { code?: string; message?: string; conflictReason?: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -79,14 +85,15 @@ function readErrorEnvelope(body: string): { code?: string; message?: string } {
     return {};
   }
   if (!parsed || typeof parsed !== 'object') return {};
-  const record = parsed as { code?: unknown; error?: unknown };
+  const record = parsed as { code?: unknown; error?: unknown; conflictReason?: unknown };
   const error = record.error && typeof record.error === 'object'
     ? record.error as { code?: unknown; message?: unknown }
     : undefined;
   const code = typeof record.code === 'string' ? record.code
     : typeof error?.code === 'string' ? error.code : undefined;
   const message = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
-  return { code, message };
+  const conflictReason = typeof record.conflictReason === 'string' ? record.conflictReason : undefined;
+  return { code, message, conflictReason };
 }
 
 /**

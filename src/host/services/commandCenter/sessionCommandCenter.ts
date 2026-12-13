@@ -23,7 +23,7 @@ import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shar
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
-import type { AgentRunOptions } from '../../research/types';
+import type { BackgroundRunOptions } from '../../task/backgroundApproval';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
@@ -110,7 +110,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
@@ -148,7 +148,7 @@ export interface SpawnSessionTaskInput {
   workspaceScope: WorkspaceScope;
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;

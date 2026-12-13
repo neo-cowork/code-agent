@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
 import type { Message } from '../../../src/shared/contract';
 import type { TraceNode, TraceTurn } from '../../../src/shared/contract/trace';
 import type { RunUiState } from '../../../src/renderer/types/runWorkbench';
@@ -54,6 +55,14 @@ describe('task header takes the terminal of the background work this turn handed
   it('① a delegated delete that left the file behind ends the header in delete-incomplete, error tone', () => {
     const model = header([latest], [{ toolCallId: 'call_1', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }]);
     expect(model).toMatchObject({ terminal: 'delete-incomplete', tone: 'error', status: 'blocked', live: false, phase: null });
+  });
+
+  it.each(['zh', 'en'] as const)('distinguishes a declined delegation from a stop (%s)', (locale) => {
+    const declined = { toolCallId: 'call_1', status: 'cancelled', summary: formatSessionTaskUserDenied(locale) };
+    expect(header([latest], [declined])?.terminal).toBe('failed-approval-denied');
+    const both = turn('combined', [user('u', 10), delegate('call_1', 11), delegate('call_2', 12)], 10);
+    expect(header([both], [declined, { toolCallId: 'call_2', status: 'cancelled' }])?.terminal).toBe('cancelled-by-user');
+    expect(header([both], [declined, { toolCallId: 'call_2', status: 'failed' }])?.terminal).toBe('failed-unknown');
   });
 
   it('② a cancelled delegation (approval denied) ends the header cancelled, never completed', () => {

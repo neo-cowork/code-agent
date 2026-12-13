@@ -11,6 +11,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
+import { approvalReceipt } from '../../../task/backgroundApproval';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -123,7 +124,7 @@ export function describeDelegateTaskResult(
     detail: task.detail,
     attempt: task.attempt,
     retryOf: task.retryOf,
-  });
+  }) + approvalReceipt(task.options, locale);
 }
 
 function sessionTaskMeta(
@@ -163,7 +164,9 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
+      modelGuidance: result.task.options?.confirmBeforeRun
+        ? '只按回执说明审批安排，用户在聊天中的确认不算批准。'
+        : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
         + '不要让用户去等或确认一张还没出现的审批卡。',
     },
   };
@@ -276,6 +279,7 @@ export async function executeDelegateTask(
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
+      ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),

@@ -81,6 +81,10 @@ export function reregisterForegroundPermissionIsland(
   notifyPermissionStateChange();
 }
 
+export function hasPendingForegroundPermission(sessionId: string): boolean {
+  return foregroundPermissionIslands.get(sessionId)?.hasPendingRequests() ?? false;
+}
+
 export function listForegroundPermissionRequests() {
   return [...foregroundPermissionIslands.values()].flatMap(island => island.listPendingRequests());
 }
