@@ -3,41 +3,20 @@
 // Older records (count only) stay a plain "{count} artifacts" line.
 // ============================================================================
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { SessionAutomationConfig } from '@shared/contract';
 import type { CronStoredArtifact } from '@shared/cronArtifactPath';
 import { readCronDigestReason } from '@shared/cronRunDigest';
 import { useI18n } from '../../../hooks/useI18n';
 import { GhostButton } from '../../primitives';
-import { cronClient } from '../../../services/cronClient';
+import { useReviewExecution, type ReviewRun } from './useReviewExecution';
 import { CronRecordedActions } from './CronRecordedActions';
 import { useCronRecordedActions } from './useCronRecordedActions';
 import { CronArtifactRows } from './CronArtifactRows';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
-
-type ReviewRun = { jobId: string; sessionId: string; executionId?: string };
-type Execution = Awaited<ReturnType<typeof cronClient.getExecutionForSession>>;
-
-function useReviewExecution(run: ReviewRun | undefined) {
-  const { jobId, sessionId, executionId } = run ?? {};
-  const key = jobId && sessionId ? JSON.stringify([jobId, sessionId, executionId]) : undefined;
-  const [result, setResult] = useState<{ key: string; execution: Execution }>();
-  useEffect(() => {
-    if (!key || !jobId || !sessionId) return;
-    let live = true;
-    void Promise.resolve()
-      .then(() => cronClient.getExecutionForSession(jobId, sessionId))
-      .then((execution) => execution?.jobId === jobId && execution.sessionId === sessionId
-        && (!executionId || execution.id === executionId) ? execution : null)
-      .catch(() => null)
-      .then((execution) => { if (live) setResult({ key, execution }); });
-    return () => { live = false; };
-  }, [key, jobId, sessionId, executionId]);
-  return { execution: key && result?.key === key ? result.execution : null, loading: Boolean(key && result?.key !== key) };
-}
 
 function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
   if (!Array.isArray(digest.artifacts)) return [];

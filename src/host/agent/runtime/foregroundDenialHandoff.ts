@@ -434,7 +434,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
         ctx,
         contextAssembly,
         response,
-        handoff.stillRunning ? backgroundStillRunningUserSentence(ctx) : backgroundHandoffUserSentence(ctx),
+        handoff.stillRunning ? backgroundStillRunningUserSentence() : backgroundHandoffUserSentence(),
       );
       return 'break';
     }

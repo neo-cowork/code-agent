@@ -1037,11 +1037,11 @@ export class ConversationRuntime {
       }
       if (isStartupAborted(this.ctx)) return null;
 
-      if (isPureContentGenerationTask) {
-        logger.info('[AgentLoop] Skipping parallel judgment for pure content generation task', {
-          complexity: complexityAnalysis.complexity,
+      if (isPureContentGenerationTask || this.ctx.foregroundToolFace === true) {
+        logger.info('[AgentLoop] Skipping parallel judgment for pure content generation or foreground command-center task', {
+          complexity: complexityAnalysis.complexity, foregroundToolFace: this.ctx.foregroundToolFace === true,
         });
-        queueRuntimeDiagnostic(this.ctx, '并行判断已跳过：当前更像内容生成任务，避免额外小模型噪音');
+        if (!this.ctx.foregroundToolFace) queueRuntimeDiagnostic(this.ctx, '并行判断已跳过：当前更像内容生成任务，避免额外小模型噪音');
       } else {
         // Parallel judgment via the user's quick model lane
         try {

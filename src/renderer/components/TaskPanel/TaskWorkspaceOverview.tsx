@@ -195,6 +195,7 @@ function mcpToolName(toolId: string, label: string): string {
 export interface OverviewContextFallbacks {
   unnamedOutput: string;
   unknownCapability: string;
+  denied: string;
   /** 连接器行的人话名表；与「已执行」「来源」两区共用同一套（爸 2026-08-24 拍板一并改）。 */
   humanToolLabels: Translations['receiptPresentation']['humanToolLabels'];
 }
@@ -269,8 +270,8 @@ export function buildOverviewContextRows(args: {
       id: key,
       kind,
       label,
-      detail: tool.callable ? undefined : tool.blockedReason || 'blocked',
-      blocked: !tool.callable,
+      detail: tool.deniedByUser ? fallbacks.denied : tool.callable ? undefined : tool.blockedReason || 'blocked',
+      blocked: !tool.callable && !tool.deniedByUser,
     });
   }
 
@@ -419,6 +420,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
       fallbacks: {
         unnamedOutput: t.workbenchTabs.overviewUnnamedOutput,
         unknownCapability: t.workbenchTabs.overviewUnknownCapability,
+        denied: t.outcomeWords['failed-approval-denied'].timeline.label,
         humanToolLabels: t.receiptPresentation.humanToolLabels,
       },
     }),
@@ -428,6 +430,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
       statusRail.context.items,
       t.workbenchTabs.overviewUnnamedOutput,
       t.workbenchTabs.overviewUnknownCapability,
+      t.outcomeWords['failed-approval-denied'].timeline.label,
       t.receiptPresentation.humanToolLabels,
     ],
   );

@@ -1,0 +1,140 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
+import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
+import { answerDoomLoopHandback } from '../../../src/host/agent/runtime/doomLoopHandback';
+import { runToolStepGuardRails } from '../../../src/host/agent/runtime/toolStepGuardRails';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { setBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
+
+const browser = (action: string, output = 'Pending', extra = {}) =>
+  ({ name: 'Browser', arguments: { action, ...extra }, output, success: true });
+const read = browser('get_content');
+const list = { name: 'mcp__cua-driver__list_windows', arguments: {}, output: '[{"pid":17,"title":"Voucher"}]', success: true };
+const state = { name: 'mcp__cua-driver__get_window_state', arguments: { pid: 17 }, output: 'AXStaticText Pending', success: true };
+type Look = { name: string; arguments: Record<string, unknown>; output: string; success: boolean };
+
+function run(interactive = false, unattendedTurn = false) {
+  setBrowserWindowInteractionProbe(() => interactive);
+  const control = new ControlState();
+  const onEvent = vi.fn();
+  const messages: unknown[] = [];
+  const ctx = { sessionId: 'watch', messages, onEvent, control, turnTrace: {}, unattendedTurn,
+    antiPatternDetector: { isReadOnlyShellCommand: (s: string) => s === 'cat a' },
+  } as unknown as RuntimeContext;
+  const inject = vi.fn();
+  let time = 0;
+  const guard = new DoomLoopGuard(() => time);
+  const executed = vi.fn();
+  const step = (...calls: Look[]) => runToolStepGuardRails({
+    guard, ctx, inject, iterations: messages.length / 2 + 1,
+    warden: { reviewToolStep: async () => ({ kind: 'none' }) } as never,
+    toolCalls: calls,
+    runTools: async () => {
+      executed();
+      const toolCalls = calls.map(({ name, arguments: args }, i) => ({ name, arguments: args, id: messages.length + '-' + i }));
+      messages.push({ role: 'assistant', toolCalls });
+      messages.push({ role: 'tool', toolResults: calls.map(({ output, success }, i) => ({
+        toolCallId: toolCalls[i].id, success, ...(success ? { output } : { error: output }),
+      })) });
+      return 'continue';
+    },
+  });
+  const seals = () => inject.mock.calls.filter(([text]) => text.includes('Stop observing'));
+  async function sequence(...calls: Look[]) {
+    for (const c of calls) expect((await step(c)).outcome).toBe('proceed');
+  }
+  return { control, inject, executed, onEvent, step, sequence, seals, advance: () => { time += 301_000; } };
+}
+
+afterEach(() => {
+  setBrowserWindowInteractionProbe(null);
+  vi.useRealTimers();
+});
+
+describe('observation stall through runToolStepGuardRails', () => {
+  it.each([
+    ['back-to-back get_content', [read, read, read]],
+    ['alternating get_content/screenshot', [read, browser('screenshot'), read, browser('screenshot'), read]],
+    ['alternating cua list_windows/get_window_state', [list, state, list, state, list]],
+    ['screenshot noise', [1, 2, 3].map(i => browser('screenshot', 'screenshot_' + i + '.png'))],
+    ['failed results', Array(3).fill({ ...read, success: false, output: 'Unavailable' })],
+    ['read-only Bash', Array(3).fill({ ...read, name: 'Bash', arguments: { command: 'cat a' } })],
+  ] as [string, Look[]][])('%s seals once and blocks the whole next step', async (_, calls) => {
+    const r = run();
+    await r.sequence(...calls.slice(0, -1));
+    expect(r.seals()).toHaveLength(0);
+    await r.sequence(calls[calls.length - 1]);
+    expect(r.seals()).toHaveLength(1);
+    expect((await r.step(read, browser('click'))).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(calls.length);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it.each([
+    ['click', browser('click')], ['Browser wait', browser('wait')],
+    ['Pending to Ready', browser('get_content', 'Ready')],
+    ['empty result', browser('get_content', '')],
+    ['mutating Bash', { ...read, name: 'Bash', arguments: { command: 'touch a' } }],
+  ] as [string, Look][])('%s breaks the chain', async (_, change) => {
+    const r = run();
+    await r.sequence(read, read, change, read);
+    expect(r.seals()).toHaveLength(0);
+  });
+
+  it('different args and first look older than five minutes do not seal', async () => {
+    const r = run();
+    await r.sequence(read, browser('get_content', 'Pending', { tabId: 'b' }), read);
+    expect(r.seals()).toHaveLength(0);
+    r.advance();
+    await r.sequence(read);
+    expect(r.seals()).toHaveLength(0);
+  });
+
+  it('wait unseals even after three looks', async () => {
+    const r = run();
+    await r.sequence(read, read, read, browser('wait'), read);
+    expect(r.seals()).toHaveLength(1);
+  });
+
+  it('interactive emits reason and timeout forces a final reply', async () => {
+    vi.useFakeTimers();
+    const r = run(true);
+    await r.sequence(read, read, read);
+    const pending = r.step(read);
+    expect(r.onEvent).toHaveBeenCalledWith({ type: 'doom_loop_handback', data: { sessionId: 'watch', reason: 'observation_stall' } });
+    await vi.runAllTimersAsync();
+    expect((await pending).outcome).toBe('retry');
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('retry resets both guards and asks to wait first', async () => {
+    const r = run(true);
+    await r.sequence(read, read, read);
+    const pending = r.step(read);
+    r.control.recentToolFingerprints.push('same', 'same', 'same');
+    expect(answerDoomLoopHandback('watch', 'retry')).toBe(true);
+    expect((await pending).outcome).toBe('retry');
+    expect(r.control.recentToolFingerprints).toEqual([]);
+    expect(r.inject).toHaveBeenCalledWith(expect.stringContaining('Wait first'), 'stagnation-guard');
+    await r.sequence(read, read);
+    expect(r.seals()).toHaveLength(1);
+    expect(r.control.forceFinalResponseReason).toBeUndefined();
+  });
+
+  it('stop forces final without abort', async () => {
+    const r = run(true);
+    await r.sequence(read, read, read);
+    const pending = r.step(read);
+    expect(answerDoomLoopHandback('watch', 'stop')).toBe(true);
+    expect((await pending).outcome).toBe('retry');
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it.each(['no UI', 'unattended'])('%s forces final without event', async mode => {
+    const r = run(mode === 'unattended', mode === 'unattended');
+    await r.sequence(read, read, read);
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.onEvent).not.toHaveBeenCalled();
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+});

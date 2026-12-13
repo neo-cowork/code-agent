@@ -1,0 +1,575 @@
+// @vitest-environment jsdom
+// N-FIX-RESUME-AFTER-STOP-DUPLICATE-PARTIAL-AND-STALE-TAB:
+// Drives the production renderer `agent:event` subscription (`useConversationStreamEffects`
+// + `useSessionLifecycleEffects` + `useSessionStore.switchSession`) with the real event sequence
+// captured from Stop -> parked -> Continue rerun on `xiaomi/neohorse-1.5-flash-preview`.
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentEvent, Message } from '../../../src/shared/contract';
+import type { StreamRecoverySnapshot } from '../../../src/shared/contract/session';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
+import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAgentEffects';
+import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
+import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/effects/useSessionLifecycleEffects';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
+import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
+import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
+
+const SESSION_ID = 'session_1797115166108_f8dab947';
+const RUN_ID = 'run-bd75eef8-1383-4b65-b606-f0029481d3bd';
+const STOPPED_TURN_ID = '042c474d-7ee9-40d3-8e9c-e15d4878bf35';
+const RERUN_TURN_ID = '56258bf1-15d8-4f4e-a76e-4a04af928055';
+const USER_MSG_ID = '876c49c7-b25a-4dd4-aa86-193e54b402d2';
+const PARTIAL_MSG_ID = 'b96afeb2-2967-4182-b5cc-ef433416d10c';
+const FINAL_MSG_ID = 'd1cf99dc-8947-4171-bd9c-a3b05cf1ec6b';
+const STREAM_EPOCH = 'http:d63b20e9-5564-4512-8d0e-6b513b8936db';
+
+const PROMPT = 'Write a checklist of 60 numbered items for preparing a book club meeting, one item per line, each at least 20 words. Do not call any tools and do not create files.';
+
+const STOPPED_ITEMS = Array.from(
+  { length: 9 },
+  (_, index) => `${index + 1}. Confirm book club preparation step ${index + 1} with every member well ahead of the scheduled meeting date.`,
+).join('\n');
+const PARTIAL_STREAMED = `\n\n${STOPPED_ITEMS}`;
+const PARTIAL_DB_CONTENT = `${PARTIAL_STREAMED}\n\n[cancelled]`;
+
+const RERUN_CHUNK_1 = '1. Read the entire assigned book carefully, highlighting passages that surprised or challenged you before the meeting.';
+const RERUN_CHUNK_2 = '\n2. Prepare a concise five-sentence summary of the central premise without spoiling the ending for slower readers.';
+const RERUN_REST = Array.from(
+  { length: 58 },
+  (_, index) => `\n${index + 3}. Prepare discussion and logistics checkpoint ${index + 3} so every attendee can participate comfortably and stay engaged.`,
+).join('');
+const FULL_RERUN_CONTENT = `${RERUN_CHUNK_1}${RERUN_CHUNK_2}${RERUN_REST}`;
+const RERUN_THINKING = 'The partial list is in context; deliver one complete 60-item checklist cleanly from item 1 to item 60.';
+
+const SOURCE_USER_MESSAGE: Message = {
+  id: USER_MSG_ID,
+  role: 'user',
+  content: PROMPT,
+  timestamp: 1_000,
+};
+
+const DB_STOPPED_PARTIAL: Message = {
+  id: PARTIAL_MSG_ID,
+  role: 'assistant',
+  content: PARTIAL_DB_CONTENT,
+  timestamp: 2_500,
+  metadata: { correlation: { turnId: STOPPED_TURN_ID } },
+};
+
+const DB_FINAL_REPLY: Message = {
+  id: FINAL_MSG_ID,
+  role: 'assistant',
+  content: FULL_RERUN_CONTENT,
+  timestamp: 4_000,
+  thinking: RERUN_THINKING,
+  contentParts: [{ type: 'text', text: FULL_RERUN_CONTENT }],
+  metadata: { correlation: { turnId: RERUN_TURN_ID } },
+};
+
+const BASE_SESSION: SessionWithMeta = {
+  id: SESSION_ID,
+  title: 'Book Club Meeting Preparation Checklist',
+  modelConfig: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL },
+  createdAt: 1_000,
+  updatedAt: 1_000,
+  status: 'idle',
+  messageCount: 1,
+  turnCount: 1,
+};
+
+const ipcListeners = new Map<string, Set<(payload: unknown) => void>>();
+const mockDomainInvoke = vi.fn();
+let agentSeq = 0;
+
+function installBridge(): void {
+  ipcListeners.clear();
+  const on = (channel: string, callback: (payload: unknown) => void) => {
+    const bucket = ipcListeners.get(channel) ?? new Set<(payload: unknown) => void>();
+    bucket.add(callback);
+    ipcListeners.set(channel, bucket);
+    return () => bucket.delete(callback);
+  };
+  const bridge = { invoke: vi.fn(async () => undefined), on, off: () => undefined };
+  Object.assign(window, {
+    domainAPI: { invoke: mockDomainInvoke },
+    codeAgentDomainAPI: { invoke: mockDomainInvoke },
+    codeAgentAPI: bridge,
+    electronAPI: bridge,
+  });
+}
+
+function emitAgentEvent(event: AgentEvent | { type: string; data: unknown }): void {
+  agentSeq += 1;
+  const envelope = { streamEpoch: STREAM_EPOCH, seq: agentSeq, sessionId: SESSION_ID, ...event };
+  act(() => {
+    for (const callback of ipcListeners.get(IPC_CHANNELS.AGENT_EVENT) ?? []) {
+      callback(envelope);
+    }
+  });
+}
+
+function emitAgentEventBatch(events: Array<AgentEvent | { type: string; data: unknown }>): void {
+  const batch = events.map((event) => {
+    agentSeq += 1;
+    return { streamEpoch: STREAM_EPOCH, seq: agentSeq, sessionId: SESSION_ID, ...event };
+  });
+  act(() => {
+    for (const callback of ipcListeners.get(IPC_CHANNELS.AGENT_EVENT_BATCH) ?? []) {
+      callback(batch);
+    }
+  });
+}
+
+function emitStreamEnd(): void {
+  act(() => {
+    for (const callback of ipcListeners.get(IPC_CHANNELS.AGENT_EVENT) ?? []) {
+      callback({
+        type: 'stream_end',
+        data: { sessionId: SESSION_ID },
+        streamEpoch: STREAM_EPOCH,
+        sessionId: SESSION_ID,
+        seq: agentSeq + 1,
+      });
+    }
+  });
+}
+
+function flushAccumulatorToStore(): void {
+  const entries = useStreamingMessageAccumulatorStore.getState().entries;
+  if (Object.keys(entries).length === 0) return;
+  useStreamingMessageAccumulatorStore.getState().consumeAll();
+  for (const [messageId, entry] of Object.entries(entries)) {
+    const target = useSessionStore.getState().messages.find((message) => message.id === messageId);
+    if (target?.role !== 'assistant') continue;
+    useSessionStore.getState().updateMessage(messageId, {
+      ...(entry.contentDelta ? { content: `${target.content || ''}${entry.contentDelta}` } : {}),
+      ...(entry.reasoningDelta ? { reasoning: `${target.reasoning || ''}${entry.reasoningDelta}` } : {}),
+    });
+  }
+}
+
+function mountProductionStreamEffects(): { currentTurnMessageIdRef: { current: string | null } } {
+  const noop = () => undefined;
+  const currentTurnMessageIdRef = { current: null as string | null };
+  const props: AgentEffectsProps = {
+    addMessage: (message) => useSessionStore.getState().addMessage(message),
+    appendStreamingMessageDelta: (id, delta) => {
+      // Mirrors useAgent.appendStreamingMessageDelta: buffers into streamingMessageAccumulatorStore
+      // before the 150ms flush timer lands in sessionStore.messages.
+      useStreamingMessageAccumulatorStore.getState().appendDelta(id, delta);
+    },
+    currentSessionId: SESSION_ID,
+    currentTurnMessageIdRef,
+    enqueuePermissionRequest: useAppStore.getState().enqueuePermissionRequest,
+    flushRef: { current: noop },
+    flushStreamingMessages: flushAccumulatorToStore,
+    lastEventAtRef: { current: Date.now() },
+    pendingPermissionRequest: null,
+    pendingPermissionSessionId: null,
+    queueUpdate: noop,
+    setActiveToolProgress: noop,
+    setIsInterrupting: noop,
+    setIsProcessing: useAppStore.getState().setIsProcessing,
+    setPendingPermissionRequest: useAppStore.getState().setPendingPermissionRequest,
+    setResearchDetected: noop,
+    setSessionTaskComplete: useAppStore.getState().setSessionTaskComplete,
+    setSessionTaskProgress: useAppStore.getState().setSessionTaskProgress,
+    setSessionTasks: useSessionStore.getState().setSessionTasks,
+    setTodos: useSessionStore.getState().setTodos,
+    setToolTimeoutWarning: noop,
+    shiftQueuedPermissionRequest: useAppStore.getState().shiftQueuedPermissionRequest,
+    updateMessage: (id, updates) => useSessionStore.getState().updateMessage(id, updates),
+  };
+  renderHook(() => {
+    useConversationStreamEffects(props);
+    useSessionLifecycleEffects(props);
+  });
+  return { currentTurnMessageIdRef };
+}
+
+function visibleAssistantTexts(messages: Message[], isStreaming: boolean): string[] {
+  const base = projectTurns(messages, SESSION_ID, isStreaming);
+  const overlaid = applyStreamingMessageDeltasToProjection(
+    base,
+    messages,
+    useStreamingMessageAccumulatorStore.getState().entries,
+  );
+  expect(overlaid.turns).toHaveLength(1);
+  return overlaid.turns[0].nodes
+    .filter((node) => node.type === 'assistant_text' && node.content.trim().length > 0)
+    .map((node) => node.content.trim());
+}
+
+function comparableMessages(messages: Message[]) {
+  return messages.map((message) => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    turnId: message.metadata?.correlation?.turnId ?? null,
+    contentParts: message.contentParts ?? null,
+  }));
+}
+
+function comparableProjectedNodes(messages: Message[]) {
+  const { turns } = projectTurns(messages, SESSION_ID, false);
+  return turns.map((turn) => ({
+    turnId: turn.turnId,
+    status: turn.status,
+    nodes: turn.nodes.map((node) => ({
+      id: node.id,
+      messageId: node.messageId,
+      type: node.type,
+      content: node.content,
+      thinking: node.thinking ?? node.reasoning ?? null,
+      turnId: node.metadata?.correlation?.turnId ?? null,
+    })),
+  }));
+}
+
+describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
+  beforeEach(() => {
+    agentSeq = 0;
+    mockDomainInvoke.mockReset();
+    installBridge();
+    useStreamingMessageAccumulatorStore.getState().consumeAll();
+    useTerminalRunGuardStore.setState({ terminalBySession: new Map(), unendedRuns: new Set() });
+    useAppStore.setState({ processingSessionIds: new Set(), isProcessing: false });
+    useTaskStore.setState({ sessionStates: {} });
+    useSessionStore.setState({
+      currentSessionId: SESSION_ID,
+      sessions: [BASE_SESSION],
+      messages: [SOURCE_USER_MESSAGE],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('never duplicates the stopped fragment across +1s/+10s snapshot rehydrations and matches reloaded DB state on completion', async () => {
+    mountProductionStreamEffects();
+
+    // 1. Initial run streams items 1..9 and is stopped by the user.
+    emitAgentEvent({ type: 'turn_start', data: { turnId: STOPPED_TURN_ID, iteration: 1 } });
+    emitAgentEvent({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'reasoning',
+        op: 'append',
+        text: 'Drafting the 60-item book club checklist.',
+        turnId: STOPPED_TURN_ID,
+        messageId: STOPPED_TURN_ID,
+        deltaSeq: 1,
+      },
+    });
+    emitAgentEvent({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'content',
+        op: 'append',
+        text: PARTIAL_STREAMED,
+        turnId: STOPPED_TURN_ID,
+        messageId: STOPPED_TURN_ID,
+        deltaSeq: 2,
+      },
+    });
+    emitAgentEvent({
+      type: 'message',
+      data: {
+        id: PARTIAL_MSG_ID,
+        role: 'assistant',
+        content: PARTIAL_DB_CONTENT,
+        timestamp: 2_500,
+        metadata: { correlation: { turnId: STOPPED_TURN_ID } },
+      },
+    });
+    emitAgentEvent({
+      type: 'message_snapshot',
+      data: {
+        role: 'assistant',
+        turnId: STOPPED_TURN_ID,
+        messageId: PARTIAL_MSG_ID,
+        content: PARTIAL_DB_CONTENT,
+        reasoning: 'Drafting the 60-item book club checklist.',
+      },
+    });
+    emitAgentEvent({ type: 'agent_cancelled', data: { reason: 'user' } });
+    emitStreamEnd();
+    useTerminalRunGuardStore.getState().markTerminal(SESSION_ID, 2_600);
+
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, false)).toEqual([STOPPED_ITEMS]);
+    expect(useSessionStore.getState().messages.map((m) => m.id)).toEqual([USER_MSG_ID, STOPPED_TURN_ID]);
+
+    // 2. User clicks Continue (same runId, no new user row). Before turn-B writes any content snapshot,
+    //    the on-disk streamSnapshot still points to the stopped turn-A while session.status is 'running'.
+    const staleStoppedSnapshot: StreamRecoverySnapshot = {
+      sessionId: SESSION_ID,
+      runId: RUN_ID,
+      turnId: STOPPED_TURN_ID,
+      content: PARTIAL_STREAMED,
+      reasoning: 'Drafting the 60-item book club checklist.',
+      toolCalls: [],
+      estimatedTokens: 180,
+      timestamp: 2_450,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+      interruptionReason: 'user',
+    };
+    mockDomainInvoke.mockImplementation(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        return {
+          success: true,
+          data: {
+            ...BASE_SESSION,
+            status: 'running',
+            activeRun: true,
+            updatedAt: 3_000,
+            messages: [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL],
+            todos: [],
+            streamSnapshot: staleStoppedSnapshot,
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: true, data: null };
+    });
+
+    emitAgentEvent({
+      type: 'routing_resolved',
+      data: {
+        mode: 'auto',
+        agentId: 'default',
+        agentName: 'default',
+        reason: { code: 'ROUTING_NO_MATCH_FALLBACK', metadata: { agentName: 'default' }, message: 'default' },
+        score: 1,
+      },
+    });
+
+    // +0.82s / +1s snapshot rehydration while Continue has started but turn-B has not emitted text yet.
+    await act(async () => {
+      await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
+    });
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([STOPPED_ITEMS]);
+    expect(useSessionStore.getState().messages.map((m) => m.id)).toEqual([USER_MSG_ID, PARTIAL_MSG_ID]);
+
+    // 3. Rerun turn-B starts and streams reasoning (+10s window while staleStoppedSnapshot is still on disk).
+    emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
+    emitAgentEvent({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'reasoning',
+        op: 'append',
+        text: 'The user wants 60 book club preparation items. ',
+        turnId: RERUN_TURN_ID,
+        messageId: RERUN_TURN_ID,
+        deltaSeq: 2,
+      },
+    });
+
+    await act(async () => {
+      await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
+    });
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([STOPPED_ITEMS]);
+
+    // 4. Batched transition from reasoning to first visible content (matches captured eventId 1121),
+    //    followed by progressive content deltas. The stopped partial yields immediately and never duplicates.
+    emitAgentEventBatch([
+      {
+        type: 'message_delta',
+        data: {
+          role: 'assistant',
+          path: 'reasoning',
+          op: 'append',
+          text: RERUN_THINKING,
+          turnId: RERUN_TURN_ID,
+          messageId: RERUN_TURN_ID,
+          deltaSeq: 3,
+        },
+      },
+      {
+        type: 'message_delta',
+        data: {
+          role: 'assistant',
+          path: 'content',
+          op: 'append',
+          text: RERUN_CHUNK_1,
+          turnId: RERUN_TURN_ID,
+          messageId: RERUN_TURN_ID,
+          deltaSeq: 4,
+        },
+      },
+    ]);
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([RERUN_CHUNK_1]);
+
+    emitAgentEvent({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'content',
+        op: 'append',
+        text: RERUN_CHUNK_2,
+        turnId: RERUN_TURN_ID,
+        messageId: RERUN_TURN_ID,
+        deltaSeq: 5,
+      },
+    });
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([`${RERUN_CHUNK_1}${RERUN_CHUNK_2}`]);
+
+    emitAgentEvent({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'content',
+        op: 'append',
+        text: RERUN_REST,
+        turnId: RERUN_TURN_ID,
+        messageId: RERUN_TURN_ID,
+        deltaSeq: 6,
+      },
+    });
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([FULL_RERUN_CONTENT]);
+
+    // 5. Terminal commit (production shape: turnId only inside metadata.correlation.turnId, no traceId).
+    emitAgentEvent({
+      type: 'message',
+      data: {
+        id: FINAL_MSG_ID,
+        role: 'assistant',
+        content: FULL_RERUN_CONTENT,
+        timestamp: 4_000,
+        thinking: RERUN_THINKING,
+        contentParts: [{ type: 'text', text: FULL_RERUN_CONTENT }],
+        metadata: { correlation: { turnId: RERUN_TURN_ID } },
+      },
+    });
+    emitAgentEvent({
+      type: 'message_snapshot',
+      data: {
+        role: 'assistant',
+        turnId: RERUN_TURN_ID,
+        messageId: FINAL_MSG_ID,
+        content: FULL_RERUN_CONTENT,
+        reasoning: RERUN_THINKING,
+      },
+    });
+    emitAgentEvent({ type: 'turn_end', data: { turnId: RERUN_TURN_ID } });
+    emitAgentEvent({ type: 'agent_complete', data: null });
+
+    const liveMessages = useSessionStore.getState().messages;
+    const reloadedDbMessages: Message[] = [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, DB_FINAL_REPLY];
+
+    expect(comparableMessages(liveMessages)).toEqual(comparableMessages(reloadedDbMessages));
+    expect(comparableProjectedNodes(liveMessages)).toEqual(comparableProjectedNodes(reloadedDbMessages));
+    expect(visibleAssistantTexts(liveMessages, false)).toEqual([FULL_RERUN_CONTENT]);
+  });
+
+  it('still commits the rerun reply in the live tab if the rerun draft was wiped before commit', () => {
+    const { currentTurnMessageIdRef } = mountProductionStreamEffects();
+    useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL] });
+    currentTurnMessageIdRef.current = RERUN_TURN_ID;
+
+    emitAgentEvent({
+      type: 'message',
+      data: {
+        id: FINAL_MSG_ID,
+        role: 'assistant',
+        content: FULL_RERUN_CONTENT,
+        timestamp: 4_000,
+        thinking: RERUN_THINKING,
+        contentParts: [{ type: 'text', text: FULL_RERUN_CONTENT }],
+        metadata: { correlation: { turnId: RERUN_TURN_ID } },
+      },
+    });
+    emitAgentEvent({ type: 'turn_end', data: { turnId: RERUN_TURN_ID } });
+    emitAgentEvent({ type: 'agent_complete', data: null });
+
+    const liveMessages = useSessionStore.getState().messages;
+    const reloadedDbMessages: Message[] = [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, DB_FINAL_REPLY];
+    expect(comparableMessages(liveMessages)).toEqual(comparableMessages(reloadedDbMessages));
+    expect(visibleAssistantTexts(liveMessages, false)).toEqual([FULL_RERUN_CONTENT]);
+  });
+
+  it('does not duplicate the stopped fragment in the transcript when Continue rehydrates while the stopped turn snapshot is still on disk', async () => {
+    const staleStoppedSnapshot: StreamRecoverySnapshot = {
+      sessionId: SESSION_ID,
+      runId: RUN_ID,
+      turnId: STOPPED_TURN_ID,
+      content: PARTIAL_STREAMED,
+      reasoning: 'Drafting the 60-item book club checklist.',
+      toolCalls: [],
+      estimatedTokens: 180,
+      timestamp: 2_450,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+      interruptionReason: 'user',
+    };
+    useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL] });
+    mockDomainInvoke.mockImplementation(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        return {
+          success: true,
+          data: {
+            ...BASE_SESSION,
+            status: 'running',
+            activeRun: true,
+            updatedAt: 3_000,
+            messages: [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL],
+            todos: [],
+            streamSnapshot: staleStoppedSnapshot,
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: true, data: null };
+    });
+
+    await act(async () => {
+      await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
+    });
+
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([STOPPED_ITEMS]);
+    expect(useSessionStore.getState().messages.map((m) => m.id)).toEqual([USER_MSG_ID, PARTIAL_MSG_ID]);
+  });
+
+  it('yields the stopped fragment in the live streaming overlay before the 150ms accumulator flush timer fires', () => {
+    const emptyRerunDraft: Message = {
+      id: RERUN_TURN_ID,
+      role: 'assistant',
+      content: '',
+      reasoning: RERUN_THINKING,
+      timestamp: 3_500,
+      metadata: { correlation: { turnId: RERUN_TURN_ID } },
+    };
+    useSessionStore.setState({
+      messages: [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, emptyRerunDraft],
+    });
+    useStreamingMessageAccumulatorStore.getState().appendDelta(RERUN_TURN_ID, {
+      content: RERUN_CHUNK_1,
+    });
+
+    expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([RERUN_CHUNK_1]);
+  });
+});

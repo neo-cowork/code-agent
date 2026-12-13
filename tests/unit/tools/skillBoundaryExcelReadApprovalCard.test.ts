@@ -175,6 +175,38 @@ describe('skill.allowed-tools-boundary × ExcelAutomate read approval request', 
     expect(rules).toContain('skill.allowed-tools-boundary');
   });
 
+  it.each([
+    ['inside', 'list_sheets', 'file_read', 'file.project_read'],
+    ['inside', 'read', 'file_read', 'file.project_read'],
+    ['outside', 'list_sheets', 'file_read', 'file.external_read'],
+    ['outside', 'read', 'file_read', 'file.external_read'],
+    ['inside', 'edit', 'file_write', 'file.project_write'],
+  ] as const)('explain asks once for a current attachment %s workspace (%s)', async (location, action, type, boundaryId) => {
+    const name = '13-装修工程合同.xlsx';
+    const workbook = path.join(location === 'inside' ? workspace : outsideDir, name);
+    await fs.writeFile(workbook, '');
+    const result = await makeExecutor().execute(
+      'ExcelAutomate',
+      { action, file_path: workbook, ...(action === 'read' ? { format: 'table' } : {}) },
+      {
+        sessionId: `session-attached-${location}-${action}`,
+        skillToolBoundary: explainSkillBoundary(),
+        currentAttachments: [{ type: 'file', name, path: workbook }],
+      },
+    );
+
+    expect(result.success).toBe(true);
+    expect(requests).toHaveLength(1);
+    const req = requests[0]!;
+    expect(req.type).toBe(type);
+    expect(req.boundary?.id).toBe(boundaryId);
+    expect(req.details).toMatchObject({ action, file_path: workbook });
+    if (type === 'file_read') {
+      expect(req.forceConfirm).toBe(true);
+      expect(req.decisionTrace?.steps.map((step) => step.rule)).toContain('skill.allowed-tools-boundary');
+    }
+  });
+
   it('ExcelAutomate write action keeps file_write and file.project_write under explain skill boundary', async () => {
     const executor = makeExecutor();
     const workbook = path.join(workspace, 'budget.xlsx');

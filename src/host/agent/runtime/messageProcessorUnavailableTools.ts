@@ -224,6 +224,7 @@ export async function handleUnavailableToolCalls(
   await contextAssembly.addAndPersistMessage(assistantMsg);
   ctx.onEvent({ type: 'message', data: assistantMsg });
 
+  const narrowedBy = guard?.targetFile ? 'artifact_repair' : strictBoundary ? 'strict_skill' : 'unavailable';
   const syntheticResults: ToolResult[] = toolCalls.map((toolCall) => {
     const blocked = unavailableToolCalls.some((blockedCall) => blockedCall.id === toolCall.id);
     return {
@@ -231,17 +232,21 @@ export async function handleUnavailableToolCalls(
       success: false,
       error: blocked
         ? [
-          `Tool ${toolCall.name} is not available in the current repair step.`,
+          narrowedBy === 'artifact_repair'
+            ? `Tool ${toolCall.name} is not available in the current repair step.`
+            : `Tool ${toolCall.name} is not available in this turn.`,
           `Available tools: ${allowedNames}.`,
           recoveryPrompt || 'Use the currently visible tools only.',
         ].join('\n')
-        : 'Skipped because the same model response included unavailable repair tools.',
+        : narrowedBy === 'artifact_repair'
+          ? 'Skipped because the same model response included unavailable repair tools.'
+          : 'Skipped because the same model response included unavailable tools.',
       duration: 0,
       metadata: {
         // telemetry 与 UI 可据此判断失败源头是流程性收窄而非工具真坏
         skipped: !blocked,
         bounced: true,
-        narrowedBy: guard?.targetFile ? 'artifact_repair' : strictBoundary ? 'strict_skill' : 'unavailable',
+        narrowedBy,
         artifactRepairGuard: {
           blocked: true,
           unavailableTool: blocked,

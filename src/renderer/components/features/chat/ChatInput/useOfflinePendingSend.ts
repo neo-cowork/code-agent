@@ -35,8 +35,11 @@ import {
   OFFLINE_AUTO_REPLAY_MAX_AGE_MS,
 } from '../../../../utils/offlineSend';
 import { useOfflineSendOnlineTick } from '../../../../utils/offlineSendOnline';
+import { getServerReloadHoldRemainingMs } from '../../../../utils/serverConnectionMonitor';
 
 const logger = createLogger('OfflineSendReplay');
+const TRANSIENT_PREFLIGHT_RETRY_DELAY_MS = 1_500;
+const MAX_TRANSIENT_PREFLIGHT_RETRIES = 5;
 
 export type OfflinePendingSendStatus =
   | 'idle'
@@ -102,6 +105,8 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
 
   const [pendingRecord, setPendingRecord] = useState<OfflinePendingSendRecord | null>(() => readOfflinePendingSend(composerKey));
   const [status, setStatus] = useState<OfflinePendingSendStatus>(() => (pendingRecord ? 'waiting' : 'idle'));
+  const [retryTick, setRetryTick] = useState(0);
+  const transientRetriesRef = useRef<Map<string, number>>(new Map());
 
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -256,6 +261,12 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     if (!streamReady && !cameBackOnline) return;
     const trigger = streamReady ? 'event_stream' : 'online';
 
+    const reloadHoldMs = getServerReloadHoldRemainingMs();
+    if (reloadHoldMs > 0) {
+      const timer = setTimeout(() => setRetryTick((tick) => tick + 1), reloadHoldMs + 50);
+      return () => clearTimeout(timer);
+    }
+
     // 3. 同页未刷新场景下同样复核 TTL（与 Surface B 同口径）：超期不再静默执行旧指令。
     if (Date.now() - pendingRecord.at > OFFLINE_AUTO_REPLAY_MAX_AGE_MS) {
       clearOfflinePendingSend(pendingRecord.composerKey);
@@ -328,18 +339,32 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       return;
     }
     let cancelled = false;
-    void areOfflineAttachmentsUsable(snapshot.attachments).then((usable) => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    void areOfflineAttachmentsUsable(snapshot.attachments).then((usability) => {
       if (cancelled || composerKeyRef.current !== pendingRecord.composerKey
         || valueRef.current !== pendingRecord.text) return;
       if (Date.now() - pendingRecord.at > OFFLINE_AUTO_REPLAY_MAX_AGE_MS) {
         stopWaiting('replay_failed');
-      } else if (!usable) {
+      } else if (usability === 'unusable') {
         stopWaiting('attachment_unavailable');
+      } else if (usability === 'offline') {
+        const tries = (transientRetriesRef.current.get(pendingRecord.clientMessageId) ?? 0) + 1;
+        transientRetriesRef.current.set(pendingRecord.clientMessageId, tries);
+        if (tries >= MAX_TRANSIENT_PREFLIGHT_RETRIES) {
+          transientRetriesRef.current.delete(pendingRecord.clientMessageId);
+          stopWaiting('replay_failed');
+        } else {
+          retryTimer = setTimeout(() => setRetryTick((tick) => tick + 1), TRANSIENT_PREFLIGHT_RETRY_DELAY_MS);
+        }
       } else {
+        transientRetriesRef.current.delete(pendingRecord.clientMessageId);
         replay();
       }
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
   }, [
     attachments,
     disabled,
@@ -350,6 +375,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     pendingRecord,
     replayRef,
     onlineTick,
+    retryTick,
     serverStatus,
     sessionMessages,
     sessionless,

@@ -411,6 +411,18 @@
       ]
     },
     {
+      "id": "voice-fifo-vad-whisper",
+      "paths": [
+        "scripts/acceptance/voice-fifo-vad-whisper-real.ts",
+        "tests/fixtures/audio/meeting.wav"
+      ],
+      "files": [
+        "tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts",
+        "tests/unit/services/desktop/audioCaptureSharedResolution.test.ts",
+        "tests/unit/services/media/whisperBinary.test.ts"
+      ]
+    },
+    {
       "id": "jev-real-sites",
       "note": "Real-site Jev A/B runner: pure helpers + committed case bank and result record are pinned hermetically; the live browser run stays outside gates:fast.",
       "paths": [

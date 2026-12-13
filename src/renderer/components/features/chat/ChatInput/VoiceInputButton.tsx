@@ -11,17 +11,40 @@
 import React from 'react';
 import { AlertCircle, Loader2, Mic, RotateCcw, X } from 'lucide-react';
 import { DEFAULT_SPEECH_INPUT_SETTINGS } from '@shared/contract';
+import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
 import type { UseVoiceInputReturn } from '../../../../hooks/useVoiceInput';
-import { openNativeDesktopSystemSettings } from '../../../../services/nativeDesktop';
+import { getAudioCaptureStatus, openNativeDesktopSystemSettings } from '../../../../services/nativeDesktop';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useAppStore } from '../../../../stores/appStore';
 import { classifyVoiceInputError } from '../../../../utils/voiceInputError';
+import { desktopPrepareCanFixLocalTranscription } from '../../settings/sections/audioCaptureReadiness';
 
 export interface VoiceInputButtonProps {
   /** ChatInput 持有的语音输入状态（同一 hook 实例驱动录音条与按钮） */
   voice: UseVoiceInputReturn;
   /** 是否禁用 */
   disabled?: boolean;
+}
+
+type DesktopPrepareOffer = 'checking' | 'offered' | 'unavailable';
+
+/**
+ * 缺转写程序/默认语音模型时，先问一次桌面采集页会不会给「一键准备」（Intel Mac、已有 Qwen 识别时不给）。
+ * 给才把用户指过去；问到之前错误卡只说缺什么、不给下一步，免得先说一句再改口。
+ * 查询失败时 getAudioCaptureStatus 返回 null，按「不给」处理，落回语音设置。
+ */
+function useDesktopPrepareOffer(active: boolean): DesktopPrepareOffer {
+  const [offer, setOffer] = React.useState<DesktopPrepareOffer>('checking');
+  React.useEffect(() => {
+    setOffer('checking');
+    if (!active) return;
+    let cancelled = false;
+    void getAudioCaptureStatus().then((audioStatus) => {
+      if (!cancelled) setOffer(desktopPrepareCanFixLocalTranscription(audioStatus) ? 'offered' : 'unavailable');
+    });
+    return () => { cancelled = true; };
+  }, [active]);
+  return offer;
 }
 
 /**
@@ -79,6 +102,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const { t } = useI18n();
   const v = t.voiceInputButton;
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const setShowDesktopPanel = useAppStore((s) => s.setShowDesktopPanel);
   const {
     status,
     duration,
@@ -92,6 +116,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     clearError,
     error,
     errorCode,
+    missingComponent,
     silenceWarning,
   } = voice;
 
@@ -99,27 +124,60 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const isTranscribing = status === 'transcribing';
   // 错误分类（现象 8）：host 会把 TLS/网络失败也塞进 SPEECH_NO_CHANNEL，
   // 不能按 code 直接给「去设置」。分类细则见 utils/voiceInputError。
-  const errorKind = classifyVoiceInputError(errorCode, error);
+  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent);
+  const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
+  // 桌面采集页的「一键准备」只会下载默认模型；这次转写用的就是 settings.localModel（hook 原样传给 host）。
+  // 用户在设置里选了别的模型又没下载时，指去换模型，否则「去准备」之后还是同一张卡。
+  const missingSelectedModel = missingComponent === 'speech-model'
+    && (effectiveSettings.localModel || WHISPER_DEFAULT_MODEL.fileName) !== WHISPER_DEFAULT_MODEL.fileName;
+  // 缺转写程序或默认模型：只有桌面采集页真给「一键准备」时才指过去，否则落回语音设置改用云端。
+  const preparablePart = errorKind === 'local-setup'
+    && (missingComponent === 'transcription-program' || (missingComponent === 'speech-model' && !missingSelectedModel));
+  const prepareOffer = useDesktopPrepareOffer(status === 'error' && preparablePart);
+  const preparableCopy = missingComponent === 'transcription-program'
+    ? { lead: v.localMissingProgramLead, prepare: v.localMissingProgram, manual: v.localMissingProgramManual }
+    : { lead: v.localMissingModelLead, prepare: v.localMissingModel, manual: v.localMissingModelManual };
+  // 本机缺件：host 只给结构化 missingComponent，人话按缺的那一件取 i18n。
+  const localSetupError =
+    missingComponent === 'ffmpeg'
+      ? v.localMissingFfmpeg
+      : missingSelectedModel
+        ? v.localMissingSelectedModel
+        : prepareOffer === 'offered'
+          ? preparableCopy.prepare
+          : prepareOffer === 'unavailable'
+            ? preparableCopy.manual
+            : preparableCopy.lead;
   // 主文案只放本地化人话；裸英文技术串只留在 tooltip（title），不占主文案。
   const displayError =
-    errorKind === 'network'
-      ? v.networkError
-      : errorKind === 'unknown'
-        ? v.genericError
-        : error;
+    errorKind === 'local-setup'
+      ? localSetupError
+      : errorKind === 'network'
+        ? v.networkError
+        : errorKind === 'unknown'
+          ? v.genericError
+          : error;
+  const openVoiceSettings = { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } };
   // 错误卡只留一个「去解决」的落点，落到哪由错误分类决定：麦克风权限 → 系统设置；
-  // 配置问题 → 语音输入设置；网络/未知 → 重试（默认档，绝不掉进「去配置」）。
+  // 缺所选的非默认模型 → 语音模型设置换模型；缺转写程序/默认语音模型 → 桌面采集页给「一键准备」时去那里，
+  // 不给时（或还在问）→ 语音输入设置 / 先不给；缺 ffmpeg（应用内装不了，只能改用云端）和其余配置问题
+  // → 语音输入设置；网络/未知 → 重试（默认档，绝不掉进「去配置」）。
   const fixAction: { label: string; run: () => void } | null =
     errorKind === 'mic-permission'
       ? { label: v.openSettingsButton, run: () => void openNativeDesktopSystemSettings('microphone') }
-      : errorKind === 'config'
-        ? { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } }
-        // 非流式且有 pendingAudio 时沿用下方 hook 的 retry（重转同一段音频），
-        // 这里不再重复给一个重试按钮。
-        : canRetry
-          ? null
-          : { label: v.retryButton, run: () => { clearError(); start(); } };
-  const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
+      : missingSelectedModel
+        ? { label: v.changeModelButton, run: () => { clearError(); openSettingsTab('voiceModel'); } }
+        : preparablePart
+          ? prepareOffer === 'offered'
+            ? { label: v.setUpLocalButton, run: () => { clearError(); setShowDesktopPanel(true); } }
+            : prepareOffer === 'unavailable' ? openVoiceSettings : null
+          : errorKind === 'config' || errorKind === 'local-setup'
+            ? openVoiceSettings
+            // 非流式且有 pendingAudio 时沿用下方 hook 的 retry（重转同一段音频），
+            // 这里不再重复给一个重试按钮。
+            : canRetry
+              ? null
+              : { label: v.retryButton, run: () => { clearError(); start(); } };
 
   React.useEffect(() => {
     if (!isSupported || !isEnabled) return;
@@ -145,7 +203,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   }
 
   const getTitle = () => {
-    if (error) return `${v.errorTitlePrefix}${error}`;
+    if (error) return `${v.errorTitlePrefix}${errorKind === 'local-setup' ? displayError : error}`;
     if (isTranscribing) return v.transcribingTitle;
     if (isRecording && silenceWarning) return v.silenceWarningTitle;
     if (isRecording) return `${v.recordingTitlePrefix}${formatDuration(duration)}${v.recordingTitleSuffix}`;

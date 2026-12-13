@@ -137,7 +137,6 @@ describe('background settlement through the parent and delegated run entries', (
     manager = new TaskManager();
     manager.initialize({ runRegistry: registry, configService: getConfigService(), onAgentEvent: vi.fn() });
     center = new SessionCommandCenter(manager, {
-      projectTerminalResult: async () => undefined,
       wakeForegroundBrain: async () => undefined,
     });
     parentRunId = startPrimary();
@@ -180,7 +179,7 @@ describe('background settlement through the parent and delegated run entries', (
       workspaceScope: createWorkspaceScope('scratch-project', [{
         sourceId: 'scratch-root', path: workspace, role: 'primary', access: 'read_write',
       }]),
-      ...(parentId ? { parentRunId: parentId } : {}),
+      ...(parentId ? { parentRunId: parentId, parentTurnId: `turn-${parentId}` } : {}),
     });
     expect(result.outcome).toBe('started');
     await vi.waitFor(() => expect(entered).toBe(true), SETTLE_WAIT);
@@ -596,6 +595,18 @@ describe('background settlement through the parent and delegated run entries', (
     expect(h.info).not.toHaveBeenCalled();
   });
 
+  async function expectDeleteFailureReply(taskId: string) {
+    const replies = () => vi.mocked(getSessionManager().addMessageToSession).mock.calls
+      .filter(([id, message]) => id === sessionId && message.id === `session-delete-incomplete-${taskId}`);
+    await vi.waitFor(() => expect(replies()).toHaveLength(1), SETTLE_WAIT);
+    expect(replies()[0]?.[1]).toMatchObject({
+      role: 'assistant',
+      content: expect.stringMatching(/^(任务未完成：删除没有成功，文件还在|Task incomplete: The files are still there because the deletion did not succeed)$/),
+      metadata: { correlation: { turnId: `turn-${parentRunId}` } },
+    });
+    expect(backgroundNotices).toHaveBeenCalledTimes(1);
+  }
+
   it('marks the moved-to-background parent DELETE_INCOMPLETE when its child leaves an approved rm target', async () => {
     const leftoverFile = join(workspace, 'scratch.txt');
     await spawn(parentRunId);
@@ -616,6 +627,7 @@ describe('background settlement through the parent and delegated run entries', (
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
     );
+    await expectDeleteFailureReply(childTask!.id);
   });
 
   it('marks the moved-to-background parent DELETE_INCOMPLETE when its child self-reports failure and leaves an approved rm target', async () => {
@@ -638,6 +650,7 @@ describe('background settlement through the parent and delegated run entries', (
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
     );
+    await expectDeleteFailureReply(childTask!.id);
   });
 
   it('settles a web session moved to background after parent turn ends when its bounced child leaves an approved rm target', async () => {
