@@ -85,7 +85,8 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
     }
     if (node.type === 'tool_call' && node.toolCall && !isDiffOwnedToolNode(node)) {
       // Stop 后保留派发行，不能把它收进前后步骤的折叠组。
-      const standalone = node.metadata?.streamInterruptionReason === 'user' && isDelegationTool(node.toolCall.name);
+      const standalone = isDelegationTool(node.toolCall.name)
+        && (node.metadata?.streamInterruptionReason === 'user' || node.toolCall._streaming);
       if (standalone) flush();
       buffer.push(node);
       if (standalone) flush();

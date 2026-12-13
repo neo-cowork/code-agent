@@ -75,3 +75,24 @@ it('does not replay a sealed handoff preview in the Stop partial', () => {
   }], 's', false);
   expect(turns[0].nodes.filter(n => n.type === 'assistant_text').map(n => n.messageId)).toEqual(['sealed']);
 });
+
+it('restores the cancelled dispatch from parallel sealed calls and retracts the promised delivery', async () => {
+  const text = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+  const correlation = { turnId: 't' };
+  const error = '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
+  const messages: Message[] = [user, {
+    id: 'sealed', role: 'assistant', content: text, timestamp: 2,
+    metadata: { correlation, backgroundTaskPreannounce: { text, toolCallId: 'call' } },
+    contentParts: [{ type: 'text', text }, { type: 'tool_call', toolCallId: 'list' }, { type: 'tool_call', toolCallId: 'call' }],
+    toolCalls: [
+      { id: 'list', name: 'ListDirectory', arguments: { path: '.' }, result: { toolCallId: 'list', success: false, error } },
+      { id: 'call', name: 'delegate_task', arguments: { title: '网页摘要' }, result: { toolCallId: 'call', success: false, error } },
+    ],
+  }, {
+    id: 'stop', role: 'assistant', content: '\n\n\n' + text + '\n\n[cancelled]', timestamp: 3,
+    metadata: { correlation },
+  }];
+  await act(async () => { render(<TurnCard turn={projectTurns(messages, 's', false).turns[0]} isLastTurn />); });
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).not.toContain(text);
+});

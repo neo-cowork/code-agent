@@ -2,7 +2,6 @@ import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
 import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 // useTurnProjection - Project messages[] into TraceTurns
-// Pure derivation via useMemo, no new state or store
 // ============================================================================
 
 import { useMemo } from 'react';
@@ -22,6 +21,7 @@ import { isModelFallbackNoticeContent } from '../components/features/chat/fallba
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '../utils/toolResultEcho';
+import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
@@ -164,7 +164,6 @@ export function projectTurns(
   if (!sessionId) {
     return { sessionId: '', turns: [], activeTurnIndex: -1 };
   }
-
   const turns: TraceTurn[] = [];
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
@@ -837,6 +836,7 @@ export function projectTurns(
     }
   }
 
+  projectStoppedDispatches(messages, turns);
   projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
