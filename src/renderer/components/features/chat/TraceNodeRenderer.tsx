@@ -598,13 +598,12 @@ const AssistantTextNode: React.FC<{
         </div>
       )}
 
-      {/* Text content. Badge only on the feedback-eligible final reply. */}
+      {/* Text content. Badge only on the feedback-eligible final reply; the frame stays
+          mounted when the reply becomes eligible at completion, so the body is not remounted. */}
       {node.content && (
-        contextMenuId ? (
-          <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
-            {assistantTextBody}
-          </MessageContextFrame>
-        ) : assistantTextBody
+        <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
+          {assistantTextBody}
+        </MessageContextFrame>
       )}
 
       {handoffEnded && (

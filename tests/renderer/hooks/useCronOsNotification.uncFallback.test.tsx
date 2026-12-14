@@ -109,7 +109,12 @@ async function deliver(event: NotificationShowEvent, report: Record<string, unkn
   const priorReportCount = domainInvoke.mock.calls.length;
   await act(async () => { show!(event); });
   expect(invoke).toHaveBeenCalledWith('post_system_notification', {
-    id: event.id, title: event.title, body: event.body,
+    id: event.id,
+    title: event.title,
+    body: event.body,
+    ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+    ...(event.jobId ? { jobId: event.jobId } : {}),
+    ...(event.failure ? { failure: true } : {}),
   });
   expect(domainInvoke.mock.calls.slice(priorReportCount)).toEqual([
     [IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', report],

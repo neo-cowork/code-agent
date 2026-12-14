@@ -119,7 +119,7 @@ export const agentErrorZh = {
     deniedActionPrefix: '',
     ariaLabel: '运行失败',
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
-    rateLimitedInline: '模型服务商限流，稍后重试',
+    rateLimitedInline: '模型服务暂时限流，稍后重试',
     hostReasons: hostReasonZh,
     // 连接器「可以做什么」里设为「阻止」的操作被拦（N-CONNECTOR-PRESET-BLOCK-EXPLAIN）：指回那个开关，不指「权限与安全」。
     connectorPresetBlocked: {
@@ -138,7 +138,7 @@ export const agentErrorZh = {
       model_not_found: '模型名称或接口不匹配',
       forbidden: '服务商拒绝了请求',
       bad_request: '当前模型可能不支持这次请求',
-      rate_limited: '模型服务限流',
+      rate_limited: '模型服务暂时限流',
       usage_limit: '套餐额度已用完',
       concurrency: '账号并发已满',
       network: '连不上模型服务',
@@ -257,7 +257,7 @@ export const agentErrorEn: typeof agentErrorZh = {
     deniedActionPrefix: 'the request to ',
     ariaLabel: 'Run failed',
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
-    rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',
+    rateLimitedInline: 'The model service is temporarily rate-limited. Retry in a moment',
     hostReasons: hostReasonEn,
     connectorPresetBlocked: {
       locale: 'en',
@@ -271,7 +271,7 @@ export const agentErrorEn: typeof agentErrorZh = {
       model_not_found: 'model name or endpoint mismatch',
       forbidden: 'provider rejected the request',
       bad_request: 'this model may not support this request',
-      rate_limited: 'rate limited',
+      rate_limited: 'model service temporarily rate-limited',
       usage_limit: 'plan quota used up',
       concurrency: 'concurrency limit reached',
       network: 'could not reach the model service',
