@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/ipc';
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { useAppStore } from '../stores/appStore';
@@ -48,7 +48,7 @@ function presentId(value: string | undefined): string | undefined {
 function coldClickEvent(id: string, route: ColdClickRoute | undefined): NotificationShowEvent | undefined {
   const sessionId = presentId(route?.sessionId);
   const jobId = presentId(route?.jobId);
-  if (route?.failure === true && (sessionId || jobId)) {
+  if (route?.failure === true) {
     return {
       id,
       title: '',
@@ -221,16 +221,36 @@ export function useCronOsNotification(
         body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
       });
     });
-    const clickById = (id: string, route?: ColdClickRoute) => {
-      const event = needsInputFold.eventForClick(id)
-        ?? recentEventsRef.current.get(id)
-        ?? coldClickEvent(id, route);
+    const clickById = async (id: string, route?: ColdClickRoute) => {
+      const remembered = needsInputFold.eventForClick(id) ?? recentEventsRef.current.get(id);
+      const event = remembered ?? coldClickEvent(id, route);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
         return;
       }
       if (!claimClick(id)) return;
-      void routeClick(event);
+      if (!remembered && event.failure) {
+        // A deleted session would otherwise open an empty chat.
+        if (event.sessionId) {
+          try {
+            const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId: event.sessionId });
+            if (session === null) event.sessionId = '';
+          } catch (err) {
+            // Desktop loadSession throws for a missing session where web returns null.
+            if (err instanceof Error && err.message === `Session ${event.sessionId} not found`) {
+              event.sessionId = '';
+            } else {
+              console.warn('[useCronOsNotification] failure click: session load failed', err);
+            }
+          }
+          if (disposed) return;
+        }
+        if (!event.sessionId && !event.jobId) {
+          console.warn('[useCronOsNotification] failure click: no session or job', id);
+          return;
+        }
+      }
+      await routeClick(event);
     };
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
@@ -312,7 +332,7 @@ export function useCronOsNotification(
         const id = e?.payload?.id;
         if (typeof id !== 'string') return;
         const payload = e.payload;
-        clickById(id, {
+        void clickById(id, {
           sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
           jobId: typeof payload.jobId === 'string' ? payload.jobId : undefined,
           failure: payload.failure === true,
