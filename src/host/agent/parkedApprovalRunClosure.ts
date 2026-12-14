@@ -104,37 +104,6 @@ export async function closeSessionParkedRun(
   }
 }
 
-/**
- * 父 run 已终态时，读层仍会把同会话更早的 waiting + guard_halt 子 run 投影成「等你确认」。
- * 根 run、父 run 还活着的子 run、未知写入还等确认的子 run，
- * 以及信封上不是 guard_halt（如 budget_exhausted）的子 run，不在这里收。
- * 没有别的待批行时把这些停靠 run 收成 cancelled。比这次审批更晚的 run 不动。
- */
-export async function closeGuardedParkedRuns(
-  repository: DurableRunRepository,
-  sessionId: string,
-  now: number,
-  approvalRequestedAt: number,
-): Promise<number> {
-  if (typeof repository.closeGuardedWaitingRunsForSession !== 'function') return 0;
-  try {
-    const closed = await repository.closeGuardedWaitingRunsForSession({
-      sessionId,
-      now,
-      reason: PARKED_APPROVAL_RUN_CLOSE_REASON,
-      approvalRequestedAt,
-    });
-    if (closed > 0) logger.info('Closed guarded parked runs after approval closure', { sessionId, closed });
-    return closed;
-  } catch (error) {
-    logger.warn('Failed to close guarded parked runs after approval closure', {
-      sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return 0;
-  }
-}
-
 /** Only the child identified by an interrupted command-task marker may be closed. No replay. */
 export async function closeInterruptedCommandTaskChild(
   repository: DurableRunRepository,

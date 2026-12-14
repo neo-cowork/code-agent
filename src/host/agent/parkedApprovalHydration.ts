@@ -12,7 +12,6 @@
 // 其余（超 24h / 参数不可恢复 / directory_access / channel_pairing）照旧 fail-closed 拒绝。
 // ============================================================================
 
-import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { Message } from '../../shared/contract';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX, LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
@@ -336,8 +335,8 @@ function defaultResolveWorkingDirectory(): (sessionId: string) => string | null 
 }
 
 /**
- * 幸存行所属会话的 durable run 停靠（item 3）：waiting + guard_halt（已是 budget_exhausted 的原样保留），
- * 让启动清扫把它当「显式停靠」走 listParkedForReclaim（resumeBlocked），绝不自动续跑（K2）。复用既有仓储
+ * 幸存行所属会话的 durable run 停靠（item 3）：waiting + guard_halt，让启动清扫把它当
+ * 「显式停靠」走 listParkedForReclaim（resumeBlocked），绝不自动续跑（K2）。复用既有仓储
  * 路径（listActiveRunRoster → get → listPendingOperations → replaceRecoveryProjection，
  * owner/attempt fence 原样校验），不新增仓储方法。better-sqlite3 的异步方法体同步执行，
  * fire-and-forget 的写盘仍先于任何清扫 tick（清扫在 capabilityBootstrap 之后才起步）。
@@ -353,8 +352,6 @@ function parkSessionDurableRunsForApproval(
       try {
         const envelope = await repository.get(entry.runId);
         if (!envelope?.owner) continue;
-        // budget_exhausted 只记在信封上，同样是显式停靠、永不自动续跑。原样保留，审批收口才认得出它。
-        const interruptCause = getRunInterruptCause(envelope) === 'budget_exhausted' ? 'budget_exhausted' : 'guard_halt';
         const pendingOperations = await repository.listPendingOperations(entry.runId);
         await repository.replaceRecoveryProjection({
           runId: entry.runId,
@@ -362,7 +359,7 @@ function parkSessionDurableRunsForApproval(
           expectedOwnerEpoch: envelope.owner.epoch,
           status: 'waiting',
           pendingOperations,
-          interruptCause,
+          interruptCause: 'guard_halt',
           autoResumeCount: envelope.autoResumeCount ?? 0,
           updatedAt: now,
         });
