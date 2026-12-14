@@ -77,7 +77,7 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
       '快模型（p / m）响应格式异常，HTTP 200，记忆判定或写回可能已降级',
       '请检查模型 Provider 的接口地址、模型兼容性与服务状态后重试',
     ]);
-    expect(zh.callFailed[1]).toBe('快模型调用失败：not_configured，记忆判定或写回可能已降级');
+    expect(zh.callFailed[1]).toBe('快模型调用失败：未配置快模型，记忆判定或写回可能已降级');
     expect(zh.noServers).toEqual(['MCP 服务器', '尚未配置任何 MCP 服务器']);
     expect(zh.mcp).toEqual([
       'server-0', '已连接 · 3 工具',

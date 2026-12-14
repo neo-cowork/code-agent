@@ -4,7 +4,22 @@
 // 做法同 tools/modules/design/generationCostConfirm.ts（FB-1285）。
 // 各检查只拿 doctorCopy() 的结果拼报告，自己不写任何语言的字面量（FB-1291）。
 // ============================================================================
+import type { QuickModelFailureReason } from '../../model/quickModel';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+
+type CallFailure = Exclude<QuickModelFailureReason, 'invalid_response'>;
+
+const zhCallFailures: Record<CallFailure, string> = {
+  not_configured: '未配置快模型',
+  limiter_unavailable: '请求限流服务不可用',
+  rate_limited: '请求过于频繁',
+  server_error: '服务器出错',
+  http_error: 'HTTP 请求失败',
+  auth_failed: '鉴权失败',
+  empty_response: '响应为空',
+  truncated_response: '响应不完整',
+  transport_error: '网络传输失败',
+};
 
 interface DoctorCopy {
   runner: {
@@ -74,7 +89,7 @@ interface DoctorCopy {
     modelLabel: (provider: string, model: string) => string;
     statusLabel: (status: number | string) => string;
     invalidResponse: string;
-    callFailed: (reason: string) => string;
+    callFailed: (reason: CallFailure) => string;
     degraded: (modelLabel: string, reasonLabel: string, statusLabel: string) => string;
     degradedSuggestion: string;
   };
@@ -160,7 +175,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       modelLabel: (provider, model) => `（${provider} / ${model}）`,
       statusLabel: (status) => `，HTTP ${status}`,
       invalidResponse: '响应格式异常',
-      callFailed: (reason) => `调用失败：${reason}`,
+      callFailed: (reason) => `调用失败：${zhCallFailures[reason]}`,
       degraded: (modelLabel, reasonLabel, statusLabel) =>
         `快模型${modelLabel}${reasonLabel}${statusLabel}，记忆判定或写回可能已降级`,
       degradedSuggestion: '请检查模型 Provider 的接口地址、模型兼容性与服务状态后重试',
