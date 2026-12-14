@@ -70,6 +70,7 @@ vi.mock('../../../src/renderer/hooks/useWorkbenchBrowserSession', () => ({
 import { WorkspaceSettings } from '../../../src/renderer/components/features/settings/tabs/WorkspaceSettings';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
+import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 import { getDesktopShellLabel } from '../../../src/renderer/utils/platform';
 import { searchSettings } from '../../../src/renderer/utils/settingsIndex';
 
@@ -423,6 +424,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useServerConnectionStore.setState({ status: 'ok' });
   vi.clearAllMocks();
   browserState.blockedDetail = null;
   setWindowKey('__TAURI_INTERNALS__', undefined);
@@ -432,6 +434,20 @@ afterEach(() => {
 });
 
 describe('Settings -> Workspace plain words (zh + en)', () => {
+  it.each([
+    ['zh', '本地连接状态', '已连接', '正在重新连接', '连接异常'],
+    ['en', 'Local bridge', 'Connected', 'Reconnecting', 'Connection problem'],
+  ] as const)('updates the local connection cell in %s', async (language, label, ok, recovering, unavailable) => {
+    useAppStore.setState({ language });
+    const { findByText } = render(<WorkspaceSettings />);
+    const heading = await findByText(label);
+    const values = { ok, recovering, unavailable };
+    for (const status of ['ok', 'recovering', 'unavailable', 'ok'] as const) {
+      act(() => useServerConnectionStore.setState({ status }));
+      expect(heading.nextElementSibling?.textContent).toBe(values[status]);
+    }
+  });
+
   it.each<BrowserSessionMode>(['none', 'managed', 'desktop'])(
     'renders Chinese WorkspaceSettings cleanly with browserSessionMode=%s',
     async (mode) => {
@@ -534,7 +550,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     expect(container.textContent).not.toContain('项目级 级配置');
   });
 
-  it('renders localized English shell labels and preserves English Workspace copy', async () => {
+  it('renders the English connection status and preserves English Workspace copy', async () => {
     useAppStore.setState({ language: 'en' });
     useComposerStore.setState({ browserSessionMode: 'managed' });
 
@@ -544,7 +560,8 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     });
 
     const text = container.textContent ?? '';
-    expect(text).toContain('Desktop app');
+    expect(text).toContain('Connected');
+    expect(text).not.toContain('Desktop app');
     expect(text).toContain('Current cwd');
     expect(text).toContain('Local bridge');
     expect(text).toContain('Managed');

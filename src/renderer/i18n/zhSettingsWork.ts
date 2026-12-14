@@ -51,6 +51,11 @@ export const zhSettingsWork = {
         defaultOpenTarget: '启动文件夹',
         defaultOpenTargetCaption: '启动时如何选择工作文件夹',
         localBridge: '本地连接状态',
+        connectionStatus: {
+          ok: '已连接',
+          recovering: '正在重新连接',
+          unavailable: '连接异常',
+        },
         localBridgeWebCaption: '网页版与本机服务的连接状态',
         localBridgeIpcCaption: '桌面版与本机服务的连接状态',
         recentCount: '最近目录数',
