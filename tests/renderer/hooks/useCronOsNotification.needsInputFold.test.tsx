@@ -146,7 +146,7 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     });
     expect(flags).toMatchObject({ id: 'n1', urgent: true, failure: false, viewingSession: false });
     await waitFor(() => expect(nativePosts()).toEqual([
-      ['post_system_notification', { title: events[0].title, body: notice.body, id: 'n1', sessionId: events[0].sessionId }],
+      ['post_system_notification', { title: events[0].title, body: notice.body, id: 'n1', sessionId: 'S2' }],
     ]));
 
     await click('n1');

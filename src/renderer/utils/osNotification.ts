@@ -228,7 +228,16 @@ export async function retractOsNotification(id: string): Promise<void> {
   }
 }
 
-type PostFlags = { id?: string; sessionId?: string; jobId?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
+type PostFlags = {
+  id?: string;
+  sessionId?: string;
+  jobId?: string;
+  urgent?: boolean;
+  failure?: boolean;
+  viewingSession?: boolean;
+  onOpen?: () => void;
+  openLabel?: string;
+};
 
 async function postOsNotificationInner(
   opts: { title: string; body: string },
@@ -268,9 +277,10 @@ async function postOsNotificationInner(
         title: opts.title,
         body: opts.body,
         ...(flags.id !== undefined ? { id: flags.id } : {}),
+        // 重启后内存里没有这条通知，点击只能靠系统通知里带上的会话、任务和失败标记。
         ...(flags.sessionId ? { sessionId: flags.sessionId } : {}),
-        ...(flags.failure === true ? { failure: true } : {}),
         ...(flags.jobId ? { jobId: flags.jobId } : {}),
+        ...(flags.failure === true ? { failure: true } : {}),
       });
     } catch (err) {
       // Older shells do not know the command (or the ACL rejects it). The command

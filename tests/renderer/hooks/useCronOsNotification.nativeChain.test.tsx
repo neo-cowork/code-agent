@@ -115,7 +115,7 @@ describe('UNC real notification chain', () => {
     const event = { id: 'X', title: '任务完成', body: '完成了', sessionId: 'completion-session' };
     await deliver(event);
     expect(invoke).toHaveBeenCalledWith('post_system_notification', {
-      title: event.title, body: event.body, id: 'X', sessionId: event.sessionId,
+      title: event.title, body: event.body, id: 'X', sessionId: 'completion-session',
     });
     // A newer banner must not steal the earlier banner's click destination.
     await deliver({ ...event, id: 'newer', sessionId: 'newer-session' });
@@ -132,7 +132,7 @@ describe('UNC real notification chain', () => {
     const event = { id: 'needs-S2', title: '需要你确认', body: '请确认', sessionId: 'S2', urgent: true };
     await deliver(event);
     expect(invoke).toHaveBeenCalledWith('post_system_notification', {
-      title: event.title, body: event.body, id: event.id, sessionId: event.sessionId,
+      title: event.title, body: event.body, id: event.id, sessionId: 'S2',
     });
     const reports = domainInvoke.mock.calls.filter(([, action]) => action === 'reportClientDelivery');
     expect(reports).toHaveLength(1);
