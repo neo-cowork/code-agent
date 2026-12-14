@@ -37,6 +37,31 @@ import { createNeedsInputBannerFold } from './needsInputBannerFold';
 const MISSED_ALERT_TOAST_MS = 10_000;
 const RECENT_EVENT_LIMIT = 50;
 
+type ColdClickRoute = { sessionId?: string; jobId?: string; failure?: boolean };
+
+function presentId(value: string | undefined): string | undefined {
+  return value ? value : undefined;
+}
+
+// 重启后内存里没有这条通知。壳只能带回写进系统通知的会话、任务和失败标记。
+// 失败不能标成 urgent：那条路是待审批，会把失败会话送去「运行记录」。
+function coldClickEvent(id: string, route: ColdClickRoute | undefined): NotificationShowEvent | undefined {
+  const sessionId = presentId(route?.sessionId);
+  const jobId = presentId(route?.jobId);
+  if (route?.failure === true && (sessionId || jobId)) {
+    return {
+      id,
+      title: '',
+      body: '',
+      sessionId: sessionId ?? '',
+      ...(jobId ? { jobId } : {}),
+      failure: true,
+    };
+  }
+  if (!sessionId) return undefined;
+  return { id, title: '', body: '', sessionId, urgent: true };
+}
+
 function windowAttended(): boolean {
   return document.hasFocus() && !document.hidden;
 }
@@ -162,6 +187,8 @@ export function useCronOsNotification(
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
+        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.jobId ? { jobId: event.jobId } : {}),
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
@@ -194,10 +221,10 @@ export function useCronOsNotification(
         body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
       });
     });
-    const clickById = (id: string, sessionId?: string) => {
+    const clickById = (id: string, route?: ColdClickRoute) => {
       const event = needsInputFold.eventForClick(id)
         ?? recentEventsRef.current.get(id)
-        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
+        ?? coldClickEvent(id, route);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
         return;
@@ -281,9 +308,15 @@ export function useCronOsNotification(
     });
     let unlistenClick: (() => void) | undefined;
     if (isTauriMode()) {
-      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string }>('notification-clicked', (e) => {
+      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string; jobId?: string; failure?: boolean }>('notification-clicked', (e) => {
         const id = e?.payload?.id;
-        if (typeof id === 'string') clickById(id, typeof e.payload.sessionId === 'string' ? e.payload.sessionId : undefined);
+        if (typeof id !== 'string') return;
+        const payload = e.payload;
+        clickById(id, {
+          sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
+          jobId: typeof payload.jobId === 'string' ? payload.jobId : undefined,
+          failure: payload.failure === true,
+        });
       }).then((fn) => {
         if (disposed) fn();
         else unlistenClick = fn;

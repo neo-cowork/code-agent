@@ -55,6 +55,13 @@ function notifySnapshotRequired(event: Parameters<SnapshotRequiredHandler>[0]): 
   });
 }
 
+// Each listener keeps its own duplicate ledger, but gaps are page-wide. A listener whose
+// effect re-subscribes mid-run has missed nothing the page already received; reading
+// its first frame as a gap forced a session reload into the live draft on every resubscribe.
+// The record lives as long as some agent event listener does.
+const deliveredSeqByStream = new Map<string, number>();
+let agentEventListeners = 0;
+
 const LIFECYCLE_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'agent_complete',
   'agent_cancelled',
@@ -197,7 +204,10 @@ function createSequencedAgentEventDispatcher(
       recordStreamingPerformanceCounter('stream.ipc.duplicate_dropped');
       return;
     }
-    if ((lastSeq === undefined && seq > 1) || (lastSeq !== undefined && seq > lastSeq + 1)) {
+    const streamKey = `${streamEpoch}:${sessionId}`;
+    const delivered = Math.max(lastSeq ?? 0, deliveredSeqByStream.get(streamKey) ?? 0);
+    deliveredSeqByStream.set(streamKey, Math.max(delivered, seq));
+    if (seq > delivered + 1) {
       notifySnapshotRequired({
         transport: streamEpoch.startsWith('http:') ? 'http-sse' : 'native-ipc',
         streamEpoch,
@@ -261,10 +271,16 @@ export function on<K extends keyof IpcEventHandlers>(
     events.forEach((event) => sequencedCallback(event));
   };
   const unsubscribeBatch = api.on(IPC_CHANNELS.AGENT_EVENT_BATCH, batchCallback);
+  agentEventListeners += 1;
+  let subscribed = true;
 
   return () => {
     unsubscribe?.();
     unsubscribeBatch?.();
+    if (!subscribed) return;
+    subscribed = false;
+    agentEventListeners -= 1;
+    if (agentEventListeners === 0) deliveredSeqByStream.clear();
   };
 }
 
