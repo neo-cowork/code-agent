@@ -109,6 +109,27 @@ export async function startPageScreencast(
     .catch(() => undefined);
   const viewport = page.viewportSize();
 
+  // The last paint of a static redirect can be sampled out by Chrome or
+  // throttled above. Refresh once if the stream stays quiet after load.
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadGeneration = 0;
+  const onLoad = () => {
+    const generation = ++loadGeneration;
+    const previousFrame = lastEmittedAtMs;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => {
+      if (stopped || previousFrame !== lastEmittedAtMs) return;
+      const size = page.viewportSize();
+      if (!size) return;
+      const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+        .catch(() => undefined);
+      if (!capture || stopped || generation !== loadGeneration || previousFrame !== lastEmittedAtMs) return;
+      lastEmittedAtMs = Date.now();
+      onFrame({ base64: capture.data, ...size, capturedAtMs: lastEmittedAtMs });
+    }, options.minIntervalMs);
+  };
+  page.on('load', onLoad);
+
   return {
     ...(initialCapture && viewport ? { initialFrame: {
       base64: initialCapture.data,
@@ -118,6 +139,8 @@ export async function startPageScreencast(
     } } : {}),
     async stop() {
       stopped = true;
+      page.off('load', onLoad);
+      clearTimeout(refreshTimer);
       await cdp.send('Page.stopScreencast').catch(() => undefined);
       await cdp.detach().catch(() => undefined);
     },
