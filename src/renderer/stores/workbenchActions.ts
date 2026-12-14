@@ -91,7 +91,15 @@ export function createWorkbenchActions({
           ? restoredActive
           : workbenchTabs[0] ?? null;
 
+      const previewView = isPreviewWorkbenchView(activeWorkbenchTab)
+        ? activeWorkbenchTab
+        : restoredTabs.filter(isPreviewWorkbenchView).at(-1);
+      const preview = previewView
+        ? state.previewTabs.find((tab) => tab.path === previewPathOf(previewView))
+        : undefined;
+
       set({
+        activePreviewTabId: preview?.id ?? null,
         workbenchBySession,
         workbenchTabs,
         activeWorkbenchTab,

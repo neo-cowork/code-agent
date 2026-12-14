@@ -22,6 +22,7 @@ export class AgentRunEventCollector {
    * 早轮已落库不能抑制兜底，否则终轮落库失败时内容+metadata 静默丢失（Codex audit HIGH1）。
    */
   lastLoopAssistantMessageId: string | undefined;
+  lastTaskTurnId: string | undefined;
   lastTurnId: string | undefined;
   readonly contentParts: AgentRunContentPart[] = [];
   runCancelled = false;
@@ -37,6 +38,11 @@ export class AgentRunEventCollector {
 
     if (event.type === 'agent_cancelled') {
       this.runCancelled = true;
+      return;
+    }
+
+    if (event.type === 'task_progress' || event.type === 'task_complete') {
+      this.lastTaskTurnId = event.data.turnId;
       return;
     }
 
