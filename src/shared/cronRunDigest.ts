@@ -48,11 +48,16 @@ const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
 const OVERALL_COMPLETION = /^(?:(?:本次|整体)?(?:任务)?\s*(?:已(?:成功)?)?完成(?:了任务)?|done|成功)$/i;
 // Rule modifiers vary; the verdict starts after 规则 regardless of its qualifier.
 const RULE_COMPLETION = /(?:^|规则)\s*(?:算作?|视为|判定为|认定为|属于)\s*已?完成$/;
-const READ_FAILURE = /超时|中断|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
+// A successful read plus a scope explanation is itself an assessment, even
+// when the model omits a final verdict. Separate guidance lines are untouched.
+const SUCCESSFUL_READ = /(?:已(?:成功)?读取|读取成功|完成汇总)/;
+const SKIPPED_SOURCE = /未连接|默认(?:规则)?[未不]读/;
+const READ_FAILURE = /超时|中断|断开|出错|未能读取|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
 
 function isCompletionAssessment(body: string): boolean {
   const verdict = body.replace(/[。.!！]+$/, '').split(/[，,。；;！!]/).at(-1)?.trim() ?? '';
-  if (!OVERALL_COMPLETION.test(verdict) && !RULE_COMPLETION.test(verdict)) return false;
+  const sourceAssessment = SUCCESSFUL_READ.test(body) && SKIPPED_SOURCE.test(body);
+  if (!sourceAssessment && !OVERALL_COMPLETION.test(verdict) && !RULE_COMPLETION.test(verdict)) return false;
   // The original report explicitly distinguishes a missing connection from a failed read.
   return !READ_FAILURE.test(body.replace(/(?:非|并非|不是)读取失败/g, ''));
 }

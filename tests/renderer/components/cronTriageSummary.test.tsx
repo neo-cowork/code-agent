@@ -133,3 +133,16 @@ it.each(['parsed', 'stored'])('keeps an interrupted read alongside a completed s
     expect.soft(text, id).not.toMatch(/outcome|not_done/i);
   }
 });
+
+it('removes a trailing source assessment without a final verdict word', () => {
+  const report = '签 Birch 订货单，今天 5:30 前回信。\n日历和提醒事项尚未连接，请到能力中心连接。';
+  const assessment = '邮箱已成功读取并完成汇总，其余来源为未连接或默认不读取。';
+  const summary = `${report}\noutcome 判定：${assessment}`;
+  const source = `<cron_summary>${summary}</cron_summary>`;
+  renderRun({ artifacts: [], summary }, source);
+  render(<CronReviewDigest digest={{ artifactCount: 0, summaryText: summary }} />);
+  expect(screen.getByTestId('automation-review-summary').textContent).toBe(`· ${report}`);
+  expect(screen.getByTestId('cron-result-summary').textContent).toBe(report);
+  expect(screen.getByTestId('cron-run-summary').textContent).not.toContain(assessment);
+  expect(parseCronRunDigest(source)).toEqual({ summary: report, artifacts: [] });
+});
