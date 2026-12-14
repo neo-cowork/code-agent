@@ -372,7 +372,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   },
   fallback: { stage: '执行状态已更新', evidence: '执行证据', output: '未命名产物', source: '执行来源' },
   stock: {
-    isolatedBrowserReady: '已打开一个全新的浏览器窗口（不带之前的登录）',
+    isolatedBrowserReady: '已打开独立的浏览器窗口（可能需要重新登录）',
     personalBrowserReady: '已打开浏览器（沿用之前保存的登录）',
     sessionEnded: '本次操作已结束，控制权已交还给你',
     sessionEnding: '正在结束本次操作并交还控制权',
@@ -604,7 +604,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   },
   fallback: { stage: 'Execution state updated', evidence: 'Execution evidence', output: 'Untitled output', source: 'Execution source' },
   stock: {
-    isolatedBrowserReady: 'Opened a fresh browser window (no earlier sign-ins)',
+    isolatedBrowserReady: 'Opened a separate browser window (you may need to sign in again)',
     personalBrowserReady: 'Opened the browser (keeps your saved sign-ins)',
     sessionEnded: 'Session ended and control was handed back to you',
     sessionEnding: 'Ending the session and handing control back',

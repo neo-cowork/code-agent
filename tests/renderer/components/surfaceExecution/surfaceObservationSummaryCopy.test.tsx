@@ -22,8 +22,8 @@ const INTERNAL_OBSERVATION_SUMMARIES = [
 const preparedSessions = [
   {
     raw: 'Prepared an isolated managed Browser Surface session',
-    zh: '已打开一个全新的浏览器窗口（不带之前的登录）',
-    en: 'Opened a fresh browser window (no earlier sign-ins)',
+    zh: '已打开独立的浏览器窗口（可能需要重新登录）',
+    en: 'Opened a separate browser window (you may need to sign in again)',
   },
   {
     raw: 'Prepared a personal managed Browser Surface session',
