@@ -16,6 +16,7 @@ import {
   hasComposerDraftContent,
   readComposerDraftEntry,
   removeComposerDraft,
+  writeComposerDraft,
   type ComposerDraftEntry,
   type ComposerDraftSendOutcome,
   type ComposerDraftWriter,
@@ -96,6 +97,8 @@ export function useComposerDraftPersistence(args: {
   const writerRef = useRef<ComposerDraftWriter | null>(null);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [stored, setStored] = useState<ComposerDraftEntry | null>(() => readComposerDraftEntry(key));
+  // Keep the original across any number of replacement commits until the box is cleared.
+  const unclaimedSnapshotRef = useRef<ComposerDraftEntry | null>(null);
   const unclaimedStoredRef = useRef<boolean>(
     stored !== null && !hasComposerDraftContent(value, attachments),
   );
@@ -154,6 +157,7 @@ export function useComposerDraftPersistence(args: {
   useEffect(() => {
     const writer = writerRef.current;
     if (!writer) return;
+    if (prevKeyRef.current !== key) unclaimedSnapshotRef.current = null;
     if (suspend) {
       // The box now shows a queued message. Flush the idle draft that was already
       // scheduled, and don't replace it with the queued body.
@@ -208,11 +212,23 @@ export function useComposerDraftPersistence(args: {
       return;
     }
     ignoreNextEmptyRef.current = false;
+    const snapshot = unclaimedSnapshotRef.current;
+    if (isEmpty && snapshot && !sendInFlightRef.current) {
+      writer.cancel();
+      writeComposerDraft(key, snapshot.text, snapshot.attachments, localStorage, snapshot.dropped);
+      unclaimedSnapshotRef.current = null;
+      unclaimedStoredRef.current = true;
+      setStored(snapshot);
+      return;
+    }
     if (isEmpty && unclaimedStoredRef.current) {
       // Stored draft is still unclaimed in the notice bar: dropping stray input
       // back to empty cancels any uncommitted write instead of wiping storage.
       writer.cancel();
       return;
+    }
+    if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
+      unclaimedSnapshotRef.current = readComposerDraftEntry(key);
     }
     writer.schedule(
       key,
@@ -224,6 +240,7 @@ export function useComposerDraftPersistence(args: {
   }, [attachments, key, suspend, value]);
 
   const noteOptimisticClear = useCallback(() => {
+    unclaimedSnapshotRef.current = null;
     sendInFlightRef.current = true;
     setSendInFlight(true);
     sendKeyRef.current = keyRef.current;
@@ -259,6 +276,7 @@ export function useComposerDraftPersistence(args: {
     // mid-send, the current session's stored draft and notice stay untouched.
     removeComposerDraft(sendKey);
     if (sendKey === keyRef.current) {
+      unclaimedSnapshotRef.current = null;
       unclaimedStoredRef.current = false;
       setStored(null);
     }
@@ -295,6 +313,7 @@ export function useComposerDraftPersistence(args: {
     const hasText = Boolean(entry.text.trim());
     const hasAttachments = entry.attachments.length > 0;
     if (!hasText && (!hasAttachments || !setAttachments)) return;
+    unclaimedSnapshotRef.current = null;
     unclaimedStoredRef.current = false;
     if (hasText) {
       setValue(entry.text);
@@ -311,6 +330,7 @@ export function useComposerDraftPersistence(args: {
   }, [setAttachments, setValue]);
 
   const discard = useCallback(() => {
+    unclaimedSnapshotRef.current = null;
     unclaimedStoredRef.current = false;
     writerRef.current?.cancel();
     removeComposerDraft(keyRef.current);
