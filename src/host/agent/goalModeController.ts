@@ -11,7 +11,7 @@ const logger = createLogger('GoalModeController');
 
 export const DEFAULT_GOAL_ALLOW_SWARM = true;
 
-export type GoalStatus = 'pending' | 'paused' | 'met' | 'aborted';
+export type GoalStatus = 'pending' | 'parked' | 'paused' | 'met' | 'aborted';
 export type GoalPauseReason = 'anti_spin';
 
 /** 用户下达 /goal 时解析出的契约 */
@@ -62,7 +62,7 @@ export interface GoalRecoverySnapshot {
   wallClockElapsedMs: number;
 }
 
-const GOAL_STATUSES: readonly GoalStatus[] = ['pending', 'paused', 'met', 'aborted'];
+const GOAL_STATUSES: readonly GoalStatus[] = ['pending', 'parked', 'paused', 'met', 'aborted'];
 
 /** Runtime validation for the JSON-shaped checkpoint payload. */
 export function isGoalRecoverySnapshot(value: unknown): value is GoalRecoverySnapshot {
@@ -285,12 +285,12 @@ export class GoalModeController {
   }
 
   /**
-   * 终态（met / aborted）已写入则拒绝后到的 mark*。
+   * 终态（met / aborted / parked）已写入则拒绝后到的 mark*。
    * 首个终态胜出：status 与 verificationDegraded / degradedReason / abortReason 都保持不动。
    * @returns true 表示这次转换被拒绝
    */
   private rejectStaleTerminal(target: 'met' | 'aborted', reason?: string): boolean {
-    if (this.status !== 'met' && this.status !== 'aborted') return false;
+    if (this.isPending() || this.isPaused()) return false;
     logger.warn(
       `[GoalMode] GOAL_STALE_TRANSITION status=${this.status} target=${target} reason=${reason ?? ''}`,
       { status: this.status, target, reason },
@@ -349,6 +349,13 @@ export class GoalModeController {
     this.pauseReason = undefined;
     this.abortReason = reason;
     logger.warn('[GoalMode] goal aborted', { reason });
+    return true;
+  }
+
+  /** A scheduled wake owns the next run. This foreground goal cannot resume or claim success. */
+  markParked(): boolean {
+    if (!this.isPending()) return false;
+    this.status = 'parked';
     return true;
   }
 
