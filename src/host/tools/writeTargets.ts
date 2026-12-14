@@ -25,6 +25,13 @@ export interface ToolWriteTargets {
   mutations: Record<string, ToolPathMutationKind>;
 }
 
+// Resolve once from the session cwd at each gate, just as the Bash handler does.
+export function resolveBashWorkingDirectory(sessionCwd: string, requested: unknown): string {
+  return typeof requested === 'string' && requested.trim()
+    ? path.resolve(sessionCwd, requested)
+    : sessionCwd;
+}
+
 export function resolveToolPath(rawPath: string, workingDirectory: string): string {
   const expanded = rawPath === '~'
     ? os.homedir()

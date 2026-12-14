@@ -2,6 +2,7 @@
 // Memory IPC Handlers - memory:* 通道
 // ============================================================================
 
+import { renderDataDir } from '../config/renderDataDir';
 import { memoryInjectionPauses, resumeMemoryInjection } from '../memory/memoryUsageEviction';
 import {
   clearMemoryInjectionFlag,
@@ -816,7 +817,7 @@ async function handleMemoryInboxResolve(payload: MemoryInboxResolveRequest): Pro
       source: {
         ...activeEntry.source,
         filePath: writtenFile.filename,
-        label: `~/.code-agent/memory/${writtenFile.filename}`,
+        label: renderDataDir(`~/.code-agent/memory/${writtenFile.filename}`),
       },
       updatedAt: Date.parse(writtenFile.updatedAt) || activeEntry.updatedAt,
     };
