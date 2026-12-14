@@ -4,6 +4,12 @@ import { DOCTOR_PROBE_REAL_SUCCESS_MAX_AGE_MS } from '../../../src/shared/consta
 import { PROVIDER_REGISTRY } from '../../../src/shared/constants';
 import type { ModelProviderSettings } from '../../../src/shared/contract';
 
+import { doctorCliCommand } from '../../../src/cli/commands/doctor';
+import { doctorCommand } from '../../../src/shared/commands/definitions/doctorCommands';
+
+const runDoctor = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/diagnostics/doctorRunner', () => ({ runDoctor }));
+
 const config = vi.hoisted(() => ({
   getApiKey: vi.fn(),
   getSettings: vi.fn(),
@@ -60,6 +66,31 @@ async function xiaomiItem() {
 }
 
 describe('checkProviderConnectivity (production connection test + local HTTP)', () => {
+  it('keeps the HTTP failure reason in both text commands without printing unrelated details', async () => {
+    probeStatus = 500;
+    const warning = await xiaomiItem();
+    const report = {
+      items: [warning, { category: 'network', name: 'other', status: 'warn', message: 'slow', details: 'private detail' }],
+      durationMs: 1, summary: { pass: 0, warn: 2, fail: 0, skip: 0 },
+    };
+    runDoctor.mockResolvedValue(report);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await doctorCliCommand.parseAsync([], { from: 'user' });
+    const cli = stdout.mock.calls.map(([line]) => String(line)).join('');
+    stdout.mockRestore();
+
+    const info = vi.fn();
+    await doctorCommand.handler({
+      surface: 'cli', output: { info, success: vi.fn(), error: vi.fn(), warn: vi.fn() },
+      loadDoctorRunner: async () => ({ runDoctor }),
+    }, []);
+    const slash = info.mock.calls.map(([line]) => String(line)).join('');
+    for (const output of [cli, slash]) {
+      expect.soft(output).toContain('API 错误 (500): {}');
+      expect(output).not.toContain('private detail');
+    }
+  });
+
   it('keeps the English HTTP failure summary, suggestion and details intact', async () => {
     probeStatus = 500;
     config.getSettings.mockReturnValue({ ui: { language: 'en' }, models: { providers: { xiaomi: providerSettings } } });

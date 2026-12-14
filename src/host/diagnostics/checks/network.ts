@@ -104,25 +104,28 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           };
         }
         const message = error ? copy.summary(error.code, error.message) : copy.connectFailed;
+        const cause = error && message !== error.message ? error.message : undefined;
         return {
           category: 'network',
           name: info.displayName,
           status: isFail ? 'fail' : 'warn',
           message,
           suggestion: error && copy.suggestion(error.code, error.suggestion),
-          details: error && message !== error.message ? `${code}\n${error.message}` : code,
+          details: cause ? `${code}\n${cause}` : code,
+          includeDetailsInText: cause ? true : undefined,
           durationMs,
           fix: { code: getConnectivityFixCode(code) },
         };
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        const message = copy.internalError(raw);
+        const separateCause = settings.ui?.language !== 'en';
         return {
           category: 'network',
           name: info.displayName,
           status: 'warn',
-          message,
-          details: message.includes(raw) ? undefined : raw,
+          message: copy.internalError(raw),
+          details: separateCause ? raw : undefined,
+          includeDetailsInText: separateCause ? true : undefined,
           durationMs: Date.now() - started,
           fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
         };

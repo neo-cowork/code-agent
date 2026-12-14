@@ -7,6 +7,7 @@
 //   GUI 用户也可通过设置面板的"诊断"按钮调起 ProviderDoctorDialog（旧路径）。
 // ============================================================================
 
+import { formatDoctorMessage } from '../formatDoctorMessage';
 import type {
   CommandContext,
   CommandDefinition,
@@ -34,6 +35,8 @@ interface DoctorItem {
   status: DoctorStatus;
   message: string;
   details?: string;
+  /** Text-only reports need the cause that was moved out of the row summary. */
+  includeDetailsInText?: boolean;
   suggestion?: string;
   durationMs?: number;
 }
@@ -84,8 +87,9 @@ function formatReport(report: DoctorReport): string {
   const lines: string[] = [];
   const grouped = new Map<DoctorCategory, DoctorItem[]>();
   for (const item of report.items) {
-    if (!grouped.has(item.category)) grouped.set(item.category, []);
-    grouped.get(item.category)!.push(item);
+    const group = grouped.get(item.category);
+    if (group) group.push(item);
+    else grouped.set(item.category, [item]);
   }
 
   for (const cat of CATEGORY_ORDER) {
@@ -95,7 +99,7 @@ function formatReport(report: DoctorReport): string {
     lines.push(`── ${CATEGORY_LABELS[cat]} ──`);
     for (const item of items) {
       const glyph = STATUS_GLYPH[item.status];
-      const main = `  ${glyph} ${item.name.padEnd(28)} ${item.message}`;
+      const main = `  ${glyph} ${item.name.padEnd(28)} ${formatDoctorMessage(item)}`;
       lines.push(main);
       if (item.suggestion) {
         lines.push(`      → ${item.suggestion}`);
