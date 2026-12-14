@@ -105,12 +105,12 @@ export const MessageContextMenu: React.FC<MenuProps> = ({
 
 export const MessageContextFrame: React.FC<{
   sessionId?: string;
-  messageId: string;
+  messageId: string | null;
   children: React.ReactNode;
 }> = ({ sessionId, messageId, children }) => {
   const { t } = useI18n();
   const { snapshot } = useMessageContextInterventions(sessionId);
-  const status = messageContextStatus(snapshot, messageId);
+  const status = messageId ? messageContextStatus(snapshot, messageId) : null;
   if (!status) return <>{children}</>;
   const copy = t.messageKeepHide;
   const excluded = status === 'exclude';

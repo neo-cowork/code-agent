@@ -3236,6 +3236,7 @@
           "type": "string",
           "enum": [
             "pending",
+            "parked",
             "paused",
             "met",
             "aborted"

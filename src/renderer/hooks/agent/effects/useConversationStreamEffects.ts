@@ -1,7 +1,7 @@
 // useAgentConversationStreamEffects - turn_start, message_delta, message_snapshot, stream_chunk, stream_reasoning, turn_end, message, model_decision, routing_resolved, hook_trigger, context_compression_signal
 import { useEffect, useRef } from 'react';
 import { generateMessageId } from '@shared/utils/id';
-import type { ContextCompressionSignalData, Message, ToolCall } from '@shared/contract';
+import type { AgentEvent as ContractAgentEvent, ContextCompressionSignalData, Message, ToolCall } from '@shared/contract';
 import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
@@ -695,7 +695,12 @@ export const useConversationStreamEffects = ({
         case 'goal_iteration': {
           logHandledEvent();
           if (eventSessionId) {
-            const d = event.data as { turn: number; maxTurns: number; goalStatus: 'pending' | 'paused'; pauseReason?: 'anti_spin'; tokensUsed: number; tokenBudget: number; wallClockBudgetMs?: number };
+            const d = event.data as Extract<ContractAgentEvent, { type: 'goal_iteration' }>['data'];
+            if (d.goalStatus === 'parked') {
+              // The wake card owns the handoff. There is no foreground run left to pause.
+              useAppStore.getState().clearGoalRun(eventSessionId);
+              break;
+            }
             useAppStore.getState().updateGoalProgress(eventSessionId, {
               turn: d.turn,
               maxTurns: d.maxTurns,
