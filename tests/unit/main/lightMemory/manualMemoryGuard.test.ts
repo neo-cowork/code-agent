@@ -222,8 +222,9 @@ describe.each([
       },
     });
     const raw = await fs.readFile(filePath, 'utf-8');
-    expect(raw).toBe(written.replace(original, edited).replace(`source: ${source}\n`, ''));
     await expectKeptAndDiverted(filename, raw);
+    // Only the writer's source line was dropped; the confirmed bytes are otherwise the model's own.
+    expect(raw).toBe(written.replace(original, edited).replace(`source: ${source}\n`, ''));
   });
 
   it.each([
