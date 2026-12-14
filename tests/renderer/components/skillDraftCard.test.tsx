@@ -237,3 +237,63 @@ it('hydrates only the current session and ignores a late response for the previo
   expect(screen.queryByText('核对发票流程')).toBeNull();
   expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () => ['skill:draft:list']));
 });
+
+describe('displayName title', () => {
+  const slug = 'summarizing-weekly-competitor-briefs';
+  const kebab = /\b[a-z]+(?:-[a-z0-9]+){2,}\b/;
+
+  it('uses displayName for the title and the expanded preview shows the human H1, never the slug', async () => {
+    invoke.mockResolvedValue('# 整理每周竞品动态速报\n\n> 整理每周竞品动态速报，固定按三步走\n\n[IF 用户要整理每周竞品动态速报]\n\n1. 挑出本周新上线动作');
+    renderDom(
+      <SkillDraftCard
+        drafts={[{
+          id: `${slug}-1`,
+          name: slug,
+          displayName: '整理每周竞品动态速报',
+          description: '整理每周竞品动态速报，固定按三步走',
+          toolSequence: [],
+          occurrences: 0,
+          origin: 'llm-review',
+        }]}
+        onResolved={() => {}}
+        onDismiss={() => {}}
+      />,
+    );
+    const title = screen.getByTestId('skill-draft-title');
+    expect(title.textContent).toBe('整理每周竞品动态速报');
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    expect(await screen.findByRole('heading', { name: '整理每周竞品动态速报' })).toBeTruthy();
+    const preview = screen.getByTestId('skill-draft-preview');
+    const card = screen.getByTestId('skill-draft-card');
+    expect(preview.textContent).not.toContain(slug);
+    expect(card.textContent).not.toMatch(kebab);
+    expect(card.innerHTML).not.toContain(slug);
+  });
+
+  it('English displayName stays English', () => {
+    const html = render({
+      id: `${slug}-2`,
+      name: slug,
+      displayName: 'Summarize weekly competitor briefs',
+      description: 'Summarize weekly competitor briefs. Pick new launches first.',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(html, 'skill-draft-title')?.text).toBe('Summarize weekly competitor briefs');
+    expect(html).not.toContain(slug);
+  });
+
+  it('legacy draft without displayName falls back to the description clause, not the slug', () => {
+    const html = render({
+      id: `${slug}-3`,
+      name: slug,
+      description: '整理每周竞品动态速报，固定按三步走',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(html, 'skill-draft-title')?.text).toBe('整理每周竞品动态速报');
+    expect(html).not.toContain(slug);
+  });
+});

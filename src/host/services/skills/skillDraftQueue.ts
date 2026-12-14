@@ -10,6 +10,7 @@ import * as path from 'path';
 import { getUserConfigDir, getSkillsDir } from '../../config/configPaths';
 import { LEARNING_PIPELINE, SKILL_REVIEW } from '../../../shared/constants';
 import type { SkillDraftOrigin } from '../../../shared/contract/agent';
+import { splitSkillDraftDescription } from '../../../shared/skillDraftTitle';
 import { scanSkillContent } from '../../security/skillContentGuard';
 import {
   isLowValueSkillName,
@@ -47,6 +48,8 @@ export interface SkillDraftMeta {
   id: string;
   /** 建议的 skill 名 */
   name: string;
+  /** 给用户看的标题（描述首分句）；name 是 kebab id，不给用户看。旧草稿可能没有 */
+  displayName?: string;
   description: string;
   /** 模式去重 key（同一模式不重复入队，被拒绝过的不再入队） */
   patternKey: string;
@@ -105,6 +108,7 @@ function truncateArgValue(value: unknown): unknown {
  */
 export function generateDraftSkillMd(input: {
   name: string;
+  displayName?: string;
   description: string;
   sessionId: string;
   createdAt: number;
@@ -156,20 +160,20 @@ export function generateDraftSkillMd(input: {
   }
   fm.push('---');
   const frontmatter = fm.join('\n');
+  const heading = input.displayName?.trim() ? ['', `# ${input.displayName.trim()}`] : [];
 
   if (origin === 'user-described' && input.body) return `${frontmatter}\n\n${input.body.trim()}\n`;
 
   // LLM 复盘草稿：正文 = 模型提炼的可复用指南
   if (input.body?.trim()) {
-    const body = ['', `# ${input.name}`, '', `> ${input.description}`, '', input.body.trim(), ''].join('\n');
+    const body = [...heading, '', `> ${input.description}`, '', input.body.trim(), ''].join('\n');
     return `${frontmatter}\n${body}\n`;
   }
 
   // telemetry 蒸馏草稿：从工具序列机械还原
   const steps = input.exampleSteps ?? [];
   const body: string[] = [
-    '',
-    `# ${input.name}`,
+    ...heading,
     '',
     `> ${input.description}`,
     '',
@@ -387,9 +391,11 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   const draftDir = path.join(getSkillDraftsDir(), id);
   await fs.mkdir(draftDir, { recursive: true });
 
+  const displayName = splitSkillDraftDescription(input.description).title.replace(/\s+/g, ' ') || undefined;
   const meta: SkillDraftMeta = {
     id,
     name: input.name,
+    displayName,
     description: input.description,
     patternKey: input.patternKey,
     toolSequence: input.toolSequence ?? [],
@@ -402,6 +408,7 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
 
   const skillMd = generateDraftSkillMd({
     name: input.name,
+    displayName,
     description: input.description,
     origin,
     sessionId: input.sessionId,
@@ -421,7 +428,7 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   await fs.writeFile(path.join(draftDir, 'SKILL.md'), skillMd, 'utf-8');
   await fs.writeFile(path.join(draftDir, DRAFT_META_FILENAME), JSON.stringify(meta, null, 2), 'utf-8');
 
-  logger.info('Skill draft enqueued (pending user confirmation)', { id, name: input.name });
+  logger.info('Skill draft enqueued (pending user confirmation)', { id, name: input.name, displayName });
   return meta;
 }
 

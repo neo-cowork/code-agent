@@ -145,6 +145,110 @@ describe('skillDraftQueue', () => {
     expect(await listSkillDrafts()).toHaveLength(1);
   });
 
+  describe('displayName (human title separate from the slug id)', () => {
+    const slug = 'summarizing-weekly-competitor-briefs';
+    const zhDescription = '整理每周竞品动态速报，固定按三步：挑出本周新上线动作、对比我方差异、给一线销售两句应对说辞';
+    const reviewBody = '[IF 用户要整理每周竞品动态速报]\n\n1. 挑出本周新上线动作\n2. 对比我方现有方案差异';
+    const reviewInput = (overrides: Record<string, unknown> = {}) => makeDraftInput({
+      name: slug,
+      description: zhDescription,
+      origin: 'llm-review',
+      patternKey: 'llm-review:weekly-brief',
+      toolSequence: [],
+      occurrences: 0,
+      exampleSteps: [],
+      body: reviewBody,
+      ...overrides,
+    });
+
+    it('stores displayName next to the slug in draft.json and uses it as the SKILL.md H1', async () => {
+      const draft = (await enqueueSkillDraft(reviewInput()))!;
+      expect(draft.displayName).toBe('整理每周竞品动态速报');
+
+      const draftDir = path.join(getSkillDraftsDir(), draft.id);
+      const stored = JSON.parse(await fs.readFile(path.join(draftDir, 'draft.json'), 'utf-8'));
+      expect(stored).toMatchObject({ name: slug, displayName: '整理每周竞品动态速报', description: zhDescription });
+      expect(draft.id.startsWith(`${slug}-`)).toBe(true);
+
+      const skillMd = await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8');
+      expect(skillMd).toContain(`name: ${slug}\n`);
+      expect(skillMd).toContain(`provides: [skill:${slug}]`);
+      expect(skillMd).toContain('\n# 整理每周竞品动态速报\n');
+      expect(skillMd).not.toContain(`# ${slug}`);
+
+      const preview = (await readSkillDraftBody(draft.id))!;
+      expect(preview.startsWith('# 整理每周竞品动态速报')).toBe(true);
+      expect(preview).not.toContain(slug);
+      expect((await listSkillDrafts())[0]).toMatchObject({ name: slug, displayName: '整理每周竞品动态速报' });
+    });
+
+    it('telemetry drafts also get the human H1 instead of the slug', async () => {
+      const draft = (await enqueueSkillDraft(makeDraftInput()))!;
+      expect(draft.displayName).toBe('自动蒸馏的源码变更工作流');
+      const preview = (await readSkillDraftBody(draft.id))!;
+      expect(preview.startsWith('# 自动蒸馏的源码变更工作流')).toBe(true);
+      expect(preview).not.toContain('source-change-workflow');
+    });
+
+    it('English descriptions keep an English title', async () => {
+      const draft = (await enqueueSkillDraft(reviewInput({
+        description: 'Summarize weekly competitor briefs. Pick new launches first.',
+      })))!;
+      expect(draft.displayName).toBe('Summarize weekly competitor briefs');
+      const preview = (await readSkillDraftBody(draft.id))!;
+      expect(preview.startsWith('# Summarize weekly competitor briefs')).toBe(true);
+      expect(preview).not.toContain(slug);
+    });
+
+    it('reads a legacy draft.json without displayName without throwing', async () => {
+      const id = `${slug}-1717300000000`;
+      const draftDir = path.join(getSkillDraftsDir(), id);
+      await fs.mkdir(draftDir, { recursive: true });
+      await fs.writeFile(path.join(draftDir, 'draft.json'), JSON.stringify({
+        id,
+        name: slug,
+        description: zhDescription,
+        patternKey: 'llm-review:legacy',
+        toolSequence: [],
+        occurrences: 0,
+        origin: 'llm-review',
+        sessionId: 'session-legacy',
+        createdAt: 1717300000000,
+        status: 'pending',
+      }), 'utf-8');
+      await fs.writeFile(path.join(draftDir, 'SKILL.md'), generateDraftSkillMd({
+        name: slug,
+        description: zhDescription,
+        origin: 'llm-review',
+        sessionId: 'session-legacy',
+        createdAt: 1717300000000,
+        body: reviewBody,
+      }), 'utf-8');
+
+      const drafts = await listSkillDrafts();
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0].name).toBe(slug);
+      expect(drafts[0].displayName).toBeUndefined();
+      await expect(readSkillDraftBody(id)).resolves.toContain('[IF 用户要整理每周竞品动态速报]');
+      expect(await enqueueSkillDraft(reviewInput({ patternKey: 'llm-review:legacy' }))).toBeNull();
+      expect(await rejectSkillDraft(id)).toEqual({ success: true });
+    });
+
+    it('omits the H1 when there is no display name and keeps the slug frontmatter', () => {
+      const md = generateDraftSkillMd({
+        name: slug,
+        description: zhDescription,
+        origin: 'llm-review',
+        sessionId: 's',
+        createdAt: 1717300000000,
+        body: reviewBody,
+      });
+      expect(md).toContain(`name: ${slug}\n`);
+      expect(md).toContain(`provides: [skill:${slug}]`);
+      expect(md).not.toMatch(/^# /m);
+    });
+  });
+
   describe('generateDraftSkillMd', () => {
     it('should generate SKILL.md with frontmatter and steps', () => {
       const input = makeDraftInput();
