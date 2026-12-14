@@ -8,13 +8,14 @@ import {
 import { buildCronJobInput } from '../../../src/renderer/components/features/cron/types';
 import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
 
-/** 未绑定角色时的提示词，与改动前 morning-triage.generate 的原文逐字节相同。 */
-const PREVIOUS_UNBOUND_PROMPT =
+/** 未绑定角色时的提示词，同时是绑定角色时的完整前缀。 */
+const EXPECTED_UNBOUND_PROMPT =
   '请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。' +
   '先盘点我当前可用的连接（邮箱、IM、日历），有什么用什么。' +
   '把值得关注的条目按「今天必须处理 / 可等 / 只需知道」三档列出，每档最多 5 条，挑最重要的；每条一句话说明是什么、为什么归到这一档。' +
   '如果今早没有任何需要处理或值得知道的内容，直接明说「今早没有需要处理的」，不要硬凑条目，也不要产出空列表。' +
-  '已连接但本次读取失败的来源（邮件/IM/日历），要在产出里逐一点名为「未读取：<来源>」，读取失败绝不能被当成「今早没有需要处理的」上报。' +
+  '在最终回复和运行摘要中都先保留已读发现。无论部分还是全部来源未连接，或已连接但本次读取失败，都要在两处对每个未读来源单独一行，逐一点名，以「未读取：<来源>」开头（邮件、日历、微信/IM），写明具体原因和下一步。' +
+  '邮件或日历未连接时提示去「连接器」连接。个人聊天如有指定说明，原样用作微信/IM 那一行，每处只写一次。读取失败绝不能被当成「今早没有需要处理的」上报。' +
   '如果没有任何可用的邮箱/IM/日历连接，不要报错：在产出里说明缺少哪些连接、各自能补上什么信息，并建议我去设置里连接。';
 
 function template(id: string): CronTemplate {
@@ -90,13 +91,44 @@ describe('晨间分诊模板（morning-triage）', () => {
     expect(prompt).toContain('缺少哪些连接');
   });
 
-  it('没选角色时草稿与改动前逐字节相同；选了角色才绑定并追加起草规则', () => {
+  it.each(['zh', 'en'] as const)('names each unread source with partial or zero connections (%s)', (language) => {
+    const triage = template('morning-triage');
+    const base = triage.generate({}, language).agentPrompt;
+    const bound = triage.generate({ roleId: 'assistant-lin' }, language).agentPrompt;
+    const shared = base.replace(/ Write your reply in English\.$/, '');
+    expect(bound.startsWith(`${shared}\n`)).toBe(true);
+    if (language === 'zh') {
+      expect(base).toContain('最终回复和运行摘要');
+      expect(base).toContain('部分还是全部来源未连接，或已连接但本次读取失败');
+      expect(base).toContain('每个未读来源单独一行，逐一点名，以「未读取：<来源>」开头（邮件、日历、微信/IM）');
+      expect(base).toContain('具体原因和下一步');
+      expect(base).toContain('去「连接器」连接');
+      expect(base).toContain('每处只写一次');
+      expect(base).toContain('缺少哪些连接、各自能补上什么信息');
+      expect(base).toContain('读取失败绝不能被当成「今早没有需要处理的」');
+    } else {
+      expect(base).toContain('both the final reply and the run summary');
+      expect(base).toContain('some or all sources are disconnected or a connected source failed to read');
+      expect(base).toContain('each unread source its own line starting with "Not read: <source>" (Mail, Calendar, WeChat/IM)');
+      expect(base).toContain('specific reason and next step');
+      expect(base).toContain('point to Connectors');
+      expect(base).toContain('just once in each');
+      expect(base).toContain('no mail/IM/calendar connections at all, do not report an error');
+      expect(base).toContain('which connections are missing and what each would add');
+      expect(base).toContain('read failure must never be reported as "Nothing needs attention this morning"');
+      expect(base).toContain('do not pad with filler items');
+      expect(base).not.toContain('Draft N (not sent)');
+      expect(bound).toContain('Draft N (not sent)');
+    }
+  });
+
+  it('没选角色时空值与空白角色生成相同草稿；选了角色才绑定并追加起草规则', () => {
     const unbound = template('morning-triage').generate({}, 'zh');
     const empty = template('morning-triage').generate({ roleId: '' }, 'zh');
     const blank = template('morning-triage').generate({ roleId: '  \n  ' }, 'zh');
     expect(JSON.stringify(unbound)).toBe(JSON.stringify(empty));
     expect(JSON.stringify(unbound)).toBe(JSON.stringify(blank));
-    expect(unbound.agentPrompt).toBe(PREVIOUS_UNBOUND_PROMPT);
+    expect(unbound.agentPrompt).toBe(EXPECTED_UNBOUND_PROMPT);
     expect(unbound.agentRoleId).toBe('');
     expect(unbound.agentPrompt).not.toContain('草稿（未发送）');
     expect(unbound.agentPrompt).not.toContain('草稿 N（未发送）');
@@ -105,7 +137,7 @@ describe('晨间分诊模板（morning-triage）', () => {
 
     const bound = template('morning-triage').generate({ roleId: ' assistant-lin ' }, 'zh');
     expect(bound.agentRoleId).toBe('assistant-lin');
-    expect(bound.agentPrompt.startsWith(`${PREVIOUS_UNBOUND_PROMPT}\n`)).toBe(true);
+    expect(bound.agentPrompt.startsWith(`${EXPECTED_UNBOUND_PROMPT}\n`)).toBe(true);
     expect(bound.agentPrompt).toContain('「草稿 N（未发送）」');
     expect(bound.agentPrompt).not.toContain('「草稿（未发送）」');
     expect(bound.agentPrompt).toContain('第二行只写收件人的邮箱地址');
