@@ -27,6 +27,7 @@ import { useTurnProjection } from '../hooks/useTurnProjection';
 import { useSessionTurnActive } from '../hooks/useSessionTurnActive';
 import { useTurnExecutionClarity } from '../hooks/useTurnExecutionClarity';
 import { McpAppConversationProvider } from './features/chat/McpAppConversation';
+import { PreMountEntryWheel, usePreMountEntryWheel } from './features/chat/preMountEntryWheel';
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
@@ -45,7 +46,7 @@ import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
 import { CronRunSessionStatusBar } from './features/chat/CronRunSessionStatusBar';
 import { ActiveConversationRewindBanner } from './features/chat/ActiveConversationRewindBanner';
-import { ChatInput } from './features/chat/ChatInput';
+import { ChatInput, type ChatInputHandle } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
 import { compareVersions } from '../utils/versionCompare';
 import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
@@ -53,7 +54,6 @@ import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
-import type { ChatInputHandle } from './features/chat/ChatInput';
 import { useFileUpload } from './features/chat/ChatInput/useFileUpload';
 import { WorkflowInlineMonitor } from './features/workflow/WorkflowInlineMonitor';
 import { WorkflowLaunchCard } from './features/workflow/WorkflowLaunchCard';
@@ -62,8 +62,7 @@ import { TaskStatusBar } from './features/chat/TaskStatusBar';
 import { LocalBridgePrompt } from './features/chat/LocalBridgePrompt';
 import { BridgeUpdatePrompt } from './features/chat/BridgeUpdatePrompt';
 import { DirectoryPickerModal } from './features/chat/DirectoryPickerModal';
-import { ChatSearchBar } from './features/chat/ChatSearchBar';
-import type { SearchMatch } from './features/chat/ChatSearchBar';
+import { ChatSearchBar, type SearchMatch } from './features/chat/ChatSearchBar';
 import { InlineStrip } from './features/chat/InlineStrip';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
@@ -71,11 +70,7 @@ import { useMessageActionStore } from '../stores/messageActionStore';
 import { useModeStore } from '../stores/modeStore';
 import { isWebMode } from '../utils/platform';
 import { toast } from '../hooks/useToast';
-import {
-  ensureModelConfiguredForSend,
-  readSessionRuntimeModelState,
-  validateOfflineRetry,
-} from '../utils/ensureModelConfigured';
+import { ensureModelConfiguredForSend, readSessionRuntimeModelState, validateOfflineRetry } from '../utils/ensureModelConfigured';
 import {
   finishOfflineAutoReplayAttempt,
   getOfflineAutoReplaySurface,
@@ -560,6 +555,7 @@ export const ChatView: React.FC = () => {
       voiceCallPhase, voiceCallSessionId, voicePartialUser, voicePartialAssistant, voiceStartedAt,
     ],
   );
+  const { wheel, shellRef } = usePreMountEntryWheel(viewingMemberId ? null : currentSessionId, isHydratingSession, projection.turns.length);
   // EmptySessionArea 真正展示 NewSessionWelcome 的同一条件。专家空态已经把 pending
   // wake proposals 画成起手卡，此时顶部 banner 必须让位，避免同一提议出现两次。
   const isEmptySessionWelcomeVisible = projection.turns.length === 0
@@ -966,7 +962,8 @@ export const ChatView: React.FC = () => {
             内容盒回到与 composer/横幅相同的内轨；配合 global.css 对该 scroller 的
             overflow-y:scroll 恒定占位，右轨与「列表是否溢出」无关（现象 9）。
             负 margin 只能加在这层——它自己有 overflow-hidden，加到子级会被裁掉。 */}
-        <div className="relative flex-1 min-h-0 overflow-hidden mr-[calc(var(--scrollbar-size)*-1)]">
+        <div className="relative flex-1 min-h-0 overflow-hidden mr-[calc(var(--scrollbar-size)*-1)]" ref={shellRef}>
+          <PreMountEntryWheel.Provider value={wheel}>
           {viewingMemberId ? (
             <MemberConversationView sessionId={currentSessionId} />
           ) : projection.turns.length === 0 ? (
@@ -1012,6 +1009,7 @@ export const ChatView: React.FC = () => {
               />
             </McpAppConversationProvider>
           )}
+          </PreMountEntryWheel.Provider>
         </div>
 
         <div className="shrink-0">
