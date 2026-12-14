@@ -137,6 +137,25 @@ describe('osNotification', () => {
     );
   });
 
+  it('forwards the session, job and failure flag so a cold click can rebuild the route', async () => {
+    tauriInvoke.mockResolvedValue({ backend: 'unc', ok: true });
+    const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+
+    await postOsNotification(
+      { title: '定时任务没跑成 · 周报整理提醒', body: '模型账号没通过授权（密钥错误或已过期）' },
+      { id: 'fail-1', sessionId: 'sess-f', jobId: 'job-f', urgent: true, failure: true },
+    );
+
+    expect(tauriInvoke).toHaveBeenCalledWith('post_system_notification', {
+      title: '定时任务没跑成 · 周报整理提醒',
+      body: '模型账号没通过授权（密钥错误或已过期）',
+      id: 'fail-1',
+      sessionId: 'sess-f',
+      jobId: 'job-f',
+      failure: true,
+    });
+  });
+
   it('uses the legacy plugin only when the command says legacy-needed', async () => {
     tauriInvoke.mockResolvedValue({ backend: 'legacy-needed', ok: false, reason: 'not an app bundle' });
     const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
