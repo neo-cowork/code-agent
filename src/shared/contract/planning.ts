@@ -252,10 +252,10 @@ export function formatUnresolvedTaskList(
   tasks: readonly UnresolvedTaskLineInput[],
   locale: 'zh' | 'en' = 'zh',
 ): string {
-  const { reasonSeparator } = hostRecoveryNotice[locale];
   return tasks.map(task => {
     const who = task.owner?.trim() ? ` @${task.owner.trim()}` : '';
-    const reason = task.blockedReason?.trim() ? `${reasonSeparator}${task.blockedReason.trim()}` : '';
+    const blockedReason = task.blockedReason?.trim();
+    const reason = blockedReason ? (locale === 'en' ? `: ${blockedReason}` : `：${blockedReason}`) : '';
     return `#${task.id} ${task.subject}${who} — ${unresolvedTaskWaitLabel(task.status, locale)}${reason}`;
   }).join('\n');
 }

@@ -5,12 +5,10 @@ export const hostRecoveryNotice = {
   zh: {
     artifactStreamRetry: '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
     unresolvedHeader: (count: number) => `⚠️ ${count} 个显式任务未完成`,
-    reasonSeparator: '：',
   },
   en: {
     artifactStreamRetry: 'The connection dropped while the file was being generated. Retrying a more reliable way.',
     unresolvedHeader: (count: number) => count === 1 ? "⚠️ 1 task isn't finished" : `⚠️ ${count} tasks aren't finished`,
-    reasonSeparator: ': ',
     waitLabel: {
       needs_decision: 'waiting for your decision',
       user_action: 'waiting for you to take action',
