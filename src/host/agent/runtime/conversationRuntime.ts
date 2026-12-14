@@ -729,9 +729,10 @@ export class ConversationRuntime {
             toolCalls: response.toolCalls.map((tc) => ({ name: tc.name, arguments: tc.arguments })),
             assistantText: response.content,
             inject: (text, source) => this.contextAssembly.injectSystemMessage(text, source),
-            runTools: () => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse),
+            runTools: (_, keepWatching) => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse, keepWatching),
           });
           if (rails.outcome === 'retry') continue;
+          if (rails.outcome === 'parked') break;
           if (rails.outcome === 'abort') { await emitDoomLoopStopNotice(this.ctx, this.contextAssembly); terminal = { status: 'aborted' }; break; }
           const toolAction = rails.toolAction;
           if (
