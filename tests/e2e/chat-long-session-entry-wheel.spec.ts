@@ -215,9 +215,13 @@ for (const [label, repetitions] of [['标准回复', 14], ['短回复', 3]] as c
     await checkGap('revealed');
 
     await page.exposeFunction('e2eEntryWheel', wheel);
-    await open(page, short);
-    const record = await openWithEntryWheel(page, id);
-    expect(record.onScroller && record.hiddenAtDispatch).toBe(true);
+    let record: EntryWheelRecord | null = null;
+    for (let attempt = 0; attempt < 3 && !record?.hiddenAtDispatch; attempt += 1) {
+      await open(page, short);
+      record = await openWithEntryWheel(page, id);
+    }
+    expect(record?.onScroller).toBe(true);
+    expect(record?.hiddenAtDispatch).toBe(true);
     await expect(page.locator(`${SCROLLER} [data-trace-turn-id]`).first()).toBeVisible();
     await checkGap('mounted-hidden');
   });

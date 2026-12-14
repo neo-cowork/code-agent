@@ -450,7 +450,7 @@ export function useSessionEntryScroll({
   }, [scrollerElementRef, setIsAtBottom]);
 
   const scrollerElement = scrollerElementRef.current;
-  const trackDeferredGap = useEntryWheelGap(scrollerElement);
+  const trackDeferredGap = useEntryWheelGap(scrollerElement, outputFollowStreamingRef);
   // 列表隐藏、落底还没收敛时，打在滚动容器上的滚轮和触摸先不交给后面的监听：那些监听把任何 wheel / touchmove
   // 当成用户接管，取消尚未收敛的落底并关掉跟随（本钩子的 cancelPending，以及 TurnBasedTraceView 的
   // handleWheel / handleTouchMove）。落底帧循环一停，晚到的高度不再补落底，末条就停在离底几十到一两百像素。
