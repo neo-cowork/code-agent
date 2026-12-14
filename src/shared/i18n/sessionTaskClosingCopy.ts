@@ -42,3 +42,8 @@ export const SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON = {
     partial: 'This background task is only partly done: {reason}. Add what is missing and I can pick it up again.',
   },
 } as const;
+
+export const DECLINED_COMMAND_RECEIPT = {
+  zh: '你拒绝了这一步，命令未执行，也未创建任何文件。',
+  en: 'You declined this step. The command did not run and no file was created.',
+} as const;

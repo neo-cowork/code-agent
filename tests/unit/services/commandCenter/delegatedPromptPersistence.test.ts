@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Message, Session } from '../../../../src/shared/contract';
+import type { AgentEvent, Message, Session } from '../../../../src/shared/contract';
 import type { ConfigService } from '../../../../src/host/services/core/configService';
 import type { ToolContext, CanUseToolFn } from '../../../../src/host/protocol/tools';
 
@@ -28,6 +28,7 @@ import { taskOutputDirectoryForShell } from '../../../../src/host/permissions/ta
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
 import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { bashModule } from '../../../../src/host/tools/modules/shell/bash';
 import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
 import { ToolRegistry } from '../../../../src/host/tools/registry';
 import { setProtocolToolRegistryPort } from '../../../../src/host/tools/protocolToolRegistration';
@@ -204,6 +205,73 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(requests.join('\n')).toContain(marker);
     }
   });
+  it.each(['deny', 'timeout', 'allow'] as const)('delegated fetch receipt: %s', async (scenario) => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace);
+    repo().updateSession('chat-session', { workingDirectory: workspace });
+    const registry = new ToolRegistry();
+    registry.register(bashModule.schema, async () => bashModule);
+    setProtocolToolRegistryPort(registry);
+    setBrowserWindowInteractionProbe(() => true);
+    getPermissionModeManager().setSessionMode('chat-session', 'default', true);
+    const manager = getTaskManager();
+    const launch = vi.spyOn(manager, 'startBackgroundTask');
+    const events: AgentEvent[] = [];
+    const unsubscribe = manager.observeAgentEvents((_, event, taskId) => {
+      if (taskId) events.push(event);
+    });
+    const inference = vi.mocked(ModelRouter.prototype.inference);
+    inference.mockImplementationOnce(async () => ({
+      type: 'tool_use',
+      toolCalls: [{ id: 'fetch-page', name: 'Bash', arguments: { command: 'curl -f http://127.0.0.1:1 -o page.html' } }],
+      finishReason: 'tool_calls',
+      usage: { inputTokens: 10, outputTokens: 1 },
+    }));
+    if (scenario === 'timeout') inference.mockRejectedValueOnce(new Error('Provider API first-byte timeout (30000ms)'));
+    try {
+      const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+      const ctx = {
+        sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+        abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as unknown as ToolContext;
+      const result = await executeDelegateTask({
+        title: 'Download page', short_name: 'Downloader', lane_key: 'download', submission_key: 'download-1',
+        prompt: 'Use curl to download the page into page.html.',
+      }, ctx, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
+      expect(result.ok).toBe(true);
+      await vi.waitFor(() => expect(manager.listPendingPermissionRequests()).toHaveLength(1), { timeout: 5000 });
+      const [request] = manager.listPendingPermissionRequests();
+      expect(manager.handlePermissionResponse('chat-session', request.id, scenario === 'allow' ? 'allow' : 'deny')).toBe('delivered');
+      expect(launch).toHaveBeenCalledTimes(1);
+      await launch.mock.results[0].value;
+      const [task] = getSessionCommandCenter().list('chat-session');
+      await vi.waitFor(() => expect(messageRowExists(`session-task-result-${task.id}`)).toBe(true));
+      const end = events.find(event => event.type === 'tool_call_end');
+      expect(end?.data).toMatchObject({ toolCallId: 'fetch-page', success: false, metadata: scenario === 'allow'
+        ? { executionStarted: true } : { executionStarted: false, denialSource: 'user' } });
+      expect(inference.mock.calls.length).toBeGreaterThan(1);
+      expect(request.parentToolUseId).toBe('fetch-page');
+      expect(request.backgroundTask?.id).toBe(task.id);
+      expect(task.status).toBe(scenario === 'allow' ? 'failed' : 'cancelled');
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      if (scenario !== 'allow') {
+        await vi.waitFor(() => expect(messageRowExists(`background-task-stopped-${task.id}`)).toBe(true));
+        const notes = repo().getMessages('chat-session').filter(row => row.id === `background-task-stopped-${task.id}`);
+        const saved = repo().getMessages('chat-session').find(row => row.id === `session-task-result-${task.id}`);
+        expect(saved?.content).toMatch(/已取消|cancelled/i);
+        expect(saved?.content).not.toMatch(/first-byte timeout/i);
+        expect(notes).toHaveLength(1);
+        expect(notes[0].content).toMatch(/拒绝|declined/i);
+        if (scenario === 'timeout') expect(notes[0].content).toMatch(/未执行.*未创建|did not run.*no file was created/i);
+      }
+    } finally {
+      unsubscribe();
+      resetPermissionModeManager();
+      setBrowserWindowInteractionProbe(null);
+    }
+  }, 20000);
+
   it('persists a question from the real delegate tool and restores it after its process is gone', async () => {
     vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
     const workspace = path.join(root, 'workspace');
