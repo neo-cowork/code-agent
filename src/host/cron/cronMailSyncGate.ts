@@ -9,6 +9,8 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract/message';
+import type { AgentAction } from '../../shared/contract/cron';
+import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { createLogger } from '../services/infra/logger';
 import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN, resolveCronReplyLanguage } from './cronAgentPrompt';
 import type { CronAgentActionResult } from './cronNormalizers';
@@ -69,10 +71,17 @@ function withNotice(summary: string | undefined, notice: string): string {
   return URGENCY_HEADER_LINE.test(first) ? [first, notice, ...rest].join('\n') : `${notice}\n${text}`;
 }
 
-/** The pushed body as the channel would send it, with the notice before it. Empty stays empty (nothing to send). */
-export function withCronMailSyncPushNotice(finalAssistantText: string, prompt: string): string {
-  const body = sanitizePushBody(finalAssistantText);
-  return body ? `${noticeFor(prompt)}\n\n${body}` : '';
+/** Add the warning to a sendable body, keeping personal-skill digests tagged for delivery. */
+export function withCronMailSyncPushNotice(
+  finalAssistantText: string,
+  { prompt, allowedPersonalSkillIds }: Pick<AgentAction, 'prompt' | 'allowedPersonalSkillIds'>,
+): string {
+  const personalSkillPush = Boolean(normalizePersonalSkillIds(allowedPersonalSkillIds)?.length);
+  const body = sanitizePushBody(finalAssistantText, personalSkillPush);
+  if (body === null) return finalAssistantText;
+  if (!body) return '';
+  const warnedBody = `${noticeFor(prompt)}\n\n${body}`;
+  return personalSkillPush ? `<cron_summary>\n${warnedBody}\n</cron_summary>` : warnedBody;
 }
 
 export function applyCronMailSyncGate<T extends CronAgentActionResult>(

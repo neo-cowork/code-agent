@@ -16,6 +16,7 @@ import { isForegroundExcelNonReadParams } from '../../tools/runPolicyBounceText'
 import type { CanUseToolFn, ToolContext } from '../../protocol/tools';
 import { sealBouncedToolCalls } from './bouncedToolCallSeal';
 import type { ContextAssembly } from './contextAssembly';
+import { foregroundDraftDeletion } from './foregroundDraftDeletion';
 import { describeDeniedShellCalls } from './foregroundShellDenial';
 import { isWriteBlockedDuringPlanExitFallback } from './planExitFallback';
 import type { RuntimeContext } from './runtimeContext';
@@ -261,6 +262,7 @@ function handoffShortName(calls: readonly ToolCall[], title: string): string {
 }
 
 interface HandoffTurnResult {
+  deletionOnly: boolean;
   toolCallId: string;
   /** The same deliverable was already running, so this turn did not start another copy. */
   stillRunning: boolean;
@@ -320,7 +322,8 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
       : null;
     let earlierRequest = '';
-    let plan = userText;
+    const deletion = foregroundDraftDeletion(userText, handedOffCalls);
+    let plan = deletion?.plan ?? userText;
     if (parked && isShortResumeReply(userText)) {
       const earlier = ctx.messages.findLast((message) => (
         message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
@@ -334,21 +337,24 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
-    const title = handoffTitle(earlierRequest || userText);
+    const title = deletion?.title ?? handoffTitle(earlierRequest || userText);
     const args: Record<string, unknown> = {
       title,
-      short_name: handoffShortName(handedOffCalls, title),
+      short_name: deletion?.shortName ?? handoffShortName(handedOffCalls, title),
       lane_key: stableKey,
       submission_key: stableKey,
       prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
-      // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
-      // 那条提问没人答时不建任务，却照样以 ok 收尾。
-      queue_when_full: true,
     };
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
     const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
-    const result = await executeDelegateTask(args, toolContext, allowTool);
+    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+    // 那条提问没人答时不建任务，却照样以 ok 收尾。这是宿主自己的决定，走内部选项传入：
+    // 模型路径拿不到这个选项，调用参数里也不留 queue_when_full。
+    const result = await executeDelegateTask(args, toolContext, allowTool, undefined, {
+      handoffQueueWhenFull: true,
+      pendingDraftPath: deletion?.target,
+    });
     // ok 只说明 delegate_task 处理过了：它的「尚未创建」回执也是 ok。只有本会话台账里
     // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
     const handedOff = getSessionCommandCenter().list(ctx.sessionId)
@@ -376,7 +382,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     ledger.begin();
     ledger.complete('success');
     logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
-    return { toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
+    return { deletionOnly: !!deletion, toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -424,17 +430,16 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
     markAttempted(ctx);
     const handoff = await handOffInThisTurn(ctx, eligible);
     if (handoff) {
-      // The whole request went to the background task: the handed-off calls and their same-batch
-      // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.
+      // A scoped draft handoff did not take over skipped siblings such as a notes lookup.
       const handedOffIds = new Set(toolCalls
-        .filter((call) => !deniedIds.has(call.id) || eligible.includes(call))
+        .filter((call) => (!handoff.deletionOnly && !deniedIds.has(call.id)) || eligible.includes(call))
         .map((call) => call.id));
       await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
       await emitAssistantClose(
         ctx,
         contextAssembly,
         response,
-        handoff.stillRunning ? backgroundStillRunningUserSentence(ctx) : backgroundHandoffUserSentence(ctx),
+        handoff.stillRunning ? backgroundStillRunningUserSentence() : backgroundHandoffUserSentence(),
       );
       return 'break';
     }

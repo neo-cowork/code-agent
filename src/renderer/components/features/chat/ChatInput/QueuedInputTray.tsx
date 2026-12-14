@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
-import type { QueuedInput } from '@shared/contract/queuedInput';
+import type { QueuedInput, RetractQueuedInputResult } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { useCloudQueueStore } from '../../../../stores/cloudQueueStore';
+import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
 import { subscribeToViewEnqueue } from '../../../../services/queuedInputClient';
@@ -11,6 +13,7 @@ interface QueuedInputTrayProps {
   sessionId: string | null;
   revision: number;
   editingId: string | null;
+  onEditingGone?: (reason: 'withdrawn' | 'gone') => void;
   onEdit: (input: QueuedInput) => void;
 }
 
@@ -22,24 +25,45 @@ export function QueuedInputTray({
   sessionId,
   revision,
   editingId,
+  onEditingGone,
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
+  const position = useCloudQueueStore(state => sessionId ? state.positions.get(sessionId) : undefined);
   const copy = t.waitingInputTray;
   const [items, setItems] = useState<QueuedInput[]>([]);
   const [collapsed, setCollapsed] = useState(false);
 
+  // A list request can finish after a withdrawal, a new edit or a session switch.
+  const edit = useRef({ sessionId, editingId, onEditingGone });
+  const withdrawing = useRef<string | null>(null);
+  const listRevision = useRef(0);
+  useLayoutEffect(() => {
+    const sameSession = sessionId === edit.current.sessionId;
+    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone };
+  }, [sessionId, editingId, onEditingGone]);
+  useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
+
   const refresh = useCallback(async () => {
+    if (sessionId !== edit.current.sessionId) return;
     if (!sessionId) {
       setItems([]);
       return;
     }
+    const request = ++listRevision.current;
     const listed = await ipcService.invokeDomain<QueuedInput[]>(
       IPC_DOMAINS.QUEUED_INPUT,
       'list',
       { sessionId },
     );
-    setItems(activeItems(listed));
+    if (request !== listRevision.current) return;
+    const active = activeItems(listed);
+    setItems(active);
+    const current = edit.current;
+    if (current.editingId && current.editingId !== withdrawing.current && !active.some(item => item.id === current.editingId)) {
+      current.editingId = null;
+      current.onEditingGone?.('gone');
+    }
   }, [sessionId]);
 
   useEffect(() => {
@@ -60,15 +84,42 @@ export function QueuedInputTray({
   }, [refresh, sessionId]);
 
   const runAction = useCallback(async (action: 'retract' | 'sendNow', id: string) => {
+    if (action === 'retract' && id === edit.current.editingId) {
+      // Leave the edit attached until the host confirms. A concurrent list can
+      // omit this row before we know whether withdrawal or dispatch won.
+      if (withdrawing.current === id) return;
+      withdrawing.current = id;
+      try {
+        const { retracted } = await ipcService.invokeDomain<RetractQueuedInputResult>(
+          IPC_DOMAINS.QUEUED_INPUT, 'retract', { id },
+        );
+        if (edit.current.editingId !== id) return;
+        edit.current.editingId = null;
+        edit.current.onEditingGone?.(retracted ? 'withdrawn' : 'gone');
+        setItems(current => current.filter(item => item.id !== id));
+      } catch {
+        if (edit.current.editingId === id) toast.error(copy.editFailed);
+      } finally {
+        if (withdrawing.current === id) withdrawing.current = null;
+        await refresh();
+      }
+      return;
+    }
+    listRevision.current++;
     setItems((current) => current.filter((item) => item.id !== id));
     try {
       await ipcService.invokeDomain(IPC_DOMAINS.QUEUED_INPUT, action, { id });
     } finally {
       await refresh();
     }
-  }, [refresh]);
+  }, [copy.editFailed, refresh]);
 
-  if (items.length === 0) return null;
+  const marker = position && (
+    <div role="status" className="px-3 py-2 text-xs text-text-secondary" data-testid="cloud-queue-position">
+      {copy.cloudQueue.replace('{n}', String(position))}
+    </div>
+  );
+  if (items.length === 0) return marker ?? null;
 
   return (
     <section
@@ -77,6 +128,7 @@ export function QueuedInputTray({
       // 挂在收起也不卸载的根上：批注弹窗靠它判断输入框是否正在编辑排队消息。
       data-editing={editingId ? 'true' : undefined}
     >
+      {marker}
       <button /* ds-allow:button: 队列条标题整行都是收起热区，Button primitive 的居中按钮形态不适配 */
         type="button"
         className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-text-secondary hover:text-text-primary"

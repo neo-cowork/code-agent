@@ -503,8 +503,10 @@ async function executeQuickAttempt(
     if (config.disableThinking) {
       body.thinking = { type: 'disabled' };
     }
-    if (config.reasoningEffort) {
-      body.reasoning_effort = config.reasoningEffort;
+    const effectiveReasoningEffort = config.reasoningEffort
+      ?? (config.provider === 'xiaomi' && QUICK_LANE_NO_REASONING_EFFORT_MODELS.includes(config.model) ? 'none' : undefined);
+    if (effectiveReasoningEffort) {
+      body.reasoning_effort = effectiveReasoningEffort;
     }
 
     const response = await fetch(`${config.baseUrl}/chat/completions`, {

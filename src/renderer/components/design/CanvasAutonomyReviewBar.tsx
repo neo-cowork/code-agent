@@ -9,7 +9,9 @@ import { formatCny } from '@shared/media/imageCost';
 import { clampVariants, defaultAutonomyGrant } from '@shared/contract/designAutonomy';
 import { MAX_AUTONOMY_VARIANTS } from '@shared/constants';
 import { useDesignStore } from './designStore';
+import { useDesignCanvasStore } from './designCanvasStore';
 import { resolveProposedImageModel } from './designProposedImageGen';
+import { pickCanvasReferenceNodes } from './designSelectionContext';
 import { resolveAutonomyImageCostCny, type CustomImageModelPrice } from './autonomyProposalRouting';
 import { listCustomImageModels } from './designFiles';
 
@@ -22,6 +24,12 @@ export const CanvasAutonomyReviewBar: React.FC<{
   const { t } = useI18n();
   const s = t.design;
   const formImageModel = useDesignStore((st) => st.imageModel);
+  const canvasNodes = useDesignCanvasStore((st) => st.nodes);
+  const canvasSelectedIds = useDesignCanvasStore((st) => st.selectedIds);
+  const refCount = useMemo(
+    () => pickCanvasReferenceNodes(canvasNodes, canvasSelectedIds).length,
+    [canvasNodes, canvasSelectedIds],
+  );
   const [busy, setBusy] = useState(false);
   const [showDecline, setShowDecline] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -34,11 +42,16 @@ export const CanvasAutonomyReviewBar: React.FC<{
     return () => { alive = false; };
   }, []);
 
-  // 单张预估 ¥（与实际出图同源计价，预估==落地）。
-  const perImage = useMemo(
-    () => resolveAutonomyImageCostCny(resolveProposedImageModel(undefined, formImageModel), customModels),
-    [formImageModel, customModels],
-  );
+  // 单张预估 ¥（fail-closed：取表单/自定义模型价与参考图路由价的较大者——
+  // 既在多参考图时覆盖 qwen 单价，也守住自定义模型高价地板，防止批准后取消选中击穿预算闸）。
+  const perImage = useMemo(() => {
+    const baseCost = resolveAutonomyImageCostCny(resolveProposedImageModel(undefined, formImageModel), customModels);
+    const refCost = resolveAutonomyImageCostCny(
+      resolveProposedImageModel(undefined, formImageModel, refCount),
+      customModels,
+    );
+    return Math.max(baseCost, refCost);
+  }, [formImageModel, refCount, customModels]);
   const derived = useMemo(() => defaultAutonomyGrant(), []);
 
   // 生成数量：agent 提议值或默认，夹紧 [1, MAX]。

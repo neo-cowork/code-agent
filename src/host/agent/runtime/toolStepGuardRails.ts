@@ -6,6 +6,8 @@
 // nudge 顺序不变：L1/L2 nudge 先于信号 nudge）。JevWarden 挂在末尾
 // （验收①：工具结果 recordResults 之后），开关关时 verdict 恒 none，零差异。
 
+import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
+import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextInjectionSource } from '../../../shared/contract/contextView';
 import type { RuntimeContext } from './runtimeContext';
@@ -15,12 +17,17 @@ import {
   type DoomLoopGuard,
   type GuardToolCall,
 } from './doomLoopGuard';
+import { ObservationStallGuard } from './observationStallGuard';
+import { activateForceFinalResponse } from './toolPreflightGuards';
 import { settleDoomLoopHandback } from './doomLoopHandback';
 import type { JevWarden, JevWardenStepInput } from './jevWarden';
 
 const logger = createLogger('AgentLoop');
 
-export type ToolStepGuardOutcome = 'proceed' | 'retry' | 'abort';
+// DoomLoopGuard is allocated once per conversation run, including retries.
+const observations = new WeakMap<DoomLoopGuard, ObservationStallGuard>();
+
+export type ToolStepGuardOutcome = 'proceed' | 'retry' | 'abort' | 'parked';
 
 export interface ToolStepGuardRailsArgs<TToolAction> {
   ctx: RuntimeContext;
@@ -32,7 +39,7 @@ export interface ToolStepGuardRailsArgs<TToolAction> {
   iterations: number;
   inject: (text: string, source: ContextInjectionSource) => void;
   /** 执行本步工具（messageProcessor.handleToolResponse），返回其动作。 */
-  runTools: (messagesBeforeTools: number) => Promise<TToolAction>;
+  runTools: (messagesBeforeTools: number, keepWatching: boolean) => Promise<TToolAction>;
 }
 
 export async function runToolStepGuardRails<TToolAction>(
@@ -41,16 +48,33 @@ export async function runToolStepGuardRails<TToolAction>(
   const { ctx, guard, warden, iterations, inject } = args;
   // 审查 R5 #1：工具步开始时快照转向代数——执行期间 steer 的旧步骤不再送判官。
   const epochAtStepStart = ctx.control.steerEpoch;
-  // L1 同名同参 ×3 → 强警告；警告后仍重复 → 中止交还用户；L2 整步签名 ×3 → nudge
-  const doomCheck = guard.recordStep(args.toolCalls);
-  if (doomCheck.level === 'doom-loop-abort') {
+  let observation = observations.get(guard);
+  if (!observation) {
+    observation = new ObservationStallGuard(guard.now);
+    observations.set(guard, observation);
+  }
+  const blocked = observation.checkWaitFirst(ctx, args.toolCalls);
+  if (blocked) {
+    logger.warn('[ObservationStall] keep-watching: look blocked until a wait');
+    if (blocked === 'finish') {
+      logger.warn('[ObservationStall] keep-watching: second blocked look, forcing final reply');
+      activateForceFinalResponse(ctx, 'observation_stall');
+    } else {
+      inject('Wait first using sleep_until or the Browser wait action in a separate step. Do not look again until then.', 'stagnation-guard');
+    }
+    return { outcome: 'retry' };
+  }
+  const stalled = observation.blocks(ctx, args.toolCalls);
+  const doomCheck = stalled ? undefined : guard.recordStep(args.toolCalls);
+  if (!doomCheck || doomCheck.level === 'doom-loop-abort') {
     const action = await settleDoomLoopHandback(ctx, guard, iterations, (text) => {
       inject(text, 'stagnation-guard');
-    });
-    return { outcome: action === 'retry' ? 'retry' : 'abort' };
+    }, undefined, stalled ? 'observation_stall' : undefined);
+    observation.reset(action === 'keep-watching');
+    return { outcome: action === 'stop' ? 'abort' : 'retry' };
   }
   const messagesBeforeTools = ctx.messages.length;
-  const toolAction = await args.runTools(messagesBeforeTools);
+  const toolAction = await args.runTools(messagesBeforeTools, observation.waitingForAction);
   const stepResults = collectGuardStepResults(ctx.messages, messagesBeforeTools);
   const signalHit = guard.recordResults(stepResults);
   if (signalHit.signals.length > 0) noteGuardSignals(ctx.turnTrace, signalHit.signals);
@@ -63,6 +87,40 @@ export async function runToolStepGuardRails<TToolAction>(
   // 审查 R2 #4：本步已取消/中断时跳过判官——用户已停，不再等 Jev 请求。
   // 审查 R5 #1：工具执行期间发生 steer（代数变了）→ 整步跳过，不调判官、不计数、不置标。
   if (ctx.control.isCancelled || ctx.control.isInterrupted || ctx.control.steerEpoch !== epochAtStepStart) return { outcome: 'proceed', toolAction };
+  // A registered wake resumes in a new run. Yield this one before it can poll again.
+  if (observation.waitingForAction && stepResults.some(call => call.name === 'sleep_until' && call.success)) {
+    observation.reset();
+    // The wake starts a new run without the foreground goal controller.
+    if (ctx.goalMode?.markParked()) {
+      ctx.onEvent({
+        type: 'goal_iteration',
+        data: {
+          goalStatus: 'parked',
+          turn: iterations,
+          maxTurns: ctx.goalMode.getMaxTurns(),
+          tokensUsed: goalTokensUsedWithSwarm(ctx),
+          tokenBudget: ctx.goalMode.getTokenBudget(),
+          wallClockBudgetMs: ctx.goalMode.getWallClockBudgetMs(),
+        },
+      });
+    }
+    logger.info('[ObservationStall] keep-watching: wake parked, yielding foreground run');
+    return { outcome: 'parked', toolAction };
+  }
+  // Loading a deferred wait tool is preparation. Preserve both the wait and any warning,
+  // even if discovery produced no result row. A real action in the step still counts.
+  if (observation.waitingForAction && args.toolCalls.every(call => resolveToolAlias(call.name) === 'ToolSearch')) {
+    logger.info('[ObservationStall] keep-watching: tool discovery, still waiting for action');
+  } else if (observation.waitingForAction && args.toolCalls.every(call =>
+    call.name === 'sleep_until' || resolveToolAlias(call.name) === 'ToolSearch')) {
+    // A rejected or missing wake result did not start a wait.
+    logger.info('[ObservationStall] keep-watching: wake not parked, still waiting for action');
+  } else if (stepResults.length !== args.toolCalls.length) {
+    observation.reset();
+  } else if (observation.record(ctx, stepResults)) {
+    logger.warn('[ObservationStall] third unchanged observation; sealing observations');
+    inject('Stop observing now. Tell the user the last known state in plain words using the evidence already available. Do not look again.', 'stagnation-guard');
+  }
   const wardenInput: JevWardenStepInput = {
     guardLevel: doomCheck.level,
     guardSignals: signalHit.signals,

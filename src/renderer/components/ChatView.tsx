@@ -49,6 +49,7 @@ import { ChatInput } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
 import { compareVersions } from '../utils/versionCompare';
 import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
+import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
@@ -106,7 +107,7 @@ import { formatChannelSessionSource } from './features/chat/chatViewSessionSourc
 import { submitSteerEnvelope } from './features/chat/chatViewSteer';
 import { useChatGlobalFileDrop } from './features/chat/useChatGlobalFileDrop';
 import { useChatGlobalDragState } from './features/chat/useChatGlobalDragState';
-import { applyStreamingMessageDeltasToProjection } from '../utils/streamingProjectionOverlay';
+import { projectContinuedChat } from '../utils/continuedListProjection';
 import { getStreamRecoveryTurnEnd, isStreamRecoveryMessage } from '../utils/streamRecoveryMessage';
 import { deriveStreamInterruptionDecision } from '../utils/streamInterruptionDecision';
 import {
@@ -180,6 +181,7 @@ export const ChatView: React.FC = () => {
     researchDetected,
     dismissResearchDetected,
     isInterrupting,
+    taskProgress,
   } = useAgent();
   const buildComposerContext = useComposerStore((state) => state.buildContext);
   const hydrateComposer = useComposerStore((state) => state.hydrateFromSession);
@@ -454,8 +456,8 @@ export const ChatView: React.FC = () => {
     if (!isWebMode()) return;
 
     const handler = (e: Event) => {
-      const data = (e as CustomEvent).detail;
-      const toolName = data?.tool || t.chat.unknownTool;
+      const tool = (e as CustomEvent<{ tool?: unknown } | undefined>).detail?.tool;
+      const toolName = typeof tool === 'string' && tool ? tool : t.chat.unknownTool;
 
       // 1. Bridge 未连接
       if (bridgeStatus !== 'connected') {
@@ -545,7 +547,7 @@ export const ChatView: React.FC = () => {
   );
   const projection = React.useMemo(
     () => applyVoicePartialsToProjection(
-      applyStreamingMessageDeltasToProjection(clarityProjection, messages, streamingMessageEntries),
+      projectContinuedChat(clarityProjection, messages, streamingMessageEntries),
       {
         live: voiceCallPhase === 'live' && voiceCallSessionId === currentSessionId,
         user: voicePartialUser,
@@ -755,7 +757,7 @@ export const ChatView: React.FC = () => {
     streamSnapshot,
     deriveRetryTurnMessage(streamSnapshot, messages),
     effectiveIsProcessing,
-    messages,
+    messages, streamingMessageEntries,
   );
   const [interruptionPointInViewport, setInterruptionPointInViewport] = useState(true);
   useEffect(() => {
@@ -763,7 +765,7 @@ export const ChatView: React.FC = () => {
     // 避免追赶条抢在列表测量前闪现。
     setInterruptionPointInViewport(Boolean(streamSnapshot));
   }, [currentSessionId, streamSnapshot?.turnId]);
-  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { snapshot: interruptionDecision.snapshot, retryMessage: interruptionDecision.retryMessage, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
+  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { ...interruptionDecision, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
 
   // 对话式建角色：入口（能力中心 · 专家 / AgentSwitcher）起新会话后写入种子消息，
   // 这里在新会话就绪后自动发出可见的种子消息，触发 create-role skill。
@@ -1099,6 +1101,7 @@ export const ChatView: React.FC = () => {
 
           {/* /goal 运行进度条（独立一行，仅 goal 运行中显示） */}
           <GoalStatusBar />
+          <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}

@@ -27,6 +27,10 @@ const STATIC_ALLOWLIST = [
     reason: 'build and development-only native packages are not Tauri bundle resources',
   },
   {
+    pattern: /^node_modules\/@oxc-parser\/binding-[^/]+\/parser\.[^/]+\.node$/,
+    reason: 'oxc-parser is a build-time dev dependency of the Sentry bundler plugin, not a Tauri bundle resource',
+  },
+  {
     pattern: /^node_modules\/onnxruntime-node\/.*\.node$/,
     reason: 'onnxruntime is an optional runtime asset governed by the separate runtime-asset manifest',
   },

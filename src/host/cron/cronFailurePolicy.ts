@@ -12,6 +12,8 @@
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
 import { firstCronReasonSentence } from './cronMemoryOutcome';
+import { hasRecordedCronAction } from './cronEventDecisionLedger';
+import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
@@ -355,7 +357,9 @@ export function notifyCronAgentExecution(
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
     const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
-    const confirmedSummary = definition.runsOn !== 'cloud' && !incomplete
+    const recorded = succeeded && execution.sessionId && definition.runsOn !== 'cloud'
+      && hasRecordedCronAction(definition.id, execution.id, execution.sessionId);
+    const confirmedSummary = recorded ? cronRecordedAction[locale].disposition : definition.runsOn !== 'cloud' && !incomplete
       ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
         : typeof result?.readFinding === 'string' ? result.readFinding : undefined
       : undefined;

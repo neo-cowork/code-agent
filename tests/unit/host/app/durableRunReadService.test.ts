@@ -26,6 +26,24 @@ describe('DurableRunReadService migrated consumers', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it('keeps a later session failure on replay without changing the completed child or next primary', async () => {
+    const reader = {
+      getLatestBySession: vi.fn(async (): Promise<typeof envelope & { parentRunId?: string }> =>
+        ({ ...envelope, parentRunId: 'parent' })),
+      hasSessionErrorAfter: vi.fn(() => true),
+    };
+    const service = new DurableRunReadService(resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), reader);
+    const replay = () => service.readSessionReplay('session', () => ({}));
+    const child = await replay();
+    expect(reader.hasSessionErrorAfter).toHaveBeenCalledWith('session', envelope.updatedAt);
+    expect(child.status).toBe('completed');
+    expect(projectDurableRunToSessionPayload(child).status).toBe('error');
+    reader.getLatestBySession.mockResolvedValueOnce(envelope);
+    expect(projectDurableRunToSessionPayload(await replay()).status).toBe('completed');
+    reader.hasSessionErrorAfter.mockReturnValue(false);
+    expect(projectDurableRunToSessionPayload(await replay()).status).toBe('completed');
+  });
+
   it('falls back only for a missing row and propagates repository errors', async () => {
     const policy = resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' });
     const missing = new DurableRunReadService(policy, { getLatestBySession: vi.fn(async () => null) });

@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
+import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
+import { PreviewPanel, PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
 import { toPreviewErrorState } from '../../../src/renderer/components/previewPanelModel';
 import { previewWorkspaceEn, previewWorkspaceZh } from '../../../src/renderer/i18n/previewWorkspace';
 import { ArtifactStandingRefresh } from '../../../src/renderer/components/ArtifactStandingRefresh';
 import { buildStandingRefreshJobInput } from '@shared/artifactStandingRefresh';
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useArtifactFollowStore } from '../../../src/renderer/stores/artifactFollowStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -143,7 +146,8 @@ describe('PreviewPanel 接线钉子 — catch 块真的走 toPreviewErrorState',
   it('loadContent/handleSave 的 catch 调用 toPreviewErrorState，不退回把 err.message 直接当主文案的旧形状', () => {
     const source = readSource('src/renderer/components/PreviewPanel.tsx');
 
-    expect(source).toContain("toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)))");
+    expect(source).toContain('const displayName = errorScreenshotName ?? basename(filePath);');
+    expect(source).toContain("toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', displayName), pv.fileNotFoundNamed.replace('{name}', displayName))");
     expect(source).toContain('toPreviewErrorState(err, pv.saveFailed)');
     expect(source).not.toContain('err instanceof Error ? err.message : pv.loadFileFailed');
     expect(source).not.toContain('err instanceof Error ? err.message : pv.saveFailed');
@@ -159,7 +163,8 @@ describe('PreviewPanel 文件头收敛', () => {
     );
 
     expect(header).toContain('aria-label={pv.copyPath}');
-    expect(header).toContain('title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}');
+    expect(source).toContain('const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;');
+    expect(header).toContain('title={screenshotLabel ? pv.copyPath : copyPathTitle}');
     expect(header.match(/<ExternalLink/g)).toHaveLength(1);
     expect(header.match(/<MoreHorizontal/g)).toHaveLength(1);
     expect(source).not.toContain('Footer - File path');
@@ -550,5 +555,134 @@ describe('ArtifactStandingRefresh 真实调度展示', () => {
       useAppStore.getState().setLanguage('zh');
       tzSpy.mockRestore();
     }
+  });
+});
+
+describe('session preview selection', () => {
+  const a = '出行清单.md';
+  const b = '集合提醒.md';
+  const failure = '加载文件失败：出行清单.md';
+  const body = '八点东门见';
+  const store = useAppStore.getState();
+
+  beforeEach(() => {
+    useAppStore.setState({
+      language: 'zh', previewTabs: [], activePreviewTabId: null,
+      workbenchTabs: [], activeWorkbenchTab: null, workbenchBySession: {}, workbenchSessionKey: null,
+    });
+    domainInvoke.mockImplementation(async (_domain, action, payload) => {
+      if (action !== 'readFile') return { success: false };
+      if (payload.filePath === '/tmp/' + a) throw new Error('EACCES');
+      if (payload.filePath === '/tmp/' + b) return { success: true, data: body };
+      throw new Error('unexpected file');
+    });
+    store.syncWorkbenchForSession('A');
+    store.openPreview('/tmp/' + a);
+  });
+
+  async function checkPreview(name: string, expected: string) {
+    expect(screen.getByRole('tab', { selected: true }).textContent).toContain(name);
+    expect(screen.getByLabelText('复制文件路径').textContent).toBe(name + ' · 当前文件');
+    await waitFor(() => expect(document.body.textContent).toContain(expected), { timeout: 5000 });
+    expect(screen.queryByText(expected === body ? failure : body)).toBeNull();
+    expect(screen.queryByText('加载中…')).toBeNull();
+  }
+
+  it('A→B→A→B keeps selected tab, header and failed or cached body aligned', async () => {
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(a, failure);
+    act(() => {
+      store.syncWorkbenchForSession('B');
+      store.openPreview('/tmp/' + b);
+    });
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await checkPreview(a, failure);
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useArtifactFollowStore.getState().reset();
+    useSessionStore.setState({ currentSessionId: null });
+  });
+
+  it.each(['refresh', 'resume follow', 'published version'])(
+    'restarts interrupted %s on return to a loaded tab',
+    async (action) => {
+      const file = '/tmp/' + b;
+      const snapshotPath = '/tmp/reminder.published-v1.md';
+      const target = action === 'published version' ? snapshotPath : file;
+      const first = Promise.withResolvers<unknown>();
+      const retry = Promise.withResolvers<unknown>();
+      const reads: string[] = [];
+      const invoke = domainInvoke.getMockImplementation()!;
+      domainInvoke.mockImplementation((domain, op, payload) => {
+        if (op === 'getPublishInfo' && payload.filePath === file) {
+          return publishInfoResponse({
+            publishState: { kind: 'draft' },
+            publishedVersions: [{ version: 1, publishedAt: 1, snapshotPath }],
+          });
+        }
+        if (op === 'readFile' && payload.filePath !== '/tmp/' + a) {
+          reads.push(payload.filePath);
+          if (reads.length > 1) return reads.length === 2 ? first.promise : retry.promise;
+        }
+        return invoke(domain, op, payload);
+      });
+      store.syncWorkbenchForSession('B');
+      store.openPreview(file);
+      if (action === 'resume follow') {
+        useSessionStore.setState({ currentSessionId: 'B' });
+        const follow = useArtifactFollowStore.getState();
+        follow.start({ sessionId: 'B', path: file, attention: true });
+        follow.setSessionPaused('B', true);
+      }
+      render(<><WorkbenchTabs /><PreviewPanel /></>);
+      await checkPreview(b, body);
+      if (action === 'published version') {
+        fireEvent.click(await screen.findByRole('button', { name: '版本' }));
+        fireEvent.click(screen.getByText(/^v1 /));
+      } else if (action === 'resume follow') {
+        fireEvent.click(screen.getByText('恢复跟随'));
+      } else {
+        fireEvent.click(screen.getByLabelText('更多操作'));
+        fireEvent.click(screen.getByText('刷新'));
+      }
+      await waitFor(() => expect(reads).toEqual([file, target]));
+      act(() => store.syncWorkbenchForSession('A'));
+      await checkPreview(a, failure);
+      act(() => store.syncWorkbenchForSession('B'));
+      await waitFor(() => expect(reads).toEqual([file, target, target]));
+      await act(async () => first.resolve({ success: true, data: '过期结果' }));
+      expect(screen.getByText('加载中…')).toBeTruthy();
+      expect(screen.queryByText(body)).toBeNull();
+      await act(async () => retry.resolve({ success: true, data: '九点西门见' }));
+      await checkPreview(b, '九点西门见');
+      expect(screen.queryByText('过期结果')).toBeNull();
+    },
+  );
+
+  it.each(['success', 'failure'])('drops late A read %s after switching to cached B', async (result) => {
+    const pending = Promise.withResolvers<unknown>();
+    const invoke = domainInvoke.getMockImplementation()!;
+    domainInvoke.mockImplementation((domain, action, payload) =>
+      action === 'readFile' && payload.filePath === '/tmp/' + a ? pending.promise : invoke(domain, action, payload));
+    store.syncWorkbenchForSession('B');
+    store.openPreview('/tmp/' + b);
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await screen.findByText('加载中…');
+    expect(screen.queryByText(body)).toBeNull();
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+    await act(async () => {
+      if (result === 'failure') pending.reject(new Error('late failure'));
+      else pending.resolve({ success: true, data: 'late content' });
+    });
+    await checkPreview(b, body);
+    expect(useAppStore.getState().previewTabs.find(tab => tab.path === '/tmp/' + a)?.isLoaded).toBe(false);
   });
 });

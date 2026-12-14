@@ -201,4 +201,14 @@ describe('TerminalOutput', () => {
     output.taskComplete(1500, []);
     expect(logs.join('\n')).toContain('moonshot/kimi-k2.5');
   });
+
+  it('clears the compacting spinner when compaction is skipped instead of completed', () => {
+    const output = new TerminalOutput();
+    captureOutput();
+    output.handleEvent({ type: 'context_compacting', data: { tokensBefore: 140000, messagesCount: 40 } } as AgentEvent);
+    const spinner = (output as unknown as { spinner: unknown }).spinner;
+    expect(spinner).not.toBeNull();
+    output.handleEvent({ type: 'context_compression_signal', data: { kind: 'skip', code: 'no-safe-compaction-span' } } as AgentEvent);
+    expect((output as unknown as { spinner: unknown }).spinner).toBeNull();
+  });
 });

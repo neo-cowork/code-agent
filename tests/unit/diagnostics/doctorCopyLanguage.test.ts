@@ -32,6 +32,10 @@ function texts(items: DoctorItem[]): string[] {
   return items.flatMap((item) => [item.name, item.message, item.suggestion ?? '']).filter(Boolean);
 }
 
+function filterProjectHook(items: DoctorItem[]): DoctorItem[] {
+  return items.filter((item) => item.name.startsWith('project') || item.name.startsWith('项目'));
+}
+
 async function collect(): Promise<Record<string, string[]>> {
   state.authFailure = { provider: 'p', model: 'm', status: 401, at: 1 };
   state.modelFailure = null;
@@ -50,7 +54,7 @@ async function collect(): Promise<Record<string, string[]>> {
   }));
   const mcp = texts(checkMcpServers());
 
-  const hooks = texts((await checkHooksConfig(workDir)).filter((item) => item.name.startsWith('project')));
+  const hooks = texts(filterProjectHook(await checkHooksConfig(workDir)));
   return { authFailed, noFailure, invalidResponse, callFailed, noServers, mcp, hooks };
 }
 
@@ -82,7 +86,7 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
       'server-3', '未连接', '若希望立即可用，可在 MCP 面板手动连接',
       'server-4', '连接错误', '检查 server 命令、网络、依赖；详细错误见 details',
     ]);
-    expect(zh.hooks).toEqual(['project hooks 配置', '未配置（不存在）']);
+    expect(zh.hooks).toEqual(['项目钩子配置', '未配置（不存在）']);
   });
 
   it('英文没有中文，且每条都换成了英文', async () => {
@@ -103,15 +107,32 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
 
   it('hooks 文件存在但解析失败时，结论和建议也按语言出', async () => {
     writeFileSync(join(workDir, '.code-agent', 'hooks', 'hooks.json'), '{ not json', 'utf8');
-    const broken = (await checkHooksConfig(workDir)).filter((item) => item.name.startsWith('project'));
+    const broken = filterProjectHook(await checkHooksConfig(workDir));
     state.language = 'en';
-    const brokenEn = (await checkHooksConfig(workDir)).filter((item) => item.name.startsWith('project'));
-    expect(texts(broken)).toEqual(['project hooks 配置', 'JSON 解析失败', '检查 JSON 语法（引号、逗号、括号匹配）']);
+    const brokenEn = filterProjectHook(await checkHooksConfig(workDir));
+    expect(texts(broken)).toEqual(['项目钩子配置', 'JSON 解析失败', '检查 JSON 语法（引号、逗号、括号匹配）']);
     expect(texts(brokenEn)).toEqual([
       'project hooks configuration',
       'JSON could not be parsed',
       'Check the JSON syntax (quotes, commas, matching brackets).',
     ]);
     expect(brokenEn[0]?.status).toBe(broken[0]?.status);
+  });
+
+  it('hooks 文件可解析但无钩子时，中英文各用本地化术语（中文不混 global/project/hook）', async () => {
+    writeFileSync(join(workDir, '.code-agent', 'hooks', 'hooks.json'), '{}', 'utf8');
+    const zhItems = await checkHooksConfig(workDir);
+    const zhGlobal = zhItems[0];
+    const zhProject = zhItems[1];
+    expect(zhGlobal?.name).toBe('全局钩子配置');
+    expect(texts([zhProject!])).toEqual(['项目钩子配置', '文件可解析但无钩子']);
+    for (const text of texts(zhItems)) {
+      expect(text).not.toMatch(/\b(?:global|project|hooks?)\b/i);
+    }
+
+    state.language = 'en';
+    const enItems = await checkHooksConfig(workDir);
+    expect(enItems[0]?.name).toBe('global hooks configuration');
+    expect(texts([enItems[1]!])).toEqual(['project hooks configuration', 'File is valid but defines no hooks']);
   });
 });

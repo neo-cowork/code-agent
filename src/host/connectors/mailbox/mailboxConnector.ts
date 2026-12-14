@@ -126,6 +126,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             sinceUid: optionalNumber(payload.sinceUid),
             query: typeof payload.query === 'string' ? payload.query : undefined,
             scanLimit: optionalNumber(payload.scanLimit),
+            ...(payload.oldestFirst === true ? { oldestFirst: true } : {}),
           });
           return { data: listed };
         }

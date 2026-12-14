@@ -3,8 +3,7 @@ export const BACKGROUND_HANDOFF_SENTENCE = '我把这件事交给后台任务去
 export const BACKGROUND_HANDOFF_SENTENCE_EN = 'I handed this to a background task and will tell you the result when it finishes.';
 export const BACKGROUND_STILL_RUNNING_SENTENCE = '这件事还在做，这次没有再开一份。完成后告诉你结果。';
 export const BACKGROUND_STILL_RUNNING_SENTENCE_EN = 'This is still in progress, so I did not start another copy. I will tell you the result when it finishes.';
-export const BACKGROUND_HANDOFF_REPLY = 'After acceptance reply only: '
-  + `“${BACKGROUND_HANDOFF_SENTENCE}” Use the user’s language.`;
+export const BACKGROUND_HANDOFF_REPLY = 'After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.';
 
 // Shown to the user by the runtime when a turn ends with the request still undone.
 // The first is an offer, not a claim: nothing has been handed off at that point.
@@ -62,6 +61,10 @@ export function isDelegatedTaskPrompt(text: string): boolean {
   return text.startsWith(DELEGATED_SCOPE_RULE);
 }
 
+export function delegatedOriginalUserRequest(text: string): string | undefined {
+  return /<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/i.exec(text)?.[1]?.trim();
+}
+
 /** The human-readable plan inside an already wrapped prompt; any other text is returned unchanged. */
 export function delegatedPlanText(text: string): string {
   if (!isDelegatedTaskPrompt(text)) return text;
@@ -107,6 +110,10 @@ export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknow
  * the user's message rides along only so a drafted fallback cannot replace the named method.
  */
 
+const SCREEN_CAPTURE_INTENT = /截图|截屏|截[^\n，。]{0,16}屏幕|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|capture (?:the |my |this )?screen)\b/iu;
+const SCREEN_CAPTURE_RULE = 'For any screen capture in this task, call the screenshot tool instead of Bash or screencapture. '
+  + 'Omit outputPath unless <original_user_request> explicitly asks for a save path or filename.';
+
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
   return [
     DELEGATED_SCOPE_RULE,
@@ -115,6 +122,7 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
     DELEGATED_USER_COMMAND_RULE,
     ...(originalRequest ? [
       DELEGATED_CONTEXT_RULE,
+      ...(SCREEN_CAPTURE_INTENT.test(originalRequest) ? [SCREEN_CAPTURE_RULE] : []),
       '<original_user_request context_only="true">', originalRequest, '</original_user_request>',
     ] : []),
     DELEGATED_TASK_PLAN_TAG, plan, '</drafted_task_plan>',

@@ -35,6 +35,10 @@ export const httpFailureCopy = {
     zh: `这条消息没发出去：这个会话里还有一个在等你确认的旧任务。点「${sessionConflictLabels.zh.retry}」会先结束旧任务，再把你的消息重新发送。`,
     en: `This message was not sent: an earlier task in this conversation is still waiting for your confirmation. "${sessionConflictLabels.en.retry}" ends that task first, then sends your message again.`,
   },
+  sessionHeldByUnfinishedRun: {
+    zh: `这条消息没发出去：这个会话里上一个任务还没结束（可能还在收尾或恢复）。点「${sessionConflictLabels.zh.retry}」会先结束它，再把你的消息重新发送。`,
+    en: `This message was not sent: an earlier task in this conversation has not finished yet (it may still be wrapping up or recovering). "${sessionConflictLabels.en.retry}" ends that task first, then sends your message again.`,
+  },
   tooManyRequests: {
     zh: '发送太频繁了，请稍等片刻再重试。',
     en: 'Too many requests in a short time. Wait a moment and try again.',

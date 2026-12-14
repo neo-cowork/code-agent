@@ -17,7 +17,7 @@ const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs
 
 const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
 const BUILD_ONLY = "inputs.scenario == 'build-only'";
-const GUI_ONLY = "inputs.scenario == 'ctrl-p-ctrl-f-session-search'";
+const GUI_ONLY = "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')";
 const SPEC_REL = 'scripts/acceptance/windows-realrun/scenario-spec.json';
 const OVERLAY_SCRIPT_REL = 'scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs';
 const SEED_SCRIPT_REL = 'scripts/acceptance/windows-realrun/seed-meeting-notes-session.ts';
@@ -304,7 +304,12 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(scenarioInput?.default).toBe('build-only');
     expect(scenarioInput?.required).toBe(false);
     expect(scenarioInput?.type).toBe('choice');
-    expect(scenarioInput?.options).toEqual(['build-only', 'ctrl-p-ctrl-f-session-search']);
+    expect(scenarioInput?.options).toEqual([
+      'build-only',
+      'ctrl-p-ctrl-f-session-search',
+      'resident-host-quit-cim-baseline',
+      'resident-host-attach-lifecycle',
+    ]);
 
     const job = workflow.jobs?.['build-windows-test'];
     expect(job).toBeDefined();
@@ -369,6 +374,40 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(overlay.plugins.updater.pubkey).not.toBe('DISABLED_LOCAL_BUILD_USE_TAURI_RELEASE_BUNDLE');
   });
 
+  it('passes the WebView2 port only through the unsigned overlay and keeps both launchers in sync', () => {
+    const config = readRepoText('src-tauri/tauri.conf.json');
+    const platform = spawnSync(process.execPath, ['scripts/tauri-platform-config.mjs', 'win32-x64'],
+      { cwd: repoRoot, encoding: 'utf8' });
+    expect(platform.status).toBe(0);
+    for (const production of [config, platform.stdout]) {
+      expect(production).not.toMatch(/additionalBrowserArgs|remote-debugging-port/);
+    }
+
+    const base = path.join(makeTempDir('win-realrun-platform-'), 'base.json');
+    fs.writeFileSync(base, platform.stdout);
+    const run = spawnSync(process.execPath, [OVERLAY_SCRIPT_REL, '--base', base],
+      { cwd: repoRoot, encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    const windows = JSON.parse(run.stdout).app?.windows;
+    const expected = JSON.parse(config).app.windows;
+    const mainIndex = expected.findIndex((win: { label: string }) => win.label === 'main');
+    expect(mainIndex).toBeGreaterThanOrEqual(0);
+    const args = windows?.[mainIndex]?.additionalBrowserArgs;
+    const port = args?.match(/--remote-debugging-port=(\d+)/)?.[1];
+    expect.soft(port).toBe('9339');
+    expected[mainIndex].additionalBrowserArgs =
+      '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9339';
+    expect.soft(windows).toEqual(expected);
+
+    for (const script of [PS_SCRIPT_REL, 'scripts/acceptance/windows-realrun/invoke-windows-resident-host-helpers.ps1']) {
+      const ps = readRepoText(script);
+      expect.soft(ps.match(/^\s*\$debugPort = (\d+)\s*$/m)?.[1] ?? null, script).toBe(port);
+      expect(ps).toMatch(/\$psi\.EnvironmentVariables\['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'\] = "--remote-debugging-port=\$debugPort"/i);
+      expect(ps).toContain("$_.type -eq 'page' -and $_.url -like 'http://localhost:8180*'");
+      expect(ps).toContain('$windowDeadline = [DateTime]::UtcNow.AddSeconds(75)');
+    }
+  });
+
   it('static: default build keeps its signed updater build and test publishing separate from GUI evidence', () => {
     const steps = parseWorkflow().jobs?.['build-windows-test']?.steps ?? [];
     const onlyBuild = steps.filter((step) => step.if === BUILD_ONLY);
@@ -419,7 +458,6 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(psText).toContain("browserName      = 'webview2'");
     expect(psText).toContain('debuggerAddress = "127.0.0.1:$debugPort"');
     expect(psText).toContain("$psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir");
-    expect(psText).toContain("$psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = \"--remote-debugging-port=$debugPort\"");
     expect(psText).toContain('$parsed.Build -eq $RuntimeVersion.Build');
     expect(psText).toContain('$fallback.Build -ne $RuntimeVersion.Build');
     expect(psText).toContain('$parsedRuntime.Build -ne $driverInfo.Version.Build');

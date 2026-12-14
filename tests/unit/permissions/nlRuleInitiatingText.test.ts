@@ -21,7 +21,7 @@ import type { AgentRunOptions } from '../../../src/host/research/types';
 // 生产调用方（agentOrchestrator / web 路由）传的是整份 AgentRunOptions。两个函数的形参是
 // 它的窄子集（Pick）与泛型，直接传对象字面量会被多余属性检查/字面量推断拦下；这里用
 // 同一份 AgentRunOptions 类型的薄包装，测试按生产的传法写。
-const resolveText = (content: string, options?: AgentRunOptions): string | undefined =>
+const resolveText = (content: string, options?: AgentRunOptions): string | null =>
   resolveRunInitiatingText(content, options);
 const stamp = (
   options: AgentRunOptions | undefined,
@@ -55,7 +55,7 @@ describe('resolveRunInitiatingText：按来源定值', () => {
     ['恢复既有 durable run', { mode: 'normal', resumeExistingDurableRun: true }],
     ['展示文案与模型输入分离（工作卡）', { mode: 'normal', displayContent: '@neo 做周报' }],
   ] as const)('%s → 没有发起话', (_label, options) => {
-    expect(resolveText(`系统生成的提示词，里面带着 ${PHRASE}`, options)).toBeUndefined();
+    expect(resolveText(`系统生成的提示词，里面带着 ${PHRASE}`, options)).toBeNull();
   });
 
   it('生产者声明的用户文本优先于一切推断（定时任务的提示词正文）', () => {
@@ -66,15 +66,23 @@ describe('resolveRunInitiatingText：按来源定值', () => {
   });
 
   it('显式 null = 明确没有用户原话，即使 content 里有短语', () => {
-    expect(resolveText(PHRASE, { mode: 'normal', initiatingUserText: null })).toBeUndefined();
+    expect(resolveText(PHRASE, { mode: 'normal', initiatingUserText: null })).toBeNull();
   });
 
-  it('空白发起话 → undefined（不留空串盖章）', () => {
-    expect(resolveText('   ', { mode: 'normal' })).toBeUndefined();
+  it('空白发起话 → null（不留空串盖章）', () => {
+    expect(resolveText('   ', { mode: 'normal' })).toBeNull();
   });
 });
 
 describe('stampInputProvenance：消息元数据里的来源', () => {
+  it('automation metadata suppresses initiating words even with a declaration', () => {
+    const automation = {
+      automationId: 'weekly', automationType: 'cron', event: 'stage_ready', sourceSessionId: SESSION,
+    } as const;
+    expect(resolveRunInitiatingText(PHRASE, stampInputProvenance(undefined, { automation }))).toBeNull();
+    expect(stamp({ mode: 'normal', initiatingUserText: PHRASE }, { automation })?.initiatingUserText).toBeNull();
+  });
+
   it('IM 通道消息（发言人身份无从核实）→ 强制没有发起话，声明也不认', () => {
     const channel = { platform: 'feishu', accountId: 'a', chatId: 'c' };
     expect(stamp({ mode: 'normal' }, { channel })?.initiatingUserText).toBeNull();

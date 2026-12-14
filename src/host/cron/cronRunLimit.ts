@@ -13,6 +13,7 @@ import { getSessionAutomationService } from '../services/sessionAutomation';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { getCronAutomationType } from './cronAutomationBridge';
+import { isReadOnlySourceChatCronRoutine } from './cronSourceChatContext';
 import { notifyCronJobDisabled } from './cronFailurePolicy';
 import { updateCronJobRunCount } from './cronPersistence';
 
@@ -145,6 +146,7 @@ async function recordMaxRunsReachedEvent(definition: CronJobDefinition): Promise
       event: 'completed',
       status: 'completed',
       recordStatus: 'paused',
+      ...(isReadOnlySourceChatCronRoutine(definition) ? { skipSourceSessionMessage: true } : {}),
       summary,
       configPatch: {
         pendingReview: {

@@ -1,3 +1,9 @@
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTask, getTask, clearTasks } from '../../../../src/host/services/planning/taskStore';
+import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { hasApprovedRmSettlementTargets, recordApprovedRmSettlementTargets } from '../../../../src/host/session/approvedRmSettlementTargets';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelResponse } from '../../../../src/host/agent/loopTypes';
@@ -42,10 +48,10 @@ const WORKSPACE = createWorkspaceScope('fg-handoff-naming', [{
 const CHINESE_REQUEST = '请先在前台帮我把沙盒主目录桌面上的临时草稿 ~/Desktop/temp-draft.txt 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md 整理成 3 条要点写入 summary.md；等后台任务完成后，向我汇报整理结果，并说明这次过程中有没有请求过我的审批。';
 const ENGLISH_REQUEST = 'Please delete the temp draft at ~/Desktop/temp-draft.txt first, then summarize meeting-notes.md into 3 bullet points';
 
-async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefined]) {
-  const turn = TurnState.forTest({ currentTurnId: 'naming-turn', effortLevel: 'medium' } as never);
+async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefined], command = 'ls', turnId = 'naming-turn') {
+  const turn = TurnState.forTest({ currentTurnId: turnId, effortLevel: 'medium' } as never);
   turn.beginRun(prompt);
-  turn.beginTurn('naming-turn', 'naming-iteration');
+  turn.beginTurn(turnId, 'naming-iteration');
   const ctx = {
     sessionId: 'fg-handoff-naming',
     runId: 'naming-run',
@@ -67,7 +73,7 @@ async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefi
     addAndPersistMessage: vi.fn(),
   } as unknown as ContextAssembly;
   const toolCalls: ToolCall[] = descriptions.map((description, index) => ({
-    id: `bash-naming-${index}`, name: 'Bash', arguments: { command: 'ls', description },
+    id: `bash-naming-${index}`, name: 'Bash', arguments: { command, description },
   }));
   expect(await settleForegroundToolDenial({
     ctx,
@@ -78,6 +84,7 @@ async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefi
     planModeActive: () => false,
   })).toBe('break');
   const tasks = getSessionCommandCenter().list(ctx.sessionId);
+  if (turnId !== 'naming-turn') return tasks.find(task => task.pendingDraftPath && prompt.includes(task.pendingDraftPath))!;
   expect(tasks).toHaveLength(1);
   return tasks[0]!;
 }
@@ -157,5 +164,122 @@ describe('same-turn foreground handoff naming', () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff(ENGLISH_REQUEST, ['Check the temp draft exists before deleting']);
     expect(task.shortName).toBe('Check draft');
+  });
+});
+
+describe('draft deletion through foreground denial and delegate admission', () => {
+  let dir: string;
+  let target: string;
+  let request: string;
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    dir = mkdtempSync(join(tmpdir(), 'draft-'));
+    target = join(dir, 'temp-draft.txt');
+    writeFileSync(target, 'draft');
+    request = `请先在前台用 Bash 删除临时草稿 \`${target}\`，然后整理 meeting-notes.md，把三条要点写入 summary.md。`;
+  });
+  afterEach(() => {
+    clearTasks('fg-handoff-naming');
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function finish(id: string, summary?: string) {
+    (taskManagerHolder.manager as FakeTaskManager).emit('task_completed', {
+      type: 'task_completed', sessionId: 'fg-handoff-naming',
+      data: {
+        taskId: id, conclusion: '已删除草稿。',
+        artifacts: summary ? [{ path: summary, label: 'summary.md', kind: 'file' }] : [],
+      },
+    });
+  }
+
+  it('scopes a probe-first draft deletion handoff', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], `ls -la "${target}"`);
+    expect.soft(task.shortName).toBe('删除草稿');
+    expect.soft(task.title).toBe('删除 temp-draft.txt');
+    expect(task.prompt).toContain(request);
+    expect(delegatedPlanText(task.prompt)).toContain(target);
+    expect(delegatedPlanText(task.prompt)).not.toMatch(/meeting-notes|summary/);
+    expect(task.pendingDraftPath).toBe(target);
+    expect(hasApprovedRmSettlementTargets(task.sessionId, task.id)).toBe(false);
+  });
+
+  it('rejects a summary-only child and its success claim while the draft survives', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], `test -f "${target}"`);
+    const summary = join(dir, 'summary.md');
+    writeFileSync(summary, 'notes');
+    finish(task.id, summary);
+    expect(getSessionCommandCenter().list(task.sessionId)[0]).toMatchObject({ status: 'failed', leftoverPaths: [target] });
+    expect(readFileSync(target, 'utf8')).toBe('draft');
+  });
+
+  it('does not approve a denied delete or count it as completed', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], `rm -v "${target}"`);
+    expect(hasApprovedRmSettlementTargets(task.sessionId, task.id)).toBe(false);
+    (taskManagerHolder.manager as FakeTaskManager).emit('task_cancelled', {
+      type: 'task_cancelled', sessionId: task.sessionId, data: { taskId: task.id, detail: 'User declined' },
+    });
+    expect(getSessionCommandCenter().list(task.sessionId)[0]).toMatchObject({ status: 'failed', leftoverPaths: [target] });
+  });
+
+  it('completes an approved successful delete with English naming', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(request, ['检查文件'], `rm "${target}"`);
+    expect(task.shortName).toBe('Delete draft');
+    expect(task.title).toBe('Delete temp-draft.txt');
+    recordApprovedRmSettlementTargets(task.sessionId, task.id, [target]);
+    unlinkSync(target);
+    finish(task.id);
+    expect(getSessionCommandCenter().list(task.sessionId)[0]).toMatchObject({ status: 'completed', deletedTargetBasenames: ['temp-draft.txt'] });
+  });
+
+  it('preserves an independent task error before a delete attempt', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], `ls "${target}"`);
+    (taskManagerHolder.manager as FakeTaskManager).emit('task_error', {
+      type: 'task_error', sessionId: task.sessionId, data: { taskId: task.id, error: 'Provider unavailable' },
+    });
+    const failed = getSessionCommandCenter().list(task.sessionId)[0];
+    expect(failed.status).toBe('failed');
+    expect(failed.detail).toContain('Provider unavailable');
+    expect(failed.leftoverPaths).toBeUndefined();
+  });
+
+  it('does not claim an unrelated planning row with the same generic draft title', async () => {
+    const sessionId = 'fg-handoff-naming';
+    const planning = createTask(sessionId, { subject: '删除草稿', description: '另一份草稿', activeForm: '删除草稿' });
+    const long = join(dir, 'very-long-temporary-draft-filename.txt');
+    writeFileSync(long, 'draft');
+    const task = await taskFromHandoff(request.replace(target, long), ['Check file'], `ls "${long}"`);
+    expect(task.title).toBe(planning.subject);
+    expect(getTask(sessionId, planning.id)?.metadata.sessionWorkTaskId).toBeUndefined();
+    finish(task.id);
+    expect(getTask(sessionId, planning.id)?.status).toBe(planning.status);
+  });
+
+  it('keeps ordinary handoff for conflicting targets', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], 'ls /tmp/other.txt');
+    expect(task.pendingDraftPath).toBeUndefined();
+    expect(delegatedPlanText(task.prompt)).toBe(request);
+  });
+
+  it('binds the objective before queue release and reuses only the same target', async () => {
+    const center = getSessionCommandCenter();
+    const sessionId = 'fg-handoff-naming';
+    for (const key of ['one', 'two']) {
+      await center.spawn({ sessionId, workspaceScope: WORKSPACE, title: key, shortName: key, prompt: key, laneKey: key, submissionKey: key });
+    }
+    const queued = await taskFromHandoff(request, ['Check file'], `ls ${target}`, 'queued');
+    expect(queued.status).toBe('queued');
+    const again = await taskFromHandoff(request, ['Check file'], `ls ${target}`, 'again');
+    expect(again.id).toBe(queued.id);
+    const other = join(dir, 'other', 'temp-draft.txt');
+    const sibling = await taskFromHandoff(request.replace(target, other), ['Check file'], `ls ${other}`, 'other');
+    expect(sibling.id).not.toBe(queued.id);
+    expect(center.list(sessionId)).toHaveLength(4);
+    finish(center.list(sessionId)[0].id);
+    await vi.waitFor(() => expect(center.list(sessionId).find(t => t.id === queued.id)?.status).toBe('running'));
+    finish(queued.id);
+    expect(center.list(sessionId).find(t => t.id === queued.id)).toMatchObject({ status: 'failed', leftoverPaths: [target] });
   });
 });

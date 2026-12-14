@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   emitted: [] as Array<{ sessionId: string; event: AgentEvent }>,
   busy: false,
   accessible: true,
+  history: [{ id: 'u1', role: 'user', content: 'hi', timestamp: 1 }] as Message[],
 }));
 
 const orchestrator = {
@@ -45,13 +46,13 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
     getSession: async () => (h.accessible ? {
       id: 'session-n', type: 'chat', workingDirectory: '/tmp/p',
-      messages: [{ id: 'u1', role: 'user', content: 'hi', timestamp: 1 }],
+      messages: h.history,
     } : null),
     addMessageToSession: async (sessionId: string, message: Message) => { h.added.push({ sessionId, message }); },
   }),
 }));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getDb: () => ({}) }),
+  getDatabase: () => ({ getDb: () => ({}), getRecentMessages: () => h.history }),
 }));
 vi.mock('../../../src/host/services/core/repositories/QueuedInputRepository', () => ({
   QueuedInputRepository: class { listBySession() { return []; } },

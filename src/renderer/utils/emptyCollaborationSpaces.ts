@@ -78,7 +78,7 @@ export function hideArchivedCollaborationSpaces(
     const projectId = group.projectId?.trim();
     if (!projectId) return true;
     const meta = metaById[projectId];
-    return !(meta?.spacePromotedAt != null && meta.status === 'archived');
+    return meta?.status !== 'archived';
   });
   return visible.length === groups.length ? (groups as WorkspaceGroup[]) : visible;
 }

@@ -43,9 +43,27 @@ export interface RunUserRuleContext {
   roleId?: string;
   initiatingText?: string;
   cronPreapprovedRuleIds?: readonly string[];
+  cronReviewedRuleIds?: readonly string[];
+}
+
+type RunUserRuleContextInput = Omit<RunUserRuleContext, 'initiatingText'> & {
+  initiatingText?: string | null;
+};
+
+function sanitizeUserRuleContext(context: RunUserRuleContextInput): RunUserRuleContext {
+  const { initiatingText, ...rest } = context;
+  return typeof initiatingText === 'string' ? { ...rest, initiatingText } : rest;
+}
+
+type ChannelOverflowTurn = import('../channels/channelOverflowTurn').ChannelOverflowTurn;
+
+export function resolveChannelOverflowTurn(sessionId: string, runId?: string): ChannelOverflowTurn | undefined {
+  return findExactRunSnapshot(sessionId, runId)?.channelOverflowTurn;
 }
 
 interface RunPolicySnapshot {
+  // Never inherited via delegatedUserRuleContext or used for preapproval.
+  channelOverflowTurn?: ChannelOverflowTurn;
   runId: string;
   sessionId?: string;
   /** run 起点的流水水位线；seq 大于它的变更才参与本 run 的冻结判定。 */
@@ -114,7 +132,8 @@ function trimJournalToActiveSnapshots(): void {
 export function beginRunPolicy(
   runId: string,
   sessionId?: string,
-  context?: RunUserRuleContext,
+  context?: RunUserRuleContextInput,
+  channelOverflowTurn?: ChannelOverflowTurn,
 ): void {
   const watermark = currentPolicyMutationSeq();
   let rules: PolicyRule[] | undefined;
@@ -141,16 +160,18 @@ export function beginRunPolicy(
   } catch {
     enforcer = undefined;
   }
+  const normalizedContext = context ? sanitizeUserRuleContext(context) : undefined;
   runsById.set(runId, {
     runId,
     sessionId,
     watermark,
+    channelOverflowTurn,
     rules,
     execRules,
     mode,
     enforcer,
-    ...(context && (context.roleId !== undefined || context.initiatingText !== undefined)
-      ? { userRuleContext: { ...context } }
+    ...(normalizedContext && (normalizedContext.roleId !== undefined || normalizedContext.initiatingText !== undefined)
+      ? { userRuleContext: normalizedContext }
       : {}),
   });
   if (sessionId) {
@@ -170,9 +191,14 @@ export function beginRunPolicy(
 export function beginRunUserRuleContext(
   runId: string,
   sessionId: string | undefined,
-  context: RunUserRuleContext,
+  context: RunUserRuleContextInput,
 ): void {
-  runsById.set(runId, { runId, sessionId, watermark: currentPolicyMutationSeq(), userRuleContext: { ...context } });
+  runsById.set(runId, {
+    runId,
+    sessionId,
+    watermark: currentPolicyMutationSeq(),
+    userRuleContext: sanitizeUserRuleContext(context),
+  });
   if (sessionId) {
     const stack = activeRunsBySession.get(sessionId) ?? [];
     stack.push(runId);

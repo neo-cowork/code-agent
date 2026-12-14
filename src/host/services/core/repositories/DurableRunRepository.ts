@@ -185,6 +185,11 @@ export class DurableRunRepository implements DurableRunStores {
     return row ? rowToEnvelope(row) : null;
   }
 
+  hasSessionErrorAfter(sessionId: string, updatedAt: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM sessions
+      WHERE id = ? AND status = 'error' AND updated_at > ?`).get(sessionId, updatedAt));
+  }
+
   async getLatestActiveRootBySession(sessionId: string): Promise<RunEnvelope | null> {
     const row = this.db.prepare(`SELECT envelope_json FROM durable_runs
       WHERE session_id = ?

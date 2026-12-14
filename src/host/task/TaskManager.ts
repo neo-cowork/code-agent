@@ -19,6 +19,7 @@ import { app, AppWindow, hasInteractiveUi } from '../platform';
 import type { AgentEvent, Message, MessageMetadata, MessageSnapshotData, PermissionRequest } from '../../shared/contract';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../../shared/contract/permission';
 import { AgentOrchestrator } from '../agent/agentOrchestrator';
+import type { BackgroundRunOptions } from './backgroundApproval';
 import type { AgentRunOptions } from '../research/types';
 import type { ConfigService } from '../services/core/configService';
 import { TaskManagerReadiness } from './taskManagerReadiness';
@@ -44,9 +45,10 @@ import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
-import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer } from './backgroundApprovalWithdrawal';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer, withdrawBackgroundApprovalsForIdleSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
+import { BackgroundDenialTimeout } from './backgroundDenialTimeout';
+import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
@@ -347,7 +349,7 @@ export class TaskManager extends EventEmitter {
     sessionId: string,
     message: string,
     attachments?: unknown[],
-    options?: AgentRunOptions,
+    options?: BackgroundRunOptions,
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
@@ -358,15 +360,18 @@ export class TaskManager extends EventEmitter {
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
+    const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
+    const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> =>
+      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
+    const denial = new BackgroundDenialTimeout(taskId, completionForRun);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial);
     // workspaceScope 仍可缺省：无项目后台 run 可以继续执行读任务，但不会获得写边界。
     if (workspaceScope) orchestrator.setWorkspaceScopeAuthority(workspaceScope);
 
-    const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
     if (session?.messages.length) orchestrator.setMessages(session.messages);
     if (session?.workingDirectory) {
       orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
@@ -388,7 +393,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        const completion = denial.resolve() ?? completionForRun();
         this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
@@ -396,13 +401,9 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
-        const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-        this.emitEvent('task_error', sessionId, {
-          taskId,
-          error: errorMessage,
-          ...(failure ? { failure } : {}),
-        });
+        const completion = error instanceof Error && denial.resolve(error.message);
+        if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
+        else this.emitEvent('task_error', sessionId, { taskId, ...backgroundRunError(error) });
       }
     } finally {
       releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners);
@@ -473,6 +474,7 @@ export class TaskManager extends EventEmitter {
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
+      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -482,6 +484,7 @@ export class TaskManager extends EventEmitter {
       if (!wrapper) {
         logger.warn(`No orchestrator found for session ${sessionId}; starting a fresh task for interrupt`);
         this.cleanupSession(sessionId);
+        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
         await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
         return { outcome: 'steered' };
       }
@@ -496,6 +499,7 @@ export class TaskManager extends EventEmitter {
       );
     }
 
+    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
     await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
     return { outcome: 'steered' };
   }
@@ -1235,7 +1239,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string, confirmBeforeRun = false, denial?: BackgroundDenialTimeout): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1247,10 +1251,11 @@ export class TaskManager extends EventEmitter {
       // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
       backgroundTaskLane: eventKey !== sessionId,
+      forcePermissionHandler: eventKey !== sessionId && confirmBeforeRun,
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
       questionTaskName,
-      onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
+      onEvent: async (event: AgentEvent) => denial?.intercept(event) ? undefined : this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
         for (const win of AppWindow.getAllWindows()) {

@@ -40,7 +40,7 @@ function projectionWithHook(): TraceProjection {
   } as TraceProjection;
 }
 
-function enrich() {
+function enrich(reason = 'cc-status（^Read$）：请先补上会议日期。') {
   return buildTurnExecutionClarityProjection({
       hookCopy: languages.zh.turnHooks,
     projection: projectionWithHook(),
@@ -51,14 +51,17 @@ function enrich() {
     hookEvents: [
       {
         timestamp: 120,
-        event: 'SessionStart',
-        action: 'allow',
+        event: 'PreToolUse',
+        action: 'block',
         durationMs: 30,
         hookCount: 1,
         modified: false,
         sources: ['global'],
-        hookType: 'observer',
-        names: ['注入人格'],
+        hookType: 'decision',
+        names: ['cc-status'],
+        toolName: 'Read',
+        matcher: '^Read$',
+        reason,
         // hook 真实吐出来的东西
         message: LEAKED,
       },
@@ -74,9 +77,8 @@ describe('hook 输出不上屏', () => {
     const serialized = JSON.stringify(hookNode);
     expect(serialized).not.toContain('MEMORY INDEX');
     expect(serialized).not.toContain('<!--');
-    // 该显示的仍要显示：哪个时机、是哪个 hook
-    expect(serialized).toContain('SessionStart');
-    expect(serialized).toContain('注入人格');
+    expect(serialized).toContain('PreToolUse');
+    expect(serialized).toContain('cc-status');
   });
 
   // 两条路径都必须**展开之后**再断言：默认折叠时展开区根本不挂载，静态快照会
@@ -85,9 +87,11 @@ describe('hook 输出不上屏', () => {
     const turn = enrich().turns[0]!;
     render(React.createElement(TurnCard, { turn }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Hooks/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /自动规则/, expanded: false }));
     expect(document.body.textContent).not.toContain('MEMORY INDEX');
-    expect(document.body.textContent).toContain('注入人格');
+    expect(document.body.innerHTML).not.toMatch(/cc-status|Read|PreToolUse/);
+    expect(screen.getByTitle('开始操作前 · 1 次检查 · 拦下')).toBeTruthy();
+    expect(screen.getByTitle('…（…）：请先补上会议日期。')).toBeTruthy();
   });
 
   it('时间线节点渲染器展开后也不含泄露内容', () => {
@@ -97,7 +101,24 @@ describe('hook 输出不上屏', () => {
 
     fireEvent.click(screen.getByRole('button', { expanded: false }));
     expect(document.body.textContent).not.toContain('MEMORY INDEX');
-    expect(document.body.textContent).toContain('注入人格');
+    expect(document.body.innerHTML).not.toMatch(/cc-status|Read|PreToolUse/);
+    expect(screen.getByTitle('开始操作前 · 1 次检查 · 拦下')).toBeTruthy();
+    expect(screen.getByTitle('…（…）：请先补上会议日期。')).toBeTruthy();
+  });
+
+  it.each([
+    ['cc-status_BLOCKED: 请先补上会议日期。', '请先补上会议日期。'],
+    ['cc-status_BLOCKED：请先补上会议日期。', '请先补上会议日期。'],
+    ['Blocked by hook script', '一条自动规则拦下了此操作。'],
+  ])('时间线节点展开后展示易懂的拦截原因和提示', (rawReason, readableReason) => {
+    const hookNode = enrich(rawReason).turns[0]?.nodes
+      .find((node) => node.turnTimeline?.kind === 'hook_activity') as TraceNode;
+    const { container } = render(React.createElement(TraceNodeRenderer, { node: hookNode }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^自动规则/, expanded: false }));
+    expect.soft(container.textContent).toContain('原因：' + readableReason);
+    expect.soft(screen.queryByTitle(readableReason)).not.toBeNull();
+    expect(container.innerHTML).not.toMatch(/cc-status|_BLOCKED|Blocked by hook script/);
   });
 });
 

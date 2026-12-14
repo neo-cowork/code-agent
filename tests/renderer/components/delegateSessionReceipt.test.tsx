@@ -38,6 +38,16 @@ for (const locale of ['zh', 'en'] as const) {
       expect(view.container.textContent).not.toMatch(/delegation_private-fixture|active|reused|candidateSetId|delegate_session/);
       expect(mocks.tree).toHaveBeenCalledWith('session', false);
     });
+    it.each([
+      [{ cloudQueuePosition: 3 }, '已排队（第 3 位），轮到会自动开始', 'queued (position 3), starts automatically when its turn comes'],
+      [{ awaitingStart: true }, '已送达，等待开始', 'delivered, waiting for it to start'],
+    ] as const)('shows pending delivery without completion %j', (payload, chinese, english) => {
+      mocks.language = locale;
+      const view = render(<ToolCallDisplay toolCall={tool(payload)} index={0} total={1} />);
+      const headline = view.getByTestId('delegation-headline').textContent;
+      expect(headline).toContain(locale === 'zh' ? chinese : english);
+      expect(headline).not.toMatch(/已完成|finished/);
+    });
     it('routes a single trace receipt through the delegation card', () => {
       mocks.language = locale;
       const tc = tool({ reused: true });

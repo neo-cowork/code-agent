@@ -864,12 +864,21 @@ export class ProjectService {
     if (projectId === UNSORTED_PROJECT_ID) return false;
     const repo = this.repo();
     if (!repo.getProject(projectId)) return false;
-    const unsorted = this.ensureUnsorted(now);
-    for (const sessionId of repo.listSessionIds(projectId)) {
-      repo.assignSessionProject(sessionId, unsorted.id);
+    if (repo.hasRunningSessions(projectId)) {
+      throw new ProjectUpdateError('PROJECT_DELETE_RUNNING_TASK', 'Project has running sessions');
     }
-    repo.deleteSources(projectId);
-    return repo.softDeleteProject(projectId, now);
+    return repo.runInTransaction(() => {
+      if (repo.hasImmutableSessionHistory(projectId)) {
+        repo.setProjectStatus(projectId, 'archived', now, now);
+        return true;
+      }
+      const unsorted = this.ensureUnsorted(now);
+      for (const sessionId of repo.listSessionIds(projectId)) {
+        repo.assignSessionProject(sessionId, unsorted.id);
+      }
+      repo.deleteSources(projectId);
+      return repo.softDeleteProject(projectId, now);
+    });
   }
 
   // --- goals ---

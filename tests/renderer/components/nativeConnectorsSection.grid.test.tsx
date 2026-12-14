@@ -53,6 +53,30 @@ describe('NativeConnectorsSection grid presentation', () => {
     testLocale.value = 'zh';
   });
 
+  it.each(['zh', 'en'] as const)('uses the Mac apps heading in the %s section', (language) => {
+    testLocale.value = language;
+    mockInvokeDomain.mockResolvedValue([]);
+    render(<NativeConnectorsSection />);
+    expect(screen.getByRole('heading', { name: language === 'zh' ? 'Mac 应用' : 'Mac apps' })).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('describes the %s Mac apps block without native or connector wording', async (language) => {
+    testLocale.value = language;
+    mockInvokeDomain.mockImplementation((_domain: string, action: string) => {
+      if (action === 'listNativeInventory') return Promise.resolve(inventory);
+      if (action === 'listStatuses') {
+        return Promise.resolve([...statuses, { id: 'example-runtime', label: 'Example', connected: false, capabilities: [] }]);
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<NativeConnectorsSection />);
+    const text = (language === 'zh' ? zh : en).settings.nativeConnectors;
+
+    expect(screen.getByText(text.description)).toBeTruthy();
+    expect(await screen.findByText(text.otherConnectors)).toBeTruthy();
+    expect(`${text.description}\n${text.otherConnectors}\n${text.operationFailedPrefix}`).not.toMatch(/\b(native|connectors?)\b|原生|连接器/i);
+  });
+
   it('shows all four native connectors as ordinary-user cards without runtime diagnostics', async () => {
     mockInvokeDomain.mockImplementation((_domain: string, action: string) => {
       if (action === 'listNativeInventory') return Promise.resolve(inventory);

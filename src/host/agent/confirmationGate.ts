@@ -29,6 +29,7 @@ import { resolveSubagentUserLabel } from './resolveSubagentUserLabel';
 import { resolveAgent } from './agentRegistry';
 import { relativizeWorkspacePaths } from './workspacePathDisplay';
 import { createLogger } from '../services/infra/logger';
+import { getDatabase } from '../services/core/databaseService';
 
 const logger = createLogger('ConfirmationGate');
 
@@ -98,6 +99,20 @@ function formatTimestamp(value: unknown, locale: HostUiLocale): string | null {
 function pushDetail(lines: string[], label: string, value: string | null | undefined): void {
   if (!value) return;
   lines.push(`${label}: ${value}`);
+}
+
+/** wake_on 审批卡要写等的是哪个自动化：按 job_id 只读查名字；查不到或库不可用就不给名字（卡片说「这个自动化」）。 */
+function automationNameForApproval(jobId: unknown): string | undefined {
+  if (typeof jobId !== 'string' || !jobId.trim()) return undefined;
+  try {
+    const row = getDatabase().getDb()?.prepare('SELECT name FROM cron_jobs WHERE id = ?').get(jobId.trim()) as { name?: unknown } | undefined;
+    const name = typeof row?.name === 'string' ? row.name.trim() : '';
+    if (!name) logger.info('Self-wake approval: automation name not found', { jobId: jobId.trim() });
+    return name || undefined;
+  } catch (error) {
+    logger.warn('Self-wake approval: automation name lookup failed', { error: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
 }
 
 const DEFAULT_CONFIG: ToolConfirmationConfig = {
@@ -345,6 +360,15 @@ export class ConfirmationGate {
           diff: details.join('\n'),
         };
       }
+
+      // 自唤醒专卡（renderer describeApproval 的 self_wake）由入参直接说何时回来，不画通用逐参数预览：
+      // summary 是工具名，通用渲染路径也会把它藏起来；wake_on 的 summary 换成查到的自动化名。
+      case 'sleep_until':
+      case 'wake_on_event':
+        return { type: 'generic', summary: toolName };
+
+      case 'wake_on':
+        return { type: 'generic', summary: automationNameForApproval(params.job_id) ?? toolName };
 
       case 'library_add': {
         const rawTitle = typeof params.title === 'string' ? params.title : '';

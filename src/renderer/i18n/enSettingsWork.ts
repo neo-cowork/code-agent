@@ -149,6 +149,7 @@ export const enSettingsWork = {
         hiddenPrefix: '',
         hiddenSuffix: ' more risks are hidden.',
       },
+      shellLabels: { tauri: 'Desktop app', desktop: 'Desktop app', web: 'Web' },
     },
     automation: {
       description: 'Scheduled tasks (Cron): list registered jobs, review runtime status, and create or edit jobs through the editor.',
@@ -525,7 +526,13 @@ export const enSettingsWork = {
         db_memory: 'In-app memory',
         unknown: 'Unknown source',
       },
+      journal: {
+        title: 'Run issue history',
+        description: 'Neo records recurring issues to help avoid them in future tasks.',
+        detail: 'Neo checks this record before similar tasks. Original errors may contain private information and are hidden here.',
+      },
       typeLabels: {
+        systemRecord: 'System record',
         user: 'User',
         feedback: 'Feedback',
         project: 'Project',

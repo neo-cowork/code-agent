@@ -20,7 +20,7 @@ import type {
 } from './workbenchCapabilityRegistry';
 import { isMcpAuthenticationFailure } from './mcpRecovery';
 import { isConnectorCardConnected } from './connectorCardPresentation';
-import { zh } from '../i18n/zh';
+import { languages, zh } from '../i18n';
 
 type WorkbenchRuntimeStatus = 'connected' | 'disconnected' | 'connecting' | 'error' | 'lazy';
 type Locale = 'en' | 'zh';
@@ -42,47 +42,22 @@ export interface BrowserWorkbenchStatusRow {
   title?: string;
 }
 
-const STATUS_LABELS: Record<WorkbenchRuntimeStatus, { en: string; zh: string; colorClass: string }> = {
-  connected: {
-    en: 'connected',
-    zh: '已连接',
-    colorClass: 'text-badge-success',
-  },
-  disconnected: {
-    en: 'disconnected',
-    zh: '未连接',
-    colorClass: 'text-zinc-400',
-  },
-  connecting: {
-    en: 'connecting',
-    zh: '连接中',
-    colorClass: 'text-badge-warning',
-  },
-  error: {
-    en: 'error',
-    zh: '错误',
-    colorClass: 'text-badge-danger',
-  },
-  lazy: {
-    en: 'connects when needed',
-    zh: '需要时自动连接',
-    colorClass: 'text-badge-info',
-  },
+const STATUS_COLORS: Record<WorkbenchRuntimeStatus, string> = {
+  connected: 'text-badge-success',
+  disconnected: 'text-zinc-400',
+  connecting: 'text-badge-warning',
+  error: 'text-badge-danger',
+  lazy: 'text-badge-info',
 };
-
-function getLocaleLabel(locale: Locale, value: { en: string; zh: string }): string {
-  return locale === 'zh' ? value.zh : value.en;
-}
 
 export function getWorkbenchStatusPresentation(
   status: WorkbenchRuntimeStatus,
   options?: { locale?: Locale },
 ): { label: string; colorClass: string } {
   const locale = options?.locale || 'en';
-  const presentation = STATUS_LABELS[status];
   return {
-    label: getLocaleLabel(locale, presentation),
-    colorClass: presentation.colorClass,
+    label: languages[locale].capabilitySheet.state[status],
+    colorClass: STATUS_COLORS[status],
   };
 }
 
@@ -121,10 +96,8 @@ export function formatWorkbenchSkillSecondaryText(
   }
 
   const locale = options?.locale || 'zh';
-  return locale === 'zh' ? `来源: ${skill.source}` : `source: ${skill.source}`;
+  return `${languages[locale].capabilitySheet.tip.source}: ${skill.source}`;
 }
-
-const MCP_DISABLED_LABEL = { zh: '已停用', en: 'disabled' } as const;
 
 export function getWorkbenchCapabilityStatusPresentation(
   capability: WorkbenchCapabilityRegistryItem,
@@ -135,20 +108,20 @@ export function getWorkbenchCapabilityStatusPresentation(
   if (capability.kind === 'skill') {
     if (capability.lifecycle.mountState === 'mounted') {
       return {
-        label: locale === 'zh' ? '已挂载' : 'mounted',
+        label: languages[locale].capabilitySheet.state.mounted,
         colorClass: 'text-badge-success',
       };
     }
 
     if (capability.lifecycle.installState === 'installed') {
       return {
-        label: locale === 'zh' ? '已安装未挂载' : 'installed, not mounted',
+        label: languages[locale].capabilitySheet.state.inactive,
         colorClass: 'text-badge-warning',
       };
     }
 
     return {
-      label: locale === 'zh' ? '当前不可用' : 'unavailable',
+      label: languages[locale].capabilitySheet.state.unavailable,
       colorClass: 'text-badge-danger',
     };
   }
@@ -156,14 +129,14 @@ export function getWorkbenchCapabilityStatusPresentation(
   if (capability.kind === 'connector') {
     if (!capability.connected && capability.readiness === 'unchecked') {
       return {
-        label: locale === 'zh' ? '待检查' : 'needs check',
+        label: languages[locale].capabilitySheet.state.unchecked,
         colorClass: 'text-badge-info',
       };
     }
 
     if (!capability.connected && capability.readiness === 'failed') {
       return {
-        label: locale === 'zh' ? '检查失败' : 'check failed',
+        label: languages[locale].capabilitySheet.state.failed,
         colorClass: 'text-badge-danger',
       };
     }
@@ -173,7 +146,7 @@ export function getWorkbenchCapabilityStatusPresentation(
 
   if (capability.kind === 'mcp' && capability.enabled === false) {
     return {
-      label: MCP_DISABLED_LABEL[locale],
+      label: languages[locale].capabilitySheet.state.disabled,
       colorClass: 'text-zinc-400',
     };
   }
@@ -186,11 +159,12 @@ export function getWorkbenchCapabilityTitle(
   options?: { locale?: Locale },
 ): string | undefined {
   const locale = options?.locale || 'zh';
+  const tip = languages[locale].capabilitySheet.tip;
   const parts = [capability.label];
   const status = getWorkbenchCapabilityStatusPresentation(capability, { locale });
 
   if (capability.selected) {
-    parts.push(locale === 'zh' ? '已加入本次消息范围' : 'selected for this turn');
+    parts.push(tip.selected);
   }
 
   if (capability.kind === 'skill') {
@@ -201,18 +175,12 @@ export function getWorkbenchCapabilityTitle(
   } else if (capability.kind === 'connector' && capability.detail) {
     parts.push(capability.detail);
   } else if (capability.kind === 'mcp') {
-    if (capability.transport) {
-      parts.push(`transport: ${capability.transport}`);
-    }
-    if (!capability.enabled) {
-      parts.push(MCP_DISABLED_LABEL[locale]);
-    }
     if (capability.error) {
       parts.push(capability.error);
     }
   }
 
-  parts.push(`${locale === 'zh' ? '状态' : 'status'}: ${status.label}`);
+  parts.push(`${tip.status}: ${status.label}`);
 
   if (capability.blockedReason) {
     parts.push(capability.blockedReason.detail);
@@ -224,7 +192,7 @@ export function getWorkbenchCapabilityTitle(
 
 export type McpTrustSummaryLabels = (typeof zh)['settings']['mcp']['trustSummary'];
 
-// 每台 MCP server 的安全/元数据摘要。防御空值：transport 缺失、计数未加载
+// 每台 MCP server 的安全/元数据摘要。防御空值：计数未加载
 // （未连接/按需连接未触发）时整段省略，绝不让裸 undefined/null 字符串进 UI。
 export function getMcpTrustSummary(
   server: WorkbenchMcpRegistryItem,
@@ -232,15 +200,13 @@ export function getMcpTrustSummary(
 ): string {
   const parts: string[] = [];
 
-  if (server.transport) {
-    parts.push(server.transport);
-  }
-
   const hasLoadedCounts = isConnectorCardConnected(server, server.lifecycle.connectionState)
     && Number.isFinite(server.toolCount)
     && Number.isFinite(server.resourceCount);
   if (hasLoadedCounts) {
-    parts.push(`${server.toolCount} ${labels.toolUnit} / ${server.resourceCount} ${labels.resourceUnit}`);
+    const tools = server.toolCount === 1 ? labels.toolUnitOne : labels.toolUnit;
+    const resources = server.resourceCount === 1 ? labels.resourceUnitOne : labels.resourceUnit;
+    parts.push(`${server.toolCount} ${tools} / ${server.resourceCount} ${resources}`);
   }
 
   parts.push(labels.approvalNotice);
@@ -258,23 +224,23 @@ export function getWorkbenchReferenceTitle(
   options?: { locale?: Locale },
 ): string | undefined {
   const locale = options?.locale || 'zh';
+  const tip = languages[locale].capabilitySheet.tip;
   const parts = [
     reference.kind === 'skill' ? reference.description : reference.kind === 'connector' ? reference.detail : undefined,
     reference.kind === 'skill' && reference.source
-      ? (locale === 'zh' ? `来源: ${reference.source}` : `source: ${reference.source}`)
+      ? `${tip.source}: ${reference.source}`
       : undefined,
-    reference.kind === 'mcp' && reference.transport ? `transport: ${reference.transport}` : undefined,
     reference.kind === 'skill' && !reference.mounted && reference.installState === 'available'
-      ? (locale === 'zh' ? '当前已安装但未挂载' : 'installed but not mounted')
+      ? tip.unmounted
       : undefined,
     reference.kind === 'skill' && !reference.mounted && reference.installState === 'missing'
-      ? (locale === 'zh' ? '本轮调用过，但当前共享能力模型里没有对应安装信息' : 'invoked in this turn but missing from the shared capability model')
+      ? tip.missing
       : undefined,
     reference.kind === 'connector' && !reference.connected
-      ? (locale === 'zh' ? '本轮调用过，但当前未连接' : 'invoked in this turn but currently disconnected')
+      ? tip.disconnected
       : undefined,
     reference.kind === 'mcp' && reference.status !== 'connected'
-      ? `${locale === 'zh' ? '当前状态' : 'status'}: ${getWorkbenchStatusPresentation(reference.status, { locale }).label}`
+      ? `${tip.current}: ${getWorkbenchStatusPresentation(reference.status, { locale }).label}`
       : undefined,
   ].filter(Boolean);
 

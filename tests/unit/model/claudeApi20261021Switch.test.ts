@@ -1,10 +1,11 @@
 import http from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { isFallbackEligible } from '../../../src/host/model/providers/retryStrategy';
 import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
 import { API_VERSIONS, CLAUDE_API_2026_10_21, MODEL } from '../../../src/shared/constants';
 import type { ModelConfig } from '../../../src/shared/contract';
-import type { StreamChunk } from '../../../src/host/model/types';
+import type { ModelMessage, StreamChunk } from '../../../src/host/model/types';
 import { CompressionState } from '../../../src/host/context/compressionState';
 import { ContextHealthService } from '../../../src/host/context/contextHealthService';
 import { assessContextPressure } from '../../../src/host/context/contextPressureController';
@@ -218,6 +219,18 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
               usage: { input_tokens: 12, output_tokens: 0 },
             },
           });
+          if (rawPrompt.includes('legacy-empty-end')) {
+            res.end();
+            return;
+          }
+          if (rawPrompt.includes('trigger-compaction-legacy-')
+            && (captured.length === 1 || rawPrompt.includes('legacy-always'))) {
+            send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'DISCARDED_SUMMARY' } });
+            if (!rawPrompt.includes('legacy-open')) send('content_block_stop', { index: 0 });
+            res.end();
+            return;
+          }
           if (shouldEmitCompaction) {
             send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
             send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'SERVER_COMPACTION_' } });
@@ -369,10 +382,14 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
     return req;
   }
 
-  async function runLegacyClaude(config: ModelConfig, streaming: boolean) {
+  async function runLegacyClaude(
+    config: ModelConfig,
+    streaming: boolean,
+    messages: ModelMessage[] = [{ role: 'user', content: 'ping' }],
+  ) {
     const streamChunks: StreamChunk[] = [];
     const response = await new ClaudeProvider().inference(
-      [{ role: 'user', content: 'ping' }],
+      messages,
       [],
       config,
       streaming ? (chunk) => { if (typeof chunk !== 'string') streamChunks.push(chunk); } : undefined,
@@ -389,42 +406,54 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
   });
 
   describe('Switch OFF parity (default unset and non-truthy env values)', () => {
+    // Captured through both providers at 6ecd091d6d, the first parent of #4561.
+    function expectPreSwitchWire(req: CapturedWireRequest, body: string, accept = 'application/json, text/plain, */*') {
+      const transportHeaders = ['host', 'connection', 'user-agent', 'accept-encoding', 'content-length', 'transfer-encoding'];
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !transportHeaders.includes(key)));
+      expect({ method: req.method, url: req.url, headers, body: req.rawBody }).toEqual({
+        method: 'POST',
+        url: '/v1/messages',
+        headers: {
+          accept,
+          'content-type': 'application/json',
+          'x-api-key': 'test-anthropic-key',
+          'anthropic-version': '2023-06-01',
+        },
+        body,
+      });
+    }
+
     it.each([
       ['built-in claude (non-streaming)', () => claudeConfig({ provider: 'claude' }), false],
       ['built-in claude (streaming)', () => claudeConfig({ provider: 'claude' }), true],
       ['built-in anthropic (non-streaming)', () => claudeConfig({ provider: 'anthropic' }), false],
       ['custom protocol=claude (streaming)', () => claudeConfig({ provider: 'custom-claude-relay', protocol: 'claude' }), true],
     ])('AiSdkAdapter %s sends anthropic-version 2023-06-01, temperature 0.7, and no context_management', async (_label, makeCfg, streaming) => {
-      const unsetReq = await runAiSdk(makeCfg(), streaming);
-
-      expect(unsetReq.url).toBe('/v1/messages');
-      expect(unsetReq.headers['anthropic-version']).toBe('2023-06-01');
-      expect(unsetReq.headers['anthropic-beta'] ?? '').not.toContain('compact-2026-01-12');
-      expect(unsetReq.headers['anthropic-beta'] ?? '').not.toContain('context-management-2025-06-27');
-      expect(unsetReq.jsonBody.temperature).toBe(0.7);
-      expect(unsetReq.jsonBody).not.toHaveProperty('context_management');
+      const streamField = streaming ? ',"stream":true' : '';
+      const body = `{"model":"claude-sonnet-4-6","max_tokens":128000,"temperature":0.7,"messages":[{"role":"user","content":[{"type":"text","text":"ping"}]}]${streamField}}`;
+      expectPreSwitchWire(await runAiSdk(makeCfg(), streaming), body);
 
       process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '0';
-      const zeroReq = await runAiSdk(makeCfg(), streaming);
-      expect(zeroReq.rawBody).toBe(unsetReq.rawBody);
-      expect(zeroReq.headers['anthropic-version']).toBe(unsetReq.headers['anthropic-version']);
-      expect(zeroReq.headers['anthropic-beta']).toBe(unsetReq.headers['anthropic-beta']);
+      expectPreSwitchWire(await runAiSdk(makeCfg(), streaming), body);
     });
 
     it.each([false, true])('ClaudeProvider streaming=%s keeps exact 2023-06-01 headers and JSON body bytes', async (streaming) => {
-      const unsetReq = await runLegacyClaude(claudeConfig(), streaming);
-
-      expect(unsetReq.url).toBe('/v1/messages');
-      expect(unsetReq.headers['anthropic-version']).toBe('2023-06-01');
-      expect(unsetReq.headers['anthropic-beta']).toBeUndefined();
-      expect(unsetReq.jsonBody).not.toHaveProperty('temperature');
-      expect(unsetReq.jsonBody).not.toHaveProperty('context_management');
+      const streamField = streaming ? ',"stream":true' : '';
+      const body = `{"model":"claude-sonnet-4-6","max_tokens":64000,"messages":[{"role":"user","content":"ping"}]${streamField}}`;
+      const accept = streaming ? 'text/event-stream' : undefined;
+      expectPreSwitchWire(await runLegacyClaude(claudeConfig(), streaming), body, accept);
 
       process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = 'false';
-      const falseReq = await runLegacyClaude(claudeConfig(), streaming);
-      expect(falseReq.rawBody).toBe(unsetReq.rawBody);
-      expect(falseReq.headers['anthropic-version']).toBe(unsetReq.headers['anthropic-version']);
-      expect(falseReq.headers['anthropic-beta']).toBe(unsetReq.headers['anthropic-beta']);
+      expectPreSwitchWire(await runLegacyClaude(claudeConfig(), streaming), body, accept);
+    });
+
+    it('ClaudeProvider merges an empty user block array and adjacent user text without adding whitespace', async () => {
+      const req = await runLegacyClaude(claudeConfig({ maxTokens: 8192 }), false, [
+        { role: 'user', content: [] },
+        { role: 'user', content: 'ping' },
+      ]);
+
+      expectPreSwitchWire(req, '{"model":"claude-sonnet-4-6","max_tokens":8192,"messages":[{"role":"user","content":[{"type":"text","text":"ping"}]}]}');
     });
   });
 
@@ -605,6 +634,67 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
       expect(offReplayReq.headers['anthropic-version']).toBe('2023-06-01');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('SERVER_COMPACTION_SUMMARY_V1');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('"type":"compaction"');
+    });
+
+    describe('legacy compaction clean EOF', () => {
+      beforeEach(() => {
+        process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '1';
+      });
+
+      function replay(prompt: string, disableProviderTransientRetry = false, signal?: AbortSignal) {
+        const chunks: StreamChunk[] = [];
+        const response = new ClaudeProvider().inference(
+          [{ role: 'user', content: prompt }],
+          [],
+          claudeConfig(),
+          (chunk) => { if (typeof chunk !== 'string') chunks.push(chunk); },
+          signal,
+          { disableProviderTransientRetry },
+        );
+        return { response, chunks };
+      }
+
+      it.each(['finished', 'open'])('replays %s compaction and returns only the second answer', async (state) => {
+        const { response, chunks } = replay(`trigger-compaction-legacy-${state}`);
+        const result = await response;
+        expect(captured).toHaveLength(2);
+        expect(captured[1]).toEqual(captured[0]);
+        expect(result.type).toBe('text');
+        expect(result.content).toBe('VISIBLE_ANSWER_ONLY');
+        expect(result.responsesOutput).toEqual([{ type: 'compaction', content: 'SERVER_COMPACTION_SUMMARY_V1' }]);
+        expect(chunks.filter(c => c.type === 'text')).toEqual([{ type: 'text', content: 'VISIBLE_ANSWER_ONLY' }]);
+        expect(chunks.filter(c => c.type === 'complete')).toHaveLength(1);
+      });
+
+      it('exhausts two retries and allows fallback', async () => {
+        const { response } = replay('trigger-compaction-legacy-always');
+        const error = await response.catch((cause: unknown) => cause);
+        if (!(error instanceof Error)) throw new Error('Expected compaction truncation');
+        expect(error.message).toContain('stream ended before message_stop');
+        expect(isFallbackEligible(error.message)).toBe(true);
+        expect(captured).toHaveLength(3);
+      }, 10_000);
+
+      it('cancels during backoff without sending again', async () => {
+        const controller = new AbortController();
+        const { response } = replay('trigger-compaction-legacy-always', false, controller.signal);
+        await vi.waitFor(() => expect(captured).toHaveLength(1));
+        controller.abort();
+        await expect(response).rejects.toThrow('Request was cancelled');
+        expect(captured).toHaveLength(1);
+      });
+
+      it('honors disableProviderTransientRetry', async () => {
+        const { response } = replay('trigger-compaction-legacy-finished', true);
+        await expect(response).rejects.toThrow('stream ended before message_stop');
+        expect(captured).toHaveLength(1);
+      });
+
+      it('keeps empty EOF without compaction non-retryable', async () => {
+        const { response } = replay('legacy-empty-end');
+        await expect(response).rejects.toThrow('[Claude] Stream ended with no content');
+        expect(captured).toHaveLength(1);
+      });
     });
 
     it('I1 regression: mid-compaction stream disconnect before visible output takes full pre-first-byte retry (not stream-resume) and recovers summary', async () => {

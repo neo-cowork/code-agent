@@ -1,4 +1,6 @@
 import React from 'react';
+import { classifyAgentError } from '@shared/utils/agentErrorClassification';
+import type { Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
@@ -31,11 +33,11 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
     : presentation.outcomeKey
       ? t.outcomeWords[presentation.outcomeKey].assistant.label
       : t.chat.delegationReceipt.headlines[presentation.state];
-  const [prefix, suffix = ''] = template.split('{name}');
+  const [prefix, suffix = ''] = template.replace('{n}', String(presentation.cloudQueuePosition)).split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
-    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : 'truncate'}`} title={headline} data-testid="delegation-headline">
+    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
       {prefix && <span className="text-zinc-500">{prefix}</span>}
       <span className={waitingApproval ? 'min-w-0 truncate font-semibold' : 'font-semibold'} title={shownTitle}>{shownTitle}</span>
       {suffix && <span className={waitingApproval ? 'shrink-0 whitespace-pre text-badge-warning' : 'text-zinc-500'}>{suffix}</span>}
@@ -51,7 +53,15 @@ function useTargetSessionAvailable(targetSessionId: string | undefined): boolean
   return Boolean(targetSessionId) && (listed || hasOlder || !settled);
 }
 
-export function DelegationReceipt({ presentation, superseded = false }: { presentation: DelegationPresentation; superseded?: boolean }) {
+function receiptFailureCopy({ state, failureCode, failure }: DelegationPresentation, t: Translations) {
+  if (state !== 'failed') return failure;
+  if (!failureCode && failure && classifyAgentError({ message: failure })?.category === 'rate_limited') {
+    return t.agentError.shortReasons.rate_limited;
+  }
+  return agentFailureCopy(failureCode, t, failure);
+}
+
+export function DelegationReceipt({ presentation }: { presentation: DelegationPresentation }) {
   const { t } = useI18n();
   const openPreview = useAppStore((state) => state.openPreview);
   // 审批未决时活动行不得谎报完成态（N-APPROVAL-PENDING-STATUS-COPY）：连接器写
@@ -60,20 +70,18 @@ export function DelegationReceipt({ presentation, superseded = false }: { presen
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
   const targetAvailable = useTargetSessionAvailable(presentation.targetSessionId);
-  const failure = presentation.state === 'failed'
-    ? agentFailureCopy(presentation.failureCode, t, presentation.failure)
-    : presentation.failure;
+  const failure = receiptFailureCopy(presentation, t);
   const toolFailure = presentation.state === 'working' || presentation.state === 'cancelled'
     ? undefined
     : describeLastToolFailure(presentation.toolFailure, t);
 
   const guiDisclosures = <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />;
 
-  if (superseded && presentation.state === 'failed') {
+  if (presentation.outcomeKey === 'waiting-user-action') {
     return (
-      <div className="ml-6 mt-0.5 text-xs text-zinc-500" data-testid="delegation-failure-superseded">
+      <div className="ml-6 mt-0.5 text-xs text-badge-warning" data-testid="delegation-activity">
         {guiDisclosures}
-        {t.delegationFailedActions.superseded}
+        {t.outcomeWords['waiting-user-action'].detail.reason}
       </div>
     );
   }

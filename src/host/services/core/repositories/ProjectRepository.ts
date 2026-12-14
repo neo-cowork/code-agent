@@ -289,7 +289,9 @@ export class ProjectRepository {
 
   getProjectByWorkspaceKey(key: string): Project | undefined {
     const row = this.db
-      .prepare('SELECT * FROM projects WHERE workspace_key = ? AND is_deleted = 0')
+      .prepare(
+        "SELECT * FROM projects WHERE workspace_key = ? AND is_deleted = 0 AND status != 'archived' ORDER BY updated_at DESC LIMIT 1",
+      )
       .get(key) as SQLiteRow | undefined;
     return row ? rowToProject(row) : undefined;
   }
@@ -303,6 +305,7 @@ export class ProjectRepository {
       LEFT JOIN project_sources s
         ON s.project_id = p.id AND s.role = 'primary'
       WHERE p.is_deleted = 0
+        AND p.status != 'archived'
         AND (s.canonical_path = @canonicalPath OR p.workspace_key = @workspaceKey)
       ORDER BY p.updated_at DESC
       LIMIT 1
@@ -583,6 +586,29 @@ export class ProjectRepository {
       LIMIT 1
     `).get(projectId) as SQLiteRow | undefined;
     return Boolean(row);
+  }
+
+  hasImmutableSessionHistory(projectId: string): boolean {
+    const conversationLedgerInstalled = Boolean(this.db.prepare(`
+      SELECT 1 FROM sqlite_master
+      WHERE type = 'table' AND name = 'conversation_branches'
+      LIMIT 1
+    `).get());
+    if (!conversationLedgerInstalled) return false;
+    const row = this.db.prepare(`
+      SELECT 1 AS present
+      FROM sessions s
+      INNER JOIN conversation_branches cb ON cb.session_id = s.id
+      WHERE s.project_id = ?
+        AND s.is_deleted = 0
+        AND cb.project_id IS NOT ?
+      LIMIT 1
+    `).get(projectId, UNSORTED_PROJECT_ID) as SQLiteRow | undefined;
+    return Boolean(row);
+  }
+
+  runInTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
   }
 
   /** 项目下的 session（含标题，用于产物列表标注来源），按更新时间倒序 */

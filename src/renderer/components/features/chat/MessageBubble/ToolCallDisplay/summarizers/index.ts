@@ -11,22 +11,10 @@ import { summarizeGlob } from './globSummarizer';
 import { summarizeRead } from './readSummarizer';
 import { summarizeEdit, summarizeWrite } from './editSummarizer';
 import { summarizeDefault } from './defaultSummarizer';
-import { formatSessionTaskOutput } from '../../../../../../utils/sessionTaskPresentation';
+import { stripPairedEmphasis } from '../../../../../../utils/stripPairedEmphasis';
+import { formatSessionTaskOutput, readSessionTask } from '../../../../../../utils/sessionTaskPresentation';
 import { summarizeBrowserComputerActionResult } from '../../../../../../utils/browserComputerActionPreview';
 import { interpolate, interpolatePlural } from '../../../../../../i18n/interpolate';
-
-function stripPairedEmphasis(text: string): string {
-  // Mask code spans at their original offsets so only surrounding emphasis can match.
-  const withoutCode = text.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/gs, (code) => 'x'.repeat(code.length));
-  let summary = '';
-  let cursor = 0;
-  for (const match of withoutCode.matchAll(/(\*\*|__)(?=\S)(.*?\S)\1/gs)) {
-    const end = match.index + match[0].length;
-    summary += text.slice(cursor, match.index) + text.slice(match.index + 2, end - 2);
-    cursor = end;
-  }
-  return summary + text.slice(cursor);
-}
 
 /**
  * Generate a smart summary for a tool call result
@@ -38,7 +26,9 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
   const { name, result } = toolCall;
   if (result.success && typeof result.output === 'string') {
     const sessionTaskOutput = formatSessionTaskOutput(result.metadata, result.output, t);
-    if (sessionTaskOutput !== result.output) return stripPairedEmphasis(sessionTaskOutput);
+    if (sessionTaskOutput !== result.output || readSessionTask(result.metadata)?.outcome === 'status') {
+      return stripPairedEmphasis(sessionTaskOutput);
+    }
   }
   const browserComputerSummary = summarizeBrowserComputerActionResult(toolCall, locale);
 
@@ -63,10 +53,10 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
       return summarizeBash(toolCall, t);
 
     case 'Grep':
-      return summarizeGrep(toolCall);
+      return summarizeGrep(toolCall, t);
 
     case 'Glob':
-      return summarizeGlob(toolCall);
+      return summarizeGlob(toolCall, t);
 
     case 'Read':
     case 'read_pdf':

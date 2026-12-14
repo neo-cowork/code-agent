@@ -55,12 +55,40 @@ function notifySnapshotRequired(event: Parameters<SnapshotRequiredHandler>[0]): 
   });
 }
 
+// Each listener keeps its own duplicate ledger, but gaps are page-wide. A listener whose
+// effect re-subscribes mid-run has missed nothing the page already received; reading
+// its first frame as a gap forced a session reload into the live draft on every resubscribe.
+// The record lives as long as some agent event listener does.
+const deliveredSeqByStream = new Map<string, number>();
+let agentEventListeners = 0;
+
+const LIFECYCLE_AGENT_EVENTS: ReadonlySet<string> = new Set([
+  'agent_complete',
+  'agent_cancelled',
+  'error',
+  'turn_end',
+  'task_complete',
+  'subagent_run_end',
+]);
+
 function createSequencedAgentEventDispatcher(
   callback: IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT],
 ): IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT] {
   let activeStreamEpoch: string | undefined;
   const lastSeqBySession = new Map<string, number>();
   const lastPermissionSeqByRequest = new Map<string, number>();
+  const lastTurnStartSeqBySession = new Map<string, number>();
+  const deliveredLifecycleSeqs = new Set<string>();
+
+  const rememberLifecycleSeq = (lifecycleKey: string): void => {
+    deliveredLifecycleSeqs.add(lifecycleKey);
+    if (deliveredLifecycleSeqs.size > 512) {
+      const oldest = deliveredLifecycleSeqs.values().next().value;
+      if (oldest !== undefined) {
+        deliveredLifecycleSeqs.delete(oldest);
+      }
+    }
+  };
 
   return (event) => {
     // stream_end 是渲染层本地哨兵：httpTransport 在 per-run 流结束时会合成它
@@ -87,13 +115,39 @@ function createSequencedAgentEventDispatcher(
         return;
       }
     }
+    // Mirrored task_start arrives over /api/events before prePersistUserMessage commits the new user
+    // row to SQLite. Do not fire a sequence_gap snapshot reload on task_start (which would read a stale
+    // pre-persist DB snapshot with activeRun:true and light the finished previous reply); leave any gap
+    // intact so the immediately following persisted user message / turn_start triggers the reload cleanly.
+    if (
+      (event.type as string) === 'task_start'
+      && typeof event.streamEpoch === 'string' && event.streamEpoch.length > 0
+      && typeof event.sessionId === 'string' && event.sessionId.length > 0
+      && Number.isInteger(event.seq) && (event.seq as number) > 0
+      && (activeStreamEpoch === undefined || activeStreamEpoch === event.streamEpoch)
+    ) {
+      activeStreamEpoch = event.streamEpoch;
+      const prev = lastSeqBySession.get(event.sessionId);
+      if (prev !== undefined && (event.seq as number) <= prev) {
+        recordStreamingPerformanceCounter('stream.ipc.duplicate_dropped');
+        return;
+      }
+      if ((prev === undefined && event.seq === 1) || (prev !== undefined && event.seq === prev + 1)) {
+        lastSeqBySession.set(event.sessionId, event.seq as number);
+      }
+      callback(event);
+      return;
+    }
     // EventBridge 原样转发 background_task_ledger_changed：只有 type/data/timestamp/sessionId，
     // 没有 streamEpoch/seq。正常完成的终态只在这条推送上，listTasks 一直失败时它是停止键
     // 能收回的唯一事实。给它补进共享序号会和 /api/run 的批次交错，后面的真事件会被当成
     // 重复丢掉。不带序号的这一条直接交给消费方，不碰序列账、不触发快照。已带 epoch/seq
     // 的仍走下面的正常路径。
+    // 契约里 taskId 必填（BackgroundTaskLedgerChangedData）；缺 taskId 的畸形副本照旧丢弃。
     if ((event.type as string) === 'background_task_ledger_changed' && !event.streamEpoch && event.seq === undefined) {
-      callback(event);
+      const ledgerData: unknown = event.data;
+      const taskId = ledgerData && typeof ledgerData === 'object' ? (ledgerData as Record<string, unknown>).taskId : undefined;
+      if (typeof taskId === 'string' && taskId.length > 0) callback(event);
       return;
     }
     const { streamEpoch, sessionId, seq } = event;
@@ -110,6 +164,8 @@ function createSequencedAgentEventDispatcher(
     if (activeStreamEpoch !== undefined && streamEpoch !== activeStreamEpoch) {
       lastSeqBySession.clear();
       lastPermissionSeqByRequest.clear();
+      lastTurnStartSeqBySession.clear();
+      deliveredLifecycleSeqs.clear();
       notifySnapshotRequired({
         transport: streamEpoch.startsWith('http:') ? 'http-sse' : 'native-ipc',
         streamEpoch,
@@ -121,11 +177,11 @@ function createSequencedAgentEventDispatcher(
     activeStreamEpoch = streamEpoch;
 
     // /api/run and /api/events share a host cursor but arrive independently.
-    // A later global event can overtake a live approval on the run stream.
-    // Track each approval's lifecycle separately so resolved events still defeat
-    // older pending copies, without moving the session watermark backwards.
+    // A later global event (e.g. detached background task output on /api/events)
+    // can overtake a live approval or the foreground turn's agent_complete on /api/run.
     const requestId = event.type === 'permission_request' ? event.data?.id : undefined;
     const permissionKey = typeof requestId === 'string' ? `${sessionId}:${requestId}` : undefined;
+    const lifecycleKey = LIFECYCLE_AGENT_EVENTS.has(event.type) ? `${sessionId}:${seq}` : undefined;
     const lastSeq = lastSeqBySession.get(sessionId);
     const dedupeSeq = permissionKey ? lastPermissionSeqByRequest.get(permissionKey) : lastSeq;
     if (dedupeSeq !== undefined && seq <= dedupeSeq) {
@@ -134,13 +190,24 @@ function createSequencedAgentEventDispatcher(
         callback(event);
         return;
       }
+      if (lifecycleKey) {
+        const lastTurnStartSeq = lastTurnStartSeqBySession.get(sessionId) ?? 0;
+        if (!deliveredLifecycleSeqs.has(lifecycleKey) && seq >= lastTurnStartSeq) {
+          rememberLifecycleSeq(lifecycleKey);
+          callback(event);
+          return;
+        }
+      }
       if (permissionKey) console.debug('[ipcService] Permission event dropped', {
         reason: 'permission_request_sequence_duplicate', requestId, seq, lastSeq: dedupeSeq,
       });
       recordStreamingPerformanceCounter('stream.ipc.duplicate_dropped');
       return;
     }
-    if ((lastSeq === undefined && seq > 1) || (lastSeq !== undefined && seq > lastSeq + 1)) {
+    const streamKey = `${streamEpoch}:${sessionId}`;
+    const delivered = Math.max(lastSeq ?? 0, deliveredSeqByStream.get(streamKey) ?? 0);
+    deliveredSeqByStream.set(streamKey, Math.max(delivered, seq));
+    if (seq > delivered + 1) {
       notifySnapshotRequired({
         transport: streamEpoch.startsWith('http:') ? 'http-sse' : 'native-ipc',
         streamEpoch,
@@ -158,6 +225,12 @@ function createSequencedAgentEventDispatcher(
           console.debug('[ipcService] Permission history evicted', { reason: 'permission_history_capacity' });
         }
       }
+    }
+    if (event.type === 'turn_start') {
+      lastTurnStartSeqBySession.set(sessionId, seq);
+    }
+    if (lifecycleKey) {
+      rememberLifecycleSeq(lifecycleKey);
     }
     lastSeqBySession.set(sessionId, Math.max(lastSeq ?? 0, seq));
 
@@ -198,10 +271,16 @@ export function on<K extends keyof IpcEventHandlers>(
     events.forEach((event) => sequencedCallback(event));
   };
   const unsubscribeBatch = api.on(IPC_CHANNELS.AGENT_EVENT_BATCH, batchCallback);
+  agentEventListeners += 1;
+  let subscribed = true;
 
   return () => {
     unsubscribe?.();
     unsubscribeBatch?.();
+    if (!subscribed) return;
+    subscribed = false;
+    agentEventListeners -= 1;
+    if (agentEventListeners === 0) deliveredSeqByStream.clear();
   };
 }
 

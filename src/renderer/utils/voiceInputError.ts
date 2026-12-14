@@ -10,9 +10,13 @@
 //   - 只能靠 message 时不枚举英文子串（那是漏洞制造机）——用「消息是否本地化」
 //     区分：我们自己的用户文案全是中文，裸平台错误是纯 ASCII 技术串；
 //   - 默认档要安全：未知错误给通用文案 + 重试，绝不掉进「去配置」那条。
+//   - 本机缺件：host 带结构化 missingComponent，消息是给日志看的英文短句；
+//     必须先于 SPEECH_NO_CHANNEL 的「是否本地化」判据，否则会被误判成网络失败。
 // ============================================================================
 
-export type VoiceInputErrorKind = 'mic-permission' | 'config' | 'network' | 'unknown';
+import type { SpeechMissingComponent } from '@shared/contract';
+
+export type VoiceInputErrorKind = 'mic-permission' | 'local-setup' | 'config' | 'network' | 'unknown';
 
 /** 渲染侧自建的网络失败码：host 的错误码不可信（见上），连接类失败由 hook 显式打出。 */
 export const VOICE_INPUT_NETWORK_ERROR_CODE = 'SPEECH_NETWORK';
@@ -25,8 +29,10 @@ function isLocalizedMessage(message: string): boolean {
 export function classifyVoiceInputError(
   errorCode: string | null,
   message: string | null,
+  missingComponent: SpeechMissingComponent | null,
 ): VoiceInputErrorKind {
   if (errorCode === 'MICROPHONE_PERMISSION_DENIED') return 'mic-permission';
+  if (missingComponent) return 'local-setup';
   if (errorCode === 'NOT_INITIALIZED') return 'config';
   if (errorCode === VOICE_INPUT_NETWORK_ERROR_CODE) return 'network';
   if (errorCode === 'SPEECH_NO_CHANNEL') {

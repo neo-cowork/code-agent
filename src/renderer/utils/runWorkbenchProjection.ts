@@ -1,5 +1,6 @@
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 import { defaultLanguage } from '../i18n';
+import { isUserDeniedStep } from './hostReasonPresentation';
 import { classifyToolSteps, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
@@ -72,7 +73,7 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
   if (args.sessionStatus === 'cancelling') return 'cancelled';
   if (args.sessionStatus === 'cancelled') return 'cancelled';
   if (args.sessionStatus === 'queued') return 'planning';
-  if (args.sessionStatus === 'error') return 'blocked';
+  if (args.taskProgress?.phase === 'failed' || args.sessionStatus === 'error') return 'blocked';
   if (turn?.status === 'error') return 'blocked';
   if (turn && hasCancelledRunMarker(turn)) return 'cancelled';
 
@@ -176,6 +177,7 @@ function finishedToolSteps(turn: TraceTurn | null) {
       name: call.name,
       arguments: call.args,
       success: call.success,
+      deniedByUser: isUserDeniedStep(metadata),
       ...(metadata?.skipped === true ? { skipped: true } : {}),
       ...(metadata?.executed === true ? { executed: true } : {}),
       ...(metadata?.code === 'HANDED_OFF_TO_BACKGROUND' && typeof metadata.handoffTaskToolCallId === 'string'
@@ -310,7 +312,9 @@ export function buildToolCapabilityViews(projection: TraceProjection): ToolCapab
       source: getToolCapabilitySource(node.toolCall.name),
       callable: !resultFailed,
       permissionLevel: 'unknown',
-      ...describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined),
+      ...(resultFailed && isUserDeniedStep(node.toolCall.metadata)
+        ? { deniedByUser: true }
+        : describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined)),
       activatedForTurn: true,
     });
   }

@@ -35,11 +35,46 @@ export interface RunTerminalConclusion {
   detail?: string;
 }
 
-function messagesForCurrentRun(messages: readonly Message[]): Message[] {
+function isDelegatedTaskUserMessage(message: Message | undefined): boolean {
+  return message?.role === 'user'
+    && message.isMeta === true
+    && message.metadata?.relayedInput?.source === 'delegated-task';
+}
+
+function messagesForCurrentRun(messages: readonly Message[], ignoreDelegatedTaskTurns = false): Message[] {
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === 'user') return messages.slice(index);
+    const message = messages[index];
+    if (message?.role !== 'user') continue;
+    if (ignoreDelegatedTaskTurns && isDelegatedTaskUserMessage(message)) continue;
+    return messages.slice(index);
   }
   return [...messages];
+}
+
+function failedWakeResult(messages: readonly Message[], run: readonly Message[]): RunTerminalConclusion | undefined {
+  const wake = run[0]?.metadata?.relayedInput;
+  if (wake?.source !== 'background-wake') return;
+  const result = messages.slice(0, messages.length - run.length)
+    .findLast(message => message.metadata?.backgroundTaskResult?.taskId === wake.taskId)?.metadata?.backgroundTaskResult;
+  if (result?.status !== 'failed') return;
+
+  // Only a new delegation in this wake can recover it, never a concurrent sibling.
+  const retries = new Set<string>();
+  for (const message of run) {
+    const relay = message.metadata?.relayedInput;
+    if (relay?.source === 'delegated-task') retries.add(relay.taskId);
+    for (const tool of message.toolResults ?? []) {
+      const receipt = tool.metadata?.sessionTask as { outcome?: string; tasks?: { taskId?: string }[] } | undefined;
+      if (!tool.success || (receipt?.outcome !== 'accepted' && receipt?.outcome !== 'queued')) continue;
+      if (!Array.isArray(receipt.tasks)) continue;
+      for (const task of receipt.tasks) {
+        if (typeof task?.taskId === 'string') retries.add(task.taskId);
+      }
+    }
+    const retry = message.metadata?.backgroundTaskResult;
+    if (retry?.status === 'completed' && retries.has(retry.taskId)) return;
+  }
+  return { status: 'error', code: 'outcome_not_done', detail: result.summary };
 }
 
 function deliverableArtifactCount(messages: readonly Message[]): number {
@@ -180,6 +215,19 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
  * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
  *   toolCall.result 上，没有单独的 tool 消息）。
  */
+function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+  const sessionTask = result.metadata?.sessionTask;
+  if (!sessionTask || typeof sessionTask !== 'object') return false;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  if (outcome !== 'accepted' && outcome !== 'queued') return false;
+  return messages.some((message) => (
+    message.role === 'assistant'
+    && !message.isMeta
+    && typeof message.metadata?.backgroundTaskPreannounce?.text === 'string'
+    && message.metadata.backgroundTaskPreannounce.text.trim().length > 0
+  ));
+}
+
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
   const wakeNoopCallIds = new Set(messages
     .filter((message) => message.role === 'assistant' && message.isMeta === true)
@@ -194,6 +242,7 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
     result.metadata?.endRunWithoutAssistant === true
     || wakeNoopCallIds.has(result.toolCallId)
     || (result.metadata?.requiresUserConfirmation === true && result.metadata?.confirmationType === PLAN_APPROVAL_CONFIRMATION_TYPE)
+    || isAcceptedPreannouncedDelegate(messages, result)
   ));
 }
 
@@ -203,10 +252,19 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
  */
 export function resolveRunTerminalConclusion(
   messages: readonly Message[],
-  options: { finalText?: string; artifactCount?: number; requireOutput?: boolean; includeOutcome?: boolean } = {},
+  options: {
+    finalText?: string;
+    artifactCount?: number;
+    requireOutput?: boolean;
+    includeOutcome?: boolean;
+    ignoreDelegatedTaskTurns?: boolean;
+  } = {},
 ): RunTerminalConclusion {
-  const runMessages = messagesForCurrentRun(messages);
+  const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
   if (runMessages.length === 0) return { status: 'completed' };
+
+  const wakeFailure = failedWakeResult(messages, runMessages);
+  if (wakeFailure) return wakeFailure;
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
   const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount);
@@ -214,7 +272,11 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
 
-  const finalAssistant = [...runMessages].reverse().find((message) => message.role === 'assistant');
+  const preferVisibleAssistant = options.ignoreDelegatedTaskTurns === true && runMessages[0]?.isMeta !== true;
+  const finalAssistant = (preferVisibleAssistant
+    ? [...runMessages].reverse().find((message) => message.role === 'assistant' && !message.isMeta)
+    : undefined)
+    ?? [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
   const outcome = options.includeOutcome === false
     ? undefined
@@ -261,7 +323,7 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),

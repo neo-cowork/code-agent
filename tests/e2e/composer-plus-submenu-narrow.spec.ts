@@ -253,3 +253,128 @@ test.describe('「+」二级菜单常规视口（1200x800）行为不变', () =>
     await page.screenshot({ path: testInfo.outputPath('plus-submenu-1200x800.png') });
   });
 });
+
+const categoryButton = (page: Page, kind: string) => rowLoc(page, kind).locator(':scope > button');
+
+async function dwell(page: Page, kind: string) {
+  const button = categoryButton(page, kind);
+  await button.hover();
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  const panel = panelOf(rowLoc(page, kind));
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+const uploadButton = (page: Page) =>
+  menuLoc(page).getByRole('button', { name: /^(上传图片或文件|Upload images or files)$/ });
+
+async function checkDock(page: Page, kind: string) {
+  const panel = await dwell(page, kind);
+  const box = await settledBox(panel, kind);
+  await expect(panel.getByRole('textbox', { name: SEARCH_NAME })).toBeInViewport({ ratio: 1 });
+  const menu = menuLoc(page);
+  await expect(uploadButton(page)).toBeInViewport();
+  const actions = await menu.locator(':scope > [data-testid="input-add-memory-row"], :scope > button')
+    .evaluateAll((elements) => elements.map((action) => {
+      const { left, top, width, height } = action.getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      return { label: (action as HTMLElement).innerText, top, hit: action.contains(hit) };
+    }));
+  console.log(JSON.stringify({ step: 'main-actions', kind, box, actions }));
+  expect(actions.length).toBeGreaterThanOrEqual(3);
+  for (const action of actions) {
+    expect(box.y + box.height, kind + ' bottom vs ' + action.label).toBeLessThanOrEqual(action.top);
+    expect(action.hit, action.label).toBe(true);
+  }
+  const rows = await page.locator('[data-submenu-row]').evaluateAll((elements) => elements.map((row) => {
+    const { left, top, width, height } = row.getBoundingClientRect();
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    return {
+      kind: row.getAttribute('data-submenu-row'), left, top, width, height,
+      hit: hit?.closest('[data-submenu-row]')?.getAttribute('data-submenu-row'),
+      buttonHit: row.querySelector(':scope > button')?.contains(hit),
+    };
+  }));
+  console.log(JSON.stringify({ step: 'dock', viewport: page.viewportSize(), kind, box, rows }));
+  expect(rows.map((row) => row.kind)).toEqual([...KINDS]);
+  expect(box.y + box.height, kind + ' bottom vs Experts top').toBeLessThanOrEqual(rows[0].top);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  for (const row of rows) {
+    expect(row.hit).toBe(row.kind);
+    expect(row.buttonHit).toBe(true);
+    expect(row.top).toBeGreaterThanOrEqual(box.y + box.height);
+  }
+  return panel;
+}
+
+for (const height of [844, 667]) {
+  test(`dock 390x${height} keeps all category centers clickable`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height });
+    await openComposer(page);
+    await openAddMenu(page);
+    for (const kind of ['skills', 'experts', 'teams', 'connectors']) {
+      const panel = await checkDock(page, kind);
+      await uploadButton(page).hover();
+      await expect(panel).toBeVisible();
+      await panel.hover();
+      await expect(categoryButton(page, kind)).toHaveAttribute('aria-expanded', 'true');
+    }
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), uploadButton(page).click()]);
+    expect(chooser.isMultiple()).toBe(true);
+    console.log(JSON.stringify({ step: 'upload', height, fileChooser: true }));
+    await page.mouse.click(8, 400);
+  });
+}
+
+test.describe('FB-3720 narrow category navigation', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('all ordered hover pairs stay in one menu', async ({ page }) => {
+    await openComposer(page);
+    const { plus } = await openAddMenu(page);
+    for (const from of KINDS) {
+      for (const to of KINDS) {
+        if (from === to) continue;
+        await dwell(page, from);
+        await dwell(page, to);
+        await expect(plus).toHaveAttribute('aria-expanded', 'true');
+        for (const kind of KINDS) await expect(categoryButton(page, kind)).toBeInViewport();
+        console.log(JSON.stringify({
+          step: 'pair', from, to, expanded: await categoryButton(page, to).getAttribute('aria-expanded'),
+          visible: await page.locator('[data-submenu-row]:visible').count(),
+        }));
+      }
+    }
+    await plus.click();
+  });
+
+  test('crossing Teams and Experts into Skills preserves the list', async ({ page }, testInfo) => {
+    await openComposer(page);
+    await openAddMenu(page);
+    const panel = await checkDock(page, 'skills');
+    const first = panel.locator('[data-testid^="input-add-submenu-item-"]').first();
+    await expect(first).toBeVisible();
+    const before = await first.innerText();
+    const row = await settledBox(rowLoc(page, 'skills'), 'skills');
+    const box = await settledBox(panel, 'panel');
+    const x = row.x + row.width / 2;
+    await page.mouse.move(x, row.y + row.height / 2);
+    await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+    await page.waitForTimeout(250);
+    await expect(categoryButton(page, 'skills')).toHaveAttribute('aria-expanded', 'true');
+    await expect(first).toBeVisible();
+    expect(await first.innerText()).toBe(before);
+    console.log(JSON.stringify({ step: 'path', steps: 10, before, after: await first.innerText(),
+      expanded: await categoryButton(page, 'skills').getAttribute('aria-expanded') }));
+    await expect(panel).toBeVisible();
+    console.log('shot-assert 390x844 docked: Skills items visible, four row centers hit');
+    await page.screenshot({ path: testInfo.outputPath('plus-submenu-390x844-docked.png') });
+    await page.mouse.move(8, 400);
+    await expect(panel).toBeHidden();
+    await dwell(page, 'teams');
+    await page.keyboard.press('Escape');
+    await expect(panelOf(rowLoc(page, 'teams'))).toBeHidden();
+  });
+});

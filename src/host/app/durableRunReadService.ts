@@ -31,6 +31,7 @@ export interface DurableRunView {
   engine: RunEngineRef | null;
   terminal: boolean;
   abandonedParked?: true;
+  sessionFailedAfterChild?: true;
   attempt?: number;
   updatedAt?: number;
   interruptCause?: RunInterruptCause;
@@ -69,6 +70,13 @@ export class DurableRunReadService {
     });
     if (selected.source !== 'durable') return mapLegacyRunView(consumer, sessionId, selected.value);
     const view = mapDurableRunView(consumer, selected.value);
+    // The latest durable row can be a helper. Its successful execution predates
+    // the resident parent's wake verdict, which has no durable row of its own.
+    const run = selected.value;
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'completed'
+      && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
+      view.sessionFailedAfterChild = true;
+    }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
   }
 
@@ -161,6 +169,7 @@ export function projectDurableRunToSessionPayload(view: DurableRunView): {
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
+  if (view.sessionFailedAfterChild) return { status: 'error' };
   const durableResume = projectDurableResumeState(view);
   return {
     status: view.status === 'cancelled' && view.abandonedParked

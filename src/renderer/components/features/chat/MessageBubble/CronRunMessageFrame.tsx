@@ -10,6 +10,8 @@ import { useCronStore } from '../../../../stores/cronStore';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
+import { CronRecordedActions } from '../../cron/CronRecordedActions';
+import { useCronRecordedActions } from '../../cron/useCronRecordedActions';
 import { CronArtifactRows } from '../../cron/CronArtifactRows';
 
 export function useIsCronRunSession(sessionId: string | undefined): boolean {
@@ -76,6 +78,13 @@ export const CronRunMessageFrame: React.FC<{
   // Executions list loaded for this job: a run missing from it (older than the window, job deleted)
   // can never be settled later, so fall back to the message artifacts instead of showing none.
   const executionsLoaded = useCronStore((state) => Boolean(session?.origin?.id && state.executionsByJobId[session.origin.id]));
+  const jobId = session?.origin?.kind === 'cron' ? session.origin.id : undefined;
+  const runId = session?.sourceRunId;
+  const recorded = useCronRecordedActions(
+    jobId && runId && session ? { jobId, id: runId, sessionId: session.id, pushNote: execution?.pushNote } : undefined,
+    execution?.status,
+  );
+  const { disposition } = recorded;
   const result = execution?.result;
   const storedDigest = result && typeof result === 'object' && 'digest' in result ? result.digest : undefined;
   const storedArtifacts = storedDigest && typeof storedDigest === 'object' && 'artifacts' in storedDigest
@@ -84,12 +93,17 @@ export const CronRunMessageFrame: React.FC<{
   const segments = useMemo(() => splitCronRunMessage(source), [source]);
   return (
     <>
+      {disposition && (
+        <div data-testid="cron-run-observed-body">
+          <CronRecordedActions rows={recorded.rows} disposition={disposition} />
+        </div>
+      )}
       {segments.map((segment, index) => {
         if (segment.kind === 'summary') {
           return (
             <CronRunSummaryCard
               key={`summary-${index}`}
-              text={segment.text}
+              text={disposition ?? (recorded.loading ? '' : segment.text)}
               artifacts={resolveCronArtifactsForReview(
                 storedArtifacts ?? (session?.sourceRunId && !executionsLoaded ? [] : segment.artifacts), cwd,
               )}
@@ -97,7 +111,10 @@ export const CronRunMessageFrame: React.FC<{
             />
           );
         }
-        if (!segment.text.trim()) return null;
+        if (disposition && segment.kind === 'alert') {
+          return <div key={`alert-${index}`} data-testid="cron-alert-body">{disposition}</div>;
+        }
+        if (disposition || recorded.loading || !segment.text.trim()) return null;
         return (
           <div
             key={`${segment.kind}-${index}`}

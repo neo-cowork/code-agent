@@ -53,6 +53,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
   startedByAutomation?: boolean;
@@ -85,6 +86,10 @@ export interface PermissionRequestDetails {
   from_ms?: unknown;
   to_ms?: unknown;
   calendar?: unknown;
+  /** sleep_until / wake_on_event 卡的何时回来、等的自动化名与回来后要做的事（host 原参数透传，卡片按界面语言说人话）。 */
+  until?: unknown;
+  event?: unknown;
+  reason?: unknown;
   /** request_directory 申请的访问档位（read_only / read_write）；旧形状可能写成 access。 */
   requestedAccess?: ContractPermissionRequest['details']['requestedAccess'];
   access?: string;

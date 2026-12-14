@@ -15,6 +15,7 @@ import {
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
 } from '@shared/cronDeniedApprovalReplay';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '@shared/utils/cronCloudUnavailable';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -23,6 +24,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { CronRunWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { CronMailSyncWarning } from './CronMailSyncWarning';
+import { CronMailboxDigestResultSection } from './CronMailboxDigestResultSection';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import { Button } from '../../primitives/Button';
@@ -37,10 +39,13 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { cronLoginWallCopy, openCronLoginWallSite } from './cronLoginWallNotice';
+import { openCloudCronSettings } from '../../../utils/cronCloudSettingsNavigation';
 import { cronFailureSentence } from './cronFailureNotice';
 import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
+import { CronRecordedActions } from './CronRecordedActions';
+import { useCronRecordedActions } from './useCronRecordedActions';
 import { cronRunResultView } from './cronRunResultView';
 import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
@@ -135,6 +140,12 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     return () => { cancelled = true; };
   }, [reasonSessionId]);
 
+  const recorded = useCronRecordedActions(
+    execution?.trigger?.kind === 'event' || execution?.pushNote === 'observe-mode' ? execution : undefined,
+    execution?.status,
+  );
+  const { disposition } = recorded;
+
   if (!execution) {
     return (
       <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 text-sm text-zinc-500">
@@ -182,7 +193,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     duplicate: cc.pushNoteDuplicate,
     'empty-body': cc.pushNoteEmptyBody,
     'empty-result': cc.pushNoteEmptyResult,
-    'observe-mode': cc.pushNoteObserveMode,
+    'observe-mode': disposition,
     'quiet-watch-round': cc.pushNoteQuietWatchRound,
     'notify-quiet-round': cc.pushNoteNotifyQuietRound,
   }[execution.pushNote];
@@ -443,6 +454,18 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
+          {classified?.kind === 'cloud_not_configured' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="mt-3"
+              data-testid="cron-failure-action"
+              onClick={() => openCloudCronSettings()}
+            >
+              {cc.cloudCreate.settings}
+            </Button>
+          )}
           {action === 'model' && (
             <Button
               type="button"
@@ -483,7 +506,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           <details className="mt-3" data-testid="cron-failure-technical">
             <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
             <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400 whitespace-pre-wrap">
-              {classified?.kind === 'project_trust' ? failureSentence : execution.error}
+              {classified?.kind === 'project_trust' || classified?.kind === 'cloud_not_configured'
+                ? failureSentence
+                : classified?.kind === 'cloud_unavailable'
+                  ? language === 'en' ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH
+                  : execution.error}
             </pre>
           </details>
         </section>
@@ -496,9 +523,12 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             {urgencyLabel}
           </span>
         )}
-        <p className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
-          {memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language] : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
-        </p>
+        <div className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
+          {disposition ? <CronRecordedActions rows={recorded.rows} disposition={disposition} />
+            : !recorded.loading && (memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language]
+              : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText)}
+        </div>
+        <CronMailboxDigestResultSection result={execution.result} />
         {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
             <h6 className="text-xs text-zinc-400">{cc.resultFiles}</h6>
@@ -509,9 +539,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             </ul>
           </div>
         )}
-        {memoryOutcome !== 'saved' && resultView.alertReason && (
+        {memoryOutcome !== 'saved' && resultView.alertReason && (disposition || !recorded.loading) && (
           <p className="mt-3 whitespace-pre-wrap break-words text-sm text-zinc-300" data-testid="cron-result-alert-reason">
-            {cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
+            {disposition ?? cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
           </p>
         )}
         <DeniedApprovalReplaySection
@@ -524,12 +554,12 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             onDeniedReplayed?.();
           }}
         />
-        <details className="mt-3" data-testid="cron-result-technical">
+        {!disposition && !recorded.loading && <details className="mt-3" data-testid="cron-result-technical">
           <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
           <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
             {prettyJson(execution.result)}
           </pre>
-        </details>
+        </details>}
       </section>
     </div>
   );
