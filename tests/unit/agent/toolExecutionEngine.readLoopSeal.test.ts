@@ -693,9 +693,9 @@ describe('read budget by result novelty through step guard rails and engine pref
     });
   });
 
-  it('leaves desktop tools outside the read budget: they neither count, reset, nor get blocked by the seal', async () => {
+  it('leaves desktop tools outside the read budget: they neither count nor reset it', async () => {
     await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 2 }, async () => {
-      const { ctx, read, step, executed } = scenario();
+      const { ctx, read, step } = scenario();
       await read('same');
       for (const name of ['get_window_state', 'zoom', 'start_session', 'click']) {
         expect((await step('desktop ' + name, [{ name: 'mcp__cua-driver__' + name, arguments: { pid: 7 } }]))[0].success).toBe(true);
@@ -704,6 +704,15 @@ describe('read budget by result novelty through step guard rails and engine pref
       expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(1);
       expect((await read('same')).success).toBe(true);
       expect((await read('same')).success).toBe(false);
+      expect(ctx.control.readLoopSealActive).toBe(true);
+    });
+  });
+
+  it('still runs a desktop end_session while reading is sealed', async () => {
+    await runWithHarnessKnobs({ 'readLoop.noveltyRoundLimit': 2 }, async () => {
+      const { ctx, read, step, executed } = scenario();
+      await read('one');
+      expect((await read('two')).success).toBe(false);
       expect(ctx.control.readLoopSealActive).toBe(true);
       expect((await step('ended', [{ name: 'mcp__cua-driver__end_session', arguments: {} }]))[0].success).toBe(true);
       expect(executed).toContain('mcp__cua-driver__end_session');
