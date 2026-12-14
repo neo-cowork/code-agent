@@ -316,3 +316,41 @@ it('names the matching delegated operation without exposing the command or id', 
   await waitFor(() => expect(itemLine()).toContain('写入文件'));
   expect(row.textContent).not.toMatch(/Write|ExecError|exit code|private/);
 });
+
+it.each(LANGUAGES)('%s: a third-party 503 stays collapsed as the outside service failing, with retry and no model settings', language => {
+  const t = languages[language];
+  const raw = 'Share service unavailable: HTTP 503';
+  const open = vi.spyOn(useAppStore.getState(), 'openSettingsTab').mockImplementation(() => {});
+  const row = renderFailedRow(raw, language);
+  expect(itemLine()).toBe(t.backgroundPanel.serviceFailed.replace('{status}', '503'));
+  expect(row.textContent).not.toMatch(/模型|model|Share service/i);
+  expect(screen.queryByTestId('background-session-raw-error')).toBeNull();
+  expect(screen.getByTestId('background-session-next-step').textContent)
+    .toBe(t.delegationFailedActions.retry + t.delegationFailedActions.tryAnotherWay);
+  expect(screen.queryByRole('button', { name: t.backgroundPanel.openSettings })).toBeNull();
+  fireEvent.click(screen.getByTestId('background-session-raw-error-toggle'));
+  expect(screen.getByTestId('background-session-raw-error').textContent).toBe(raw);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each(['Text not found: "Submit"', 'Agent not found: org/team'])('a non-file "not found" (%s) is a tool error, never a missing file', raw => {
+  const row = renderFailedRow(raw, 'zh');
+  expect(itemLine()).toBe(languages.zh.taskPanel.taskBlockedReason.tool);
+  expect(row.textContent).not.toContain('文件');
+  expect(screen.getByTestId('background-session-next-step').textContent).toBe('重试换个方式');
+  fireEvent.click(screen.getByTestId('background-session-raw-error-toggle'));
+  expect(screen.getByTestId('background-session-raw-error').textContent).toBe(raw);
+});
+
+it('a 503 reported by a delegated tool names that operation and never opens model settings', async () => {
+  vi.stubGlobal('domainAPI', { invoke: vi.fn().mockResolvedValue({ success: true, data: [
+    { role: 'user', timestamp: 11, metadata: { relayedInput: { source: 'delegated-task', taskId: 'daily' } } },
+    { role: 'assistant', timestamp: 12, toolCalls: [{ id: 'fetch', name: 'WebFetch' }] },
+    { role: 'tool', timestamp: 13, toolResults: [{ toolCallId: 'fetch', success: false, error: 'HTTP 503 Service Unavailable' }] },
+    { role: 'system', timestamp: 14, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'daily', summary: 'Stopped' } } },
+  ] }) });
+  const row = renderFailedRow(languages.zh.backgroundPanel.helperNotDone.failed, 'zh', { startedAt: 10 });
+  await waitFor(() => expect(itemLine()).toBe('「网页抓取」失败。外部服务暂时出错（503），可以稍后重试'));
+  expect(row.textContent).not.toMatch(/模型|WebFetch/);
+  expect(screen.queryByRole('button', { name: '打开设置' })).toBeNull();
+});

@@ -64,23 +64,43 @@ function collapseWhitespace(text: string): string {
  */
 const SERVICE_STATUS = /(?:^|\bHTTP(?:\/\d(?:\.\d)?)?\s*|\bstatus(?:\s*code)?["']?\s*[:=]?\s*|\b(?:error|response)[: ]+)(5\d\d)\b/i;
 const SERVICE_FAILURE = /\b(?:service unavailable|overloaded|bad gateway)\b/i;
+/**
+ * 文件类工具真会报的「找不到」：File/Path/Directory/Page… not found（可带引号里的名字，Read failed: File not found 也在内）、
+ * 行首的 not found:、ENOENT、no such file。Text/Agent/Element/Sheet not found 不是文件，落到 tool。
+ */
+const MISSING_RESOURCE = /\b404\b|\b(?:file|path|directory|folder|page|pptx|template|script|data source)(?:\s+["'`“][^"'`”\n]*["'`”])?\s+not found\b|(?:^|\n)\s*not found:|\bENOENT\b|no such file/i;
 
 const CATEGORY_PATTERNS: Array<[TaskBlockedCategory, RegExp]> = [
   ['rate_limit', /\b429\b|rate.?limit|too many requests|quota/i],
   ['permission', /\b40[13]\b|forbidden|unauthorized|permission denied|access denied|EACCES|requires? (?:a )?(?:login|sign.?in)/i],
   ['model', SERVICE_STATUS],
   ['model', SERVICE_FAILURE],
-  ['resource', /\b404\b|(?<!(?:command|tool) )not found|ENOENT|no such file/i],
+  ['resource', MISSING_RESOURCE],
   ['network', /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|getaddrinfo|fetch failed|network error|timed? ?out/i],
   ['model', /context length|content policy|model (?:not available|overloaded)/i],
-  ['tool', /tool (?:not found|failed)|command not found|exit code [1-9]/i],
+  ['tool', /\bnot found\b|tool failed|exit code [1-9]/i],
 ];
 
-function toBlockedCategory(raw: string): TaskBlockedCategory {
-  for (const [category, pattern] of CATEGORY_PATTERNS) {
-    if (pattern.test(raw)) return category;
-  }
-  return 'unknown';
+/** 模型调用链的措辞：model/provider/LLM/模型、AI SDK 的调用错误名 */
+const MODEL_CALL_WORDING = /\b(?:models?|providers?|LLMs?|AI_APICallError)\b|模型/i;
+/** 只报状态时用到的词；去掉后什么都不剩，说明报错没有点名别的服务 */
+const STATUS_ONLY_WORDS = /\b(?:HTTP(?:\/\d(?:\.\d)?)?|status|code|error|response|request failed(?: with)?|[45]\d\d|service unavailable|overloaded|bad gateway|internal server error|gateway time-?out|too many requests|rate.?limit(?:ed)?|exceeded)\b/gi;
+
+/**
+ * 5xx、限流只有出自模型调用链才算到模型头上：带模型措辞，或 run 自己收线时只剩状态
+ * （"HTTP 503 Service Unavailable"）。工具报的、点名了别的服务的（Share service unavailable）不算。
+ */
+function fromModelCall(raw: string, toolName?: string): boolean {
+  if (toolName) return false;
+  return MODEL_CALL_WORDING.test(raw) || !raw.replace(STATUS_ONLY_WORDS, '').replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function toBlockedCategory(raw: string, toolName?: string): TaskBlockedCategory {
+  const hit = CATEGORY_PATTERNS.find(([, pattern]) => pattern.test(raw));
+  if (!hit) return 'unknown';
+  const [category, pattern] = hit;
+  const outage = pattern === SERVICE_STATUS || pattern === SERVICE_FAILURE;
+  return outage && !fromModelCall(raw, toolName) ? 'tool' : category;
 }
 
 export interface TaskBlockedReasonDescription {
@@ -133,7 +153,10 @@ interface BackgroundFailureDescription extends TaskBlockedReasonDescription {
   /** 原始报错全文；与 reason 相同时不给（没有更多可看的） */
   detail?: string;
   resourceName?: string;
+  /** 5xx 状态：category 为 model 时是模型服务，为 tool 时是工具连的外部服务 */
   serviceStatus?: number;
+  /** 限流出自模型调用链：只有这时才把人引到模型设置 */
+  modelRateLimit?: true;
 }
 
 /** 独立报错保留整段路径，只剥离 pptEdit 和过期上传附加的提示、成对的外层引号。 */
@@ -163,7 +186,7 @@ function unquotedPath(line: string): string | undefined {
 }
 
 function missingResourceName(raw: string): string | undefined {
-  const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
+  const line = raw.split('\n').find(item => MISSING_RESOURCE.test(item));
   if (!line) return;
   const standalone = standaloneMissingPath(line);
   const target = standalone ?? line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
@@ -177,18 +200,25 @@ function missingResourceName(raw: string): string | undefined {
  * 后台任务失败行用的一句话原因：去掉 markdown 记号与链接，只留第一句，
  * 文字与界面语言不符（中文界面里的纯英文、英文界面里的中文）时给空串，
  * 由 UI 用 category 文案兜底。原文放在 detail，展开后才显示。
+ * toolName 是报这条错的工具：有它就不是模型调用链，5xx 与限流都算那个工具连的服务。
  */
-export function describeBackgroundFailure(raw: string, language: 'zh' | 'en'): BackgroundFailureDescription {
+export function describeBackgroundFailure(raw: string, language: 'zh' | 'en', toolName?: string): BackgroundFailureDescription {
   const trimmed = raw.trim();
   const described = describeTaskBlockedReason(firstSentence(stripMarkdownAndUrls(trimmed.slice(0, REASON_SCAN_LENGTH))));
   const matchesLanguage = HAN_PATTERN.test(described.reason) === (language === 'zh');
   const reason = matchesLanguage ? described.reason : '';
-  const category = hasInsufficientBalanceSignal(trimmed) ? 'model' : describeTaskBlockedReason(trimmed).category;
+  const category = hasInsufficientBalanceSignal(trimmed) ? 'model' : toBlockedCategory(collapseWhitespace(trimmed), toolName);
   const resourceName = category === 'resource' ? missingResourceName(trimmed.slice(0, REASON_SCAN_LENGTH)) : undefined;
-  const status = category === 'model' && SERVICE_STATUS.exec(trimmed)?.[1];
+  const status = (category === 'model' || category === 'tool') && SERVICE_STATUS.exec(trimmed)?.[1];
   if (resourceName) return { reason: '', category, resourceName, detail: trimmed };
   if (status) return { reason: '', category, serviceStatus: Number(status), detail: trimmed };
-  return { reason, category, ...(trimmed && trimmed !== reason ? { detail: trimmed } : {}) };
+  const modelRateLimit = category === 'rate_limit' && fromModelCall(trimmed, toolName);
+  return {
+    reason,
+    category,
+    ...(modelRateLimit ? { modelRateLimit } : {}),
+    ...(trimmed && trimmed !== reason ? { detail: trimmed } : {}),
+  };
 }
 
 /**

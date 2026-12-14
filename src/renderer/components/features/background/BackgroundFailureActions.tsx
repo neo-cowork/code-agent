@@ -8,11 +8,13 @@ import { Button } from '../../primitives/Button';
 interface Props {
   session: BackgroundSessionInfo;
   category: TaskBlockedCategory;
+  /** 限流出自模型调用链；工具或外部服务的限流不引到模型设置 */
+  modelRateLimit?: boolean;
   task: string;
   reason: string;
 }
 
-export function BackgroundFailureActions({ session, category, task, reason }: Props) {
+export function BackgroundFailureActions({ session, category, modelRateLimit, task, reason }: Props) {
   const { t } = useI18n();
   const copy = t.delegationFailedActions;
   const panel = t.backgroundPanel;
@@ -26,7 +28,7 @@ export function BackgroundFailureActions({ session, category, task, reason }: Pr
     );
   }
 
-  const settings = category === 'model' || category === 'rate_limit';
+  const settings = category === 'model' || (category === 'rate_limit' && modelRateLimit);
   const send = (draft: string) => {
     void retry.send(draft.replace(/\{(task|reason)\}/g, (_, key) => key === 'task' ? task : reason));
   };
