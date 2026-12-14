@@ -73,7 +73,7 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
   if (args.sessionStatus === 'cancelling') return 'cancelled';
   if (args.sessionStatus === 'cancelled') return 'cancelled';
   if (args.sessionStatus === 'queued') return 'planning';
-  if (args.sessionStatus === 'error') return 'blocked';
+  if (args.taskProgress?.phase === 'failed' || args.sessionStatus === 'error') return 'blocked';
   if (turn?.status === 'error') return 'blocked';
   if (turn && hasCancelledRunMarker(turn)) return 'cancelled';
 

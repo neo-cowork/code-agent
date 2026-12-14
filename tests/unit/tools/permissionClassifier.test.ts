@@ -197,15 +197,15 @@ describe('PermissionClassifier', () => {
     }
   });
 
-  it('keeps direct writes to the temporary directory auto-approved', async () => {
+  it('asks before direct writes to the temporary directory outside the workspace', async () => {
     const result = await classifyPermission(
       'Write',
       { file_path: path.join(os.tmpdir(), 'code-agent-direct-temp-probe.txt'), content: 'probe' },
       { workingDirectory: '/workspace/project', workspaceRoot: '/workspace/project', permissionLevel: 'write' },
     );
 
-    expect(result.decision).toBe('approve');
-    expect(result.reason).toBe('写入临时目录');
+    expect(result).toMatchObject({ decision: 'ask', trustBoundary: true, bypassCache: true });
+    expect(result.traceStep).toMatchObject({ rule: 'W3: outside_project', result: 'ask' });
   });
 
   it('deterministically asks before a connector write and never enters the LLM classifier', async () => {

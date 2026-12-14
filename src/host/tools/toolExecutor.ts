@@ -152,6 +152,7 @@ import {
   createDirectiveMemoryWriteGrant,
 } from '../memory/directiveMemoryPathAuthority';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
+import { memoryWriteSchema } from './modules/lightMemory/memoryWrite.schema';
 import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
 import { resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
@@ -1212,12 +1213,21 @@ export class ToolExecutor {
           view: directiveMemoryAssessment.buildConfirmView(),
         });
         if (!confirmation.confirmed) {
+          const error = directiveMemoryConfirmationFailureError(confirmation);
+          // Only a user's response to the save card can mark the optional step declined.
+          const declined = executionToolName === memoryWriteSchema.name && confirmation.confirmed === false
+            && confirmation.timedOut === false && !confirmation.headlessNoUi;
+          if (declined) {
+            recordDecision(executionToolName, params, 'ask-denied', 'user', permStartTime,
+              undefined, effectiveSessionId, this.ledgerOrigin);
+          }
           return {
             success: false,
-            // 文案唯一来源在 memory/directiveMemoryMessages.ts（headless/超时/拒绝分流）
-            error: directiveMemoryConfirmationFailureError(confirmation),
+            error,
             metadata: {
               code: 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED',
+              // Cron needs the explicit choice, but this is not a general tool permission denial.
+              ...(declined ? { directiveMemorySaveDeclined: true } : {}),
               targets: directiveMemoryAssessment.targets,
             },
           };

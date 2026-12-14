@@ -78,6 +78,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'excel_workbook',
   // Self-wake cancellation and memory draft confirmation consequences.
   'self_wake',
+  'local_connector',
   'memory_draft',
 ]);
 
@@ -395,7 +396,14 @@ export function PermissionCard({
     homeDir: hostHomeDir ?? null,
   };
   const sandboxPath = sandboxEscalation ? sandboxEscalationDeniedPath(request, pathContext) : undefined;
-  const described = describeApproval(request, t, language, pathContext);
+  // Only the directory module supplies requestedAccess. The executor pre-gate
+  // forwards raw access and cannot grant the folder. Keep decisions on the original request.
+  const { requestedAccess, path } = request.details;
+  const displayRequest = request.tool === 'request_directory' && path
+    && (requestedAccess === 'read_only' || requestedAccess === 'read_write')
+    ? { ...request, type: 'directory_access' as const }
+    : request;
+  const described = describeApproval(displayRequest, t, language, pathContext);
 
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
@@ -681,7 +689,7 @@ export function PermissionCard({
             </p>
           ) : null}
           {(request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write') && <p className="text-xs text-zinc-400">{p.workspaceOutside}</p>}
-          <RequestDetails request={request} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
+          <RequestDetails request={displayRequest} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
           {secondaryOptions.length > 0 && <div className="space-y-2" data-testid="permission-secondary-choices">
             {secondaryOptions.map((option) => (
               <Button key={option.id} size="sm" variant="ghost"
