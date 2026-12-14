@@ -513,6 +513,7 @@ describe('short command requests and safe titles', () => {
   it.each([
     { language: 'zh', request: '请后台执行 npm test 并做报告网页', command: 'npm test' },
     { language: 'zh', request: '请后台执行 npm test', command: 'npm test' },
+    { language: 'en', request: 'Please vitest run', command: 'vitest run' },
     { language: 'en', request: 'Please npm test', command: 'npm test' },
     { language: 'en', request: 'Can you pytest the api folder', command: 'pytest' },
     { language: 'en', request: 'Please git status then report', command: 'git status' },
