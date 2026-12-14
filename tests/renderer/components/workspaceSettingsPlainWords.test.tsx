@@ -242,7 +242,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'user',
         shareability: 'private',
         teamShareable: false,
-        guidance: '存到「个人」，不要放进团队共享的文件或模板。',
+        guidance: '存到「用户级」，不要放进团队共享的文件或模板。',
       },
       {
         id: 'project-profile-rules',
@@ -251,7 +251,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'project',
         shareability: 'team-shareable',
         teamShareable: true,
-        guidance: '存到「项目」，共享前删掉自己的文件路径、账号和密钥。',
+        guidance: '存到「项目级」，共享前删掉自己的文件路径、账号和密钥。',
       },
       {
         id: 'mcp-shared-template',
@@ -260,7 +260,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'project',
         shareability: 'team-shareable',
         teamShareable: true,
-        guidance: '模板存到「项目」，密钥、私人地址和端口留在「本机」或「个人」。',
+        guidance: '模板存到「项目级」，密钥、私人地址和端口留在「本机私有」或「用户级」。',
       },
       {
         id: 'mcp-private-overrides',
@@ -269,7 +269,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'local',
         shareability: 'local-only',
         teamShareable: false,
-        guidance: '存到「本机」，多个项目共用的存到「个人」，都不要随文件夹发给别人。',
+        guidance: '存到「本机私有」，多个项目共用的存到「用户级」，都不要随文件夹发给别人。',
       },
       {
         id: 'hooks-automation',
@@ -278,7 +278,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'project',
         shareability: 'team-shareable',
         teamShareable: true,
-        guidance: '团队共用的规则存到「项目」，自己的规则存到「个人」，这台电脑的路径留在「本机」。',
+        guidance: '团队共用的规则存到「项目级」，自己的规则存到「用户级」，这台电脑的路径留在「本机私有」。',
       },
       {
         id: 'skills-agents',
@@ -287,7 +287,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'project',
         shareability: 'team-shareable',
         teamShareable: true,
-        guidance: '共用模板存到「项目」，自己的做法和账号留在「个人」，这台电脑的路径留在「本机」。',
+        guidance: '共用模板存到「项目级」，自己的做法和账号留在「用户级」，这台电脑的路径留在「本机私有」。',
       },
       {
         id: 'ui-preferences',
@@ -296,7 +296,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         recommendedLayer: 'runtime',
         shareability: 'runtime-private',
         teamShareable: false,
-        guidance: 'Neo 会自动存到「运行时」，无需复制到项目文件夹。',
+        guidance: 'Neo 会自动存到「运行态」，无需复制到项目文件夹。',
       },
     ],
     safetyScan: {
@@ -328,7 +328,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           targetLabel: 'Project settings',
           locations: ['settings.json:4'],
           detail: '发现 1 处路径指向这台电脑上的文件或文件夹。',
-          recommendation: '共享前改成从项目文件夹开始的路径，或把完整路径移到「本机」或「个人」。',
+          recommendation: '共享前改成从项目文件夹开始的路径，或把完整路径移到「本机私有」或「用户级」。',
         },
         {
           id: 'finding-secret',
@@ -339,7 +339,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           targetLabel: 'Project MCP',
           locations: ['mcp.json:9'],
           detail: '发现 1 处内容可能含有密码或密钥。',
-          recommendation: '共享前删掉密码或密钥，只在「本机」保存。',
+          recommendation: '共享前删掉密码或密钥，只在「本机私有」保存。',
         },
         {
           id: 'finding-hooks-loc',
@@ -463,7 +463,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       for (const [token, pattern] of FORBIDDEN_ZH_PATTERNS) {
         expect(prose, `Chinese WorkspaceSettings leaked "${token}" (mode=${mode})`).not.toMatch(pattern);
       }
-      for (const label of ['当前工作文件夹', '启动文件夹', '个人', '项目', '本机', '运行时']) {
+      for (const label of ['当前工作文件夹', '启动文件夹', '用户级', '项目级', '本机私有', '运行态']) {
         expect(getAllByText(label).length).toBeGreaterThan(0);
       }
 
@@ -484,7 +484,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       for (const { label, guidance } of recommendations) {
         const [title] = getAllByText(label, { selector: 'span' });
         const badge = title.nextElementSibling?.textContent;
-        expect(badge).toMatch(/^(个人|项目|本机|运行时)$/);
+        expect(badge).toMatch(/^(用户级|项目级|本机私有|运行态)$/);
         const sentence = title.parentElement?.parentElement?.lastElementChild?.textContent;
         expect(sentence).toBe(guidance);
         expect(sentence).toContain(`「${badge}」`);
@@ -539,6 +539,15 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     expect(managedText).not.toContain('托管浏览器-browser');
   });
 
+  it('renders the four Chinese scope tile titles in order', async () => {
+    const { findByText, getByText } = render(<WorkspaceSettings />);
+    await findByText('推荐写入层');
+    const section = getByText('配置作用域').closest('section');
+    const titles = section?.querySelectorAll('.grid > div > div:first-child:has(> svg)');
+    expect(Array.from(titles ?? [], (title) => title.textContent)).toEqual(['用户级', '项目级', '本机私有', '运行态']);
+    expect(section?.textContent).toContain('用户级、项目级、本机私有和运行态');
+  });
+
   it('does not double 级 when workspace is unset in Chinese config scope', async () => {
     useAppStore.setState({ language: 'zh', workingDirectory: null });
     configureHost(buildRealisticConfigScope(null), null);
@@ -548,6 +557,8 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       expect(container.textContent).toContain('未设置工作文件夹时没有项目级配置。');
     });
     expect(container.textContent).not.toContain('项目级 级配置');
+    expect(container.textContent).toContain('未设置工作文件夹时没有本机私有配置。');
+    expect(container.textContent).not.toContain('级级配置');
   });
 
   it('renders the English connection status and preserves English Workspace copy', async () => {

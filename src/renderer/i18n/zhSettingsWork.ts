@@ -67,13 +67,13 @@ export const zhSettingsWork = {
       },
       configScope: {
         title: '配置作用域',
-        description: '当前工作区的设置来自个人、项目、本机和运行时四层。这里只展示每一层里找到了哪些设置。',
+        description: '当前工作区的设置来自用户级、项目级、本机私有和运行态四层。这里只展示每一层里找到了哪些设置。',
         loading: '读取配置作用域…',
         empty: '暂无配置作用域数据',
         presentCountMiddle: ' 命中 / ',
         presentCountSuffix: ' 项',
         noWorkspacePrefix: '未设置工作文件夹时没有',
-        noWorkspaceSuffix: '级配置。',
+        noWorkspaceSuffix: '配置。',
         privateBadge: '私有',
       },
       scopeStatus: {
@@ -83,10 +83,10 @@ export const zhSettingsWork = {
         missing: '未命中',
       },
       scopeLayers: {
-        user: '个人',
-        project: '项目',
-        local: '本机',
-        runtime: '运行时',
+        user: '用户级',
+        project: '项目级',
+        local: '本机私有',
+        runtime: '运行态',
       },
       shareability: {
         teamShareable: '适合团队共享',
