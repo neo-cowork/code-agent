@@ -355,6 +355,7 @@ export interface IpcInvokeHandlers {
   [SKILL_CHANNELS.DRAFT_LIST]: () => Promise<Array<{
     id: string;
     name: string;
+    displayName?: string;
     description: string;
     patternKey: string;
     toolSequence: string[];

@@ -78,7 +78,7 @@ vi.mock('../../../../src/host/services/infra/timeoutController', () => ({
 }));
 
 import { LearningPipeline } from '../../../../src/host/agent/runtime/learningPipeline';
-import { listSkillDrafts, confirmSkillDraft } from '../../../../src/host/services/skills/skillDraftQueue';
+import { listSkillDrafts, confirmSkillDraft, readSkillDraftBody } from '../../../../src/host/services/skills/skillDraftQueue';
 import type { AgentEvent } from '../../../../src/shared/contract';
 
 beforeEach(async () => {
@@ -161,5 +161,51 @@ describe('LLM 复盘链真穿透', () => {
     await new LearningPipeline(makeCtx(events2)).runSessionEndLearning();
     expect(await listSkillDrafts()).toHaveLength(0);
     expect(events2.find((e) => e.type === 'skill_draft_pending')).toBeUndefined();
+  });
+});
+
+describe('pending draft shows a human title, not the slug', () => {
+  const slug = 'summarizing-weekly-competitor-briefs';
+  const reviewWith = (description: string) => memoryMocks.memoryTask.mockResolvedValueOnce({
+    success: true,
+    content: JSON.stringify({
+      shouldCreate: true,
+      signal: 'remember_request',
+      name: slug,
+      description,
+      applicability: { semantic: '用户要整理每周竞品动态速报' },
+      body: '## 步骤\n1. 挑出本周新上线动作\n2. 对比我方现有方案差异\n3. 给一线销售两句应对说辞',
+    }),
+  });
+
+  async function distill(): Promise<{ draft: Awaited<ReturnType<typeof listSkillDrafts>>[number]; eventDraft: Record<string, unknown>; preview: string }> {
+    const events: AgentEvent[] = [];
+    await new LearningPipeline(makeCtx(events)).runConversationReviewDistillation();
+    const [draft] = await listSkillDrafts();
+    const evt = events.find((e) => e.type === 'skill_draft_pending') as { data: { drafts: Array<Record<string, unknown>> } } | undefined;
+    expect(evt).toBeDefined();
+    return { draft, eventDraft: evt!.data.drafts[0], preview: (await readSkillDraftBody(draft.id))! };
+  }
+
+  it('Chinese description: event and preview carry the Chinese title, slug stays the id', async () => {
+    reviewWith('整理每周竞品动态速报，固定按三步走：先挑新动作，再比差异，最后给销售应对说辞');
+    const { draft, eventDraft, preview } = await distill();
+
+    expect(draft).toMatchObject({ name: slug, displayName: '整理每周竞品动态速报', origin: 'llm-review' });
+    expect(eventDraft).toMatchObject({ name: slug, displayName: '整理每周竞品动态速报' });
+    expect(preview.startsWith('# 整理每周竞品动态速报')).toBe(true);
+    const visible = [eventDraft.displayName, eventDraft.description, preview].join('\n');
+    expect(visible).not.toContain(slug);
+    expect(visible).not.toMatch(/\b[a-z]+(?:-[a-z0-9]+){2,}\b/);
+  });
+
+  it('English description: English title unchanged', async () => {
+    reviewWith('Summarize weekly competitor briefs. Pick new launches, compare, give sales two talking points.');
+    const { draft, eventDraft, preview } = await distill();
+
+    expect(draft.displayName).toBe('Summarize weekly competitor briefs');
+    expect(eventDraft.displayName).toBe('Summarize weekly competitor briefs');
+    expect(preview.startsWith('# Summarize weekly competitor briefs')).toBe(true);
+    expect(preview).not.toContain(slug);
   });
 });
