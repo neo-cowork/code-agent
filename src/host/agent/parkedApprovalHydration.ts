@@ -14,7 +14,7 @@
 
 import type { Message } from '../../shared/contract';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
-import { LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
+import { LAUNCH_EXPIRY_FEEDBACK_PREFIX, LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants';
 import { getPlanApprovalGate } from './planApproval';
 import { getSwarmLaunchApprovalGate } from './swarmLaunchApproval';
@@ -198,7 +198,7 @@ export function hydrateApprovalGatesAtBoot(
   }
   if (plan + launch + parked + voidedLaunches > 0) {
     logger.warn(
-      `Closed approvals from previous process: ${plan} plan(s) + ${launch} launch(es) + ${parked} rejected parked approval(s) + ${voidedLaunches} rejected launch(es) of ended unattended runs`,
+      `Closed approvals from previous process: ${plan} plan(s) + ${launch} launch(es) + ${parked} rejected parked approval(s) + ${voidedLaunches} rejected launch(es) of ended unattended runs or older than 24h`,
     );
   }
   if (survivors.length > 0) {
@@ -243,7 +243,10 @@ function voidUnattendedLaunchApprovals(
     const changes = repo.resolve({
       id: row.id,
       status: 'rejected',
-      feedback: unattended ? LAUNCH_RESTART_FEEDBACK_PREFIX : `Auto-rejected after restart: ${reason}`,
+      // 过期行用启动审批超时的同一前缀：会话里的历史卡据此显示「已作废 · 等了 N 分钟」，不是「已拒绝」+ 原因码。
+      feedback: unattended
+        ? LAUNCH_RESTART_FEEDBACK_PREFIX
+        : `${LAUNCH_EXPIRY_FEEDBACK_PREFIX}${Math.floor((now - requestedAt) / 60_000)} minutes.`,
       resolvedAt: now,
     });
     voided += changes;

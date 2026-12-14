@@ -25,6 +25,7 @@ import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprov
 import { resumeSurvivingParkedApproval, type ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
 import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../../src/host/agent/parkedApprovalSurvival';
 import { mapDurableRunToSessionStatus } from '../../../src/host/app/durableRunReadService';
+import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import type { Message, Session } from '../../../src/shared/contract';
 
@@ -290,9 +291,9 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     });
     await flush();
 
-    expect(approvals.getById('launch-old')).toMatchObject({
-      status: 'rejected', feedback: 'Auto-rejected after restart: expired_after_restart_24h',
-    });
+    expect(approvals.getById('launch-old')).toMatchObject({ status: 'rejected' });
+    // 用启动审批超时的同一前缀：会话历史卡（launchApprovalsBySession）据此读成「已作废 · 等了 N 分钟」，不是「已拒绝」。
+    expect(approvals.getById('launch-old')?.feedback).toBe(`${LAUNCH_EXPIRY_FEEDBACK_PREFIX}${25 * 60} minutes.`);
     expect((await runs.get('run-8'))?.status).toBe('cancelled');
     expect(approvals.getById('launch-fresh')?.status).toBe('pending');
     expect((await runs.get('run-9'))?.status).toBe('waiting');
