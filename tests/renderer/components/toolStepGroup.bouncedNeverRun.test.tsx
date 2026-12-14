@@ -4,7 +4,7 @@
 // 行上的点也必须是静音色，组头不得出现「已恢复 / Recovered」。
 // 同一处重试成功的 Edit 仍保留绿点、脚注和徽标。
 import React from 'react';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
@@ -70,6 +70,8 @@ describe.each(['zh', 'en'] as const)('ToolStepGroup · bounced never-run row (%s
     cleanup();
     useAppStore.setState({ language: 'zh' });
   });
+  const denied = { executionStarted: false, failureCode: 'permission-denied', denialSource: 'user' };
+  const skipped = { skipped: true, blocked: true, deferred: true, code: 'BATCH_TERMINATED' };
   const badge = lang === 'zh' ? '已恢复' : 'Recovered';
   const footnote = lang === 'zh' ? '后续修改已成功' : 'A later edit succeeded';
 
@@ -83,12 +85,63 @@ describe.each(['zh', 'en'] as const)('ToolStepGroup · bounced never-run row (%s
       <ToolStepGroup nodes={[refused('a', toolName)]} sessionId="s1" defaultExpanded />,
     );
     const dot = rowDot(expanded.container, toolName);
+    expect(headButton().dataset.recoveredCount).toBe('0');
     expect(dot.className, 'expanded dot class').toContain(MUTED_DOT);
     expect(dot.className, 'expanded dot is not success').not.toContain(SUCCESS_DOT);
     expect(dot.textContent).toBe('●');
     expect(expanded.container.querySelector(`[class*="${SUCCESS_DOT}"]`), 'expanded success dot').toBeNull();
     expect(within(headButton()).queryByText(badge), 'expanded recovered badge').toBeNull();
     expect(expanded.container.querySelector('[data-testid="tool-call-recovered-note"]')).toBeNull();
+  });
+
+  it.each([
+    ['denied Write', 'Write', denied],
+    ['denied Edit before same-target success', 'Edit', denied],
+    ['skipped Edit before same-target success', 'Edit', skipped],
+  ] as const)('%s stays muted with zero recoveries and no hints', (_, name, metadata) => {
+    const first = name === 'Write' ? refused('first', name) : recoveredEdit('first');
+    const call = node('first', { ...first.toolCall, metadata, result: metadata === denied ? 'denied' : 'deferred', userMessage: undefined });
+    const nodes = name === 'Edit' ? [call, retriedEdit('retry')] : [call];
+    const { container } = render(<ToolStepGroup nodes={nodes} sessionId="s1" />);
+    const head = headButton();
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector(`[class*="${SUCCESS_DOT}"]`)).toBeNull();
+    fireEvent.mouseEnter(head);
+    expect(within(head).queryByText(badge)).toBeNull();
+    fireEvent.click(head);
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    const dot = rowDot(container, name);
+    expect(dot.className).toContain(MUTED_DOT);
+    expect(dot.className).not.toContain(SUCCESS_DOT);
+    expect(dot.textContent).toBe('●');
+    fireEvent.mouseEnter(head);
+    expect(head.dataset.recoveredCount).toBe('0');
+    expect(screen.queryByText(badge)).toBeNull();
+    expect(screen.queryByText(footnote)).toBeNull();
+    fireEvent.click(dot);
+    expect(screen.queryByText(footnote)).toBeNull();
+    expect(screen.queryByTestId('tool-call-recovered-note')).toBeNull();
+  });
+
+  it('counts only one genuine recovery alongside denied Write and skipped Edit', () => {
+    const nodes = [
+      node('w', { ...refused('w', 'Write').toolCall, metadata: denied }),
+      node('s', { ...recoveredEdit('s').toolCall, metadata: skipped }),
+      recoveredEdit('e'), retriedEdit('ok'),
+    ];
+    render(<ToolStepGroup nodes={nodes} sessionId="s1" defaultExpanded />);
+    fireEvent.mouseEnter(headButton());
+    expect(headButton().dataset.recoveredCount).toBe('1');
+    expect(within(headButton()).getByText(badge)).toBeTruthy();
+    expect(screen.getAllByText(footnote)).toHaveLength(1);
+  });
+
+  it('keeps an executed call recovered after a read-loop seal', () => {
+    const call = node('seal', { ...recoveredEdit('seal').toolCall, metadata: { skipped: true, executed: true } });
+    const { container } = render(<ToolStepGroup nodes={[call, retriedEdit('ok')]} sessionId="s1" defaultExpanded />);
+    expect(rowDot(container, 'Edit').className).toContain(SUCCESS_DOT);
+    expect(headButton().dataset.recoveredCount).toBe('1');
+    expect(screen.getByText(footnote)).toBeTruthy();
   });
 
   it('an Edit that failed and was retried at the same place keeps the green dot, footnote, and badge', () => {
@@ -107,6 +160,7 @@ describe.each(['zh', 'en'] as const)('ToolStepGroup · bounced never-run row (%s
     const view = render(
       <ToolStepGroup nodes={[refused('a', 'ExcelAutomate'), recoveredEdit('e')]} sessionId="s1" defaultExpanded />,
     );
+    expect(headButton().dataset.recoveredCount).toBe('1');
     const badges = within(headButton()).getAllByText(badge);
     expect(badges, 'recoveredCount badge count').toHaveLength(1);
     const refusedDot = rowDot(view.container, 'ExcelAutomate');

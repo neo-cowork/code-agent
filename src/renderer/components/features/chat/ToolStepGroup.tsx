@@ -508,12 +508,12 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
   }, [toolCalls]);
   // 结局优先：这组里有多少次失败已被后续成功恢复——只用于安静地标个「已恢复」，不顶红。
-  // skipped（从未执行的 Bash）和 bouncedNeverRun（任何工具在执行前被关卡拦下）都会被投影层
+  // skipped（从未执行的 Bash）和 neverRun（审批拒绝、关卡拦截或批次跳过）都会被投影层
   // 降级成 recovered，但都不是「失败后恢复」，不计入。已交给后台的调用另计。
   const recoveredCount = useMemo(
     () => nodes.filter((n) => {
       const terminal = n.toolCall ? terminalById.get(n.toolCall.id) : undefined;
-      return n.toolCall?.recovered && !terminal?.skipped && !terminal?.handedOff && !terminal?.bouncedNeverRun;
+      return n.toolCall?.recovered && !terminal?.skipped && !terminal?.handedOff && !terminal?.neverRun;
     }).length,
     [nodes, terminalById],
   );
@@ -604,6 +604,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             : 'px-1 py-0.5 text-zinc-400 hover:bg-surface-subtle hover:text-zinc-300'
         }`}
         aria-expanded={ariaExpanded}
+        data-recovered-count={recoveredCount}
       >
         {ariaExpanded ? (
           <ChevronDown className="w-3 h-3 flex-shrink-0 self-center text-zinc-500" />
