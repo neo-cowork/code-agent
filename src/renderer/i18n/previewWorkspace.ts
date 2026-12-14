@@ -1,5 +1,7 @@
 // 预览面板文案。中文和英文在同一文件维护。
 
+import type { FrameworkDetectionReason } from '@shared/livePreview/devServer';
+
 export const previewWorkspaceZh = {
   previewWorkspace: {
     launcher: {
@@ -23,7 +25,7 @@ export const previewWorkspaceZh = {
         'next-not-supported': '暂不支持自动预览 Next.js 项目。请改选 Vite 或 Create React App 项目。',
         'unknown-framework': '无法识别这个项目的框架。请选择 Vite 或 Create React App 项目。',
         'missing-start-script': '项目缺少启动脚本。请在 package.json 中添加 dev 或 start 脚本后重新选择文件夹。',
-      },
+      } satisfies Record<FrameworkDetectionReason, string>,
       errors: {
         pick: '无法打开文件夹选择器。请重试。',
         detect: '无法检查这个项目。请确认文件夹可读，再重新选择。',
@@ -146,7 +148,7 @@ export const previewWorkspaceEn: typeof previewWorkspaceZh = {
         'next-not-supported': 'Next.js projects cannot be previewed automatically yet. Choose a Vite or Create React App project.',
         'unknown-framework': 'The project framework could not be identified. Choose a Vite or Create React App project.',
         'missing-start-script': 'The project is missing a startup script. Add a dev or start script to package.json, then choose the folder again.',
-      },
+      } satisfies Record<FrameworkDetectionReason, string>,
       errors: {
         pick: 'Could not open the folder picker. Try again.',
         detect: 'Could not check the project. Make sure the folder is readable, then choose it again.',
