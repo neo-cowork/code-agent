@@ -45,6 +45,17 @@ describe('background failure details', () => {
   });
 
   it.each([
+    ['File not found: /notes/weekly.pptx. Check the path and retry.', 'weekly.pptx'],
+    ['File not found: "/notes/weekly notes/wed.md"', 'wed.md'],
+    ["File not found: '/notes/Mr. Smith - Q1 (2).pptx'. Check the path and retry.", 'Mr. Smith - Q1 (2).pptx'],
+    ['File not found: “/notes/Team’s notes.md”', 'Team’s notes.md'],
+    ['File not found: /notes/Part #2（草稿）', 'Part #2（草稿）'],
+    ['File not found: "https://example.com/files/wed.md?q=1#notes"', 'wed.md'],
+  ])('extracts the standalone basename from %s', (raw, resourceName) => {
+    expect(describeBackgroundFailure(raw, 'zh')).toEqual({ category: 'resource', resourceName, reason: '', detail: raw });
+  });
+
+  it.each([
     ['File not found: /notes/weekly notes/wed.md', 'wed.md'],
     ['File not found: /notes/wed notes.md', 'wed notes.md'],
     ['Read failed: File not found: /notes/weekly notes/wed notes.md. Check the path.', 'wed notes.md'],

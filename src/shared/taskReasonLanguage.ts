@@ -136,16 +136,25 @@ interface BackgroundFailureDescription extends TaskBlockedReasonDescription {
   serviceStatus?: number;
 }
 
-/** read 工具的独立报错 `File not found: <path>`：路径一直到行尾，目录名里的空格、括号、连字符都属于路径；只去掉末尾的全角括号说明 */
-const STANDALONE_NOT_FOUND = /^\s*File not found:\s+(\S.*?)\s*(?:（[^（）]*）)?\s*$/;
+/** 独立报错保留整段路径，只剥离 pptEdit 和过期上传附加的提示、成对的外层引号。 */
+function standaloneMissingPath(line: string): string | undefined {
+  const path = /^File not found:\s+(.+)/.exec(line.trim())?.[1]
+    .replace(/\. Check the path and retry\.$|（该文件是聊天上传的副本，已失效[^（）]*）$/, '');
+  if (!path) return;
+  const quoted = /^(["'`]).+\1$|^“.+”$|^‘.+’$/.test(path);
+  return quoted ? path.slice(1, -1) : path;
+}
+
 /** 其他格式里未加引号的路径：在诊断语处截断，但后面还跟着路径分隔符的「分隔符」属于目录名 */
 const PATH_DIAGNOSTIC_BOUNDARY = /:\s|[.,;!?。；，！？]\s/g;
+
+const URL_PREFIX = /^(?:[a-z][\w+.-]*:\/\/|www\.)/i;
 
 function unquotedPath(line: string): string | undefined {
   const start = line.match(/(?:^|\s)(\S*[/\\]\S)/);
   if (start?.index === undefined) return;
   const rest = line.slice(start.index + start[0].length - start[1].length);
-  if (/^[a-z][\w+.-]*:\/\//i.test(rest)) return rest.split(/\s/)[0].replace(/[.,;:!?。；，：]+$/, '');
+  if (URL_PREFIX.test(rest)) return rest.split(/\s/)[0].replace(/[.,;:!?。；，：]+$/, '');
   const boundary = [...rest.matchAll(PATH_DIAGNOSTIC_BOUNDARY)]
     .find(match => !/[/\\]/.test(rest.slice(match.index + match[0].length)));
   return rest.slice(0, boundary?.index).trim()
@@ -156,8 +165,11 @@ function unquotedPath(line: string): string | undefined {
 function missingResourceName(raw: string): string | undefined {
   const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
   if (!line) return;
-  const target = STANDALONE_NOT_FOUND.exec(line)?.[1] ?? line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
-  const name = target?.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
+  const standalone = standaloneMissingPath(line);
+  const target = standalone ?? line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
+  if (!target) return;
+  const path = standalone && !URL_PREFIX.test(target) ? target : target.split(/[?#]/)[0];
+  const name = path.replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
   if (name && name.length <= MAX_DISPLAY_LENGTH && !/[<>:*|]/.test(name) && !/^\.+$/.test(name)) return name;
 }
 

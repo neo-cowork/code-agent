@@ -226,6 +226,18 @@ it('names wed.md and sends exactly one prefixed retry to the failed session', as
 });
 
 it.each([
+  ['File not found: /notes/weekly.pptx. Check the path and retry.', 'weekly.pptx'],
+  ['File not found: "/notes/weekly notes/wed.md"', 'wed.md'],
+])('shows only the standalone basename in the collapsed Chinese row for %s', (raw, name) => {
+  const row = renderFailedRow(raw, 'zh');
+  expect(itemLine()).toBe(`找不到文件或页面「${name}」`);
+  expect(row.textContent).not.toMatch(/\/notes\/|Check the path|File not found|"/);
+  expect(screen.queryByTestId('background-session-raw-error')).toBeNull();
+  fireEvent.click(screen.getByTestId('background-session-raw-error-toggle'));
+  expect(screen.getByTestId('background-session-raw-error').textContent).toBe(raw);
+});
+
+it.each([
   ['File not found: /notes/weekly notes/wed.md', 'wed.md'],
   ['File not found: /notes/wed notes.md', 'wed notes.md'],
   ['File not found: /notes/weekly (draft)/wed.md', 'wed.md'],
