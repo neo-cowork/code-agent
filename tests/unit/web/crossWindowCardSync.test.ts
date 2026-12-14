@@ -1,8 +1,9 @@
 // ============================================================================
-// 同一会话开着两个窗口：一边答了，另一边的 SSE 必须收到收卡事件。
+// 同一会话开着两个窗口：窗口 A 先订阅，窗口 B 后订阅，答复期间两边都保持连接。
+// A 侧走生产答复入口后，B 必须收到同一请求的收口事件（含拒绝）。
 // 生产入口：USER_QUESTION_RESPONSE、installPermissionResponseHandler、
 // 团队启动闸门的 approve/reject。窗口 send 走真实 renderer bus，再由与
-// webServer 相同的 onRendererPush → broadcastSSE 桥接到两个订阅者。
+// webServer 相同的 onRendererPush → broadcastSSE 桥接。后连上的读者单独登记。
 // ============================================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -151,15 +152,16 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
     __resetSSEReplayBufferForTests();
   });
 
-  it('前台提问：窗口 A 经 USER_QUESTION_RESPONSE 作答后，窗口 B 收到 user-question:closed，载荷只有问题 id', async () => {
+  it('前台提问：窗口 A 经 USER_QUESTION_RESPONSE 作答后，窗口 B 收到同一问题的 user-question:closed', async () => {
+    const windowA = sseClient();
     const windowB = sseClient();
     const abort = new AbortController();
     const pending = promptUserInChat(QUESTION, { sessionId: 'sess-question', abortSignal: abort.signal });
     try {
       await vi.waitFor(() => {
-        expect(parsed(windowB.frames).some((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_ASK)).toBe(true);
+        expect(parsed(windowA.frames).some((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_ASK)).toBe(true);
       });
-      const asked = parsed(windowB.frames).find((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_ASK);
+      const asked = parsed(windowA.frames).find((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_ASK);
       const requestId = asked?.args.id;
       expect(typeof requestId).toBe('string');
       if (typeof requestId !== 'string') throw new Error('question id missing');
@@ -170,6 +172,8 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       } satisfies UserQuestionResponse);
 
       await expect(pending).resolves.toMatchObject({ status: 'answered' });
+      expect(sseClients.has(windowA.res)).toBe(true);
+      expect(sseClients.has(windowB.res)).toBe(true);
       const closed = parsed(windowB.frames).filter((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_CLOSED);
       expect(closed).toHaveLength(1);
       expect(closed[0].args).toEqual({ id: requestId, sessionId: 'sess-question' });
@@ -179,7 +183,8 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
     }
   });
 
-  it('团队启动：窗口 A 批准后窗口 B 收到 swarm:launch:approved；后连上的窗口仍读到当前 pending', async () => {
+  it('团队启动：窗口 A 批准后窗口 B 收到同一请求的 swarm:launch:approved；后连上的窗口仍读到当前 pending', async () => {
+    const windowA = sseClient();
     const windowB = sseClient();
     const sessionId = 'sess-team-sync';
     const decision = getSwarmLaunchApprovalGate().requestApproval({
@@ -187,7 +192,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       tasks: [{ id: 'writer', role: 'coder', task: 'Write the weekly summary', tools: ['Write'], writeAccess: true }],
     });
     await vi.waitFor(() => {
-      expect(parsed(windowB.frames).some((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:requested')).toBe(true);
+      expect(parsed(windowA.frames).some((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:requested')).toBe(true);
     });
     const requestId = getSwarmLaunchApprovalGate().getPendingRequests()[0]?.id;
     expect(requestId).toBeTruthy();
@@ -210,13 +215,16 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       data: { source: 'team-launch-approval', decision: 'approved' },
     });
     await expect(decision).resolves.toMatchObject({ approved: true });
+    expect(sseClients.has(windowA.res)).toBe(true);
+    expect(sseClients.has(windowB.res)).toBe(true);
 
     const approved = parsed(windowB.frames).filter((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:approved');
     expect(approved).toHaveLength(1);
     expect(approved[0].args.data).toMatchObject({ launchRequest: { id: requestId, status: 'approved' } });
   });
 
-  it('团队启动被拒绝：窗口 B 收到 swarm:launch:rejected', async () => {
+  it('团队启动被拒绝：窗口 A 拒绝后，窗口 B 收到同一请求的 swarm:launch:rejected', async () => {
+    const windowA = sseClient();
     const windowB = sseClient();
     const sessionId = 'sess-team-reject';
     const decision = getSwarmLaunchApprovalGate().requestApproval({
@@ -224,7 +232,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       tasks: [{ id: 'writer', role: 'coder', task: 'Write the weekly summary', tools: ['Write'], writeAccess: true }],
     });
     await vi.waitFor(() => {
-      expect(parsed(windowB.frames).some((frame) => frame.args.type === 'swarm:launch:requested')).toBe(true);
+      expect(parsed(windowA.frames).some((frame) => frame.args.type === 'swarm:launch:requested')).toBe(true);
     });
     const requestId = getSwarmLaunchApprovalGate().getPendingRequests()[0]!.id;
     const deliver = installPermissionResponseHandler({
@@ -238,10 +246,16 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       data: { source: 'team-launch-approval', decision: 'rejected' },
     });
     await expect(decision).resolves.toMatchObject({ approved: false });
-    expect(parsed(windowB.frames).some((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:rejected')).toBe(true);
+    expect(sseClients.has(windowA.res)).toBe(true);
+    expect(sseClients.has(windowB.res)).toBe(true);
+    const rejected = parsed(windowB.frames).filter((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].args.data).toMatchObject({ launchRequest: { id: requestId, status: 'rejected' } });
   });
 
-  it('停车审批恢复执行后，另一窗口收到同 id 的 resolved，且不带 decision', async () => {
+  it('停车审批恢复执行后，窗口 A 允许，窗口 B 收到同 id 的 resolved，且不带 decision', async () => {
+    const windowA = sseClient();
+    const windowB = sseClient();
     const sessionId = 'sess-parked-resume';
     const requestId = 'appr-parked-resume';
     const toolCallId = 'call-parked-resume';
@@ -285,7 +299,6 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       now: () => Date.now(),
     } satisfies ParkedApprovalResumePorts;
 
-    const windowB = sseClient();
     const deliver = installPermissionResponseHandler({
       handlers: new Map(),
       pendingDevPermissions: new Map(),
@@ -296,13 +309,17 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       success: true,
       data: { requestId, resumed: 'executed' },
     });
+    expect(sseClients.has(windowA.res)).toBe(true);
+    expect(sseClients.has(windowB.res)).toBe(true);
     const resolved = parsed(windowB.frames).filter((frame) => frame.channel === IPC_CHANNELS.PERMISSION_SYNC);
     expect(resolved).toHaveLength(1);
     expect(resolved[0].args.request).toMatchObject({ id: requestId, resolved: true });
     expect(resolved[0].args.request).not.toHaveProperty('decision');
   });
 
-  it('停车死行收口后，另一窗口收到同 id 的 resolved', async () => {
+  it('停车审批被拒绝后，窗口 B 收到同 id 的 resolved', async () => {
+    const windowA = sseClient();
+    const windowB = sseClient();
     const sessionId = 'sess-parked-dead';
     const requestId = 'appr-parked-dead';
     approvals.insert({
@@ -314,7 +331,6 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       payload: { sessionId, tool: 'Write' },
       submittedAt: Date.now() - 60_000,
     });
-    const windowB = sseClient();
     const deliver = installPermissionResponseHandler({
       handlers: new Map(),
       pendingDevPermissions: new Map(),
@@ -325,6 +341,8 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       success: true,
       data: { requestId, closed: true },
     });
+    expect(sseClients.has(windowA.res)).toBe(true);
+    expect(sseClients.has(windowB.res)).toBe(true);
     const resolved = parsed(windowB.frames).filter((frame) => frame.channel === IPC_CHANNELS.PERMISSION_SYNC);
     expect(resolved).toHaveLength(1);
     expect(resolved[0].args.request).toMatchObject({ id: requestId, resolved: true });
