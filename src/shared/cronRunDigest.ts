@@ -40,6 +40,30 @@ export function stripCronOutcomeLine(text: string): string {
   return text.replace(new RegExp(`${CRON_OUTCOME_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
 }
 
+// Match a standalone label and its following spacer, never prose mentioning outcome.
+// An unsuccessful read may have its only explanation after the label.
+const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
+const COMPLETION_ASSESSMENT = /(?:已完成|完成了任务|已成功完成|^done|^完成|^成功)[。.!！]?$/i;
+
+export function cleanCronSummary(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const assessment = lines[i].match(OUTCOME_ASSESSMENT);
+    if (!assessment) {
+      kept.push(lines[i]);
+      continue;
+    }
+    const reason = assessment[1].trim();
+    if (reason && !COMPLETION_ASSESSMENT.test(reason)) {
+      kept.push(reason);
+      continue;
+    }
+    while (i + 1 < lines.length && !lines[i + 1].trim()) i++;
+  }
+  return kept.join('\n').trim();
+}
+
 export function isIncompleteCronResult(result: unknown): boolean {
   if (typeof result !== 'object' || result === null) return false;
   const { permissionDenied, digest } = result as { permissionDenied?: unknown; digest?: Partial<CronRunDigest> };
@@ -51,7 +75,7 @@ export function readCronDigestReason(digest: unknown): string | undefined {
   const { fullSummary, summary } = digest as Partial<CronRunDigest>;
   const text = typeof fullSummary === 'string' ? fullSummary : summary;
   if (typeof text !== 'string') return undefined;
-  const reason = text.split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line) && !CRON_OUTCOME_LINE.test(line)).join('\n').trim();
+  const reason = cleanCronSummary(text).split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line) && !CRON_OUTCOME_LINE.test(line)).join('\n').trim();
   return reason || undefined;
 }
 
@@ -100,7 +124,7 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
       summaryLines.push(line);
     }
 
-    const fullSummary = summaryLines.join('\n').trim();
+    const fullSummary = cleanCronSummary(summaryLines.join('\n'));
     const displaySummary = match[0].startsWith('[') ? readCronDigestReason({ summary: fullSummary }) ?? '' : fullSummary;
     const summary = truncateSummaryAtBoundary(displaySummary, 1000);
     return {

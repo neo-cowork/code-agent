@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import { CronReviewDigest } from '../../../src/renderer/components/features/cron/CronReviewDigest';
+import { parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
+import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
+import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
+import { CronRunMessageFrame } from '../../../src/renderer/components/features/chat/MessageBubble/CronRunMessageFrame';
+import type { CronRunDigest } from '../../../src/shared/cronRunDigest';
+
+// Original result.digest.summary, before projection into the review inbox.
+const original = `urgency: must_today
+outcome 判定：邮箱已成功读取并完成汇总，日历与提醒事项为未连接（非读取失败），个人聊天按默认规则未读取，本次任务已完成。
+
+今早（本轮）最要紧的一件事：Birch 协议需要你本人在今天 23:59 前签字回信，财务明天要凭签字放行订单，距截止只剩约 1 小时。
+
+另有 3 件可等：本周周报草稿等你审批（还差 5 处内容补充）；12-12 的四封签字/合同邮件期限已过且仍未读，需确认是否已线下处理；一封下周午饭邀约只需回复去不去。2 件只需知道：一封推广邮件可忽略，以及更早的零散通知类未读可批量清理。
+
+本次未能覆盖的来源：日历未连接，所以看不到今天的会议与改期变动；提醒事项未连接，看不到今天到期的待办 —— 两者都可以在 能力中心 > 连接器 打开后补上。未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）。
+
+本次没有创建或修改任何文件。`;
+
+afterEach(cleanup);
+
+it('puts the signing request first in the collapsed historical preview', () => {
+  const [, judgment, , signing] = original.split('\n');
+  render(<CronReviewDigest digest={{ artifactCount: 0, summaryLine: judgment, summaryText: original }} />);
+  const preview = screen.getByTestId('automation-review-summary');
+  expect(preview.className).toContain('line-clamp-2');
+  expect(preview.textContent?.split('\n')[0]).toBe(`· ${signing}`);
+  fireEvent.click(screen.getByTestId('automation-review-summary-toggle'));
+  expect(preview.textContent).toBe(`· ${original.slice(original.indexOf(signing))}`);
+});
+
+function renderRun(digest: CronRunDigest, source: string) {
+  const execution = {
+    id: 'execution', jobId: 'job', status: 'completed' as const, scheduledAt: 1, retryAttempt: 0,
+    result: { agentType: 'default', prompt: '晨间分诊', sessionId: 'run', digest },
+  };
+  render(<>
+    <CronExecutionList executions={[execution]} selectedExecutionId={null} onSelectExecution={() => undefined} />
+    <CronExecutionDetail execution={execution} />
+    <CronRunMessageFrame sessionId="run" source={source} renderSlice={(text) => text} />
+  </>);
+}
+
+it('keeps the report in stored detail, new digests and tagged sessions', () => {
+  const source = `<cron_summary>${original}</cron_summary>`;
+  const report = original.split('\n\n').slice(1).join('\n\n');
+  const digest = parseCronRunDigest(source);
+  expect(readCronDigestReason(digest)).toBe(report);
+  expect(digest.summary).toBe(`urgency: must_today\n${report}`);
+  expect(digest.notDone).toBeUndefined();
+  renderRun({ artifacts: [], summary: original }, source);
+  expect(screen.getByTestId('cron-result-summary').textContent).toBe(report);
+  expect(screen.getByTestId('cron-run-summary').textContent).toContain(report);
+  expect(screen.getAllByText('完成')).toHaveLength(2);
+  expect(screen.getByTestId('cron-run-summary').textContent).not.toContain('outcome');
+});
+
+it('keeps the only connected calendar failure reason and the incomplete verdict', () => {
+  const reason = '未读取：已连接的日历请求超时。';
+  const summary = `urgency: fyi\r\n  OUTCOME判定 : ${reason}\r\noutcome: not_done`;
+  const source = `[cron_summary]${summary}[/cron_summary]`;
+  const digest = parseCronRunDigest(source);
+  expect(digest.notDone).toBe(true);
+  expect(readCronDigestReason(digest)).toBe(reason);
+  renderRun(digest, source);
+  render(<CronReviewDigest digest={{ artifactCount: 0, summaryLine: summary, notDone: true }} />);
+  expect(screen.getAllByText('未完成')).toHaveLength(2);
+  for (const id of ['automation-review-summary', 'cron-execution-incomplete-reason', 'cron-result-summary', 'cron-run-summary']) {
+    expect(screen.getByTestId(id).textContent).toContain(reason);
+  }
+  expect(document.body.textContent).not.toMatch(/outcome|not_done/i);
+});
+
+it('cleans before truncation and preserves ordinary prose and artifacts', () => {
+  const prose = 'The outcome is pending. 请复核 outcome 判定：是否签字？';
+  const source = `<cron_summary> Outcome  判定 ：${'邮件已读取，'.repeat(180)}本次任务已完成。\n\n${prose}\nartifact: report.md</cron_summary>`;
+  expect(parseCronRunDigest(source)).toEqual({ summary: prose, artifacts: ['report.md'] });
+  expect(readCronDigestReason({ fullSummary: original, summary: '旧预览' })).toBe(original.split('\n\n').slice(1).join('\n\n'));
+});
