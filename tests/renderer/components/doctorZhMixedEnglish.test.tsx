@@ -2,17 +2,37 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { checkProviderConnectivity } from '../../../src/host/diagnostics/checks/network';
+import { PROVIDER_REGISTRY } from '../../../src/shared/constants';
 import { checkQuickModelAuth } from '../../../src/host/diagnostics/checks/quickModelAuth';
 import type { QuickModelFailureReason } from '../../../src/host/model/quickModel';
 import { checkMcpServers } from '../../../src/host/diagnostics/checks/mcp';
 import { doctorCopy } from '../../../src/host/diagnostics/i18n/doctorCopy';
 import type { DoctorItem } from '../../../src/host/diagnostics/types';
 import { SettingsModal } from '../../../src/renderer/components/features/settings/SettingsModal';
+import { zh } from '../../../src/renderer/i18n/zh';
 import { localizeSettingsTerms } from '../../../src/renderer/i18n/settingsVocabulary';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useDoctorStore } from '../../../src/renderer/stores/doctorStore';
 
 vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => 'zh' }));
+const probe = vi.hoisted(() => ({
+  baseUrl: vi.fn(), health: vi.fn(), key: vi.fn(),
+}));
+vi.mock('../../../src/shared/constants', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/shared/constants')>(),
+  getProviderEndpointForProtocol: () => undefined,
+}));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: 'zh' }, models: { providers: {} } }) }),
+}));
+vi.mock('../../../src/host/model/providers/providerResolution', () => ({
+  resolveProviderApiKey: probe.key, resolveProviderBaseUrl: probe.baseUrl,
+  trimTrailingSlash: (url: string) => url.replace(/\/+$/, ''),
+}));
+vi.mock('../../../src/host/model/providerHealthMonitor', () => ({
+  getProviderHealthMonitor: () => ({ getHealth: probe.health }),
+}));
 const quick = vi.hoisted(() => ({ getQuickModelAuthFailure: vi.fn(), getQuickModelFailure: vi.fn() }));
 vi.mock('../../../src/host/model/quickModel', () => quick);
 const getServerStates = vi.hoisted(() => vi.fn());
@@ -39,6 +59,54 @@ function checkField(text: string, source: string, verbatim?: string) {
   let rest = verbatim ? text.replace(verbatim, '') : text;
   for (const pattern of exemptions) rest = rest.replace(pattern, '');
   expect(rest.replaceAll(sentinel, ''), source).not.toMatch(/[a-z]/i);
+}
+
+// Run the production connection test and HTTP error mapping, controlling only
+// configuration, health and transport. Never consult the machine's credentials.
+async function networkChecks() {
+  const request = vi.fn();
+  const rows: DoctorItem[] = [];
+  const collect = async () => {
+    const items = await checkProviderConnectivity();
+    const item = items.find(entry => entry.name === PROVIDER_REGISTRY.deepseek.displayName)!;
+    rows.push(item);
+  };
+  probe.key.mockImplementation(({ provider }) => provider === 'deepseek' ? sentinel : undefined);
+  probe.baseUrl.mockReturnValue('https://example.invalid');
+  vi.stubGlobal('fetch', request);
+  try {
+    for (const status of [500, 401, 403, 429, 200]) {
+      request.mockResolvedValueOnce(new Response('Internal Server Error', { status }));
+      await collect();
+    }
+    for (const error of [new DOMException('timeout', 'AbortError'), new Error('fetch failed'), new Error('bad certificate')]) {
+      request.mockRejectedValueOnce(error);
+      await collect();
+    }
+    probe.baseUrl.mockReturnValueOnce(undefined);
+    await collect(); // no endpoint
+    probe.baseUrl.mockImplementationOnce(() => { throw new Error('invalid address'); });
+    await collect();
+    for (const status of [401, 403]) {
+      probe.health.mockReturnValueOnce({ lastSuccessAt: Date.now() });
+      request.mockResolvedValueOnce(new Response('', { status }));
+      await collect();
+    }
+    probe.key.mockImplementation(({ provider }) => {
+      if (provider === 'deepseek') throw new Error('configuration unavailable');
+    });
+    await collect();
+    probe.key.mockReturnValue(undefined);
+    await collect();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(request).toHaveBeenCalledTimes(10);
+  expect(rows.map(row => row.status)).toEqual([
+    'warn', 'fail', 'fail', 'warn', 'pass', 'warn', 'warn', 'warn', 'warn', 'warn',
+    'warn', 'warn', 'warn', 'skip',
+  ]);
+  return rows;
 }
 
 it('renders every Chinese doctor field without ordinary English words', async () => {
@@ -70,10 +138,13 @@ it('renders every Chinese doctor field without ordinary English words', async ()
     quickItems.push(...checkQuickModelAuth());
   }
   expect(quickItems).toHaveLength(Object.keys(reasons).length + 2);
+  const networkItems = await networkChecks();
+  const reportItems = [...items, ...quickItems, ...networkItems];
+  const summary = { pass: 0, fail: 0, skip: 0, warn: 0 };
+  for (const item of reportItems) summary[item.status]++;
   useDoctorStore.setState({
     isRunning: false, runningCategory: null, lastError: null, startupCheckDone: true,
-    report: { timestamp: 1_720_000_000_000, durationMs: 1200, items: [...items, ...quickItems],
-      summary: { pass: 1, fail: quickItems.length, skip: 2, warn: items.length - 3 } },
+    report: { timestamp: 1_720_000_000_000, durationMs: 1200, items: reportItems, summary },
   });
   useAppStore.setState({ language: 'zh', cloudUIStrings: null, settingsInitialTab: 'doctor' });
   render(<SettingsModal />);
@@ -85,15 +156,27 @@ it('renders every Chinese doctor field without ordinary English words', async ()
     entries.forEach((item: DoctorItem, index) => {
       const row = rows[index];
       const button = row.querySelector('button')!;
-      if (item.suggestion && item.status !== 'fail') fireEvent.click(button);
+      if ((item.suggestion || item.details) && item.status !== 'fail') fireEvent.click(button);
       const [name, message] = Array.from(button.children[1].children, el => el.textContent ?? '');
       checkField(name, item.name, category === 'mcp' && index < 2 ? item.name : undefined);
-      checkField(message, item.message, item.details);
+      const mismatch = item.probeHttpStatus
+        ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
+        : undefined;
+      checkField(message, mismatch ?? item.message, category === 'mcp' ? item.details : undefined);
       if (item.suggestion) checkField(row.children[1].querySelector('div')!.textContent ?? '', item.suggestion);
-      if (item.details) expect(row.querySelector('pre')?.textContent).toBe(item.details);
+      if (item.details) expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? item.details);
     });
     return rows;
   }
+  const networkRows = checkRows('network', networkItems);
+  expect(networkRows[0].querySelector('button')?.textContent).toContain('接口请求失败');
+  expect(networkRows[0].textContent).toContain('请检查接口地址和密钥配置');
+  expect(networkRows[0].querySelector('pre')?.textContent).toContain('Internal Server Error');
+  expect(networkRows[0].textContent).toContain('500');
+  expect(networkRows[6].querySelector('pre')?.textContent).toContain('fetch failed');
+  expect(networkRows[7].querySelector('pre')?.textContent).toContain('bad certificate');
+  expect(networkRows[9].querySelector('pre')?.textContent).toContain('invalid address');
+  expect(networkItems.filter(item => item.probeHttpStatus).map(item => item.probeHttpStatus)).toEqual([401, 403]);
   checkRows('provider_health', quickItems);
   const rows = checkRows('mcp', items);
   expect(rows[0].textContent).toContain('memory-kv已连接 · 5 工具 · 1 资源');

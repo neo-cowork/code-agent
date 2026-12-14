@@ -60,6 +60,18 @@ async function xiaomiItem() {
 }
 
 describe('checkProviderConnectivity (production connection test + local HTTP)', () => {
+  it('keeps the English HTTP failure summary, suggestion and details intact', async () => {
+    probeStatus = 500;
+    config.getSettings.mockReturnValue({ ui: { language: 'en' }, models: { providers: { xiaomi: providerSettings } } });
+    expect(await xiaomiItem()).toMatchObject({
+      status: 'warn',
+      message: 'API error (500): {}',
+      suggestion: 'Check your API endpoint and API key settings',
+      details: 'API_ERROR',
+      fix: { code: 'open-provider-settings' },
+    });
+  });
+
   it('uses the configured xiaomi endpoint and key instead of the default 401 path', async () => {
     vi.stubEnv('XIAOMI_API_KEY', 'test-env-key-must-not-win');
     expect(await xiaomiItem()).toMatchObject({ category: 'network', status: 'pass' });

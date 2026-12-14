@@ -41,6 +41,8 @@ interface DoctorCopy {
   network: {
     noApiKey: string;
     connectFailed: string;
+    summary: (code: string, message: string) => string;
+    suggestion: (code: string, suggestion: string) => string;
     internalError: (message: string) => string;
     checkException: string;
   };
@@ -126,7 +128,25 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     network: {
       noApiKey: '未配置 API Key',
       connectFailed: '连接失败',
-      internalError: (message) => `内部错误: ${message}`,
+      // 这些连接测试消息内含响应正文、服务标识或异常原文，诊断页将原文留在详情。
+      summary: (code, message) => {
+        switch (code) {
+          case 'API_ERROR': return '接口请求失败';
+          case 'UNSUPPORTED_PROVIDER': return '该模型服务不支持连接测试';
+          case 'NETWORK_ERROR': return '网络连接出错';
+          case 'UNKNOWN_ERROR': return '连接失败';
+          default: return message;
+        }
+      },
+      suggestion: (code, suggestion) => {
+        switch (code) {
+          case 'API_ERROR': return '请检查接口地址和密钥配置';
+          case 'NETWORK_ERROR': return '请检查网络连接和代理设置，或确认接口地址正确';
+          case 'TIMEOUT': return '请检查网络连接，访问海外服务可能需要代理';
+          default: return suggestion;
+        }
+      },
+      internalError: () => '内部错误',
       checkException: '检查异常',
     },
     providerHealth: {
@@ -210,6 +230,8 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     network: {
       noApiKey: 'No API key configured',
       connectFailed: 'Connection failed',
+      summary: (_, message) => message,
+      suggestion: (_, suggestion) => suggestion,
       internalError: (message) => `Internal error: ${message}`,
       checkException: 'Check failed unexpectedly',
     },
