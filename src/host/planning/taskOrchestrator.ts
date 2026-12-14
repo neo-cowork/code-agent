@@ -4,6 +4,7 @@
 // 设计：用小模型快速判断任务是否适合并行，不做具体分解
 // 借鉴 KIMI K2.5 的 Critical Steps（关键路径）概念
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { STARTUP_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { quickTask, type QuickModelResult } from '../model/quickModel';
@@ -93,7 +94,7 @@ function truncateForReason(value: string, maxLength = 160): string {
   if (compact.length <= maxLength) {
     return compact;
   }
-  return `${compact.slice(0, maxLength - 3)}...`;
+  return `${truncateForOutbound(compact, maxLength - 3)}...`;
 }
 
 function truncateForLog(value: string, maxLength = PARSE_LOG_PREVIEW_LENGTH): string {

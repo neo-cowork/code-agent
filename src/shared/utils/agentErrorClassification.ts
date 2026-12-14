@@ -170,7 +170,7 @@ export function classifyAgentError(
       return { ...base, category: 'insufficient_balance', httpStatus: explicitStatus ?? 402 };
     }
 
-    // 纯鉴权失败：重试一万次也没用，单独一档，别混进「请重试一次」。
+    // 纯鉴权失败：重试一万次也没用，单独一档，别给出重试建议。
     // 小米 mimo 额度用尽返回的就是 401 "Invalid API Key"（真机 2026-08-01）。
     if (hasAuthSignal) {
       return { ...base, category: 'auth', httpStatus: explicitStatus ?? 401 };

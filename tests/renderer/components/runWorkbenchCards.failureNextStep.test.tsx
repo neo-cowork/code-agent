@@ -98,7 +98,11 @@ describe('failed background row: category reason + matching next step', () => {
       const row = renderRow(failedTask(raw, language), language);
       expect(screen.getByTestId('task-record-next-step').textContent)
         .toBe(t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[category]));
-      if (!(language === 'zh' && raw === FB_2930)) {
+      if (category === 'resource') {
+        expect(row.textContent).toContain(t.backgroundPanel.missingResource.replace('{name}', 'quote-b.xlsx'));
+      } else if (category === 'tool') {
+        expect(row.textContent).toContain(language === 'zh' ? '文件转换失败' : 'File conversion failed');
+      } else if (!(language === 'zh' && raw === FB_2930)) {
         expect(row.textContent).toContain(t.taskPanel.taskBlockedReason[category]);
       }
       cleanup();
@@ -171,7 +175,7 @@ describe('failed background row: collapsed state hides the raw error, the toggle
   it('a short reason that already is the whole message has no toggle', () => {
     renderRow(failedTask('文件读不出来', 'zh'), 'zh');
     expect(screen.getByTestId('task-record-next-step').textContent)
-      .toBe('下一步：处理好上面说的问题后，可以让我再试一次');
+      .toBe('下一步：可以让我换个方式继续，或补充任务要求');
     expect(screen.queryByTestId('task-record-raw-error-toggle')).toBeNull();
   });
 });
@@ -215,4 +219,13 @@ describe('rows outside the failure-message branch', () => {
       cleanup();
     }
   });
+});
+
+it.each(['cancelled', 'failed'] as const)('labels a %s TaskRecord with reason', status => {
+  const row = renderRow(failedTask('文件读不出来', 'zh', { status }), 'zh', record => {
+    if (status === 'cancelled') record.resumeHint = '你停止了这次运行';
+    else expect(record.failed).toBe(true);
+  });
+  expect(row.textContent).toContain(status === 'cancelled' ? '原因：你停止了这次运行' : '原因：文件读不出来');
+  expect(row.textContent).not.toContain('当前动作：');
 });

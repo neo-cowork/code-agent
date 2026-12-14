@@ -404,7 +404,7 @@ const TaskRecordRow = ({
   const waitingApproval = rail.status === 'in_progress' && task.waitingApproval;
   const dependencySummary = dependencySummaryLabel(rail.dependencySummary, t);
   const rw = t.taskStatusPanels.runWorkbench;
-  const detailLabel = task.status === 'blocked'
+  const detailLabel = task.status === 'blocked' || task.status === 'cancelled' || task.failed
     ? rw.reason
     : task.status === 'needs_decision' || task.status === 'user_action'
       ? rw.reason

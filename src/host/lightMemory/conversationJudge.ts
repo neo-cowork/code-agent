@@ -9,6 +9,7 @@
 // outage never drops summaries.
 // ============================================================================
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import * as path from 'path';
 import { memoryTask } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -91,6 +92,11 @@ const JUDGE_PROMPT = `你是会话归档判断器。根据下面这段会话，�
 /**
  * Truncate a string to a max length with an ellipsis.
  */
+function truncateForPrompt(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? truncateForOutbound(trimmed, max).trim() + '...' : trimmed;
+}
+
 function truncate(text: string, max: number): string {
   const trimmed = text.trim();
   return trimmed.length > max ? trimmed.slice(0, max).trim() + '...' : trimmed;
@@ -327,7 +333,7 @@ function buildConversationSnippet(userMessages: string[], lastAssistant?: string
     ...recent.map((msg, i) => `用户消息${i + 1}（${formatJudgeDate(recentTimes[i - offset] ?? Date.now())}）：${msg.trim()}`),
   ];
   if (lastAssistant?.trim()) {
-    lines.push(`助手最后回复：${truncate(lastAssistant, 300)}`);
+    lines.push(`助手最后回复：${truncateForPrompt(lastAssistant, 300)}`);
   }
   return lines.join('\n');
 }
@@ -345,10 +351,12 @@ function buildConversationSnippet(userMessages: string[], lastAssistant?: string
 async function listExistingMemoryFilenames(): Promise<string[]> {
   try {
     const files = await listMemoryFiles();
-    return files
-      .filter((file) => (file.status ?? 'active') === 'active' && file.type !== 'directive')
-      .map((file) => file.filename)
-      .slice(0, SESSION_JUDGE.DURABLE_FACT_SUPERSEDES_LIST_MAX);
+    const filenames: string[] = [];
+    for (const file of files) {
+      if (filenames.length >= SESSION_JUDGE.DURABLE_FACT_SUPERSEDES_LIST_MAX) break;
+      if ((file.status ?? 'active') === 'active' && file.type !== 'directive') filenames.push(file.filename);
+    }
+    return filenames;
   } catch (error) {
     logger.warn('读取记忆文件清单失败，supersedes 将拿不到现有文件清单', {
       error: error instanceof Error ? error.message : String(error),
