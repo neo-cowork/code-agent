@@ -208,6 +208,10 @@ describe('前台已停止时后台行的词跟终态走', () => {
     useTaskStore.setState({ sessionStates: { s1: { status: 'cancelled' } } });
     renderPanelWith(backgroundTask({ status: 'running' }));
     expect(itemLine()).toBe('已停止');
+    fireEvent.click(screen.getByRole('button', { name: '收起后台任务面板' }));
+    const summary = screen.getByTestId('background-session-panel-collapsed');
+    expect(summary.textContent).toBe('1 个已结束后台任务');
+    expect(summary.querySelector('.animate-spin')).toBeNull();
   });
 });
 

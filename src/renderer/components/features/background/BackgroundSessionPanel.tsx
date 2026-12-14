@@ -264,17 +264,6 @@ export const BackgroundSessionPanel: React.FC = () => {
   const [isMinimized, setIsMinimized] = React.useState(true);
   const [now, setNow] = React.useState(() => Date.now());
 
-  // running 条目的计时行每秒走一格；全部终态后停表（面板常驻不该空转定时器）。
-  React.useEffect(() => {
-    if (isMinimized || !backgroundSessions.some((s) => s.status === 'running')) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [isMinimized, backgroundSessions]);
-
-  if (backgroundSessions.length === 0) {
-    return null;
-  }
-
   const rows = backgroundSessions.map(session => ({
     session,
     terminal: resolveBackgroundTerminalKey(session, {
@@ -282,7 +271,19 @@ export const BackgroundSessionPanel: React.FC = () => {
       toolStepOutcome: stepOutcomes[session.sessionId],
     }),
   }));
-  const running = rows.some(({ session }) => session.status === 'running');
+  const running = rows.some(({ terminal }) => terminal === null);
+
+  // running 条目的计时行每秒走一格；全部终态后停表（面板常驻不该空转定时器）。
+  React.useEffect(() => {
+    if (isMinimized || !running) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isMinimized, running]);
+
+  if (backgroundSessions.length === 0) {
+    return null;
+  }
+
   const failed = rows.filter(({ terminal }) => terminal === 'failed-unknown').length;
   const copy = t.backgroundPanel;
   const summary = failed
