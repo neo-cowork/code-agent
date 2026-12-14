@@ -63,7 +63,7 @@ function resign(appPath) {
   const identities = execFileSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
     encoding: 'utf8',
   });
-  const selectedIdentity = identities.includes(`\"${identity}\"`) ? identity : '-';
+  const selectedIdentity = identities.includes(`"${identity}"`) ? identity : '-';
   execFileSync('/usr/bin/codesign', [
     '--force',
     '--deep',

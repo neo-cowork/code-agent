@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 
 export function devBundleDir() {
   // Tauri runs Cargo from src-tauri, even when npm starts at the repo root.
