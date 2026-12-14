@@ -267,4 +267,34 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect(out).toMatchObject({ handled: true, status: 'executed' });
     expect((await runs.get('run-7'))?.status).toBe('waiting');
   });
+
+  it('⑧ 超 24h 的团队启动审批：行作废、停着的 run 收掉（不再每次启动都提醒等确认）；24h 内的照旧留着', async () => {
+    const seedLaunch = (id: string, sessionId: string, requestedAt: number) => approvals.insert({
+      id, kind: 'launch', agentId: null, agentName: null, coordinatorId: null,
+      payload: { id, sessionId, status: 'pending', requestedAt, summary: '准备并行启动 2 个 agent', tasks: [] },
+      submittedAt: requestedAt,
+    });
+    seedSession('s8', '/work/s8');
+    seedSession('s9', '/work/s9');
+    seedLaunch('launch-old', 's8', 1_000);
+    seedLaunch('launch-fresh', 's9', 24 * HOUR);
+    await seedWaitingRun('run-8', 's8');
+    await seedWaitingRun('run-9', 's9');
+
+    hydrateApprovalGatesAtBoot(approvals, 1_000 + 25 * HOUR, {
+      loadSessionMessages: (id) => sessions.getMessages(id),
+      resolveWorkingDirectory: (id) => sessions.getSession(id)?.workingDirectory || null,
+      resolveSessionOriginKind: () => null,
+      durableRunRepository: runs,
+      persistToolMessage,
+    });
+    await flush();
+
+    expect(approvals.getById('launch-old')).toMatchObject({
+      status: 'rejected', feedback: 'Auto-rejected after restart: expired_after_restart_24h',
+    });
+    expect((await runs.get('run-8'))?.status).toBe('cancelled');
+    expect(approvals.getById('launch-fresh')?.status).toBe('pending');
+    expect((await runs.get('run-9'))?.status).toBe('waiting');
+  });
 });
