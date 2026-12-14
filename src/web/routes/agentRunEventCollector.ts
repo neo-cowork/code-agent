@@ -1,6 +1,12 @@
 import type { AgentEvent, Message } from '../../shared/contract';
+import { TOOL_FAILURE_STREAK } from '../../shared/i18n/toolFailureStreak';
+import { toolUserLabel } from '../../shared/utils/toolUserLabel';
+import { resolveSessionTaskResultLocale } from '../../host/services/commandCenter/sessionTaskResultLocale';
+import { createLogger } from '../../host/services/infra/logger';
 import type { CachedToolCall } from '../helpers/sessionCache';
 import { ensureFailedToolResultError } from '../../host/tools/toolResultError';
+
+const logger = createLogger('AgentRunEventCollector');
 
 export type AgentRunContentPart =
   | { type: 'text'; text: string }
@@ -8,7 +14,14 @@ export type AgentRunContentPart =
 
 interface AgentRunEventCollectorDeps {
   sessionId: string;
-  emitToolWarning: (data: { message: string; level: 'warning'; sessionId: string }) => void;
+  emitToolWarning: (data: {
+    code: 'tool_failure_streak';
+    toolName: string;
+    count: number;
+    message: string;
+    level: 'warning';
+    sessionId: string;
+  }) => void;
 }
 
 export class AgentRunEventCollector {
@@ -137,23 +150,28 @@ export class AgentRunEventCollector {
 
   private recordToolCallEnd(data: Extract<AgentEvent, { type: 'tool_call_end' }>['data']): void {
     const callId = data.toolCallId;
-    if (callId) {
-      const toolCall = this.assistantToolCalls.find((candidate) => candidate.id === callId);
-      if (toolCall) {
-        toolCall.result = ensureFailedToolResultError(toolCall.name, {
-          success: !!data.success,
-          output: data.success ? String(data.output || '').substring(0, 200) : undefined,
-          error: data.success ? undefined : data.error,
-          metadata: data.metadata as Record<string, unknown> | undefined,
-        });
-      }
+    const toolCall = callId ? this.assistantToolCalls.find((candidate) => candidate.id === callId) : undefined;
+    if (toolCall) {
+      toolCall.result = ensureFailedToolResultError(toolCall.name, {
+        success: !!data.success,
+        output: data.success ? String(data.output || '').substring(0, 200) : undefined,
+        error: data.success ? undefined : data.error,
+        metadata: data.metadata as Record<string, unknown> | undefined,
+      });
     }
 
     if (!data.success) {
       this.consecutiveToolFailures++;
       if (this.consecutiveToolFailures >= 2) {
+        const toolName = toolCall?.name ?? 'unknown';
+        const count = this.consecutiveToolFailures;
+        const locale = resolveSessionTaskResultLocale();
+        logger.warn('Consecutive tool failures', { toolName, count, error: data.error });
         this.deps.emitToolWarning({
-          message: `工具连续 ${this.consecutiveToolFailures} 次失败: ${data.error || 'unknown'}`,
+          code: 'tool_failure_streak',
+          toolName,
+          count,
+          message: TOOL_FAILURE_STREAK[locale](toolUserLabel(toolName, locale), count),
           level: 'warning',
           sessionId: this.deps.sessionId,
         });
