@@ -52,14 +52,18 @@ const RULE_COMPLETION = /(?:^|规则)\s*(?:算作?|视为|判定为|认定为|�
 // when the model omits a final verdict. Separate guidance lines are untouched.
 const SUCCESSFUL_READ = /(?:已(?:成功)?读取|读取成功|完成汇总)/;
 const SKIPPED_SOURCE = /未连接|默认(?:规则)?[未不]读/;
-const READ_FAILURE = /超时|中断|断开|出错|未能读取|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
+const READ_FAILURE = /超时|中断|断开|出错|读取不到|拒绝|失败|报错|不可用/;
+
+// A negated read or verdict outweighs any positive substring, even for another source.
+const NEGATED_RESULT = /(?:未能?|没有?能?|无法|不能?)\s*(?:成功|完成|读取|读到)/;
 
 function isCompletionAssessment(body: string): boolean {
   const verdict = body.replace(/[。.!！]+$/, '').split(/[，,。；;！!]/).at(-1)?.trim() ?? '';
   const sourceAssessment = SUCCESSFUL_READ.test(body) && SKIPPED_SOURCE.test(body);
   if (!sourceAssessment && !OVERALL_COMPLETION.test(verdict) && !RULE_COMPLETION.test(verdict)) return false;
-  // The original report explicitly distinguishes a missing connection from a failed read.
-  return !READ_FAILURE.test(body.replace(/(?:非|并非|不是)读取失败/g, ''));
+  // The original report rules out a read failure and describes intentional skips.
+  const evidence = body.replace(/(?:非|并非|不是)读取失败|默认(?:规则)?[未不]读取?/g, '');
+  return !READ_FAILURE.test(evidence) && !NEGATED_RESULT.test(evidence);
 }
 
 export function cleanCronSummary(text: string): string {

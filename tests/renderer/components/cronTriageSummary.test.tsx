@@ -59,12 +59,19 @@ it('keeps the report in stored detail, new digests and tagged sessions', () => {
   expect(screen.getByTestId('cron-run-summary').textContent).not.toContain('outcome');
 });
 
-it('keeps the only connected calendar failure reason and the incomplete verdict', () => {
-  const reason = '未读取：已连接的日历请求超时。';
+it.each([
+  '未读取：已连接的日历请求超时。',
+  '日历没有读取成功，提醒事项未连接。',
+  '邮箱已读取，提醒事项未连接，本次任务未完成。',
+  '邮箱已读取，日历未能成功读取，提醒事项未连接。',
+  '日历读取未成功，提醒事项未连接，邮箱已读取。',
+  '日历没有完成汇总，提醒事项未连接。',
+])('keeps the only failure reason and the incomplete verdict for %s', (reason) => {
   const summary = `urgency: fyi\r\n  OUTCOME判定 : ${reason}\r\noutcome: not_done`;
   const source = `[cron_summary]${summary}[/cron_summary]`;
   const digest = parseCronRunDigest(source);
   expect(digest.notDone).toBe(true);
+  expect.soft(readCronDigestReason({ summary })).toBe(reason);
   expect(readCronDigestReason(digest)).toBe(reason);
   renderRun(digest, source);
   render(<CronReviewDigest digest={{ artifactCount: 0, summaryLine: summary, notDone: true }} />);
