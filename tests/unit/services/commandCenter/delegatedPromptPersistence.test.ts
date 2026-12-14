@@ -24,6 +24,7 @@ import { buildTranscriptReplay } from '../../../../src/host/telemetry/replay/tra
 import { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
 import { DELEGATED_SCAFFOLDING_MARKERS } from '../../../utils/delegatedScaffoldingMarkers';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../src/host/permissions/modes';
+import { bindToolGrantDatabase } from '../../../../src/host/permissions/toolGrantStore';
 import { taskOutputDirectoryForShell } from '../../../../src/host/permissions/taskOutputDirectory';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
@@ -205,7 +206,7 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(requests.join('\n')).toContain(marker);
     }
   });
-  it.each(['deny', 'timeout', 'allow'] as const)('delegated fetch receipt: %s', async (scenario) => {
+  it.each(['deny', 'timeout', 'allow', 'prior execution'] as const)('delegated fetch receipt: %s', async (scenario) => {
     vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
     const workspace = path.join(root, 'workspace');
     mkdirSync(workspace);
@@ -214,6 +215,7 @@ describe('delegate_task persists only the drafted plan as the background run use
     registry.register(bashModule.schema, async () => bashModule);
     setProtocolToolRegistryPort(registry);
     setBrowserWindowInteractionProbe(() => true);
+    bindToolGrantDatabase(db, true);
     getPermissionModeManager().setSessionMode('chat-session', 'default', true);
     const manager = getTaskManager();
     const launch = vi.spyOn(manager, 'startBackgroundTask');
@@ -224,11 +226,13 @@ describe('delegate_task persists only the drafted plan as the background run use
     const inference = vi.mocked(ModelRouter.prototype.inference);
     inference.mockImplementationOnce(async () => ({
       type: 'tool_use',
-      toolCalls: [{ id: 'fetch-page', name: 'Bash', arguments: { command: 'curl -f http://127.0.0.1:1 -o page.html' } }],
+      toolCalls: [
+        ...(scenario === 'prior execution' ? [{ id: 'check-folder', name: 'Bash', arguments: { command: 'ls -la', description: 'Check the task folder' } }] : []),
+        { id: 'fetch-page', name: 'Bash', arguments: { command: 'curl -f http://127.0.0.1:1 -o page.html', description: 'Fetch page' } },
+      ],
       finishReason: 'tool_calls',
       usage: { inputTokens: 10, outputTokens: 1 },
     }));
-    if (scenario === 'timeout') inference.mockRejectedValueOnce(new Error('Provider API first-byte timeout (30000ms)'));
     try {
       const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
       const ctx = {
@@ -242,15 +246,23 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(result.ok).toBe(true);
       await vi.waitFor(() => expect(manager.listPendingPermissionRequests()).toHaveLength(1), { timeout: 5000 });
       const [request] = manager.listPendingPermissionRequests();
+      const timeout = scenario === 'timeout' || scenario === 'prior execution';
+      const beforeDecision = inference.mock.calls.length;
+      if (timeout) inference.mockRejectedValueOnce(new Error('Provider API first-byte timeout (30000ms)'));
       expect(manager.handlePermissionResponse('chat-session', request.id, scenario === 'allow' ? 'allow' : 'deny')).toBe('delivered');
       expect(launch).toHaveBeenCalledTimes(1);
       await launch.mock.results[0].value;
       const [task] = getSessionCommandCenter().list('chat-session');
       await vi.waitFor(() => expect(messageRowExists(`session-task-result-${task.id}`)).toBe(true));
-      const end = events.find(event => event.type === 'tool_call_end');
+      const ends = events.filter(event => event.type === 'tool_call_end');
+      if (scenario === 'prior execution') {
+        expect(ends[0].data).toMatchObject({ toolCallId: 'check-folder', success: true, metadata: { executionStarted: true } });
+      }
+      const end = ends.at(-1);
       expect(end?.data).toMatchObject({ toolCallId: 'fetch-page', success: false, metadata: scenario === 'allow'
         ? { executionStarted: true } : { executionStarted: false, denialSource: 'user' } });
       expect(inference.mock.calls.length).toBeGreaterThan(1);
+      if (timeout) expect(JSON.stringify(inference.mock.calls[beforeDecision][0])).toContain('Permission denied by user');
       expect(request.parentToolUseId).toBe('fetch-page');
       expect(request.backgroundTask?.id).toBe(task.id);
       expect(task.status).toBe(scenario === 'allow' ? 'failed' : 'cancelled');
@@ -263,10 +275,12 @@ describe('delegate_task persists only the drafted plan as the background run use
         expect(saved?.content).not.toMatch(/first-byte timeout/i);
         expect(notes).toHaveLength(1);
         expect(notes[0].content).toMatch(/拒绝|declined/i);
+        if (scenario === 'prior execution') expect(notes[0].content).toMatch(/拒绝了这条命令。它未执行，也未创建文件|declined this command.*by this step/i);
         if (scenario === 'timeout') expect(notes[0].content).toMatch(/未执行.*未创建|did not run.*no file was created/i);
       }
     } finally {
       unsubscribe();
+      bindToolGrantDatabase(null, true);
       resetPermissionModeManager();
       setBrowserWindowInteractionProbe(null);
     }
