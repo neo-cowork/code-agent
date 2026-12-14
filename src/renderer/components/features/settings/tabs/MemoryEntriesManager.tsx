@@ -1,3 +1,4 @@
+import { isJournalFile } from '../../../../utils/memoryJournal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -200,7 +201,7 @@ export const MemoryEntriesManager: React.FC<{
 }> = ({ onChanged, entriesRefreshKey = 0 }) => {
   const { t, language } = useI18n();
   const memoryText = t.settings.memory;
-  const [result, setResult] = useState<MemoryEntryListResult | null>(null);
+  const [entries, setEntries] = useState<MemoryEntry[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [draft, setDraft] = useState<MemoryEntryDraft | null>(null);
   // 草稿是否有未保存的用户编辑（rework r1 ②）：同条目后台刷新不得静默覆盖
@@ -224,7 +225,7 @@ export const MemoryEntriesManager: React.FC<{
   const [sourceSessionProbe, setSourceSessionProbe] = useState<'exists' | 'missing' | 'probe-failed' | 'checking' | null>(null);
   const [openingSourceSession, setOpeningSourceSession] = useState(false);
 
-  const entries = result?.entries ?? [];
+  const fileCount = entries.filter((entry) => entry.source.sourceOfTruth === 'light_file').length;
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedEntryId) ?? null,
     [entries, selectedEntryId],
@@ -252,13 +253,14 @@ export const MemoryEntriesManager: React.FC<{
     setBusy((current) => current || 'load');
     const response = await invokeMemoryEntryCommand<MemoryEntryListResult>({ action: 'memoryEntries' });
     if (response.success && response.data) {
-      setResult(response.data);
+      const visible = response.data.entries.filter((entry) => !isJournalFile(entry.source.filePath));
+      setEntries(visible);
       setSelectedCandidateIds((current) => new Set(
-        Array.from(current).filter((id) => response.data?.entries.some((entry) => entry.id === id && entry.status === 'candidate')),
+        Array.from(current).filter((id) => visible.some((entry) => entry.id === id && entry.status === 'candidate')),
       ));
       setSelectedEntryId((current) => {
-        if (current && response.data?.entries.some((entry) => entry.id === current)) return current;
-        return response.data?.entries.find((entry) => entry.status !== 'archived')?.id ?? null;
+        if (current && visible.some((entry) => entry.id === current)) return current;
+        return visible.find((entry) => entry.status !== 'archived')?.id ?? null;
       });
     } else {
       setMessage({ type: 'error', text: response.error || memoryText.entries.loadFailed });
@@ -490,7 +492,7 @@ export const MemoryEntriesManager: React.FC<{
       <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
         <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
           {[
-            [memoryText.entries.stats.total, String(entries.length), memoryText.entries.stats.totalCaption.replace('{files}', String(result?.sourceCounts.light_file ?? 0)).replace('{db}', String(result?.sourceCounts.db_memory ?? 0))],
+            [memoryText.entries.stats.total, String(entries.length), memoryText.entries.stats.totalCaption.replace('{files}', String(fileCount)).replace('{db}', String(entries.length - fileCount))],
             [memoryText.entries.stats.currentMatched, String(rows.length), memoryText.entries.stats.filteredCaption],
             [memoryText.entries.stats.active, String(entries.filter((entry) => entry.status === 'active').length), memoryText.entries.stats.activeCaption],
             [memoryText.entries.stats.governance, String(entries.filter((entry) => entry.status === 'candidate' || entry.status === 'stale').length), memoryText.entries.stats.governanceCaption],
