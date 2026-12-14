@@ -85,13 +85,62 @@ function returnsCut(declaration: ts.Declaration): boolean {
   }
   if (!fn.body) return false;
 
+  // A cut stored in a local (or parameter) and then returned is still a cut.
+  // Nested functions stay invisible, matching the direct-return walk.
+  type Binding = { name: string; cut: boolean };
+  const scopes: Binding[][] = [[]];
+  for (const param of fn.parameters) {
+    if (ts.isIdentifier(param.name)) scopes[0].push({ name: param.name.text, cut: false });
+  }
+  const lookup = (name: string): Binding | undefined => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const scope = scopes[i];
+      for (let j = scope.length - 1; j >= 0; j--) {
+        if (scope[j].name === name) return scope[j];
+      }
+    }
+    return undefined;
+  };
   const containsCut = (node: ts.Node): boolean =>
     (ts.isCallExpression(node) && node.arguments.length === 2 && isSliceFromZero(node)) ||
-    (!ts.isFunctionLike(node) && !!ts.forEachChild(node, containsCut));
-  const hasCutReturn = (node: ts.Node): boolean => ts.isReturnStatement(node)
-    ? !!node.expression && containsCut(node.expression)
-    : !ts.isFunctionLike(node) && !!ts.forEachChild(node, hasCutReturn);
-  return ts.isBlock(fn.body) ? hasCutReturn(fn.body) : containsCut(fn.body);
+    (ts.isIdentifier(node) && lookup(node.text)?.cut === true) ||
+    (!ts.isFunctionLike(node) && ts.forEachChild(node, containsCut) === true);
+  if (!ts.isBlock(fn.body)) return containsCut(fn.body);
+
+  let found = false;
+  const walk = (node: ts.Node): void => {
+    if (found || ts.isFunctionLike(node)) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      scopes[scopes.length - 1].push({
+        name: node.name.text,
+        cut: !!node.initializer && containsCut(node.initializer),
+      });
+      return;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(node.left)) {
+      const binding = lookup(node.left.text);
+      if (binding && containsCut(node.right)) binding.cut = true;
+      walk(node.right);
+      return;
+    }
+    if (ts.isReturnStatement(node)) {
+      found = !!node.expression && containsCut(node.expression);
+      return;
+    }
+    const opensScope = node !== fn.body && (ts.isBlock(node) || ts.isForStatement(node)
+      || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isCatchClause(node)
+      || ts.isSwitchStatement(node));
+    if (opensScope) {
+      scopes.push([]);
+      ts.forEachChild(node, walk);
+      scopes.pop();
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(fn.body, walk);
+  return found;
 }
 
 function exportedCuts(file: string, text: string): Set<string> {
@@ -201,6 +250,33 @@ function hitsInFile(
     writes.set(symbol, previous);
   }
 
+  // Writes to a named property are visible to a later read of that same property.
+  // `.content` stays on the object itself: a chat request can hold the message
+  // while its content is replaced before send. Other names follow the read.
+  const propertyWrites = new Map<ts.Symbol, Map<string, ts.BinaryExpression[]>>();
+  const notePropertyWrite = (receiver: ts.Expression, name: string, assignment: ts.BinaryExpression) => {
+    if (!ts.isIdentifier(receiver)) return;
+    const symbol = checker.getSymbolAtLocation(receiver);
+    if (!symbol) return;
+    let byName = propertyWrites.get(symbol);
+    if (!byName) {
+      byName = new Map();
+      propertyWrites.set(symbol, byName);
+    }
+    const list = byName.get(name) ?? [];
+    list.push(assignment);
+    byName.set(name, list);
+  };
+  for (const assignment of assignments) {
+    const target = assignment.left;
+    if (ts.isPropertyAccessExpression(target)) {
+      notePropertyWrite(target.expression, target.name.text, assignment);
+    } else if (ts.isElementAccessExpression(target) && target.argumentExpression
+      && ts.isStringLiteral(target.argumentExpression)) {
+      notePropertyWrite(target.expression, target.argumentExpression.text, assignment);
+    }
+  }
+
   const cuts = new Map<ts.CallExpression, CutHit['kind']>();
   // Preserve the existing interpolation check, including prompt builders elsewhere in this file.
   const collectInterpolation = (node: ts.Node) => {
@@ -211,15 +287,22 @@ function hitsInFile(
 
   for (const call of outboundCalls) {
     const sendPosition = call.getStart(sourceFile);
-    const visited = new Set<ts.Node>();
-    const traceArgument = (node: ts.Node) => {
-      if (visited.has(node) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
-      visited.add(node);
+    const visited = new Map<ts.Node, Set<string>>();
+    const traceArgument = (node: ts.Node, sought?: { name: string; readPos: number }) => {
+      const mark = sought ? `${sought.name}@${sought.readPos}` : '';
+      const seen = visited.get(node);
+      if (seen?.has(mark) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
+      if (seen) seen.add(mark);
+      else visited.set(node, new Set([mark]));
       if (ts.isCallExpression(node) && isCut(node) && !cuts.has(node)) {
         cuts.set(node, 'outboundArguments');
       }
-      if (ts.isPropertyAccessExpression(node)) {
-        traceArgument(node.expression);
+      const propertyName = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isElementAccessExpression(node) && node.argumentExpression
+          && ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text
+          : undefined;
+      if (propertyName !== undefined && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
+        traceArgument(node.expression, { name: propertyName, readPos: node.pos });
         return;
       }
       const symbol = ts.isShorthandPropertyAssignment(node)
@@ -228,17 +311,26 @@ function hitsInFile(
       if (symbol) {
         const declaration = symbol.valueDeclaration;
         if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
-          traceArgument(declaration.initializer);
+          const initializer = declaration.initializer;
+          traceArgument(initializer, sought && ts.isIdentifier(initializer) ? sought : undefined);
         }
         for (const write of writes.get(symbol) ?? []) {
           // A request built earlier can still hold the message object when its content changes.
           const cutoff = ts.isIdentifier(write.left) ? node.pos : sendPosition;
-          if (write.end <= cutoff) traceArgument(write.right);
+          if (write.end <= cutoff) {
+            traceArgument(write.right, sought && ts.isIdentifier(write.left) && ts.isIdentifier(write.right)
+              ? sought : undefined);
+          }
+        }
+        if (sought) {
+          for (const write of propertyWrites.get(symbol)?.get(sought.name) ?? []) {
+            if (write.end <= sought.readPos) traceArgument(write.right);
+          }
         }
       }
-      ts.forEachChild(node, traceArgument);
+      ts.forEachChild(node, (child) => traceArgument(child));
     };
-    call.arguments.forEach(traceArgument);
+    call.arguments.forEach((argument) => traceArgument(argument));
   }
 
   const relative = path.relative(repoRoot, file).split(path.sep).join('/');
@@ -378,6 +470,53 @@ describe('outbound cut-then-send gate', () => {
     ]);
     expect(hitsInFile(file, sources.get(file)!, tasks, importResolver(name => sources.get(name)))).toEqual([
       { file: 'src/host/helperFixture.ts', line: 2, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('reports a helper that returns a cut stored in a local', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'function pass(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return text;',
+      '}',
+      'function assigned(text: string) {',
+      '  let cut = text;',
+      '  cut = text.substring(0, 15);',
+      '  return cut;',
+      '}',
+      'quickTask(clip(input));',
+      'quickTask(pass(input));',
+      'memoryTask(assigned(input));',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 14, kind: 'outboundArguments' },
+      { file: 'src/host/helperFixture.ts', line: 16, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a cut written to a property other than content', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const request = { prompt: "" };',
+      'request.prompt = clip(input);',
+      'const view = request;',
+      'quickTask(view.prompt);',
+      'const bag = { note: "" };',
+      'bag["note"] = input.substring(0, 12);',
+      'memoryTask(bag["note"]);',
+      'const early = request.title;',
+      'request.title = input.slice(0, 8);',
+      'quickTask(early);',
+      'request.note = clip(input);',
+      'quickTask(request.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 3, kind: 'outboundArguments' },
+      { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
     ]);
   });
 
