@@ -717,7 +717,7 @@ export const zh = {
       model: 'AI 模型这一侧出了问题',
       logic: '任务本身的前提条件不满足',
       handback: '子助手结束了，等主助手核实后接着做',
-      unknown: '遇到了没能自动处理的障碍',
+      unknown: '没有收到可读的失败原因',
     },
     taskDependencySummaryWaiting: '{count} 项等待前置',
     taskDependencySummaryUnlocking: { one: '{count} 项解锁后续', other: '{count} 项解锁后续' },

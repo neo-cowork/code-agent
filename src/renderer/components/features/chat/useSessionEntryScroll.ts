@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { PreMountEntryWheel, WHEEL_LINE_PX } from './preMountEntryWheel';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import type { TraceTurn } from '@shared/contract/trace';
 import { readToastReserve, subscribeToastReserveChange } from '../../toastReserve';
@@ -346,9 +347,6 @@ interface SessionEntryScrollState {
   deferredScrollPx: number;
 }
 
-// 按行计量的滚轮（deltaMode=LINE）每行折算的像素。
-const WHEEL_LINE_PX = 16;
-
 export interface SessionEntryScroll {
   noteRange: () => void;
   /** 入场结算收敛前为 true，调用方据此隐藏列表。 */
@@ -426,6 +424,14 @@ export function useSessionEntryScroll({
     entry.deferredScrollPx = 0;
   }
   const currentEntry = entryRef.current;
+  const wheel = useContext(PreMountEntryWheel);
+  const hasTurns = turns.length > 0;
+  // Consume only on commit so a discarded render cannot lose the input.
+  useLayoutEffect(() => {
+    if (!hasTurns || wheel?.sessionId !== sessionId) return;
+    currentEntry.deferredScrollPx += wheel.pixels;
+    wheel.pixels = 0;
+  }, [currentEntry, hasTurns, sessionId, wheel]);
   if (turns.length === 0) {
     currentEntry.pending = false;
     currentEntry.resetBottom = false;
