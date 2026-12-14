@@ -96,7 +96,7 @@ vi.mock('../../../src/renderer/services/projectClient', () => ({
   deleteProject: vi.fn(),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { invoke: vi.fn(async () => ({})), invokeDomain: mocks.invokeDomain },
+  default: { invoke: vi.fn(async () => ({})), invokeDomain: mocks.invokeDomain, on: () => () => undefined },
 }));
 vi.mock('../../../src/renderer/utils/platform', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../src/renderer/utils/platform')>(),
