@@ -73,7 +73,7 @@ function delta(index: number, skipSeq = false): void {
 // frames. zh10 rendered "53. Prepare Gather a few fun facts…": the reloaded body ended in " Prepare".
 function hostSnapshot(): StreamRecoverySnapshot {
   return {
-    sessionId: SESSION_ID, runId: 'run-zh10', turnId: TURN_ID, content: hostText + lead, toolCalls: [],
+    sessionId: SESSION_ID, runId: 'run-zh10', turnId: TURN_ID, content: hostText + lead, reasoning: '', toolCalls: [],
     estimatedTokens: 0, timestamp: Date.now(), isFinal: false, streamStatus: 'incomplete',
     stableForExecution: false, incompleteToolCallIds: [],
   };
