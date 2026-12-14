@@ -198,10 +198,19 @@ for (const skeletonVisible of [false, true]) {
       await route.continue();
     });
     await observeNextWheel(page);
-    await page.locator(`[data-session-id="${id}"]`).first().click();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    if (skeletonVisible) await expect(page.getByTestId('session-switch-skeleton')).toBeVisible();
-    await page.mouse.wheel(0, -WHEEL_UP_PX);
+    const row = page.locator(`[data-session-id="${id}"]`).first();
+    const moveToChat = () => page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    if (skeletonVisible) {
+      await row.click();
+      await moveToChat();
+      await expect(page.getByTestId('session-switch-skeleton')).toBeVisible();
+      await page.mouse.wheel(0, -WHEEL_UP_PX);
+    } else {
+      // Queue the inputs in order without spending the 150 ms window on round trips.
+      await row.hover();
+      await page.mouse.down();
+      await Promise.all([page.mouse.up(), moveToChat(), page.mouse.wheel(0, -WHEEL_UP_PX)]);
+    }
     const dispatch = await readDispatch(page);
     console.log(prefix, dispatch);
     expect(dispatch.scrollerAtDispatch).toBeNull();
