@@ -2,6 +2,7 @@
 // Jev browser host adapter — Playwright-backed page + test fake seam
 // ============================================================================
 
+import type { Request } from 'playwright';
 import type { BrowserArtifactSummary, BrowserTargetRef } from '../../../services/infra/browser/types';
 import type { JevCapturedSnapshot } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { BrowserTargetRefError } from '../../../services/infra/browser/types';
@@ -18,7 +19,7 @@ export interface JevBrowserHost {
   navigate(url: string): Promise<void>;
   currentUrl(): string;
   capture(): Promise<JevCapturedSnapshot>;
-  clickTargetRef(targetRef: BrowserTargetRef): Promise<void>;
+  clickTargetRef(targetRef: BrowserTargetRef): Promise<void | 'navigated'>;
   typeTargetRef(targetRef: BrowserTargetRef, text: string): Promise<void>;
   scroll(direction: 'up' | 'down'): Promise<void>;
   pressEnter(): Promise<void>;
@@ -97,7 +98,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
     clickTargetRef: async (targetRef) => {
       // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
       // inner click must not be recorded as ok in recent_steps.
-      await withHostTrace(service, 'click', { targetRef }, async () => {
+      return withHostTrace(service, 'click', { targetRef }, async () => {
         const page = service.getActiveTab()?.page;
         const canTrackNav = Boolean(
           page
@@ -106,6 +107,16 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           && typeof page.mainFrame === 'function',
         );
         let navigated = false;
+        let navigationRequested = false;
+        const onRequest = (request: Request) => {
+          if (!request.isNavigationRequest()) return;
+          try {
+            if (request.frame() === page?.mainFrame()) navigationRequested = true;
+          } catch {
+            // Playwright may not have a frame yet. Require a commit in that case.
+            navigationRequested = true;
+          }
+        };
         let resolveNav: (() => void) | null = null;
         const navPromise = new Promise<void>((resolve) => {
           resolveNav = resolve;
@@ -117,7 +128,10 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           }
         };
         const urlBefore = canTrackNav && page ? page.url() : null;
-        if (canTrackNav && page) page.on('framenavigated', onFrameNavigated);
+        if (canTrackNav && page) {
+          page.on('request', onRequest);
+          page.on('framenavigated', onFrameNavigated);
+        }
         try {
           await raceWithTimeout(service.clickTargetRef(targetRef), INNER_ACTION_TIMEOUT_MS);
           if (canTrackNav && page) {
@@ -135,13 +149,22 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
                 if (graceTimer !== undefined) clearTimeout(graceTimer);
               }
             }
+            // A slow POST can still be awaiting its redirect when the grace
+            // window ends. The old document already satisfies DOMContentLoaded.
+            if (navigationRequested && !navigated) {
+              await raceWithTimeout(navPromise, INNER_ACTION_TIMEOUT_MS);
+            }
             if (navigated || page.url() !== urlBefore) {
               // Wait for the committed navigation's DOM to parse before post-step capture; let timeouts fail closed.
               await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
+              return 'navigated' as const;
             }
           }
         } finally {
-          if (canTrackNav && page) page.off('framenavigated', onFrameNavigated);
+          if (canTrackNav && page) {
+            page.off('request', onRequest);
+            page.off('framenavigated', onFrameNavigated);
+          }
         }
       });
     },

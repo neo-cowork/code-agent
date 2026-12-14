@@ -29,6 +29,7 @@ import {
   type JevCapturedSnapshot,
   type PreparedJevSnapshot,
 } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
+import { MissingBrowserTargetRefError } from '../../../services/infra/browser/targetRefRegistry';
 import type { ToolContext, ToolExecutionResult } from '../../../tools/types';
 import type { Logger } from '../../../protocol/tools';
 import { createLogger } from '../../../services/infra/logger';
@@ -364,6 +365,8 @@ async function runJevBrowserStepLoop(
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
   let truncatedWithoutScroll = 0;
   let incompatibleRetryUsed = false;
+  let navigatedTab: string | undefined;
+  let refreshedFill = false;
   let carriedSnapshot: JevCapturedSnapshot | undefined;
   let carriedPrepared: PreparedJevSnapshot | undefined;
 
@@ -629,10 +632,14 @@ async function runJevBrowserStepLoop(
       }
     }
 
+    const previousNavigation = navigatedTab;
+    navigatedTab = undefined;
     let opResult = 'ok';
     try {
       if (applied.operation === 'click' && target) {
-        await deps.host.clickTargetRef(target.targetRef);
+        if (await deps.host.clickTargetRef(target.targetRef) === 'navigated') {
+          navigatedTab = target.targetRef.tabId;
+        }
       } else if (applied.operation === 'type' && target) {
         const value = await generateTypeValue(
           task,
@@ -657,7 +664,15 @@ async function runJevBrowserStepLoop(
       }
     } catch (error) {
       if (isStaleTargetRefError(error)) {
-        // 与基线对齐：不按 name 重绑（重名控件会误点别的元素），stale 直接交回主模型重选。
+        // A surface observation can replace the registry after navigation.
+        // Re-enter every guard with fresh candidates, never replay by name.
+        if (!refreshedFill && applied.operation === 'type' && target && previousNavigation
+          && previousNavigation === target.targetRef.tabId && error instanceof MissingBrowserTargetRefError
+          && error.refId === target.targetRef.refId && error.snapshotId === captured.snapshot.snapshotId) {
+          refreshedFill = true;
+          logDecision('browser jev refresh before fill', { refId: error.refId });
+          continue;
+        }
         return finish('fallback', 'stale_target: 目标已失效，请重新观察页面');
       } else if (MUTATING_OPERATIONS.has(applied.operation)) {
         // 超时/异常不代表动作未送达（如点击已提交支付但 Promise 超时）。
