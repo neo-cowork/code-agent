@@ -894,7 +894,7 @@ export class SessionCommandCenter {
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({
-      status: 'completed', leftoverPaths: pendingDraftLeftovers(task, leftoverPaths, checkDelete),
+      status: 'completed', leftoverPaths: pendingDraftLeftovers(task, leftoverPaths, checkDelete && status !== 'failed'),
     });
     if (settlement.leftoverPaths) {
       status = 'failed';

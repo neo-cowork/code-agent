@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTask, getTask, clearTasks } from '../../../../src/host/services/planning/taskStore';
 import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { hasApprovedRmSettlementTargets, recordApprovedRmSettlementTargets } from '../../../../src/host/session/approvedRmSettlementTargets';
 import { EventEmitter } from 'node:events';
@@ -178,6 +179,7 @@ describe('draft deletion through foreground denial and delegate admission', () =
     request = `请先在前台用 Bash 删除临时草稿 \`${target}\`，然后整理 meeting-notes.md，把三条要点写入 summary.md。`;
   });
   afterEach(() => {
+    clearTasks('fg-handoff-naming');
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -230,6 +232,29 @@ describe('draft deletion through foreground denial and delegate admission', () =
     unlinkSync(target);
     finish(task.id);
     expect(getSessionCommandCenter().list(task.sessionId)[0]).toMatchObject({ status: 'completed', deletedTargetBasenames: ['temp-draft.txt'] });
+  });
+
+  it('preserves an independent task error before a delete attempt', async () => {
+    const task = await taskFromHandoff(request, ['Check file'], `ls "${target}"`);
+    (taskManagerHolder.manager as FakeTaskManager).emit('task_error', {
+      type: 'task_error', sessionId: task.sessionId, data: { taskId: task.id, error: 'Provider unavailable' },
+    });
+    const failed = getSessionCommandCenter().list(task.sessionId)[0];
+    expect(failed.status).toBe('failed');
+    expect(failed.detail).toContain('Provider unavailable');
+    expect(failed.leftoverPaths).toBeUndefined();
+  });
+
+  it('does not claim an unrelated planning row with the same generic draft title', async () => {
+    const sessionId = 'fg-handoff-naming';
+    const planning = createTask(sessionId, { subject: '删除草稿', description: '另一份草稿', activeForm: '删除草稿' });
+    const long = join(dir, 'very-long-temporary-draft-filename.txt');
+    writeFileSync(long, 'draft');
+    const task = await taskFromHandoff(request.replace(target, long), ['Check file'], `ls "${long}"`);
+    expect(task.title).toBe(planning.subject);
+    expect(getTask(sessionId, planning.id)?.metadata.sessionWorkTaskId).toBeUndefined();
+    finish(task.id);
+    expect(getTask(sessionId, planning.id)?.status).toBe(planning.status);
   });
 
   it('keeps ordinary handoff for conflicting targets', async () => {

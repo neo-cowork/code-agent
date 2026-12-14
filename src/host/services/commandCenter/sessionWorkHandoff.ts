@@ -119,6 +119,8 @@ function planningTaskBelongsToHandoff(task: SessionTask, handoff: SessionWorkHan
   const bound = task.metadata.sessionWorkTaskId;
   if (typeof bound === 'string' && bound.length > 0 && bound !== handoff.id) return false;
   if (bound === handoff.id) return true;
+  // Host deletion titles are display-only. Even a full basename can belong to another folder.
+  if (handoff.pendingDraftPath) return false;
   if (titlesMatch(task.subject, handoff.title)) return true;
   return sameDeliverable(
     fingerprint(task.subject, task.description),
