@@ -7,6 +7,8 @@
 //   - Web 模式：回落浏览器 Notification API（best-effort，无权限/headless 时静默）。
 // ============================================================================
 
+import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
+import { isNativeWindowFocused } from '../services/tauriPluginFacade';
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -239,13 +241,36 @@ type PostFlags = {
   openLabel?: string;
 };
 
+// WKWebView can retain DOM focus after another app becomes active.
+async function readWindowFocus(): Promise<boolean | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const focused = await Promise.race([
+      isNativeWindowFocused(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), OS_NOTIFICATION_TIMEOUTS.FOCUS_READ_MS);
+      }),
+    ]);
+    if (typeof focused === 'boolean') return focused;
+    console.warn('[osNotification] Window focus unavailable or timed out, using DOM focus');
+  } catch (error) {
+    console.warn('[osNotification] Window focus read failed, using DOM focus', error);
+  } finally {
+    clearTimeout(timer);
+  }
+  return undefined;
+}
+
 async function postOsNotificationInner(
   opts: { title: string; body: string },
   flags: PostFlags,
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
   const urgent = flags.urgent === true;
-  const hasFocus = typeof document !== 'undefined' && document.hasFocus();
+  const nativeFocus = !urgent && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
+    ? await readWindowFocus()
+    : undefined;
+  const hasFocus = nativeFocus ?? (typeof document !== 'undefined' && document.hasFocus());
   const visible = typeof document !== 'undefined' && !document.hidden;
   // urgent 跳过普通焦点门：失败、等输入都不能因为 app 聚焦而错过。
   if (!urgent && shouldSuppressOsNotification(hasFocus, visible)) {
