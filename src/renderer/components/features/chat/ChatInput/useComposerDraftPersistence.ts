@@ -162,7 +162,12 @@ export function useComposerDraftPersistence(args: {
     if (suspend) {
       // The box now shows a queued message. Flush the idle draft that was already
       // scheduled, and don't replace it with the queued body.
-      if (!wasSuspendedRef.current) writer.flushPending();
+      if (!wasSuspendedRef.current) {
+        writer.flushPending();
+        // The committed idle draft is now the one the notice will offer after editing.
+        // Keep an in-memory fallback only if the storage write failed.
+        if (!unclaimedStoredRef.current) unclaimedSnapshotRef.current = null;
+      }
       wasSuspendedRef.current = true;
       if (prevKeyRef.current !== key) {
         prevKeyRef.current = key;
@@ -229,11 +234,16 @@ export function useComposerDraftPersistence(args: {
       writer.cancel();
       return;
     }
-    if (unclaimedStoredRef.current === 'failed-send') {
-      // The failed text is back in the box. A subsequent clear can now remove it.
-      unclaimedStoredRef.current = false;
-    } else if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
-      unclaimedSnapshotRef.current = readComposerDraftEntry(key);
+    if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
+      const entry = readComposerDraftEntry(key);
+      // A failed goal can leave the box empty. Only a refill of the failed draft
+      // itself claims it. Unrelated typing still needs the original snapshot.
+      const rollback = unclaimedStoredRef.current === 'failed-send'
+        && entry?.text === value
+        && entry.attachments.length === attachments.length
+        && entry.attachments.every((attachment, index) => attachment.id === attachments[index].id);
+      if (rollback) unclaimedStoredRef.current = false;
+      else unclaimedSnapshotRef.current = entry;
     }
     writer.schedule(
       key,

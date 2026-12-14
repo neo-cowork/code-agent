@@ -986,6 +986,44 @@ describe('composer draft v2 attachments', () => {
     expect(result.current.notice?.preview).toBe('Meet at the South Gate on Saturday.');
   });
 
+  it.each([0, 500])('keeps an unrefilled failed goal after stray input and a %i ms pause', async (pause) => {
+    const goal = '/goal Plan our book club meeting';
+    const { result, rerender } = renderHook((value: string) => useComposerDraftPersistence({
+      sessionId: SESSION_A, sessionless: false, value, setValue: () => undefined,
+    }), { initialProps: goal });
+    act(() => { result.current.noteOptimisticClear(); });
+    rerender('');
+    act(() => { result.current.noteSendSettled('failure'); });
+    expect(result.current.notice?.text).toBe(goal);
+    rerender('x');
+    await act(async () => { await vi.advanceTimersByTimeAsync(pause); });
+    if (pause) expect(readComposerDraft(KEY_A)).toBe('x');
+    rerender('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    expect(readComposerDraft(KEY_A)).toBe(goal);
+    expect(result.current.notice?.text).toBe(goal);
+  });
+
+  it.each([0, 500])('puts back the previewed replacement after queued editing at %i ms', async (pause) => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Earlier invitation' }));
+    const replacement = 'Meet at the station.';
+    const setValue = vi.fn();
+    const { result, rerender } = renderHook(({ value, suspend }) => useComposerDraftPersistence({
+      sessionId: SESSION_A, sessionless: false, value, setValue, suspend,
+    }), { initialProps: { value: '', suspend: false } });
+    rerender({ value: replacement, suspend: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(pause); });
+    rerender({ value: 'Queued message', suspend: true });
+    rerender({ value: '', suspend: false });
+    expect(readComposerDraft(KEY_A)).toBe(replacement);
+    expect(result.current.notice?.preview).toBe(replacement);
+    act(() => { result.current.putBack(); });
+    expect(setValue).toHaveBeenCalledWith(replacement);
+    rerender({ value: setValue.mock.calls[0][0], suspend: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    expect(readComposerDraft(KEY_A)).toBe(replacement);
+  });
+
   it.each(['edited', 'reconciled'])('does not resurrect a failed send after rollback (%s)', async (mode) => {
     const { result, rerender } = renderHook((value: string) => useComposerDraftPersistence({
       sessionId: SESSION_A, sessionless: false, value, setValue: () => undefined,
