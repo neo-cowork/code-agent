@@ -237,6 +237,37 @@ describe('mirrorUnreadSourceLines', () => {
     expect(mirrorUnreadSourceLines(sameSource).text).toBe(sameSource);
   });
 
+  it('does not bracket-scan a bold or bullet line that is already a line-start', () => {
+    const bold = '**未读取：日历**（未连接，请打开连接器）';
+    const plain = '未读取：日历（未连接，请打开连接器）';
+    const paired = `${bold}\n<cron_summary>\n${plain}\n</cron_summary>`;
+    const kept = mirrorUnreadSourceLines(paired);
+    expect(kept.text).toBe(paired);
+    expect(kept.added).toEqual({ body: [], summary: [] });
+
+    const summaryMissing = `${bold}\n<cron_summary>\nurgency: fyi\n已读邮件。\n</cron_summary>`;
+    const copied = mirrorUnreadSourceLines(summaryMissing);
+    expect(copied.text.startsWith(`${bold}\n`)).toBe(true);
+    expect(copied.text.split('\n').some((line) => line.startsWith('未读取：日历**'))).toBe(false);
+    expect(lineStarts(summaryInner(copied.text), '未读取：')).toEqual([plain]);
+    expect(copied.added).toEqual({ body: [], summary: ['日历'] });
+
+    const bullet = '- 未读取：日历 — 日历还没连接（请打开连接器。）';
+    const bulletPlain = '未读取：日历 — 日历还没连接（请打开连接器。）';
+    expect(mirrorUnreadSourceLines(`${bullet}\n<cron_summary>\n${bulletPlain}\n</cron_summary>`).text)
+      .toBe(`${bullet}\n<cron_summary>\n${bulletPlain}\n</cron_summary>`);
+
+    const boldDash = '**未读取：日历** — 还没连接（请打开连接器。）';
+    const boldDashPlain = '未读取：日历 — 还没连接（请打开连接器。）';
+    expect(mirrorUnreadSourceLines(`${boldDash}\n<cron_summary>\n${boldDashPlain}\n</cron_summary>`).text)
+      .toBe(`${boldDash}\n<cron_summary>\n${boldDashPlain}\n</cron_summary>`);
+
+    const english = '- Not read: Calendar — not connected (open Connections.)';
+    const englishPlain = 'Not read: Calendar — not connected (open Connections.)';
+    expect(mirrorUnreadSourceLines(`${english}\n<cron_summary>\n${englishPlain}\n</cron_summary>`).text)
+      .toBe(`${english}\n<cron_summary>\n${englishPlain}\n</cron_summary>`);
+  });
+
   it('a mid-sentence prefix without a bracketed reason is left untouched', () => {
     const input = '今天未读取：日历，所以没有日程。\n<cron_summary>\nurgency: fyi\n日历还没连接。\n</cron_summary>';
     expect(mirrorUnreadSourceLines(input).text).toBe(input);
@@ -273,5 +304,34 @@ describe('executeCronAgentAction mirrors unread lines into the stored reply and 
     expect(state.info.mock.calls.map((call) => String(call[0]))).toContain(
       'unread-source-lines mirrored job=job-unread body=- summary=日历,微信/IM',
     );
+  });
+
+  it('does not persist a second line when a bold body line and a plain summary line name the same source', async () => {
+    const bold = '**未读取：日历**（未连接，请打开连接器）';
+    const plain = '未读取：日历（未连接，请打开连接器）';
+    state.assistantContent = `${bold}\n<cron_summary>\n${plain}\n</cron_summary>`;
+    const result = await executeCronAgentAction(host, definition, action, 'exec-bold-kept') as {
+      digest: { summary?: string };
+    };
+    expect(state.persisted).toHaveLength(0);
+    expect(result.digest.summary).not.toContain('**');
+    expect(result.digest.summary).not.toContain('日历**');
+    expect(lineStarts(result.digest.summary ?? '', '未读取：')).toEqual([plain]);
+  });
+
+  it('persists one clean summary line when the body line is bold and the summary has none', async () => {
+    const bold = '**未读取：日历**（未连接，请打开连接器）';
+    const plain = '未读取：日历（未连接，请打开连接器）';
+    state.assistantContent = `${bold}\n<cron_summary>\nurgency: fyi\n已读邮件。\n</cron_summary>`;
+    const result = await executeCronAgentAction(host, definition, action, 'exec-bold-copy') as {
+      digest: { summary?: string };
+    };
+    expect(state.persisted).toHaveLength(1);
+    const stored = state.persisted[0]?.message.content ?? '';
+    expect(stored.startsWith(`${bold}\n`)).toBe(true);
+    expect(stored.split('\n').some((line) => line.startsWith('未读取：日历**'))).toBe(false);
+    expect(lineStarts(summaryInner(stored), '未读取：')).toEqual([plain]);
+    expect(lineStarts(result.digest.summary ?? '', '未读取：')).toEqual([plain]);
+    expect(state.delivered[0]).toBe(stored);
   });
 });

@@ -74,6 +74,13 @@ function isLineStartAt(text: string, index: number): boolean {
   return true;
 }
 
+function lineContaining(region: string, index: number): string {
+  const start = region.lastIndexOf('\n', Math.max(0, index - 1)) + 1;
+  const end = region.indexOf('\n', index);
+  const line = region.slice(start, end === -1 ? region.length : end);
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
 /** Prefix through the matching closing bracket, only when a source name sits in between. */
 function bracketedFragment(region: string, index: number, prefix: string): { source: string; text: string } | null {
   if (isLineStartAt(region, index)) return null;
@@ -122,6 +129,9 @@ function scanRegion(region: string): RegionScan {
   }
   for (const match of region.matchAll(/未读取[:：]|Not read:/g)) {
     if (match.index === undefined) continue;
+    // A bullet, heading, or bold line is already that source. Scanning it again
+    // names a different key (the stars or the dash stay in the bracket name).
+    if (lineStartNotice(lineContaining(region, match.index))) continue;
     const found = bracketedFragment(region, match.index, match[0]);
     if (!found || scan.lineStarts.has(found.source)) continue;
     remember(scan, found.source);
