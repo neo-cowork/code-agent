@@ -43,7 +43,16 @@ export function stripCronOutcomeLine(text: string): string {
 // Match a standalone label and its following spacer, never prose mentioning outcome.
 // An unsuccessful read may have its only explanation after the label.
 const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
-const COMPLETION_ASSESSMENT = /(?:已完成|完成了任务|已成功完成|^done|^完成|^成功)[。.!！]?$/i;
+// A completed subtask (e.g. 邮件汇总已完成) says nothing about other sources.
+// Only a standalone verdict or an explicit overall/rule verdict can replace the line.
+const COMPLETION_ASSESSMENT = /(?:^(?:done|成功)|(?:^|任务|本次|整体|视为|算作|判定为|认定为|属于)\s*(?:已|已成功)?完成(?:了任务)?)[。.!！]?$/i;
+const READ_FAILURE = /超时|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
+
+function isCompletionAssessment(body: string): boolean {
+  if (!COMPLETION_ASSESSMENT.test(body)) return false;
+  // The original report explicitly distinguishes a missing connection from a failed read.
+  return !READ_FAILURE.test(body.replace(/(?:非|并非|不是)读取失败/g, ''));
+}
 
 export function cleanCronSummary(text: string): string {
   const lines = text.split(/\r?\n/);
@@ -55,7 +64,7 @@ export function cleanCronSummary(text: string): string {
       continue;
     }
     const reason = assessment[1].trim();
-    if (reason && !COMPLETION_ASSESSMENT.test(reason)) {
+    if (reason && !isCompletionAssessment(reason)) {
       kept.push(reason);
       continue;
     }
