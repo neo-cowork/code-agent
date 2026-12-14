@@ -154,7 +154,7 @@ import {
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { memoryWriteSchema } from './modules/lightMemory/memoryWrite.schema';
 import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
-import { resolveToolWriteTargets } from './writeTargets';
+import { resolveBashWorkingDirectory, resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
 // N-PERM-POLICYVERSION E2/E4/E5/E6：run 有效视图（外部放宽冻结、收紧与 UI 放宽即时）
@@ -859,10 +859,7 @@ export class ToolExecutor {
     ) {
       // 相对写目标锚 bash 的真实执行基准（working_directory），不是会话 cwd——
       // bindRunScopedParams 已把它约束进 scope 并规范化成绝对路径。
-      const bashWorkingDirectory = typeof params.working_directory === 'string'
-        && params.working_directory.trim()
-        ? nodePath.resolve(this.executionCwd, params.working_directory)
-        : this.executionCwd;
+      const bashWorkingDirectory = resolveBashWorkingDirectory(this.executionCwd, params.working_directory);
       const bashTargets = resolveToolWriteTargets({
         definition: toolDef, params, workingDirectory: bashWorkingDirectory,
       });
@@ -989,9 +986,7 @@ export class ToolExecutor {
     // runContext 下 bindRunScopedParams 已把它约束并规范化到 workspace 内；基座 executor
     // 仍允许显式 cwd，因此不能继续拿会话 cwd 代替实际 cwd 做 rm/凭据路径分类。
     const bashWorkingDirectory = isBashToolName(normalizedRequestedToolName)
-      && typeof params.working_directory === 'string'
-      && params.working_directory.trim()
-      ? nodePath.resolve(this.executionCwd, params.working_directory)
+      ? resolveBashWorkingDirectory(this.executionCwd, params.working_directory)
       : this.executionCwd;
 
     const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);

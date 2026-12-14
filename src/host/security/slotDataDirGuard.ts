@@ -24,7 +24,7 @@ import { FOREIGN_SLOT_DENIAL_ZH } from '../../shared/i18n/foreignSlotDenial';
 import { readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
+import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
@@ -399,10 +399,7 @@ function foreignMemoryWrite(candidate: string, ctx: SlotGuardContext): SlotDataD
 }
 
 export function evaluateBashMemoryWrites(input: ResolveToolWriteTargetsInput): SlotDataDirAccess {
-  const cwd = input.params.working_directory;
-  const workingDirectory = typeof cwd === 'string' && cwd.trim()
-    ? path.resolve(input.workingDirectory, cwd)
-    : input.workingDirectory;
+  const workingDirectory = resolveBashWorkingDirectory(input.workingDirectory, input.params.working_directory);
   // Only known destinations. Dynamic shell targets still require sandbox enforcement.
   const { targets } = resolveToolWriteTargets({ ...input, workingDirectory, declaredOnly: true });
   if (!targets.length) return { allowed: true };

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,6 +116,37 @@ describe('ToolExecutor memory slot isolation', () => {
       expect(confirmMemory).toHaveBeenCalledTimes(1);
       expect(existsSync(foreign)).toBe(false);
     });
+  });
+
+  it.each([
+    { scenario: 'between memory folders', session: 'memory', cwd: 'child', target: 'notes.md', cards: 1 },
+    { scenario: 'outside memory', session: 'memory', cwd: 'temp', target: 'notes.md', cards: 0 },
+    { scenario: 'from project', session: 'project', cwd: 'home', target: `${CONFIG_DIR_NEW}/memory/notes.md`, cards: 1 },
+  ] as const)('dispatches relative Bash writes $scenario', async ({ session, cwd, target, cards }) => {
+    const sessionDir = session === 'memory' ? current : root;
+    const directories = { child: 'child', temp: root, home: path.join(root, 'run') };
+    const workingDirectory = directories[cwd];
+    const file = path.resolve(sessionDir, workingDirectory, target);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const instance = new ToolExecutor({
+      workingDirectory: sessionDir,
+      requestPermission: async () => true,
+      permissionModeOverride: 'default',
+    });
+    instance.setAuditEnabled(false);
+    confirmMemory.mockResolvedValueOnce({
+      confirmed: true, requestId: 'memory-card', respondedAt: Date.now(), timedOut: false,
+    });
+
+    const result = await instance.execute('Bash', {
+      working_directory: workingDirectory,
+      command: `printf entry >> ${target}`,
+    }, {});
+
+    expect(confirmMemory).toHaveBeenCalledTimes(cards);
+    expect(result.success, result.error).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('entry');
+    expect(existsSync(path.resolve(sessionDir, target))).toBe(false);
   });
 
   it('anchors relative Bash writes at the command working directory', async () => {
