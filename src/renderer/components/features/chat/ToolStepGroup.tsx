@@ -143,7 +143,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             envWaitingRuntime: envParkedStep?.toolCallId === tc.id ? envParkedStep.isRuntime : undefined,
           }, t).line;
         }
-        const stepStatus = terminal.stepStatus;
+        const stepStatus = terminal.neverRun ? 'failed' : terminal.stepStatus;
         const preflight = toolPreflightCopy({ name: tc.name, arguments: tc.args, result: tc.result === undefined ? undefined : {
           toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result,
           metadata: tc.recovered ? { ...tc.metadata, recovered: true } : tc.metadata,

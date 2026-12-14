@@ -106,6 +106,9 @@ describe.each(['zh', 'en'] as const)('ToolStepGroup · bounced never-run row (%s
     const head = headButton();
     expect(head.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector(`[class*="${SUCCESS_DOT}"]`)).toBeNull();
+    if (name === 'Write') {
+      expect(head.textContent).toContain(lang === 'zh' ? '未成功' : 'Could not write');
+    }
     fireEvent.mouseEnter(head);
     expect(within(head).queryByText(badge)).toBeNull();
     fireEvent.click(head);
