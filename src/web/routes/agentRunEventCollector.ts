@@ -41,6 +41,8 @@ export class AgentRunEventCollector {
   runCancelled = false;
 
   private consecutiveToolFailures = 0;
+  // Undefined for a mixed streak, even if the latest tool fails again.
+  private singleFailedTool?: string;
   private lastPartType: AgentRunContentPart['type'] | null = null;
   private assistantTextFromLoopMessage = false;
 
@@ -161,23 +163,26 @@ export class AgentRunEventCollector {
     }
 
     if (!data.success) {
-      this.consecutiveToolFailures++;
-      if (this.consecutiveToolFailures >= 2) {
-        const toolName = toolCall?.name ?? 'unknown';
-        const count = this.consecutiveToolFailures;
+      const toolName = toolCall?.name ?? 'unknown';
+      const count = ++this.consecutiveToolFailures;
+      if (count === 1) {
+        this.singleFailedTool = toolName;
+      } else {
+        if (this.singleFailedTool !== toolName) this.singleFailedTool = undefined;
         const locale = resolveSessionTaskResultLocale();
         logger.warn('Consecutive tool failures', { toolName, count, error: data.error });
         this.deps.emitToolWarning({
           code: 'tool_failure_streak',
           toolName,
           count,
-          message: TOOL_FAILURE_STREAK[locale](toolUserLabel(toolName, locale), count),
+          message: TOOL_FAILURE_STREAK[locale](toolUserLabel(toolName, locale), count, this.singleFailedTool === undefined),
           level: 'warning',
           sessionId: this.deps.sessionId,
         });
       }
     } else {
       this.consecutiveToolFailures = 0;
+      this.singleFailedTool = undefined;
     }
   }
 }

@@ -53,15 +53,32 @@ describe('foreground tool failure warnings', () => {
     expect(collector.assistantToolCalls[1].result?.error).toBe(error);
   });
 
-  it('counts across calls, uses the current label and resets on success', () => {
-    const { emit, run } = setup('en');
+  it.each([
+    {
+      language: 'en',
+      second: '2 actions failed in a row. The latest was "Run command". You can ask me to retry, or rephrase the request.',
+      third: '3 actions failed in a row. The latest was "Action". You can ask me to retry, or rephrase the request.',
+      afterReset: '"Write file" failed 2 times in a row. You can ask me to retry, or rephrase the request.',
+    },
+    {
+      language: 'zh',
+      second: '连续 2 次操作没有成功，最近一次是「运行命令」。可以让我重试，或换个说法再试。',
+      third: '连续 3 次操作没有成功，最近一次是「操作」。可以让我重试，或换个说法再试。',
+      afterReset: '「写入文件」连续 2 次没有成功。可以让我重试，或换个说法再试。',
+    },
+  ] as const)('distinguishes the latest action from a mixed streak in $language', ({
+    language, second, third, afterReset,
+  }) => {
+    const { emit, run } = setup(language);
     run('Write', 'denied');
     run('Bash', 'failed');
     run('unknown_tool', 'failed');
-    expect(emit.mock.calls[0][0].message).toContain('"Run command" failed 2 times');
-    expect(emit.mock.calls[1][0].message).toContain('"Action" failed 3 times');
+    expect(emit.mock.calls[0][0]).toMatchObject({ toolName: 'Bash', count: 2, message: second });
+    expect(emit.mock.calls[1][0]).toMatchObject({ toolName: 'unknown_tool', count: 3, message: third });
     run('Read');
     run('Write', 'denied');
     expect(emit).toHaveBeenCalledTimes(2);
+    run('Write', 'denied');
+    expect(emit.mock.calls[2][0]).toMatchObject({ toolName: 'Write', count: 2, message: afterReset });
   });
 });
