@@ -1,7 +1,7 @@
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
-import { resolveSkillName } from '@shared/resolveSkillName';
+import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { agentRoleLabel } from './agentRoleLabel';
@@ -779,7 +779,7 @@ function buildToolStep(
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
-      const skillName = resolveSkillName(firstString(a, ['command', 'skill', 'name']), language, '');
+      const skillName = skillDisplayName(firstString(a, ['command', 'skill', 'name']), language, '');
       return skillName ? h.skill.replace('{skill}', skillName) : h.skillFallback;
     }
     case 'screenshot':

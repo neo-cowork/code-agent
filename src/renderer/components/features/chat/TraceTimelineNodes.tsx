@@ -1,4 +1,4 @@
-import { resolveSkillName } from '@shared/resolveSkillName';
+import { skillDisplayName } from '../../../utils/skillDisplayName';
 // ============================================================================
 // TraceTimelineNodes - turn_timeline 节点的子渲染器（从 TraceNodeRenderer 抽出，
 // 逐行搬移，无 JSX/逻辑改动）：BlockedCapabilities / RoutingEvidence / HookActivity /
@@ -207,7 +207,7 @@ const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeli
             <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-mark-accent" />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <WorkbenchPill tone="skill">{resolveSkillName(item.skillId, language, t.turnSections.skills)}</WorkbenchPill>
+                <WorkbenchPill tone="skill">{skillDisplayName(item.skillId, language, t.turnSections.skills)}</WorkbenchPill>
                 <span className="text-zinc-300">{t.skillTimeline[item.action]}</span>
               </div>
 

@@ -1,4 +1,4 @@
-import { resolveSkillName } from '@shared/resolveSkillName';
+import { skillDisplayName } from '../../../../utils/skillDisplayName';
 import type { Message } from '@shared/contract';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { Language, Translations } from '../../../../i18n';
@@ -39,7 +39,7 @@ export function formatSkillStatusText(
   if (!message) {
     return null;
   }
-  const skillName = resolveSkillName(name ?? undefined, language, '');
+  const skillName = skillDisplayName(name ?? undefined, language, '');
   return skillName ? t.toolStepHumanize.skill.replace('{skill}', skillName) : t.toolStepHumanize.skillFallback;
 }
 
