@@ -1,3 +1,4 @@
+import { isJournalItem } from '../../../utils/memoryJournal';
 import React, { useMemo, useState, useCallback } from 'react';
 import type { TurnQualitySummary, TurnQualityMemoryItem } from '@shared/contract/turnQuality';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -42,7 +43,7 @@ function memoryItems(summary: TurnQualitySummary): TurnQualityMemoryItem[] {
     .flatMap((block) => block.items || []);
   const seen = new Set<string>();
   return items.filter((item) => {
-    if (seen.has(item.entryId)) return false;
+    if (isJournalItem(item) || seen.has(item.entryId)) return false;
     seen.add(item.entryId);
     return true;
   });
@@ -53,7 +54,8 @@ function memoryLabel(summary: TurnQualitySummary): string {
   const items = memoryItems(summary);
   if (items.length > 0) return `记忆 ${items.length}`;
   const injectedBlocks = summary.memory.blocks.filter(
-    (block) => block.injected && block.blockType !== 'user-directives',
+    (block) => block.injected && block.blockType !== 'user-directives' && block.blockType !== 'failure_journal'
+      && (!block.items?.length || block.items.some((item) => !isJournalItem(item))),
   );
   if (injectedBlocks.some((block) => block.blockType === 'memory_hint')) return '记忆提示';
   if (injectedBlocks.length > 0) return `记忆 ${injectedBlocks.length}`;
@@ -325,7 +327,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                   }`}
                   title={`${block.source} / ${block.trigger}`}
                 >
-                  {blockLabel(block.blockType)} {block.injected ? block.count : 0}
+                  {blockLabel(block.blockType)} {block.injected ? block.count - (block.items?.filter(isJournalItem).length ?? 0) : 0}
                 </span>
               ))}
             </div>
