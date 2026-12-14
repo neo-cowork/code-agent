@@ -12,3 +12,8 @@ export const foregroundDelegationDenialFinalMessage = {
   zh: '这件事没有交给后台去做，相关内容没有改动。',
   en: 'This was not handed to a background task, and nothing was changed.',
 } as const;
+
+export const foregroundActionDenialFinalMessage = {
+  zh: '这个操作没有执行，相关内容没有改动。',
+  en: 'This action did not run, and nothing was changed.',
+} as const;
