@@ -113,7 +113,6 @@ describe('AntiPatternDetector - Extended', () => {
     });
 
     it('trips the 40-call backstop during the fifth eight-read round', () => {
-      detector = new AntiPatternDetector({ maxConsecutiveReadCallsBackstop: 40 });
       let result: string | null = null;
       for (let round = 0; round < 5; round += 1) {
         detector.beginReadRound();

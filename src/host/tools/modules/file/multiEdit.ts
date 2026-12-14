@@ -393,11 +393,6 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
         },
       }).catch(() => undefined);
 
-      // Artifact creation already hashes the file on disk. Only confirm matching bytes.
-      if (!force && readRecord && !completenessIssues && artifact?.sha256?.startsWith(newDigest)) {
-        output += `\nSaved version ${newDigest} verified on disk. Reuse the applied edits. No Read needed just to confirm this save.`;
-      }
-
       return {
         ok: true,
         output,

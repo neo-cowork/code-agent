@@ -3,7 +3,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const bashSchema: ToolSchema = {
   name: 'Bash',
-  description: `Executes a bash command in the workspace root (working directory persists across calls). Never prefix with \`cd <workspace>\` — run requested commands directly.
+  description: `Executes a bash command. Working directory persists across calls.
 Command substitution \`$(...)\`, backticks, and process substitution are always refused; run the inner command as its own Bash call and reuse its output.
 
 Returns: stdout/stderr (combined), exit code if non-zero, signal if terminated, background PIDs if started.
@@ -21,14 +21,14 @@ Git: never \`--force\` push, \`--no-verify\`, \`--no-gpg-sign\`, or change git c
 
 When one request names several files to delete, put every path into ONE \`rm\` command (up to 8 paths, \`-v\` allowed) so the user approves once. Afterwards \`ls\`/\`test -e\` only the paths you just deleted, never kept files, the directory, or grep.
 
-A permission or workspace-scope denial will not pass on a retry — use request_directory or tell the user what access you need. A timeout means split the work or raise \`timeout\`. Never rerun an unchanged command hoping for a different result, and never report success on a non-zero exit. When stderr already names the cause (e.g. assertion, syntax, or module-type error), act or report directly without reading package.json/configs or listing files.`,
+A failed command tells you what to do next. A permission or workspace-scope denial will not pass on a retry — use request_directory or tell the user what access you need. A timeout means split the work or raise \`timeout\`. Never rerun an unchanged command hoping for a different result, and never report success on a non-zero exit.`,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',
     properties: {
       command: {
         type: 'string',
-        description: 'Command to execute verbatim (no leading cd into the workspace or wrapper echo).',
+        description: 'The command to execute',
       },
       timeout: {
         type: 'number',

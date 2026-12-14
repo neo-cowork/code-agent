@@ -1,5 +1,4 @@
 import { normalizeErrorMessage } from '../../lightMemory/normalizeErrorMessage';
-import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 
 // Adapted from MiMoCode (XiaomiMiMo/MiMo-Code, MIT license) — session/processor.ts + session/prompt.ts
 // ============================================================================
@@ -506,7 +505,7 @@ export class DoomLoopGuard {
 const POLL_ACTIONS = new Set(['poll', 'output', 'log']);
 
 /** cua-driver 原生 MCP 工具名前缀（裸名 click/double_click/right_click/get_window_state 等）。 */
-const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
+export const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
 /** 视为"点击类"的 cua 裸工具名（拖拽/输入不在其列）。 */
 const CUA_CLICK_ACTIONS = new Set(['click', 'double_click', 'right_click']);
 
@@ -532,28 +531,6 @@ export function isBrowserObservationCall(toolCall: { name: string; arguments?: R
   if (!BROWSER_OBSERVATION_TOOL_NAMES.has(toolCall.name.toLowerCase())) return false;
   const action = toolCall.arguments?.action;
   return typeof action === 'string' && BROWSER_OBSERVATION_ACTIONS.has(action);
-}
-
-/** 判一个调用是否桌面只读观察（原生 cua-driver 读工具或 stateful computer_use 的 list_roots/observe）。 */
-export function isDesktopObservationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
-  if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
-    const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
-    return CUA_READONLY_TOOLS.has(action);
-  }
-  if (toolCall.name === 'computer_use') {
-    const operation = toolCall.arguments?.operation;
-    return operation === 'list_roots' || operation === 'observe';
-  }
-  return false;
-}
-
-/** 判一个调用是否桌面写/交互动作（原生 cua-driver 非观察调用或 computer_use act/execute_goal）。 */
-export function isDesktopMutationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
-  if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
-    const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
-    return !CUA_READONLY_TOOLS.has(action);
-  }
-  return toolCall.name === 'computer_use' && (toolCall.arguments?.operation === 'act' || toolCall.arguments?.operation === 'execute_goal');
 }
 
 /**

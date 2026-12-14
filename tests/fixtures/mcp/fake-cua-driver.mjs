@@ -121,19 +121,18 @@ server.setRequestHandler('tools/call', async (request) => {
     recordCall('get_window_state', { ...args, _observationSeq: observation });
     const dyn = readDynamicState();
     const phase = dyn?.phase ?? (observation > 1 ? 'unlocked' : 'login_dialog');
-    const tokenSeq = dyn?.staticSnapshot ? 'static' : String(observation);
     const elements = phase === 'login_dialog'
       ? [
           {
             element_index: 1,
-            element_token: `token-${tokenSeq}-1`,
+            element_token: `token-${observation}-1`,
             role: 'AXStaticText',
             label: 'iCloud Sign-In Dialog — Verification required before editing Notes',
             frame: { x: 10, y: 10, w: 180, h: 24 },
           },
           {
             element_index: 2,
-            element_token: `token-${tokenSeq}-2`,
+            element_token: `token-${observation}-2`,
             role: 'AXButton',
             label: 'Sign in',
             frame: { x: 10, y: 40, w: 80, h: 24 },
@@ -142,7 +141,7 @@ server.setRequestHandler('tools/call', async (request) => {
       : [
           {
             element_index: 1,
-            element_token: `token-${tokenSeq}-1`,
+            element_token: `token-${observation}-1`,
             role: 'AXTextArea',
             label: 'Weekly report body',
             value: dyn?.noteBody ?? '',
@@ -150,22 +149,19 @@ server.setRequestHandler('tools/call', async (request) => {
           },
           {
             element_index: 2,
-            element_token: `token-${tokenSeq}-2`,
+            element_token: `token-${observation}-2`,
             role: 'AXButton',
             label: 'Continue after login',
             frame: { x: 10, y: 82, w: 120, h: 16 },
           },
         ];
     const structured = {
-      snapshot_id: dyn?.staticSnapshot ? 'snapshot-static' : `snapshot-${observation}`,
+      snapshot_id: `snapshot-${observation}`,
       screenshot_width: 200,
       screenshot_height: 100,
       elements,
     };
-    const screenshotPayload = dyn?.staticSnapshot
-      ? `screen-static-${phase}-${dyn?.noteBody ?? ''}`
-      : `screen-${observation}-${phase}`;
-    const screenshotBase64 = Buffer.from(screenshotPayload).toString('base64');
+    const screenshotBase64 = Buffer.from(`screen-${observation}-${phase}`).toString('base64');
     return {
       content: [
         { type: 'text', text: JSON.stringify(structured) },

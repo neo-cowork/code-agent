@@ -2,7 +2,6 @@ import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
 import { READ_ONLY_TOOLS } from '../../agent/loopTypes';
-import { isDesktopMutationCall, isDesktopObservationCall } from './doomLoopGuard';
 import { fileReadTracker } from '../../tools/fileReadTracker';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
@@ -159,11 +158,11 @@ export function activateForceFinalResponse(ctx: RuntimeContext, reason: string):
     return;
   }
   const readLoopEvidenceRequirement = reason.startsWith('连续只读操作达到硬阈值')
-    ? 'Start by saying reading was cut off before you finished. Identify unread items. Label every sum or count as a partial subtotal of items read, never under a heading like "Total". Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
+    ? 'Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
     : '';
   ctx.control.forceFinalResponse(reason, [
     '<force-final-response reason="read-loop-hard-limit">',
-    'The runtime has stopped further tool use for this turn.',
+    'The runtime has stopped further tool use because the session entered a repeated read loop.',
     'Use only the file evidence already present in tool results and persistent context.',
     'Do not call any tool, do not switch to Bash/Python/Grep to re-read, and do not ask the user to repeat context.',
     'Do not emit tool-call markup or function-call syntax of any kind (no <longcat_tool_call>, <tool_call>, or JSON call blocks) — plain prose only.',
@@ -202,10 +201,6 @@ export function semanticProgressReasonForToolCall(
 ): string | null {
   if (!result.success) return null;
 
-  if (isDesktopMutationCall(toolCall)) {
-    return `desktop mutation: ${toolCall.name}`;
-  }
-
   const skillName = ctx.turn.activeSkillInvocation?.skillName;
   if (result.metadata?.isSkillActivation === true || toolCall.name === 'skill' || toolCall.name === 'Skill') {
     return `skill activation${skillName ? `: ${skillName}` : ''}`;
@@ -232,14 +227,11 @@ export function getReadOnlyPreflightWarning(
     return { reserved: false, warning: null };
   }
 
-  if (READ_ONLY_TOOLS.includes(toolCall.name) || isDesktopObservationCall(toolCall)) {
-    if (ctx.control.readLoopSealActive && isDesktopObservationCall(toolCall)) {
-      return { reserved: false, warning: 'HARD_LIMIT' };
-    }
+  if (READ_ONLY_TOOLS.includes(toolCall.name)) {
     if (typeof ctx.antiPatternDetector.preflightReadOnlyToolExecution !== 'function') {
       return { reserved: false, warning: null };
     }
-    const preflight = ctx.antiPatternDetector.preflightReadOnlyToolExecution(toolCall.name, toolCall.arguments);
+    const preflight = ctx.antiPatternDetector.preflightReadOnlyToolExecution(toolCall.name);
     return { reserved: true, warning: preflight };
   }
 
