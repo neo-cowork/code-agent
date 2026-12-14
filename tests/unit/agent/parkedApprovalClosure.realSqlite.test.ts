@@ -375,7 +375,7 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     const child = (await runs.get('s15-continue'))!;
     await runs.replaceRecoveryProjection({
       runId: child.runId, attempt: child.attempt, expectedOwnerEpoch: child.owner!.epoch,
-      status: 'waiting', pendingOperations: child.pendingOperations,
+      status: 'waiting', pendingOperations: await runs.listPendingOperations(child.runId),
       interruptCause: 'budget_exhausted', updatedAt: 1_400,
     });
 
