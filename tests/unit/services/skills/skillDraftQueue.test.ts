@@ -200,39 +200,122 @@ describe('skillDraftQueue', () => {
       expect(preview).not.toContain(slug);
     });
 
-    it('reads a legacy draft.json without displayName without throwing', async () => {
-      const id = `${slug}-1717300000000`;
+    // 升级前的原样文件：draft.json 没有 displayName，SKILL.md 的 H1 是 slug（旧 generateDraftSkillMd 产物）
+    const legacyReviewSkillMd = [
+      '---',
+      `name: ${slug}`,
+      `description: "${zhDescription}"`,
+      'depends: []',
+      `provides: [skill:${slug}]`,
+      'user-invocable: true',
+      'context: inline',
+      'metadata:',
+      '  source: llm-review',
+      '  distilled-at: "2026-12-01"',
+      '  session: "session-legacy"',
+      '---',
+      '',
+      `# ${slug}`,
+      '',
+      `> ${zhDescription}`,
+      '',
+      '[IF 用户要整理每周竞品动态速报]',
+      '',
+      '1. 挑出本周新上线动作',
+      '2. 对比我方现有方案差异',
+      '',
+      '',
+    ].join('\n');
+    const legacyTelemetrySkillMd = [
+      '---',
+      'name: source-change-workflow',
+      'description: "自动蒸馏的源码变更工作流：定位 → 阅读 → 修改（成功 3 次）"',
+      'depends: []',
+      'provides: [skill:source-change-workflow]',
+      'user-invocable: true',
+      'allowed-tools: "Grep,Read,Edit"',
+      'requires_tools: [Grep, Read, Edit]',
+      'context: inline',
+      'metadata:',
+      '  source: telemetry-distilled',
+      '  distilled-at: "2026-12-01"',
+      '  session: "session-legacy"',
+      '  occurrences: "3"',
+      '---',
+      '',
+      '# source-change-workflow',
+      '',
+      '> 自动蒸馏的源码变更工作流：定位 → 阅读 → 修改（成功 3 次）',
+      '',
+      '本工作流在历史会话中成功重复了 3 次，由经验沉淀管线自动蒸馏。',
+      '',
+      '## 工作流步骤',
+      '',
+      '1. `Grep`',
+      '',
+    ].join('\n');
+
+    async function writeLegacyDraft(id: string, meta: Record<string, unknown>, skillMd: string): Promise<string> {
       const draftDir = path.join(getSkillDraftsDir(), id);
       await fs.mkdir(draftDir, { recursive: true });
       await fs.writeFile(path.join(draftDir, 'draft.json'), JSON.stringify({
         id,
-        name: slug,
-        description: zhDescription,
-        patternKey: 'llm-review:legacy',
         toolSequence: [],
         occurrences: 0,
-        origin: 'llm-review',
         sessionId: 'session-legacy',
         createdAt: 1717300000000,
         status: 'pending',
+        ...meta,
       }), 'utf-8');
-      await fs.writeFile(path.join(draftDir, 'SKILL.md'), generateDraftSkillMd({
-        name: slug,
-        description: zhDescription,
-        origin: 'llm-review',
-        sessionId: 'session-legacy',
-        createdAt: 1717300000000,
-        body: reviewBody,
-      }), 'utf-8');
+      await fs.writeFile(path.join(draftDir, 'SKILL.md'), skillMd, 'utf-8');
+      return draftDir;
+    }
+
+    it('reads a legacy draft (no displayName, slug H1) without throwing and never previews the slug', async () => {
+      const id = `${slug}-1717300000000`;
+      const draftDir = await writeLegacyDraft(id, {
+        name: slug, description: zhDescription, patternKey: 'llm-review:legacy', origin: 'llm-review',
+      }, legacyReviewSkillMd);
 
       const drafts = await listSkillDrafts();
       expect(drafts).toHaveLength(1);
       expect(drafts[0].name).toBe(slug);
       expect(drafts[0].displayName).toBe(slug);
       expect(JSON.parse(await fs.readFile(path.join(draftDir, 'draft.json'), 'utf-8'))).not.toHaveProperty('displayName');
-      await expect(readSkillDraftBody(id)).resolves.toContain('[IF 用户要整理每周竞品动态速报]');
+
+      const preview = (await readSkillDraftBody(id))!;
+      expect(preview.split('\n')[0]).toBe('# 整理每周竞品动态速报');
+      expect(preview).not.toContain(slug);
+      expect(preview).toContain('[IF 用户要整理每周竞品动态速报]\n\n1. 挑出本周新上线动作');
+      expect(await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8')).toBe(legacyReviewSkillMd);
+
       expect(await enqueueSkillDraft(reviewInput({ patternKey: 'llm-review:legacy' }))).toBeNull();
       expect(await rejectSkillDraft(id)).toEqual({ success: true });
+    });
+
+    it('legacy telemetry draft previews the description title instead of the slug H1', async () => {
+      const id = 'source-change-workflow-1717300000000';
+      await writeLegacyDraft(id, {
+        name: 'source-change-workflow',
+        description: '自动蒸馏的源码变更工作流：定位 → 阅读 → 修改（成功 3 次）',
+        patternKey: 'Grep → Read → Edit',
+        origin: 'telemetry-distilled',
+        toolSequence: ['Grep', 'Read', 'Edit'],
+        occurrences: 3,
+      }, legacyTelemetrySkillMd);
+      const preview = (await readSkillDraftBody(id))!;
+      expect(preview.split('\n')[0]).toBe('# 自动蒸馏的源码变更工作流');
+      expect(preview).not.toContain('source-change-workflow');
+    });
+
+    it('legacy draft with an empty description drops the slug H1 instead of showing it', async () => {
+      const id = `${slug}-1717300000001`;
+      await writeLegacyDraft(id, {
+        name: slug, description: '', patternKey: 'llm-review:legacy-empty', origin: 'llm-review',
+      }, legacyReviewSkillMd);
+      const preview = (await readSkillDraftBody(id))!;
+      expect(preview).not.toContain(`# ${slug}`);
+      expect(preview.startsWith('> ')).toBe(true);
     });
 
     it('omits the H1 when there is no display name and keeps the slug frontmatter', () => {

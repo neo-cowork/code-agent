@@ -393,7 +393,7 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   const draftDir = path.join(getSkillDraftsDir(), id);
   await fs.mkdir(draftDir, { recursive: true });
 
-  const displayName = splitSkillDraftDescription(input.description).title.replace(/\s+/g, ' ') || undefined;
+  const displayName = deriveDisplayName(input.description);
   const meta: SkillDraftMeta = {
     id,
     name: input.name,
@@ -434,11 +434,30 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   return meta;
 }
 
+function deriveDisplayName(description: string): string | undefined {
+  return splitSkillDraftDescription(description).title.replace(/\s+/g, ' ') || undefined;
+}
+
+// 升级前入队的复盘/蒸馏草稿，SKILL.md 首行 H1 是 slug：预览时换成可读标题（无标题则去掉），文件不改。
+function replaceLegacySlugHeading(body: string, meta: SkillDraftMeta | null): string {
+  if (!meta || meta.origin === 'user-described') return body;
+  const heading = /^# (.+)(?:\r?\n|$)/.exec(body);
+  if (!heading) return body;
+  if (heading[1].trim() !== meta.name) return body;
+  const rest = body.slice(heading[0].length);
+  const title = meta.displayName && meta.displayName !== meta.name ? meta.displayName : deriveDisplayName(meta.description);
+  return title ? `# ${title}\n${rest}` : rest.trimStart();
+}
+
 export async function readSkillDraftBody(id: string): Promise<string | null> {
   if (typeof id !== 'string' || !id || id === '.' || id === '..' || id !== path.basename(id)) return null;
+  const draftDir = path.join(getSkillDraftsDir(), id);
   try {
-    const draft = await parseSkillMd(path.join(getSkillDraftsDir(), id), 'user');
-    return draft.promptContent;
+    const draft = await parseSkillMd(draftDir, 'user');
+    const meta = await fs.readFile(path.join(draftDir, DRAFT_META_FILENAME), 'utf-8')
+      .then((raw) => JSON.parse(raw) as SkillDraftMeta)
+      .catch(() => null);
+    return replaceLegacySlugHeading(draft.promptContent, meta);
   } catch {
     return null;
   }
