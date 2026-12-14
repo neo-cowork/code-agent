@@ -10,7 +10,7 @@ export const SkillActivityBanner: React.FC<{ activity: TurnSkillActivity }> = ({
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const labels = activity.items.map((item) => {
-    const name = skillDisplayName(item.skillId, language, '');
+    const name = skillDisplayName(item.skillId, language, t, '');
     return name ? `${name} · ${t.skillTimeline[item.action]}` : t.toolStepHumanize.skillFallback;
   });
   const summary = [...new Set(labels)].join(t.toolStepHumanize.listSeparator);
@@ -29,7 +29,7 @@ export const SkillActivityBanner: React.FC<{ activity: TurnSkillActivity }> = ({
         <div className="ml-7 mt-1 space-y-1 text-[13px] leading-5 text-zinc-500">
           {activity.items.map((item, index) => (
             <div key={`${item.skillId}-${item.action}-${index}`} className="flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 truncate text-zinc-400">{skillDisplayName(item.skillId, language, t.turnSections.skills)}</span>
+              <span className="min-w-0 truncate text-zinc-400">{skillDisplayName(item.skillId, language, t, t.turnSections.skills)}</span>
               <span className="shrink-0">{t.skillTimeline[item.action]}</span>
             </div>
           ))}

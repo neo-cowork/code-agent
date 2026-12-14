@@ -779,7 +779,7 @@ function buildToolStep(
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
-      const skillName = skillDisplayName(firstString(a, ['command', 'skill', 'name']), language, '');
+      const skillName = skillDisplayName(firstString(a, ['command', 'skill', 'name']), language, t, '');
       return skillName ? h.skill.replace('{skill}', skillName) : h.skillFallback;
     }
     case 'screenshot':

@@ -32,14 +32,14 @@ function parseSkillContent(content: string): { message: string | null; name: str
 
 export function formatSkillStatusText(
   content: string,
-  t: Pick<Translations, 'toolStepHumanize'>,
+  t: Pick<Translations, 'toolStepHumanize'> & Partial<Pick<Translations, 'capabilityPackages'>>,
   language: Language,
 ): string | null {
   const { message, name } = parseSkillContent(content);
   if (!message) {
     return null;
   }
-  const skillName = skillDisplayName(name ?? undefined, language, '');
+  const skillName = skillDisplayName(name ?? undefined, language, t, '');
   return skillName ? t.toolStepHumanize.skill.replace('{skill}', skillName) : t.toolStepHumanize.skillFallback;
 }
 
