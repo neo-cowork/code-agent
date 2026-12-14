@@ -848,6 +848,22 @@ describe('RunFinalizer unresolved task list', () => {
     }));
   });
 
+  it.each([
+    ['zh', '⚠️ 2 个显式任务未完成\n#1 Upload — 等你操作：Choose a file\n#2 Draft — 进行中'],
+    ['en', "⚠️ 2 tasks aren't finished\n#1 Upload — waiting for you to take action: Choose a file\n#2 Draft — in progress"],
+  ])('persists user_action and in_progress wait labels for UI language %s', async (language, content) => {
+    mockSettings.mockReturnValue({ ui: { language } });
+    const persisted = await finalizeWithIncompleteTasks([
+      { id: '1', subject: 'Upload', status: 'user_action', blockedReason: 'Choose a file' },
+      { id: '2', subject: 'Draft', status: 'in_progress' },
+    ]);
+    expect(persisted).toContainEqual(expect.objectContaining({
+      role: 'system',
+      content,
+      metadata: { agentRecoveryNotice: { kind: 'unresolved_tasks' } },
+    }));
+  });
+
   it('uses the English plural header and wait labels for multiple tasks', async () => {
     mockSettings.mockReturnValue({ ui: { language: 'en' } });
     const persisted = await finalizeWithIncompleteTasks([
