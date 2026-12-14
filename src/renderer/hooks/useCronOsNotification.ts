@@ -236,7 +236,12 @@ export function useCronOsNotification(
             const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId: event.sessionId });
             if (session === null) event.sessionId = '';
           } catch (err) {
-            console.warn('[useCronOsNotification] failure click: session load failed', err);
+            // Desktop loadSession throws for a missing session where web returns null.
+            if (err instanceof Error && err.message === `Session ${event.sessionId} not found`) {
+              event.sessionId = '';
+            } else {
+              console.warn('[useCronOsNotification] failure click: session load failed', err);
+            }
           }
           if (disposed) return;
         }

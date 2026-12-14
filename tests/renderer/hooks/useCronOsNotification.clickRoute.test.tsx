@@ -373,10 +373,23 @@ describe('notification-clicked 路由', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('cold failure still opens the session if load throws', async () => {
+  it('cold failure lands on the job when desktop load reports the requested session missing', async () => {
+    await mount();
+    const { sessionId, jobId } = failureClick.payload;
+    vi.mocked(ipcService.invokeDomain).mockRejectedValueOnce(new Error(`Session ${sessionId} not found`));
+    h.click!(failureClick);
+    await flush();
+    expect(ipcService.invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'load', { sessionId });
+    expect(useCronStore.getState().selectedJobId).toBe(jobId);
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'Session another-run not found'])('cold failure still opens the session if load throws %s', async (message) => {
     await mount();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const error = new Error('offline');
+    const error = new Error(message);
     vi.mocked(ipcService.invokeDomain).mockRejectedValueOnce(error);
     h.click!(failureClick);
     await flush();
