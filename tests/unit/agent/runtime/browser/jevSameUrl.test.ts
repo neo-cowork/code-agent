@@ -14,10 +14,17 @@ afterEach(() => { vi.unstubAllEnvs(); });
 
 it('reobserves Email after a delayed same-URL 303 and a competing surface snapshot', async () => {
   const posts: string[] = [];
+  let previews = 0;
   const server = createServer(async (req, res) => {
     if (req.method === 'POST') {
       let body = '';
       for await (const chunk of req) body += chunk;
+      if (body === 'preview=yes') {
+        previews++;
+        await delay(300);
+        res.writeHead(204).end();
+        return;
+      }
       posts.push(body);
       await delay(350);
       res.writeHead(303, { Location: '/register/1' }).end();
@@ -27,7 +34,8 @@ it('reobserves Email after a delayed same-URL 303 and a competing surface snapsh
     res.end(posts.length === 2 ? '<h1>Registration complete</h1>' : `
       <form method="post"><label for="entry">${posts.length ? 'Email address' : 'Attendee name'}</label>
       <input id="entry" name="value" required><button>Next</button>
-      <button type="button">Help</button></form>`);
+      <button type="button">Help</button></form>
+      <form method="post"><button name="preview" value="yes">Preview</button></form>`);
   });
   const browser = await chromium.launch();
   try {
@@ -56,6 +64,9 @@ it('reobserves Email after a delayed same-URL 303 and a competing surface snapsh
       typeTargetRef: (target: unknown, value: string) => registry.fill(target, value, () => tab),
     } as unknown as BrowserService);
     await host.clickTargetRef(ref('Help'));
+    expect(posts).toEqual([]);
+    await expect(host.clickTargetRef(ref('Preview'))).resolves.toBeUndefined();
+    expect(previews).toBe(1);
     expect(posts).toEqual([]);
     const choices = ['Attendee name', 'Next', 'Email address', 'Email address', 'Next'];
     const ids: string[] = [];

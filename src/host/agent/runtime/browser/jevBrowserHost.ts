@@ -2,7 +2,7 @@
 // Jev browser host adapter — Playwright-backed page + test fake seam
 // ============================================================================
 
-import type { Request } from 'playwright';
+import type { Request, Response } from 'playwright';
 import type { BrowserArtifactSummary, BrowserTargetRef } from '../../../services/infra/browser/types';
 import type { JevCapturedSnapshot } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { BrowserTargetRefError } from '../../../services/infra/browser/types';
@@ -107,15 +107,24 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           && typeof page.mainFrame === 'function',
         );
         let navigated = false;
-        let navigationRequested = false;
+        const urlBefore = canTrackNav && page ? page.url() : null;
+        let submission: Request | undefined;
         const onRequest = (request: Request) => {
-          if (!request.isNavigationRequest()) return;
+          if (!request.isNavigationRequest() || request.method() !== 'POST' || request.url() !== urlBefore) return;
           try {
-            if (request.frame() === page?.mainFrame()) navigationRequested = true;
+            if (request.frame() === page?.mainFrame()) submission = request;
           } catch {
-            // Playwright may not have a frame yet. Require a commit in that case.
-            navigationRequested = true;
+            // Playwright cannot attribute this request to the active frame yet.
+            return;
           }
+        };
+        const onResponse = (response: Response) => {
+          if (!submission) return;
+          const disposition = response.headers()['content-disposition'] ?? '';
+          if (![204, 205].includes(response.status()) && !/^attachment\b/i.test(disposition)) return;
+          let request: Request | null = response.request();
+          while (request && request !== submission) request = request.redirectedFrom();
+          if (request) resolveNav?.();
         };
         let resolveNav: (() => void) | null = null;
         const navPromise = new Promise<void>((resolve) => {
@@ -127,9 +136,9 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
             resolveNav?.();
           }
         };
-        const urlBefore = canTrackNav && page ? page.url() : null;
         if (canTrackNav && page) {
           page.on('request', onRequest);
+          page.on('response', onResponse);
           page.on('framenavigated', onFrameNavigated);
         }
         try {
@@ -151,7 +160,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
             }
             // A slow POST can still be awaiting its redirect when the grace
             // window ends. The old document already satisfies DOMContentLoaded.
-            if (navigationRequested && !navigated) {
+            if (submission && !navigated) {
               await raceWithTimeout(navPromise, INNER_ACTION_TIMEOUT_MS);
             }
             if (navigated || page.url() !== urlBefore) {
@@ -163,6 +172,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
         } finally {
           if (canTrackNav && page) {
             page.off('request', onRequest);
+            page.off('response', onResponse);
             page.off('framenavigated', onFrameNavigated);
           }
         }

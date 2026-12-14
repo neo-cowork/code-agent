@@ -1,3 +1,4 @@
+import { createLogger } from '../logger';
 import type { Page } from 'playwright';
 import { BROWSER_STAGE_VIEWPORT } from '../../../../shared/constants';
 
@@ -122,7 +123,10 @@ export async function startPageScreencast(
       const size = page.viewportSize();
       if (!size) return;
       const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!stopped) createLogger('PageScreencast').warn('Post-load frame capture failed');
+          return undefined;
+        });
       if (!capture || stopped || generation !== loadGeneration || previousFrame !== lastEmittedAtMs) return;
       lastEmittedAtMs = Date.now();
       onFrame({ base64: capture.data, ...size, capturedAtMs: lastEmittedAtMs });
