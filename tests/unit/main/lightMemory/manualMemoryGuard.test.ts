@@ -198,10 +198,9 @@ describe.each([
     const filename = 'weekly-meeting.md';
     await write(filename, original);
     await updateWritten(filename, change);
-    const user = await readMemoryFile(filename);
-    expect(user).toMatchObject({ content: edited, status: 'active' });
-    expect(user?.source).toBeUndefined();
+    expect(await readMemoryFile(filename)).toMatchObject({ content: edited, status: 'active' });
     await expectKeptAndDiverted(filename, await fs.readFile(path.join(memoryDir, filename), 'utf-8'));
+    expect((await readMemoryFile(filename))?.source).toBeUndefined();
   });
 
   it('keeps a granted Edit of its file byte-identical and diverts the writer\'s next text to a candidate', async () => {
