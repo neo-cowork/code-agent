@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readModelCredentialsFromDataDir } from '../../src/host/services/core/secureStorage';
 import { getSettings, putSettings } from './api';
-import { lastAssistantText } from './db';
+import { inSessions, lastAssistantText } from './db';
 import type { FlowDef, ServerInfo } from './types';
 import { driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
@@ -149,6 +149,12 @@ export const f18: FlowDef = {
         const { data } = await env.readDb();
         const reply = lastAssistantText(data, env.sessionIds);
         if (!reply) throw new Error('完成引导后第一条消息没有收到回复');
+        // 首轮终错会同时落下保留的正文和带 agentError 的助手消息。
+        for (const row of inSessions(data.messages, env.sessionIds)) {
+          if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+          const metadata = JSON.parse(row.metadata) as { agentError?: { code?: string } } | null;
+          if (metadata?.agentError) throw new Error(`首条消息回复未完成：${metadata.agentError.code ?? 'unknown'}`);
+        }
         env.note('重开后引导未再出现，数据库中有首条消息的回复');
       },
     },
