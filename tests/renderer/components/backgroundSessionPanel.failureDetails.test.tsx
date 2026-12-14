@@ -225,6 +225,15 @@ it('names wed.md and sends exactly one prefixed retry to the failed session', as
   expect(other.hasAttribute('disabled')).toBe(true);
 });
 
+it.each([
+  ['File not found: /notes/weekly notes/wed.md', 'wed.md'],
+  ['File not found: /notes/wed notes.md', 'wed notes.md'],
+])('names only the basename for the spaced path %s', (raw, name) => {
+  const row = renderFailedRow(raw, 'en');
+  expect(itemLine()).toBe(`Could not find the file or page “${name}”`);
+  expect(row.textContent).not.toMatch(/notes\/|weekly|\/notes/);
+});
+
 it('model 503 offers Retry and opens model settings', () => {
   const open = vi.spyOn(useAppStore.getState(), 'openSettingsTab').mockImplementation(() => {});
   renderFailedRow('HTTP 503 Service Unavailable', 'en');

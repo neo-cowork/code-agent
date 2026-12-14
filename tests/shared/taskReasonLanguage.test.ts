@@ -43,4 +43,13 @@ describe('background failure details', () => {
   it.each(['cat: /notes/wed.md: No such file or directory', 'not found: /notes/wed.md.', "ENOENT: no such file or directory, open '/notes/wed.md'", 'File "wed.md" not found', 'not found: C:\\notes\\wed.md', 'no such file /notes/wed.md', 'Page not found: https://example.com/notes/wed.md?q=1'])('extracts only wed.md from %s', raw => {
     expect(describeBackgroundFailure(raw, 'en')).toEqual({ category: 'resource', resourceName: 'wed.md', reason: '', detail: raw });
   });
+
+  it.each([
+    ['File not found: /notes/weekly notes/wed.md', 'wed.md'],
+    ['File not found: /notes/wed notes.md', 'wed notes.md'],
+    ['Read failed: File not found: /notes/weekly notes/wed notes.md. Check the path.', 'wed notes.md'],
+    ['cat: /notes/weekly notes/wed.md: No such file or directory', 'wed.md'],
+  ])('keeps spaces in the unquoted path of %s', (raw, name) => {
+    expect(describeBackgroundFailure(raw, 'en')).toEqual({ category: 'resource', resourceName: name, reason: '', detail: raw });
+  });
 });

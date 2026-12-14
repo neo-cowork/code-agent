@@ -136,11 +136,21 @@ interface BackgroundFailureDescription extends TaskBlockedReasonDescription {
   serviceStatus?: number;
 }
 
+/** 未加引号的路径可能含空格（read 工具报 `File not found: /a b/c.md`）：从路径起点取到行尾，在随后的诊断语处截断 */
+const PATH_DIAGNOSTIC_BOUNDARY = /:\s|[.,;!?。；，！？]\s|\s[(（]|\s[-—]\s/;
+
+function unquotedPath(line: string): string | undefined {
+  const start = line.match(/(?:^|\s)(\S*[/\\]\S)/);
+  if (start?.index === undefined) return;
+  const rest = line.slice(start.index + start[0].length - start[1].length);
+  const path = /^[a-z][\w+.-]*:\/\//i.test(rest) ? rest.split(/\s/)[0] : rest.split(PATH_DIAGNOSTIC_BOUNDARY)[0];
+  return path.trim().replace(/[.,;:!?。；，：]+$/, '');
+}
+
 function missingResourceName(raw: string): string | undefined {
   const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
   if (!line) return;
-  const target = line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1]
-    ?? line.match(/(?:^|\s)(\S*[/\\][^\s]+)/)?.[1]?.replace(/[.,;:!?。；，：]+$/, '');
+  const target = line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
   const name = target?.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
   if (name && name.length <= MAX_DISPLAY_LENGTH && !/[<>:*|]/.test(name) && !/^\.+$/.test(name)) return name;
 }
