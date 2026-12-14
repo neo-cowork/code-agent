@@ -82,10 +82,10 @@ it('cleans before truncation and preserves ordinary prose and artifacts', () => 
   expect(readCronDigestReason({ fullSummary: original, summary: '旧预览' })).toBe(original.split('\n\n').slice(1).join('\n\n'));
 });
 
-it.each(['视为', '算', '算作'])('drops 按规则%s完成 before the collapsed signing line', (verb) => {
+it.each(['按规则视为', '按规则算', '按规则算作', '按默认规则视为', '按照多来源规则算'])('drops %s完成 before the collapsed signing line', (verb) => {
   const signing = 'Birch 协议需要你本人在今天 23:59 前签字回信。';
   const report = `${signing}\n\n日历未连接，请前往能力中心连接。`;
-  const summary = `outcome 判定：邮箱已读取，日历未连接，按规则${verb}完成。\n\n${report}`;
+  const summary = `outcome 判定：邮箱已读取，日历未连接，${verb}完成。\n\n${report}`;
   const source = `<cron_summary>${summary}</cron_summary>`;
   render(<CronReviewDigest digest={{ artifactCount: 0, summaryText: summary }} />);
   renderRun({ summary, artifacts: [] }, source);
@@ -94,7 +94,7 @@ it.each(['视为', '算', '算作'])('drops 按规则%s完成 before the collaps
   expect(preview.textContent?.split('\n')[0]).toBe(`· ${signing}`);
   expect(screen.getByTestId('cron-result-summary').textContent).toBe(report);
   expect(screen.getByTestId('cron-run-summary').textContent).toContain(report);
-  expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|按规则/);
+  expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|规则/);
   expect(parseCronRunDigest(source)).toEqual({ summary: report, artifacts: [] });
 });
 

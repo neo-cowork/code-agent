@@ -46,7 +46,8 @@ const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
 // Match the entire verdict clause. A source-specific subject such as
 // “邮件汇总任务” must not be mistaken for the overall “任务”.
 const OVERALL_COMPLETION = /^(?:(?:本次|整体)?(?:任务)?\s*(?:已(?:成功)?)?完成(?:了任务)?|done|成功)$/i;
-const RULE_COMPLETION = /^(?:按(?:照)?规则\s*)?(?:算作?|视为|判定为|认定为|属于)\s*(?:已)?完成$/;
+// Rule modifiers vary; the verdict starts after 规则 regardless of its qualifier.
+const RULE_COMPLETION = /(?:^|规则)\s*(?:算作?|视为|判定为|认定为|属于)\s*已?完成$/;
 const READ_FAILURE = /超时|中断|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
 
 function isCompletionAssessment(body: string): boolean {
