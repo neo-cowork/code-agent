@@ -95,12 +95,11 @@ function closePendingQuestion(
   clearTimeout(entry.timeout);
   clearTimeout(entry.reminder);
   pending.delete(request.id);
-  if (request.agentId || request.requesterTaskId) {
-    AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
-      id: request.id,
-      sessionId: request.sessionId,
-    });
-  }
+  // 前台提问没有 agentId / requesterTaskId，已经开着的其他窗口也要收卡。
+  AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
+    id: request.id,
+    sessionId: request.sessionId,
+  });
 }
 
 function questionSettlement(response: UserQuestionResponse) {

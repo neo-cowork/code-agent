@@ -9,7 +9,9 @@
 import { create } from 'zustand';
 import { useEffect } from 'react';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
+import { IPC_CHANNELS } from '@shared/ipc';
 import { sessionAutomationClient } from '../services/sessionAutomationClient';
+import ipcService from '../services/ipcService';
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -25,6 +27,9 @@ const useParkedApprovalStore = create<ParkedApprovalState>(() => ({ bySession: {
 const watchers = new Map<symbol, string>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let inflight: Promise<void> | null = null;
+let stopResolvedSync: (() => void) | undefined;
+// 另一窗口已经答完的 id。正在飞的那一拍轮询可能还带回 pending，不能把卡装回来。
+const settledIds = new Set<string>();
 
 function sameSets(a: ParkedSets, b: ParkedSets): boolean {
   const ak = Object.keys(a);
@@ -37,6 +42,42 @@ function sameSets(a: ParkedSets, b: ParkedSets): boolean {
   });
 }
 
+function indexPending(items: readonly ParkedApprovalInboxItem[]): ParkedSets {
+  const next: ParkedSets = {};
+  for (const item of items) {
+    if (item.status !== 'pending' || !item.sessionId || !item.toolCallId) continue;
+    const set = (next[item.sessionId] ??= new Set<string>()) as Set<string>;
+    set.add(item.toolCallId);
+  }
+  return next;
+}
+
+function withoutSettled(raw: readonly ParkedApprovalInboxItem[]): ParkedApprovalInboxItem[] {
+  return raw.filter((item) => !(item.status === 'pending' && settledIds.has(item.id)));
+}
+
+function publish(items: ParkedApprovalInboxItem[]): void {
+  const next = indexPending(items);
+  const previous = useParkedApprovalStore.getState();
+  if (!sameSets(previous.bySession, next) || JSON.stringify(previous.items) !== JSON.stringify(items)) {
+    useParkedApprovalStore.setState({ bySession: next, items });
+  }
+}
+
+function dropSettled(id: string): void {
+  settledIds.add(id);
+  publish(withoutSettled(useParkedApprovalStore.getState().items));
+}
+
+function ensureResolvedListener(): void {
+  if (stopResolvedSync) return;
+  const off = ipcService.on?.(IPC_CHANNELS.PERMISSION_SYNC, ({ request }) => {
+    if (request?.resolved !== true || request.decision !== undefined || !request.id) return;
+    dropSettled(request.id);
+  });
+  if (typeof off === 'function') stopResolvedSync = off;
+}
+
 export async function refreshParkedApprovals(): Promise<void> {
   // A response may arrive while a poll still contains the old pending row.
   // Queue the refresh behind it rather than dropping the post-response read.
@@ -46,17 +87,12 @@ export async function refreshParkedApprovals(): Promise<void> {
   }
   inflight = (async () => {
     try {
-      const items = await sessionAutomationClient.listParkedApprovals();
-      const next: ParkedSets = {};
-      for (const item of items ?? []) {
-        if (item.status !== 'pending' || !item.sessionId || !item.toolCallId) continue;
-        const set = (next[item.sessionId] ??= new Set<string>()) as Set<string>;
-        set.add(item.toolCallId);
+      const raw = await sessionAutomationClient.listParkedApprovals() ?? [];
+      const stillPending = new Set(raw.filter((item) => item.status === 'pending').map((item) => item.id));
+      for (const id of settledIds) {
+        if (!stillPending.has(id)) settledIds.delete(id);
       }
-      const previous = useParkedApprovalStore.getState();
-      if (!sameSets(previous.bySession, next) || JSON.stringify(previous.items) !== JSON.stringify(items ?? [])) {
-        useParkedApprovalStore.setState({ bySession: next, items: items ?? [] });
-      }
+      publish(withoutSettled(raw));
     } catch {
       // 拉不到就停在上一拍的真实值，不编状态。
     }
@@ -65,10 +101,13 @@ export async function refreshParkedApprovals(): Promise<void> {
 }
 
 function sync(): void {
-  if (watchers.size > 0 && !timer) {
-    void refreshParkedApprovals();
-    timer = setInterval(() => { void refreshParkedApprovals(); }, POLL_INTERVAL_MS);
-  } else if (watchers.size === 0 && timer) {
+  if (watchers.size > 0) {
+    ensureResolvedListener();
+    if (!timer) {
+      void refreshParkedApprovals();
+      timer = setInterval(() => { void refreshParkedApprovals(); }, POLL_INTERVAL_MS);
+    }
+  } else if (timer) {
     clearInterval(timer);
     timer = null;
   }
