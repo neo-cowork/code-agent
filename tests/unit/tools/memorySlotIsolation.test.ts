@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,24 @@ describe('ToolExecutor memory slot isolation', () => {
         expect(result.metadata?.code).toBe('DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED');
         expect(confirmMemory).toHaveBeenCalledTimes(1);
         expect(existsSync(file)).toBe(false);
+      });
+
+      it(`5a relative Bash requests memory card for memory/${name} from the data directory`, async () => {
+        const result = await executor(mode).execute('Bash', {
+          working_directory: path.dirname(current),
+          command: `printf entry >> memory/${name}`,
+        }, {});
+
+        expect(confirmMemory).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({
+          success: false,
+          metadata: {
+            code: 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED',
+            targets: [path.join(realpathSync(current), name)],
+          },
+        });
+        expect(existsSync(path.join(current, name))).toBe(false);
+        expect(existsSync(path.join(root, 'memory', name))).toBe(false);
       });
     }
 
