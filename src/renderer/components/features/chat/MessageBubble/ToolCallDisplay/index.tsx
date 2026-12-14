@@ -225,6 +225,9 @@ export function ToolCallDisplay({
   const state = delegationPresentation?.state;
   const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
     state === 'queued' || state === 'awaitingStart' ? undefined : state);
+  const showRecoveredEdit = toolCall.result?.metadata?.recovered === true
+    && toolCall.result.metadata.bounced !== true && !terminal.neverRun && !terminal.handedOff
+    && /^(edit|edit_file)$/i.test(toolCall.name);
   // A receipt row renders its own outcome text, so its icon follows the receipt (even past a recovered result).
   const derivedStatus: ToolStatus = statusOverride ?? (receipt && !awaitingApproval
     ? receipt.status === 'failed' ? 'error' : 'success'
@@ -405,13 +408,13 @@ export function ToolCallDisplay({
               用户亲手点的拒绝会被渲染成「未能自动批准」，而同一屏上方的组头（走
               humanizeToolFailureReason）显示「审批被拒绝」——同一件事两处自相矛盾。 */}
           {humanizeToolFailureReason(toolCall, t)}
-          {toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.handedOff && /^(edit|edit_file)$/i.test(toolCall.name) && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
+          {showRecoveredEdit && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
         </div>
       )}
 
       {/* 已恢复的 Edit 失败行（recovered ⇒ 非 error）的安静脚注：只有后续同一处编辑真成功时才展示；
           检索重试与系统关卡封口（bounced / skipped）虽降级为 recovered，但不是「后续修改已成功」。 */}
-      {status !== 'error' && toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.skipped && !terminal.handedOff && !delegationPresentation && /^(edit|edit_file)$/i.test(toolCall.name) && (
+      {status !== 'error' && showRecoveredEdit && !delegationPresentation && (
         <div className="ml-6 mt-1 text-xs leading-5 text-badge-success" data-testid="tool-call-recovered-note">
           {t.deliveryExperience.recovered}
         </div>

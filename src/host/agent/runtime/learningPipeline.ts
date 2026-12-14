@@ -110,6 +110,7 @@ export class LearningPipeline {
         drafts: drafts.map((draft) => ({
           id: draft.id,
           name: draft.name,
+          displayName: draft.displayName,
           description: draft.description,
           toolSequence: draft.toolSequence,
           occurrences: draft.occurrences,
@@ -201,6 +202,7 @@ export class LearningPipeline {
     logger.info('Conversation-review skill draft enqueued, awaiting user confirmation', {
       sessionId: this.ctx.sessionId,
       name: draft.name,
+      displayName: draft.displayName,
       signal: reviewed.signal,
     });
     this.emitSkillDraftPending([draft]);

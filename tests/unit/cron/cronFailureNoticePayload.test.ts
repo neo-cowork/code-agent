@@ -161,9 +161,9 @@ describe('notifyCronAgentExecution 无会话云端失败', () => {
 describe('cloud_unavailable 通知正文单语', () => {
   async function runJobError(language: 'zh' | 'en'): Promise<unknown> {
     const runtime = new CronCloudRuntime(
-      () => undefined,
+      () => ({ baseUrl: 'https://cron.example.test', token: 'fixture' }),
       {
-        getJobs: () => [],
+        getJobs: () => [{ definition: definition(), cloudJobId: 'remote-1' }],
         persistJob: async () => {},
         persistExecution: async () => {},
         loadExecutionStatus: () => undefined,
@@ -172,6 +172,7 @@ describe('cloud_unavailable 通知正文单语', () => {
           ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN
           : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH),
       },
+      async () => { throw new Error('fetch failed'); },
     );
     return runtime.runJob(definition()).then(
       () => { throw new Error('runJob should have rejected'); },

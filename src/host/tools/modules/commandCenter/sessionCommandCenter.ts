@@ -180,6 +180,8 @@ interface DelegateTaskOptions {
    * 只有宿主代码能传——模型路径的 handler 拿不到这个参数，schema 和调用参数里也没有它。
    */
   handoffQueueWhenFull?: boolean;
+  /** Outcome check only. Never read this from model arguments or use it for permission. */
+  pendingDraftPath?: string;
 }
 
 export async function executeDelegateTask(
@@ -276,6 +278,7 @@ export async function executeDelegateTask(
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull,
+    ...(options.pendingDraftPath ? { pendingDraftPath: options.pendingDraftPath } : {}),
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
