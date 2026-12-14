@@ -149,7 +149,7 @@ it('does not render the closed launcher', () => {
 
 describe.each(['en', 'zh'] as const)('DevServerLauncher [%s]', (language) => {
   const copy = locales[language];
-  const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name, exact: true });
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
   const pick = () => fireEvent.click(button(copy.choose));
   const start = () => fireEvent.click(button(copy.start));
 
