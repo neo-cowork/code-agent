@@ -1,6 +1,7 @@
 // 后台交接（session-work）和规划任务卡（session_tasks）的共用口。
 // 派活时把对得上的任务卡绑到这一份后台活上；这份活进入终态时收口任务卡。
 // 同一会话里同一份产物还在做（跑着或排着）时，不再另开一份。
+import { lstatSync } from 'node:fs';
 import { delegatedPlanText } from './delegationGuidance';
 import { listTasks, updateTask } from '../planning/taskStore';
 import { isClosedTaskStatus, type SessionTask } from '../../../shared/contract/planning';
@@ -13,6 +14,7 @@ export interface SessionWorkHandoff {
   prompt: string;
   status: string;
   submissionKey: string;
+  pendingDraftPath?: string;
   summary?: string;
   detail?: string;
 }
@@ -78,15 +80,33 @@ function handoffFingerprint(handoff: Pick<SessionWorkHandoff, 'title' | 'prompt'
 
 export function findRunningSameDeliverable<T extends SessionWorkHandoff>(
   tasks: readonly T[],
-  input: Pick<SessionWorkHandoff, 'title' | 'prompt' | 'submissionKey'>,
+  input: Pick<SessionWorkHandoff, 'title' | 'prompt' | 'submissionKey' | 'pendingDraftPath'>,
 ): T | undefined {
   const wanted = handoffFingerprint(input);
   for (const task of tasks) {
     if (!OPEN_HANDOFF_STATUSES.has(task.status)) continue;
     if (task.submissionKey === input.submissionKey) continue;
+    // Two drafts can share a display name. Only reuse the same host objective.
+    if (input.pendingDraftPath || task.pendingDraftPath) {
+      if (input.pendingDraftPath === task.pendingDraftPath) return task;
+      continue;
+    }
     if (sameDeliverable(wanted, handoffFingerprint(task))) return task;
   }
   return undefined;
+}
+
+/** A pending objective can veto completion but never supplies an approved deletion receipt. */
+export function pendingDraftLeftovers(task: SessionWorkHandoff, leftovers: string[], check: boolean): string[] {
+  const target = task.pendingDraftPath;
+  if (!check || !target || leftovers.includes(target)) return leftovers;
+  try {
+    lstatSync(target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return leftovers;
+  }
+  return [target, ...leftovers];
 }
 
 function isDesktopDerived(task: SessionTask): boolean {
