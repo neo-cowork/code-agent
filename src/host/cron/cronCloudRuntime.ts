@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronApprovalBridge } from './cronApprovalBridge';
 import { readCronSourceSessionId } from './cronAutomationBridge';
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
@@ -246,6 +247,7 @@ export class CronCloudRuntime {
 
   async runJob(definition: CronJobDefinition): Promise<unknown> {
     try {
+      if (!this.isConfigured()) throw new CloudNotConfiguredError('Cloud cron API is not configured.');
       const remoteJobId = [...this.deps.getJobs()]
         .find((job) => job.definition.id === definition.id)?.cloudJobId
         ?? await this.addJob(definition, false);
@@ -258,6 +260,10 @@ export class CronCloudRuntime {
         `[CronService] Cloud job operation failed for ${definition.id}:`,
         error instanceof Error ? error.message : String(error),
       );
+      // Keep the localized exception message for callers. Persistence uses the typed code.
+      if (error instanceof CloudNotConfiguredError) {
+        throw new CloudNotConfiguredError(this.deps.unavailableMessage());
+      }
       throw new Error(this.deps.unavailableMessage(), { cause: error });
     }
   }
