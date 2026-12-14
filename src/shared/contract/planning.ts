@@ -4,6 +4,7 @@
 
 import type { EvidenceRef } from './evidence';
 import { hostRecoveryNotice } from '../i18n/hostRecoveryNotice';
+import { sessionTaskStatusLabel } from '../i18n/sessionTaskStatus';
 
 // Todo Types (for Gen 3+)
 export type TodoStatus = 'pending' | 'in_progress' | 'completed';
@@ -225,15 +226,37 @@ export interface UnresolvedTaskLineInput {
   owner?: string;
 }
 
+function unresolvedTaskWaitLabel(status: SessionTaskStatus, locale: 'zh' | 'en'): string {
+  if (locale === 'en') return hostRecoveryNotice.en.waitLabel[status];
+  switch (status) {
+    case 'needs_decision':
+      return '等你拍板';
+    case 'user_action':
+      return '等你操作';
+    case 'blocked':
+      return '卡住';
+    case 'in_progress':
+      return '进行中';
+    case 'pending':
+      return '待开始';
+    case 'completed':
+      return '已完成';
+    case 'failed':
+      return sessionTaskStatusLabel('failed');
+    case 'cancelled':
+      return '已取消';
+  }
+}
+
 export function formatUnresolvedTaskList(
   tasks: readonly UnresolvedTaskLineInput[],
   locale: 'zh' | 'en' = 'zh',
 ): string {
-  const { waitLabel, reasonSeparator } = hostRecoveryNotice[locale];
+  const { reasonSeparator } = hostRecoveryNotice[locale];
   return tasks.map(task => {
     const who = task.owner?.trim() ? ` @${task.owner.trim()}` : '';
     const reason = task.blockedReason?.trim() ? `${reasonSeparator}${task.blockedReason.trim()}` : '';
-    return `#${task.id} ${task.subject}${who} — ${waitLabel[task.status]}${reason}`;
+    return `#${task.id} ${task.subject}${who} — ${unresolvedTaskWaitLabel(task.status, locale)}${reason}`;
   }).join('\n');
 }
 
