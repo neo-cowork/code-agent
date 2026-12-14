@@ -45,7 +45,6 @@ import { isDelegationTool } from '../../../../../utils/agentActivity';
 import { backgroundTaskFailureCopy } from '../../../../../utils/agentFailureCopy';
 import { DelegationHeader, DelegationReceipt } from './DelegationReceipt';
 import { renderSearchHighlightedText, useSearchToolReveal } from '../../searchToolReveal';
-import { projectSupersededDelegationFailures } from './delegationFailureRuns';
 import {
   deriveDelegationPresentation,
   resolveAgentActivityTarget,
@@ -211,14 +210,6 @@ export function ToolCallDisplay({
   }, [agentTree?.nodes, backgroundTasks, delegationTool, memberDetail, sessionId, toolCall, t]);
 
   const sessionMessages = useSessionStore((state) => state.messages);
-  const failureSuperseded = useMemo(() => {
-    if (delegationPresentation?.state !== 'failed' || !sessionMessages || sessionId !== currentSessionId) return false;
-    return projectSupersededDelegationFailures(
-      sessionMessages,
-      (call) => deriveDelegationPresentation(call, backgroundTasks, [], t),
-    ).has(toolCall.id);
-  }, [delegationPresentation?.state, sessionMessages, sessionId, currentSessionId, backgroundTasks, t, toolCall.id]);
-
   const taskStatusMessages = toolCall.name === 'task_status' && sessionId && sessionId === currentSessionId
     ? sessionMessages
     : undefined;
@@ -436,7 +427,7 @@ export function ToolCallDisplay({
           }}>{t.deliveryExperience.continueQuestion}</Button>
       )}
 
-      {delegationPresentation && <DelegationReceipt presentation={delegationPresentation} superseded={failureSuperseded} />}
+      {delegationPresentation && <DelegationReceipt presentation={delegationPresentation} />}
 
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />
