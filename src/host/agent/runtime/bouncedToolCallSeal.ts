@@ -10,7 +10,12 @@
 import { inabilityGatePrompt } from './backgroundWakeMessage';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
-import { foregroundDelegationDenialFinalMessage, formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
+import { isBashToolName } from '../../tools/toolNames';
+import {
+  foregroundActionDenialFinalMessage,
+  foregroundDelegationDenialFinalMessage,
+  formatForegroundShellDenialFinalMessage,
+} from '../../../shared/i18n/foregroundShellDenial';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
@@ -87,7 +92,9 @@ export async function sealBouncedToolCalls(
     const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
     const userMessage = locale && (DELEGATION_TOOLS.has(toolCall.name)
       ? foregroundDelegationDenialFinalMessage[locale]
-      : formatForegroundShellDenialFinalMessage(locale));
+      : isBashToolName(toolCall.name)
+        ? formatForegroundShellDenialFinalMessage(locale)
+        : foregroundActionDenialFinalMessage[locale]);
     return {
       toolCallId: toolCall.id,
       success: false,
