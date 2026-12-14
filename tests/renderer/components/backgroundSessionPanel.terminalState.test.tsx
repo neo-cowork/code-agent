@@ -32,7 +32,9 @@ function backgroundTask(overrides: Partial<BackgroundSessionInfo>): BackgroundSe
 
 function renderPanelWith(task: BackgroundSessionInfo) {
   useSessionStore.setState({ backgroundSessions: [task] });
-  return render(<BackgroundSessionPanel />);
+  const view = render(<BackgroundSessionPanel />);
+  fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
+  return view;
 }
 
 function itemLine(): string {
@@ -260,9 +262,8 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
         { id: 'new-answer', role: 'assistant', content: '报告已整理。', timestamp: 5 },
       ],
     });
-    await act(async () => {
-      renderPanelWith(backgroundTask({ status: 'completed' }));
-    });
+    renderPanelWith(backgroundTask({ status: 'completed' }));
+    await act(async () => {});
     expect(itemLine()).toBe('已完成');
     expect(itemLine()).not.toBe('已完成，有提醒');
   });
@@ -409,6 +410,7 @@ describe('面板行主名读实时会话标题', () => {
       backgroundSessions: [backgroundTask({ title: '看看 workspace' })],
     });
     render(<BackgroundSessionPanel />);
+    fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
     const row = () => screen.getByTestId('background-session-foreground').textContent ?? '';
     expect(row()).toContain('服务合同要点');
     expect(row()).not.toContain('看看 workspace');
