@@ -50,20 +50,33 @@ describe('sealBouncedToolCalls wording', () => {
     {
       language: 'en',
       command: 'The command did not run, and nothing was changed. I can inspect the affected items first or hand it to a background task, which will ask you before acting.',
+      offer: ' I can inspect the affected items first or hand it to a background task, which will ask you before acting.',
       action: 'This action did not run, and nothing was changed.',
     },
     {
       language: 'zh',
       command: '命令没有运行，相关内容没有改动。我可以先帮你查看要处理的内容，或交给后台任务，操作前会先问你。',
+      offer: '我可以先帮你查看要处理的内容，或交给后台任务，操作前会先问你。',
       action: '这个操作没有执行，相关内容没有改动。',
     },
-  ] as const)('$language UI', ({ language, command, action }) => {
+  ] as const)('$language UI', ({ language, command, action, offer }) => {
     beforeEach(() => setUiLanguage(language));
 
     it.each(['ExcelAutomate', 'Write'])('refused %s shows a neutral reason without a command or background offer', async (name) => {
       const [result] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, { id: 'c1', name, arguments: {} });
       expect(result.userMessage).toBe(action);
       expect(result.userMessage).not.toMatch(/command|命令|background|后台/i);
+    });
+
+    it.each(['calendar_delete_event', 'reminders_delete'])('refused %s offers inspection or hand-off only when denied directly', async (name) => {
+      const call = { id: 'c1', name, arguments: {} };
+      const [denied] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, call);
+      expect(denied.userMessage).toBe(action + offer);
+      expect(denied.metadata?.code).toBe('TOOL_DISABLED_FOR_RUN');
+
+      const [skipped] = await seal('denied', new Set(['c2']), CHINESE_PROMPT, call);
+      expect(skipped.userMessage).toBe(action);
+      expect(skipped.metadata?.code).toBe('TOOL_BATCH_SKIPPED');
     });
 
     it('refused Bash keeps the command offer and its skipped Read sibling gets a neutral reason', async () => {

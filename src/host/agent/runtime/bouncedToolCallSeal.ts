@@ -14,6 +14,7 @@ import { isBashToolName } from '../../tools/toolNames';
 import {
   foregroundActionDenialFinalMessage,
   foregroundDelegationDenialFinalMessage,
+  foregroundDeletionDenialFinalMessage,
   formatForegroundShellDenialFinalMessage,
 } from '../../../shared/i18n/foregroundShellDenial';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
@@ -33,6 +34,15 @@ const BOUNCE_REASONS = {
 
 // Match the delegation steps shown by the renderer's isDelegationTool.
 const DELEGATION_TOOLS = new Set(['delegate_task', 'spawn_agent', 'delegate_session']);
+
+const CONNECTOR_DELETIONS = new Set(['calendar_delete_event', 'reminders_delete']);
+
+function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): string {
+  if (DELEGATION_TOOLS.has(name)) return foregroundDelegationDenialFinalMessage[locale];
+  if (isBashToolName(name)) return formatForegroundShellDenialFinalMessage(locale);
+  if (!skipped && CONNECTOR_DELETIONS.has(name)) return foregroundDeletionDenialFinalMessage[locale];
+  return foregroundActionDenialFinalMessage[locale];
+}
 
 /**
  * 这一轮是后台任务结束后的隐藏汇报轮：本轮输入是 foregroundWake 落库的 relayedInput 'background-wake'。
@@ -90,11 +100,7 @@ export async function sealBouncedToolCalls(
     }
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
     const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
-    const userMessage = locale && (DELEGATION_TOOLS.has(toolCall.name)
-      ? foregroundDelegationDenialFinalMessage[locale]
-      : isBashToolName(toolCall.name)
-        ? formatForegroundShellDenialFinalMessage(locale)
-        : foregroundActionDenialFinalMessage[locale]);
+    const userMessage = locale && denialMessage(toolCall.name, locale, skipped);
     return {
       toolCallId: toolCall.id,
       success: false,
