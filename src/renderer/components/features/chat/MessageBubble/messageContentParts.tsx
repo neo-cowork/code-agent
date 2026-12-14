@@ -483,6 +483,31 @@ const RAW_HTML_TAG_PATTERN = /<\/?(?:span|div|p|br|hr|b|i|em|strong|u|s|del|ins|
 
 const plainMarkdownParser = unified().use(remarkParse);
 
+// Only repair literal prose. Source offsets keep code, escapes and already parsed
+// links/images intact, without re-serializing Markdown or decoding the path here.
+const bareLocalPng = /(?<!\\)(!\[[^[\]\\\r\n]*\]\()((?:\/(?![/\\])|[a-z]:[/\\])[^()<>\r\n\t"?#]*?\.png)\)/i;
+
+export function normalizeLocalPngImages(source: string): string {
+  if (!source.includes(' ') || !bareLocalPng.test(source)) return source;
+  const pattern = new RegExp(bareLocalPng, 'gi');
+  let cursor = 0;
+  let result = '';
+  const visit = (node: Nodes) => {
+    if (node.type === 'text' && node.position) {
+      const { start, end } = node.position;
+      if (start.offset === undefined || end.offset === undefined) return;
+      const raw = source.slice(start.offset, end.offset);
+      result += source.slice(cursor, start.offset) + raw.replace(pattern, (match, prefix: string, path: string) =>
+        path.includes(' ') ? `${prefix}<${path}>)` : match);
+      cursor = end.offset;
+    } else if ('children' in node && node.type !== 'link' && node.type !== 'linkReference') {
+      node.children.forEach(visit);
+    }
+  };
+  visit(plainMarkdownParser.parse(source));
+  return result + source.slice(cursor);
+}
+
 export function keepMarkdownImageLabels(source: string): string {
   if (!source.includes('![')) return source;
   let cursor = 0;
@@ -512,7 +537,7 @@ export function keepMarkdownImageLabels(source: string): string {
  * - HTML 标签剥掉只留内部文本（与 react-markdown 默认丢弃 html 节点的行为对齐）。
  */
 export function sanitizePlainTextFallback(text: string): string {
-  return keepMarkdownImageLabels(text)
+  return keepMarkdownImageLabels(normalizeLocalPngImages(text))
     .replace(/\[([^\]]*)\]\(![^)]*\)/g, '$1')
     .replace(/`([^`\n]+)`\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '$1')
     .replace(/\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '')

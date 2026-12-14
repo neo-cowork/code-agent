@@ -282,7 +282,7 @@ export function lightMemoryFileToEntry(file: LightMemoryFile): MemoryEntry {
       kind: sourceKindForLightFile(file),
       sourceOfTruth: 'light_file',
       filePath: file.filename,
-      label: `~/.code-agent/memory/${file.filename}`,
+      label: renderDataDir(`~/.code-agent/memory/${file.filename}`),
       importProvenance: file.importProvenance ?? null,
     },
     evidence: [{ filePath: file.filename, source: file.source || 'light-memory' }],

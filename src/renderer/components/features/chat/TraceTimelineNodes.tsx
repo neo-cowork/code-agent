@@ -1,4 +1,4 @@
-import { resolveSkillName } from '@shared/resolveSkillName';
+import { skillDisplayName } from '../../../utils/skillDisplayName';
 // ============================================================================
 // TraceTimelineNodes - turn_timeline 节点的子渲染器（从 TraceNodeRenderer 抽出，
 // 逐行搬移，无 JSX/逻辑改动）：BlockedCapabilities / RoutingEvidence / HookActivity /
@@ -194,6 +194,11 @@ const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeli
   const activity = timeline.skillActivity;
   if (!activity || activity.items.length === 0) return null;
 
+  const rows = activity.items.map((item, index) => ({
+    key: `${item.skillId}-${item.action}-${index}`,
+    name: skillDisplayName(item.skillId, language, t, t.turnSections.skills),
+    action: t.skillTimeline[item.action],
+  }));
   return (
     <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(timeline.tone)}`}>
       <div className="mb-1 flex items-center gap-2 text-[11px] text-zinc-300">
@@ -202,13 +207,13 @@ const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeli
         <span className="text-zinc-500">{activity.items.length}</span>
       </div>
       <div className="mt-2 space-y-1.5">
-        {activity.items.map((item, index) => (
-          <div key={`${item.skillId}-${item.action}-${index}`} className="flex items-start gap-2 rounded-md bg-black/10 px-2.5 py-2 text-[11px]">
+        {rows.map(({ key, name, action }) => (
+          <div key={key} className="flex items-start gap-2 rounded-md bg-black/10 px-2.5 py-2 text-[11px]">
             <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-mark-accent" />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <WorkbenchPill tone="skill">{resolveSkillName(item.skillId, language, t.turnSections.skills)}</WorkbenchPill>
-                <span className="text-zinc-300">{t.skillTimeline[item.action]}</span>
+                <WorkbenchPill tone="skill">{name}</WorkbenchPill>
+                <span className="text-zinc-300">{action}</span>
               </div>
 
             </div>
