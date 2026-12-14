@@ -65,6 +65,22 @@ function makeLightFile(lang: 'zh' | 'en') {
 }
 
 describe.each(['zh', 'en'] as const)('记忆列表不外露内部文件名（%s）', (lang) => {
+  it('localizes legacy journal rows and detail without exposing diagnostic data', async () => {
+    state.lang = lang;
+    const labels = (lang === 'zh' ? zh : en).settings.memory;
+    installMemoryIpc({ ...makeLightFile(lang), filename: 'failure-journal.md', type: 'unknown',
+      name: 'failure-journal', description: 'internal description', content: '## Write **private**' });
+    render(<MemoryTab />);
+    const row = await screen.findByTestId('memory-file-row');
+    expect(row.textContent).toContain(labels.journal.title);
+    expect(row.textContent).toContain(labels.typeLabels.systemRecord);
+    fireEvent.click(row);
+    const section = (await screen.findByTestId('memory-file-detail')).closest('section');
+    expect(section?.textContent).toContain(labels.journal.title);
+    expect(section?.textContent).toContain(labels.typeLabels.systemRecord);
+    expect(document.body.textContent).not.toMatch(/failure-journal|internal description|## Write/);
+  });
+
   it('列表行与详情头部都只显示人读名称，无 memory-abc.md', async () => {
     state.lang = lang;
     const t = lang === 'zh' ? zh : en;

@@ -1,0 +1,393 @@
+{
+ "source": "zh10 same-tab Stop -> Continue web run (xiaomi/neohorse-1.5-flash-preview, 2026-12-13): DB rows from db-2.json, rerun content frames from the page EventSource (CDP), at = ms after the first content frame",
+ "sessionId": "session_1797195888804_c846a868",
+ "streamEpoch": "http:c9a47d56-597d-4a24-948e-650ccfbbbb4d",
+ "rerunTurnId": "935e29b9-784e-4066-a025-0800776379d0",
+ "user": {
+  "id": "9b712db8-352f-4760-9b3e-8dcb0e0e0e43",
+  "role": "user",
+  "content": "Write a checklist of 60 numbered items for preparing a book club meeting, one item per line, each at least 20 words. Do not call any tools and do not create files.",
+  "timestamp": 1797195890448
+ },
+ "parked": {
+  "id": "26ec367d-8969-4ecb-a959-1eeee85e058b",
+  "role": "assistant",
+  "content": "\n\n1. Confirm the book title and reading schedule with every member at least two weeks before the meeting date, so everyone has enough time to finish.\n2. Send a friendly reminder three days ahead that includes the address, start time, expected end time, and a note about whether guests are welcome.\n3. Choose a quiet, comfortable venue with enough seating for everyone and adequate lighting, making sure the space is easy to find and reachable by transit.\n4. Check the weather forecast the day before and prepare a backup indoor location in case your original plan involved an outdoor patio or a park.\n5. Prepare a short list of open-ended discussion questions that cover plot, character motivation, theme, and style so the conversation never stalls in silence.\n6. Read the book yourself, marking passages that surprised you with sticky notes, and jot down two or three moments worth reading aloud to the group.\n7. Ask each member to bring one favorite quote and one question they would like the whole group to consider during the discussion portion of the evening.\n8. Plan simple food and drinks that are easy to eat while talking, avoiding anything messy, loud, or strongly scented that could distract from conversation.\n9. Check every guest for dietary restrictions, allergies, and preferences before shopping, then label dishes clearly so people can choose safely without asking repeated questions.\n10. Buy or brew coffee, tea, and water in quantities\n\n[cancelled]",
+  "timestamp": 1797195909151,
+  "metadata": {
+   "correlation": {
+    "turnId": "9b24a3e0-5a0d-4811-be1f-038fde88b9a7"
+   }
+  }
+ },
+ "final": {
+  "id": "483849fd-93f0-4b0c-96eb-abc4d32f1ddc",
+  "role": "assistant",
+  "content": "1. Confirm the book title and final reading deadline with every member at least two weeks ahead, so everyone has ample time to finish without last-minute panic.\n2. Send a warm reminder three days before the meeting that lists the address, start time, expected end time, parking notes, and whether guests or partners are welcome.\n3. Choose a quiet venue with comfortable seating for the full group, good lighting, and low background noise so that every participant can hear and be heard clearly.\n4. Check the weather forecast the day before and arrange an indoor backup location in case your original plan involved a patio, balcony, or nearby park gathering.\n5. Write eight to ten open-ended discussion questions covering plot, character motivation, central themes, narrative style, and the ending so the conversation never stalls into awkward silence.\n6. Re-read your own marked passages and pick two or three short excerpts worth reading aloud, since hearing the author's sentences often unlocks richer reactions from the group.\n7. Ask each attendee to bring one favorite quotation and one genuine question they want the group to discuss, then collect them in a shared document beforehand.\n8. Plan simple food and drinks that people can eat while talking, avoiding messy, crunchy, or strongly scented dishes that distract attention away from the discussion itself.\n9. Survey every member for allergies, dietary restrictions, and preferences before shopping, then label each dish clearly so guests can choose safely without asking repeated questions.\n10. Buy enough coffee, tea, and water for twice the expected headcount, because warm drinks keep a two-hour conversation going far better than sugary sodas ever will.\n11. Set up a seating arrangement that encourages eye contact, such as a circle or wide oval, instead of rows that make the evening feel like a lecture.\n12. Test the room temperature, lighting, and any background music an hour before guests arrive, adjusting everything now rather than interrupting the meeting with fiddly fixes later.\n13. Prepare a printed agenda with time blocks for welcome, discussion, break, and next-book voting, and place a copy at the center of each table for reference.\n14. Decide who will facilitate the conversation and who will keep gentle time, so the host can participate fully instead of managing every transition alone near the door.\n15. Draft a brief opening script that welcomes newcomers, states the book under discussion, and reminds everyone that there are no wrong readings worth defending or hiding.\n16. Create a short content note or context paragraph for the author and era, since readers who share that background information tend to argue far more productively.\n17. Gather two or three reviews, interviews, or essays about the book and keep links handy in case the group wants a factual anchor during a heated debate.\n18. Set up a shared note-taking document before the meeting so one person can capture memorable insights, disagreements, and reading recommendations without anyone losing the thread.\n19. Prepare name tents for members who have not met each other yet, and add a fun prompt line so strangers have an easy icebreaker ready to answer.\n20. Plan a two-minute round where each person describes their reaction in a single sentence, which prevents the loudest voices from dominating the first fifteen minutes.\n21. Decide in advance how you will handle spoilers if some members have not finished the book, whether that means a separate table or a gentle group agreement.\n22. Charge your phone, camera, and any microphone equipment the night before, since group photos and recorded quotes are how many book clubs remember their favorite evenings.\n23. Clear tables, sweep floors, empty bins, and stash personal clutter at least one hour before arrival so the space feels intentional rather than accidentally borrowed.\n24. Stock spare tissues, mints, pens, sticky notes, and a couple of paperbacks as door prizes, because small thoughtful supplies make casual guests feel genuinely welcomed.\n25. Confirm accessible entrances, working restrooms, and seating for anyone with mobility needs, and share that information in the reminder so nobody has to ask privately.\n26. Arrange reliable transportation or carpool options for members without cars, and check the last transit departure time so nobody leaves the discussion feeling rushed or stranded.\n27. Set a firm start time and a firm end time, then protect both, because predictable schedules are the single strongest predictor of consistent long-term attendance.\n28. Prepare a short list of fallback questions in case the group finishes the main discussion early, so the remaining time feels generous instead of awkwardly empty.\n29. Plan a proper fifteen-minute break with fresh drinks and food access, since most of the best informal connections happen in the hallway rather than the circle.\n30. Line up the next two book options with difficulty and length noted, and bring short excerpts or first pages so members can choose with real information.\n31. Decide how voting will work before you announce the candidates, whether show of hands, ranked choice, or a quick online poll, so results feel fair and clean.\n32. Calculate how many weeks the next title needs based on members' actual reading speed, not your own, and build in buffer time around holidays and travel season.\n33. Send a copy of the chosen book's purchase or borrowing links immediately after the vote, including library holds and audiobook options for people with different budgets.\n34. Ask the local library whether they can place extra copies on hold for the club, since a bulk request often unlocks books no member could afford alone.\n35. Test any projector, speaker, or video clip you plan to show, and download files locally rather than trusting the venue's internet during the actual presentation.\n36. Prepare a one-page summary of the book's historical context, major controversies, and the author's biography to hand out to readers who want grounding before discussing.\n37. Decide how you will invite quieter members into the conversation without putting anyone on the spot, perhaps by collecting written notes first and reading them aloud.\n38. Plan a respectful way to redirect members who monologue or interrupt, such as a talking object or a gentle facilitator phrase agreed on in advance by the group.\n39. Create a small themed touch that connects to the book, like a matched playlist, a regional dish, or a map of settings, without turning it into a production.\n40. Photograph the set table before guests arrive, because that single image documents your effort and gives you a warm artifact to share in the club chat afterward.\n41. Write a thank-you note template you can send within twenty-four hours, mentioning one specific comment from each participant so the message reads as personal rather than generic.\n42. Post the discussion highlights and any book recommendations to the group channel the next morning, while memories are fresh and members are still thinking about the book.\n43. Record the attendance, the facilitator, and how long each section actually took, since this quiet data is what makes the next meeting noticeably smoother than this one.\n44. Ask two members for honest feedback about what felt rushed or flat, and treat their criticism as a gift rather than a judgment on your hosting effort.\n45. Update the shared calendar with the confirmed next date, time, and host before the current meeting ends, because scheduling drift kills more clubs than bad books do.\n46. Rotate the hosting duty deliberately, offering a short checklist to each new host so the burden does not quietly settle on the same generous person every month.\n47. Check that you have enough chairs, cushions, and side tables for the confirmed headcount plus two spares, since unexpected guests should never stand through the whole evening.\n48. Set out a small sign-in sheet with names, emails, and current reading obsessions, which doubles as both a contact list and an instant conversation starter for newcomers.\n49. Prepare a graceful plan for members who will inevitably arrive late, such as a brief recap ritual that welcomes them in without restarting the entire discussion.\n50. Decide whether phones should be face-down or silenced, model that behavior yourself as host, and mention it lightly at the opening rather than policing it mid-conversation.\n51. Gather a few fun facts about the author's life, writing habits, and other books, because biographical details often give stuck readers a fresh angle on a difficult text.\n52. Plan how you will handle genuine disagreement respectfully, naming in advance that liking a book and defending it are different things and that dissent is welcome here.\n53. Prepare a closing ritual, whether a round of favorite lines, a one-word takeaway, or a group photo, so the evening ends with shared shape instead of scattering.\n54. Write down three discussion tangents you had to postpone, since those parked ideas make excellent opening questions for the following meeting and prove members were truly heard.\n55. Confirm who is bringing what for the next meeting's food in advance, so two people do not arrive with identical desserts while nobody remembered the napkins.\n56. Rehearse your introduction of any guest, newcomer, or first-time attendee, including a sentence about what they read lately, so they feel expected rather than merely tolerated.\n57. Lay out printed discussion questions on the table rather than reading them from your phone, because paper lets anyone scan ahead and prepare a thoughtful answer in silence.\n58. Check that the meeting space has a working clock visible to the facilitator, and set a discreet phone alarm for the halfway point so time stays honest.\n59. Prepare a small emergency kit with stain remover, spare napkins, a lint roller, and a first-aid pouch, because spills and scrapes are inevitable when food circulates.\n60. Reflect for five minutes alone after everyone leaves, noting what worked, what drained you, and whether you want to host again, so the club stays sustainable for you too.",
+  "timestamp": 1797195948499,
+  "metadata": {
+   "correlation": {
+    "turnId": "935e29b9-784e-4066-a025-0800776379d0"
+   }
+  },
+  "contentParts": [
+   {
+    "type": "text",
+    "text": "1. Confirm the book title and final reading deadline with every member at least two weeks ahead, so everyone has ample time to finish without last-minute panic.\n2. Send a warm reminder three days before the meeting that lists the address, start time, expected end time, parking notes, and whether guests or partners are welcome.\n3. Choose a quiet venue with comfortable seating for the full group, good lighting, and low background noise so that every participant can hear and be heard clearly.\n4. Check the weather forecast the day before and arrange an indoor backup location in case your original plan involved a patio, balcony, or nearby park gathering.\n5. Write eight to ten open-ended discussion questions covering plot, character motivation, central themes, narrative style, and the ending so the conversation never stalls into awkward silence.\n6. Re-read your own marked passages and pick two or three short excerpts worth reading aloud, since hearing the author's sentences often unlocks richer reactions from the group.\n7. Ask each attendee to bring one favorite quotation and one genuine question they want the group to discuss, then collect them in a shared document beforehand.\n8. Plan simple food and drinks that people can eat while talking, avoiding messy, crunchy, or strongly scented dishes that distract attention away from the discussion itself.\n9. Survey every member for allergies, dietary restrictions, and preferences before shopping, then label each dish clearly so guests can choose safely without asking repeated questions.\n10. Buy enough coffee, tea, and water for twice the expected headcount, because warm drinks keep a two-hour conversation going far better than sugary sodas ever will.\n11. Set up a seating arrangement that encourages eye contact, such as a circle or wide oval, instead of rows that make the evening feel like a lecture.\n12. Test the room temperature, lighting, and any background music an hour before guests arrive, adjusting everything now rather than interrupting the meeting with fiddly fixes later.\n13. Prepare a printed agenda with time blocks for welcome, discussion, break, and next-book voting, and place a copy at the center of each table for reference.\n14. Decide who will facilitate the conversation and who will keep gentle time, so the host can participate fully instead of managing every transition alone near the door.\n15. Draft a brief opening script that welcomes newcomers, states the book under discussion, and reminds everyone that there are no wrong readings worth defending or hiding.\n16. Create a short content note or context paragraph for the author and era, since readers who share that background information tend to argue far more productively.\n17. Gather two or three reviews, interviews, or essays about the book and keep links handy in case the group wants a factual anchor during a heated debate.\n18. Set up a shared note-taking document before the meeting so one person can capture memorable insights, disagreements, and reading recommendations without anyone losing the thread.\n19. Prepare name tents for members who have not met each other yet, and add a fun prompt line so strangers have an easy icebreaker ready to answer.\n20. Plan a two-minute round where each person describes their reaction in a single sentence, which prevents the loudest voices from dominating the first fifteen minutes.\n21. Decide in advance how you will handle spoilers if some members have not finished the book, whether that means a separate table or a gentle group agreement.\n22. Charge your phone, camera, and any microphone equipment the night before, since group photos and recorded quotes are how many book clubs remember their favorite evenings.\n23. Clear tables, sweep floors, empty bins, and stash personal clutter at least one hour before arrival so the space feels intentional rather than accidentally borrowed.\n24. Stock spare tissues, mints, pens, sticky notes, and a couple of paperbacks as door prizes, because small thoughtful supplies make casual guests feel genuinely welcomed.\n25. Confirm accessible entrances, working restrooms, and seating for anyone with mobility needs, and share that information in the reminder so nobody has to ask privately.\n26. Arrange reliable transportation or carpool options for members without cars, and check the last transit departure time so nobody leaves the discussion feeling rushed or stranded.\n27. Set a firm start time and a firm end time, then protect both, because predictable schedules are the single strongest predictor of consistent long-term attendance.\n28. Prepare a short list of fallback questions in case the group finishes the main discussion early, so the remaining time feels generous instead of awkwardly empty.\n29. Plan a proper fifteen-minute break with fresh drinks and food access, since most of the best informal connections happen in the hallway rather than the circle.\n30. Line up the next two book options with difficulty and length noted, and bring short excerpts or first pages so members can choose with real information.\n31. Decide how voting will work before you announce the candidates, whether show of hands, ranked choice, or a quick online poll, so results feel fair and clean.\n32. Calculate how many weeks the next title needs based on members' actual reading speed, not your own, and build in buffer time around holidays and travel season.\n33. Send a copy of the chosen book's purchase or borrowing links immediately after the vote, including library holds and audiobook options for people with different budgets.\n34. Ask the local library whether they can place extra copies on hold for the club, since a bulk request often unlocks books no member could afford alone.\n35. Test any projector, speaker, or video clip you plan to show, and download files locally rather than trusting the venue's internet during the actual presentation.\n36. Prepare a one-page summary of the book's historical context, major controversies, and the author's biography to hand out to readers who want grounding before discussing.\n37. Decide how you will invite quieter members into the conversation without putting anyone on the spot, perhaps by collecting written notes first and reading them aloud.\n38. Plan a respectful way to redirect members who monologue or interrupt, such as a talking object or a gentle facilitator phrase agreed on in advance by the group.\n39. Create a small themed touch that connects to the book, like a matched playlist, a regional dish, or a map of settings, without turning it into a production.\n40. Photograph the set table before guests arrive, because that single image documents your effort and gives you a warm artifact to share in the club chat afterward.\n41. Write a thank-you note template you can send within twenty-four hours, mentioning one specific comment from each participant so the message reads as personal rather than generic.\n42. Post the discussion highlights and any book recommendations to the group channel the next morning, while memories are fresh and members are still thinking about the book.\n43. Record the attendance, the facilitator, and how long each section actually took, since this quiet data is what makes the next meeting noticeably smoother than this one.\n44. Ask two members for honest feedback about what felt rushed or flat, and treat their criticism as a gift rather than a judgment on your hosting effort.\n45. Update the shared calendar with the confirmed next date, time, and host before the current meeting ends, because scheduling drift kills more clubs than bad books do.\n46. Rotate the hosting duty deliberately, offering a short checklist to each new host so the burden does not quietly settle on the same generous person every month.\n47. Check that you have enough chairs, cushions, and side tables for the confirmed headcount plus two spares, since unexpected guests should never stand through the whole evening.\n48. Set out a small sign-in sheet with names, emails, and current reading obsessions, which doubles as both a contact list and an instant conversation starter for newcomers.\n49. Prepare a graceful plan for members who will inevitably arrive late, such as a brief recap ritual that welcomes them in without restarting the entire discussion.\n50. Decide whether phones should be face-down or silenced, model that behavior yourself as host, and mention it lightly at the opening rather than policing it mid-conversation.\n51. Gather a few fun facts about the author's life, writing habits, and other books, because biographical details often give stuck readers a fresh angle on a difficult text.\n52. Plan how you will handle genuine disagreement respectfully, naming in advance that liking a book and defending it are different things and that dissent is welcome here.\n53. Prepare a closing ritual, whether a round of favorite lines, a one-word takeaway, or a group photo, so the evening ends with shared shape instead of scattering.\n54. Write down three discussion tangents you had to postpone, since those parked ideas make excellent opening questions for the following meeting and prove members were truly heard.\n55. Confirm who is bringing what for the next meeting's food in advance, so two people do not arrive with identical desserts while nobody remembered the napkins.\n56. Rehearse your introduction of any guest, newcomer, or first-time attendee, including a sentence about what they read lately, so they feel expected rather than merely tolerated.\n57. Lay out printed discussion questions on the table rather than reading them from your phone, because paper lets anyone scan ahead and prepare a thoughtful answer in silence.\n58. Check that the meeting space has a working clock visible to the facilitator, and set a discreet phone alarm for the halfway point so time stays honest.\n59. Prepare a small emergency kit with stain remover, spare napkins, a lint roller, and a first-aid pouch, because spills and scrapes are inevitable when food circulates.\n60. Reflect for five minutes alone after everyone leaves, noting what worked, what drained you, and whether you want to host again, so the club stays sustainable for you too."
+   }
+  ]
+ },
+ "deltas": [
+  {
+   "deltaSeq": 2263,
+   "at": 0,
+   "text": "\n\n1."
+  },
+  {
+   "deltaSeq": 2265,
+   "at": 96,
+   "text": " Confirm the book title and final reading deadline with every member at least two weeks ahead, so everyone has ample time to finish without last-minute panic.\n2."
+  },
+  {
+   "deltaSeq": 2266,
+   "at": 227,
+   "text": " Send a warm reminder three days before the meeting that lists the address, start time, expected end time, parking notes, and whether guests or partners are welcome.\n3."
+  },
+  {
+   "deltaSeq": 2267,
+   "at": 336,
+   "text": " Choose a quiet venue with comfortable seating for the full group, good lighting, and low background noise so that every participant can hear and be heard clearly.\n"
+  },
+  {
+   "deltaSeq": 2268,
+   "at": 358,
+   "text": "4."
+  },
+  {
+   "deltaSeq": 2270,
+   "at": 457,
+   "text": " Check the weather forecast the day before and arrange an indoor backup location in case your original plan involved a patio, balcony, or nearby park gathering.\n5."
+  },
+  {
+   "deltaSeq": 2271,
+   "at": 578,
+   "text": " Write eight to ten open-ended discussion questions covering plot, character motivation, central themes, narrative style, and the ending so the conversation never stalls into awkward silence.\n6."
+  },
+  {
+   "deltaSeq": 2273,
+   "at": 693,
+   "text": " Re-read your own marked passages and pick two or three short excerpts worth reading aloud, since hearing the author's sentences often unlocks richer reactions from the group.\n7."
+  },
+  {
+   "deltaSeq": 2274,
+   "at": 811,
+   "text": " Ask each attendee to bring one favorite quotation and one genuine question they want the group to discuss, then collect them in a shared document beforehand.\n"
+  },
+  {
+   "deltaSeq": 2275,
+   "at": 824,
+   "text": "8."
+  },
+  {
+   "deltaSeq": 2277,
+   "at": 929,
+   "text": " Plan simple food and drinks that people can eat while talking, avoiding messy, crunchy, or strongly scented dishes that distract attention away from the discussion itself.\n9."
+  },
+  {
+   "deltaSeq": 2279,
+   "at": 1028,
+   "text": " Survey every member for allergies, dietary restrictions, and preferences before shopping, then label each dish clearly so guests can choose safely without asking repeated questions.\n10."
+  },
+  {
+   "deltaSeq": 2281,
+   "at": 1190,
+   "text": " Buy enough coffee, tea, and water for twice the expected headcount, because warm drinks keep a two-hour conversation going far better than sugary sodas ever will.\n11."
+  },
+  {
+   "deltaSeq": 2283,
+   "at": 1294,
+   "text": " Set up a seating arrangement that encourages eye contact, such as a circle or wide oval, instead of rows that make the evening feel like a lecture.\n12."
+  },
+  {
+   "deltaSeq": 2285,
+   "at": 1427,
+   "text": " Test the room temperature, lighting, and any background music an hour before guests arrive, adjusting everything now rather than interrupting the meeting with fiddly fixes later.\n13."
+  },
+  {
+   "deltaSeq": 2287,
+   "at": 1554,
+   "text": " Prepare a printed agenda with time blocks for welcome, discussion, break, and next-book voting, and place a copy at the center of each table for reference.\n14."
+  },
+  {
+   "deltaSeq": 2289,
+   "at": 1676,
+   "text": " Decide who will facilitate the conversation and who will keep gentle time, so the host can participate fully instead of managing every transition alone near the door.\n15."
+  },
+  {
+   "deltaSeq": 2290,
+   "at": 1841,
+   "text": " Draft a brief opening script that welcomes newcomers, states the book under discussion, and reminds everyone that there are no wrong readings worth defending or hiding."
+  },
+  {
+   "deltaSeq": 2291,
+   "at": 1841,
+   "text": "\n16."
+  },
+  {
+   "deltaSeq": 2293,
+   "at": 1907,
+   "text": " Create a short content note or context paragraph for the author and era, since readers who share that background information tend to argue far more productively.\n17."
+  },
+  {
+   "deltaSeq": 2294,
+   "at": 2006,
+   "text": " Gather two or three reviews, interviews, or essays about the book and keep links handy in case the group wants a factual anchor during a heated debate.\n"
+  },
+  {
+   "deltaSeq": 2295,
+   "at": 2088,
+   "text": "18."
+  },
+  {
+   "deltaSeq": 2297,
+   "at": 2146,
+   "text": " Set up a shared note-taking document before the meeting so one person can capture memorable insights, disagreements, and reading recommendations without anyone losing the thread.\n19."
+  },
+  {
+   "deltaSeq": 2299,
+   "at": 2262,
+   "text": " Prepare name tents for members who have not met each other yet, and add a fun prompt line so strangers have an easy icebreaker ready to answer.\n20."
+  },
+  {
+   "deltaSeq": 2301,
+   "at": 2374,
+   "text": " Plan a two-minute round where each person describes their reaction in a single sentence, which prevents the loudest voices from dominating the first fifteen minutes.\n21."
+  },
+  {
+   "deltaSeq": 2302,
+   "at": 2490,
+   "text": " Decide in advance how you will handle spoilers if some members have not finished the book, whether that means a separate table or a gentle group agreement."
+  },
+  {
+   "deltaSeq": 2303,
+   "at": 2506,
+   "text": "\n22."
+  },
+  {
+   "deltaSeq": 2305,
+   "at": 2639,
+   "text": " Charge your phone, camera, and any microphone equipment the night before, since group photos and recorded quotes are how many book clubs remember their favorite evenings.\n23."
+  },
+  {
+   "deltaSeq": 2307,
+   "at": 2755,
+   "text": " Clear tables, sweep floors, empty bins, and stash personal clutter at least one hour before arrival so the space feels intentional rather than accidentally borrowed.\n24."
+  },
+  {
+   "deltaSeq": 2309,
+   "at": 2883,
+   "text": " Stock spare tissues, mints, pens, sticky notes, and a couple of paperbacks as door prizes, because small thoughtful supplies make casual guests feel genuinely welcomed.\n25."
+  },
+  {
+   "deltaSeq": 2310,
+   "at": 3014,
+   "text": " Confirm accessible entrances, working restrooms, and seating for anyone with mobility needs, and share that information in the reminder so nobody has to ask privately.\n"
+  },
+  {
+   "deltaSeq": 2311,
+   "at": 3014,
+   "text": "26."
+  },
+  {
+   "deltaSeq": 2312,
+   "at": 3144,
+   "text": " Arrange reliable transportation or carpool options for members without cars, and check the last transit departure time so nobody leaves the discussion feeling rushed or stranded.\n"
+  },
+  {
+   "deltaSeq": 2313,
+   "at": 3144,
+   "text": "27."
+  },
+  {
+   "deltaSeq": 2315,
+   "at": 3237,
+   "text": " Set a firm start time and a firm end time, then protect both, because predictable schedules are the single strongest predictor of consistent long-term attendance.\n28."
+  },
+  {
+   "deltaSeq": 2317,
+   "at": 3364,
+   "text": " Prepare a short list of fallback questions in case the group finishes the main discussion early, so the remaining time feels generous instead of awkwardly empty.\n29."
+  },
+  {
+   "deltaSeq": 2319,
+   "at": 3476,
+   "text": " Plan a proper fifteen-minute break with fresh drinks and food access, since most of the best informal connections happen in the hallway rather than the circle.\n30."
+  },
+  {
+   "deltaSeq": 2320,
+   "at": 3596,
+   "text": " Line up the next two book options with difficulty and length noted, and bring short excerpts or first pages so members can choose with real information.\n"
+  },
+  {
+   "deltaSeq": 2321,
+   "at": 3613,
+   "text": "31."
+  },
+  {
+   "deltaSeq": 2323,
+   "at": 3729,
+   "text": " Decide how voting will work before you announce the candidates, whether show of hands, ranked choice, or a quick online poll, so results feel fair and clean.\n32."
+  },
+  {
+   "deltaSeq": 2325,
+   "at": 3815,
+   "text": " Calculate how many weeks the next title needs based on members' actual reading speed, not your own, and build in buffer time around holidays and travel season.\n33."
+  },
+  {
+   "deltaSeq": 2327,
+   "at": 3916,
+   "text": " Send a copy of the chosen book's purchase or borrowing links immediately after the vote, including library holds and audiobook options for people with different budgets.\n34."
+  },
+  {
+   "deltaSeq": 2329,
+   "at": 4009,
+   "text": " Ask the local library whether they can place extra copies on hold for the club, since a bulk request often unlocks books no member could afford alone.\n35."
+  },
+  {
+   "deltaSeq": 2331,
+   "at": 4107,
+   "text": " Test any projector, speaker, or video clip you plan to show, and download files locally rather than trusting the venue's internet during the actual presentation.\n36."
+  },
+  {
+   "deltaSeq": 2333,
+   "at": 4213,
+   "text": " Prepare a one-page summary of the book's historical context, major controversies, and the author's biography to hand out to readers who want grounding before discussing.\n37."
+  },
+  {
+   "deltaSeq": 2335,
+   "at": 4305,
+   "text": " Decide how you will invite quieter members into the conversation without putting anyone on the spot, perhaps by collecting written notes first and reading them aloud.\n38."
+  },
+  {
+   "deltaSeq": 2337,
+   "at": 4419,
+   "text": " Plan a respectful way to redirect members who monologue or interrupt, such as a talking object or a gentle facilitator phrase agreed on in advance by the group.\n39."
+  },
+  {
+   "deltaSeq": 2339,
+   "at": 4521,
+   "text": " Create a small themed touch that connects to the book, like a matched playlist, a regional dish, or a map of settings, without turning it into a production.\n40."
+  },
+  {
+   "deltaSeq": 2341,
+   "at": 4636,
+   "text": " Photograph the set table before guests arrive, because that single image documents your effort and gives you a warm artifact to share in the club chat afterward.\n41."
+  },
+  {
+   "deltaSeq": 2343,
+   "at": 4728,
+   "text": " Write a thank-you note template you can send within twenty-four hours, mentioning one specific comment from each participant so the message reads as personal rather than generic.\n42."
+  },
+  {
+   "deltaSeq": 2345,
+   "at": 4830,
+   "text": " Post the discussion highlights and any book recommendations to the group channel the next morning, while memories are fresh and members are still thinking about the book.\n43."
+  },
+  {
+   "deltaSeq": 2347,
+   "at": 4925,
+   "text": " Record the attendance, the facilitator, and how long each section actually took, since this quiet data is what makes the next meeting noticeably smoother than this one.\n44."
+  },
+  {
+   "deltaSeq": 2349,
+   "at": 5024,
+   "text": " Ask two members for honest feedback about what felt rushed or flat, and treat their criticism as a gift rather than a judgment on your hosting effort.\n45."
+  },
+  {
+   "deltaSeq": 2351,
+   "at": 5121,
+   "text": " Update the shared calendar with the confirmed next date, time, and host before the current meeting ends, because scheduling drift kills more clubs than bad books do.\n46."
+  },
+  {
+   "deltaSeq": 2353,
+   "at": 5218,
+   "text": " Rotate the hosting duty deliberately, offering a short checklist to each new host so the burden does not quietly settle on the same generous person every month.\n47."
+  },
+  {
+   "deltaSeq": 2355,
+   "at": 5349,
+   "text": " Check that you have enough chairs, cushions, and side tables for the confirmed headcount plus two spares, since unexpected guests should never stand through the whole evening.\n48."
+  },
+  {
+   "deltaSeq": 2357,
+   "at": 5435,
+   "text": " Set out a small sign-in sheet with names, emails, and current reading obsessions, which doubles as both a contact list and an instant conversation starter for newcomers.\n49."
+  },
+  {
+   "deltaSeq": 2359,
+   "at": 5544,
+   "text": " Prepare a graceful plan for members who will inevitably arrive late, such as a brief recap ritual that welcomes them in without restarting the entire discussion.\n50."
+  },
+  {
+   "deltaSeq": 2361,
+   "at": 5636,
+   "text": " Decide whether phones should be face-down or silenced, model that behavior yourself as host, and mention it lightly at the opening rather than policing it mid-conversation.\n51."
+  },
+  {
+   "deltaSeq": 2363,
+   "at": 5764,
+   "text": " Gather a few fun facts about the author's life, writing habits, and other books, because biographical details often give stuck readers a fresh angle on a difficult text.\n52."
+  },
+  {
+   "deltaSeq": 2365,
+   "at": 5846,
+   "text": " Plan how you will handle genuine disagreement respectfully, naming in advance that liking a book and defending it are different things and that dissent is welcome here.\n53."
+  },
+  {
+   "deltaSeq": 2367,
+   "at": 5983,
+   "text": " Prepare a closing ritual, whether a round of favorite lines, a one-word takeaway, or a group photo, so the evening ends with shared shape instead of scattering.\n54."
+  },
+  {
+   "deltaSeq": 2368,
+   "at": 6184,
+   "text": " Write down three discussion tangents you had to postpone, since those parked ideas make excellent opening questions for the following meeting and prove members were truly heard.\n"
+  },
+  {
+   "deltaSeq": 2369,
+   "at": 6185,
+   "text": "55."
+  },
+  {
+   "deltaSeq": 2371,
+   "at": 6185,
+   "text": " Confirm who is bringing what for the next meeting's food in advance, so two people do not arrive with identical desserts while nobody remembered the napkins.\n56."
+  },
+  {
+   "deltaSeq": 2373,
+   "at": 6278,
+   "text": " Rehearse your introduction of any guest, newcomer, or first-time attendee, including a sentence about what they read lately, so they feel expected rather than merely tolerated.\n57."
+  },
+  {
+   "deltaSeq": 2375,
+   "at": 6389,
+   "text": " Lay out printed discussion questions on the table rather than reading them from your phone, because paper lets anyone scan ahead and prepare a thoughtful answer in silence.\n58."
+  },
+  {
+   "deltaSeq": 2377,
+   "at": 6474,
+   "text": " Check that the meeting space has a working clock visible to the facilitator, and set a discreet phone alarm for the halfway point so time stays honest.\n59."
+  },
+  {
+   "deltaSeq": 2379,
+   "at": 6590,
+   "text": " Prepare a small emergency kit with stain remover, spare napkins, a lint roller, and a first-aid pouch, because spills and scrapes are inevitable when food circulates.\n60."
+  },
+  {
+   "deltaSeq": 2380,
+   "at": 6719,
+   "text": " Reflect for five minutes alone after everyone leaves, noting what worked, what drained you, and whether you want to host again, so the club stays sustainable for you too."
+  }
+ ],
+ "commitAt": 7573
+}

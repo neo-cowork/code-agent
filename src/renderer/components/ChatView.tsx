@@ -49,6 +49,7 @@ import { ChatInput } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
 import { compareVersions } from '../utils/versionCompare';
 import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
+import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
@@ -106,7 +107,7 @@ import { formatChannelSessionSource } from './features/chat/chatViewSessionSourc
 import { submitSteerEnvelope } from './features/chat/chatViewSteer';
 import { useChatGlobalFileDrop } from './features/chat/useChatGlobalFileDrop';
 import { useChatGlobalDragState } from './features/chat/useChatGlobalDragState';
-import { applyStreamingMessageDeltasToProjection } from '../utils/streamingProjectionOverlay';
+import { projectContinuedChat } from '../utils/continuedListProjection';
 import { getStreamRecoveryTurnEnd, isStreamRecoveryMessage } from '../utils/streamRecoveryMessage';
 import { deriveStreamInterruptionDecision } from '../utils/streamInterruptionDecision';
 import {
@@ -180,6 +181,7 @@ export const ChatView: React.FC = () => {
     researchDetected,
     dismissResearchDetected,
     isInterrupting,
+    taskProgress,
   } = useAgent();
   const buildComposerContext = useComposerStore((state) => state.buildContext);
   const hydrateComposer = useComposerStore((state) => state.hydrateFromSession);
@@ -545,7 +547,7 @@ export const ChatView: React.FC = () => {
   );
   const projection = React.useMemo(
     () => applyVoicePartialsToProjection(
-      applyStreamingMessageDeltasToProjection(clarityProjection, messages, streamingMessageEntries),
+      projectContinuedChat(clarityProjection, messages, streamingMessageEntries),
       {
         live: voiceCallPhase === 'live' && voiceCallSessionId === currentSessionId,
         user: voicePartialUser,
@@ -1099,6 +1101,7 @@ export const ChatView: React.FC = () => {
 
           {/* /goal 运行进度条（独立一行，仅 goal 运行中显示） */}
           <GoalStatusBar />
+          <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { stripVTControlCharacters } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { setTimeout, clearTimeout } from 'node:timers';
 import path from 'node:path';
@@ -143,10 +144,27 @@ async function command(argv, env = {}) {
   receipt.commands.push(record);
   const now = performance.now();
   const deadline = commandDeadline(policy, activeGate?.id, now - started, activeGate ? now - activeGate.began : 0);
-  const overBudget = () => Object.assign(new Error(budgetFailure(deadline, argv)), { budgetTimeout: true, budgetLimit: deadline.limit });
+  const watchSrc = activeGate?.id === 'src-typecheck';
+  let hasDiagnostic = false;
+  const overBudget = () => Object.assign(new Error(budgetFailure(deadline, argv)), { budgetTimeout: true, budgetLimit: deadline.limit, hasDiagnostic });
   if (deadline.remainingMs <= 0) throw overBudget();
   await new Promise((resolve, reject) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd: root, detached: true, stdio: 'inherit', env: { ...process.env, npm_config_offline: 'true', ...env } });
+    const stdio = watchSrc ? ['inherit', 'pipe', 'pipe'] : 'inherit';
+    const child = spawn(argv[0], argv.slice(1), { cwd: root, detached: true, stdio, env: { ...process.env, npm_config_offline: 'true', ...env } });
+    if (watchSrc) {
+      // Non-pretty tsc can emit individual diagnostics without a final count.
+      // Keep a bounded overlap per stream for split messages, forwarding bytes unchanged.
+      for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+        let tail = '';
+        input.on('data', (chunk) => {
+          if (hasDiagnostic) return;
+          const text = tail + chunk.toString();
+          hasDiagnostic = /\bFound\s+\d+\s+errors?\b|\berror TS\d+:/.test(stripVTControlCharacters(text));
+          tail = text.slice(-256);
+        });
+        input.pipe(output, { end: false });
+      }
+    }
     let timedOut = false;
     let signalled = false;
     const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } };
@@ -173,7 +191,7 @@ async function typecheck(id, argv, field) {
   try { await command(argv); }
   catch (error) {
     // Only a local gate timeout without a result can hand off to CI.
-    if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || isCi(process.env)) throw error;
+    if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || error.hasDiagnostic || isCi(process.env)) throw error;
     receipt[field] = { reason: 'local-over-budget', budgetMs: policy.budgetsMs[id] };
     console.log(`gates:fast ${id} 本机超预算，未拿到 error 计数，交 PR CI 全量验证`);
     return 'deferred-to-ci';

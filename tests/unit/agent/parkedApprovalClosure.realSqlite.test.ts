@@ -25,6 +25,7 @@ import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprov
 import { resumeSurvivingParkedApproval, type ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
 import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../../src/host/agent/parkedApprovalSurvival';
 import { mapDurableRunToSessionStatus } from '../../../src/host/app/durableRunReadService';
+import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import type { Message, Session } from '../../../src/shared/contract';
 
@@ -266,5 +267,37 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
 
     expect(out).toMatchObject({ handled: true, status: 'executed' });
     expect((await runs.get('run-7'))?.status).toBe('waiting');
+  });
+
+  it('⑧ 超 24h 的团队启动审批：行作废、停着的 run 收掉（不再每次启动都提醒等确认）；24h 内的照旧留着', async () => {
+    const seedLaunch = (id: string, sessionId: string, requestedAt: number) => approvals.insert({
+      id, kind: 'launch', agentId: null, agentName: null, coordinatorId: null,
+      payload: { id, sessionId, status: 'pending', requestedAt, summary: '准备并行启动 2 个 agent', tasks: [] },
+      submittedAt: requestedAt,
+    });
+    seedSession('s8', '/work/s8');
+    seedSession('s9', '/work/s9');
+    seedLaunch('launch-old', 's8', 1_000);
+    seedLaunch('launch-fresh', 's9', 24 * HOUR);
+    await seedWaitingRun('run-8', 's8');
+    await seedWaitingRun('run-9', 's9');
+
+    hydrateApprovalGatesAtBoot(approvals, 1_000 + 25 * HOUR, {
+      loadSessionMessages: (id) => sessions.getMessages(id),
+      resolveWorkingDirectory: (id) => sessions.getSession(id)?.workingDirectory || null,
+      resolveSessionOriginKind: () => null,
+      durableRunRepository: runs,
+      persistToolMessage,
+    });
+    await flush();
+
+    expect(approvals.getById('launch-old')).toMatchObject({ status: 'rejected' });
+    // 用启动审批超时的同一前缀、不带分钟数：会话历史卡（launchApprovalsBySession）读成「已作废 · 等待确认超时」，不是「已拒绝」。
+    const feedback = approvals.getById('launch-old')?.feedback ?? '';
+    expect(feedback.startsWith(LAUNCH_EXPIRY_FEEDBACK_PREFIX)).toBe(true);
+    expect(/^(\d+) minutes\./.test(feedback.slice(LAUNCH_EXPIRY_FEEDBACK_PREFIX.length))).toBe(false);
+    expect((await runs.get('run-8'))?.status).toBe('cancelled');
+    expect(approvals.getById('launch-fresh')?.status).toBe('pending');
+    expect((await runs.get('run-9'))?.status).toBe('waiting');
   });
 });
