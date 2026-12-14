@@ -207,6 +207,36 @@ describe('mirrorUnreadSourceLines', () => {
     expect(out.added).toEqual({ body: ['日历'], summary: [] });
   });
 
+  it('treats a bold line and an em-dash line as the same source and does not add a second line', () => {
+    const boldCalendar = '**未读取：日历** — 日历还没有连接，请到连接器打开。';
+    const boldWechat = '**未读取：微信/IM（定时任务默认不读个人聊天记录。）**';
+    const plainCalendar = '未读取：日历 — 日历还没有连接，请到连接器打开。';
+    const plainWechat = '未读取：微信/IM（定时任务默认不读个人聊天记录。）';
+    const both = [
+      boldCalendar,
+      boldWechat,
+      '',
+      '<cron_summary>',
+      'urgency: must_today',
+      plainCalendar,
+      plainWechat,
+      '</cron_summary>',
+    ].join('\n');
+    expect(mirrorUnreadSourceLines(both).text).toBe(both);
+
+    const summaryMissing = `${boldCalendar}\n<cron_summary>\nurgency: fyi\n已读邮件。\n</cron_summary>`;
+    const copied = mirrorUnreadSourceLines(summaryMissing);
+    expect(copied.text.startsWith(`${boldCalendar}\n`)).toBe(true);
+    expect(summaryInner(copied.text)).toBe(`\nurgency: fyi\n已读邮件。\n${plainCalendar}\n`);
+    expect(summaryInner(copied.text)).not.toContain('**');
+    expect(copied.added).toEqual({ body: [], summary: ['日历'] });
+
+    const bracketed = '未读取：日历（日历还没连接。）';
+    const dashed = '未读取：日历 — 另一种说法。';
+    const sameSource = `${bracketed}\n<cron_summary>\n${dashed}\n</cron_summary>`;
+    expect(mirrorUnreadSourceLines(sameSource).text).toBe(sameSource);
+  });
+
   it('a mid-sentence prefix without a bracketed reason is left untouched', () => {
     const input = '今天未读取：日历，所以没有日程。\n<cron_summary>\nurgency: fyi\n日历还没连接。\n</cron_summary>';
     expect(mirrorUnreadSourceLines(input).text).toBe(input);

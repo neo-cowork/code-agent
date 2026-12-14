@@ -31,25 +31,33 @@ function emptyScan(): RegionScan {
   return { lineStarts: new Map(), fragments: new Map(), order: [] };
 }
 
+function isNameStop(char: string): boolean {
+  return char === '\n' || char === '\r' || char === ' ' || char === '\t' || char === '　'
+    || char === '（' || char === '(' || char === '—' || char === '–';
+}
+
 function sourceName(afterPrefix: string): string | null {
   let index = 0;
   while (index < afterPrefix.length && (afterPrefix[index] === ' ' || afterPrefix[index] === '\t')) index += 1;
   const start = index;
-  while (
-    index < afterPrefix.length
-    && afterPrefix[index] !== '\n'
-    && afterPrefix[index] !== '\r'
-    && afterPrefix[index] !== '（'
-    && afterPrefix[index] !== '('
-  ) {
-    index += 1;
-  }
+  while (index < afterPrefix.length && !isNameStop(afterPrefix[index])) index += 1;
   const name = afterPrefix.slice(start, index).trim().replace(TRAILING_PUNCTUATION, '').trim();
   return name || null;
 }
 
+/** A bold or bullet line is still a line-start. The copy inserted elsewhere has the markers removed. */
+function lineStartText(line: string): string | null {
+  const trimmed = line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*+]\s+/, '');
+  if (LINE_START_PREFIX.test(trimmed)) return trimmed;
+  const wrapped = trimmed.match(/^(\*\*|__)((?:未读取[:：]|Not read:).+?)\1(.*)$/);
+  if (!wrapped) return null;
+  const text = `${wrapped[2] ?? ''}${wrapped[3] ?? ''}`.trim();
+  return LINE_START_PREFIX.test(text) ? text : null;
+}
+
 function lineStartNotice(line: string): { source: string; text: string } | null {
-  const text = line.trim();
+  const text = lineStartText(line);
+  if (!text) return null;
   const matched = LINE_START_PREFIX.exec(text);
   if (!matched) return null;
   const source = sourceName(text.slice(matched[0].length));
