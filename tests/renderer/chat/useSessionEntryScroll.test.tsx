@@ -176,7 +176,10 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
     listeners.forEach(listener => listener({
       isTrusted: true, ctrlKey: false, deltaMode: 0, deltaY: -1200,
     } as WheelEvent));
-    list.replaceChildren(row(22, -96, 120), row(23, 24, 240));
+    const above = row(22, -96, 100);
+    list.replaceChildren(above, row(23, 24, 240));
+    await Promise.resolve(); // The virtual window mounts before the final row height is known.
+    above.getBoundingClientRect = () => ({ top: -96, height: 120 }) as DOMRect;
     props.outputFollowStreamingRef.current = streaming;
     Object.defineProperty(scroller, 'scrollHeight', { value: 5400 });
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });

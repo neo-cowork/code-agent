@@ -1,22 +1,22 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 
-// Only count newly mounted rows that Virtuoso estimated entirely above the
+// Only count newly mounted rows above or crossing the top edge of the
 // landing point. The first layout still has the estimates in data-known-size.
 // Reading the total scrollHeight delta would include edits below the reader.
-function newlyMeasuredOffset(list: Element, previousFirst: number, viewportTop: number) {
+function captureNewRows(list: Element, previousFirst: number, viewportTop: number) {
+  const rows: Array<{ row: Element; estimate: number }> = [];
   const first = list.firstElementChild;
-  if (!first || Number(first.getAttribute('data-index')) >= previousFirst) return 0;
+  if (!first || Number(first.getAttribute('data-index')) >= previousFirst) return rows;
   let end = first.getBoundingClientRect().top;
-  let offset = 0;
   for (const row of Array.from(list.children)) {
     if (Number(row.getAttribute('data-index')) >= previousFirst) break;
     const estimate = Number(row.getAttribute('data-known-size'));
     if (!(estimate > 0)) break;
     end += estimate;
-    if (end > viewportTop) break;
-    offset += Math.round(row.getBoundingClientRect().height) - estimate;
+    if (end > viewportTop && row.getBoundingClientRect().top >= viewportTop) break;
+    rows.push({ row, estimate });
   }
-  return offset;
+  return rows;
 }
 
 export function useEntryWheelGap(scroller: HTMLElement | null, streaming: RefObject<boolean>) {
@@ -44,13 +44,13 @@ export function useEntryWheelGap(scroller: HTMLElement | null, streaming: RefObj
       const list = scroller.querySelector('[data-testid="virtuoso-item-list"]');
       const first = Number(list?.firstElementChild?.getAttribute('data-index'));
       if (!list || !(first > 0)) return;
-      let offset = 0;
+      let rows: ReturnType<typeof captureNewRows> = [];
       observer = new MutationObserver(() => {
         observer?.disconnect();
         if (Math.abs(scroller.scrollTop - top) <= 1) {
           // Virtuoso positions rows relative to the padded content box.
           const inset = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
-          offset = newlyMeasuredOffset(list, first, scroller.getBoundingClientRect().top + inset);
+          rows = captureNewRows(list, first, scroller.getBoundingClientRect().top + inset);
         }
       });
       observer.observe(list, { childList: true });
@@ -67,6 +67,13 @@ export function useEntryWheelGap(scroller: HTMLElement | null, streaming: RefObj
           return;
         }
         cancel();
+        // Tall replies may finish laying out after the initial window swap.
+        // Keep the initial estimates, but measure the same rows after layout.
+        let offset = 0;
+        for (const { row, estimate } of rows) {
+          if (!list.contains(row)) continue;
+          offset += Math.round(row.getBoundingClientRect().height) - estimate;
+        }
         if (offset) scroller.scrollTop = top + offset;
       };
       frame = requestAnimationFrame(check);
