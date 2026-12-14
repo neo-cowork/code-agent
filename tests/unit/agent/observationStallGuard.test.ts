@@ -204,11 +204,16 @@ describe('observation stall through runToolStepGuardRails', () => {
     const goal = new GoalModeController({ goal: 'watch', verifyCommand: 'true', tokenBudget: 100000, maxTurns: 20 });
     const r = await keepWatching(read, goal);
     expect((await r.step(sleep)).outcome).toBe('parked');
-    expect(goal.getStatus()).toBe('aborted');
+    expect(goal.getStatus()).toBe('parked');
+    expect(goal.getAbortReason()).toBeUndefined();
+    expect(goal.isPending()).toBe(false);
+    expect(goal.markAborted('late abort')).toBe(false);
+    expect(goal.markMet()).toBe(false);
+    expect(GoalModeController.fromRecoverySnapshot(goal.snapshot(15)).getStatus()).toBe('parked');
     expect(r.onEvent).toHaveBeenCalledTimes(2);
     expect(r.onEvent).toHaveBeenLastCalledWith({
-      type: 'goal_complete',
-      data: expect.objectContaining({ status: 'aborted', tokensUsed: 15, turns: 4 }),
+      type: 'goal_iteration',
+      data: expect.objectContaining({ goalStatus: 'parked', tokensUsed: 15, turn: 4, maxTurns: 20, tokenBudget: 100000 }),
     });
   });
 

@@ -145,6 +145,17 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
     vi.restoreAllMocks();
   });
 
+  it('clears the foreground goal without a failure or success notice when a wake takes over', () => {
+    useAppStore.getState().startGoalRun(SESSION_ID, { goal: 'watch' });
+    expect(useAppStore.getState().goalRuns[SESSION_ID]?.status).toBe('running');
+    deliverToWindow(SESSION_ID, {
+      type: 'goal_iteration',
+      data: { goalStatus: 'parked', turn: 4, maxTurns: 20, tokensUsed: 15, tokenBudget: 100000 },
+    });
+    expect(useAppStore.getState().goalRuns[SESSION_ID]).toBeUndefined();
+    expect(useSessionStore.getState().messages).toEqual([]);
+  });
+
   it('leaves the foreground draft and its running state alone while the receipt is announced', () => {
     startForegroundTurn('foreground-turn', '正在整理第二份报告');
     expect(isRunning()).toBe(true);

@@ -6,8 +6,6 @@
 // nudge 顺序不变：L1/L2 nudge 先于信号 nudge）。JevWarden 挂在末尾
 // （验收①：工具结果 recordResults 之后），开关关时 verdict 恒 none，零差异。
 
-import { HostReasonCode } from '../../../shared/contract';
-import { emitGoalAbort } from './goalAbort';
 import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { createLogger } from '../../services/infra/logger';
@@ -93,12 +91,17 @@ export async function runToolStepGuardRails<TToolAction>(
   if (observation.waitingForAction && stepResults.some(call => call.name === 'sleep_until' && call.success)) {
     observation.reset();
     // The wake starts a new run without the foreground goal controller.
-    if (ctx.goalMode?.isPending()) {
-      emitGoalAbort(ctx, {
-        code: HostReasonCode.GoalAbortRepeatedAction,
-        modelText: 'Repeated observations stalled. A scheduled wake took over before the foreground goal was met.',
-        turns: iterations,
-        tokensUsed: goalTokensUsedWithSwarm(ctx),
+    if (ctx.goalMode?.markParked()) {
+      ctx.onEvent({
+        type: 'goal_iteration',
+        data: {
+          goalStatus: 'parked',
+          turn: iterations,
+          maxTurns: ctx.goalMode.getMaxTurns(),
+          tokensUsed: goalTokensUsedWithSwarm(ctx),
+          tokenBudget: ctx.goalMode.getTokenBudget(),
+          wallClockBudgetMs: ctx.goalMode.getWallClockBudgetMs(),
+        },
       });
     }
     logger.info('[ObservationStall] keep-watching: wake parked, yielding foreground run');
