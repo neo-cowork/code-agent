@@ -28,14 +28,14 @@ const PREANNOUNCE_TITLE_CODE_POINTS = 30;
 const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\b/i;
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
+const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
 const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
 // Any command, by shape rather than by name: a lowercase ASCII word followed by another
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
 // mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
 const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
-// ponytail: English prose pairs lowercase words too ("delete the test file"), so without CJK
-// text a pair counts only where a line or clause starts, or after a run verb. A command in the
-// middle of an English clause with no run verb ("Please npm test") is still quoted.
+// English prose also has lowercase pairs ("delete the test file"). Restrict the shape
+// check to clause starts and run verbs. Known lowercase commands can occur anywhere.
 const LEADING_COMMAND_WORD_PAIR_PATTERN = /(?:^|[,:;])[ \t]*[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/m;
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
@@ -64,6 +64,7 @@ function looksLikeCommandInvocation(request: string): boolean {
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
     || BARE_COMMAND_WORD_PATTERN.test(request)
+    || (ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request) && !CJK_TEXT_PATTERN.test(request))
     || EXPLICIT_COMMAND_PATTERN.test(request)
     || looksLikeCommandInvocation(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)

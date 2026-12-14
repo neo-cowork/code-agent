@@ -54,6 +54,7 @@ import {
 } from './cronSourceChatContext';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
+import { alignTriageSummary } from './cronTriageSummary';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
@@ -319,6 +320,14 @@ export async function executeCronAgentAction(
 
       lastAssistantMessage = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant');
       finalAssistantText = lastAssistantMessage?.content.trim() ?? '';
+      if (lastAssistantMessage && !action.roleId && action.prompt.startsWith('请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。')) {
+        const aligned = alignTriageSummary(finalAssistantText);
+        if (aligned !== finalAssistantText) {
+          const { getSessionManager } = await import('../services/infra/sessionManager');
+          await getSessionManager().addMessageToSession(cronSession.id, { ...lastAssistantMessage, content: aligned });
+          finalAssistantText = aligned;
+        }
+      }
       if (sourceChatUnavailable && !hasSourceChatUnavailableNotice(finalAssistantText, action.prompt)) {
         try {
           const { getSessionManager } = await import('../services/infra/sessionManager');

@@ -54,7 +54,7 @@ export const toolErrorCodesZh = {
   },
   UPDATE_FAILED: {
     summary: '授权写入失败：Project 状态已变化',
-    detail: '请重试一次；若仍失败，刷新会话后再试。',
+    detail: '请刷新会话，确认最新状态后再试。',
   },
   PR_ON_DEFAULT_BRANCH: {
     summary: '当前在默认分支 {branch}，不能从这里创建 PR',
@@ -189,7 +189,7 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   },
   UPDATE_FAILED: {
     summary: 'Grant write failed: the Project state changed',
-    detail: 'Retry once; if it still fails, refresh the session and try again.',
+    detail: 'Refresh the session and check the latest state before trying again.',
   },
   PR_ON_DEFAULT_BRANCH: {
     summary: 'On the default branch {branch}; cannot create a PR from here',

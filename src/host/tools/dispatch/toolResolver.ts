@@ -22,6 +22,8 @@ import { getPermissionModeManager } from '../../permissions/modes';
 // ============================================================================
 
 import type { ToolDefinition } from '../../../shared/contract';
+import { isBashToolName } from '../toolNames';
+import { resolveBashWorkingDirectory } from '../writeTargets';
 import type { ToolContext, ToolExecutionResult } from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
 import { getToolDefinitionWithCloudMeta, getAllToolDefinitions } from './toolDefinitions';
@@ -88,7 +90,9 @@ class ProtocolToolResolver implements ToolResolver {
     const directiveMemoryAssessment = assessDirectiveMemoryWrite({
       definition,
       params: args,
-      workingDirectory: ctx.workingDirectory,
+      workingDirectory: isBashToolName(dispatchName)
+        ? resolveBashWorkingDirectory(ctx.workingDirectory, args.working_directory)
+        : ctx.workingDirectory,
       agentRole: ctx.agentRole,
       // 与 toolExecutor 确认门同一份 env 基准：fingerprint 含 targets，两边口径
       // 必须一致，否则 grant 对不上被误拒（PR #1790）。
