@@ -243,10 +243,9 @@ function voidUnattendedLaunchApprovals(
     const changes = repo.resolve({
       id: row.id,
       status: 'rejected',
-      // 过期行用启动审批超时的同一前缀：会话里的历史卡据此显示「已作废 · 等了 N 分钟」，不是「已拒绝」+ 原因码。
-      feedback: unattended
-        ? LAUNCH_RESTART_FEEDBACK_PREFIX
-        : `${LAUNCH_EXPIRY_FEEDBACK_PREFIX}${Math.floor((now - requestedAt) / 60_000)} minutes.`,
+      // 过期行用启动审批超时的同一前缀，故意不带分钟数：会话历史卡显示「已作废」+「等待确认超时，因此没有派出任何
+      // 团队成员。」，不是「已拒绝」+ 原因码，也不出现「44640 分钟内无人确认」这种读不懂的数。
+      feedback: unattended ? LAUNCH_RESTART_FEEDBACK_PREFIX : `${LAUNCH_EXPIRY_FEEDBACK_PREFIX}more than 24 hours.`,
       resolvedAt: now,
     });
     voided += changes;
