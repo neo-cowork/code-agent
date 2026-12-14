@@ -485,12 +485,10 @@ describe('command and path fragments stay out of the quoted preannounce', () => 
 });
 
 // ---------------------------------------------------------------------------
-// Short command requests: a command is recognised by its shape (a lowercase ASCII word
-// followed by another ASCII token, a lowercase word after a run verb, shell syntax, a
-// dotted file name), not by a list of utility names. Complete safe titles stay named.
+// Short command requests and complete safe titles.
 // ---------------------------------------------------------------------------
 
-describe('short command requests are recognised by shape, not by a utility list', () => {
+describe('short command requests and safe titles', () => {
   function emit(userMessage: string, locale: 'zh' | 'en') {
     const emitted: string[] = [];
     const returned = emitCommandCenterToolStart({
@@ -514,13 +512,18 @@ describe('short command requests are recognised by shape, not by a utility list'
 
   it.each([
     { language: 'zh', request: '请后台执行 npm test 并做报告网页', command: 'npm test' },
+    { language: 'zh', request: '请后台执行 npm test', command: 'npm test' },
+    { language: 'en', request: 'Please npm test', command: 'npm test' },
+    { language: 'en', request: 'Can you pytest the api folder', command: 'pytest' },
+    { language: 'en', request: 'Please git status then report', command: 'git status' },
     { language: 'en', request: 'Run npm test in background', command: 'npm test' },
     { language: 'zh', request: '帮我在后台跑 git status 看看', command: 'git status' },
   ])('$language request $request emits only generic copy without $command', async ({ request, command }) => {
-    for (const locale of ['zh', 'en'] as const) {
+    for (const locale of ['en', 'zh'] as const) {
       const generic = BACKGROUND_TASK_PREANNOUNCE[locale].generic;
       const { emitted, returned } = emit(request, locale);
       expect(emitted).toEqual([generic]);
+      expect(emitted[0]).not.toContain(command);
       expect(returned).toBe(generic);
       expect(returned).not.toContain(command);
       const preannounce = await stored(request, returned);
@@ -559,6 +562,11 @@ describe('short command requests are recognised by shape, not by a utility list'
   it.each([
     '整理三份笔记',
     'Compare notes',
+    'Please delete the test file',
+    'Summarize my notes',
+    'Explain Git branching to me',
+    'Explain Python syntax',
+    'Please compare digits',
     '对比 Apple Notes、Notion、Obsidian',
   ])('keeps the complete safe title %j in the named sentence', async (request) => {
     for (const locale of ['zh', 'en'] as const) {
