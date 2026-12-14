@@ -21,7 +21,7 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
+import { mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
 import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
@@ -439,7 +439,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           const hasLiveMessagesDuringHydration = liveMessages !== messagesAtHydrationStart;
           // force 也要比较请求前已上屏但尚未落库的 live 消息。
           const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
-            ? mergeSnapshotWithLiveTail(snapshotMessages, liveMessages)
+            ? mergeSnapshotWithLiveTail(snapshotMessages, withBufferedStreamDeltas(liveMessages))
             : null;
           const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? snapshotMessages, session.messages || []);
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，

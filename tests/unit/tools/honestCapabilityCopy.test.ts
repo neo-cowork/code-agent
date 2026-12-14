@@ -48,13 +48,13 @@ describe('能力口径诚实：口径落在对应注入位置', () => {
 
   it('口径 3：delegate_task 写明排队/后台跑完 ≠ 用户已收到', () => {
     const description = delegateTaskSchema.description;
-    expect(description).toContain('不等于用户已收到');
-    expect(description).toContain('「已开始／已排队」');
+    expect(description).toContain('It does not mean the user received the result');
+    expect(description).toContain('report only started or queued');
     // 原有收下 ≠ 完成契约仍在（去掉工程黑话 accepted/已接单，保留行为约束）
-    expect(description).toContain('派发成功只代表后台已收下，不代表完成');
+    expect(description).toContain('Dispatch means acceptance, not completion');
     // 状态分层不混写（ai-review Important 1）：排队/交接=已受理，后台跑完=执行结束
-    expect(description).toContain('排队或交接只代表已受理还没开始跑');
-    expect(description).toContain('后台跑完也只代表执行结束');
+    expect(description).toContain('Queued or handed off means accepted but not yet running');
+    expect(description).toContain('Finishing only ends execution');
   });
 
   it('口径 4：连接器/MCP 工具共享「连接状态只认本轮检查」片段', () => {
