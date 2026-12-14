@@ -27,7 +27,8 @@ import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../
 import { mapDurableRunToSessionStatus, mapDurableRunView, projectDurableRunToSessionPayload } from '../../../src/host/app/durableRunReadService';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
 import type { createLogger } from '../../../src/host/services/infra/logger';
-import type { Message, PendingOperation, Session } from '../../../src/shared/contract';
+import type { PendingOperation } from '../../../src/shared/contract/durableRun';
+import type { Message, Session } from '../../../src/shared/contract';
 
 vi.mock('../../../src/host/agent/planApproval', () => ({
   getPlanApprovalGate: () => ({ attachPersistence: () => 0 }),
