@@ -141,3 +141,96 @@ test('长会话打开过程中往上滚：滚轮落在还隐藏的列表上，�
   expect(await bottomGap(page)).toBeGreaterThanOrEqual(WHEEL_UP_PX / 2);
   await expect(page.getByRole('button', { name: '回到底部' })).toBeVisible();
 });
+
+async function observeNextWheel(page: Page) {
+  await page.evaluate((selector) => {
+    Object.assign(window, { entryDispatch: undefined });
+    let clickedAt = 0;
+    document.addEventListener('click', () => { clickedAt = performance.now(); }, { capture: true, once: true });
+    document.addEventListener('wheel', (event) => {
+      const target = event.target as Element;
+      const skeleton = document.querySelector('[data-testid="session-switch-skeleton"]');
+      const record = {
+        scrollerAtDispatch: document.querySelector(selector)?.tagName ?? null,
+        skeletonVisible: Boolean(skeleton?.getClientRects().length),
+        receiver: target.tagName + '.' + target.classList.toString().split(' ').join('.'),
+        trusted: event.isTrusted,
+        clickToWheelMs: performance.now() - clickedAt,
+      };
+      Object.assign(window, { entryDispatch: record });
+    }, { capture: true, once: true });
+  }, SCROLLER);
+}
+
+async function readDispatch(page: Page) {
+  const handle = await page.waitForFunction(() => (window as unknown as {
+    entryDispatch: {
+      scrollerAtDispatch: string | null;
+      skeletonVisible: boolean;
+      receiver: string;
+      trusted: boolean;
+      clickToWheelMs: number;
+    };
+  }).entryDispatch);
+  return handle.jsonValue();
+}
+
+for (const skeletonVisible of [false, true]) {
+  test(`长会话列表挂载前上翻，揭示后保留位置（骨架屏${skeletonVisible ? '已显示' : '未显示'}）`, async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await ready(page);
+    const auth = await page.evaluate(() => (window as unknown as { __CODE_AGENT_TOKEN__: string }).__CODE_AGENT_TOKEN__);
+    const id = await createSession(request, auth, '月度销售汇总');
+    const short = await createSession(request, auth, '本月变化');
+    const prefix = skeletonVisible ? 'skeleton' : 'loading';
+    await seed(request, auth, id, conversation(prefix, 40));
+    await seed(request, auth, short, conversation(prefix + '-short', 1));
+    await ready(page);
+    let delays = 0;
+    await page.route('**/api/domain/session/load', async (route) => {
+      const req = route.request();
+      if (req.method() === 'POST' && req.postDataJSON()?.payload?.sessionId === id) {
+        delays += 1;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+      await route.continue();
+    });
+    // A busy browser may dispatch after the skeleton timer. Resample only
+    // missed timing, never a measured gap. Let each history request finish.
+    let dispatch: Awaited<ReturnType<typeof readDispatch>>;
+    let attempts = 0;
+    do {
+      await open(page, short);
+      const box = await page.locator(SCROLLER).boundingBox();
+      if (!box) throw new Error('Missing chat bounds');
+      const priorDelays = delays;
+      await observeNextWheel(page);
+      const row = page.locator(`[data-session-id="${id}"]`).first();
+      const moveToChat = () => page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      if (skeletonVisible) {
+        await row.click();
+        await moveToChat();
+        await expect(page.getByTestId('session-switch-skeleton')).toBeVisible();
+        await page.mouse.wheel(0, -WHEEL_UP_PX);
+      } else {
+        // Queue the inputs in order without spending the 150 ms window on round trips.
+        await row.hover();
+        await page.mouse.down();
+        await Promise.all([page.mouse.up(), moveToChat(), page.mouse.wheel(0, -WHEEL_UP_PX)]);
+      }
+      dispatch = await readDispatch(page);
+      console.log(prefix, dispatch);
+      expect(dispatch.scrollerAtDispatch).toBeNull();
+      expect(dispatch.trusted).toBe(true);
+      await expect(page.locator(`${SCROLLER} [data-trace-turn-id]`).first()).toBeVisible();
+      expect(delays).toBeGreaterThan(priorDelays);
+      attempts += 1;
+    } while (!skeletonVisible && dispatch.skeletonVisible && attempts < 3);
+    expect(dispatch.skeletonVisible).toBe(skeletonVisible);
+    await page.waitForTimeout(3000);
+    const gap = await bottomGap(page);
+    console.log(`${prefix} scrollerAtDispatch=${dispatch.scrollerAtDispatch} receiver=${dispatch.receiver} gap=${gap}`);
+    expect(gap).toBeGreaterThanOrEqual(600);
+    await expect(page.getByRole('button', { name: '回到底部' })).toBeVisible();
+  });
+}

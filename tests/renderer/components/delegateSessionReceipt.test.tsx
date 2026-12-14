@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TraceNode } from '../../../src/shared/contract/trace';
+import { parseDelegateSessionReceipt } from '../../../src/renderer/utils/humanizeToolStep';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -47,6 +48,13 @@ for (const locale of ['zh', 'en'] as const) {
       const headline = view.getByTestId('delegation-headline').textContent;
       expect(headline).toContain(locale === 'zh' ? chinese : english);
       expect(headline).not.toMatch(/已完成|finished/);
+    });
+    it('parses one task ahead and shows position two in the card title', () => {
+      mocks.language = locale;
+      const tc = tool({ cloudQueuePosition: 2, queuedAhead: 1 });
+      expect(parseDelegateSessionReceipt(tc.result)).toMatchObject({ cloudQueuePosition: 2, queuedAhead: 1 });
+      const view = render(<ToolCallDisplay toolCall={tc} index={0} total={1} />);
+      expect(view.getByTestId('delegation-headline').textContent).toContain(locale === 'zh' ? '第 2 位' : 'position 2');
     });
     it('routes a single trace receipt through the delegation card', () => {
       mocks.language = locale;

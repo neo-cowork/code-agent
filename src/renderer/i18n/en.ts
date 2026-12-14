@@ -711,7 +711,7 @@ export const en = {
       model: 'Something went wrong on the AI model side',
       logic: 'The task\'s preconditions are not met',
       handback: 'A sub-assistant finished; the main assistant needs to verify and continue',
-      unknown: 'Hit an obstacle it could not work around',
+      unknown: 'No readable reason was received',
     },
     taskDependencySummaryWaiting: '{count} waiting on dependencies',
     taskDependencySummaryUnlocking: { one: '{count} unlocking follow-up', other: '{count} unlocking follow-ups' },

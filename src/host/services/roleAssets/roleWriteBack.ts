@@ -376,6 +376,7 @@ async function writeGlobalMemory(entry: RoleMemoryEntry): Promise<boolean> {
 name: ${safeName}
 description: ${safeDescription}
 type: reference
+source: role-writeback
 ---
 
 ${safeContent}

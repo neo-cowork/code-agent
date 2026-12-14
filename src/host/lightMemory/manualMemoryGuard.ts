@@ -23,14 +23,18 @@ type GuardInput = Pick<LightMemoryFile, 'filename' | 'name' | 'description' | 't
 
 export async function reconcileManualMemoryWrite(input: GuardInput): Promise<GuardOutcome> {
   const current = await readMemoryFile(input.filename, { strict: true });
-  if (current?.source === 'manual') {
+  // An automatic writer may only overwrite a file it wrote itself. Manual entries, user-confirmed
+  // rules (granted Write / MemoryWrite, no source) and other writers' files are kept byte-identical.
+  if (current && current.source !== input.source) {
     const target = { filename: current.filename, source: input.source };
     if (normalizeForCompare(input.content) === normalizeForCompare(current.content)) {
       logger.info('skipped-equivalent', target);
       return 'skipped-equivalent';
     }
-    // Manual entries created by Settings use canonical lowercase filenames.
-    return divertToCandidate(input, current.filename.toLowerCase(), current.filename);
+    // Only a manual entry is archived when its candidate is approved, so only it gets a supersedes link;
+    // other files keep no link that would promise a replacement. Manual entries use lowercase filenames.
+    const supersedes = current.source === 'manual' ? current.filename.toLowerCase() : undefined;
+    return divertToCandidate(input, supersedes, current.filename);
   }
 
   const manualEntries = await listActiveManualEntries();
