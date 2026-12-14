@@ -414,6 +414,8 @@ export const chatInputZh = {
     retry: '重试',
     delete: '删除',
     editing: '编辑中',
+    editGone: '这条排队消息已经发出，你的修改还留在输入框里，再按发送会作为新消息发出。',
+    editFailed: '没改成，请再试一次。',
   },
   voiceInputButton: {
     errorTitlePrefix: '错误: ',
@@ -890,6 +892,8 @@ export const chatInputEn: typeof chatInputZh = {
     retry: 'Retry',
     delete: 'Delete',
     editing: 'Editing',
+    editGone: 'That queued message already went out. Your edit is still in the box; send it to post it as a new message.',
+    editFailed: "Couldn't save the edit. Please try again.",
   },
   voiceInputButton: {
     errorTitlePrefix: 'Error: ',

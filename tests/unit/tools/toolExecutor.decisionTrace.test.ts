@@ -379,7 +379,6 @@ describe('default mode write decisions', () => {
 
   it.each([
     ['desktop', 'summary.md', 'workspace_write'],
-    ['desktop', '/tmp/temporary-summary.md', 'temp_dir_write'],
     ['subagent', 'helper-summary.md', 'workspace_write'],
   ])('records %s Write of %s as %s without asking', async (origin, file_path, rule) => {
     const sessionId = 'write-' + origin;
@@ -422,9 +421,15 @@ describe('default mode write decisions', () => {
     expect(autoApprovalLogs()).toEqual([['Permission auto-approved', { tool: 'Write', rule: 'pre-approved', sessionId }]]);
   });
 
-  it('requests approval outside the workspace and never logs a rejected write as automatic', async () => {
+  it.each([EXTERNAL_WRITE_PARAMS, { file_path: '/tmp/temporary-summary.md', content: 'summary' }])(
+    'requests approval for $file_path and never logs a rejected write as automatic', async (params) => {
     const executor = new ToolExecutor({ workingDirectory, requestPermission, permissionModeOverride: 'default' });
-    await executor.execute('Write', EXTERNAL_WRITE_PARAMS, { sessionId: 'outside' });
+    await executor.execute('Write', params, { sessionId: 'outside' });
+    expect(appendPermissionDecision).toHaveBeenCalledWith(expect.objectContaining({
+      trace: expect.objectContaining({
+        steps: expect.arrayContaining([expect.objectContaining({ rule: 'W3: outside_project', result: 'ask' })]),
+      }),
+    }));
     expect(requestPermission).toHaveBeenCalledOnce();
     expect(resolverState.execute).not.toHaveBeenCalled();
     expect(autoApprovalLogs()).toEqual([]);
