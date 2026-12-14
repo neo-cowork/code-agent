@@ -519,7 +519,7 @@ describe('delegate_task overflow choice in host', () => {
 
   it('documents queue_when_full without telling the model to call AskUserQuestion on overflow', () => {
     const desc = delegateTaskSchema.inputSchema.properties?.queue_when_full?.description ?? '';
-    expect(desc).toContain('排队');
+    expect(desc).toContain('explicitly replies asking to queue');
     expect(desc).not.toContain('AskUserQuestion');
   });
 
