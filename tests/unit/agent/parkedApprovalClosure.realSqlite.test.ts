@@ -302,7 +302,7 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect((await runs.get('run-9'))?.status).toBe('waiting');
   });
 
-  async function seedFinishedRootWithParkedChild(sessionId: string) {
+  async function seedRootWithParkedChild(sessionId: string, finishRoot = true) {
     await registry.startDurable({ runId: `${sessionId}-root`, sessionId, workspace: dir, cwd: dir }, 1_000);
     await registry.startAuxiliaryDurableChild({
       runId: `${sessionId}-continue`, sessionId, workspace: dir, cwd: dir,
@@ -326,6 +326,7 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
       childRuns: [], interruptCause: 'guard_halt', autoResumeCount: 0,
       events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 1_210 }],
     });
+    if (!finishRoot) return;
     await registry.terminalDurable(`${sessionId}-root`, {
       now: 1_300, status: 'completed',
       event: { type: 'run_completed', payload: {}, recordedAt: 1_300 },
@@ -356,7 +357,7 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
   it('根 run 已结束时，最后一条待批答完会收掉 guard_halt 子 run，投影不再等确认', async () => {
     seedSession('s10', '/work/s10');
     seedRow('a10', 's10', 'call-s10', 1_500);
-    await seedFinishedRootWithParkedChild('s10');
+    await seedRootWithParkedChild('s10');
     expect((await waitingProjection('s10')).durableWaitingInput).toBe(true);
 
     await resumeSurvivingParkedApproval({ requestId: 'a10', response: 'allow', now: 2_000, ports: resumePorts('s10') });
@@ -367,10 +368,10 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect(await waitingProjection('s10')).not.toHaveProperty('durableWaitingInput');
   });
 
-  it('hydrate 后答完最后一张审批，只收 guard_halt 子 run，保留仅在信封标记预算耗尽的子 run', async () => {
+  it.each(['completed', 'cancelled'] as const)('父 run %s：hydrate 后答完最后一张审批，保留仅在信封标记预算耗尽的子 run', async (rootStatus) => {
     seedSession('s15', '/work/s15');
     seedRow('a15', 's15', 'call-s15', 1_500);
-    await seedFinishedRootWithParkedChild('s15');
+    await seedRootWithParkedChild('s15', rootStatus === 'completed');
     // 同 durableRunKernel 的预算耗尽投影，不追加 run_interrupted 事件。
     const child = (await runs.get('s15-continue'))!;
     await runs.replaceRecoveryProjection({
@@ -387,8 +388,10 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     });
     await flush();
     expect(counts.survived).toBe(1);
+    expect((await runs.get('s15-root'))?.status).toBe(rootStatus === 'completed' ? 'completed' : 'waiting');
     await resumeSurvivingParkedApproval({ requestId: 'a15', response: 'allow', now: 2_000, ports: resumePorts('s15') });
 
+    expect((await runs.get('s15-root'))?.status).toBe(rootStatus);
     expect((await runs.get('s15-child'))?.status).toBe('cancelled');
     expect(await runs.get(child.runId)).toMatchObject({ status: 'waiting', interruptCause: 'budget_exhausted' });
   });
@@ -401,7 +404,7 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     } as Message);
     seedRow('a11', 's11', 'call-a', 1_500, 'echo a');
     seedRow('b11', 's11', 'call-b', 1_500, 'echo b');
-    await seedFinishedRootWithParkedChild('s11');
+    await seedRootWithParkedChild('s11');
 
     await resumeSurvivingParkedApproval({ requestId: 'a11', response: 'allow', now: 2_000, ports: resumePorts('s11') });
 
