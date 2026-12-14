@@ -139,9 +139,10 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
   }
 
   it.each([
-    { streaming: false, expected: 3020 },
-    { streaming: true, expected: 3000 },
-  ])('换窗只补偿落点上方新行，不追视口内或底部增长 streaming=$streaming', async ({ streaming, expected }) => {
+    { streaming: false, tall: false, expected: 3020 },
+    { streaming: true, tall: false, expected: 3000 },
+    { streaming: false, tall: true, expected: 3000 },
+  ])('换窗只补偿落点上方新行，不追视口内或底部增长 streaming=$streaming tall=$tall', async ({ streaming, expected, tall }) => {
     const props = setup('s1', turns(45));
     const scroller = props.scrollerElementRef.current;
     Object.defineProperty(scroller, 'scrollHeight', { value: 5000, configurable: true });
@@ -149,10 +150,10 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
     const list = document.createElement('div');
     list.dataset.testid = 'virtuoso-item-list';
     scroller.append(list);
-    const row = (index: number, top: number, height: number) => {
+    const row = (index: number, top: number, height: number, estimate = 100) => {
       const element = document.createElement('div');
       element.dataset.index = String(index);
-      element.dataset.knownSize = '100';
+      element.dataset.knownSize = String(estimate);
       element.getBoundingClientRect = () => ({ top, height }) as DOMRect;
       return element;
     };
@@ -176,10 +177,16 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
     listeners.forEach(listener => listener({
       isTrusted: true, ctrlKey: false, deltaMode: 0, deltaY: -1200,
     } as WheelEvent));
-    const above = row(22, -96, 100);
-    list.replaceChildren(above, row(23, 24, 240));
-    await Promise.resolve(); // The virtual window mounts before the final row height is known.
-    above.getBoundingClientRect = () => ({ top: -96, height: 120 }) as DOMRect;
+    if (tall) {
+      // Both estimates end above the padded edge (12), but the first card
+      // crosses it and the second is already visible.
+      list.replaceChildren(row(22, -160, 320, 80), row(23, 160, 240, 80));
+    } else {
+      const above = row(22, -96, 100);
+      list.replaceChildren(above, row(23, 24, 240));
+      await Promise.resolve(); // The virtual window mounts before the final row height is known.
+      above.getBoundingClientRect = () => ({ top: -96, height: 120 }) as DOMRect;
+    }
     props.outputFollowStreamingRef.current = streaming;
     Object.defineProperty(scroller, 'scrollHeight', { value: 5400 });
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });

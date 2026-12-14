@@ -1,19 +1,19 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 
-// Only count newly mounted rows above or crossing the top edge of the
+// Only count newly mounted rows entirely above the top edge of the
 // landing point. The first layout still has the estimates in data-known-size.
 // Reading the total scrollHeight delta would include edits below the reader.
 function captureNewRows(list: Element, previousFirst: number, viewportTop: number) {
   const rows: Array<{ row: Element; estimate: number }> = [];
   const first = list.firstElementChild;
   if (!first || Number(first.getAttribute('data-index')) >= previousFirst) return rows;
-  let end = first.getBoundingClientRect().top;
   for (const row of Array.from(list.children)) {
     if (Number(row.getAttribute('data-index')) >= previousFirst) break;
     const estimate = Number(row.getAttribute('data-known-size'));
     if (!(estimate > 0)) break;
-    end += estimate;
-    if (end > viewportTop && row.getBoundingClientRect().top >= viewportTop) break;
+    // Estimates can put several already visible cards above the viewport.
+    const { top, height } = row.getBoundingClientRect();
+    if (top + height > viewportTop) break;
     rows.push({ row, estimate });
   }
   return rows;
