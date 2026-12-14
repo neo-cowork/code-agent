@@ -140,6 +140,25 @@ describe.each([
     expect(await fs.readdir(memoryDir)).toEqual(['INDEX.md', filename]);
   });
 
+  // PR#4787 r2 I1: a Settings edit, memory_amend or archive rewrites the file through updateMemoryEntry. It must
+  // keep the writer's own source, otherwise the writer's next same-name fact is diverted to an unindexed candidate.
+  it.each([
+    ['a Settings edit', { content: 'The weekly meeting is on Thursday.' }],
+    ['an archive', { status: 'archived' }],
+  ] as const)('keeps its own source through %s and still refreshes the file afterwards', async (_label, change) => {
+    const filename = 'weekly-meeting.md';
+    await write(filename, original);
+    const { entries } = await listUnifiedMemoryEntries(repo);
+    await updateMemoryEntry(repo, { entryId: entries.find((entry) => entry.source.filePath === filename)!.id, ...change });
+    expect(await readMemoryFile(filename)).toMatchObject({ source });
+    await write(filename);
+    const refreshed = await readMemoryFile(filename);
+    expect(refreshed).toMatchObject({ source, content: replacement });
+    expect(refreshed?.status ?? 'active').toBe('active');
+    expect((await fs.readdir(memoryDir)).filter((file) => file.includes('-pending-'))).toEqual([]);
+    expect(await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8')).toContain(`[${filename}]`);
+  });
+
   it.each([
     ['a user-confirmed file without source', undefined],
     ['the other automatic writer\'s file', source === 'session-judge' ? 'role-writeback' : 'session-judge'],
