@@ -1,6 +1,7 @@
 import type { ModelConfig } from '../../../shared/contract';
 import {
   API_VERSIONS,
+  CUSTOM_NO_REASONING_EFFORT_MODELS,
   DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS,
 } from '../../../shared/constants';
 import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
@@ -15,6 +16,7 @@ import { resolveAdapterProtocol } from './aiSdkProtocol';
 
 export function resolveAiSdkReasoning(config: ModelConfig) {
   if (!config.reasoningEffort || config.reasoningEffort === 'max'
+    || (config.provider === 'custom' && CUSTOM_NO_REASONING_EFFORT_MODELS.includes(config.model))
     || resolveModelInfo(config.provider, config.model)?.thinking?.kind === 'none') return undefined;
   return config.reasoningEffort;
 }

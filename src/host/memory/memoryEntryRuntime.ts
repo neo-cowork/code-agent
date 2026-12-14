@@ -24,6 +24,7 @@ import type { MemoryRecord } from '../services/core/repositories';
 import { getMemoryIndexPath } from '../lightMemory/indexLoader';
 import {
   listMemoryFiles,
+  readMemoryFile,
   rebuildLightMemoryIndex,
   writeLightMemoryFile,
   type LightMemoryFile,
@@ -282,7 +283,7 @@ export function lightMemoryFileToEntry(file: LightMemoryFile): MemoryEntry {
       kind: sourceKindForLightFile(file),
       sourceOfTruth: 'light_file',
       filePath: file.filename,
-      label: `~/.code-agent/memory/${file.filename}`,
+      label: renderDataDir(`~/.code-agent/memory/${file.filename}`),
       importProvenance: file.importProvenance ?? null,
     },
     evidence: [{ filePath: file.filename, source: file.source || 'light-memory' }],
@@ -902,8 +903,12 @@ export async function updateMemoryEntry(
 
   const next = buildUpdatedMemoryEntry(current, request);
   if (current.source.sourceOfTruth === 'light_file') {
+    const filename = current.source.filePath || memoryEntryFilenameForId(current.id);
+    // Keep the writer's own provenance: the automatic-writer guard compares it with the next writer,
+    // so an edit, amend or archive must not restamp a session-judge, role-writeback or user rule file.
+    const onDisk = await readMemoryFile(filename);
     const file = await writeLightMemoryFile({
-      filename: current.source.filePath || memoryEntryFilenameForId(current.id),
+      filename,
       name: guardEntryText(next.title),
       description: guardEntryText(next.summary),
       type: lightTypeForMemoryEntryKind(next.kind),
@@ -912,7 +917,7 @@ export async function updateMemoryEntry(
       status: next.status,
       deprecatedBy: next.deprecatedBy,
       supersedes: current.supersedes,
-      source: current.supersedes ? current.evidence[0]?.source ?? current.source.kind : current.source.kind,
+      source: onDisk ? onDisk.source : current.source.kind,
       schemaVersion: next.schemaVersion,
       scope: next.scope,
       projectPath: next.projectPath,
