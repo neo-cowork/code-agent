@@ -195,7 +195,12 @@ describe('AskUserQuestion IPC protocol invariants', () => {
     // abort 收口会再发一条 user-question:closed。提问本身仍只发一次。
     expect(askSends()).toHaveLength(1);
     expect(closedSends()).toHaveLength(1);
-    const [channel, payload] = askSends()[0] as [string, { id: string; sessionId?: string }];
+    const [channel, payload] = askSends()[0] as [string, {
+      id: string;
+      sessionId?: string;
+      timestamp: number;
+      questions: Array<{ options: Array<{ label: string; description: string; recommended?: boolean }> }>;
+    }];
     expect(closedSends()[0][1]).toMatchObject({ id: payload.id, sessionId: payload.sessionId });
     expect(channel).toBe('user-question:ask');
     expect(channel).toBe(IPC_CHANNELS.USER_QUESTION_ASK);
