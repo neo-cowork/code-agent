@@ -11,6 +11,7 @@ import {
   getProjectSourceGitStates,
   updateProject,
 } from '../services/projectClient';
+import { notifyProjectSourcesSaved } from '../services/projectSourceEvents';
 import { useI18n } from '../hooks/useI18n';
 import { Button } from './primitives/Button';
 import { isTauriMode, isWebMode } from '../utils/platform';
@@ -164,6 +165,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       });
       setDetail(updated);
       setSources(toDraft(updated));
+      notifyProjectSourcesSaved(updated);
       onSaved?.(updated);
       onClose();
     } catch (reason) {
