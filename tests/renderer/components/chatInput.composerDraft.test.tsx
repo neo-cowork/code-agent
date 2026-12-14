@@ -991,7 +991,7 @@ describe('composer draft v2 attachments', () => {
     const { result, rerender } = renderHook((value: string) => useComposerDraftPersistence({
       sessionId: SESSION_A, sessionless: false, value, setValue: () => undefined,
     }), { initialProps: goal });
-    act(() => { result.current.noteOptimisticClear(); });
+    act(() => { result.current.noteOptimisticClear(null); });
     rerender('');
     act(() => { result.current.noteSendSettled('failure'); });
     expect(result.current.notice?.text).toBe(goal);
@@ -1022,6 +1022,27 @@ describe('composer draft v2 attachments', () => {
     rerender({ value: setValue.mock.calls[0][0], suspend: false });
     await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
     expect(readComposerDraft(KEY_A)).toBe(replacement);
+  });
+
+  it.each(['schedule', 'oversize'])('clears a rollback even when storage differs (%s)', async (mode) => {
+    const body = 'Prepare the weekly report';
+    const command = mode === 'schedule' ? `/schedule ${body}` : body;
+    const attachments = mode === 'schedule' ? [] : [
+      makeImageAttachment('large', 'chart.png', COMPOSER_DRAFT_ATTACHMENT_BUDGET_BYTES + 1024),
+    ];
+    const { result, rerender } = renderHook(({ value, files }) => useComposerDraftPersistence({
+      sessionId: SESSION_A, sessionless: false, value, attachments: files, setValue: () => undefined,
+    }), { initialProps: { value: body, files: attachments } });
+    act(() => { result.current.noteOptimisticClear(mode === 'schedule' ? command : undefined); });
+    rerender({ value: '', files: [] });
+    act(() => { result.current.noteSendSettled('failure'); });
+    expect(readComposerDraftEntry(KEY_A)).toMatchObject({ text: body, attachments: [] });
+    rerender({ value: command, files: attachments });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    rerender({ value: '', files: [] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    expect(readComposerDraft(KEY_A)).toBeNull();
+    expect(result.current.notice).toBeNull();
   });
 
   it.each(['edited', 'reconciled'])('does not resurrect a failed send after rollback (%s)', async (mode) => {

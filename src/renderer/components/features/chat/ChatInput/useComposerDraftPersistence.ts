@@ -24,6 +24,11 @@ import {
 
 const EMPTY_ATTACHMENTS: MessageAttachment[] = [];
 
+interface DraftRefill {
+  text: string;
+  attachmentIds: string[];
+}
+
 interface ComposerDraftNotice {
   text: string;
   preview: string;
@@ -40,7 +45,7 @@ interface ComposerDraftPersistence {
    * Flushes the current draft and marks the send in flight so the empty box
    * does not delete the stored draft.
    */
-  noteOptimisticClear: () => void;
+  noteOptimisticClear: (refillText?: string | null) => void;
   /** Delete the stored draft only for 'success'. Failure and timeout keep it. */
   noteSendSettled: (outcome: ComposerDraftSendOutcome) => void;
   /**
@@ -89,8 +94,9 @@ export function useComposerDraftPersistence(args: {
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const sendInFlightRef = useRef(false);
-  // Key of the session that started the send. The settle can land after a
-  // session switch, so it must not read whatever key is current by then.
+  // Rollback can add a command prefix or include attachments omitted by storage.
+  const expectedRefillRef = useRef<DraftRefill | null>(null);
+  // A send can settle after a session switch.
   const sendKeyRef = useRef<string | null>(null);
   const ignoreNextEmptyRef = useRef(true);
   const wasSuspendedRef = useRef(false);
@@ -100,7 +106,7 @@ export function useComposerDraftPersistence(args: {
   // Keep the original across any number of replacement commits until the box is cleared.
   const unclaimedSnapshotRef = useRef<ComposerDraftEntry | null>(null);
   // A failed send also protects an empty box, but rollback refills an already claimed draft.
-  const unclaimedStoredRef = useRef<boolean | 'failed-send'>(
+  const unclaimedStoredRef = useRef<boolean | DraftRefill>(
     stored !== null && !hasComposerDraftContent(value, attachments),
   );
 
@@ -235,15 +241,14 @@ export function useComposerDraftPersistence(args: {
       return;
     }
     if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
-      const entry = readComposerDraftEntry(key);
-      // A failed goal can leave the box empty. Only a refill of the failed draft
-      // itself claims it. Unrelated typing still needs the original snapshot.
-      const rollback = unclaimedStoredRef.current === 'failed-send'
-        && entry?.text === value
-        && entry.attachments.length === attachments.length
-        && entry.attachments.every((attachment, index) => attachment.id === attachments[index].id);
-      if (rollback) unclaimedStoredRef.current = false;
-      else unclaimedSnapshotRef.current = entry;
+      const refill = unclaimedStoredRef.current;
+      if (refill !== true && refill.text === value
+        && refill.attachmentIds.length === attachments.length
+        && refill.attachmentIds.every((id, index) => id === attachments[index].id)) {
+        unclaimedStoredRef.current = false;
+      } else {
+        unclaimedSnapshotRef.current = readComposerDraftEntry(key);
+      }
     }
     writer.schedule(
       key,
@@ -254,7 +259,11 @@ export function useComposerDraftPersistence(args: {
     );
   }, [attachments, key, suspend, value]);
 
-  const noteOptimisticClear = useCallback(() => {
+  const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current) => {
+    expectedRefillRef.current = refillText === null ? null : {
+      text: refillText,
+      attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
+    };
     unclaimedSnapshotRef.current = null;
     sendInFlightRef.current = true;
     setSendInFlight(true);
@@ -274,6 +283,8 @@ export function useComposerDraftPersistence(args: {
     setSendInFlight(false);
     const sendKey = sendKeyRef.current;
     sendKeyRef.current = null;
+    const refill = expectedRefillRef.current;
+    expectedRefillRef.current = null;
     // Cancel the empty-box schedule captured during the optimistic clear so it
     // cannot remove the draft once the in-flight flag drops.
     writerRef.current?.cancel();
@@ -283,7 +294,7 @@ export function useComposerDraftPersistence(args: {
         && readComposerDraftEntry(keyRef.current) !== null
         && !hasComposerDraftContent(valueRef.current, attachmentsRef.current)
       ) {
-        unclaimedStoredRef.current = 'failed-send';
+        unclaimedStoredRef.current = refill ?? true;
       }
       return;
     }
