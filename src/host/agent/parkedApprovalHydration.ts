@@ -12,6 +12,7 @@
 // 其余（超 24h / 参数不可恢复 / directory_access / channel_pairing）照旧 fail-closed 拒绝。
 // ============================================================================
 
+import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { Message } from '../../shared/contract';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX, LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
@@ -352,6 +353,12 @@ function parkSessionDurableRunsForApproval(
       try {
         const envelope = await repository.get(entry.runId);
         if (!envelope?.owner) continue;
+        // 已显式停靠的子 run 会由 listParkedForReclaim 认领，不会自动续跑。
+        // budget_exhausted 只写在信封里，覆盖后审批收口无法从事件还原它。
+        if (envelope.parentRunId && envelope.status === 'waiting') {
+          const cause = getRunInterruptCause(envelope);
+          if (cause && cause !== 'crash_or_quit' && cause !== 'guard_halt') continue;
+        }
         const pendingOperations = await repository.listPendingOperations(entry.runId);
         await repository.replaceRecoveryProjection({
           runId: entry.runId,

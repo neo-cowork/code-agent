@@ -367,6 +367,32 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect(await waitingProjection('s10')).not.toHaveProperty('durableWaitingInput');
   });
 
+  it('hydrate 后答完最后一张审批，只收 guard_halt 子 run，保留仅在信封标记预算耗尽的子 run', async () => {
+    seedSession('s15', '/work/s15');
+    seedRow('a15', 's15', 'call-s15', 1_500);
+    await seedFinishedRootWithParkedChild('s15');
+    // 同 durableRunKernel 的预算耗尽投影，不追加 run_interrupted 事件。
+    const child = (await runs.get('s15-continue'))!;
+    await runs.replaceRecoveryProjection({
+      runId: child.runId, attempt: child.attempt, expectedOwnerEpoch: child.owner!.epoch,
+      status: 'waiting', pendingOperations: child.pendingOperations,
+      interruptCause: 'budget_exhausted', updatedAt: 1_400,
+    });
+
+    const counts = hydrateApprovalGatesAtBoot(approvals, 1_800, {
+      loadSessionMessages: (id) => sessions.getMessages(id),
+      resolveWorkingDirectory: () => '/work/s15',
+      durableRunRepository: runs,
+      persistToolMessage,
+    });
+    await flush();
+    expect(counts.survived).toBe(1);
+    await resumeSurvivingParkedApproval({ requestId: 'a15', response: 'allow', now: 2_000, ports: resumePorts('s15') });
+
+    expect((await runs.get('s15-child'))?.status).toBe('cancelled');
+    expect(await runs.get(child.runId)).toMatchObject({ status: 'waiting', interruptCause: 'budget_exhausted' });
+  });
+
   it('同会话还有另一条待批时，guard_halt 子 run 继续停靠', async () => {
     seedSession('s11', '/work/s11', 'echo a', 'call-a');
     sessions.addMessage('s11', {
