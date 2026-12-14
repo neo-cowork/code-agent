@@ -1,3 +1,4 @@
+import type { Message } from '../../../src/shared/contract';
 import { createDocumentEvidenceStream } from '../../../src/host/agent/runtime/documentEvidenceStream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelResponse } from '../../../src/host/agent/loopTypes';
@@ -616,6 +617,40 @@ describe('MessageProcessor persistence', () => {
     expect(runFinalizer.autoAdvanceTodos).not.toHaveBeenCalled();
     expect(ctx.telemetryAdapter.onTurnEnd).not.toHaveBeenCalled();
     expect(ctx.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'turn_end' }));
+  });
+
+  it('persists the wake card as the terminal result of a tool-only keep-watching turn', async () => {
+    const messages: Message[] = [];
+    const processor = createProcessor({
+      modelConfig: { provider: 'xiaomi' },
+      artifact: ArtifactState.forTest(),
+      control: new ControlState(),
+      stats: RunStatsState.forTest({ totalToolCallCount: 0 }),
+      contextHealth: ContextHealthState.forTest({}),
+      turn: TurnState.forTest({ toolsUsedInTurn: [] }),
+      messages,
+      onEvent: vi.fn(),
+    } as DeepPartial<RuntimeContext>, {
+      generateId: () => String(messages.length),
+      addAndPersistMessage: vi.fn(async message => { messages.push(message); }),
+      flushHookMessageBuffer: vi.fn(),
+      updateContextHealth: vi.fn(),
+      stripInternalFormatMimicry: vi.fn(content => content),
+    }, { emitTaskProgress: vi.fn(), tryParseTodosFromResponse: vi.fn() }, {
+      executeToolsWithHooks: vi.fn(async () => [{
+        toolCallId: 'timer', success: true, output: 'Parked', metadata: { wakeId: 'wake-1' },
+      }]),
+    });
+
+    const action = await processor.handleToolResponse({
+      type: 'tool_use', content: '',
+      toolCalls: [{ id: 'timer', name: 'sleep_until', arguments: { until: 'PT2M', reason: 'Check board' } }],
+    } as ModelResponse, false, 1, { endSpan: vi.fn() }, true);
+
+    expect(action).toBe('break');
+    expect(messages.at(-1)?.toolResults?.[0].metadata).toMatchObject({
+      wakeId: 'wake-1', endRunWithoutAssistant: true,
+    });
   });
 
   it('ends after a direct role creation result without asking the model for a duplicate announcement', async () => {
