@@ -386,6 +386,7 @@ describe('unresolved turn task helpers', () => {
       blockedReason: '在两家酒店间选',
     }]);
     expect(gated.verdict).toBe('self_claimed');
+    expect(gated.evidenceProblems).toEqual(['UNRESOLVED_TASKS:\n#1 选择酒店方案 — 等你拍板：在两家酒店间选']);
     expect(gated.evidenceProblems.join('\n')).toContain('UNRESOLVED_TASKS');
     expect(gated.evidenceProblems.join('\n')).toContain('选择酒店方案');
     expect(gated.evidenceProblems.join('\n')).toContain('等你拍板');
