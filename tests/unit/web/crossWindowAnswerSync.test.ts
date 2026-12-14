@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import {
@@ -80,7 +81,24 @@ describe('cross-window answer sync', () => {
       expect(resolvedBroadcastFor(source, { knownRequest: known, requestId: 'x', sessionId: 'sess' })).toBeNull();
     }
     expect(deliveredAnswerKind(undefined)).toBeNull();
-    expect(deliveredAnswerKind({ source: 'not-a-kind' })).toBeNull();
+    expect(deliveredAnswerKind({ requestId: 'x' })).toBeNull();
+    expect(() => deliveredAnswerKind({ source: 'not-a-kind' })).toThrow(/no sync decision: not-a-kind/);
+  });
+
+  it('生产投递写出的成功 source 必须已有同步裁决，漏接就抛', () => {
+    const text = readFileSync(new URL('../../../src/web/webPermissionResponseHandler.ts', import.meta.url), 'utf8');
+    const sources = [...text.matchAll(/source:\s*'([^']+)'/g)].map((match) => match[1]);
+    for (const source of sources) {
+      expect(deliveredAnswerKind({ source, requestId: 'req', sessionId: 'sess' })).toBe(source);
+    }
+    expect(sources).toEqual([
+      'web-dev-real-approval',
+      'cloud-cron',
+      'channel-pairing',
+      'team-launch-approval',
+      'foreground-permission-island',
+      'task-manager',
+    ]);
   });
 
   it('整张请求的会话优先用请求上的，缺了再用投递会话，再缺用 global', () => {

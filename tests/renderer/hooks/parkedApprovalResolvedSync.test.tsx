@@ -5,6 +5,7 @@ import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendi
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
 const api = vi.hoisted(() => ({ list: vi.fn() }));
+const sessions = vi.hoisted(() => ({ loadSessions: vi.fn(async () => undefined) }));
 const ipc = vi.hoisted(() => {
   const listeners = new Map<string, (payload: { sessionId: string; request: { id?: string; resolved?: boolean; decision?: string } }) => void>();
   return {
@@ -24,6 +25,9 @@ vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   on: ipc.on,
   default: { on: ipc.on },
+}));
+vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+  useSessionStore: { getState: () => sessions },
 }));
 
 import { refreshParkedApprovals, useParkedApprovals, useParkedToolCallIds } from '../../../src/renderer/stores/parkedApprovalStore';
@@ -49,6 +53,7 @@ function useWatch() {
 
 beforeEach(async () => {
   ipc.listeners.clear();
+  sessions.loadSessions.mockClear();
   api.list.mockReset();
   api.list.mockResolvedValue([]);
   await refreshParkedApprovals();
@@ -79,6 +84,7 @@ describe('另一窗口答完停车审批', () => {
     expect(hook.result.current.items.map((item) => item.id)).toEqual(['appr-b']);
     expect(hook.result.current.bySession.sess?.has('call-appr-a')).toBe(false);
     expect(hook.result.current.bySession.sess?.has('call-appr-b')).toBe(true);
+    expect(sessions.loadSessions).toHaveBeenCalledWith({ silent: true });
 
     api.list.mockResolvedValue([row('appr-a'), row('appr-b')]);
     await act(async () => { await refreshParkedApprovals(); });

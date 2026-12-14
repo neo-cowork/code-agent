@@ -12,6 +12,7 @@ import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { sessionAutomationClient } from '../services/sessionAutomationClient';
 import ipcService from '../services/ipcService';
+import { useSessionStore } from './sessionStore';
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -74,6 +75,8 @@ function ensureResolvedListener(): void {
   const off = ipcService.on?.(IPC_CHANNELS.PERMISSION_SYNC, ({ request }) => {
     if (request?.resolved !== true || request.decision !== undefined || !request.id) return;
     dropSettled(request.id);
+    // 重读宿主投影。不要在本地清掉 durableWaitingInput：同会话还有别的待批时宿主仍标着等确认。
+    void useSessionStore.getState().loadSessions?.({ silent: true });
   });
   if (typeof off === 'function') stopResolvedSync = off;
 }

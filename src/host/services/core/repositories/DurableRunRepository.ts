@@ -654,6 +654,58 @@ export class DurableRunRepository implements DurableRunStores {
     }).immediate());
   }
 
+  /**
+   * 停车审批收口后，同会话里仍停在 waiting + guard_halt 的 run（含子 run）收成 cancelled。
+   * 只动审批发起时已经存在的 run；user_stop / quota_wait 等别的停靠原因不动。
+   */
+  async closeGuardedWaitingRunsForSession(input: {
+    sessionId: string;
+    now: number;
+    reason: string;
+    approvalRequestedAt: number;
+  }): Promise<number> {
+    return runWithSqliteBusyRetry(() => this.db.transaction((): number => {
+      const rows = this.db.prepare(`SELECT * FROM durable_runs
+        WHERE session_id = ? AND status = 'waiting' AND created_at <= ?
+        ORDER BY created_at ASC, rowid ASC`).all(input.sessionId, input.approvalRequestedAt) as Row[];
+      let closed = 0;
+      for (const row of rows) {
+        const envelope = rowToEnvelope(row);
+        if (getRunInterruptCause(envelope) !== 'guard_halt') continue;
+        const terminalSeq = envelope.cursor.nextEventSeq;
+        const owner = envelope.owner
+          ? { ...envelope.owner, epoch: envelope.owner.epoch + 1, leaseExpiresAt: input.now }
+          : undefined;
+        const next: RunEnvelope = {
+          ...envelope,
+          status: 'cancelled',
+          owner,
+          cursor: { ...envelope.cursor, nextEventSeq: terminalSeq + 1 },
+          terminal: { status: 'cancelled', eventSeq: terminalSeq, at: input.now, reason: input.reason },
+          updatedAt: input.now,
+        };
+        assertRunEnvelope(next);
+        this.db.prepare(`INSERT INTO durable_run_events (run_id, seq, attempt, event_type, event_json, recorded_at)
+          VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(envelope.runId, terminalSeq, envelope.attempt, 'run_cancelled',
+            stringify({ sessionId: input.sessionId, reason: input.reason }), input.now);
+        const changed = this.db.prepare(`UPDATE durable_runs SET status = 'cancelled', next_event_seq = ?,
+          terminal_event_seq = ?, terminal_at = ?, owner_epoch = ?, lease_expires_at = ?, envelope_json = ?, updated_at = ?
+          WHERE run_id = ? AND status = 'waiting'`)
+          .run(terminalSeq + 1, terminalSeq, input.now, owner?.epoch ?? null, input.now, stringify(next), input.now,
+            envelope.runId);
+        if (changed.changes !== 1) continue;
+        this.db.prepare(`UPDATE durable_run_attempts SET status = 'ended', ended_at = ?
+          WHERE run_id = ? AND attempt = ? AND status IN ('starting','active')`)
+          .run(input.now, envelope.runId, envelope.attempt);
+        this.db.prepare(`UPDATE durable_run_children SET status = 'cancelled', terminal_at = ? WHERE child_run_id = ?`)
+          .run(input.now, envelope.runId);
+        closed += 1;
+      }
+      return closed;
+    }).immediate());
+  }
+
   private requireOwnedEnvelope(runId: string, attempt: number, ownerEpoch: number): RunEnvelope {
     const row = this.db.prepare('SELECT * FROM durable_runs WHERE run_id = ?').get(runId) as Row | undefined;
     if (!row) throw new Error(`Unknown durable run: ${runId}`);

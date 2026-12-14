@@ -19,6 +19,21 @@ const CROSS_WINDOW_ANSWER_KINDS = [
 
 type CrossWindowAnswerKind = (typeof CROSS_WINDOW_ANSWER_KINDS)[number];
 
+const DELIVERED_SOURCES = [
+  'foreground-permission-island',
+  'task-manager',
+  'team-launch-approval',
+  'web-dev-real-approval',
+  'cloud-cron',
+  'channel-pairing',
+] as const satisfies readonly CrossWindowAnswerKind[];
+
+export type CrossWindowDeliveredSource = (typeof DELIVERED_SOURCES)[number];
+
+function isDeliveredSource(source: string): source is CrossWindowDeliveredSource {
+  return (DELIVERED_SOURCES as readonly string[]).includes(source);
+}
+
 type SyncPlan =
   | { decision: 'mirror-permission-request' }
   | { decision: 'broadcast-resolved'; shape: 'full-known-request' | 'thin-resolved' }
@@ -74,17 +89,12 @@ export function deliveredAnswerKind(data: {
   // 停车恢复 / 收口的回执没有 source，必须先于 source 判断。
   if (data.resumed !== undefined) return 'parked-resumed';
   if (data.closed === true) return 'parked-closed';
-  switch (data.source) {
-    case 'foreground-permission-island':
-    case 'task-manager':
-    case 'team-launch-approval':
-    case 'web-dev-real-approval':
-    case 'cloud-cron':
-    case 'channel-pairing':
-      return data.source;
-    default:
-      return null;
+  if (typeof data.source !== 'string') return null;
+  // 生产投递写出的成功 source 不在策略里时必须失败。返回 null 会让新来源静默不同步。
+  if (!isDeliveredSource(data.source)) {
+    throw new Error(`cross-window answer kind has no sync decision: ${data.source}`);
   }
+  return data.source;
 }
 
 function firstSession(values: Array<string | undefined>): string {

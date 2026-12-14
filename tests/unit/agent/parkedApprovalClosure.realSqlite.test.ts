@@ -24,7 +24,7 @@ import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval, type ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
 import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../../src/host/agent/parkedApprovalSurvival';
-import { mapDurableRunToSessionStatus } from '../../../src/host/app/durableRunReadService';
+import { mapDurableRunToSessionStatus, mapDurableRunView, projectDurableRunToSessionPayload } from '../../../src/host/app/durableRunReadService';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import type { Message, Session } from '../../../src/shared/contract';
@@ -299,5 +299,87 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect((await runs.get('run-8'))?.status).toBe('cancelled');
     expect(approvals.getById('launch-fresh')?.status).toBe('pending');
     expect((await runs.get('run-9'))?.status).toBe('waiting');
+  });
+
+  async function seedFinishedRootWithParkedChild(sessionId: string) {
+    await registry.startDurable({ runId: `${sessionId}-root`, sessionId, workspace: dir, cwd: dir }, 1_000);
+    await registry.startAuxiliaryDurableChild({
+      runId: `${sessionId}-continue`, sessionId, workspace: dir, cwd: dir,
+    }, `${sessionId}-root`, 1_100);
+    const continueEnvelope = registry.getDurableEnvelope(`${sessionId}-continue`);
+    await registry.checkpointDurable(`${sessionId}-continue`, {
+      now: 1_110, status: 'waiting',
+      state: registry.getDurableCheckpointState(`${sessionId}-continue`),
+      pendingOperations: continueEnvelope?.pendingOperations ?? [],
+      childRuns: [], interruptCause: 'user_stop', autoResumeCount: 0,
+      events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 1_110 }],
+    });
+    await registry.startAuxiliaryDurableChild({
+      runId: `${sessionId}-child`, sessionId, workspace: dir, cwd: dir,
+    }, `${sessionId}-root`, 1_200);
+    const childEnvelope = registry.getDurableEnvelope(`${sessionId}-child`);
+    await registry.checkpointDurable(`${sessionId}-child`, {
+      now: 1_210, status: 'waiting',
+      state: registry.getDurableCheckpointState(`${sessionId}-child`),
+      pendingOperations: childEnvelope?.pendingOperations ?? [],
+      childRuns: [], interruptCause: 'guard_halt', autoResumeCount: 0,
+      events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 1_210 }],
+    });
+    await registry.terminalDurable(`${sessionId}-root`, {
+      now: 1_300, status: 'completed',
+      event: { type: 'run_completed', payload: {}, recordedAt: 1_300 },
+    });
+  }
+
+  async function waitingProjection(sessionId: string) {
+    const latest = await runs.getLatestBySession(sessionId);
+    // 重启后这条 run 不在本进程的可继续表里，读层把 continuable 标成 false，侧栏才显示等确认。
+    return projectDurableRunToSessionPayload({
+      ...mapDurableRunView('session_replay', latest!),
+      continuable: false,
+    });
+  }
+
+  function resumePorts(sessionId: string): ParkedApprovalResumePorts {
+    return {
+      repo: approvals,
+      loadMessages: (id: string) => sessions.getMessages(id),
+      resolveWorkingDirectory: () => `/work/${sessionId}`,
+      executeTool: vi.fn(async () => ({ success: true, output: 'ok' })),
+      persistToolMessage,
+      now: () => 2_000,
+      durableRunRepository: runs,
+    } as unknown as ParkedApprovalResumePorts;
+  }
+
+  it('根 run 已结束时，最后一条待批答完会收掉 guard_halt 子 run，投影不再等确认', async () => {
+    seedSession('s10', '/work/s10');
+    seedRow('a10', 's10', 'call-s10', 1_500);
+    await seedFinishedRootWithParkedChild('s10');
+    expect((await waitingProjection('s10')).durableWaitingInput).toBe(true);
+
+    await resumeSurvivingParkedApproval({ requestId: 'a10', response: 'allow', now: 2_000, ports: resumePorts('s10') });
+
+    expect((await runs.get('s10-root'))?.status).toBe('completed');
+    expect((await runs.get('s10-continue'))?.status).toBe('waiting');
+    expect((await runs.get('s10-child'))?.status).toBe('cancelled');
+    expect(await waitingProjection('s10')).not.toHaveProperty('durableWaitingInput');
+  });
+
+  it('同会话还有另一条待批时，guard_halt 子 run 继续停靠', async () => {
+    seedSession('s11', '/work/s11', 'echo a', 'call-a');
+    sessions.addMessage('s11', {
+      id: 's11-assistant-2', role: 'assistant', content: '', timestamp: 11,
+      toolCalls: [{ id: 'call-b', name: 'Bash', arguments: { command: 'echo b' } }],
+    } as Message);
+    seedRow('a11', 's11', 'call-a', 1_500, 'echo a');
+    seedRow('b11', 's11', 'call-b', 1_500, 'echo b');
+    await seedFinishedRootWithParkedChild('s11');
+
+    await resumeSurvivingParkedApproval({ requestId: 'a11', response: 'allow', now: 2_000, ports: resumePorts('s11') });
+
+    expect(approvals.getById('b11')?.status).toBe('pending');
+    expect((await runs.get('s11-child'))?.status).toBe('waiting');
+    expect((await waitingProjection('s11')).durableWaitingInput).toBe(true);
   });
 });

@@ -37,7 +37,7 @@ import {
 } from './parkedApprovalSurvival';
 import { sanitizeToolCallsForHistory } from './messageHandling/converter';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
-import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
+import { closeGuardedParkedRuns, closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
 import { applyGrantAfterRestartClaim } from './parkedApprovalResumeGrant';
 import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
@@ -190,7 +190,11 @@ async function closeRunAfterOutcome(
         return;
       }
     }
-    await closeSessionParkedRun(repository, sessionId, now, payload?.requestedAt ?? row?.submittedAt ?? 0);
+    const approvalRequestedAt = payload?.requestedAt ?? row?.submittedAt ?? 0;
+    await closeSessionParkedRun(repository, sessionId, now, approvalRequestedAt);
+    // 根 run 已经结束时，停靠的是子 run（waiting + guard_halt）。只收根会让侧栏一直「等你确认」。
+    // 同会话还有别的待批行时上面已经 return，这里不会拆掉仍在等的请求。
+    await closeGuardedParkedRuns(repository, sessionId, now, approvalRequestedAt);
   } catch (error) {
     logger.warn('Closing parked run after approval failed', {
       requestId,

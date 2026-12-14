@@ -22,7 +22,7 @@ import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResum
 import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
 import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
-import { deliveredAnswerKind, resolvedBroadcastFor } from './crossWindowAnswerSync';
+import { deliveredAnswerKind, resolvedBroadcastFor, type CrossWindowDeliveredSource } from './crossWindowAnswerSync';
 import { broadcastSSE } from './helpers/sse';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
 import type { PermissionRequest } from '../shared/contract';
@@ -51,7 +51,20 @@ const FAILURE_CODES: Record<Exclude<PermissionDeliveryOutcome, 'delivered'>, str
 export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
   const { handlers, pendingDevPermissions, getCurrentSessionId, listPendingPermissionRequests, logger } = deps;
 
-  const deliverInner = async (_event: unknown, ...args: unknown[]) => {
+  type DeliveredAnswerData = {
+    requestId: string;
+    sessionId?: string | null;
+    source?: CrossWindowDeliveredSource;
+    decision?: 'approved' | 'rejected';
+    outcome?: PermissionDeliveryOutcome;
+    resumed?: string;
+    closed?: true;
+  };
+  type DeliverInnerResult =
+    | { success: true; data: DeliveredAnswerData }
+    | { success: false; error: { code: string; message: string } };
+
+  const deliverInner = async (_event: unknown, ...args: unknown[]): Promise<DeliverInnerResult> => {
       const [requestId, response, sessionId] = args as [string, PermissionResponse, string | undefined];
       const pending = pendingDevPermissions.get(requestId);
       if (pending) {
