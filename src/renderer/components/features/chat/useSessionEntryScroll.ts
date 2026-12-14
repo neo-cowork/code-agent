@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState }
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { PreMountEntryWheel, WHEEL_LINE_PX } from './preMountEntryWheel';
 import type { VirtuosoHandle } from 'react-virtuoso';
+import { useEntryWheelGap } from './useEntryWheelGap';
 import type { TraceTurn } from '@shared/contract/trace';
 import { readToastReserve, subscribeToastReserveChange } from '../../toastReserve';
 
@@ -449,6 +450,7 @@ export function useSessionEntryScroll({
   }, [scrollerElementRef, setIsAtBottom]);
 
   const scrollerElement = scrollerElementRef.current;
+  const trackDeferredGap = useEntryWheelGap(scrollerElement);
   // 列表隐藏、落底还没收敛时，打在滚动容器上的滚轮和触摸先不交给后面的监听：那些监听把任何 wheel / touchmove
   // 当成用户接管，取消尚未收敛的落底并关掉跟随（本钩子的 cancelPending，以及 TurnBasedTraceView 的
   // handleWheel / handleTouchMove）。落底帧循环一停，晚到的高度不再补落底，末条就停在离底几十到一两百像素。
@@ -567,6 +569,7 @@ export function useSessionEntryScroll({
             releaseVirtuosoScrollTarget(virtuosoRef.current, scroller);
             keepActiveOutputVisibleRef.current = false;
             scroller.scrollTop = Math.max(0, scroller.scrollTop + deferred);
+            trackDeferredGap.current?.();
             setIsAtBottomFromScroller();
           } else {
             setIsAtBottom(true);
@@ -580,6 +583,6 @@ export function useSessionEntryScroll({
         },
       });
     });
-  }, [reveal, projectionTurnsRef, sessionId, setIsAtBottom, setIsAtBottomFromScroller, userScrollLastInteractionAtRef, outputFollowStreamingRef, keepActiveOutputVisibleRef, virtuosoRef, scrollerElementRef, activeDisplayScrollCancelRef, sessionEntrySettlingRef]);
+  }, [trackDeferredGap, reveal, projectionTurnsRef, sessionId, setIsAtBottom, setIsAtBottomFromScroller, userScrollLastInteractionAtRef, outputFollowStreamingRef, keepActiveOutputVisibleRef, virtuosoRef, scrollerElementRef, activeDisplayScrollCancelRef, sessionEntrySettlingRef]);
   return { noteRange, entryHidden };
 }

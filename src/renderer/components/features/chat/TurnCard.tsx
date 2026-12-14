@@ -315,7 +315,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   };
   return (
     <div
-      className={`mb-2 transition-colors group/turncard ${
+      // Virtuoso measures the border box. Collapsed margins would change the gap as rows mount.
+      className={`pb-2 transition-colors group/turncard ${
         highlightActive ? 'bg-amber-500/5' : ''
       }`}
     >
