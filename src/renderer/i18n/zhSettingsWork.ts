@@ -527,7 +527,13 @@ export const zhSettingsWork = {
         db_memory: '应用内记忆',
         unknown: '未知来源',
       },
+      journal: {
+        title: '运行问题记录',
+        description: 'Neo 自动记录反复出现的问题，以便在后续任务中避免重犯。',
+        detail: '系统会在执行类似任务前参考这份记录。原始报错可能包含私人信息，因此不在这里显示。',
+      },
       typeLabels: {
+        systemRecord: '系统记录',
         user: '用户',
         feedback: '反馈',
         project: '项目',
