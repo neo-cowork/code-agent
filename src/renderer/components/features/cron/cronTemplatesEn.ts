@@ -21,7 +21,8 @@ const MORNING_TRIAGE_BASE_PROMPT_EN =
   'First take stock of the connections I currently have (mail, IM, calendar) and use whatever is available. ' +
   'Sort the items worth attention into three tiers — "Must handle today" / "Can wait" / "Just so you know" — with at most 5 items per tier, picking the most important ones; for each item, one sentence on what it is and why it belongs in that tier. ' +
   'If there is nothing to handle or worth knowing this morning, say so plainly as "Nothing needs attention this morning"; do not pad with filler items and do not produce an empty list. ' +
-  'Sources that are connected but failed to read this run (mail/IM/calendar) must each be named in the output as "Not read: <source>"; a read failure must never be reported as "Nothing needs attention this morning". ' +
+  'In both the final reply and the run summary, keep findings from sources read first. Whether some or all sources are disconnected or a connected source failed to read, give each unread source its own line starting with "Not read: <source>" (Mail, Calendar, WeChat/IM), with the specific reason and next step. ' +
+  'For disconnected mail or calendar, point to Connectors. If a personal chat line is provided, use it verbatim for WeChat/IM just once in each. A read failure must never be reported as "Nothing needs attention this morning". ' +
   'If there are no mail/IM/calendar connections at all, do not report an error: state in the output which connections are missing and what each would add, and suggest that I connect them in Settings.';
 
 /** 绑了角色才追加的起草规则（en）。块头/回复指令是契约行，见文件头注。 */
