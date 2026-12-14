@@ -26,7 +26,7 @@ export const CONTENT_GENERATION_REMINDERS: ReminderDefinition[] = [
     content: `<system-reminder>
 **PPT 生成必须遵循的流程**：
 
-**用户要求先看风格样张时**：加载 \`frontend-slides\`，用随包的 \`theme-samples.mjs\` 渲染样张。前台跑不了命令，用 delegate_task 只转交这条渲染，任务说明写明：后台只渲染，三张 PNG 以 markdown 图片回报，不提问。后台回报后，用 markdown 图片（绝对路径原样）展示，再用 AskUserQuestion 问一次风格；后台任务触发的汇报轮，选完只确认、等用户说「继续」。选过后不再问，直接合成。
+**用户要求先看风格样张时**：加载 \`frontend-slides\`，用随包的 \`theme-samples.mjs\` 渲染样张。前台跑不了命令，用 delegate_task 只转交这条渲染，任务说明写明：后台只渲染，三张 PNG 以 markdown 图片回报，不提问。后台回报和前台展示都要用尖括号包住每个 PNG 的绝对路径（含空格），如 \`![corporate](<png绝对路径>)\`。后台回报后，前台用 markdown 图片（绝对路径原样）展示三张样张，保留尖括号，再用 AskUserQuestion 问一次风格；后台任务触发的汇报轮，选完只确认、等用户说「继续」。选过后不再问，直接合成。
 
 其余情况下，沿用以下流程。
 
