@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useState, type Dispatch, t
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentTrajectorySessionQualitySummary } from '@shared/contract/agentTrajectory';
 import type { AdminReviewQueueItem } from '@shared/contract/productClosure';
+import type { ProjectDetail } from '@shared/contract/project';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CrossSessionSearchProjectScope, CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
 import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
@@ -36,6 +37,7 @@ import {
 } from '../../../utils/sidebarMessageSearch';
 import { buildSessionReplayEvidenceMap } from '../../../utils/sessionReplayEvidence';
 import { getProjectArtifacts, getProjectDetail } from '../../../services/projectClient';
+import { subscribeProjectSourcesSaved } from '../../../services/projectSourceEvents';
 import {
   hideArchivedCollaborationSpaces,
   mergeEmptyCollaborationSpaces,
@@ -111,6 +113,15 @@ export interface SidebarDerivedSessions {
   visibleSessionIds: string[];
   projectMetaById: Record<string, SidebarProjectMeta>;
   setProjectMetaById: Dispatch<SetStateAction<Record<string, SidebarProjectMeta>>>;
+}
+
+function projectSourceMeta(detail: ProjectDetail): Pick<SidebarProjectMeta, 'name' | 'primaryPath' | 'folderMissing'> {
+  return {
+    name: detail.project.name,
+    primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
+      || detail.project.workspacePath || undefined,
+    folderMissing: primarySourceFolderMissing(detail.sources),
+  };
 }
 
 /**
@@ -677,9 +688,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           return [
             projectId,
             {
-              name: detail.project.name,
-              primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
-                || detail.project.workspacePath || undefined,
+              ...projectSourceMeta(detail),
               status: detail.project.status,
               description: detail.project.description,
               spacePromotedAt: detail.project.spacePromotedAt ?? null,
@@ -715,7 +724,6 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               })),
               sessionCount: detail.sessionIds.length,
               updatedAt: detail.project.updatedAt,
-              folderMissing: primarySourceFolderMissing(detail.sources),
             },
           ];
         } catch (error) {
@@ -740,6 +748,14 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     // 否则活动轮里每个 SSE tick 都会重拉 → 请求风暴。
     // collaborationSpaceRevision：改名/归档/删除后 id 集合可能不变，仍要重拉详情。
   }, [collaborationSpaceRevision, visibleProjectIdsKey]);
+
+  // 编辑项目保存后只改这一个项目的主文件夹相关字段，其它项目和其余详情不重拉。
+  useEffect(() => subscribeProjectSourcesSaved((detail) => {
+    const projectId = detail.project.id;
+    setProjectMetaById((current) => (current[projectId]
+      ? { ...current, [projectId]: { ...current[projectId], ...projectSourceMeta(detail) } }
+      : current));
+  }), []);
 
   useEffect(() => {
     if (!canOpenSessionReplay || visibleSessionIds.length === 0) {
