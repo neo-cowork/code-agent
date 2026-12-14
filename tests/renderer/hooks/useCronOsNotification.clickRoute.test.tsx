@@ -8,7 +8,7 @@ import { CRON_FAILURE_CODE } from '../../../src/shared/utils/cronFailureClassifi
 
 const h = vi.hoisted(() => ({
   show: null as null | ((e: unknown) => void),
-  click: null as null | ((e: { payload: { id: string; sessionId?: string } }) => void),
+  click: null as null | ((e: { payload: { id: string; sessionId?: string; jobId?: string; failure?: boolean } }) => void),
   unlisten: vi.fn(),
   action: null as null | (() => void),
   parked: [] as Array<{ sessionId: string; status: string; startedByFirstWake?: boolean }>,
@@ -24,7 +24,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
-  listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string } }) => void) => {
+  listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string; jobId?: string; failure?: boolean } }) => void) => {
     h.click = cb;
     return h.unlisten;
   }),
@@ -310,6 +310,34 @@ describe('notification-clicked 路由', () => {
     expect(h.unlisten).not.toHaveBeenCalled();
     view.unmount();
     expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('failure banner keeps the session and job for a cold click after restart', async () => {
+    await mount();
+    h.show!({ id: 'fail-1', title: 't', body: 'b', sessionId: 'sess-f', jobId: 'job-f', urgent: true, failure: true });
+    expect(postOsNotification).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ id: 'fail-1', sessionId: 'sess-f', jobId: 'job-f', failure: true }),
+    );
+  });
+
+  it('cold failure click opens the session instead of the pending-approval runs page', async () => {
+    h.parked = [{ sessionId: 'cold-session', status: 'pending' }];
+    await mount();
+    h.click!({ payload: { id: 'cold-fail', sessionId: 'cold-session', jobId: 'job-f', failure: true } });
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith('cold-session');
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
+  it('cold failure click with only a job opens that automation', async () => {
+    await mount();
+    h.click!({ payload: { id: 'cold-job', jobId: 'job-9', failure: true } });
+    await flush();
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe('job-9');
+    expect(useAppStore.getState().showCronCenter).toBe(true);
   });
 
   it('cold notification-clicked unknown id with sessionId and pending approval → Automation Run records', async () => {
