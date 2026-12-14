@@ -12,6 +12,7 @@
 // 静默降级，绝不阻塞会话、绝不污染主对话。
 // ============================================================================
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { memoryTask, type QuickModelResult } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -192,6 +193,11 @@ function refineArtifactSkillCandidate(skill: ReviewedSkill): ReviewedSkill | nul
   };
 }
 
+function truncateForPrompt(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? truncateForOutbound(trimmed, max).trim() : trimmed;
+}
+
 function truncate(text: string, max: number): string {
   const trimmed = text.trim();
   return trimmed.length > max ? trimmed.slice(0, max).trim() : trimmed;
@@ -278,7 +284,7 @@ export function buildReviewSnippet(input: {
   const recent = recentReviewUserMessages(input.userMessages);
   const lines = recent.map((msg, i) => `用户消息${i + 1}：${msg}`);
   if (input.lastAssistant?.trim()) {
-    lines.push(`助手最后回复：${truncate(input.lastAssistant, SKILL_REVIEW.ASSISTANT_SNIPPET_CHARS)}`);
+    lines.push(`助手最后回复：${truncateForPrompt(input.lastAssistant, SKILL_REVIEW.ASSISTANT_SNIPPET_CHARS)}`);
   }
   return lines.join('\n');
 }
