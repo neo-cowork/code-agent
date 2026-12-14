@@ -63,7 +63,7 @@ import { promptUserInChat } from '../../../src/host/tools/utils/userQuestionProm
 import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
 import { listLaunchApprovalsBySession } from '../../../src/host/services/sessionAutomation/launchApprovalsBySession';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
-import { applySchema } from '../../../src/host/services/core/database/schema';
+import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
 import type { ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
@@ -130,7 +130,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
     });
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cross-window-sync-'));
     db = new Database(path.join(tmpDir, 'code-agent.db'));
-    applySchema(db, { debug() {}, info() {}, warn() {}, error() {} });
+    applyTestSessionSchema(db);
     approvals = new PendingApprovalRepository(db);
     getSwarmLaunchApprovalGate().attachPersistence(approvals);
     dbState.approvals = approvals;
@@ -162,6 +162,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       const asked = parsed(windowB.frames).find((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_ASK);
       const requestId = asked?.args.id;
       expect(typeof requestId).toBe('string');
+      if (typeof requestId !== 'string') throw new Error('question id missing');
 
       await ipcHandlers.get(IPC_CHANNELS.USER_QUESTION_RESPONSE)!(null, {
         requestId,
