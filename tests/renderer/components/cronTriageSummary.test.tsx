@@ -82,10 +82,10 @@ it('cleans before truncation and preserves ordinary prose and artifacts', () => 
   expect(readCronDigestReason({ fullSummary: original, summary: '旧预览' })).toBe(original.split('\n\n').slice(1).join('\n\n'));
 });
 
-it('drops an explicit rule assessment before the collapsed signing line', () => {
+it.each(['视为', '算', '算作'])('drops 按规则%s完成 before the collapsed signing line', (verb) => {
   const signing = 'Birch 协议需要你本人在今天 23:59 前签字回信。';
   const report = `${signing}\n\n日历未连接，请前往能力中心连接。`;
-  const summary = `outcome 判定：邮箱已读取，日历未连接，按规则视为完成。\n\n${report}`;
+  const summary = `outcome 判定：邮箱已读取，日历未连接，按规则${verb}完成。\n\n${report}`;
   const source = `<cron_summary>${summary}</cron_summary>`;
   render(<CronReviewDigest digest={{ artifactCount: 0, summaryText: summary }} />);
   renderRun({ summary, artifacts: [] }, source);
@@ -94,6 +94,7 @@ it('drops an explicit rule assessment before the collapsed signing line', () => 
   expect(preview.textContent?.split('\n')[0]).toBe(`· ${signing}`);
   expect(screen.getByTestId('cron-result-summary').textContent).toBe(report);
   expect(screen.getByTestId('cron-run-summary').textContent).toContain(report);
+  expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|按规则/);
   expect(parseCronRunDigest(source)).toEqual({ summary: report, artifacts: [] });
 });
 
@@ -111,4 +112,24 @@ it('retains a timeout even if another source completed on the same line', () => 
     expect(screen.getByTestId(id).textContent).toContain(reason);
   }
   expect(document.body.textContent).not.toMatch(/outcome|not_done/i);
+});
+
+it.each(['parsed', 'stored'])('keeps an interrupted read alongside a completed subtask (%s)', (kind) => {
+  const reason = '已连接的日历读取时连接中断';
+  const assessment = `outcome 判定：${reason}，邮件汇总任务已完成。`;
+  const summary = `${assessment}\noutcome: not_done`;
+  const source = `<cron_summary>${summary}</cron_summary>`;
+  const digest: CronRunDigest = kind === 'parsed'
+    ? parseCronRunDigest(source)
+    : { summary: assessment, artifacts: [], notDone: true };
+  renderRun(digest, source);
+  render(<CronReviewDigest digest={{ artifactCount: 0, summaryLine: summary, notDone: true }} />);
+  expect(digest.notDone).toBe(true);
+  expect(screen.getAllByText('未完成')).toHaveLength(2);
+  expect.soft(readCronDigestReason(digest) ?? '').toContain(reason);
+  for (const id of ['automation-review-summary', 'cron-execution-incomplete-reason', 'cron-result-summary', 'cron-run-summary']) {
+    const text = screen.queryByTestId(id)?.textContent ?? '';
+    expect.soft(text, id).toContain(reason);
+    expect.soft(text, id).not.toMatch(/outcome|not_done/i);
+  }
 });

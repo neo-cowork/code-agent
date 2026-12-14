@@ -43,13 +43,15 @@ export function stripCronOutcomeLine(text: string): string {
 // Match a standalone label and its following spacer, never prose mentioning outcome.
 // An unsuccessful read may have its only explanation after the label.
 const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
-// A completed subtask (e.g. 邮件汇总已完成) says nothing about other sources.
-// Only a standalone verdict or an explicit overall/rule verdict can replace the line.
-const COMPLETION_ASSESSMENT = /(?:^(?:done|成功)|(?:^|任务|本次|整体|视为|算作|判定为|认定为|属于)\s*(?:已|已成功)?完成(?:了任务)?)[。.!！]?$/i;
-const READ_FAILURE = /超时|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
+// Match the entire verdict clause. A source-specific subject such as
+// “邮件汇总任务” must not be mistaken for the overall “任务”.
+const OVERALL_COMPLETION = /^(?:(?:本次|整体)?(?:任务)?\s*(?:已(?:成功)?)?完成(?:了任务)?|done|成功)$/i;
+const RULE_COMPLETION = /^(?:按(?:照)?规则\s*)?(?:算作?|视为|判定为|认定为|属于)\s*(?:已)?完成$/;
+const READ_FAILURE = /超时|中断|未读取\s*[:：]|无法读取|读取不到|拒绝|失败|报错|不可用/;
 
 function isCompletionAssessment(body: string): boolean {
-  if (!COMPLETION_ASSESSMENT.test(body)) return false;
+  const verdict = body.replace(/[。.!！]+$/, '').split(/[，,。；;！!]/).at(-1)?.trim() ?? '';
+  if (!OVERALL_COMPLETION.test(verdict) && !RULE_COMPLETION.test(verdict)) return false;
   // The original report explicitly distinguishes a missing connection from a failed read.
   return !READ_FAILURE.test(body.replace(/(?:非|并非|不是)读取失败/g, ''));
 }
