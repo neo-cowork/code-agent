@@ -163,7 +163,8 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const handleTrigger = async () => {
     setIsTriggering(true);
     try {
-      await triggerJob(job.id);
+      const run = await triggerJob(job.id);
+      if (job.runsOn === 'cloud' && run?.status === 'failed') setSelectedExecutionId(run.id);
     } finally {
       setIsTriggering(false);
     }
