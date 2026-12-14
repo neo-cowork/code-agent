@@ -638,6 +638,7 @@ export function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
     },
   ];
 
+  // Match the launched window in the run 49334996790 overlay regression fixture.
   const steps = shotSpecs.map((shot) => {
     const pngBuf = createFullScreenPng(1280, 800, shot.tint);
     const fullPngPath = path.join(bundleDir, shot.rel);
@@ -651,7 +652,7 @@ export function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
       screenshotSha256: sha256,
       screenshotDimensions: { width: 1280, height: 800 },
       dom: shot.dom,
-      foreground: { appProcessId: 4242, appWindowHandle: 1234, foregroundWindowHandle: 1234 },
+      foreground: { appProcessId: 9272, appWindowHandle: 262252, foregroundWindowHandle: 262252 },
       nativeWindow: {
         label: shot.id,
         capturedAt: '2026-12-04T10:00:00.000Z',
@@ -661,8 +662,8 @@ export function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
           {
             name: 'Agent Neo',
             className: 'Tauri Window',
-            processId: 4242,
-            handle: 1234,
+            processId: 9272,
+            handle: 262252,
             controlType: 'ControlType.Window',
             isPrint: false,
           },
@@ -685,7 +686,7 @@ export function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
   );
   fs.writeFileSync(
     path.join(bundleDir, 'diagnostics', 'tasklist.txt'),
-    '"Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"\n"Agent Neo.exe","4242","Console","1","92,100 K","Running","runner","0:00:03","Agent Neo"\n',
+    '"Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"\n"Agent Neo.exe","9272","Console","1","92,100 K","Running","runner","0:00:03","Agent Neo"\n',
     'utf8',
   );
   fs.writeFileSync(
