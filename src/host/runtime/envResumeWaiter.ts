@@ -1,7 +1,7 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
@@ -20,6 +20,8 @@ const logger = createLogger('EnvResumeWaiter');
 let continuer: Continuer | null = null;
 let probeFactory: EnvResumeProbeFactory | undefined;
 const pendingReclaims = new Map<string, ReturnType<typeof setTimeout>>();
+/** When the session return that is still waiting for lease reclaim first asked. */
+const reclaimStartedAt = new Map<string, number>();
 const loops = new Map<string, { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> }>();
 
 /** Model switch asks the user once and waits for their click — never auto-polls or auto-switches. */
@@ -45,6 +47,7 @@ export function clearEnvResumeWaiter(runId: string): void {
   const reclaim = pendingReclaims.get(runId);
   if (reclaim) clearTimeout(reclaim);
   pendingReclaims.delete(runId);
+  reclaimStartedAt.delete(runId);
   const loop = loops.get(runId);
   if (loop?.poll) clearTimeout(loop.poll);
   if (loop?.deadline) clearTimeout(loop.deadline);
@@ -153,18 +156,32 @@ export function armEnvResumeOnSessionReturn(
   sessionId: string, registry: SessionReturnRunRegistry, entry: string, messages?: readonly Message[],
 ): void {
   try {
-    const latestCard = messages?.findLast(({ metadata }) => metadata?.envAssist?.class === 'offline');
+    const latestCard = messages?.findLast((message) => message.metadata?.envAssist !== undefined);
     const notice = latestCard?.metadata?.envAssist;
     const recovered = registry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) {
-      // An immediate visit after a crash can precede fenced lease reclaim.
-      if (notice?.phase === 'fixing' && (notice.resume.deadlineAt ?? 0) > Date.now() && !pendingReclaims.has(notice.runId)) {
-        const timer = setTimeout(() => {
-          pendingReclaims.delete(notice.runId);
-          armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
-        }, OFFLINE_RESUME_POLL_INTERVAL_MS);
-        timer.unref?.();
-        pendingReclaims.set(notice.runId, timer);
+      // Session load can precede lease reclaim (capability bootstrap, then the sweeper's
+      // first interval tick). Every class retries through ENV_RESUME_RECLAIM_WAIT_MS.
+      // An offline card still in phase "fixing" keeps polling until deadlineAt, the
+      // same as before this window. A card past deadlineAt is not armed.
+      const runId = notice?.runId;
+      const deadlineAt = notice?.resume.deadlineAt ?? 0;
+      const offlineExpired = notice?.class === 'offline' && deadlineAt <= Date.now();
+      const offlineFixing = notice?.class === 'offline' && notice.phase === 'fixing' && deadlineAt > Date.now();
+      if (offlineExpired && runId) reclaimStartedAt.delete(runId);
+      if (runId && !pendingReclaims.has(runId) && !offlineExpired) {
+        const startedAt = reclaimStartedAt.get(runId) ?? Date.now();
+        reclaimStartedAt.set(runId, startedAt);
+        if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS || offlineFixing) {
+          const timer = setTimeout(() => {
+            pendingReclaims.delete(runId);
+            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
+          }, OFFLINE_RESUME_POLL_INTERVAL_MS);
+          timer.unref?.();
+          pendingReclaims.set(runId, timer);
+        } else {
+          reclaimStartedAt.delete(runId);
+        }
       }
       return;
     }
