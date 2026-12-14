@@ -986,6 +986,24 @@ describe('composer draft v2 attachments', () => {
     expect(result.current.notice?.preview).toBe('Meet at the South Gate on Saturday.');
   });
 
+  it.each([500, 2000])('restores the unclaimed draft after a %i ms pause and backspace', async (pause) => {
+    const original = 'Our book club has moved to Saturday afternoon. Please meet at the library entrance.';
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: original }));
+    const first = render(<DraftHarness />);
+    const box = screen.getByTestId('composer-draft-box');
+    fireEvent.change(box, { target: { value: 'x' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(pause); });
+    expect(readComposerDraft(KEY_A)).toBe('x');
+    fireEvent.change(box, { target: { value: '' } });
+    expect(readComposerDraft(KEY_A)).toBe(original);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(original.slice(0, 30));
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    first.unmount();
+    render(<DraftHarness />);
+    expect(readComposerDraft(KEY_A)).toBe(original);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(original.slice(0, 30));
+  });
+
   it.each(['debounce', 'pagehide', 'switch'])('saves a replacement over an unclaimed draft on %s', async (flush) => {
     const replacement = 'Please bring your library card and meet at the South Gate on Saturday afternoon.';
     localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Earlier invitation' }));
@@ -1004,7 +1022,8 @@ describe('composer draft v2 attachments', () => {
     if (flush === 'debounce') {
       fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
-      expect(localStorage.getItem(KEY_A)).toBeNull();
+      expect(readComposerDraft(KEY_A)).toBe('Earlier invitation');
+      expect(screen.getByTestId('unsent-draft-notice').textContent).toContain('Earlier invitation');
       return;
     }
     first.unmount();
