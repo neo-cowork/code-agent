@@ -70,17 +70,9 @@ import {
 import { registerUserQuestionRoute } from '../../../../../src/host/services/capabilities/hostCapabilityPorts';
 import { IPC_CHANNELS } from '../../../../../src/shared/ipc';
 
-function sendsOn(channel: string): unknown[][] {
-  return sendMock.mock.calls.filter((call) => call[0] === channel);
-}
-
-function askSends(): unknown[][] {
-  return sendsOn(IPC_CHANNELS.USER_QUESTION_ASK);
-}
-
-function closedSends(): unknown[][] {
-  return sendsOn(IPC_CHANNELS.USER_QUESTION_CLOSED);
-}
+const sendsOn = (channel: string) => sendMock.mock.calls.filter((call) => call[0] === channel);
+const askSends = () => sendsOn(IPC_CHANNELS.USER_QUESTION_ASK);
+const closedSends = () => sendsOn(IPC_CHANNELS.USER_QUESTION_CLOSED);
 
 let cleanupVoiceQuestionRoute: (() => void | Promise<void>) | undefined;
 
@@ -195,12 +187,7 @@ describe('AskUserQuestion IPC protocol invariants', () => {
     // abort 收口会再发一条 user-question:closed。提问本身仍只发一次。
     expect(askSends()).toHaveLength(1);
     expect(closedSends()).toHaveLength(1);
-    const [channel, payload] = askSends()[0] as [string, {
-      id: string;
-      sessionId?: string;
-      timestamp: number;
-      questions: Array<{ options: Array<{ label: string; description: string; recommended?: boolean }> }>;
-    }];
+    const [channel, payload] = askSends()[0];
     expect(closedSends()[0][1]).toMatchObject({ id: payload.id, sessionId: payload.sessionId });
     expect(channel).toBe('user-question:ask');
     expect(channel).toBe(IPC_CHANNELS.USER_QUESTION_ASK);
@@ -641,7 +628,7 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const handler = await askUserQuestionModule.createHandler();
     const promise = handler.execute({ questions }, ctx, canUseTool);
     await vi.waitFor(() => expect(askSends().length).toBeGreaterThan(callIndex));
-    const request = askSends()[callIndex][1] as { id: string };
+    const request = askSends()[callIndex][1];
     await responseHandlerRef.fn?.({}, { requestId: request.id, answers: { 确认: '继续' } });
     return promise;
   }
@@ -803,7 +790,7 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const handler = await askUserQuestionModule.createHandler();
     const promise = handler.execute({ questions: replayQuestions }, ctx, allowAll);
     await vi.waitFor(() => expect(askSends()).toHaveLength(2));
-    const request = askSends()[1][1] as { id: string };
+    const request = askSends()[1][1];
     await responseHandlerRef.fn?.({}, { requestId: request.id, answers: { 确认: '继续' } });
     const second = await promise;
     expect(second.ok).toBe(true);
