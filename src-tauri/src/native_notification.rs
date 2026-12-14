@@ -67,7 +67,7 @@ pub fn dispatch_notify_only() {
             &args.title,
             &args.body,
             Some(&args.id),
-            Some(&args.session_id),
+            Some(args.session_id.as_str()).into(),
         )
     }))
     .unwrap_or_else(|_| Err("notify-only-objective-c-exception".to_string()));
@@ -138,16 +138,42 @@ fn exe_is_in_app_bundle(exe: &Path) -> bool {
 /// Private metadata key; the value is the renderer's NotificationShowEvent.id.
 const NOTIFICATION_ID_KEY: &str = "neoNotificationId";
 const SESSION_ID_KEY: &str = "neoSessionId";
+const FAILURE_KEY: &str = "neoFailure";
+const JOB_ID_KEY: &str = "neoJobId";
 const NOTIFICATION_CLICKED_EVENT: &str = "notification-clicked";
+
+#[derive(Default)]
+struct ClickTarget<'a> {
+    session_id: Option<&'a str>,
+    failure: bool,
+    job_id: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a str>> for ClickTarget<'a> {
+    fn from(session_id: Option<&'a str>) -> Self {
+        Self {
+            session_id,
+            ..Self::default()
+        }
+    }
+}
 
 fn notification_user_info<'a>(
     id: &'a str,
-    session_id: Option<&'a str>,
-) -> [(&'static str, Option<&'a str>); 2] {
-    [
+    target: impl Into<ClickTarget<'a>>,
+) -> Vec<(&'static str, Option<&'a str>)> {
+    let target = target.into();
+    let mut pairs = vec![
         (NOTIFICATION_ID_KEY, Some(id)),
-        (SESSION_ID_KEY, session_id),
-    ]
+        (SESSION_ID_KEY, target.session_id),
+    ];
+    if target.failure {
+        pairs.push((FAILURE_KEY, Some("1")));
+    }
+    if let Some(job_id) = target.job_id.filter(|id| !id.is_empty()) {
+        pairs.push((JOB_ID_KEY, Some(job_id)));
+    }
+    pairs
 }
 
 fn notification_id(user_info: &serde_json::Value) -> Option<&str> {
@@ -187,7 +213,14 @@ fn clicked_payload_from_user_info(
     let metadata = serde_json::json!({ NOTIFICATION_ID_KEY: get_string(NOTIFICATION_ID_KEY) });
     let id = notification_id(&metadata)?;
     let session_id = get_string(SESSION_ID_KEY);
-    Some(clicked_payload(id, session_id.as_deref()))
+    let mut payload = clicked_payload(id, session_id.as_deref());
+    if get_string(FAILURE_KEY).as_deref() == Some("1") {
+        payload["failure"] = serde_json::json!(true);
+    }
+    if let Some(job_id) = get_string(JOB_ID_KEY).filter(|id| !id.is_empty()) {
+        payload["jobId"] = serde_json::json!(job_id);
+    }
+    Some(payload)
 }
 
 #[derive(Default)]
@@ -469,8 +502,17 @@ pub fn install_notification_delegate(app: tauri::AppHandle, focus: fn(&tauri::Ap
     let _ = (app, focus);
 }
 
-#[cfg(target_os = "macos")]
 pub fn post_unc(title: &str, body: &str, id: Option<&str>) -> Result<(), String> {
+    post_unc_with_target(title, body, id, ClickTarget::default())
+}
+
+#[cfg(target_os = "macos")]
+fn post_unc_with_target(
+    title: &str,
+    body: &str,
+    id: Option<&str>,
+    target: ClickTarget<'_>,
+) -> Result<(), String> {
     // Guard the shared entry point so shell hints and IPC callers are equally safe.
     let in_app_bundle = std::env::current_exe()
         .map(|exe| exe_is_in_app_bundle(&exe))
@@ -479,7 +521,7 @@ pub fn post_unc(title: &str, body: &str, id: Option<&str>) -> Result<(), String>
         return Err("UNUserNotificationCenter is reserved for macOS app bundles".to_string());
     }
     objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
-        post_unc_with_session(title, body, id, None)
+        post_unc_with_session(title, body, id, target)
     }))
     .unwrap_or_else(|_| Err("notification-objective-c-exception".to_string()))
 }
@@ -489,7 +531,7 @@ fn post_unc_with_session(
     title: &str,
     body: &str,
     id: Option<&str>,
-    session_id: Option<&str>,
+    target: ClickTarget<'_>,
 ) -> Result<(), String> {
     use block2::RcBlock;
     use objc2::rc::autoreleasepool;
@@ -540,7 +582,7 @@ fn post_unc_with_session(
         content.setTitle(&title);
         content.setBody(&body);
         if let Some(id) = id {
-            let (keys, values): (Vec<_>, Vec<_>) = notification_user_info(id, session_id)
+            let (keys, values): (Vec<_>, Vec<_>) = notification_user_info(id, target)
                 .into_iter()
                 .filter_map(|(key, value)| {
                     value.map(|value| (NSString::from_str(key), NSString::from_str(value)))
@@ -586,7 +628,12 @@ fn post_unc_with_session(
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn post_unc(_title: &str, _body: &str, _id: Option<&str>) -> Result<(), String> {
+fn post_unc_with_target(
+    _title: &str,
+    _body: &str,
+    _id: Option<&str>,
+    _target: ClickTarget<'_>,
+) -> Result<(), String> {
     Err("UNUserNotificationCenter is only available on macOS".to_string())
 }
 
@@ -721,6 +768,9 @@ pub async fn post_system_notification(
     title: String,
     body: String,
     id: Option<String>,
+    session_id: Option<String>,
+    failure: Option<bool>,
+    job_id: Option<String>,
 ) -> PostSystemNotificationResult {
     let in_app_bundle = std::env::current_exe()
         .map(|exe| exe_is_in_app_bundle(&exe))
@@ -732,8 +782,15 @@ pub async fn post_system_notification(
             "UNUserNotificationCenter is only available on macOS"
         }),
         NotificationBackend::Unc => {
-            let outcome =
-                tokio::task::spawn_blocking(move || post_unc(&title, &body, id.as_deref())).await;
+            let outcome = tokio::task::spawn_blocking(move || {
+                let target = ClickTarget {
+                    session_id: session_id.as_deref(),
+                    failure: failure.unwrap_or_default(),
+                    job_id: job_id.as_deref(),
+                };
+                post_unc_with_target(&title, &body, id.as_deref(), target)
+            })
+            .await;
             match outcome {
                 Ok(Ok(())) => unc_result(true, None),
                 Ok(Err(reason)) => unc_result(false, Some(reason)),
@@ -1040,6 +1097,40 @@ mod tests {
             super::clicked_payload("notification-X", None),
             serde_json::json!({ "id": "notification-X" })
         );
+    }
+
+    #[test]
+    fn failure_click_matches_shared_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "notification_click_fixtures/failure-click.json"
+        ))
+        .unwrap();
+        let pairs = super::notification_user_info(
+            "failure-banner",
+            super::ClickTarget {
+                session_id: Some("failed-run"),
+                failure: true,
+                job_id: Some("daily-job"),
+            },
+        );
+        assert_eq!(
+            pairs,
+            [
+                ("neoNotificationId", Some("failure-banner")),
+                ("neoSessionId", Some("failed-run")),
+                ("neoFailure", Some("1")),
+                ("neoJobId", Some("daily-job")),
+            ]
+        );
+        let payload = super::clicked_payload_from_user_info(|key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)?
+                .1
+                .map(str::to_owned)
+        });
+        assert_eq!(payload.as_ref(), Some(&fixture["payload"]));
+        assert_eq!(fixture["event"], super::NOTIFICATION_CLICKED_EVENT);
     }
 
     #[test]
