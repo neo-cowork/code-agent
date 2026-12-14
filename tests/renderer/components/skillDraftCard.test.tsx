@@ -296,4 +296,21 @@ describe('displayName title', () => {
     expect(getElementByTestId(html, 'skill-draft-title')?.text).toBe('整理每周竞品动态速报');
     expect(html).not.toContain(slug);
   });
+
+  it('legacy draft hydrated from the list (displayName resolved to the slug) still shows the description clause', async () => {
+    invoke.mockResolvedValue([{
+      id: `${slug}-4`,
+      name: slug,
+      displayName: slug,
+      description: '整理每周竞品动态速报，固定按三步走',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+      sessionId: 'session-1',
+    }]);
+    renderDom(<SkillDraftNotifications />);
+    const title = await screen.findByTestId('skill-draft-title');
+    expect(title.textContent).toBe('整理每周竞品动态速报');
+    expect(screen.getByTestId('skill-draft-card').innerHTML).not.toContain(slug);
+  });
 });

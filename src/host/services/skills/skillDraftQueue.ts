@@ -48,7 +48,7 @@ export interface SkillDraftMeta {
   id: string;
   /** 建议的 skill 名 */
   name: string;
-  /** 给用户看的标题（描述首分句）；name 是 kebab id，不给用户看。旧草稿可能没有 */
+  /** 给用户看的标题（描述首分句）；name 是 kebab id。旧草稿 draft.json 没有，listSkillDrafts 读出时回退为 name */
   displayName?: string;
   description: string;
   /** 模式去重 key（同一模式不重复入队，被拒绝过的不再入队） */
@@ -310,8 +310,10 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
   for (const entry of entries) {
     const metaPath = path.join(dir, entry, DRAFT_META_FILENAME);
     try {
-      const raw = await fs.readFile(metaPath, 'utf-8');
-      drafts.push(JSON.parse(raw) as SkillDraftMeta);
+      const meta = JSON.parse(await fs.readFile(metaPath, 'utf-8')) as SkillDraftMeta;
+      // 旧草稿 draft.json 没有 displayName：读出时回退到 slug（文件不改写）；
+      // 确认卡把「displayName === name」视为没有可读标题，改用描述首分句。
+      drafts.push({ ...meta, displayName: meta.displayName || meta.name });
     } catch {
       // 不是草稿目录（如 rejected.json），跳过
     }

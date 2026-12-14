@@ -23,7 +23,7 @@ const MarkdownCore = lazy(() => import('../MessageBubble/MarkdownCore'));
 interface SkillDraftSummary {
   id: string;
   name: string;
-  /** 入队时由描述首分句生成的可读标题；旧草稿缺省时按描述兜底 */
+  /** 入队时由描述首分句生成的可读标题；旧草稿缺省或等于 name（队列回退值）时按描述兜底 */
   displayName?: string;
   description: string;
   toolSequence: string[];
@@ -186,7 +186,9 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       {drafts.map((draft) => {
         const badge = originBadge(t, draft.origin);
         const display = splitSkillDraftDescription(draft.description);
-        const title = draft.displayName?.trim() || display.title || s.untitledDraft;
+        // 旧草稿的 displayName 由队列回退成 slug，等于 name 时不算可读标题
+        const humanName = draft.displayName?.trim() !== draft.name ? draft.displayName?.trim() : '';
+        const title = humanName || display.title || s.untitledDraft;
         const distilledFromUsage = !draft.origin || draft.origin === 'telemetry-distilled';
         const subtitle = distilledFromUsage
           ? `${draft.toolSequence.join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`

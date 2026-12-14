@@ -228,7 +228,8 @@ describe('skillDraftQueue', () => {
       const drafts = await listSkillDrafts();
       expect(drafts).toHaveLength(1);
       expect(drafts[0].name).toBe(slug);
-      expect(drafts[0].displayName).toBeUndefined();
+      expect(drafts[0].displayName).toBe(slug);
+      expect(JSON.parse(await fs.readFile(path.join(draftDir, 'draft.json'), 'utf-8'))).not.toHaveProperty('displayName');
       await expect(readSkillDraftBody(id)).resolves.toContain('[IF 用户要整理每周竞品动态速报]');
       expect(await enqueueSkillDraft(reviewInput({ patternKey: 'llm-review:legacy' }))).toBeNull();
       expect(await rejectSkillDraft(id)).toEqual({ success: true });
