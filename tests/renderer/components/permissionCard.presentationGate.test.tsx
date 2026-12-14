@@ -322,11 +322,69 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       expect(html).not.toContain(file);
       expect(text).not.toMatch(/\b(low|high)\b|image_analyze/u);
     }
-    const batch = toRequest({ tool: 'image_analyze', type: 'network', details: { prompt: 'Unused prompt', filter: 'Receipts' } }, 'batch');
-    const { text } = renderCard(batch, language);
-    expect(text).toContain(english ? 'these pictures' : '这些图片');
-    expect(text).toContain('Receipts');
-    expect(text).not.toContain('Unused prompt');
+    const batch = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: {
+        prompt: 'Unused prompt',
+        filter: 'Receipts',
+        preview: new ConfirmationGate().buildPreview('image_analyze', { prompt: 'Unused prompt', filter: 'Receipts' }, { workspaceRoot: '/project' }),
+      },
+    }, 'batch');
+    const bare = renderCard(batch, language).text;
+    expect(describeApproval(batch as never, english ? en : zh, language).kind).toBe('network');
+    expect(bare).toContain(english ? 'Network request' : '网络请求');
+    expect(bare).toContain('Unused prompt');
+    expect(bare).toContain('Receipts');
+    expect(bare).not.toContain(english ? 'Look at a picture' : '查看图片');
+  });
+
+  it.each(LANGUAGES)('lists every batch image path and names the count (%s)', (language) => {
+    const english = language === 'en';
+    const params = { paths: ['/tmp/a/*.jpg', '/tmp/b.png'], filter: 'has a cat', detail: 'low' };
+    const request = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: { ...params, preview: new ConfirmationGate().buildPreview('image_analyze', params, { workspaceRoot: '/project' }) },
+    }, 'image-batch');
+    const { text } = renderCard(request, language);
+    process.stdout.write(`image-batch ${language}: ${text}\n`);
+    expect(text).toContain('/tmp/a/*.jpg');
+    expect(text).toContain('/tmp/b.png');
+    expect(text).toMatch(/\/tmp\/a\/\*\.jpg\n\/tmp\/b\.png/u);
+    expect(text).toContain('has a cat');
+    expect(text).toContain(english
+      ? 'Let Neo send these 2 image paths or patterns to the model to read?'
+      : '允许 Neo 把这 2 条图片路径或匹配规则发给模型识别吗？');
+    expect(screen.getByTestId('permission-consequence').textContent).toBe(english
+      ? 'The picture is sent to the model service to be read; its content leaves this computer.'
+      : '图片会发给模型服务识别，内容会离开这台电脑。');
+    expect(text).not.toMatch(/""|''|「」|“”|‘’/u);
+    expect(text).not.toMatch(/\b(?:low|high)\b|image_analyze/u);
+
+    const mixed = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: { paths: ['/tmp/a/*.jpg', 3, null, '/tmp/b.png'], filter: 'has a cat' },
+    }, 'image-batch-mixed');
+    const mixedText = renderCard(mixed, language).text;
+    expect(mixedText).toContain('/tmp/a/*.jpg');
+    expect(mixedText).toContain('/tmp/b.png');
+    expect(mixedText).toContain(english ? 'these 2 image paths' : '这 2 条');
+    expect(mixedText).not.toMatch(/\b3\b/u);
+  });
+
+  it.each(LANGUAGES)('keeps the single picture question for one image_analyze path (%s)', (language) => {
+    const english = language === 'en';
+    const request = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: { path: '/project/photos/receipt.png', prompt: 'Total?' },
+    }, 'image-one');
+    const { text } = renderCard(request, language);
+    expect(text).toContain(english ? 'Look at a picture' : '查看图片');
+    expect(text).toContain(english
+      ? 'Let Neo send receipt.png to the model to read?'
+      : '允许 Neo 把 receipt.png 发给模型识别吗？');
+    expect(text).toContain('./photos/receipt.png');
+    expect(text).toContain('Total?');
+    expect(text).not.toContain(english ? 'image paths or patterns' : '条图片路径或匹配规则');
   });
 
   it('lists every approval-capable entry with its resolved kind and neutral defaults', () => {

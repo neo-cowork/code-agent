@@ -14,6 +14,13 @@ function unknownField(source: object, key: string): unknown {
   return (source as Record<string, unknown>)[key];
 }
 
+function stringListField(source: object, key: string): string[] | undefined {
+  const value = (source as Record<string, unknown>)[key];
+  if (!Array.isArray(value)) return undefined;
+  const entries = value.filter((entry): entry is string => typeof entry === 'string');
+  return entries.length > 0 ? entries : undefined;
+}
+
 // 将共享类型的 PermissionRequest 转换为本地类型
 export function normalizePermissionRequest(
   request: ContractPermissionRequest
@@ -41,6 +48,7 @@ export function normalizePermissionRequest(
       approvedBeforeRestart: request.details.approvedBeforeRestart,
       filePath: request.details.path,
       imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
+      imagePaths: stringListField(request.details, 'paths'),
       command: request.details.command,
       url: request.details.url,
       changes: request.details.changes,

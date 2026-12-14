@@ -46,6 +46,8 @@ export interface PermissionRequestDetails {
   approvedBeforeRestart?: boolean;
   filePath?: string;
   imagePrompt?: string;
+  /** Batch image_analyze paths or patterns. String entries only. */
+  imagePaths?: string[];
   command?: string;
   url?: string;
   oldContent?: string;

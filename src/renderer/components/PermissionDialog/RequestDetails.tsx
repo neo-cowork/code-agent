@@ -6,6 +6,7 @@ import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
 import { imageReadApproval } from '../../i18n/imageReadApproval';
+import { imageReadBatchPaths, presentImageBatchPaths } from './imageReadApprovalPresentation';
 import { isWebActionInput, WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
@@ -152,6 +153,10 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   }
   // 兼容旧版 API：path -> filePath；Excel 卡的工作簿路径在 file_path / output_path。
   const filePath = details.filePath || details.path || (kind === 'excel_workbook' ? excelApprovalFilePath(request) : undefined);
+  const batchPaths = kind === 'image_read' && !filePath ? imageReadBatchPaths(details) : [];
+  const batchPathText = batchPaths.length > 0
+    ? presentImageBatchPaths(batchPaths, language, resolvedPathContext)
+    : '';
 
   // ADR-067 D3：peer 消息触发的动作必须在卡上标明来源（写回分支同样适用）。
   const peerOriginNotice = details.triggeredByAgentMessage ? (
@@ -245,6 +250,16 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
           value={filePath}
           isPath
           pathDisplay={details.pathDisplay}
+          pathContext={resolvedPathContext}
+        />
+      )}
+
+      {batchPaths.length > 0 && (
+        <DetailItem
+          label={batchPaths.length > 1 ? imageReadApproval[language].pictures : imageReadApproval[language].picture}
+          value={batchPathText}
+          isPath
+          preserveWhitespace
           pathContext={resolvedPathContext}
         />
       )}
