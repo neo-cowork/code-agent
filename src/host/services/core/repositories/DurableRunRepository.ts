@@ -655,11 +655,10 @@ export class DurableRunRepository implements DurableRunStores {
   }
 
   /**
-   * 停车审批收口后，父 run 已经终态、自己又停在 waiting + guard_halt、
-   * 且没有可继续停靠记录的子 run，收成 cancelled。
+   * 停车审批收口后，父 run 已经终态、自己又停在 waiting + guard_halt 的子 run，收成 cancelled。
    * 根 run 仍只走 closeParkedWaitingRunForSession。未知写入还等人工确认的子 run 留着。
-   * 父 run 还活着的子 run 不动。parkSessionDurableRunsForApproval 保留子 run 信封上的
-   * 显式停靠原因，尤其是没有 run_interrupted 事件的 budget_exhausted。
+   * 父 run 还活着的子 run 不动。只看信封上的停靠原因：parkSessionDurableRunsForApproval
+   * 原样保留 budget_exhausted，这类子 run 不是 guard_halt，不在这里收。
    */
   async closeGuardedWaitingRunsForSession(input: {
     sessionId: string;
@@ -681,7 +680,6 @@ export class DurableRunRepository implements DurableRunStores {
           WHERE run_id = ? AND status = 'unknown' AND requires_human_confirmation = 1 LIMIT 1`)
           .get(envelope.runId) as { hit: number } | undefined;
         if (unknownWrite) continue;
-        if (this.hasContinuableParkEvent(envelope.runId)) continue;
         const parent = this.db.prepare('SELECT status FROM durable_runs WHERE run_id = ?')
           .get(envelope.parentRunId) as { status: string } | undefined;
         if (!parent || !isTerminalRunStatus(String(parent.status) as RunStatus)) continue;
@@ -717,22 +715,6 @@ export class DurableRunRepository implements DurableRunStores {
       }
       return closed;
     }).immediate());
-  }
-
-  /** 额外保护事件里有可继续停靠记录、当前信封已是 guard_halt 的子 run。 */
-  private hasContinuableParkEvent(runId: string): boolean {
-    const kept = new Set(['user_stop', 'quota_wait', 'budget_exhausted', 'env_blocked']);
-    const rows = this.db.prepare(
-      `SELECT event_json FROM durable_run_events WHERE run_id = ? AND event_type = 'run_interrupted'`,
-    ).all(runId) as { event_json: unknown }[];
-    return rows.some((row) => {
-      try {
-        const payload = JSON.parse(String(row.event_json ?? 'null')) as { cause?: unknown } | null;
-        return Boolean(payload && typeof payload.cause === 'string' && kept.has(payload.cause));
-      } catch {
-        return false;
-      }
-    });
   }
 
   private requireOwnedEnvelope(runId: string, attempt: number, ownerEpoch: number): RunEnvelope {
