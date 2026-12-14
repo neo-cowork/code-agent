@@ -155,12 +155,20 @@ describe.each([
     expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(raw);
     const digest = createHash('sha256').update(replacement.toLowerCase()).digest('hex').slice(0, 8);
     const pending = `weekly-meeting-pending-${digest}.md`;
-    expect(await readMemoryFile(pending)).toMatchObject({
-      status: 'candidate', supersedes: filename, source, type, content: replacement,
-    });
+    const candidate = await readMemoryFile(pending);
+    expect(candidate).toMatchObject({ status: 'candidate', source, type, content: replacement });
+    // Approval archives only manual entries, so a non-manual target gets no link promising a replacement.
+    expect(candidate?.supersedes).toBeUndefined();
     const index = await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8');
     expect(index).toContain(`[${filename}]`);
     expect(index).not.toContain(pending);
+
+    const { entries } = await listUnifiedMemoryEntries(repo);
+    const id = entries.find((entry) => entry.source.filePath === pending)!.id;
+    await batchReviewMemoryEntries(repo, { entryIds: [id], decision: 'approve' });
+    expect(await readMemoryFile(pending)).toMatchObject({ status: 'active' });
+    expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(raw);
+    expect(await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8')).toContain(`[${filename}]`);
   });
 
   it.each(['batch approval', 'single-entry update'])('archives the original and preserves its body on %s', async (mode) => {

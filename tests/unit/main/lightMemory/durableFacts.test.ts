@@ -396,8 +396,8 @@ describe('默认助手长期事实写回', () => {
   }
 
   /**
-   * origin/main 基线产物：main 的 writeDurableFacts 就是按这个入参形状直调
-   * writeLightMemoryFile（不传 status/supersedes）。r5 写入路径的逐字节一致
+   * 判断器写入的基线产物：origin/main 的入参形状（不传 status/supersedes），加上
+   * N-FIX-F14-MEMORY-PREFERENCE-LOSS 要求的 source: session-judge 行。r5 写入路径的逐字节一致
    * 以它为对照——多出来的任何 frontmatter 行（status/deprecated_by/…）都会红。
    */
   async function mainReference(fact: DurableFact): Promise<string> {
@@ -551,7 +551,9 @@ describe('默认助手长期事实写回', () => {
     expect(await fs.readFile(path.join(memoryDir, 'fact-1.md'), 'utf-8')).toBe(before);
     const pending = (await listFactFiles(memoryDir)).filter((f) => f.includes('-pending-'));
     expect(pending).toHaveLength(1);
-    expect(await readFrontmatter(pending[0])).toMatchObject({ status: 'candidate', source: 'session-judge', supersedes: 'fact-1.md' });
+    const candidate = await readFrontmatter(pending[0]);
+    expect(candidate).toMatchObject({ status: 'candidate', source: 'session-judge' });
+    expect(candidate.supersedes).toBeUndefined();
     expect(await readIndex()).not.toContain(pending[0]);
   });
 
@@ -579,7 +581,9 @@ describe('默认助手长期事实写回', () => {
       const pending = (await listFactFiles(memoryDir)).filter((f) => f.includes('-pending-'));
       expect(pending).toHaveLength(1);
       expect(pending[0]).toMatch(/^weekly-report-format-pending-[0-9a-f]{8}\.md$/);
-      expect(await readFrontmatter(pending[0])).toMatchObject({ status: 'candidate', source: 'session-judge' });
+      const candidate = await readFrontmatter(pending[0]);
+      expect(candidate).toMatchObject({ status: 'candidate', source: 'session-judge' });
+      expect(candidate.supersedes).toBeUndefined();
       expect(await readIndex()).not.toContain(pending[0]);
     }
 

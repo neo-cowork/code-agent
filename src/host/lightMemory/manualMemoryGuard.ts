@@ -31,8 +31,10 @@ export async function reconcileManualMemoryWrite(input: GuardInput): Promise<Gua
       logger.info('skipped-equivalent', target);
       return 'skipped-equivalent';
     }
-    // Manual entries created by Settings use canonical lowercase filenames.
-    return divertToCandidate(input, current.filename.toLowerCase(), current.filename);
+    // Only a manual entry is archived when its candidate is approved, so only it gets a supersedes link;
+    // other files keep no link that would promise a replacement. Manual entries use lowercase filenames.
+    const supersedes = current.source === 'manual' ? current.filename.toLowerCase() : undefined;
+    return divertToCandidate(input, supersedes, current.filename);
   }
 
   const manualEntries = await listActiveManualEntries();
