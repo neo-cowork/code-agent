@@ -8,6 +8,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCall, ToolResult } from '../../../src/shared/contract';
 import { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
+import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
+import { runWithHarnessKnobs } from '../../../src/host/agent/runtime/harnessKnobs';
+import { runToolStepGuardRails } from '../../../src/host/agent/runtime/toolStepGuardRails';
+import type { AntiPatternConfig } from '../../../src/host/agent/antiPattern/detector';
 import { AntiPatternDetector } from '../../../src/host/agent/antiPattern/detector';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
@@ -148,9 +152,9 @@ function makeRuntimeContext(overrides: Partial<RuntimeContext> = {}): RuntimeCon
 
 function makeEngine(
   execute: (name: string, args: Record<string, unknown>) => Promise<ToolResult>,
-  options: { priorReads?: number } = {},
+  options: { priorReads?: number; detectorConfig?: Partial<AntiPatternConfig> } = {},
 ) {
-  const detector = new AntiPatternDetector();
+  const detector = new AntiPatternDetector(options.detectorConfig);
   const priorReads = options.priorReads ?? 14;
   for (let index = 0; index < priorReads; index += 1) {
     detector.trackToolExecution('Read', true);
@@ -263,7 +267,7 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
       success: true,
       output: `${name} ok`,
     }));
-    const { ctx, engine } = makeEngine(execute, { priorReads: 0 });
+    const { ctx, engine } = makeEngine(execute, { priorReads: 0, detectorConfig: { maxConsecutiveReadCallsBackstop: 40 } });
 
     for (let round = 0; round < 5; round += 1) {
       await engine.executeToolsWithHooks(
@@ -452,6 +456,9 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
     ]);
     expect(ctx.control.forceFinalResponseReason).toContain('连续只读操作达到硬阈值');
     expect(ctx.control.forceFinalResponsePrompt).toContain('Do not call any tool');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('Start your final reply by saying the reading was cut off before it finished');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('label it a partial subtotal of the items read, never under a heading such as "Total"');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('or this run used up its reading budget');
   });
 
   it('escalates to full forceFinal after 3 extra blocked reads', async () => {
@@ -529,5 +536,177 @@ describe('Browser capacity across tool batches', () => {
     } finally {
       acquire.mockRestore();
     }
+  });
+});
+
+describe('read budget by result novelty through step guard rails and engine preflight', () => {
+  type Call = { name: string; arguments: Record<string, unknown> };
+  const readOf = (path: string): Call => ({ name: 'Read', arguments: { file_path: path } });
+
+  function scenario(detectorConfig?: Partial<AntiPatternConfig>) {
+    let output = '';
+    const executed: string[] = [];
+    const { ctx, engine, injectSystemMessage } = makeEngine(async (name) => {
+      executed.push(name);
+      return { toolCallId: '', success: true, output };
+    }, { priorReads: 0, detectorConfig });
+    const guard = new DoomLoopGuard();
+    let round = 0;
+    async function step(content: string, calls: Call[], results: 'match' | 'unknown-id' | 'duplicate-id' = 'match') {
+      output = content;
+      round += 1;
+      const toolCalls = calls.map((call, i) => ({ ...call, id: `call-${round}-${i}` })) as ToolCall[];
+      const { outcome, toolAction } = await runToolStepGuardRails({
+        ctx, guard, toolCalls, iterations: round, inject: injectSystemMessage,
+        warden: { reviewToolStep: async () => ({ kind: 'none' }) } as never,
+        runTools: async () => {
+          const executedResults = await engine.executeToolsWithHooks(toolCalls);
+          const toolResults = executedResults.map((result, i) => ({
+            ...result,
+            toolCallId: results === 'unknown-id' ? 'unknown' : results === 'duplicate-id' ? toolCalls[0].id : toolCalls[i].id,
+          }));
+          ctx.messages.push({ role: 'assistant', toolCalls } as never, { role: 'tool', toolResults } as never);
+          return executedResults;
+        },
+      });
+      expect(outcome).toBe('proceed');
+      return toolAction!;
+    }
+    /** One serial Read per round, always a new path; `content` decides novelty. */
+    const read = async (content: string) => (await step(content, [readOf(`/tmp/item-${round + 1}.md`)]))[0];
+    const notices = () => injectSystemMessage.mock.calls.map(([text]) => String(text));
+    return { ctx, step, read, notices, executed };
+  }
+
+  it('lets 24 serial Reads with distinct results finish without a hard limit or repeat warning', async () => {
+    const { ctx, read, notices } = scenario();
+    for (let i = 1; i <= 24; i += 1) {
+      expect((await read(`voucher ${i}: amount ${100 + i}`)).success).toBe(true);
+    }
+    expect(ctx.control.readLoopSealActive).toBe(false);
+    expect(notices().join('\n')).not.toContain('critical-warning');
+    expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(24);
+  });
+
+  it.each([
+    ['Read', (i: number): Call => readOf(`/tmp/copy-${i}.md`)],
+    ['Grep', (i: number): Call => ({ name: 'Grep', arguments: { pattern: `keyword-${i}` } })],
+  ] as const)('seals %s rounds whose results repeat on the 15th repeat round even with new arguments', async (_, callFor) => {
+    const { ctx, step, notices } = scenario();
+    expect((await step('same result', [callFor(0)]))[0].success).toBe(true);
+    for (let repeat = 1; repeat <= 15; repeat += 1) {
+      const [result] = await step('same result', [callFor(repeat)]);
+      expect(result.success).toBe(repeat < 15);
+      expect(ctx.control.readLoopSealActive).toBe(repeat === 15);
+      expect(notices().some(text => text.includes('read/search rounds returned nothing new'))).toBe(repeat >= 5);
+    }
+  });
+
+  it('gives one budget notice at round 50 and seals new-content reading at round 60', async () => {
+    const { ctx, read, notices } = scenario();
+    for (let i = 1; i <= 60; i += 1) {
+      const result = await read(`page ${i}`);
+      expect(result.success).toBe(i < 60);
+      expect(notices().filter(text => text.includes('Reading stops for this run after 10 more rounds'))).toHaveLength(i >= 50 ? 1 : 0);
+      if (i === 60) {
+        expect(result.error).toContain('回复第一句先说明阅读没有完成');
+        expect(result.error).toContain('已读部分小计');
+        expect(result.error).toContain('本次阅读预算已用完');
+      }
+    }
+    expect(ctx.control.readLoopSealActive).toBe(true);
+    const sealPrompt = notices().find(text => text.includes('<read-loop-deliver-now'));
+    expect(sealPrompt).toContain('Start your reply by saying the reading was cut off before it finished');
+    expect(sealPrompt).toContain('label it a partial subtotal of the items read, never under a heading such as "Total"');
+    expect(sealPrompt).toContain('or this run used up its reading budget');
+    expect(notices().join('\n')).not.toContain('critical-warning');
+  });
+
+  it('seals the 120th read call across parallel rounds of new content', async () => {
+    const { ctx, step } = scenario();
+    for (let i = 1; i <= 12; i += 1) {
+      const calls = Array.from({ length: 10 }, (_, j) => readOf(`/tmp/batch-${i}-${j}.md`));
+      const results = await step(`batch ${i}`, calls);
+      expect(results.filter(result => result.success)).toHaveLength(i < 12 ? 10 : 9);
+    }
+    expect(ctx.antiPatternDetector.getConsecutiveReadCallCount()).toBe(120);
+    expect(ctx.control.readLoopSealActive).toBe(true);
+  });
+
+  it.each(['unknown-id', 'duplicate-id'] as const)('keeps a round with %s results counted as a repeat', async (mismatch) => {
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 2 }, async () => {
+      const control = scenario();
+      await control.step('first', [readOf('/tmp/a.md'), readOf('/tmp/b.md')]);
+      expect((await control.read('second')).success).toBe(true);
+
+      const broken = scenario();
+      await broken.step('first', [readOf('/tmp/a.md'), readOf('/tmp/b.md')], mismatch);
+      expect((await broken.read('second')).success).toBe(false);
+      expect(broken.ctx.control.readLoopSealActive).toBe(true);
+    });
+  });
+
+  it('reads each of the three knobs at check time', async () => {
+    const novelty = scenario();
+    await runWithHarnessKnobs({ 'readLoop.noveltyRoundLimit': 3 }, async () => {
+      expect((await novelty.read('one')).success).toBe(true);
+      expect((await novelty.read('two')).success).toBe(true);
+      expect((await novelty.read('three')).success).toBe(false);
+    });
+
+    const repeat = scenario();
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 3 }, async () => {
+      expect((await repeat.read('same')).success).toBe(true);
+      expect((await repeat.read('same')).success).toBe(true);
+      expect((await repeat.read('same')).success).toBe(true);
+      expect((await repeat.read('same')).success).toBe(false);
+    });
+
+    const backstop = scenario();
+    await runWithHarnessKnobs({ 'readLoop.readCallBackstop': 5 }, async () => {
+      const results = await backstop.step('wide', Array.from({ length: 6 }, (_, j) => readOf(`/tmp/wide-${j}.md`)));
+      expect(results.map(result => result.success)).toEqual([true, true, true, true, false, false]);
+    });
+
+    const overridden = scenario({ maxReadStreakRounds: 2 });
+    await runWithHarnessKnobs({ 'readLoop.noveltyRoundLimit': 60 }, async () => {
+      expect((await overridden.read('one')).success).toBe(true);
+      expect((await overridden.read('two')).success).toBe(false);
+    });
+  });
+
+  it('forgets seen results wherever the read counters reset', async () => {
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 2 }, async () => {
+      const { ctx, read, step } = scenario();
+      await read('same');
+      await read('same');
+      expect((await step('written', [{ name: 'Write', arguments: { file_path: '/tmp/out.md', content: 'x' } }]))[0].success).toBe(true);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(0);
+      expect((await read('same')).success).toBe(true);
+      expect((await read('same')).success).toBe(true);
+      expect((await read('same')).success).toBe(false);
+
+      ctx.control.clearReadLoopSeal();
+      ctx.antiPatternDetector.markSemanticProgress('test');
+      expect((await read('same')).success).toBe(true);
+      expect((await read('same')).success).toBe(true);
+    });
+  });
+
+  it('leaves desktop tools outside the read budget: they neither count, reset, nor get blocked by the seal', async () => {
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 2 }, async () => {
+      const { ctx, read, step, executed } = scenario();
+      await read('same');
+      for (const name of ['get_window_state', 'zoom', 'start_session', 'click']) {
+        expect((await step('desktop ' + name, [{ name: 'mcp__cua-driver__' + name, arguments: { pid: 7 } }]))[0].success).toBe(true);
+      }
+      expect((await step('goal', [{ name: 'computer_use', arguments: { operation: 'execute_goal', goal: 'x' } }]))[0].success).toBe(true);
+      expect(ctx.antiPatternDetector.getConsecutiveReadCount()).toBe(1);
+      expect((await read('same')).success).toBe(true);
+      expect((await read('same')).success).toBe(false);
+      expect(ctx.control.readLoopSealActive).toBe(true);
+      expect((await step('ended', [{ name: 'mcp__cua-driver__end_session', arguments: {} }]))[0].success).toBe(true);
+      expect(executed).toContain('mcp__cua-driver__end_session');
+    });
   });
 });
