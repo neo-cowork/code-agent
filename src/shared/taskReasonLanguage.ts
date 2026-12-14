@@ -70,7 +70,7 @@ const CATEGORY_PATTERNS: Array<[TaskBlockedCategory, RegExp]> = [
   ['permission', /\b40[13]\b|forbidden|unauthorized|permission denied|access denied|EACCES|requires? (?:a )?(?:login|sign.?in)/i],
   ['model', SERVICE_STATUS],
   ['model', SERVICE_FAILURE],
-  ['resource', /\b404\b|not found|ENOENT|no such file/i],
+  ['resource', /\b404\b|(?<!(?:command|tool) )not found|ENOENT|no such file/i],
   ['network', /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|getaddrinfo|fetch failed|network error|timed? ?out/i],
   ['model', /context length|content policy|model (?:not available|overloaded)/i],
   ['tool', /tool (?:not found|failed)|command not found|exit code [1-9]/i],
@@ -136,21 +136,27 @@ interface BackgroundFailureDescription extends TaskBlockedReasonDescription {
   serviceStatus?: number;
 }
 
-/** 未加引号的路径可能含空格（read 工具报 `File not found: /a b/c.md`）：从路径起点取到行尾，在随后的诊断语处截断 */
-const PATH_DIAGNOSTIC_BOUNDARY = /:\s|[.,;!?。；，！？]\s|\s[(（]|\s[-—]\s/;
+/** read 工具的独立报错 `File not found: <path>`：路径一直到行尾，目录名里的空格、括号、连字符都属于路径；只去掉末尾的全角括号说明 */
+const STANDALONE_NOT_FOUND = /^\s*File not found:\s+(\S.*?)\s*(?:（[^（）]*）)?\s*$/;
+/** 其他格式里未加引号的路径：在诊断语处截断，但后面还跟着路径分隔符的「分隔符」属于目录名 */
+const PATH_DIAGNOSTIC_BOUNDARY = /:\s|[.,;!?。；，！？]\s/g;
 
 function unquotedPath(line: string): string | undefined {
   const start = line.match(/(?:^|\s)(\S*[/\\]\S)/);
   if (start?.index === undefined) return;
   const rest = line.slice(start.index + start[0].length - start[1].length);
-  const path = /^[a-z][\w+.-]*:\/\//i.test(rest) ? rest.split(/\s/)[0] : rest.split(PATH_DIAGNOSTIC_BOUNDARY)[0];
-  return path.trim().replace(/[.,;:!?。；，：]+$/, '');
+  if (/^[a-z][\w+.-]*:\/\//i.test(rest)) return rest.split(/\s/)[0].replace(/[.,;:!?。；，：]+$/, '');
+  const boundary = [...rest.matchAll(PATH_DIAGNOSTIC_BOUNDARY)]
+    .find(match => !/[/\\]/.test(rest.slice(match.index + match[0].length)));
+  return rest.slice(0, boundary?.index).trim()
+    .replace(/[.,;:!?。；，：]+$/, '')
+    .replace(/(\.[A-Za-z0-9]{1,8})\s*[(（][^()（）/\\]*[)）]$/, '$1');
 }
 
 function missingResourceName(raw: string): string | undefined {
   const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
   if (!line) return;
-  const target = line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
+  const target = STANDALONE_NOT_FOUND.exec(line)?.[1] ?? line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1] ?? unquotedPath(line);
   const name = target?.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
   if (name && name.length <= MAX_DISPLAY_LENGTH && !/[<>:*|]/.test(name) && !/^\.+$/.test(name)) return name;
 }

@@ -49,6 +49,13 @@ describe('background failure details', () => {
     ['File not found: /notes/wed notes.md', 'wed notes.md'],
     ['Read failed: File not found: /notes/weekly notes/wed notes.md. Check the path.', 'wed notes.md'],
     ['cat: /notes/weekly notes/wed.md: No such file or directory', 'wed.md'],
+    ['File not found: /notes/weekly (draft)/wed.md', 'wed.md'],
+    ['File not found: /notes/Team - Weekly/wed.md', 'wed.md'],
+    ['File not found: /notes/wed (1).md', 'wed (1).md'],
+    ['File not found: /notes/Mr. Smith, Q1/wed.md', 'wed.md'],
+    ['cat: /notes/weekly (draft)/wed.md: No such file or directory', 'wed.md'],
+    ['no such file /notes/Team - Weekly/wed.md (exit 1)', 'wed.md'],
+    ['File not found: /uploads/wed notes.md（该文件是聊天上传的副本，已失效——请直接告诉用户：附件已失效，请重新拖入）', 'wed notes.md'],
   ])('keeps spaces in the unquoted path of %s', (raw, name) => {
     expect(describeBackgroundFailure(raw, 'en')).toEqual({ category: 'resource', resourceName: name, reason: '', detail: raw });
   });

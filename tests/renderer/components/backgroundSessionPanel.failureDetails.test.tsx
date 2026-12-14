@@ -228,10 +228,35 @@ it('names wed.md and sends exactly one prefixed retry to the failed session', as
 it.each([
   ['File not found: /notes/weekly notes/wed.md', 'wed.md'],
   ['File not found: /notes/wed notes.md', 'wed notes.md'],
+  ['File not found: /notes/weekly (draft)/wed.md', 'wed.md'],
+  ['File not found: /notes/Team - Weekly/wed.md', 'wed.md'],
+  ['File not found: /notes/wed (1).md', 'wed (1).md'],
 ])('names only the basename for the spaced path %s', (raw, name) => {
   const row = renderFailedRow(raw, 'en');
   expect(itemLine()).toBe(`Could not find the file or page “${name}”`);
-  expect(row.textContent).not.toMatch(/notes\/|weekly|\/notes/);
+  expect(row.textContent).not.toMatch(/notes\/|weekly|draft|team|\/notes/i);
+});
+
+it.each([
+  ['Please install pandoc first, exit code 127', 'en', 'Please install pandoc first'],
+  ['请先安装 pandoc，command not found', 'zh', '请先安装 pandoc'],
+] as const)('keeps the readable cause before tool jargon in %s', (raw, language, reason) => {
+  const row = renderFailedRow(raw, language);
+  expect(itemLine()).toContain(reason);
+  expect(row.textContent).not.toMatch(/command not found|exit code/);
+});
+
+it('uses the delegation that closed the run, not an earlier failed one', async () => {
+  vi.stubGlobal('domainAPI', { invoke: vi.fn().mockResolvedValue({ success: true, data: [
+    { role: 'user', timestamp: 20, metadata: { relayedInput: { source: 'delegated-task', taskId: 'old' } } },
+    { role: 'tool', timestamp: 21, toolResults: [{ success: false, error: 'File not found: /notes/old.md' }] },
+    { role: 'system', timestamp: 22, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'old', summary: 'Stopped' } } },
+    { role: 'user', timestamp: 23, metadata: { relayedInput: { source: 'delegated-task', taskId: 'daily' } } },
+    { role: 'tool', timestamp: 24, toolResults: [{ success: false, error: 'File not found: /notes/wed.md' }] },
+    { role: 'system', timestamp: 25, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'daily', summary: 'Stopped' } } },
+  ] }) });
+  renderFailedRow(languages.zh.backgroundPanel.helperNotDone.failed, 'en', { startedAt: 10 });
+  await waitFor(() => expect(itemLine()).toBe('Could not find the file or page “wed.md”'));
 });
 
 it('model 503 offers Retry and opens model settings', () => {

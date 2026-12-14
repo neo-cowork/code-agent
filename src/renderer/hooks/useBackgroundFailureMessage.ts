@@ -16,7 +16,7 @@ interface Cause {
 }
 
 function delegatedCause(messages: Message[], startedAt: number): Cause | undefined {
-  const end = messages.findIndex(m => m.timestamp >= startedAt && m.metadata?.backgroundTaskResult?.status === 'failed');
+  const end = messages.findLastIndex(m => m.timestamp >= startedAt && m.metadata?.backgroundTaskResult?.status === 'failed');
   const result = messages[end]?.metadata?.backgroundTaskResult;
   if (!result) return;
   const summary = describeBackgroundFailure(result.summary, 'en');
