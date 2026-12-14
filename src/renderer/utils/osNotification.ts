@@ -228,7 +228,7 @@ export async function retractOsNotification(id: string): Promise<void> {
   }
 }
 
-type PostFlags = { id?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
+type PostFlags = { id?: string; sessionId?: string; jobId?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
 
 async function postOsNotificationInner(
   opts: { title: string; body: string },
@@ -268,6 +268,9 @@ async function postOsNotificationInner(
         title: opts.title,
         body: opts.body,
         ...(flags.id !== undefined ? { id: flags.id } : {}),
+        ...(flags.sessionId ? { sessionId: flags.sessionId } : {}),
+        ...(flags.failure === true ? { failure: true } : {}),
+        ...(flags.jobId ? { jobId: flags.jobId } : {}),
       });
     } catch (err) {
       // Older shells do not know the command (or the ACL rejects it). The command

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/ipc';
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { useAppStore } from '../stores/appStore';
@@ -40,6 +40,8 @@ const RECENT_EVENT_LIMIT = 50;
 function windowAttended(): boolean {
   return document.hasFocus() && !document.hidden;
 }
+
+type NotificationClick = { id: string; sessionId?: string; failure?: boolean; jobId?: string };
 
 type CronNotificationCopy = Parameters<typeof translateCronOsNotification>[1];
 
@@ -162,6 +164,8 @@ export function useCronOsNotification(
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
+        sessionId: event.sessionId,
+        jobId: event.jobId,
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
@@ -194,16 +198,40 @@ export function useCronOsNotification(
         body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
       });
     });
-    const clickById = (id: string, sessionId?: string) => {
-      const event = needsInputFold.eventForClick(id)
-        ?? recentEventsRef.current.get(id)
-        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
-      if (!event) {
+    const clickById = async (payload: NotificationClick) => {
+      const { id } = payload;
+      const event = needsInputFold.eventForClick(id) ?? recentEventsRef.current.get(id);
+      if (event) {
+        if (claimClick(id)) await routeClick(event);
+        return;
+      }
+      // After restart the banner metadata is all we have. A missing run must
+      // land on the job before switchSession can create an empty chat.
+      let sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+      const jobId = typeof payload.jobId === 'string' ? payload.jobId : undefined;
+      if (payload.failure === true) {
+        if (!claimClick(id)) return;
+        if (sessionId) {
+          try {
+            const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId });
+            if (session === null) sessionId = '';
+          } catch (err) {
+            console.warn('[useCronOsNotification] failure click: session load failed', err);
+          }
+          if (disposed) return;
+        }
+        if (!sessionId && !jobId) {
+          console.warn('[useCronOsNotification] failure click: no session or job', id);
+          return;
+        }
+        await routeClick({ id, sessionId, jobId, failure: true, urgent: true, title: '', body: '' });
+        return;
+      }
+      if (!sessionId) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
         return;
       }
-      if (!claimClick(id)) return;
-      void routeClick(event);
+      if (claimClick(id)) await routeClick({ id, sessionId, title: '', body: '', urgent: true });
     };
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
@@ -281,9 +309,8 @@ export function useCronOsNotification(
     });
     let unlistenClick: (() => void) | undefined;
     if (isTauriMode()) {
-      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string }>('notification-clicked', (e) => {
-        const id = e?.payload?.id;
-        if (typeof id === 'string') clickById(id, typeof e.payload.sessionId === 'string' ? e.payload.sessionId : undefined);
+      const listenerReady = listenTauriEvent<NotificationClick>('notification-clicked', (e) => {
+        if (typeof e?.payload?.id === 'string') void clickById(e.payload);
       }).then((fn) => {
         if (disposed) fn();
         else unlistenClick = fn;

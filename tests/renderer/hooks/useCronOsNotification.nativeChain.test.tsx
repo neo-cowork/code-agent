@@ -115,7 +115,7 @@ describe('UNC real notification chain', () => {
     const event = { id: 'X', title: '任务完成', body: '完成了', sessionId: 'completion-session' };
     await deliver(event);
     expect(invoke).toHaveBeenCalledWith('post_system_notification', {
-      title: event.title, body: event.body, id: 'X',
+      title: event.title, body: event.body, id: 'X', sessionId: event.sessionId,
     });
     // A newer banner must not steal the earlier banner's click destination.
     await deliver({ ...event, id: 'newer', sessionId: 'newer-session' });
@@ -132,7 +132,7 @@ describe('UNC real notification chain', () => {
     const event = { id: 'needs-S2', title: '需要你确认', body: '请确认', sessionId: 'S2', urgent: true };
     await deliver(event);
     expect(invoke).toHaveBeenCalledWith('post_system_notification', {
-      title: event.title, body: event.body, id: event.id,
+      title: event.title, body: event.body, id: event.id, sessionId: event.sessionId,
     });
     const reports = domainInvoke.mock.calls.filter(([, action]) => action === 'reportClientDelivery');
     expect(reports).toHaveLength(1);
@@ -151,7 +151,10 @@ describe('UNC real notification chain', () => {
   it('⑦ foreground failure retains the toast alongside the UNC banner request', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     const onOpenSession = await mount();
-    await deliver({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true });
+    await deliver({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true, jobId: 'job-2' });
+    expect(invoke).toHaveBeenCalledWith('post_system_notification', {
+      id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', failure: true, jobId: 'job-2',
+    });
     expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
       type: 'error', message: '任务未完成: 请查看', action: expect.objectContaining({ label: '查看' }),
     })]);

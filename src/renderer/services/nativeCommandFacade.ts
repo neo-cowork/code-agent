@@ -158,7 +158,7 @@ export interface NativeCommandActionMap {
     result: void;
   };
   postSystemNotification: {
-    payload: { title: string; body: string; id?: string };
+    payload: { title: string; body: string; id?: string; sessionId?: string; failure?: boolean; jobId?: string };
     result: NativeSystemNotificationResult;
   };
   retractSystemNotification: {
