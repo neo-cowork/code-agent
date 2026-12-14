@@ -125,17 +125,69 @@ describe.each([
     expect(await fs.readFile(filePath)).toEqual(before);
   });
 
-  it.each(['missing', 'non-manual'])('preserves the legacy write bytes when the target is %s', async (mode) => {
+  // N-FIX-F14-MEMORY-PREFERENCE-LOSS: the written file now carries its writer's source, and only a
+  // file from the same writer is overwritten (a source-less file used to be replaced, see the F14 red).
+  it.each(['missing', 'written by the same writer'])('writes the source-stamped bytes when the target is %s', async (mode) => {
     const filename = 'weekly-meeting.md';
-    if (mode === 'non-manual') await writeLightMemoryFile({ filename, name, description, type, content: original });
+    if (mode !== 'missing') await writeLightMemoryFile({ filename, name, description, type, content: original, source });
     const result = await write(filename);
     expect(result).toMatchObject(source === 'session-judge'
       ? { written: 1, skipped: 0, files: [filename], active: 1, dropped: 0 }
       : { executed: true, written: 1 });
     expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(
-      `---\nname: ${name}\ndescription: ${description}\ntype: ${type}\n---\n\n${replacement}\n`,
+      `---\nname: ${name}\ndescription: ${description}\ntype: ${type}\nsource: ${source}\n---\n\n${replacement}\n`,
     );
     expect(await fs.readdir(memoryDir)).toEqual(['INDEX.md', filename]);
+  });
+
+  // PR#4787 r2 I1: a Settings edit, memory_amend or archive rewrites the file through updateMemoryEntry. It must
+  // keep the writer's own source, otherwise the writer's next same-name fact is diverted to an unindexed candidate.
+  it.each([
+    ['a Settings edit', { content: 'The weekly meeting is on Thursday.' }],
+    ['an archive', { status: 'archived' }],
+  ] as const)('keeps its own source through %s and still refreshes the file afterwards', async (_label, change) => {
+    const filename = 'weekly-meeting.md';
+    await write(filename, original);
+    const { entries } = await listUnifiedMemoryEntries(repo);
+    await updateMemoryEntry(repo, { entryId: entries.find((entry) => entry.source.filePath === filename)!.id, ...change });
+    expect(await readMemoryFile(filename)).toMatchObject({ source });
+    await write(filename);
+    const refreshed = await readMemoryFile(filename);
+    expect(refreshed).toMatchObject({ source, content: replacement });
+    expect(refreshed?.status ?? 'active').toBe('active');
+    expect((await fs.readdir(memoryDir)).filter((file) => file.includes('-pending-'))).toEqual([]);
+    expect(await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8')).toContain(`[${filename}]`);
+  });
+
+  it.each([
+    ['a user-confirmed file without source', undefined],
+    ['the other automatic writer\'s file', source === 'session-judge' ? 'role-writeback' : 'session-judge'],
+  ] as const)('keeps %s byte-identical and diverts the new text to a candidate', async (_label, existingSource) => {
+    const filename = 'weekly-meeting.md';
+    await fs.mkdir(memoryDir, { recursive: true });
+    const raw = `---\nname: ${name}\ndescription: ${description}\ntype: user\n${existingSource ? `source: ${existingSource}\n` : ''}---\n\n${original}\n`;
+    await fs.writeFile(path.join(memoryDir, filename), raw, 'utf-8');
+    const result = await write(filename);
+    expect(result).toMatchObject(source === 'session-judge'
+      ? { written: 0, skipped: 1, files: [], active: 0, dropped: 0 }
+      : { executed: true, written: 0 });
+    expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(raw);
+    const digest = createHash('sha256').update(replacement.toLowerCase()).digest('hex').slice(0, 8);
+    const pending = `weekly-meeting-pending-${digest}.md`;
+    const candidate = await readMemoryFile(pending);
+    expect(candidate).toMatchObject({ status: 'candidate', source, type, content: replacement });
+    // Approval archives only manual entries, so a non-manual target gets no link promising a replacement.
+    expect(candidate?.supersedes).toBeUndefined();
+    const index = await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8');
+    expect(index).toContain(`[${filename}]`);
+    expect(index).not.toContain(pending);
+
+    const { entries } = await listUnifiedMemoryEntries(repo);
+    const id = entries.find((entry) => entry.source.filePath === pending)!.id;
+    await batchReviewMemoryEntries(repo, { entryIds: [id], decision: 'approve' });
+    expect(await readMemoryFile(pending)).toMatchObject({ status: 'active' });
+    expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(raw);
+    expect(await fs.readFile(path.join(memoryDir, 'INDEX.md'), 'utf-8')).toContain(`[${filename}]`);
   });
 
   it.each(['batch approval', 'single-entry update'])('archives the original and preserves its body on %s', async (mode) => {

@@ -69,6 +69,25 @@ describe('nightly F18 onboarding', () => {
     await expect(f18.prepare!(server)).rejects.toThrow(/F18 prepare.*completedAt=1001/);
   });
 
+  it('F18 rejects a retained partial first answer with a failed terminal row', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter } }));
+    const failed = { role: 'assistant', content: 'partial', metadata: JSON.stringify({ agentError: { code: 'RUN_FAILED' } }) };
+    const messages = [
+      { session_id: 'first', role: 'assistant', content: 'partial' },
+      { session_id: 'first', ...failed },
+      { session_id: 'older', ...failed },
+    ];
+    const env = {
+      server, note: vi.fn(), sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+    await expect(f18.steps[3].run(env)).rejects.toThrow(/RUN_FAILED/);
+    messages.splice(1, 1);
+    await expect(f18.steps[3].run(env)).resolves.toBeUndefined();
+  });
+
   it('rejects a stale completion in step 4 and accepts the exact restart threshold', async () => {
     await f18.prepare!(server);
     const env = {

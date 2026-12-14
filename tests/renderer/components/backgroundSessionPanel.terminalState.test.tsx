@@ -142,7 +142,7 @@ describe('状态行映射（经渲染）', () => {
     cleanup();
 
     renderPanelWith(backgroundTask({ status: 'failed', completionMessage: 'Provider auth failure' }));
-    expect(itemLine()).toBe('遇到了没能自动处理的障碍');
+    expect(itemLine()).toBe('没有收到可读的失败原因。可以点「查看原始报错」了解详情。');
   });
 });
 
