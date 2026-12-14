@@ -17,7 +17,7 @@ export const delegateTaskSchema: ToolSchema = {
     type: 'object',
     properties: {
       title: { type: 'string', description: 'Readable one-sentence title in the language of the user’s latest message. English request = English only.' },
-      short_name: { type: 'string', description: 'Write in the language of the user’s latest message. English only for English requests. 1-2 whole English words or 2-4 CJK characters, no abbreviations. Longer input is normalized.' },
+      short_name: { type: 'string', description: 'Use the language of the user’s latest message. Take 1-2 whole English words from the English title or 2-4 CJK characters from the CJK title, no abbreviations. Longer input is normalized.' },
       lane_key: { type: 'string', description: 'Reuse for the same goal.' },
       submission_key: { type: 'string', description: 'Reuse on same-turn retries.' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },

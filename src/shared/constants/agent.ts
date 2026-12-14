@@ -159,7 +159,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v201: forward Space scope and declare output paths for structured English deliverables.
 // sys-v202: distinguish background approval policy from an actual pending request.
 // sys-v203: match delegated task names, titles and hand-offs to the latest user message.
-export const PROMPT_VERSION = 'sys-v203' as const;
+// sys-v204: derive the short name from the task title in the same language.
+export const PROMPT_VERSION = 'sys-v204' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
