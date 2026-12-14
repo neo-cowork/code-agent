@@ -4,7 +4,7 @@ import { AlertTriangle, FolderPlus, Loader2, Settings2, Trash2, X } from 'lucide
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ProjectDetail, ProjectSourceGitState, ProjectSourceInput } from '@shared/contract/project';
 import ipcService from '../services/ipcService';
-import { pickWorkingDirectory } from '../services/workingDirectoryPicker';
+import { pickNativeDirectory } from '../services/tauriPluginFacade';
 import {
   deleteProject,
   getProjectDetail,
@@ -102,15 +102,15 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   }, [open, projectId]);
 
   const primary = useMemo(() => sources.find((source) => source.role === 'primary'), [sources]);
-  const usesManualSourcePath = isWebMode()
-    || (!isTauriMode() && typeof window !== 'undefined' && window.__CODE_AGENT_HTTP_BRIDGE__ === true);
+  // Workspace pickers switch the active session even if this draft is cancelled.
+  const usesManualSourcePath = isWebMode() || !isTauriMode();
   if (!open) return null;
 
   const chooseFolder = async (target?: ProjectSourceInput): Promise<void> => {
     try {
       const selected = usesManualSourcePath
         ? (target ? replacement?.path : sourcePath)?.trim()
-        : await pickWorkingDirectory(target ? copy.reselect : copy.addFolder);
+        : await pickNativeDirectory({ title: target ? copy.reselect : copy.addFolder });
       if (!selected) {
         if (!target && usesManualSourcePath) addPathInput.current?.focus();
         return;

@@ -102,9 +102,7 @@ describe('ProjectSettingsDialog', () => {
         ...source,
       })),
     }));
-    mocks.invokeDomain.mockImplementation(async (_domain, action) => (
-      action === 'setCurrent' ? '/repo/docs' : { state: 'trusted' }
-    ));
+    mocks.invokeDomain.mockResolvedValue({ state: 'trusted' });
   });
 
   async function blockedRow(web = false) {
@@ -142,6 +140,17 @@ describe('ProjectSettingsDialog', () => {
       expect(alert.textContent).toContain(name);
       expect(row.getByRole('button', { name }).hasAttribute('disabled')).toBe(false);
     }
+  });
+
+  it.each(['Add folder', 'Re-select folder'])('keeps the session workspace unchanged through %s and Cancel', async (action) => {
+    await blockedRow();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await screen.findByText('Trusted');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.updateProject).not.toHaveBeenCalled();
+    expect(mocks.invokeDomain.mock.calls).toStrictEqual([
+      ['domain:folderTrust', 'set', { workingDirectory: '/repo/docs', state: 'trusted', decidedBy: 'project-settings' }],
+    ]);
   });
 
   it('uses the native picker even with the desktop HTTP bridge and drops the stale id', async () => {
@@ -227,7 +236,9 @@ describe('ProjectSettingsDialog', () => {
       multiple: false,
       title: 'Add folder',
     });
-    expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'setCurrent', { dir: '/repo/docs' });
+    expect(mocks.invokeDomain).toHaveBeenCalledWith('domain:folderTrust', 'set', {
+      workingDirectory: '/repo/docs', state: 'trusted', decidedBy: 'project-settings',
+    });
     const access = screen.getByLabelText('Folder access /repo/docs') as HTMLSelectElement;
     expect(access.value).toBe('read_only');
 
