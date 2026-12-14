@@ -4,6 +4,7 @@
 
 import { isEditableTool, type PermissionRequest as ContractPermissionRequest } from '@shared/contract';
 import type { PermissionRequest, PermissionType } from './types';
+import { imageReadBatchEntries } from './imageReadApprovalPresentation';
 
 function stringField(source: object, key: string): string | undefined {
   const value = (source as Record<string, unknown>)[key];
@@ -14,17 +15,15 @@ function unknownField(source: object, key: string): unknown {
   return (source as Record<string, unknown>)[key];
 }
 
-function stringListField(source: object, key: string): string[] | undefined {
-  const value = (source as Record<string, unknown>)[key];
-  if (!Array.isArray(value)) return undefined;
-  const entries = value.filter((entry): entry is string => typeof entry === 'string');
-  return entries.length > 0 ? entries : undefined;
-}
-
 // 将共享类型的 PermissionRequest 转换为本地类型
 export function normalizePermissionRequest(
   request: ContractPermissionRequest
 ): PermissionRequest {
+  // Batch image paths and the host classification of each, kept on the same index.
+  const imageBatch = imageReadBatchEntries({
+    paths: unknownField(request.details, 'paths'),
+    pathDisplays: request.details.pathDisplays,
+  });
   return {
     id: request.id,
     sessionId: request.sessionId,
@@ -48,7 +47,8 @@ export function normalizePermissionRequest(
       approvedBeforeRestart: request.details.approvedBeforeRestart,
       filePath: request.details.path,
       imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
-      imagePaths: stringListField(request.details, 'paths'),
+      imagePaths: imageBatch.length > 0 ? imageBatch.map((entry) => entry.path) : undefined,
+      imagePathDisplays: imageBatch.some((entry) => entry.display) ? imageBatch.map((entry) => entry.display) : undefined,
       command: request.details.command,
       url: request.details.url,
       changes: request.details.changes,

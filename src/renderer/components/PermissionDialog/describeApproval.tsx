@@ -23,7 +23,7 @@ import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
-import { describeImageReadApproval, hasImageReadSubject, imageReadBatchPaths } from './imageReadApprovalPresentation';
+import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 
@@ -390,7 +390,7 @@ function describeKind(
       const single = typeof file === 'string' && file.trim() ? file : undefined;
       return {
         kind,
-        ...describeImageReadApproval(single, language, single ? undefined : imageReadBatchPaths(request.details)),
+        ...describeImageReadApproval(single, language, single ? 0 : imageReadBatchEntries(request.details).length),
         icon,
       };
     }

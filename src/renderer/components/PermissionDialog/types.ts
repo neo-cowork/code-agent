@@ -48,6 +48,8 @@ export interface PermissionRequestDetails {
   imagePrompt?: string;
   /** Batch image_analyze paths or patterns. String entries only. */
   imagePaths?: string[];
+  /** Host classification per imagePaths entry (same index); set only for a well-formed match of that entry. */
+  imagePathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | undefined>;
   command?: string;
   url?: string;
   oldContent?: string;

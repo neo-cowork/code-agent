@@ -1,19 +1,42 @@
 import { redactCredentialText } from '@shared/security/secretPatterns';
-import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
+import { humanizeToolPath, type ToolPathDisplay } from '@shared/utils/humanizeToolPath';
 import type { Language } from '../../i18n';
 import { imageReadApproval } from '../../i18n/imageReadApproval';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
-/** String entries from a batch image_analyze request. Prefers the normalized list. */
-export function imageReadBatchPaths(details: {
+interface ImageBatchEntry {
+  path: string;
+  /** Host classification of this exact entry (upload / temp root), when there is one. */
+  display?: ToolPathDisplay;
+}
+
+/** A host classification counts only when it is well-formed and names this exact entry. */
+function matchingPathDisplay(raw: unknown, entry: string): ToolPathDisplay | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { path, kind, rest } = raw as Record<string, unknown>;
+  if (path !== entry || (kind !== 'upload' && kind !== 'temp') || typeof rest !== 'string') return undefined;
+  return { path, kind, rest };
+}
+
+/**
+ * String entries from a batch image_analyze request, each paired with the host
+ * classification at the same index. Prefers the normalized list.
+ */
+export function imageReadBatchEntries(details: {
   imagePaths?: readonly string[];
+  imagePathDisplays?: readonly unknown[];
   paths?: unknown;
-}): string[] {
-  if (Array.isArray(details.imagePaths) && details.imagePaths.length > 0) {
-    return details.imagePaths.filter((entry) => typeof entry === 'string');
-  }
-  if (!Array.isArray(details.paths)) return [];
-  return details.paths.filter((entry): entry is string => typeof entry === 'string');
+  pathDisplays?: unknown;
+}): ImageBatchEntry[] {
+  const normalized = Array.isArray(details.imagePaths) && details.imagePaths.length > 0;
+  const entries: readonly unknown[] = normalized
+    ? details.imagePaths ?? []
+    : Array.isArray(details.paths) ? details.paths : [];
+  const rawDisplays = normalized ? details.imagePathDisplays : details.pathDisplays;
+  const displays: readonly unknown[] = Array.isArray(rawDisplays) ? rawDisplays : [];
+  return entries.flatMap((entry, index) => (typeof entry === 'string'
+    ? [{ path: entry, display: matchingPathDisplay(displays[index], entry) }]
+    : []));
 }
 
 export function hasImageReadSubject(details: {
@@ -24,38 +47,37 @@ export function hasImageReadSubject(details: {
 }): boolean {
   const file = details.filePath || details.path;
   if (typeof file === 'string' && file.trim()) return true;
-  return imageReadBatchPaths(details).length > 0;
+  return imageReadBatchEntries(details).length > 0;
 }
 
 /**
- * One line per path. DetailItem applies isPath to the joined value and only
- * looks at how that whole string starts, so each path is formatted here first.
+ * One line per path, each through the single-path pipeline of DetailItem:
+ * redact, place word from the host classification, else workspace-relative.
+ * DetailItem only looks at how the joined value starts, so this runs first.
  */
 export function presentImageBatchPaths(
-  paths: readonly string[],
+  entries: readonly ImageBatchEntry[],
   language: Language,
   pathContext?: ApprovalPathContext,
 ): string {
-  return paths.map((entry) => {
-    const redacted = redactCredentialText(entry);
-    const human = humanizeToolPath(redacted, language);
+  return entries.map(({ path, display }) => {
+    const redacted = redactCredentialText(path);
+    const human = humanizeToolPath(redacted, language, display);
     return human === redacted ? formatFilePath(redacted, pathContext) : human;
   }).join('\n');
 }
 
+/** The batch question names only the count, never a path. */
 export function describeImageReadApproval(
   path: string | undefined,
   language: Language,
-  imagePaths?: readonly string[],
+  batchCount = 0,
 ) {
   const copy = imageReadApproval[language];
   const name = redactCredentialText(path?.split(/[\\/]/u).pop()?.trim() ?? '');
-  const batch = !name && imagePaths && imagePaths.length > 0
-    ? imagePaths.map((entry) => redactCredentialText(entry))
-    : undefined;
   return {
     title: copy.title,
-    question: batch ? copy.questionBatch(batch.length) : copy.question(name),
+    question: !name && batchCount > 0 ? copy.questionBatch(batchCount) : copy.question(name),
     consequence: copy.consequence,
   };
 }

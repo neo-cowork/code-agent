@@ -338,37 +338,63 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(bare).not.toContain(english ? 'Look at a picture' : '查看图片');
   });
 
-  it.each(LANGUAGES)('lists every batch image path and names the count (%s)', (language) => {
+  it.each(LANGUAGES)('lists every batch image path in place words with no absolute root (%s)', async (language) => {
     const english = language === 'en';
-    const params = { paths: ['/tmp/a/*.jpg', '/tmp/b.png'], filter: 'has a cat', detail: 'low' };
-    const request = toRequest({
-      tool: 'image_analyze', type: 'network',
-      details: { ...params, preview: new ConfirmationGate().buildPreview('image_analyze', params, { workspaceRoot: '/project' }) },
-    }, 'image-batch');
-    const { text } = renderCard(request, language);
+    const uploadRoot = getChatUploadRoots()[0];
+    const upload = path.join(uploadRoot, '12345678-1234-1234-1234-123456789abc', 'x.png');
+    const tmpFile = path.join(os.tmpdir(), 'scan.png');
+    const paths = ['/tmp/a/*.jpg', '/tmp/b.png', upload, tmpFile, '/project/photos/c.png'];
+    // Production host shape: ToolExecutor builds the request, then it crosses JSON like the SSE event.
+    const requests: unknown[] = [];
+    const executor = new ToolExecutor({
+      requestPermission: async (req: unknown) => { requests.push(JSON.parse(JSON.stringify(req))); return false; },
+      workingDirectory: sampleDir,
+      forcePermissionHandler: true,
+    });
+    executor.setAuditEnabled(false);
+    await executor.execute('image_analyze', { paths, filter: 'has a cat', detail: 'low' }, { sessionId: 'session-current' });
+    expect(requests).toHaveLength(1);
+    const request = toRequest(requests[0] as Record<string, unknown>, 'image-batch');
+    const { text, html } = renderCard(request, language);
     process.stdout.write(`image-batch ${language}: ${text}\n`);
-    expect(text).toContain('/tmp/a/*.jpg');
-    expect(text).toContain('/tmp/b.png');
-    expect(text).toMatch(/\/tmp\/a\/\*\.jpg\n\/tmp\/b\.png/u);
+    const temp = english ? 'Temporary file: ' : '临时文件：';
+    const uploaded = english ? 'Your uploaded file: ' : '你上传的文件：';
+    expect(text).toContain([`${temp}a/*.jpg`, `${temp}b.png`, `${uploaded}x.png`, `${temp}scan.png`, './photos/c.png'].join('\n'));
     expect(text).toContain('has a cat');
-    expect(text).toContain(english
-      ? 'Let Neo send these 2 image paths or patterns to the model to read?'
-      : '允许 Neo 把这 2 条图片路径或匹配规则发给模型识别吗？');
+    const question = english
+      ? 'Let Neo send these 5 image paths or patterns to the model to read?'
+      : '允许 Neo 把这 5 条图片路径或匹配规则发给模型识别吗？';
+    expect(text).toContain(question);
     expect(screen.getByTestId('permission-consequence').textContent).toBe(english
       ? 'The picture is sent to the model service to be read; its content leaves this computer.'
       : '图片会发给模型服务识别，内容会离开这台电脑。');
+    const roots = ['/tmp/', os.tmpdir(), fs.realpathSync(os.tmpdir()), uploadRoot, '/project/'];
+    for (const root of roots) {
+      expect(text, `card text shows ${root}`).not.toContain(root);
+      expect(html, `card markup carries ${root}`).not.toContain(root);
+    }
     expect(text).not.toMatch(/""|''|「」|“”|‘’/u);
     expect(text).not.toMatch(/\b(?:low|high)\b|image_analyze/u);
 
-    const mixed = toRequest({
+    // Older rows may carry non-string entries: classifications stay on their own entry after
+    // filtering, and one that names a different path is ignored.
+    const mixedPaths = ['/tmp/a/*.jpg', 42, null, '/tmp/b.png', '/tmp/c.png'];
+    const mixed = toRequest(JSON.parse(JSON.stringify({
       tool: 'image_analyze', type: 'network',
-      details: { paths: ['/tmp/a/*.jpg', 3, null, '/tmp/b.png'], filter: 'has a cat' },
-    }, 'image-batch-mixed');
+      details: {
+        paths: mixedPaths,
+        filter: 'has a cat',
+        pathDisplays: [
+          ...mixedPaths.slice(0, 4).map((entry) => (typeof entry === 'string' ? classifyToolPath(entry) : undefined)),
+          { path: '/tmp/other.png', kind: 'temp', rest: 'other.png' },
+        ],
+      },
+    })), 'image-batch-mixed');
     const mixedText = renderCard(mixed, language).text;
-    expect(mixedText).toContain('/tmp/a/*.jpg');
-    expect(mixedText).toContain('/tmp/b.png');
-    expect(mixedText).toContain(english ? 'these 2 image paths' : '这 2 条');
-    expect(mixedText).not.toMatch(/\b3\b/u);
+    expect(mixedText).toContain(`${temp}a/*.jpg\n${temp}b.png\n/tmp/c.png`);
+    expect(mixedText).not.toContain('other.png');
+    expect(mixedText).toContain(english ? 'these 3 image paths' : '这 3 条');
+    expect(mixedText).not.toContain('42');
   });
 
   it.each(LANGUAGES)('keeps the single picture question for one image_analyze path (%s)', (language) => {
