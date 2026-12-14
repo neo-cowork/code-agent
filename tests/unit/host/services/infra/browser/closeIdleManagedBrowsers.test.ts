@@ -23,7 +23,8 @@ import {
 } from '../../../../../../src/host/services/surfaceExecution/UserBrowserLinkService';
 import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../../../src/shared/contract/surfaceExecution';
 
-const children: ChildProcess[] = [];
+// Register before idle cleanup can send SIGTERM. 'close' follows all 'exit' listeners.
+const children: Array<{ child: ChildProcess; closed: Promise<unknown> }> = [];
 let holdLaunch: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
 const playwrightClose = vi.fn(() => new Promise<void>(() => {}));
 const bundledClose = vi.fn<() => Promise<void>>();
@@ -42,7 +43,7 @@ vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers'
   }),
   launchSystemChromeCdpBrowser: async (input: SystemChromeCdpLaunchInput) => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    children.push(child);
+    children.push({ child, closed: once(child, 'close') });
     await once(child, 'spawn');
     input.onProcessStart(child);
     child.once('exit', (code, signal) => input.onProcessExit(child, code, signal));
@@ -66,22 +67,26 @@ vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers'
 
 async function launch(key?: string): Promise<ChildProcess> {
   await browserPool.acquire(key).launch({ provider: 'system-chrome-cdp', mode: 'headless' });
-  return children.at(-1)!;
+  return children.at(-1)!.child;
 }
 
 async function expectTerminated(child: ChildProcess): Promise<void> {
   await vi.waitFor(() => expect(child.signalCode).toBe('SIGTERM'));
 }
 
+beforeEach(() => {
+  // Keep log assertions local to this test without forwarding child exit logs to Vitest.
+  vi.spyOn(console, 'error').mockClear().mockImplementation(() => {});
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
+  // Even an empty pool logs "No browser to close" while Vitest is closing onUserConsoleLog.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.unstubAllEnvs();
-  for (const child of children.splice(0)) {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit');
-      child.kill('SIGKILL');
-      await exited;
-    }
+  for (const { child, closed } of children.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
   }
   browserPool.acquire().setLeaseInUse(false);
   await browserPool.acquire().close();
@@ -95,8 +100,8 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     const named = await launch('idle-result');
     browserPool.setKept('idle-result', true);
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    children.push(unrelated);
-    const log = vi.spyOn(console, 'error');
+    children.push({ child: unrelated, closed: once(unrelated, 'close') });
+    const log = vi.mocked(console.error).mockClear();
     expect(closeIdleManagedBrowsers('shell-exit-resident')).toEqual({ closed: 2, skipped: [] });
     await Promise.all([expectTerminated(personal), expectTerminated(named)]);
     expect(unrelated.exitCode).toBeNull();
@@ -113,7 +118,7 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     const named = await launch('busy');
     browserPool.acquire().setLeaseInUse(true);
     browserPool.acquire('busy').setLeaseInUse(true);
-    const log = vi.spyOn(console, 'error');
+    const log = vi.mocked(console.error).mockClear();
     expect(closeIdleManagedBrowsers('shutdown')).toEqual({
       closed: 0,
       skipped: [
@@ -134,7 +139,7 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
   it('also respects pool occupancy even if the service lease flag is clear', async () => {
     const named = await launch('pool-busy');
     browserPool.setInUse('pool-busy', true);
-    const log = vi.spyOn(console, 'error');
+    const log = vi.mocked(console.error).mockClear();
     expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
       key: 'pool-busy', reason: 'pool-in-use', guards: ['pool-in-use'],
     });
@@ -147,7 +152,7 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
 
   it('identifies transient browser activity in the result and log', async () => {
     const child = await launch('preparing');
-    const log = vi.spyOn(console, 'error');
+    const log = vi.mocked(console.error).mockClear();
     await withManagedBrowserActivity(browserPool.acquire('preparing'), async () => {
       expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
         key: 'preparing', reason: 'activity', guards: ['activity'],
@@ -166,7 +171,7 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       expect(closeIdleManagedBrowsers('shutdown').closed).toBe(1);
       await expectTerminated(personal);
-      const log = vi.spyOn(console, 'error');
+      const log = vi.mocked(console.error).mockClear();
       expect(closeIdleManagedBrowsers('shutdown')).toEqual({
         closed: 0, skipped: [{ key: '__default__', reason: 'no-managed-process' }],
       });
@@ -198,7 +203,7 @@ describe('detached shell with shared production browser bindings', () => {
     const key = managedBrowserServiceKey(identity);
     const service = browserPool.acquire(key);
     await service.ensureSession('about:blank', { provider: 'system-chrome-cdp', mode: 'headless', profileMode: 'isolated' });
-    const child = children.at(-1)!;
+    const child = children.at(-1)!.child;
     const snapshot = {
       snapshotId: 'example', tabId: service.getActiveTab()!.id, url,
       title: 'Example', capturedAtMs: Date.now(), headings: [], interactiveElements: [],
@@ -276,7 +281,7 @@ describe('detached shell with shared production browser bindings', () => {
     const cancelledOpening = expect(opening).rejects.toThrow();
     await holdLaunch.started.promise;
 
-    const child = children.at(-1)!;
+    const child = children.at(-1)!.child;
     const duringIdleTransition = vi.fn(() => expect(registry.size).toBe(0));
     registry.onIdleTransition(duringIdleTransition);
     const detached = closeDetachedManagedBrowsers('shell-exit-resident');
@@ -301,7 +306,7 @@ describe('detached shell with shared production browser bindings', () => {
     const { child, key, endAgent, links } = await shareKeptBrowser('idle-with-panel');
     await endAgent();
 
-    const log = vi.spyOn(console, 'error');
+    const log = vi.mocked(console.error).mockClear();
     expect(closeIdleManagedBrowsers('shell-exit-resident').skipped).toContainEqual({
       key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'], bindingKinds: ['panel'],
     });
