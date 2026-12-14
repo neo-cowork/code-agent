@@ -1,3 +1,4 @@
+import { isJournalItem } from '../../../utils/memoryJournal';
 import React, { useState } from 'react';
 import { Brain } from 'lucide-react';
 import type { TurnQualityMemoryBlockType, TurnQualityMemoryItem, TurnQualitySummary } from '@shared/contract/turnQuality';
@@ -24,7 +25,7 @@ function usedMemory(summary: TurnQualitySummary): { items: TurnQualityMemoryItem
   if (injected.length === 0) return null;
   const seen = new Set<string>();
   const items = injected.flatMap((block) => block.items || []).filter((item) => {
-    if (seen.has(item.entryId)) return false;
+    if (isJournalItem(item) || seen.has(item.entryId)) return false;
     seen.add(item.entryId);
     return true;
   });

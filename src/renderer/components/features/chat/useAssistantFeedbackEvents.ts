@@ -10,6 +10,10 @@ import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import type { AgentEventEnvelope } from '@shared/contract';
 import type { QueuedInputActivatedEvent } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { TOOL_FAILURE_STREAK } from '@shared/i18n/toolFailureStreak';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { toast } from '../../../hooks/useToast';
+import { useSessionStore } from '../../../stores/sessionStore';
 import ipcService from '../../../services/ipcService';
 import {
   transitionAssistantFeedback,
@@ -37,6 +41,23 @@ export function useAssistantFeedbackEvents(
           ? String(event.data.sessionId)
           : undefined);
       if (!eventSessionId) return;
+      if (eventType === 'tool_warning') {
+        if (eventSessionId !== useSessionStore.getState().currentSessionId) return;
+        const warning = event.data as unknown as Record<string, unknown> | undefined;
+        if (warning?.code !== 'tool_failure_streak' || warning.sessionId !== eventSessionId) return;
+        const { toolName, count, message } = warning;
+        if (typeof toolName !== 'string' || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 2) return;
+        // Only display the shared copy, even when connected to a host sending raw errors.
+        for (const locale of ['zh', 'en'] as const) {
+          const label = toolUserLabel(toolName, locale);
+          const copy = TOOL_FAILURE_STREAK[locale];
+          if (message === copy(label, count, false) || message === copy(label, count, true)) {
+            toast.warning(message);
+            break;
+          }
+        }
+        return;
+      }
       if (eventType === 'task_start') {
         const clientMessageId = event.data && typeof event.data === 'object'
           && 'clientMessageId' in event.data && typeof event.data.clientMessageId === 'string'

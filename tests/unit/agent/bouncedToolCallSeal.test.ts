@@ -46,11 +46,45 @@ describe('sealBouncedToolCalls wording', () => {
     expect(result.userMessage).not.toMatch(/command|\p{Script=Han}/iu);
   });
 
-  it('English UI and Chinese request show the generic reason for refused Bash and its skipped sibling', async () => {
-    setUiLanguage('en');
-    for (const result of await seal('denied', new Set(['c1']), CHINESE_PROMPT)) {
-      expect(result.userMessage).toBe('The command did not run, and nothing was changed. I can inspect the affected items first or hand it to a background task, which will ask you before acting.');
-    }
+  describe.each([
+    {
+      language: 'en',
+      command: 'The command did not run, and nothing was changed. I can inspect the affected items first or hand it to a background task, which will ask you before acting.',
+      offer: ' I can inspect the affected items first or hand it to a background task, which will ask you before acting.',
+      action: 'This action did not run, and nothing was changed.',
+    },
+    {
+      language: 'zh',
+      command: '命令没有运行，相关内容没有改动。我可以先帮你查看要处理的内容，或交给后台任务，操作前会先问你。',
+      offer: '我可以先帮你查看要处理的内容，或交给后台任务，操作前会先问你。',
+      action: '这个操作没有执行，相关内容没有改动。',
+    },
+  ] as const)('$language UI', ({ language, command, action, offer }) => {
+    beforeEach(() => setUiLanguage(language));
+
+    it.each(['ExcelAutomate', 'Write'])('refused %s shows a neutral reason without a command or background offer', async (name) => {
+      const [result] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, { id: 'c1', name, arguments: {} });
+      expect(result.userMessage).toBe(action);
+      expect(result.userMessage).not.toMatch(/command|命令|background|后台/i);
+    });
+
+    it.each(['calendar_delete_event', 'reminders_delete'])('refused %s offers inspection or hand-off only when denied directly', async (name) => {
+      const call = { id: 'c1', name, arguments: {} };
+      const [denied] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, call);
+      expect(denied.userMessage).toBe(action + offer);
+      expect(denied.metadata?.code).toBe('TOOL_DISABLED_FOR_RUN');
+
+      const [skipped] = await seal('denied', new Set(['c2']), CHINESE_PROMPT, call);
+      expect(skipped.userMessage).toBe(action);
+      expect(skipped.metadata?.code).toBe('TOOL_BATCH_SKIPPED');
+    });
+
+    it('refused Bash keeps the command offer and its skipped Read sibling gets a neutral reason', async () => {
+      const [bash, read] = await seal('denied', new Set(['c1']), CHINESE_PROMPT);
+      expect(bash.userMessage).toBe(command);
+      // N-FIX-INABILITY-REPLY-GENERIC-SAYS-COMMAND-FOR-NON-COMMAND: skipped Read is not a command and needs no hand-off offer.
+      expect(read.userMessage).toBe(action);
+    });
   });
 
   it('English UI preserves Chinese model guidance for the denied and skipped calls', async () => {
