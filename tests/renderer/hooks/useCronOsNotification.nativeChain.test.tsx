@@ -151,7 +151,10 @@ describe('UNC real notification chain', () => {
   it('⑦ foreground failure retains the toast alongside the UNC banner request', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     const onOpenSession = await mount();
-    await deliver({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true });
+    await deliver({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true, jobId: 'job-2' });
+    expect(invoke).toHaveBeenCalledWith('post_system_notification', {
+      id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', failure: true, jobId: 'job-2',
+    });
     expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
       type: 'error', message: '任务未完成: 请查看', action: expect.objectContaining({ label: '查看' }),
     })]);
