@@ -986,6 +986,40 @@ describe('composer draft v2 attachments', () => {
     expect(result.current.notice?.preview).toBe('Meet at the South Gate on Saturday.');
   });
 
+  it.each(['edited', 'reconciled'])('does not resurrect a failed send after rollback (%s)', async (mode) => {
+    const { result, rerender } = renderHook((value: string) => useComposerDraftPersistence({
+      sessionId: SESSION_A, sessionless: false, value, setValue: () => undefined,
+    }), { initialProps: 'Meet at the library.' });
+    act(() => { result.current.noteOptimisticClear(); });
+    rerender('');
+    act(() => { result.current.noteSendSettled('failure'); });
+    rerender('Meet at the library.');
+    if (mode === 'edited') {
+      rerender('Meet at the station.');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+      expect(readComposerDraft(KEY_A)).toBe('Meet at the station.');
+    } else {
+      localStorage.removeItem(KEY_A);
+    }
+    rerender('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    expect(readComposerDraft(KEY_A)).toBeNull();
+    expect(result.current.notice).toBeNull();
+  });
+
+  it('can put back the original in memory if restoring storage fails', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Earlier invitation' }));
+    render(<DraftHarness />);
+    const box = screen.getByTestId('composer-draft-box') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'x' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    fireEvent.change(box, { target: { value: '' } });
+    expect(readComposerDraft(KEY_A)).toBe('x');
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect(box.value).toBe('Earlier invitation');
+  });
+
   it.each([500, 2000])('restores the unclaimed draft after a %i ms pause and backspace', async (pause) => {
     const original = 'Our book club has moved to Saturday afternoon. Please meet at the library entrance.';
     localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: original }));

@@ -99,7 +99,8 @@ export function useComposerDraftPersistence(args: {
   const [stored, setStored] = useState<ComposerDraftEntry | null>(() => readComposerDraftEntry(key));
   // Keep the original across any number of replacement commits until the box is cleared.
   const unclaimedSnapshotRef = useRef<ComposerDraftEntry | null>(null);
-  const unclaimedStoredRef = useRef<boolean>(
+  // A failed send also protects an empty box, but rollback refills an already claimed draft.
+  const unclaimedStoredRef = useRef<boolean | 'failed-send'>(
     stored !== null && !hasComposerDraftContent(value, attachments),
   );
 
@@ -135,7 +136,7 @@ export function useComposerDraftPersistence(args: {
           valueRef.current,
           () => sendInFlightRef.current,
           attachmentsRef.current,
-          () => unclaimedStoredRef.current,
+          () => Boolean(unclaimedStoredRef.current),
         );
         markComposerDraftRoundtrip(unmountKey);
       }
@@ -192,7 +193,7 @@ export function useComposerDraftPersistence(args: {
           valueRef.current,
           () => false,
           attachmentsRef.current,
-          () => unclaimedStoredRef.current,
+          () => Boolean(unclaimedStoredRef.current),
         );
       } else {
         writer.flushPending();
@@ -215,10 +216,11 @@ export function useComposerDraftPersistence(args: {
     const snapshot = unclaimedSnapshotRef.current;
     if (isEmpty && snapshot && !sendInFlightRef.current) {
       writer.cancel();
-      writeComposerDraft(key, snapshot.text, snapshot.attachments, localStorage, snapshot.dropped);
-      unclaimedSnapshotRef.current = null;
+      const restored = writeComposerDraft(key, snapshot.text, snapshot.attachments, localStorage, snapshot.dropped);
+      // If storage refuses the write, keep the notice actionable in this mount.
+      if (restored) unclaimedSnapshotRef.current = null;
       unclaimedStoredRef.current = true;
-      setStored(snapshot);
+      setStored(restored ?? snapshot);
       return;
     }
     if (isEmpty && unclaimedStoredRef.current) {
@@ -227,7 +229,10 @@ export function useComposerDraftPersistence(args: {
       writer.cancel();
       return;
     }
-    if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
+    if (unclaimedStoredRef.current === 'failed-send') {
+      // The failed text is back in the box. A subsequent clear can now remove it.
+      unclaimedStoredRef.current = false;
+    } else if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
       unclaimedSnapshotRef.current = readComposerDraftEntry(key);
     }
     writer.schedule(
@@ -235,7 +240,7 @@ export function useComposerDraftPersistence(args: {
       value,
       () => sendInFlightRef.current,
       attachments,
-      () => unclaimedStoredRef.current,
+      () => Boolean(unclaimedStoredRef.current),
     );
   }, [attachments, key, suspend, value]);
 
@@ -250,7 +255,7 @@ export function useComposerDraftPersistence(args: {
       valueRef.current,
       () => true,
       attachmentsRef.current,
-      () => unclaimedStoredRef.current,
+      () => Boolean(unclaimedStoredRef.current),
     );
   }, []);
 
@@ -268,7 +273,7 @@ export function useComposerDraftPersistence(args: {
         && readComposerDraftEntry(keyRef.current) !== null
         && !hasComposerDraftContent(valueRef.current, attachmentsRef.current)
       ) {
-        unclaimedStoredRef.current = true;
+        unclaimedStoredRef.current = 'failed-send';
       }
       return;
     }
@@ -308,7 +313,7 @@ export function useComposerDraftPersistence(args: {
   }, [noteOptimisticClear, noteSendSettled]);
 
   const putBack = useCallback(() => {
-    const entry = readComposerDraftEntry(keyRef.current);
+    const entry = unclaimedSnapshotRef.current ?? readComposerDraftEntry(keyRef.current);
     if (!entry) return;
     const hasText = Boolean(entry.text.trim());
     const hasAttachments = entry.attachments.length > 0;
