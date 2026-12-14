@@ -29,7 +29,7 @@ describe('classifyToolPath (real upload / temp roots only)', () => {
     if (process.platform !== 'win32') expect(classifyToolPath('/tmp/a/*.jpg')).toEqual({ path: '/tmp/a/*.jpg', kind: 'temp', rest: 'a/*.jpg' });
     const uploadGlob = path.join(dataDir, 'uploads', UUID, '*.png');
     expect(classifyToolPath(uploadGlob)).toEqual({ path: uploadGlob, kind: 'upload', rest: '*.png' });
-    expect(classifyToolPath('/Users/x/project/*.png')).toBeUndefined();
+    expect(classifyToolPath('/project/photos/*.png')).toBeUndefined();
   });
 
   it.runIf(process.platform === 'darwin')('/private/var alias of the tmpdir still matches', () => {
