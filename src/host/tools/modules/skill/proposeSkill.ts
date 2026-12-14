@@ -50,6 +50,7 @@ export const proposeSkillModule: ToolModule<Record<string, unknown>, string> = {
             drafts: [{
               id: draft.id,
               name: draft.name,
+              displayName: draft.displayName,
               description: draft.description,
               toolSequence: draft.toolSequence,
               occurrences: draft.occurrences,

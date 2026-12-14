@@ -10,6 +10,7 @@ import * as path from 'path';
 import { getUserConfigDir, getSkillsDir } from '../../config/configPaths';
 import { LEARNING_PIPELINE, SKILL_REVIEW } from '../../../shared/constants';
 import type { SkillDraftOrigin } from '../../../shared/contract/agent';
+import { splitSkillDraftDescription } from '../../../shared/skillDraftTitle';
 import { scanSkillContent } from '../../security/skillContentGuard';
 import {
   isLowValueSkillName,
@@ -47,6 +48,8 @@ export interface SkillDraftMeta {
   id: string;
   /** 建议的 skill 名 */
   name: string;
+  /** 给用户看的标题（描述首分句）；name 是 kebab id。旧草稿 draft.json 没有，listSkillDrafts 读出时回退为 name */
+  displayName?: string;
   description: string;
   /** 模式去重 key（同一模式不重复入队，被拒绝过的不再入队） */
   patternKey: string;
@@ -105,6 +108,7 @@ function truncateArgValue(value: unknown): unknown {
  */
 export function generateDraftSkillMd(input: {
   name: string;
+  displayName?: string;
   description: string;
   sessionId: string;
   createdAt: number;
@@ -156,20 +160,20 @@ export function generateDraftSkillMd(input: {
   }
   fm.push('---');
   const frontmatter = fm.join('\n');
+  const heading = input.displayName?.trim() ? ['', `# ${input.displayName.trim()}`] : [];
 
   if (origin === 'user-described' && input.body) return `${frontmatter}\n\n${input.body.trim()}\n`;
 
   // LLM 复盘草稿：正文 = 模型提炼的可复用指南
   if (input.body?.trim()) {
-    const body = ['', `# ${input.name}`, '', `> ${input.description}`, '', input.body.trim(), ''].join('\n');
+    const body = [...heading, '', `> ${input.description}`, '', input.body.trim(), ''].join('\n');
     return `${frontmatter}\n${body}\n`;
   }
 
   // telemetry 蒸馏草稿：从工具序列机械还原
   const steps = input.exampleSteps ?? [];
   const body: string[] = [
-    '',
-    `# ${input.name}`,
+    ...heading,
     '',
     `> ${input.description}`,
     '',
@@ -306,8 +310,10 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
   for (const entry of entries) {
     const metaPath = path.join(dir, entry, DRAFT_META_FILENAME);
     try {
-      const raw = await fs.readFile(metaPath, 'utf-8');
-      drafts.push(JSON.parse(raw) as SkillDraftMeta);
+      const meta = JSON.parse(await fs.readFile(metaPath, 'utf-8')) as SkillDraftMeta;
+      // 旧草稿 draft.json 没有 displayName：读出时回退到 slug（文件不改写）；
+      // 确认卡把「displayName === name」视为没有可读标题，改用描述首分句。
+      drafts.push({ ...meta, displayName: meta.displayName || meta.name });
     } catch {
       // 不是草稿目录（如 rejected.json），跳过
     }
@@ -387,9 +393,11 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   const draftDir = path.join(getSkillDraftsDir(), id);
   await fs.mkdir(draftDir, { recursive: true });
 
+  const displayName = deriveDisplayName(input.description);
   const meta: SkillDraftMeta = {
     id,
     name: input.name,
+    displayName,
     description: input.description,
     patternKey: input.patternKey,
     toolSequence: input.toolSequence ?? [],
@@ -402,6 +410,7 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
 
   const skillMd = generateDraftSkillMd({
     name: input.name,
+    displayName,
     description: input.description,
     origin,
     sessionId: input.sessionId,
@@ -421,15 +430,34 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
   await fs.writeFile(path.join(draftDir, 'SKILL.md'), skillMd, 'utf-8');
   await fs.writeFile(path.join(draftDir, DRAFT_META_FILENAME), JSON.stringify(meta, null, 2), 'utf-8');
 
-  logger.info('Skill draft enqueued (pending user confirmation)', { id, name: input.name });
+  logger.info('Skill draft enqueued (pending user confirmation)', { id, name: input.name, displayName });
   return meta;
+}
+
+function deriveDisplayName(description: string): string | undefined {
+  return splitSkillDraftDescription(description).title.replace(/\s+/g, ' ') || undefined;
+}
+
+// 升级前入队的复盘/蒸馏草稿，SKILL.md 首行 H1 是 slug：预览时换成可读标题（无标题则去掉），文件不改。
+function replaceLegacySlugHeading(body: string, meta: SkillDraftMeta | null): string {
+  if (!meta || meta.origin === 'user-described') return body;
+  const heading = /^# (.+)(?:\r?\n|$)/.exec(body);
+  if (!heading) return body;
+  if (heading[1].trim() !== meta.name) return body;
+  const rest = body.slice(heading[0].length);
+  const title = meta.displayName && meta.displayName !== meta.name ? meta.displayName : deriveDisplayName(meta.description);
+  return title ? `# ${title}\n${rest}` : rest.trimStart();
 }
 
 export async function readSkillDraftBody(id: string): Promise<string | null> {
   if (typeof id !== 'string' || !id || id === '.' || id === '..' || id !== path.basename(id)) return null;
+  const draftDir = path.join(getSkillDraftsDir(), id);
   try {
-    const draft = await parseSkillMd(path.join(getSkillDraftsDir(), id), 'user');
-    return draft.promptContent;
+    const draft = await parseSkillMd(draftDir, 'user');
+    const meta = await fs.readFile(path.join(draftDir, DRAFT_META_FILENAME), 'utf-8')
+      .then((raw) => JSON.parse(raw) as SkillDraftMeta)
+      .catch(() => null);
+    return replaceLegacySlugHeading(draft.promptContent, meta);
   } catch {
     return null;
   }

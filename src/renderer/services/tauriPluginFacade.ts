@@ -24,6 +24,11 @@ export async function listenTauriEvent<T>(
   return listen<T>(event, handler);
 }
 
+export async function isNativeWindowFocused(): Promise<boolean> {
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return getCurrentWindow().isFocused();
+}
+
 export async function isNativeWindowFullscreen(): Promise<boolean> {
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
   return getCurrentWindow().isFullscreen();

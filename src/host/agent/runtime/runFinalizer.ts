@@ -40,6 +40,7 @@ import type {
   AgentLoopConfig,
 } from '../../agent/loopTypes';
 import { getIncompleteTasks } from '../../services/planning/taskStore';
+import { hostRecoveryNotice } from '../../../shared/i18n/hostRecoveryNotice';
 import { formatUnresolvedTaskList } from '../../../shared/contract/planning';
 import {
   parseTodos,
@@ -593,8 +594,8 @@ export class RunFinalizer {
     const incompleteFinalTasks = getIncompleteTasks(this.ctx.sessionId);
 
     if (incompleteFinalTasks.length > 0) {
-      const allDetails = formatUnresolvedTaskList(incompleteFinalTasks);
-
+      const locale = getHostUiLocale();
+      const allDetails = formatUnresolvedTaskList(incompleteFinalTasks, locale);
       logger.warn(`[AgentLoop] Agent completing with ${incompleteFinalTasks.length} incomplete task(s):\n${allDetails}`);
       logCollector.agent('WARN', `Agent completing with incomplete tasks`, {
         incompleteCount: incompleteFinalTasks.length,
@@ -604,11 +605,9 @@ export class RunFinalizer {
       await this.persistTerminalMessage({
         id: this.messageWriter.generateId(),
         role: 'system',
-        content: `⚠️ ${incompleteFinalTasks.length} 个显式任务未完成\n${allDetails}`,
+        content: `${hostRecoveryNotice[locale].unresolvedHeader(incompleteFinalTasks.length)}\n${allDetails}`,
         timestamp: Date.now(),
-        metadata: {
-          agentRecoveryNotice: { kind: 'unresolved_tasks' },
-        } satisfies SystemEventMessageMetadata,
+        metadata: { agentRecoveryNotice: { kind: 'unresolved_tasks' } } satisfies SystemEventMessageMetadata,
       });
     }
 
