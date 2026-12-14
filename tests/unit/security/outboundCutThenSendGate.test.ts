@@ -250,31 +250,71 @@ function hitsInFile(
     writes.set(symbol, previous);
   }
 
-  // Writes to a named property are visible to a later read of that same property.
-  // `.content` stays on the object itself: a chat request can hold the message
-  // while its content is replaced before send. Other names follow the read.
-  const propertyWrites = new Map<ts.Symbol, Map<string, ts.BinaryExpression[]>>();
-  const notePropertyWrite = (receiver: ts.Expression, name: string, assignment: ts.BinaryExpression) => {
-    if (!ts.isIdentifier(receiver)) return;
-    const symbol = checker.getSymbolAtLocation(receiver);
-    if (!symbol) return;
-    let byName = propertyWrites.get(symbol);
-    if (!byName) {
-      byName = new Map();
-      propertyWrites.set(symbol, byName);
-    }
-    const list = byName.get(name) ?? [];
-    list.push(assignment);
-    byName.set(name, list);
+  // A property path is the identifier root plus each `.name` / `["name"]` step.
+  // const aliases fold into that root, so a write through `view` is visible on
+  // `request` and a write to `state.inner.prompt` matches the same read.
+  // `.content` on an identifier stays in `writes`: a chat request can already
+  // hold the message when its content changes. Other fields match only the path read.
+  const stringElementName = (node: ts.ElementAccessExpression): string | undefined => {
+    const argument = node.argumentExpression;
+    return argument && ts.isStringLiteral(argument) ? argument.text : undefined;
   };
-  for (const assignment of assignments) {
-    const target = assignment.left;
-    if (ts.isPropertyAccessExpression(target)) {
-      notePropertyWrite(target.expression, target.name.text, assignment);
-    } else if (ts.isElementAccessExpression(target) && target.argumentExpression
-      && ts.isStringLiteral(target.argumentExpression)) {
-      notePropertyWrite(target.expression, target.argumentExpression.text, assignment);
+  const propertyChain = (expr: ts.Expression): { root: ts.Expression; names: string[] } | undefined => {
+    const names: string[] = [];
+    let current = expr;
+    while (true) {
+      if (ts.isPropertyAccessExpression(current)) {
+        names.unshift(current.name.text);
+        current = current.expression;
+        continue;
+      }
+      if (ts.isElementAccessExpression(current)) {
+        const name = stringElementName(current);
+        if (name === undefined) break;
+        names.unshift(name);
+        current = current.expression;
+        continue;
+      }
+      break;
     }
+    return names.length > 0 ? { root: current, names } : undefined;
+  };
+  const sameChain = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((name, index) => name === right[index]);
+  const resolveBinding = (
+    expr: ts.Expression,
+    names: string[],
+    seen = new Set<ts.Symbol>(),
+  ): { symbol: ts.Symbol; names: string[] } | undefined => {
+    if (!ts.isIdentifier(expr)) return undefined;
+    const symbol = checker.getSymbolAtLocation(expr);
+    if (!symbol || seen.has(symbol)) return undefined;
+    seen.add(symbol);
+    const declaration = symbol.valueDeclaration;
+    const initializer = declaration && ts.isVariableDeclaration(declaration)
+      && ts.isVariableDeclarationList(declaration.parent)
+      && (declaration.parent.flags & ts.NodeFlags.Const)
+      ? declaration.initializer : undefined;
+    if (initializer && ts.isIdentifier(initializer)) return resolveBinding(initializer, names, seen);
+    if (initializer) {
+      const chained = propertyChain(initializer);
+      if (chained) {
+        const resolved = resolveBinding(chained.root, [...chained.names, ...names], seen);
+        if (resolved) return resolved;
+      }
+    }
+    return { symbol, names };
+  };
+  const pathWrites = new Map<ts.Symbol, { names: string[]; assignment: ts.BinaryExpression }[]>();
+  for (const assignment of assignments) {
+    if (!ts.isPropertyAccessExpression(assignment.left) && !ts.isElementAccessExpression(assignment.left)) continue;
+    const chain = propertyChain(assignment.left);
+    if (!chain) continue;
+    const resolved = resolveBinding(chain.root, chain.names);
+    if (!resolved) continue;
+    const list = pathWrites.get(resolved.symbol) ?? [];
+    list.push({ names: resolved.names, assignment });
+    pathWrites.set(resolved.symbol, list);
   }
 
   const cuts = new Map<ts.CallExpression, CutHit['kind']>();
@@ -287,22 +327,34 @@ function hitsInFile(
 
   for (const call of outboundCalls) {
     const sendPosition = call.getStart(sourceFile);
-    const visited = new Map<ts.Node, Set<string>>();
-    const traceArgument = (node: ts.Node, sought?: { name: string; readPos: number }) => {
-      const mark = sought ? `${sought.name}@${sought.readPos}` : '';
-      const seen = visited.get(node);
-      if (seen?.has(mark) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
-      if (seen) seen.add(mark);
-      else visited.set(node, new Set([mark]));
+    const walked = new Set<ts.Node>();
+    const matched = new Set<ts.Node>();
+    const traceArgument = (node: ts.Node, matchPathWrites = true) => {
+      if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
+      if (matchPathWrites && !matched.has(node)
+        && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
+        matched.add(node);
+        const chain = propertyChain(node);
+        const resolved = chain && resolveBinding(chain.root, chain.names);
+        if (resolved) {
+          for (const write of pathWrites.get(resolved.symbol) ?? []) {
+            if (sameChain(write.names, resolved.names) && write.assignment.end <= node.pos) {
+              traceArgument(write.assignment.right);
+            }
+          }
+        }
+      }
+      if (walked.has(node)) return;
+      walked.add(node);
       if (ts.isCallExpression(node) && isCut(node) && !cuts.has(node)) {
         cuts.set(node, 'outboundArguments');
       }
-      const propertyName = ts.isPropertyAccessExpression(node) ? node.name.text
-        : ts.isElementAccessExpression(node) && node.argumentExpression
-          && ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text
-          : undefined;
-      if (propertyName !== undefined && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
-        traceArgument(node.expression, { name: propertyName, readPos: node.pos });
+      const chainAccess = ts.isPropertyAccessExpression(node)
+        || (ts.isElementAccessExpression(node) && stringElementName(node) !== undefined);
+      if (chainAccess) {
+        // The base is not a read of a shorter path, so a sibling field on that
+        // base is not part of this value.
+        traceArgument(node.expression, false);
         return;
       }
       const symbol = ts.isShorthandPropertyAssignment(node)
@@ -311,21 +363,12 @@ function hitsInFile(
       if (symbol) {
         const declaration = symbol.valueDeclaration;
         if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
-          const initializer = declaration.initializer;
-          traceArgument(initializer, sought && ts.isIdentifier(initializer) ? sought : undefined);
+          traceArgument(declaration.initializer);
         }
         for (const write of writes.get(symbol) ?? []) {
           // A request built earlier can still hold the message object when its content changes.
           const cutoff = ts.isIdentifier(write.left) ? node.pos : sendPosition;
-          if (write.end <= cutoff) {
-            traceArgument(write.right, sought && ts.isIdentifier(write.left) && ts.isIdentifier(write.right)
-              ? sought : undefined);
-          }
-        }
-        if (sought) {
-          for (const write of propertyWrites.get(symbol)?.get(sought.name) ?? []) {
-            if (write.end <= sought.readPos) traceArgument(write.right);
-          }
+          if (write.end <= cutoff) traceArgument(write.right);
         }
       }
       ts.forEachChild(node, (child) => traceArgument(child));
@@ -516,6 +559,37 @@ describe('outbound cut-then-send gate', () => {
     ].join('\n');
     expect(hitsInFile(file, source, tasks)).toEqual([
       { file: 'src/host/helperFixture.ts', line: 3, kind: 'outboundArguments' },
+      { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a nested property write of a local cut helper', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'const state = { inner: { prompt: "" } };',
+      'state.inner.prompt = clip(input);',
+      'quickTask(state.inner.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 6, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a const-alias property write back to the original object', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'const request = { prompt: "" };',
+      'const view = request;',
+      'view.prompt = clip(input);',
+      'quickTask(request.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
       { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
     ]);
   });
