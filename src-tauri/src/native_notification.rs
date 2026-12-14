@@ -1134,6 +1134,22 @@ mod tests {
     }
 
     #[test]
+    fn failure_click_matches_shared_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "notification_click_fixtures/failure-click.json"
+        ))
+        .unwrap();
+        let pairs = super::notification_user_info(
+            "failure-banner",
+            Some("failed-run"),
+            Some("daily-job"),
+            true,
+        );
+        assert_eq!(fixture["event"], super::NOTIFICATION_CLICKED_EVENT);
+        assert_eq!(payload_from_pairs(&pairs).unwrap(), fixture["payload"]);
+    }
+
+    #[test]
     fn failure_click_roundtrips_session_job_and_failure_flag() {
         let user_info = super::notification_user_info("n-fail", Some("sess"), Some("job"), true);
         assert_eq!(
