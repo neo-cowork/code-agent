@@ -655,8 +655,11 @@ export class DurableRunRepository implements DurableRunStores {
   }
 
   /**
-   * 停车审批收口后，同会话里仍停在 waiting + guard_halt 的 run（含子 run）收成 cancelled。
-   * 只动审批发起时已经存在的 run；user_stop / quota_wait 等别的停靠原因不动。
+   * 停车审批收口后，父 run 已经终态、自己又停在 waiting + guard_halt、
+   * 且不是「可继续停靠被 hydrate 改写成 guard_halt」的子 run，收成 cancelled。
+   * 根 run 仍只走 closeParkedWaitingRunForSession。未知写入还等人工确认的子 run 留着。
+   * 父 run 还活着的子 run 不动。当前 cause 仍是 user_stop / quota_wait 的不动；
+   * 事件里留着这些 cause（hydrate 只改信封、不改事件）的也不动。
    */
   async closeGuardedWaitingRunsForSession(input: {
     sessionId: string;
@@ -672,6 +675,16 @@ export class DurableRunRepository implements DurableRunStores {
       for (const row of rows) {
         const envelope = rowToEnvelope(row);
         if (getRunInterruptCause(envelope) !== 'guard_halt') continue;
+        // 根 run 的「继续」和旧收口口径留在 closeParkedWaitingRunForSession，这里不碰。
+        if (!envelope.parentRunId) continue;
+        const unknownWrite = this.db.prepare(`SELECT 1 AS hit FROM durable_run_pending_operations
+          WHERE run_id = ? AND status = 'unknown' AND requires_human_confirmation = 1 LIMIT 1`)
+          .get(envelope.runId) as { hit: number } | undefined;
+        if (unknownWrite) continue;
+        if (this.hasContinuableParkEvent(envelope.runId)) continue;
+        const parent = this.db.prepare('SELECT status FROM durable_runs WHERE run_id = ?')
+          .get(envelope.parentRunId) as { status: string } | undefined;
+        if (!parent || !isTerminalRunStatus(String(parent.status) as RunStatus)) continue;
         const terminalSeq = envelope.cursor.nextEventSeq;
         const owner = envelope.owner
           ? { ...envelope.owner, epoch: envelope.owner.epoch + 1, leaseExpiresAt: input.now }
@@ -704,6 +717,22 @@ export class DurableRunRepository implements DurableRunStores {
       }
       return closed;
     }).immediate());
+  }
+
+  /** hydrate 会把 user_stop 等可继续停靠改写成 guard_halt，旧的 run_interrupted 事件还在。 */
+  private hasContinuableParkEvent(runId: string): boolean {
+    const kept = new Set(['user_stop', 'quota_wait', 'budget_exhausted', 'env_blocked']);
+    const rows = this.db.prepare(
+      `SELECT event_json FROM durable_run_events WHERE run_id = ? AND event_type = 'run_interrupted'`,
+    ).all(runId) as { event_json: unknown }[];
+    return rows.some((row) => {
+      try {
+        const payload = JSON.parse(String(row.event_json ?? 'null')) as { cause?: unknown } | null;
+        return Boolean(payload && typeof payload.cause === 'string' && kept.has(payload.cause));
+      } catch {
+        return false;
+      }
+    });
   }
 
   private requireOwnedEnvelope(runId: string, attempt: number, ownerEpoch: number): RunEnvelope {

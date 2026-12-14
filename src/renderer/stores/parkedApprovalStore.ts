@@ -110,9 +110,14 @@ function sync(): void {
       void refreshParkedApprovals();
       timer = setInterval(() => { void refreshParkedApprovals(); }, POLL_INTERVAL_MS);
     }
-  } else if (timer) {
-    clearInterval(timer);
-    timer = null;
+  } else {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    // 没有会话在看停车卡时卸掉监听，避免之后每次薄收口都重拉会话列表。
+    stopResolvedSync?.();
+    stopResolvedSync = undefined;
   }
 }
 

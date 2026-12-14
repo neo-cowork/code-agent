@@ -105,4 +105,12 @@ describe('另一窗口答完停车审批', () => {
     expect(hook.result.current.items.map((item) => item.id)).toEqual(['appr-a', 'appr-b']);
     expect(hook.result.current.bySession.sess?.has('call-appr-a')).toBe(true);
   });
+
+  it('没有会话在看停车卡时卸掉收口监听', async () => {
+    api.list.mockResolvedValue([row('appr-a')]);
+    const hook = renderHook(() => useWatch());
+    await waitFor(() => expect(ipc.listeners.has(IPC_CHANNELS.PERMISSION_SYNC)).toBe(true));
+    hook.unmount();
+    expect(ipc.listeners.has(IPC_CHANNELS.PERMISSION_SYNC)).toBe(false);
+  });
 });

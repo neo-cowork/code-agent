@@ -27,7 +27,7 @@ import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../
 import { mapDurableRunToSessionStatus, mapDurableRunView, projectDurableRunToSessionPayload } from '../../../src/host/app/durableRunReadService';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
 import type { createLogger } from '../../../src/host/services/infra/logger';
-import type { Message, Session } from '../../../src/shared/contract';
+import type { Message, PendingOperation, Session } from '../../../src/shared/contract';
 
 vi.mock('../../../src/host/agent/planApproval', () => ({
   getPlanApprovalGate: () => ({ attachPersistence: () => 0 }),
@@ -381,5 +381,90 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect(approvals.getById('b11')?.status).toBe('pending');
     expect((await runs.get('s11-child'))?.status).toBe('waiting');
     expect((await waitingProjection('s11')).durableWaitingInput).toBe(true);
+  });
+
+  it('父 run 还在跑时，guard_halt 子 run 不收', async () => {
+    seedSession('s12', '/work/s12');
+    seedRow('a12', 's12', 'call-s12', 1_500);
+    await registry.startDurable({ runId: 's12-root', sessionId: 's12', workspace: dir, cwd: dir }, 1_000);
+    await registry.startAuxiliaryDurableChild({
+      runId: 's12-child', sessionId: 's12', workspace: dir, cwd: dir,
+    }, 's12-root', 1_200);
+    const child = registry.getDurableEnvelope('s12-child');
+    await registry.checkpointDurable('s12-child', {
+      now: 1_210, status: 'waiting',
+      state: registry.getDurableCheckpointState('s12-child'),
+      pendingOperations: child?.pendingOperations ?? [],
+      childRuns: [], interruptCause: 'guard_halt', autoResumeCount: 0,
+      events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 1_210 }],
+    });
+    // 测试内核租约只有 100ms。钉住未过期，旧的根 run 收口才不会把还在跑的父 run 当成死进程收掉。
+    db.prepare('UPDATE durable_runs SET lease_expires_at = ? WHERE run_id = ?').run(9_000, 's12-root');
+
+    await resumeSurvivingParkedApproval({ requestId: 'a12', response: 'allow', now: 2_000, ports: resumePorts('s12') });
+
+    expect((await runs.get('s12-root'))?.status).toBe('running');
+    expect((await runs.get('s12-child'))?.status).toBe('waiting');
+  });
+
+  it('未知写入还等确认的子 run，父 run 已结束也不收', async () => {
+    seedSession('s13', '/work/s13');
+    seedRow('a13', 's13', 'call-s13', 1_500);
+    await registry.startDurable({ runId: 's13-root', sessionId: 's13', workspace: dir, cwd: dir }, 1_000);
+    await registry.startAuxiliaryDurableChild({
+      runId: 's13-child', sessionId: 's13', workspace: dir, cwd: dir,
+    }, 's13-root', 1_200);
+    const operation: PendingOperation = {
+      ...new DurableRunKernel({
+        stores: runs, ownerId: 'seed', processInstanceId: 'seed', leaseDurationMs: 100,
+      }).prepareOperation({
+        runId: 's13-child', operationId: 'tool:unknown', logicalOperationId: 'tool:unknown', attempt: 1,
+        kind: 'tool_call', sideEffect: true, canDeduplicate: false, requiresHumanConfirmation: true, now: 1_210,
+      }),
+      status: 'unknown',
+    };
+    await registry.checkpointDurable('s13-child', {
+      now: 1_220, status: 'waiting',
+      state: registry.getDurableCheckpointState('s13-child'),
+      pendingOperations: [operation],
+      childRuns: [], interruptCause: 'guard_halt', autoResumeCount: 0,
+      events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 1_220 }],
+    });
+    await registry.terminalDurable('s13-root', {
+      now: 1_300, status: 'completed',
+      event: { type: 'run_completed', payload: {}, recordedAt: 1_300 },
+    });
+
+    await resumeSurvivingParkedApproval({ requestId: 'a13', response: 'allow', now: 2_000, ports: resumePorts('s13') });
+
+    expect((await runs.get('s13-root'))?.status).toBe('completed');
+    expect((await runs.get('s13-child'))?.status).toBe('waiting');
+  });
+
+  it('hydrate 把 user_stop 改成 guard_halt 后，可继续的子 run 仍不收', async () => {
+    seedSession('s14', '/work/s14');
+    seedRow('a14', 's14', 'call-s14', 1_500);
+    await registry.startDurable({ runId: 's14-root', sessionId: 's14', workspace: dir, cwd: dir }, 1_000);
+    await registry.startAuxiliaryDurableChild({
+      runId: 's14-child', sessionId: 's14', workspace: dir, cwd: dir,
+    }, 's14-root', 1_200);
+    const child = registry.getDurableEnvelope('s14-child');
+    await registry.checkpointDurable('s14-child', {
+      now: 1_210, status: 'waiting',
+      state: registry.getDurableCheckpointState('s14-child'),
+      pendingOperations: child?.pendingOperations ?? [],
+      childRuns: [], interruptCause: 'guard_halt', autoResumeCount: 0,
+      events: [{ type: 'run_interrupted', payload: { cause: 'user_stop' }, recordedAt: 1_210 }],
+    });
+    await registry.terminalDurable('s14-root', {
+      now: 1_300, status: 'completed',
+      event: { type: 'run_completed', payload: {}, recordedAt: 1_300 },
+    });
+
+    await resumeSurvivingParkedApproval({ requestId: 'a14', response: 'allow', now: 2_000, ports: resumePorts('s14') });
+
+    expect((await runs.get('s14-root'))?.status).toBe('completed');
+    expect((await runs.get('s14-child'))?.status).toBe('waiting');
+    expect((await runs.get('s14-child'))?.interruptCause).toBe('guard_halt');
   });
 });
