@@ -1,6 +1,9 @@
 // 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
 // 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import { getModelAuthFailureMarker } from '../model/errorClassifier';
+import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
+import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
@@ -62,4 +65,12 @@ export function releaseBackgroundRun(
   for (const [requestId, ownerTaskId] of permissionOwners) {
     if (ownerTaskId === taskId) permissionOwners.delete(requestId);
   }
+}
+
+export function backgroundRunError(error: unknown): Record<string, unknown> {
+  const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
+  return {
+    error: error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error',
+    ...(failure ? { failure } : {}),
+  };
 }
