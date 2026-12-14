@@ -29,6 +29,8 @@ const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|apple
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
 const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
+// Keep "make" as prose unless a standard target ends the command ("make all", "make clean then report").
+const MAKE_TARGET_PATTERN = /\bmake[ \t]+(?:all|clean|build|test|check|install|uninstall|dist|distclean)(?=\s*(?:$|[.,;:!?])|\s+then\b)/;
 const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
 // Any command, by shape rather than by name: a lowercase ASCII word followed by another
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
@@ -64,7 +66,7 @@ function looksLikeCommandInvocation(request: string): boolean {
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
     || BARE_COMMAND_WORD_PATTERN.test(request)
-    || (ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request) && !CJK_TEXT_PATTERN.test(request))
+    || (!CJK_TEXT_PATTERN.test(request) && (ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request) || MAKE_TARGET_PATTERN.test(request)))
     || EXPLICIT_COMMAND_PATTERN.test(request)
     || looksLikeCommandInvocation(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)

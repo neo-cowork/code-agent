@@ -22,6 +22,7 @@
 //     一处不另起炉灶）。
 // ============================================================================
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { createHash } from 'crypto';
 import type { ChannelMessage } from '../../shared/contract/channel';
 import type {
@@ -246,7 +247,7 @@ function eventLabelsFor(events: readonly ChannelEventRecord[]): Record<string, s
 }
 
 function truncate(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…[truncated]`;
+  return text.length <= maxChars ? text : `${truncateForOutbound(text, maxChars)}…[truncated]`;
 }
 
 /**
