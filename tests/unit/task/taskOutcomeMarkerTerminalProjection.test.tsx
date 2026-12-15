@@ -590,14 +590,31 @@ describe('delegated empty final file receipt', () => {
     '图1 = camera-front.jpg 的正面，放在画面正中间。只生成 1 张。',
   ].join('\n');
 
-  it.each(['plan', 'wrapped', 'input only', 'unrelated image'])('camera %s', async (scenario) => {
+  const labelledRequest = '请生成相机商品展示图，文件名：camera-product-showcase.png。';
+  it.each([
+    ['plan', cameraRequest],
+    ['wrapped', cameraRequest],
+    ['wrapped label', labelledRequest],
+    ['wrapped save', '请生成相机商品展示图，保存为camera-product-showcase.png。'],
+    ['wrapped save to', '请生成相机商品展示图，保存到camera-product-showcase.png。'],
+    ['wrapped ASCII colon', '请生成相机商品展示图，文件名:camera-product-showcase.png。'],
+    ['wrapped explicit over plan', labelledRequest],
+    ['wrapped adjacent label', '请生成相机商品展示图，文件名camera-product-showcase.png。'],
+    ['wrapped source label', '请生成相机商品展示图，输入文件名：camera-front.jpg，保存为camera-product-showcase.png。'],
+    ['input only', cameraRequest],
+    ['unrelated image', cameraRequest],
+    ['label absent', labelledRequest],
+    ['label unrelated', labelledRequest],
+  ])('camera %s', async (scenario, request) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
     const timestamp = Date.now() - 100;
     const name = 'camera-product-showcase.png';
-    const target = scenario === 'input only' ? 'camera-front.jpg' : scenario === 'unrelated image' ? 'draft.png' : name;
+    const target = scenario === 'input only' ? 'camera-front.jpg' : scenario.includes('unrelated') ? 'draft.png' : name;
     const path = join(host.workspace, target);
-    copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
-    const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(cameraPlan, cameraRequest);
+    const absent = scenario === 'label absent';
+    if (!absent) copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
+    const plan = scenario === 'wrapped explicit over plan' ? cameraPlan.replace(name, 'draft.png') : cameraPlan;
+    const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
       { id: 'request', role: 'user', content, timestamp },
       { id: 'call', role: 'assistant', content: '', timestamp,
@@ -608,14 +625,17 @@ describe('delegated empty final file receipt', () => {
         },
       }] },
     ];
-    const delivered = target === name;
+    const delivered = !absent && target === name;
     const projection = await project('', delivered ? 'completed' : 'failed', delivered);
     expect(host.final).toMatchObject({ role: 'assistant', content: '' });
     if (!delivered) {
+      expect(projection.event.data).not.toHaveProperty('requestedWrite');
+      expect(projection.parentChat).toContain('重试');
       expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
       expect(projection.stored.outputRefs).toEqual([]);
       return;
     }
+    expect(projection.row.status).toBe('completed');
     expect(projection.event).toMatchObject({ type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } } });
     expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
     expect(projection.headline).toContain('已完成');
