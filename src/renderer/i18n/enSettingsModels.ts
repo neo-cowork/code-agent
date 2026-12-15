@@ -233,7 +233,7 @@ export const enSettingsModels = {
       bridgedFromBadge: 'from {name}',
       builtinTitle: 'Built-in models',
       defaultBadge: 'Default',
-      defaultHint: 'Click one to set as default; used when the design canvas generates, unless you switch manually in the canvas.',
+      defaultHint: 'Click one to set as default; used when generating on the design canvas.',
       defaultSaved: 'Default generation model saved',
       configureButton: 'Configure',
       loadDefaultsFailed: 'Failed to load generation defaults',

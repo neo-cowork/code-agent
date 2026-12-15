@@ -152,6 +152,59 @@ describe('ConfigService.reloadFromDisk', () => {
   });
 });
 
+describe('ConfigService.reloadFromDisk 严格检查', () => {
+  async function reloadWith(content: unknown) {
+    const dataDir = await createDataDir();
+    const { ConfigService } = await loadConfigServiceForDataDir(dataDir);
+    const service = new ConfigService();
+    await service.initialize();
+    const onExternalEdit = vi.fn();
+    service.onExternalEdit(onExternalEdit);
+    const before = service.getSettings();
+    await writeFile(join(dataDir, 'config.json'), typeof content === 'string' ? content : JSON.stringify(content));
+    const applied = await service.reloadFromDisk();
+    return { applied, before, after: service.getSettings(), onExternalEdit };
+  }
+
+  it('字段类型错：整份不采用，同一份里写对的字段也不生效，并报出字段路径', async () => {
+    const result = await reloadWith({ ui: { theme: 'light', fontSize: 'big' }, permissions: { blockedCommands: 'rm' } });
+    expect(result.applied).toBe(false);
+    expect(result.after).toEqual(result.before);
+    expect(result.onExternalEdit).toHaveBeenCalledExactlyOnceWith(false, [
+      { kind: 'type', path: 'permissions.blockedCommands', expected: 'array', actual: 'string' },
+      { kind: 'type', path: 'ui.fontSize', expected: 'number', actual: 'string' },
+    ]);
+  });
+
+  it('不认识的字段：只提示，其余照常生效；Neo 自己写回的旧字段不提示', async () => {
+    const result = await reloadWith({ generation: {}, maxTokens: 4096, ui: { theme: 'light', tehme: 'dark' } });
+    expect(result.applied).toBe(true);
+    expect(result.after.ui.theme).toBe('light');
+    expect(result.onExternalEdit).toHaveBeenCalledExactlyOnceWith(true, [
+      { kind: 'unknown', path: 'generation' },
+      { kind: 'unknown', path: 'ui.tehme' },
+    ]);
+  });
+
+  it('报告只带字段名和类型，不带值（配置里可能有密钥）', async () => {
+    loggerMock.warn.mockClear();
+    const result = await reloadWith({ models: { providers: { openai: 'sk-secret-value' } } });
+    expect(result.applied).toBe(false);
+    expect(JSON.stringify([result.onExternalEdit.mock.calls, loggerMock.warn.mock.calls])).not.toContain('sk-secret-value');
+  });
+
+  it('Neo 自己保存的完整配置读回来没有任何问题', async () => {
+    const dataDir = await createDataDir();
+    const { ConfigService } = await loadConfigServiceForDataDir(dataDir);
+    const service = new ConfigService();
+    await service.initialize();
+    const onExternalEdit = vi.fn();
+    service.onExternalEdit(onExternalEdit);
+    expect(await service.reloadFromDisk()).toBe(true);
+    expect(onExternalEdit).toHaveBeenCalledExactlyOnceWith(true, []);
+  });
+});
+
 describe('ConfigService config.json watcher', () => {
   it('warns without throwing when the config directory is missing', async () => {
     const dataDir = join(await createDataDir(), 'missing');
