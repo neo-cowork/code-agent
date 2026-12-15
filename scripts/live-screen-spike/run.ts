@@ -1,0 +1,113 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import sharp from 'sharp';
+import { Ledger, estimate } from './ledger';
+import { plan } from './plan';
+import { capture, Recorder, type Step } from './record';
+import { listen } from './ear';
+import { approval, execute, type Context } from './execute';
+
+type Result = { id: string; complete: true; success: boolean; elapsedMs: number; cost: number; steps: Step[] };
+
+function summary(results: Result[], ledger: Ledger) {
+  const steps = results.flatMap(r => r.steps);
+  const segments = [
+    steps.map(s => s.commandReadyAt - s.frameCapturedAt),
+    steps.map(s => s.execEndAt - s.execStartAt),
+    steps.flatMap(s => s.screenSettledAt ? [s.screenSettledAt - s.execEndAt] : []),
+  ];
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const total = sum(segments.flat());
+  const stats = segments.map(values => {
+    if (!values.length) return '-';
+    values.sort((a, b) => a - b);
+    const mid = Math.floor(values.length / 2);
+    const median = (values[mid] + values[Math.floor((values.length - 1) / 2)]) / 2;
+    return median + 'ms/' + (100 * sum(values) / (total || 1)).toFixed(1) + '%';
+  });
+  console.log('runs | completion ms | success | CNY | think median/share | act median/share | wait-for-screen median/share');
+  console.log([results.length, sum(results.map(r => r.elapsedMs)),
+    (100 * results.filter(r => r.success).length / (results.length || 1)).toFixed(1) + '%',
+    sum(results.map(r => r.cost)).toFixed(6), ...stats].join(' | '));
+  console.log('ledger', JSON.stringify(ledger.totals));
+}
+
+const str = { type: 'string' } as const;
+export async function batch(args: string[], deps: { source?: typeof capture; port?: Context['port']; now?: Context['now'] } = {}) {
+  const { values: o } = parseArgs({ args, options: {
+    out: str, 'init-ledger': { type: 'boolean' }, 'cap-cny': str, approve: str, tasks: str, cell: str,
+    'self-check': str, calls: str, recordings: str, 'max-call-s': str, 'audio-replay': str,
+    'qwen-url': str, 'seed-url': str, 'ark-url': str, 'judge-url': str, 'neo-url': str, ear: str, executor: str,
+  } });
+  const policy = o.approve ?? 'deny';
+  if (!['allow-listed', 'deny'].includes(policy)) throw Error('invalid policy');
+  const cells = plan(o);
+  const out = o.out ?? join(homedir(), 'work/out/live-screen-spike');
+  const ledger = new Ledger(out, Number(o['cap-cny'] ?? 0), o['init-ledger']);
+  const results: Result[] = [];
+  try {
+    for (const cell of cells) {
+      const marker = join(out, cell.id + '.json');
+      if (!cell.probe && existsSync(marker)) {
+        const saved = JSON.parse(readFileSync(marker, 'utf8'));
+        if (saved.complete === true && saved.id === cell.id) { results.push(saved); continue; }
+      }
+      const bound = estimate(cell.ear, cell.seconds, cell.video, cell.executor);
+      const before = ledger.totals.combined;
+      const dir = join(out, ledger.reserve(cell.id, bound.realtime + bound.chat));
+      mkdirSync(dir, { mode: 0o700 });
+      const log = (event: object) => appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ at: Date.now(), ...event }) + '\n');
+      const pcm = cell.audio(dir);
+      if (!pcm.length || pcm.length % 2 || pcm.length / 32 >= cell.seconds * 1000) throw Error('invalid prompt PCM');
+      const stop = new AbortController();
+      const signal = stop.signal;
+      const started = Date.now();
+      const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
+      const recorder = new Recorder(dir, deps.source ?? capture, signal);
+      let success = false;
+      try {
+        let frame;
+        if (cell.probe) {
+          const jpeg = await sharp({ create: { width: 854, height: 480, channels: 3, background: 'blue' } }).jpeg().toBuffer();
+          frame = () => ({ at: Date.now(), jpeg });
+        } else if (cell.video) frame = await recorder.start();
+        await listen({
+          ear: cell.ear, endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'], signal, pcm,
+          playedMs: cell.playedMs, probe: !!cell.probe, frame, ledger, bound: bound.realtime, log,
+          execute: async (goal, captured, ready) => {
+            log({ goal, captured, ready });
+            if (cell.executor) await execute({
+              targetApp: cell.targetApp, signal, ledger, steps: recorder.steps, port: deps.port, now: deps.now,
+              permit: approval(policy, cell.targetApp, log), neo: o['neo-url'], ark: o['ark-url'], judge: o['judge-url'],
+            }, cell.executor, goal, captured, ready);
+          },
+        });
+        await recorder.settle();
+        success = true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        const reason = signal.aborted ? 'timeout' :
+          /^(PERMISSION_DENIED|stale_state|no dispatch|Neo incomplete|missing key|frame unconfirmed|target not open)$/.test(message)
+            ? message : 'execution failed';
+        log({ reason });
+        console.log(cell.id, reason);
+      } finally {
+        clearTimeout(timer);
+        stop.abort();
+      }
+      ledger.release();
+      const result: Result = { id: cell.id, complete: true, success, elapsedMs: Date.now() - started,
+        cost: ledger.totals.combined - before, steps: recorder.steps };
+      writeFileSync(join(dir, 'result.json'), JSON.stringify(result));
+      writeFileSync(join(dir, 'pending'), JSON.stringify(result));
+      renameSync(join(dir, 'pending'), marker);
+      results.push(result);
+    }
+    return results;
+  } finally {
+    ledger.close();
+    summary(results, ledger);
+  }
+}
