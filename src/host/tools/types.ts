@@ -31,6 +31,8 @@ export interface ToolContext {
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
   spawnParentRunId?: string;
   questionAgentId?: string;
+  /** Only the pending background question's UI wait, between locked execution phases. */
+  waitForBackgroundAnswer?: <T>(answer: Promise<T>) => Promise<T>;
   questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;

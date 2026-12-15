@@ -200,6 +200,8 @@ export interface ToolContext {
   readonly spawnParentRunId?: string;
   /** Stoppable background helper that owns a question in the parent session. */
   readonly questionAgentId?: string;
+  /** Only the pending background question's UI wait, between locked execution phases. */
+  waitForBackgroundAnswer?: <T>(answer: Promise<T>) => Promise<T>;
   readonly questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   readonly turnId?: string;

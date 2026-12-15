@@ -2,6 +2,7 @@
 // Agent IPC Handlers - agent:* 通道
 // ============================================================================
 
+import { answerOverflow } from '../tools/modules/commandCenter/overflowQueueChoice';
 import { CLOUD_CRON_APPROVAL_RETRY } from '../../shared/constants/cronErrors';
 import { respondToCloudCronApproval } from '../cron/cronApprovalBridge';
 import type { IpcMain } from '../platform';
@@ -88,7 +89,8 @@ async function handleSendMessage(
 ): Promise<void> {
   const appService = getAppService();
   if (!appService) throw new Error('Agent not initialized');
-  await appService.sendMessage(normalizeEnvelope(payload));
+  const envelope = normalizeEnvelope(payload);
+  if (!await answerOverflow(envelope)) await appService.sendMessage(envelope);
 }
 
 async function handleCancel(
@@ -139,7 +141,9 @@ async function handleInterrupt(
 ): Promise<SteerOrQueueOutcome> {
   const appService = getAppService();
   if (!appService) throw new Error('Agent not initialized');
-  return appService.interruptAndContinue(normalizeEnvelope(payload));
+  const envelope = normalizeEnvelope(payload);
+  if (await answerOverflow(envelope)) return { outcome: 'steered' };
+  return appService.interruptAndContinue(envelope);
 }
 
 function normalizePermissionMode(value: unknown): PermissionMode | null {
@@ -161,6 +165,12 @@ type AgentRouteCtx = () => AgentApplicationService | null;
  * 原实现在 try 外解构抛错（IPC reject），现返回 INVALID_ACTION。
  */
 const agentHandlers: RawDomainRouteHandlers<AgentDomainRequest, AgentRouteCtx> = {
+  answerOverflow: async (_, payload) => {
+    const input = payload as (ConversationEnvelope & { cardId?: string }) | undefined;
+    if (!input || typeof input.sessionId !== 'string' || typeof input.content !== 'string'
+      || (input.cardId !== undefined && !input.cardId)) return { success: true, data: false };
+    return { success: true, data: await answerOverflow(input, input.cardId) };
+  },
   send: async (getAppService, payload) => {
     await handleSendMessage(getAppService, payload as string | SendMessagePayload | ConversationEnvelope);
     return { success: true, data: null };
