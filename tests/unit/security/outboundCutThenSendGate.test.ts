@@ -250,14 +250,14 @@ function hitsInFile(
     writes.set(symbol, previous);
   }
 
-  // A property path is the identifier root plus each `.name` / `["name"]` step.
+  // A property path is the identifier root plus each `.name` / `["name"]` / `[0]` step.
   // const aliases fold into that root, so a write through `view` is visible on
   // `request` and a write to `state.inner.prompt` matches the same read.
   // `.content` on an identifier stays in `writes`: a chat request can already
   // hold the message when its content changes. Other fields match only the path read.
-  const stringElementName = (node: ts.ElementAccessExpression): string | undefined => {
+  const literalElementName = (node: ts.ElementAccessExpression): string | undefined => {
     const argument = node.argumentExpression;
-    return argument && ts.isStringLiteral(argument) ? argument.text : undefined;
+    return ts.isStringLiteral(argument) || ts.isNumericLiteral(argument) ? argument.text : undefined;
   };
   const propertyChain = (expr: ts.Expression): { root: ts.Expression; names: string[] } | undefined => {
     const names: string[] = [];
@@ -269,7 +269,7 @@ function hitsInFile(
         continue;
       }
       if (ts.isElementAccessExpression(current)) {
-        const name = stringElementName(current);
+        const name = literalElementName(current);
         if (name === undefined) break;
         names.unshift(name);
         current = current.expression;
@@ -350,11 +350,12 @@ function hitsInFile(
         cuts.set(node, 'outboundArguments');
       }
       const chainAccess = ts.isPropertyAccessExpression(node)
-        || (ts.isElementAccessExpression(node) && stringElementName(node) !== undefined);
+        || (ts.isElementAccessExpression(node) && literalElementName(node) !== undefined);
       if (chainAccess) {
-        // The base is not a read of a shorter path, so a sibling field on that
-        // base is not part of this value.
-        traceArgument(node.expression, false);
+        // A method consumes its receiver (e.g. request.prompt.trim()).
+        // Ordinary field reads still match only the full property path.
+        const isMethod = ts.isCallExpression(node.parent) && node.parent.expression === node;
+        traceArgument(node.expression, isMethod);
         return;
       }
       const symbol = ts.isShorthandPropertyAssignment(node)
@@ -560,6 +561,35 @@ describe('outbound cut-then-send gate', () => {
     expect(hitsInFile(file, source, tasks)).toEqual([
       { file: 'src/host/helperFixture.ts', line: 3, kind: 'outboundArguments' },
       { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a cut through the receiver of a method call', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const request = { prompt: "", note: "" };',
+      'request.note = clip(input);',
+      'request.prompt = clip(input);',
+      'quickTask(request.prompt.trim());',
+      'request.prompt = clip(input);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 4, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('matches numeric property steps without mixing indices, fields or later writes', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const items = [{ prompt: "", note: "" }, { prompt: "" }];',
+      'items[1].prompt = clip(input);',
+      'items[0].note = clip(input);',
+      'items[0].prompt = clip(input);',
+      'quickTask(items[0].prompt);',
+      'items[0].prompt = clip(input);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 5, kind: 'outboundArguments' },
     ]);
   });
 
