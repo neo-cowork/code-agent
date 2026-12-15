@@ -823,7 +823,7 @@ describe('foreground narrowing gate', () => {
     expect(action).toBe('break');
     expect(getSessionCommandCenter().list(ctx.sessionId)).toHaveLength(0);
     expect(deps.injected.join('\n')).toContain('requested method');
-    expect(deps.injected.join('\n')).toContain(BACKGROUND_HANDOFF_SENTENCE);
+    expect(deps.injected.join('\n')).toContain('After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.');
     expect(assistantTexts(ctx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
     expect(logState.warn.mock.calls.map(([line]) => line)).toContain('Foreground denial handoff failed');
     expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);

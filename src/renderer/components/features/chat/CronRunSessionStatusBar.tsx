@@ -13,6 +13,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import type { ResolvedParkedApprovalReceipt, RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { getLatestExecutionStatus } from '../cron/types';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import type { PermissionResponse } from '@shared/contract/permission';
@@ -309,7 +311,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         {status.approval.command !== undefined && expandedApprovalId === status.approval.id && (
           <pre
             id={`cron-command-${status.approval.id}`}
-            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-secondary p-2 text-xs text-zinc-300"
+            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-subtle p-2 text-xs text-zinc-300"
             data-testid="cron-run-command"
           >{status.approval.command}</pre>
         )}
@@ -372,16 +374,21 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   }
 
   if (status?.kind === 'finished') {
+    // Execution has stopped polling, but the task may still be incomplete.
+    const verdict = !isWake && execution?.status === 'completed' && execution.runsOn !== 'cloud'
+      && isIncompleteCronResult(execution.result)
+      ? getLatestExecutionStatus(execution, t.cronCenter)
+      : null;
     return (<>
       <div
         className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
         role="status"
         data-testid="cron-run-status"
-        data-state="finished"
+        data-state={verdict ? 'incomplete' : 'finished'}
       >
-        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-success" aria-hidden="true" />
+        <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${verdict ? 'bg-mark-warning' : 'bg-mark-success'}`} aria-hidden="true" />
         <span data-testid="cron-run-status-text">
-          {copy.finished.replace('{duration}', composeElapsed(splitElapsedParts(status.durationMs), {
+          {verdict?.label ?? copy.finished.replace('{duration}', composeElapsed(splitElapsedParts(status.durationMs), {
             hm: copy.elapsedHm,
             ms: copy.elapsedMs,
             s: copy.elapsedS,

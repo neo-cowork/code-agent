@@ -6,7 +6,7 @@
 // （触发 AGENT_CANCEL 收线）、终态行给 Clear（触发宿主 dismiss）。这里钉 UI 接线：
 //   1. running 行只有 Stop、终态行只有 Clear，且是切前台按钮的兄弟节点（不嵌套 button）；
 //   2. 点击 Stop/Clear 走 store 的对应 action（channel/payload 契约在 store 测试钉）；
-//   3. 收起胶囊只数 running 行：全终态不转 spinner、改报「已结束」条数。
+//   3. 收起时统计全部任务和失败数：全终态不转 spinner、改报「已结束」条数。
 // 通知恰好一次与终态常驻的宿主契约在 tests/unit/session/backgroundTaskManager.test.ts。
 
 import React from 'react';
@@ -38,7 +38,9 @@ function renderPanelWith(tasks: BackgroundSessionInfo[]) {
     stopBackgroundSession: stopSpy,
     dismissBackgroundSession: dismissSpy,
   } as never);
-  return render(<BackgroundSessionPanel />);
+  const view = render(<BackgroundSessionPanel />);
+  fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
+  return view;
 }
 
 beforeEach(() => {
@@ -97,18 +99,25 @@ describe('行级 Stop/Clear 接线', () => {
   });
 });
 
-describe('收起胶囊只数 running 行', () => {
+describe('收起时统计全部任务和失败数', () => {
   function collapse() {
     fireEvent.click(screen.getByRole('button', { name: '收起后台任务面板' }));
     return screen.getByTestId('background-session-panel-collapsed');
   }
 
-  it('1 running + 1 终态：报「1 个后台任务」，spinner 转着', () => {
+  it('1 running + 1 终态：报「2 个后台任务」，spinner 转着', () => {
     renderPanelWith([
       backgroundTask({ sessionId: 's1' }),
       backgroundTask({ sessionId: 's2', status: 'completed', completionMessage: BACKGROUND_TASK_CANCELLED }),
     ]);
 
+    const pill = collapse();
+    expect(pill.textContent).toBe('2 个后台任务');
+    expect(pill.querySelector('.animate-spin')).not.toBeNull();
+  });
+
+  it('单个运行任务', () => {
+    renderPanelWith([backgroundTask({})]);
     const pill = collapse();
     expect(pill.textContent).toBe('1 个后台任务');
     expect(pill.querySelector('.animate-spin')).not.toBeNull();
@@ -120,6 +129,13 @@ describe('收起胶囊只数 running 行', () => {
       backgroundTask({ sessionId: 's2', status: 'failed' }),
     ]);
 
+    const pill = collapse();
+    expect(pill.textContent).toBe('2 个已结束后台任务 · 1 个失败');
+    expect(pill.querySelector('.animate-spin')).toBeNull();
+  });
+
+  it('全结束且没有失败', () => {
+    renderPanelWith([backgroundTask({ status: 'completed' }), backgroundTask({ sessionId: 's2', status: 'completed' })]);
     const pill = collapse();
     expect(pill.textContent).toBe('2 个已结束后台任务');
     expect(pill.querySelector('.animate-spin')).toBeNull();

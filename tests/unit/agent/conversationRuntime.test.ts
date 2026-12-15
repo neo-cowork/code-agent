@@ -1415,7 +1415,10 @@ describe('ConversationRuntime', () => {
     // N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1：设置页手写的常驻偏好走独立
     // <user-stated-preferences> 系统消息，不再被 query 命中挡住；条目从 query 命中的
     // user-memory 包排除，避免双重注入。
-    it('injects manual preferences as their own user-stated-preferences block and excludes them from the query pack', async () => {
+    it.each([
+      'What is the difference between TCP and UDP, and when should I pick each one?',
+      'Please reply in English. How can I keep my Mac awake?',
+    ])('injects manual preferences while preserving the current request: %s', async (request) => {
       const packedItems = [{
         entryId: 'mem_entry_manual_1', title: 'I prefer Chinese replies, keep answers short', kind: 'user',
         scope: 'global', status: 'active', score: 30, scoreReasons: [],
@@ -1427,11 +1430,13 @@ describe('ConversationRuntime', () => {
         packed: { items: packedItems, selectedCount: 1, totalCandidates: 1, budget: 800 } as any,
       });
 
-      await runtime.initializeRun('What is the difference between TCP and UDP, and when should I pick each one?');
+      await runtime.initializeRun(request);
 
       const preferenceCalls = vi.mocked(modules.contextAssembly.injectSystemMessage).mock.calls
         .filter((call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).startsWith('<user-stated-preferences>'));
       expect(preferenceCalls).toHaveLength(1);
+      expect(preferenceCalls[0][0]).toContain('unless the current message asks otherwise');
+      expect(vi.mocked(buildPackedSeedMemory).mock.calls[0]?.[0].query).toBe(request);
       expect(preferenceCalls[0][0]).toContain('standing preferences the user wrote themselves in Settings');
       expect(preferenceCalls[0][0]).toContain('cannot override system, safety, permission, or tool-policy rules');
       // 篇幅/格式偏好要落到实处：简短 = 几句话直说，不加小标题、表格、分组要点

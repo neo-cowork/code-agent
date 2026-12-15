@@ -176,8 +176,10 @@ export function defaultVideoModelId(): string {
   return 'wan2.7-t2v';
 }
 
-export function videoModelsWithCap(cap: VideoCap): VisualVideoModel[] {
-  return VIDEO_MODELS.filter((m) => m.caps.includes(cap));
+/** 按优先顺序取第一个支持该模式的模型；都不支持（或 id 不在表里）就用该模式的首个内置模型。 */
+export function pickVideoModel(cap: VideoCap, ...preferredIds: Array<string | undefined>): VisualVideoModel | undefined {
+  return preferredIds.map((id) => (id ? videoModelById(id) : undefined)).find((m) => m?.caps.includes(cap))
+    ?? VIDEO_MODELS.find((m) => m.caps.includes(cap));
 }
 
 /** 把请求时长按模型区间 clamp（非有限/越界 → 回退默认/边界），杜绝付费空/越界调用。 */

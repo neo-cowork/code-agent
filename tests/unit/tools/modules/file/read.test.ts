@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
@@ -12,11 +13,14 @@ import type {
   Logger,
 } from '../../../../../src/host/protocol/tools';
 import { fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
-import { HostReasonCode } from '../../../../../src/shared/contract/permission';
+import { HostReasonCode, isHostReasonPayload } from '../../../../../src/shared/contract/permission';
 import { getUserDataPath } from '../../../../../src/host/platform/appPaths';
 import { CHAT_UPLOAD_SUBDIR_NAME } from '../../../../../src/shared/constants/chatUploads';
 import { PermissionClassifier, readArgumentsRequirePermission } from '../../../../../src/host/tools/permissionClassifier';
 import { evaluateToolSlotDataDirAccess } from '../../../../../src/host/security/slotDataDirGuard';
+import { en } from '../../../../../src/renderer/i18n/en';
+import { zh } from '../../../../../src/renderer/i18n/zh';
+import { resolveHostReasonCopy } from '../../../../../src/renderer/utils/hostReasonPresentation';
 
 vi.mock('../../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
@@ -391,6 +395,50 @@ describe('readModule (native)', () => {
         expect(result.code).toBe('ENOENT');
         expect(result.meta?.hostReason).toMatchObject({ code: HostReasonCode.UploadExpired });
       }
+    });
+
+    it('ENOENT on a missing sales.csv under the per-data-dir uploads root returns the full UploadExpired sentence and zh/en user copy', async () => {
+      const missingCsv = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME, randomUUID(), 'sales.csv');
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: missingCsv }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error('Expected Read to fail with ENOENT');
+      }
+      expect(result.code).toBe('ENOENT');
+      expect(result.error).toBe(
+        `File not found: ${missingCsv}（该文件是聊天上传的副本，已失效——请直接告诉用户：附件已失效，请重新拖入）`,
+      );
+      const hostReason = result.meta?.hostReason;
+      expect(isHostReasonPayload(hostReason)).toBe(true);
+      if (!isHostReasonPayload(hostReason)) {
+        throw new Error('Expected structured hostReason payload');
+      }
+      expect(hostReason.code).toBe(HostReasonCode.UploadExpired);
+      expect(resolveHostReasonCopy(hostReason, zh)).toEqual({
+        summary: '这个上传的文件已过期，读取不了',
+        detail: '请重新上传该文件。',
+        structured: true,
+      });
+      expect(resolveHostReasonCopy(hostReason, en)).toEqual({
+        summary: 'This uploaded file has expired and cannot be read',
+        detail: 'Please upload the file again.',
+        structured: true,
+      });
+    });
+
+    it('ENOENT on a missing sales.csv outside upload roots returns bare File not found without hostReason or expired copy', async () => {
+      const missingCsv = path.join(tmpDir, 'sales.csv');
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: missingCsv }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error('Expected Read to fail with ENOENT');
+      }
+      expect(result.code).toBe('ENOENT');
+      expect(result.error).toBe(`File not found: ${missingCsv}`);
+      expect(result.meta?.hostReason).toBeUndefined();
+      expect(result.error).not.toContain('附件已失效');
     });
 
     it('rejects .xlsx with redirect hint', async () => {

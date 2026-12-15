@@ -42,6 +42,27 @@ describe('handleScreenshot whitelist', () => {
     vi.unstubAllEnvs();
   });
 
+  it('serves a physical task screenshot under a symlinked home', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'shot-home-'));
+    try {
+      const home = path.join(base, 'alias');
+      const target = path.join(base, 'real');
+      const file = path.join(target, 'Neo', 'Task_1011_fetch', 'page.png');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'png');
+      fs.symlinkSync(target, home, 'junction');
+      vi.stubEnv('CODE_AGENT_HOME', home);
+      vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(target, '.code-agent'));
+      const pipe = vi.fn();
+      vi.spyOn(fs, 'createReadStream').mockReturnValue({ pipe } as unknown as fs.ReadStream);
+      const res = mockRes();
+      handleScreenshot(mockReq(fs.realpathSync(file)), res);
+      expect(pipe).toHaveBeenCalledWith(res);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('serves browser screenshots from the runtime userData/screenshots dir', () => {
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);
     const pipe = vi.fn();

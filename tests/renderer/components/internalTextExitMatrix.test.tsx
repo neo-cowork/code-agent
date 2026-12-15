@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { detectInternalTextLeaks } from '../../../src/shared/internalTextLeakDetect';
@@ -140,6 +140,7 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
       completionMessage: projectTools.map(({ filePath }) => filePath).join(' · '),
     }] });
     const { container } = render(<BackgroundSessionPanel />);
+    fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
     assertProjectTargets(container);
   });
 
@@ -249,6 +250,7 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     useSessionStore.setState({ backgroundSessions: [{ sessionId: 'export', title: 'Table export', status: 'completed', startedAt: 1, backgroundedAt: 2,
       completionMessage: '[completed] id=bg_42 · result was recorded · read_file' }] });
     const { container } = render(<BackgroundSessionPanel />);
+    fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
     assertClean('background-panel', visibleChrome(container), language);
   });
   it('7 system-inserted reply and wake/event control text', () => {

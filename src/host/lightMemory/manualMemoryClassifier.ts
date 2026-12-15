@@ -1,3 +1,4 @@
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { memoryTask } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
@@ -26,7 +27,7 @@ Reply with ONE strict JSON object and nothing else:
 function clip(text: string, max: number): string {
   // Escape angle brackets so entry text cannot close the data tags it is quoted in.
   const t = text.trim().replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return t.length > max ? `${t.slice(0, max)}…` : t;
+  return t.length > max ? `${truncateForOutbound(t, max)}…` : t;
 }
 
 export async function listActiveManualEntries(): Promise<LightMemoryFile[]> {

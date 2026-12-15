@@ -1,3 +1,4 @@
+import { renderDataDir } from '../config/renderDataDir';
 import type {
   MemoryChangeJournalContext,
   MemoryEntry,
@@ -59,7 +60,7 @@ export async function createManualMemoryEntry(
   const file = await writeEntryToLightMemory(activeEntry);
   const mirrored: MemoryEntry = {
     ...activeEntry,
-    source: { ...activeEntry.source, filePath: file.filename, label: `~/.code-agent/memory/${file.filename}` },
+    source: { ...activeEntry.source, filePath: file.filename, label: renderDataDir(`~/.code-agent/memory/${file.filename}`) },
     updatedAt: Date.parse(file.updatedAt) || activeEntry.updatedAt,
   };
   createMemoryMirrorRecord(db, mirrored, { journal });

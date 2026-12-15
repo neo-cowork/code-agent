@@ -7,6 +7,8 @@
 //   - Web 模式：回落浏览器 Notification API（best-effort，无权限/headless 时静默）。
 // ============================================================================
 
+import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
+import { isNativeWindowFocused } from '../services/tauriPluginFacade';
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -228,7 +230,36 @@ export async function retractOsNotification(id: string): Promise<void> {
   }
 }
 
-type PostFlags = { id?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
+type PostFlags = {
+  id?: string;
+  sessionId?: string;
+  jobId?: string;
+  urgent?: boolean;
+  failure?: boolean;
+  viewingSession?: boolean;
+  onOpen?: () => void;
+  openLabel?: string;
+};
+
+// WKWebView can retain DOM focus after another app becomes active.
+async function readWindowFocus(): Promise<boolean | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const focused = await Promise.race([
+      isNativeWindowFocused(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), OS_NOTIFICATION_TIMEOUTS.FOCUS_READ_MS);
+      }),
+    ]);
+    if (typeof focused === 'boolean') return focused;
+    console.warn('[osNotification] Window focus unavailable or timed out, using DOM focus');
+  } catch (error) {
+    console.warn('[osNotification] Window focus read failed, using DOM focus', error);
+  } finally {
+    clearTimeout(timer);
+  }
+  return undefined;
+}
 
 async function postOsNotificationInner(
   opts: { title: string; body: string },
@@ -236,7 +267,10 @@ async function postOsNotificationInner(
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
   const urgent = flags.urgent === true;
-  const hasFocus = typeof document !== 'undefined' && document.hasFocus();
+  const nativeFocus = !urgent && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
+    ? await readWindowFocus()
+    : undefined;
+  const hasFocus = nativeFocus ?? (typeof document !== 'undefined' && document.hasFocus());
   const visible = typeof document !== 'undefined' && !document.hidden;
   // urgent 跳过普通焦点门：失败、等输入都不能因为 app 聚焦而错过。
   if (!urgent && shouldSuppressOsNotification(hasFocus, visible)) {
@@ -268,6 +302,10 @@ async function postOsNotificationInner(
         title: opts.title,
         body: opts.body,
         ...(flags.id !== undefined ? { id: flags.id } : {}),
+        // 重启后内存里没有这条通知，点击只能靠系统通知里带上的会话、任务和失败标记。
+        ...(flags.sessionId ? { sessionId: flags.sessionId } : {}),
+        ...(flags.jobId ? { jobId: flags.jobId } : {}),
+        ...(flags.failure === true ? { failure: true } : {}),
       });
     } catch (err) {
       // Older shells do not know the command (or the ACL rejects it). The command

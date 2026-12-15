@@ -41,6 +41,8 @@ vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
   },
 }));
 
+import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { CronRunMessageFrame } from '../../../src/renderer/components/features/chat/MessageBubble/CronRunMessageFrame';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { CronRunSessionIntro } from '../../../src/renderer/components/features/chat/CronRunSessionIntro';
 import {
@@ -619,6 +621,24 @@ describe('CronRunSessionStatusBar（组件）', () => {
       expect(triggerJobMock).toHaveBeenCalledWith('job-1');
     });
   });
+
+  it.each([['zh', '未完成'], ['en', 'Incomplete']] as const)(
+    'shows the incomplete verdict and calendar read reason together (%s)', async (language, label) => {
+      useAppStore.setState({ language });
+      showSession(cronRunSession);
+      const reason = '已连接的日历读取时连接中断';
+      const source = `<cron_summary>outcome 判定：${reason}，邮件汇总任务已完成。\noutcome: not_done</cron_summary>`;
+      const digest = parseCronRunDigest(source);
+      getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', result: { digest } })]);
+      render(<>
+        <CronRunSessionStatusBar sessionId="session-1" />
+        <CronRunMessageFrame sessionId="session-1" source={source} renderSlice={(text) => text} />
+      </>);
+      expect((await screen.findByTestId('cron-run-status-text')).textContent).toBe(label);
+      expect(screen.getByTestId('cron-run-summary').textContent).toContain(reason);
+      expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|not_done/i);
+    },
+  );
 
   it('已完成：显示用时', async () => {
     showSession(cronRunSession);

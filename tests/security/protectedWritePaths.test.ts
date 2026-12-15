@@ -94,6 +94,8 @@ describe('PROTECTED_WRITE_PATHS fuse', () => {
       path.join(workspace, '.code-agent', 'mcp.json'),
       path.join(dataDir, 'permissions.json'),
       path.join(dataDir, 'mcp.json'),
+      // 设置真源：放行规则热重载生效，权限档下次启动生效
+      path.join(dataDir, 'config.json'),
     ];
   }
 

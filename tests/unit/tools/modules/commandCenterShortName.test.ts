@@ -1,3 +1,4 @@
+import { BACKGROUND_HANDOFF_GUIDANCE, BACKGROUND_HANDOFF_REPLY } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -66,9 +67,20 @@ describe('session command center short_name normalization', () => {
 
   it('documents the same 2-4 character contract accepted by normalization', () => {
     const description = delegateTaskSchema.inputSchema.properties?.short_name?.description;
-    expect(description).toContain('2-4 个字符');
-    expect(description).toContain('中文或英文');
-    expect(description).toContain('归一化');
+    expect(description).toContain('2-4 CJK characters');
+    expect(description).toContain('1-2 whole English words');
+    expect(description).toContain('no abbreviations');
+    expect(description).toContain('Longer input is normalized');
+    expect(description).toContain('language of the user’s latest message');
+    expect(delegateTaskSchema.inputSchema.properties?.title?.description).toContain('language of the user’s latest message');
+  });
+
+  it('keeps the assembled delegation and hand-off instructions free of CJK examples', () => {
+    expect(BACKGROUND_HANDOFF_REPLY).toContain('language of the user’s latest message');
+    for (const text of [delegateTaskSchema.description, BACKGROUND_HANDOFF_REPLY, BACKGROUND_HANDOFF_GUIDANCE]) {
+      expect(text).toContain(BACKGROUND_HANDOFF_REPLY);
+      expect(text).not.toMatch(/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Hangul}]/u);
+    }
   });
 });
 

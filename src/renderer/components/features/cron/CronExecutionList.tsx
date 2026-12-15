@@ -13,6 +13,7 @@ import {
   getLatestExecutionStatus,
   isPermissionDeniedExecution,
 } from './types';
+import { cronFailureSentence } from './cronFailureNotice';
 import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -106,13 +107,15 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
               && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
               ? readCronDigestReason((execution.result as { digest?: unknown }).digest)
               : undefined;
-            const trustClassified = execution.status === 'failed' && execution.error
+            const classified = execution.status === 'failed' && execution.error
               ? classifyCronFailure(execution.error)
               : undefined;
-            const trustFailureReason = trustClassified?.kind === 'project_trust'
-              ? cronProjectTrustFailureReason(language, trustClassified.trustKind, trustClassified.folderName)
-              : undefined;
-            const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason ?? trustFailureReason;
+            const failureReason = classified?.kind === 'project_trust'
+              ? cronProjectTrustFailureReason(language, classified.trustKind, classified.folderName)
+              : classified?.kind === 'cloud_not_configured' || classified?.kind === 'cloud_unavailable'
+                ? cronFailureSentence(classified.kind, classified, cc, language)
+                : undefined;
+            const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason ?? failureReason;
             const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
             const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId), t);
             const isSelected = execution.id === selectedExecutionId;
@@ -177,7 +180,7 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                     {/* 原因不进状态格：状态列保持徽章宽度，句子横跨整行，避免折成多行把表头挤竖。 */}
                     <td
                       colSpan={columnCount}
-                      className={`px-2 pb-2 text-xs ${trustFailureReason ? 'text-badge-danger' : 'text-zinc-500'}`}
+                      className={`px-2 pb-2 text-xs ${failureReason ? 'text-badge-danger' : 'text-zinc-500'}`}
                       data-testid={deniedSentence ? 'cron-execution-permission-denied-reason'
                         : wakeSkipText ? 'cron-wake-skip-reason'
                           : incompleteReason ? 'cron-execution-incomplete-reason'

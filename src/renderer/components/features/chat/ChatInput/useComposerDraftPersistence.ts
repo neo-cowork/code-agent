@@ -16,12 +16,18 @@ import {
   hasComposerDraftContent,
   readComposerDraftEntry,
   removeComposerDraft,
+  writeComposerDraft,
   type ComposerDraftEntry,
   type ComposerDraftSendOutcome,
   type ComposerDraftWriter,
 } from './composerDraftStore';
 
 const EMPTY_ATTACHMENTS: MessageAttachment[] = [];
+
+interface DraftRefill {
+  text: string;
+  attachmentIds: string[];
+}
 
 interface ComposerDraftNotice {
   text: string;
@@ -39,7 +45,7 @@ interface ComposerDraftPersistence {
    * Flushes the current draft and marks the send in flight so the empty box
    * does not delete the stored draft.
    */
-  noteOptimisticClear: () => void;
+  noteOptimisticClear: (refillText?: string | null) => void;
   /** Delete the stored draft only for 'success'. Failure and timeout keep it. */
   noteSendSettled: (outcome: ComposerDraftSendOutcome) => void;
   /**
@@ -88,15 +94,19 @@ export function useComposerDraftPersistence(args: {
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const sendInFlightRef = useRef(false);
-  // Key of the session that started the send. The settle can land after a
-  // session switch, so it must not read whatever key is current by then.
+  // Rollback can add a command prefix or include attachments omitted by storage.
+  const expectedRefillRef = useRef<DraftRefill | null>(null);
+  // A send can settle after a session switch.
   const sendKeyRef = useRef<string | null>(null);
   const ignoreNextEmptyRef = useRef(true);
   const wasSuspendedRef = useRef(false);
   const writerRef = useRef<ComposerDraftWriter | null>(null);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [stored, setStored] = useState<ComposerDraftEntry | null>(() => readComposerDraftEntry(key));
-  const unclaimedStoredRef = useRef<boolean>(
+  // Keep the original across any number of replacement commits until the box is cleared.
+  const unclaimedSnapshotRef = useRef<ComposerDraftEntry | null>(null);
+  // A failed send also protects an empty box, but rollback refills an already claimed draft.
+  const unclaimedStoredRef = useRef<boolean | DraftRefill>(
     stored !== null && !hasComposerDraftContent(value, attachments),
   );
 
@@ -132,7 +142,7 @@ export function useComposerDraftPersistence(args: {
           valueRef.current,
           () => sendInFlightRef.current,
           attachmentsRef.current,
-          () => unclaimedStoredRef.current,
+          () => Boolean(unclaimedStoredRef.current),
         );
         markComposerDraftRoundtrip(unmountKey);
       }
@@ -154,10 +164,16 @@ export function useComposerDraftPersistence(args: {
   useEffect(() => {
     const writer = writerRef.current;
     if (!writer) return;
+    if (prevKeyRef.current !== key) unclaimedSnapshotRef.current = null;
     if (suspend) {
       // The box now shows a queued message. Flush the idle draft that was already
       // scheduled, and don't replace it with the queued body.
-      if (!wasSuspendedRef.current) writer.flushPending();
+      if (!wasSuspendedRef.current) {
+        writer.flushPending();
+        // The committed idle draft is now the one the notice will offer after editing.
+        // Keep an in-memory fallback only if the storage write failed.
+        if (!unclaimedStoredRef.current) unclaimedSnapshotRef.current = null;
+      }
       wasSuspendedRef.current = true;
       if (prevKeyRef.current !== key) {
         prevKeyRef.current = key;
@@ -188,7 +204,7 @@ export function useComposerDraftPersistence(args: {
           valueRef.current,
           () => false,
           attachmentsRef.current,
-          () => unclaimedStoredRef.current,
+          () => Boolean(unclaimedStoredRef.current),
         );
       } else {
         writer.flushPending();
@@ -208,22 +224,47 @@ export function useComposerDraftPersistence(args: {
       return;
     }
     ignoreNextEmptyRef.current = false;
+    const snapshot = unclaimedSnapshotRef.current;
+    if (isEmpty && snapshot && !sendInFlightRef.current) {
+      writer.cancel();
+      const restored = writeComposerDraft(key, snapshot.text, snapshot.attachments, localStorage, snapshot.dropped);
+      // If storage refuses the write, keep the notice actionable in this mount.
+      if (restored) unclaimedSnapshotRef.current = null;
+      unclaimedStoredRef.current = true;
+      setStored(restored ?? snapshot);
+      return;
+    }
     if (isEmpty && unclaimedStoredRef.current) {
       // Stored draft is still unclaimed in the notice bar: dropping stray input
       // back to empty cancels any uncommitted write instead of wiping storage.
       writer.cancel();
       return;
     }
+    if (!isEmpty && unclaimedStoredRef.current && !snapshot) {
+      const refill = unclaimedStoredRef.current;
+      if (refill !== true && refill.text === value
+        && refill.attachmentIds.length === attachments.length
+        && refill.attachmentIds.every((id, index) => id === attachments[index].id)) {
+        unclaimedStoredRef.current = false;
+      } else {
+        unclaimedSnapshotRef.current = readComposerDraftEntry(key);
+      }
+    }
     writer.schedule(
       key,
       value,
       () => sendInFlightRef.current,
       attachments,
-      () => unclaimedStoredRef.current,
+      () => Boolean(unclaimedStoredRef.current),
     );
   }, [attachments, key, suspend, value]);
 
-  const noteOptimisticClear = useCallback(() => {
+  const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current) => {
+    expectedRefillRef.current = refillText === null ? null : {
+      text: refillText,
+      attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
+    };
+    unclaimedSnapshotRef.current = null;
     sendInFlightRef.current = true;
     setSendInFlight(true);
     sendKeyRef.current = keyRef.current;
@@ -233,7 +274,7 @@ export function useComposerDraftPersistence(args: {
       valueRef.current,
       () => true,
       attachmentsRef.current,
-      () => unclaimedStoredRef.current,
+      () => Boolean(unclaimedStoredRef.current),
     );
   }, []);
 
@@ -242,6 +283,8 @@ export function useComposerDraftPersistence(args: {
     setSendInFlight(false);
     const sendKey = sendKeyRef.current;
     sendKeyRef.current = null;
+    const refill = expectedRefillRef.current;
+    expectedRefillRef.current = null;
     // Cancel the empty-box schedule captured during the optimistic clear so it
     // cannot remove the draft once the in-flight flag drops.
     writerRef.current?.cancel();
@@ -251,7 +294,7 @@ export function useComposerDraftPersistence(args: {
         && readComposerDraftEntry(keyRef.current) !== null
         && !hasComposerDraftContent(valueRef.current, attachmentsRef.current)
       ) {
-        unclaimedStoredRef.current = true;
+        unclaimedStoredRef.current = refill ?? true;
       }
       return;
     }
@@ -259,6 +302,7 @@ export function useComposerDraftPersistence(args: {
     // mid-send, the current session's stored draft and notice stay untouched.
     removeComposerDraft(sendKey);
     if (sendKey === keyRef.current) {
+      unclaimedSnapshotRef.current = null;
       unclaimedStoredRef.current = false;
       setStored(null);
     }
@@ -290,11 +334,12 @@ export function useComposerDraftPersistence(args: {
   }, [noteOptimisticClear, noteSendSettled]);
 
   const putBack = useCallback(() => {
-    const entry = readComposerDraftEntry(keyRef.current);
+    const entry = unclaimedSnapshotRef.current ?? readComposerDraftEntry(keyRef.current);
     if (!entry) return;
     const hasText = Boolean(entry.text.trim());
     const hasAttachments = entry.attachments.length > 0;
     if (!hasText && (!hasAttachments || !setAttachments)) return;
+    unclaimedSnapshotRef.current = null;
     unclaimedStoredRef.current = false;
     if (hasText) {
       setValue(entry.text);
@@ -311,6 +356,7 @@ export function useComposerDraftPersistence(args: {
   }, [setAttachments, setValue]);
 
   const discard = useCallback(() => {
+    unclaimedSnapshotRef.current = null;
     unclaimedStoredRef.current = false;
     writerRef.current?.cancel();
     removeComposerDraft(keyRef.current);

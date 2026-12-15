@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
 }));
 
 const ipc = vi.hoisted(() => ({
+  on: () => () => undefined,
   invoke: vi.fn(),
 }));
 

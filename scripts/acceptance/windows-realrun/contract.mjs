@@ -9,6 +9,7 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 export const SPEC_PATH = path.join(moduleDir, 'scenario-spec.json');
 export const SCENARIO_SPEC = JSON.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
 
+const AUTH_TITLES = new Set(['注册', '登录', 'Sign up', 'Sign in']);
 const PNG_MAGIC_HEX = '89504e470d0a1a0a';
 const PNG_END_HEX = '0000000049454e44ae426082';
 const MIN_FULLSCREEN_WIDTH = 800;
@@ -150,6 +151,8 @@ async function validateStepContract(stepSpec, stepActual, snapshots, evidenceDir
     errors.push(`${prefix}: screenshotDimensions do not match decoded PNG`);
   }
 
+  const nativeWindow = stepActual.nativeWindow;
+  const windows = nativeWindow?.observedWindows;
   const dom = stepActual.dom;
   if (!dom || typeof dom !== 'object') {
     errors.push(`${prefix}: missing observed dom assertion payload`);
@@ -179,6 +182,17 @@ async function validateStepContract(stepSpec, stepActual, snapshots, evidenceDir
     if (dom.inputFocused !== true) {
       errors.push(`${prefix}: dom.inputFocused must be true`);
     }
+    if (dom.findBarCenterHitsInput !== true) {
+      errors.push(`${prefix}: dom.findBarCenterHitsInput must be true`);
+    }
+    if (dom.otherDialogCount !== 0) {
+      errors.push(`${prefix}: dom.otherDialogCount must be 0`);
+    }
+    for (const win of Array.isArray(windows) ? windows : []) {
+      if (AUTH_TITLES.has(win?.name)) {
+        errors.push(`${prefix}: auth dialog "${win.name}" still open`);
+      }
+    }
     if (dom.searchQuery !== SCENARIO_SPEC.seededConversation.knownPhrase) {
       errors.push(`${prefix}: dom.searchQuery must match "${SCENARIO_SPEC.seededConversation.knownPhrase}"`);
     }
@@ -193,8 +207,6 @@ async function validateStepContract(stepSpec, stepActual, snapshots, evidenceDir
     errors.push(`${prefix}: accelerator requires the launched Neo window in the foreground`);
   }
 
-  const nativeWindow = stepActual.nativeWindow;
-  const windows = nativeWindow?.observedWindows;
   if (nativeWindow?.printDialogDetected !== false) {
     errors.push(`${prefix}: nativeWindow.printDialogDetected must be false`);
   }
