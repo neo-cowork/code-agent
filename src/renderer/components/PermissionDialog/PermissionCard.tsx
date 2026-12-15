@@ -16,7 +16,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { usePermissionStore, type PermissionRequestForMemory } from '../../stores/permissionStore';
 import { DecisionCard, isEditableTarget, type DecisionCardViewMode, type DecisionOption } from '../DecisionCard';
 import { Button } from '../primitives/Button';
-import { RequestDetails } from './RequestDetails';
+import { MediaPriceNotice, RequestDetails } from './RequestDetails';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
 import type { PermissionRequest, ApprovalLevel } from './types';
@@ -653,6 +653,8 @@ export function PermissionCard({
       quietFace={quietFace}
       faceContent={<>
         <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
+        {/* 价格放卡面：折叠时也要看得到张数和总价，再决定批不批 */}
+        <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
