@@ -102,6 +102,8 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'feishuMinutesSearch',
     'feishuMinutesRead',
     'meetingRecords',
+    'viewSettings',
+    'changeSetting',
   ]).optional(),
   targetContext: z.object({
     kind: z.enum(['app', 'browser', 'mcp_server', 'file', 'memory']).optional(),

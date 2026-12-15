@@ -646,7 +646,11 @@ fn windows_process_is_alive(pid: u32) -> bool {
 /// 调用，不是批量扫描。pid 不存在/查询失败返回 None。
 #[cfg(target_os = "windows")]
 fn windows_process_command_line(pid: u32) -> Option<String> {
-    let script = format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine");
+    let script = format!(
+        "{}$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; \
+         if ($p.CommandLine) {{ $writer.WriteLine($p.CommandLine) }}",
+        resident_host_windows::WINDOWS_PROBE_PREFIX
+    );
     let output = windows_command_no_window("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()

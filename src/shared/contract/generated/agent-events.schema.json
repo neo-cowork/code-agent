@@ -628,7 +628,9 @@
             "tmeetRecordRead",
             "feishuMinutesSearch",
             "feishuMinutesRead",
-            "meetingRecords"
+            "meetingRecords",
+            "viewSettings",
+            "changeSetting"
           ]
         },
         "targetContext": {
