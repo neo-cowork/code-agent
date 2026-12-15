@@ -86,7 +86,7 @@ exports[`preserves existing English permission strings outside the sandbox 1`] =
       "description": "Creates or edits files in the work folder and runs read-only commands without asking. Asks before writing elsewhere, running commands that change things, or network actions. Best for everyday work.",
       "operationScope": "Work-folder edits and read-only commands run without asking; other writes / commands / network ask first",
       "riskLabel": "Low risk",
-      "title": "Ask every time",
+      "title": "Ask outside folder",
     },
     "readOnly": {
       "description": "Reads, listing, search, and read-only web access pass through; every write, command execution, and mutating network call asks, allowlists included (environments without a confirmation UI deny instead).",
