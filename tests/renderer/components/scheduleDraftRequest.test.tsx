@@ -75,11 +75,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function start(sessionId = 's1') {
+async function start(sessionId = 's1', trackChanges?: boolean) {
   const handler = await scheduleTaskModule.createHandler();
   let resolve!: () => void;
   const emitted = new Promise<void>((finish) => { resolve = finish; });
-  const result = handler.execute({ description }, {
+  const result = handler.execute({ description, trackChanges }, {
     sessionId,
     abortSignal: new AbortController().signal,
     emit(event) {
@@ -114,6 +114,20 @@ function Composer({ sessionId = 's1', busy = false, canShow = true, hidden = fal
 }
 
 describe('schedule draft request recovery', () => {
+  it.each([false, true])('keeps explicit tracking %s over the generated suggestion after hydration', async (trackChanges) => {
+    bus.generate.mockResolvedValue({ ...rawDraft, action: { ...rawDraft.action, context: { trackChanges: !trackChanges } } });
+    const { result } = await start('s1', trackChanges);
+    expect(getScheduleDraftRequest('s1')).toMatchObject({ trackChanges });
+    const first = render(<Composer />);
+    expect(await result).toMatchObject({ ok: true });
+    const choice = () => screen.findByRole('switch', { name: '记住上次看到哪' });
+    expect((await choice()).getAttribute('aria-checked')).toBe(String(trackChanges));
+    first.unmount();
+    render(<Composer />);
+    expect((await choice()).getAttribute('aria-checked')).toBe(String(trackChanges));
+    expect(bus.generate).toHaveBeenCalledTimes(1);
+  });
+
   it('pulls the request when schedule_task emitted before the composer mounted, then restores without regenerating', async () => {
     expect(bus.listeners.size).toBe(0);
     const { result } = await start();
