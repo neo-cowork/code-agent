@@ -240,6 +240,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   // status 域：派生自 schema action 集合（== status 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.STATUS]: StatusSchemas.ACTIONS,
   [IPC_DOMAINS.SURFACE_EXECUTION]: [
+    'cancelCuaGrace',
     'control',
     'deletePersistedTerminalFrames',
     'getFrame',

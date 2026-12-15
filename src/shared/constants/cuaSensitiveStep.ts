@@ -13,14 +13,17 @@ export type CuaSensitiveButtonKind = 'payment' | 'verification_code' | 'password
  * 所以 repay / payload 不命中。接受的误拦：PayPal 式的 "Pay with …" 等含独立 pay 词的按钮。
  */
 export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
-  kind: CuaSensitiveButtonKind;
+  kind: CuaSensitiveButtonKind | 'irreversible';
   cjk: readonly string[];
   latin: readonly string[];
 }> = [
   { kind: 'payment', cjk: ['支付', '付款', '结算', '提交订单'], latin: ['pay', 'checkout'] },
   { kind: 'verification_code', cjk: ['验证码'], latin: ['verification', '2FA', 'OTP'] },
   { kind: 'password', cjk: ['密码'], latin: ['password'] },
+  { kind: 'irreversible', cjk: ['发送', '删除', '永久删除', '提交'], latin: ['send', 'delete', 'submit'] },
 ];
+
+export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
 const SENSITIVE_STEP_REPORTS = {
   en: {
