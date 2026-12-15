@@ -65,6 +65,7 @@ describe.each([
   const card = (mode: keyof typeof copy.modes) => screen.getByRole('button', {
     name: new RegExp(`^${copy.modes[mode].label}`),
   }).parentElement as HTMLElement;
+  const fillButton = () => within(card('cloud-only')).queryByRole('button', { name: copy.fillGroqKey });
   const row = () => screen.getByTestId('voice-groq-key-row');
   const keyInput = () => within(row()).queryByLabelText(groq.title);
   const rowButton = (name: string) => within(row()).getByRole('button', { name });
@@ -111,6 +112,7 @@ describe.each([
     render(<VoiceInputSettings />);
     await settleInitialGet();
 
+    expect(fillButton()).toBeTruthy();
     const input = keyInput() as HTMLInputElement;
     fireEvent.change(input, { target: { value: `  ${DUMMY_KEY}  ` } });
     fireEvent.click(rowButton(groq.save));
@@ -118,6 +120,7 @@ describe.each([
     await waitFor(() => expect(groqSetPayloads()).toEqual([{ apiKey: DUMMY_KEY }]));
     expect(callsOf('set')[0][0]).toBe(IPC_DOMAINS.SETTINGS);
     expect(await within(row()).findByText('gsk_test...')).toBeTruthy();
+    expect(fillButton()).toBeNull();
     expect(callsOf('get')).toHaveLength(2);
     expect(keyInput()).toBeNull();
     expect(rowButton(groq.replace)).toBeTruthy();
@@ -147,6 +150,7 @@ describe.each([
     expect(await within(row()).findByText('••••••••')).toBeTruthy();
     expect(keyInput()).toBeNull();
 
+    expect(fillButton()).toBeNull();
     fireEvent.click(rowButton(groq.remove));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(groq.removeTitle)).toBeTruthy();
@@ -157,31 +161,32 @@ describe.each([
     expect(callsOf('set')).toHaveLength(0);
     expect(within(row()).getByText('••••••••')).toBeTruthy();
 
+    expect(fillButton()).toBeNull();
     fireEvent.click(rowButton(groq.remove));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: groq.remove }));
 
     await waitFor(() => expect(groqSetPayloads()).toEqual([{ apiKey: '' }]));
     expect(await within(row()).findByLabelText(groq.title)).toBeTruthy();
+    expect(fillButton()).toBeTruthy();
     expect(within(row()).queryByText('••••••••')).toBeNull();
     expect(within(row()).queryByRole('button', { name: groq.remove })).toBeNull();
     expect(toasts()).toEqual([{ type: 'success', message: groq.removedToast }]);
   });
 
-  it('a saved key: the card button and Replace switch to the input and focus it; Cancel goes back', async () => {
+  it('a saved key: hides the card button; Replace focuses the input and Cancel restores the mask', async () => {
     fakeHost('saved');
     render(<VoiceInputSettings />);
     await within(row()).findByText('••••••••');
 
-    fireEvent.click(within(card('cloud-only')).getByRole('button', { name: copy.fillGroqKey }));
-    expect(scrolled).toEqual([row()]);
+    expect(fillButton()).toBeNull();
+    fireEvent.click(rowButton(groq.replace));
+    expect(fillButton()).toBeNull();
     expect(document.activeElement).toBe(keyInput());
 
     fireEvent.click(rowButton(t.common.cancel));
     expect(keyInput()).toBeNull();
     expect(within(row()).getByText('••••••••')).toBeTruthy();
-
-    fireEvent.click(rowButton(groq.replace));
-    expect(document.activeElement).toBe(keyInput());
+    expect(fillButton()).toBeNull();
     expect(callsOf('set')).toHaveLength(0);
   });
 
@@ -190,6 +195,7 @@ describe.each([
     render(<VoiceInputSettings />);
     await settleInitialGet();
 
+    expect(fillButton()).toBeTruthy();
     expect(keyInput()).toBeTruthy();
     expect(rowButton(groq.save)).toBeTruthy();
     expect(within(row()).queryByText('••••••••')).toBeNull();

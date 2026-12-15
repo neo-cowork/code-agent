@@ -298,7 +298,7 @@ export const VoiceInputSettings: React.FC = () => {
             // 卡内的「去填密钥」按钮：放在选模式的 button 外面，点它不切换模式
             const keyAction = option.id === 'stream'
               ? { label: voiceText.fillProviderKey.replace('{provider}', providerName), onClick: () => openModelSettings('qwen') }
-              : option.id === 'cloud-only'
+              : option.id === 'cloud-only' && !groqSaved
                 ? { label: voiceText.fillGroqKey, onClick: jumpToGroqKey }
                 : null;
             return (
