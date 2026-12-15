@@ -13,7 +13,7 @@ import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainF
 import { getProviderHealthMonitor } from '../../../model/providerHealthMonitor';
 import { pickCapacitySwap, type CapacitySwap } from '../../../model/modelCapacity';
 import { describeFallbackError, isFallbackEligible, isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
-import { classifyModelEnvBlockerClass } from '../../../permissions/envAssist/classify';
+import { assertCrossProviderFallbackAllowed, getRefusedProvider } from '../../../model/providerFallbackConsent';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 export { handleImagePayloadExceededError } from './inferenceImagePayloadError';
@@ -268,6 +268,8 @@ export async function runAiSdkInferenceWithProviderFallback(
   } catch (swapErr) {
     // 原模型只是忙不是坏：换过去失败（上下文/参数不合等）就退回原模型照常调用。
     if (signal?.aborted || isQuotaWaitSuspendError(swapErr)) throw swapErr;
+    const refusedProvider = getRefusedProvider(swapErr);
+    if (refusedProvider && refusedProvider !== config.provider) throw swapErr;
     logger.warn(`[AgentLoop] capacity swap ${config.provider}/${swap.model} failed, back to ${config.model}: ${getErrorMessage(swapErr).split('\n')[0]}`);
     return runWithErrorFallback(messages, tools, config, onStream, signal, options);
   }
@@ -298,6 +300,7 @@ async function runWithErrorFallback(
       throw primaryErr;
     }
 
+    assertCrossProviderFallbackAllowed(primaryErr, config);
     // 同指纹熔断的文案不含 502/429。用 cause / status，和重试耗尽后抛出的原错误同一路降级。
     const described = describeFallbackError(primaryErr);
     const errMsg = described.message;
@@ -312,14 +315,6 @@ async function runWithErrorFallback(
     }
 
     const fallbackCategory = classifyProviderFallbackReason(errMsg, errCode);
-    // ADR-090 (2026-11-09 owner ruling): quota/capability failures must ask the user before switching models,
-    // even in adaptive mode. Transient categories (5xx, timeouts, network, bare rate_limit) keep today's fallback.
-    if (
-      fallbackCategory === 'quota'
-      || classifyModelEnvBlockerClass(primaryErr) !== null
-    ) {
-      throw primaryErr;
-    }
     const fallbackReason = formatFallbackReason(errMsg);
     const fallbackTried: ModelFallbackTraceStep[] = [
       fallbackTraceStep(
@@ -421,6 +416,7 @@ async function runWithErrorFallback(
         if (signal?.aborted) {
           throw fallbackErr;
         }
+        assertCrossProviderFallbackAllowed(fallbackErr, fallback);
         const describedFallback = describeFallbackError(fallbackErr);
         const fallbackMsg = describedFallback.message;
         fallbackTried.push(fallbackTraceStep(
