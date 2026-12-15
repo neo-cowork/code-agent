@@ -176,8 +176,8 @@ describe('ConfigService.reloadFromDisk 严格检查', () => {
     ]);
   });
 
-  it('不认识的字段：只提示，其余照常生效', async () => {
-    const result = await reloadWith({ generation: {}, ui: { theme: 'light', tehme: 'dark' } });
+  it('不认识的字段：只提示，其余照常生效；Neo 自己写回的旧字段不提示', async () => {
+    const result = await reloadWith({ generation: {}, maxTokens: 4096, ui: { theme: 'light', tehme: 'dark' } });
     expect(result.applied).toBe(true);
     expect(result.after.ui.theme).toBe('light');
     expect(result.onExternalEdit).toHaveBeenCalledExactlyOnceWith(true, [

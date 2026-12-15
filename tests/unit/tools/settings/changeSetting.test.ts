@@ -95,7 +95,7 @@ describe('change_setting', () => {
 
   it.each([
     'permissions.permissionMode', 'permissions.allow', 'permissions', 'confirmationGate.policy', 'sanitization.mode',
-    'models.providers.openai.apiKey', 'models.providers.openai.baseUrl', 'cloud.endpoint', 'jev.openRouterConsent',
+    'workspace.pinnedDirectory', 'workspace.defaultOpenTarget', 'models.providers.openai.apiKey', 'models.providers.openai.baseUrl', 'cloud.endpoint', 'jev.openRouterConsent',
     'meeting.calendarReminder', 'pluginUi.thirdPartyEnabled', 'evaluation.feedbackHookCommand', 'budget.maxBudget',
     'privacy.usageDataEnabled', 'daemon.launchAtLogin', '__proto__', 'constructor', undefined,
   ])('名单外的 %s 一律拒绝，配置不变', async (key) => {
@@ -107,8 +107,7 @@ describe('change_setting', () => {
   it.each([
     ['ui.theme', 'neon'], ['ui.theme', { $set: 1 }], ['ui.fontSize', 99], ['voice.vocabulary', ['x'.repeat(41)]],
     ['search.disabledSources', ['not-a-source']], ['models.default', 'openai/does-not-exist'],
-    ['workspace.pinnedDirectory', 'relative/path'], ['workspace.pinnedDirectory', '/no/such/folder/here'],
-    ['workspace.defaultOpenTarget', 'fixedDirectory'], ['keybindings.session.new', 'Cmd+Shift'],
+    ['keybindings.session.new', 'Cmd+Shift'],
   ])('不合法的取值 %s=%j 被拒且不落盘', async (key, value) => {
     const before = await onDisk();
     expect(await change({ key, value })).toMatchObject({ ok: false, code: 'INVALID_VALUE' });

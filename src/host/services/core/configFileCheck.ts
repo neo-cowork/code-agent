@@ -7,6 +7,8 @@ import type { AppSettings } from '../../../shared/contract';
 import type { ConfigFileProblem } from '../../../shared/contract/settingsEvents';
 import { DEFAULT_SETTINGS } from './configDefaults';
 
+// Neo 从 Keychain 恢复设置时会写回的旧字段，不在 AppSettings 里，别当成用户拼错。
+const LEGACY_TOP_LEVEL_KEYS = new Set(['maxTokens']);
 /** Record<keyof …, true> 让 AppSettings 增删字段时这里编译不过，名单不会悄悄过期。 */
 const TOP_LEVEL_KEYS: Record<keyof AppSettings, true> = {
   models: true, onboarding: true, search: true, shareService: true, cronCloud: true, design: true,
@@ -49,7 +51,7 @@ export function checkConfigFile(loaded: Record<string, unknown>): ConfigFileProb
   const problems: ConfigFileProblem[] = [];
   collectTypeProblems(DEFAULT_SETTINGS, loaded, '', problems);
   for (const key of Object.keys(loaded)) {
-    if (!Object.hasOwn(TOP_LEVEL_KEYS, key)) problems.push({ kind: 'unknown', path: key });
+    if (!Object.hasOwn(TOP_LEVEL_KEYS, key) && !LEGACY_TOP_LEVEL_KEYS.has(key)) problems.push({ kind: 'unknown', path: key });
   }
   if (kindOf(loaded.ui) === 'object') {
     for (const key of Object.keys(loaded.ui as object)) {

@@ -10,6 +10,8 @@ Neo 自己的 agent 不能悄悄直接写这个文件：任何权限模式下都
 
 ## 直接编辑时的检查
 
+检查只在 Neo 运行时对改动生效；启动时读取文件不做这项检查。
+
 - 文件不是合法 JSON，或字段的类型不对：这次改动整份不采用，继续用改动前的设置，界面会提示是哪个字段。此时在 Neo 里再改任何设置，会用当前生效的设置覆盖这份文件。
 - 顶层或 `ui` 下有不认识的字段：忽略该字段并提示，其余照常生效。
 - 检查只覆盖有出厂默认值的字段的类型，不检查取值范围；下表的可选值以 `change_setting` 的校验为准。
@@ -29,11 +31,9 @@ Neo 自己的 agent 不能悄悄直接写这个文件：任何权限模式下都
 | `voice.live.interrupt` | 通话断句方式 | `server_vad`（自动）`manual`（点按说话）。直接改文件时要同时改 `voice.turnDetection` |
 | `voice.live.vadSensitivity` | 通话收音灵敏度 | `low` `medium` `high`。直接改文件时要同时改 `voice.turnDetection` |
 | `voice.vocabulary` | 专名词表 | 字符串数组，整份替换 |
-| `workspace.defaultOpenTarget` | 启动时打开哪个目录（下次启动生效） | `lastDirectory` `fixedDirectory` `askEachTime` |
-| `workspace.pinnedDirectory` | 固定打开的目录 | 已存在的文件夹的绝对路径 |
 | `appshots.targetSession` | 截图发到哪个会话 | `current` `new` |
 | `keybindings.<动作>` | 快捷键 | 如 `Cmd+Shift+K`，`null` 为关闭。文件里写在 `keybindings.bindings` 下 |
 
 ## 对话里不能改的
 
-权限模式、放行与拦截规则、确认策略、安全校验、API Key、服务商与云端地址、各类授权同意、第三方界面插件总开关、评测钩子命令、预算、隐私与数据上传等，都要用户自己在设置页改。
+权限模式、放行与拦截规则、确认策略、安全校验、API Key、服务商与云端地址、各类授权同意、第三方界面插件总开关、评测钩子命令、启动目录、预算、隐私与数据上传等，都要用户自己在设置页改。

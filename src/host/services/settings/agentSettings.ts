@@ -1,10 +1,9 @@
 // ============================================================================
 // 对话里可以改的设置清单（view_settings / change_setting 的单一真源）。
 // 准入条件：改错了一眼看得出、能撤回、不花钱、不涉及权限/密钥/授权。名单外一律不给改，
+// 启动目录（workspace.*）也不行：Neo 会自动加载该目录 HEARTBEAT.md 里的定时任务，等于免确认建任务。
 // 权限档、放行规则、API Key、服务地址、授权同意永远不进这张表。
 // ============================================================================
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { z } from 'zod';
 import type { AppSettings } from '../../../shared/contract';
 import { DEFAULT_PROVIDER, FONT_SIZE_PX, SEARCH_SOURCE_CATALOG } from '../../../shared/constants';
@@ -183,28 +182,6 @@ export const AGENT_SETTINGS: readonly AgentSetting[] = [
         throw new Error(`voice.vocabulary must be an array of up to ${VOICE_VOCABULARY_MAX_ENTRIES} non-empty strings of at most ${VOICE_VOCABULARY_MAX_TERM_LENGTH} characters`);
       }
       return { voice: { vocabulary: [...new Set(parsed.data)] } };
-    },
-  },
-  choice('workspace.defaultOpenTarget', 'Folder Neo starts in (applies at next launch); fixedDirectory uses workspace.pinnedDirectory',
-    ['lastDirectory', 'fixedDirectory', 'askEachTime'],
-    (settings) => settings.workspace.defaultOpenTarget ?? 'lastDirectory',
-    (defaultOpenTarget, settings) => {
-      if (defaultOpenTarget === 'fixedDirectory' && !settings.workspace.pinnedDirectory) {
-        throw new Error('Set workspace.pinnedDirectory first');
-      }
-      return { workspace: { defaultOpenTarget } };
-    }),
-  {
-    key: 'workspace.pinnedDirectory',
-    description: 'Folder used when workspace.defaultOpenTarget is fixedDirectory',
-    allowed: () => 'absolute path of an existing folder, or "" to clear',
-    read: (settings) => settings.workspace.pinnedDirectory ?? '',
-    plan: (value) => {
-      if (value === '') return { workspace: { pinnedDirectory: '' } } as unknown as SettingsPatch;
-      if (typeof value !== 'string' || !path.isAbsolute(value) || !fs.statSync(value, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error('workspace.pinnedDirectory must be the absolute path of an existing folder');
-      }
-      return { workspace: { pinnedDirectory: value } } as unknown as SettingsPatch;
     },
   },
   choice('appshots.targetSession', 'Where a captured window goes: current conversation or a new one', ['current', 'new'],
