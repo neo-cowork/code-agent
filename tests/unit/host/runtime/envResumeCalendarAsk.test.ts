@@ -222,7 +222,7 @@ async function setupCalendarAsk(opts: CalendarAskSetupOptions = {}) {
   });
 
   const messages = () => sessions.getMessages(sessionId);
-  const makeExecutor = (allowOnceSource: 'user' | 'auto-approve' = 'user') => {
+  const makeExecutor = (allowOnceSource: 'user' | 'auto-approve-level' = 'user') => {
     const instance = new ToolExecutor({
       workingDirectory: workspace,
       requestPermission: async (request) => {
@@ -302,7 +302,7 @@ async function setupCalendarAsk(opts: CalendarAskSetupOptions = {}) {
   });
 
   const handle = await registry.startDurable({ runId, sessionId, workspace, cwd: workspace });
-  const initialExecutor = makeExecutor(opts.autoAllow === 'autoSource' ? 'auto-approve' : 'user');
+  const initialExecutor = makeExecutor(opts.autoAllow === 'autoSource' ? 'auto-approve-level' : 'user');
   const { ctx, engine } = makeEngine(initialExecutor.execute.bind(initialExecutor) as never);
   Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages() });
   if (opts.autoAllow === 'preApproved') ctx.control.preApprovedTools.add('calendar');
@@ -445,7 +445,7 @@ describe('calendar perm_calendars park reuses the user approval once on continue
     expect(f.permissionRequests).toHaveLength(1);
   });
 
-  it('(c-2) a machine-approved (approvalSource: auto-approve) calendar call records nothing', async () => {
+  it('(c-2) a machine-approved (approvalSource: auto-approve-level) calendar call records nothing', async () => {
     vi.useFakeTimers();
     const f = await setupCalendarAsk({ mode: 'real', autoAllow: 'autoSource', followUpArgs: TOMORROW_ARGS });
     expect(f.permissionRequests).toHaveLength(1);
