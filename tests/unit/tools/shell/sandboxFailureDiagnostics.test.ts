@@ -511,3 +511,8 @@ it('读 .env 被沙盒拦下时，告诉模型怎么请用户确认', () => {
   }
   expect(diagnoseBashFailure({ command: 'cp a /other/.env', stderr: 'cp: /other/.env: Operation not permitted', code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('沙盒只允许写');
 });
+
+it('依赖安装脚本改不了 .husky 时，提示 --ignore-scripts', () => {
+  const stderr = "Error: EPERM: operation not permitted, mkdir '/w/.husky/_'";
+  expect(diagnoseBashFailure({ command: 'npm install', stderr, code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('--ignore-scripts');
+});

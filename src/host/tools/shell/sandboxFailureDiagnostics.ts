@@ -204,6 +204,9 @@ export function diagnoseSandboxDenial(input: {
   if (insideWorkspace && /[\\/]?\.env(?:\.[\w-]+)?['"]?(?:$|\s|:)/m.test(deniedPath ?? input.failureText)) {
     return '沙盒拒绝：没有请用户确认过的命令读不了 .env（里面通常是密钥）。下一步：把 .env 的路径直接写进命令里（例如作为脚本参数），会请用户确认。';
   }
+  if (insideWorkspace && /(?:^|[\\/])\.(?:git|husky)(?:[\\/'":]|$)/m.test(deniedPath ?? input.failureText)) {
+    return '沙盒拒绝：这条命令没有逐次请用户确认，不能改 .git 或 .husky。下一步：装依赖时加 --ignore-scripts 重试；确实要改就单独用一条写明该路径的命令，会请用户确认。';
+  }
   return deniedPath
     ? `沙盒拒绝：${deniedPath}（沙盒只允许写 ${input.workingDirectory ?? '工作目录'} 与临时目录）。原文件内容没有被改动。下一步：请用户在对话里确认要写入这个位置（或写明「输出目录：路径」），也可以先把文件写到工作目录内再交付。`
     : '沙盒拒绝了工作目录外的写入';

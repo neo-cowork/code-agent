@@ -350,6 +350,7 @@ suite('seatbelt wrapCommand 真实隔离', () => {
     fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
     fs.writeFileSync(path.join(dir, '.env.example'), 'SECRET=');
     expect((await go('cat .env')).code).not.toBe(0);
+    expect((await go('mv .e?v x.txt')).code).not.toBe(0);
     expect((await go('cat .env', false)).code).toBe(0);
     expect((await go('cat .env.example')).code).toBe(0);
     const work = await go('sleep 5 & kill $! && echo x > .gitignore && mkdir -p out && node -e "require(\'fs\').writeFileSync(\'out/a.txt\',\'ok\')" && cat out/a.txt');

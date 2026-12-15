@@ -243,7 +243,8 @@ export function generateProfile(config: SeatbeltConfig): string {
     // 没问过的命令读不到工作文件夹里的 .env（通常是密钥）；示例文件照读。
     for (const root of writeRoots) {
       const env = `^${escapeProfileRegex(root)}/(.*/)?[.]env`;
-      lines.push(`(deny file-read-data (require-all (regex #"${env}([.][^/]*)?$") (require-not (regex #"${env}[.](example|sample|template)$"))))`);
+      // 连改名、删除也不许，免得换个名字再读。
+      lines.push(`(deny file-read-data file-write-unlink (require-all (regex #"${env}([.][^/]*)?$") (require-not (regex #"${env}[.](example|sample|template)$"))))`);
     }
   }
   lines.push('');

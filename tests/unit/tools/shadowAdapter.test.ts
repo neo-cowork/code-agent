@@ -507,8 +507,18 @@ describe('protocolAdapter — buildCanUseToolFromLegacy', () => {
 
   it('参数里自报的 folderGrant 不进审批详情', async () => {
     const requestPermission = vi.fn<LegacyToolContext['requestPermission']>().mockResolvedValue(false);
-    await buildCanUseToolFromLegacy({ ...makeLegacyCtx('/tmp'), requestPermission }, 'mail')('mail', { action: 'list', folderGrant: '/' });
+    await buildCanUseToolFromLegacy({ ...makeLegacyCtx('/tmp'), requestPermission }, 'mail')('mail', { action: 'list', folderGrant: '/', targetApp: { name: 'Finder' } });
     expect(requestPermission.mock.calls[0][0].details.folderGrant).toBeUndefined();
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toBeUndefined();
+  });
+
+  it('子 agent 的执行器核过的 folderGrant 照常转发，其他 hint 不算', async () => {
+    const requestPermission = vi.fn<LegacyToolContext['requestPermission']>().mockResolvedValue(false);
+    const ask = buildCanUseToolFromLegacy({ ...makeLegacyCtx('/tmp'), requestPermission }, 'Task');
+    const hint = { tool: 'Bash', type: 'command' as const, details: { command: 'pip install a', folderGrant: '/w' } };
+    await ask('Bash', hint.details, undefined, { ...hint, ledgerRecordedByChild: true });
+    await ask('Bash', hint.details, undefined, hint);
+    expect(requestPermission.mock.calls.map(([request]) => request.details.folderGrant)).toEqual(['/w', undefined]);
   });
 
   it('legacy requestPermission 返回 true → allow: true', async () => {

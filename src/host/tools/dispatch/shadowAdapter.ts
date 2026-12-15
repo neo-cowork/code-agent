@@ -269,7 +269,9 @@ export function buildCanUseToolFromLegacy(
             ? commandGrantTarget(requestedToolName, input)
             : undefined,
           grantEligible: grantable,
-          folderGrant: undefined, // 按文件夹的授权只由外层执行器给
+// 按文件夹、按应用的长期授权只认执行器给的；子 agent 的请求由它自己的执行器核过才转发。
+          folderGrant: requestHint?.ledgerRecordedByChild ? details.folderGrant as string | undefined : undefined,
+          ...(!requestHint && typeof details.targetApp === 'object' ? { targetApp: undefined } : {}),
         },
         reason: requestHint?.reason ?? cleanReason ?? (terminalInput === undefined
           ? `protocol tool ${requestedToolName}`
