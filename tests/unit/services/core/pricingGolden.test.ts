@@ -15,6 +15,8 @@ const GOLDEN_PROVIDERS = [
   "openai",
   "openai",
   "openai",
+  "openai",
+  "openai",
   "claude",
   "claude",
   "claude",
@@ -53,6 +55,7 @@ const GOLDEN_PROVIDERS = [
   "qwen",
   "qwen",
   "qwen",
+  "moonshot",
   "moonshot",
   "moonshot",
   "moonshot",
@@ -107,7 +110,6 @@ const GOLDEN_PROVIDERS = [
   "claude",
   "claude",
   "zhipu",
-  "moonshot",
   "moonshot",
   "openai",
   "openai",
@@ -206,6 +208,22 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0.31087500000000007,
     "zero": 0,
     "large": 3.5925
+  },
+  {
+    "inputOutput": 0.0825,
+    "cacheRead": 0.0829,
+    "cacheCreation": 0.08875000000000001,
+    "allFour": 0.0854,
+    "zero": 0,
+    "large": 0.9830000000000001
+  },
+  {
+    "inputOutput": 0.8750000000000001,
+    "cacheRead": 0.8785000000000001,
+    "cacheCreation": 0.9296875000000001,
+    "allFour": 0.900375,
+    "zero": 0,
+    "large": 10.1325
   },
   {
     "inputOutput": 0.8750000000000001,
@@ -542,6 +560,14 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 1.086,
     "zero": 0,
     "large": 12.719999999999999
+  },
+  {
+    "inputOutput": 0.29500000000000004,
+    "cacheRead": 0.2982,
+    "cacheCreation": 0.3246875,
+    "allFour": 0.31007500000000005,
+    "zero": 0,
+    "large": 3.7264999999999997
   },
   {
     "inputOutput": 0.515,
@@ -950,14 +976,6 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0.008225000000000001,
     "zero": 0,
     "large": 0.1145
-  },
-  {
-    "inputOutput": 0.29500000000000004,
-    "cacheRead": 0.2982,
-    "cacheCreation": 0.3246875,
-    "allFour": 0.31007500000000005,
-    "zero": 0,
-    "large": 3.7264999999999997
   },
   {
     "inputOutput": 0,

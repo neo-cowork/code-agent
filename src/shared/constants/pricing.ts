@@ -118,7 +118,6 @@ export const MODEL_PRICING_PER_1M: Record<string, ModelPricingEntry> = {
   'claude-3-5-haiku-20241022': { input: 0.25, output: 1.25, cacheRead: 0.025, cacheWrite: 0.3125 },
   // N-CRON-RUN-LEDGER-VISIBLE：coding 端点 glm-5.3 暂无官方价目，按同系计价（运行账本读数可记非零成本）。
   'glm-5.3': { input: 0.05, output: 0.05 },
-  'kimi-k2.6': { input: 0.95, output: 4, cacheRead: 0.16 },
   'kimi-k2.5': { input: 0, output: 0 },
   'moonshot-v1-8k': { input: 0.12, output: 0.12 },
   'moonshot-v1-32k': { input: 0.24, output: 0.24 },

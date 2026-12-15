@@ -54,12 +54,11 @@ export class MoonshotProvider extends BaseOpenAIProvider {
   ): Record<string, unknown> {
     const openAITools = convertToolsToOpenAI(tools);
     const model = config.model || DEFAULT_MODEL;
-    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 1.0);
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 1.0, config.provider ?? 'moonshot');
     const body: Record<string, unknown> = {
       model,
       messages: convertToOpenAIMessages(messages, { thinkingMode: this.isThinkingMode(config) }),
-      ...(temperature !== undefined ? { temperature } : {}),
-      top_p: 0.95,
+      ...(temperature !== undefined ? { temperature, top_p: 0.95 } : {}),
       max_tokens: config.maxTokens ?? MODEL_MAX_TOKENS.DEFAULT,
       stream: true,
       stream_options: { include_usage: true },

@@ -7,7 +7,11 @@ import {
   MODEL_MIGRATIONS,
   MODEL_PRICING_PER_1M,
   PROVIDER_REGISTRY,
+  getContextWindow,
+  getModelMaxOutputTokens,
+  resolveContextWindow,
 } from '../../src/shared/constants';
+import { getModelTemperatureControl } from '../../src/shared/modelSampling';
 
 describe('2026-12 model catalog refresh invariants', () => {
   it('locks providers.ts defaultModel to model-catalog.json default for every catalog provider', () => {
@@ -81,5 +85,51 @@ describe('2026-12 model catalog refresh invariants', () => {
   it('corrects glm-5.3-flash window and max output to models.dev values (1M / 131072)', () => {
     expect(CONTEXT_WINDOWS['glm-5.3-flash']).toBe(1_000_000);
     expect(MODEL_MAX_OUTPUT_TOKENS['glm-5.3-flash']).toBe(131_072);
+  });
+
+  it('prefers exact catalog keys before normalization for OpenRouter DeepSeek limits while preserving direct DeepSeek and explicit overrides', () => {
+    // OpenRouter DeepSeek models have distinct provider-prefixed catalog limits
+    expect(resolveContextWindow('deepseek/deepseek-v4.1-flash', 'openrouter')).toEqual({
+      tokens: 1_048_576,
+      known: true,
+    });
+    expect(getContextWindow('deepseek/deepseek-v4.1-flash', 'openrouter')).toBe(1_048_576);
+    expect(getModelMaxOutputTokens('deepseek/deepseek-v4.1-flash', 'openrouter')).toBe(384_000);
+
+    expect(resolveContextWindow('deepseek/deepseek-v4-pro', 'openrouter')).toEqual({
+      tokens: 1_048_576,
+      known: true,
+    });
+    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro', 'openrouter')).toBe(393_216);
+
+    // Direct DeepSeek models keep their direct catalog limits
+    expect(resolveContextWindow('deepseek-flash', 'deepseek')).toEqual({
+      tokens: 1_048_576,
+      known: true,
+    });
+    expect(getModelMaxOutputTokens('deepseek-flash', 'deepseek')).toBe(64_000);
+    expect(resolveContextWindow('deepseek-v4-pro', 'deepseek')).toEqual({
+      tokens: 1_048_576,
+      known: true,
+    });
+    expect(getModelMaxOutputTokens('deepseek-v4-pro', 'deepseek')).toBe(64_000);
+
+    // Explicit overrides win over catalog lookup
+    expect(resolveContextWindow('deepseek/deepseek-v4.1-flash', 'openrouter', 200_000)).toEqual({
+      tokens: 200_000,
+      known: true,
+    });
+    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro', 'openrouter', 12_000)).toBe(12_000);
+
+    // Provider-aware temperature control distinguishes OpenRouter openai/gpt-5.5 from direct OpenAI gpt-5.5
+    expect(getModelTemperatureControl('openai/gpt-5.5', 'openrouter')).toEqual({
+      locked: true,
+      reason: 'unsupported',
+    });
+    expect(getModelTemperatureControl('gpt-5.5', 'openai')).toEqual({
+      locked: true,
+      reason: 'default_only',
+      temperature: 1,
+    });
   });
 });

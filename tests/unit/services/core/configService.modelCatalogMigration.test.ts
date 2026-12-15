@@ -196,7 +196,20 @@ describe('retired catalog model migration at settings read', () => {
           },
           moonshot: {
             enabled: true,
-            model: 'kimi-k2-thinking',
+            model: 'kimi-k2.6',
+            models: {
+              'kimi-k2.6': { enabled: true },
+              'kimi-k2-thinking': { enabled: true },
+            },
+          },
+          // Deprecated by OpenAI with scheduled shutdown 2027-04-01 (still serving on 2026-12-15)
+          openai: {
+            enabled: true,
+            model: 'gpt-5.4-nano',
+            models: {
+              'gpt-5.4-nano': { enabled: true },
+              'gpt-5.3-codex': { enabled: true },
+            },
           },
         },
         routing: {
@@ -216,7 +229,12 @@ describe('retired catalog model migration at settings read', () => {
     expect(settings.models.providers.qwen.models?.['kimi-k2.5']).toEqual({ enabled: true });
     expect(settings.models.providers.qwen.models?.['qwen3-max']).toEqual({ enabled: true });
     expect(settings.models.providers.volcengine.model).toBe('doubao-seed-1-6');
-    expect(settings.models.providers.moonshot.model).toBe('kimi-k2-thinking');
+    expect(settings.models.providers.moonshot.model).toBe('kimi-k2.6');
+    expect(settings.models.providers.moonshot.models?.['kimi-k2.6']).toEqual({ enabled: true });
+    expect(settings.models.providers.moonshot.models?.['kimi-k2-thinking']).toEqual({ enabled: true });
+    expect(settings.models.providers.openai.model).toBe('gpt-5.4-nano');
+    expect(settings.models.providers.openai.models?.['gpt-5.4-nano']).toEqual({ enabled: true });
+    expect(settings.models.providers.openai.models?.['gpt-5.3-codex']).toEqual({ enabled: true });
     expect(settings.models.routing.code).toEqual({ provider: 'openrouter', model: 'kimi-k2.5' });
     expect(settings.models.routing.memory).toEqual({ provider: 'qwen', model: 'qwen3-max' });
     expect(settings.models.routing.fast).toEqual({ provider: 'volcengine', model: 'doubao-seed-1-6-flash' });

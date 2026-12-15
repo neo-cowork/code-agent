@@ -98,6 +98,7 @@ describe('catalog-driven temperature omission through provider request builders'
     );
     expect(body.model).toBe('kimi-k3.1-pro');
     expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('top_p');
 
     const compat = buildVendorCompatSettings({ provider: 'moonshot', model: 'kimi-k3.1-pro', apiKey: 'test-key' } as ModelConfig);
     const transformed = compat.transformRequestBody!({ model: 'kimi-k3.1-pro', messages: [], temperature: 0.8 });

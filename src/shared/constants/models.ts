@@ -218,15 +218,12 @@ const RUNTIME_ONLY_MODEL_LABELS: Record<string, string> = {
   'moonshot-v1-32k': 'Moonshot V1 32K',
   'moonshot-v1-128k': 'Moonshot V1 128K',
   // Retired catalog models (kept out of picker, labels preserved for historic sessions)
-  'gpt-5.4-nano': 'GPT-5.4 Nano',
-  'gpt-5.3-codex': 'GPT-5.3 Codex',
   'gemini-3-pro-preview': 'Gemini 3 Pro',
   'gemini-2.5-pro': 'Gemini 2.5 Pro',
   'gemini-2.5-flash': 'Gemini 2.5 Flash',
   'deepseek-v4-flash': 'DeepSeek V4 Flash',
   'deepseek-chat': 'DeepSeek Chat',
   'deepseek-reasoner': 'DeepSeek Reasoner',
-  'kimi-k2.6': 'Kimi K2.6',
   'kimi-k2.5': 'Kimi K2.5',
   'MiniMax-M2.7': 'MiniMax M2.7',
   'MiniMax-M2.5': 'MiniMax M2.5',
@@ -358,7 +355,6 @@ export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]>
   ...(catalogTables.features as Record<string, ('tool' | 'vision' | 'reasoning')[]>),
   // runtime-only / legacy & local models
   'kimi-k2.5': ['tool', 'reasoning'],
-  'kimi-k2.6': ['tool', 'vision', 'reasoning'],
   'moonshot-v1-8k': ['tool'],
   'moonshot-v1-32k': ['tool'],
   'moonshot-v1-128k': ['tool'],

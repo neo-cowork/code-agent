@@ -89,6 +89,20 @@
           "desc": "400K · 高性价比"
         },
         {
+          "id": "gpt-5.4-nano",
+          "label": "GPT-5.4 Nano",
+          "group": "GPT 系列",
+          "desc": "400K · 超轻量快速",
+          "uncertainReason": "Deprecated by OpenAI on 2026-10-01 with scheduled API shutdown on 2027-04-01 (still serving on 2026-12-15); kept selectable and excluded from MODEL_MIGRATIONS"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "label": "GPT-5.3 Codex",
+          "group": "Codex 系列",
+          "desc": "400K · 编码模型",
+          "uncertainReason": "Deprecated by OpenAI on 2026-10-01 with scheduled API shutdown on 2027-04-01 (still serving on 2026-12-15); kept selectable and excluded from MODEL_MIGRATIONS"
+        },
+        {
           "id": "gpt-5.2",
           "label": "GPT-5.2",
           "group": "GPT 系列",
@@ -422,6 +436,12 @@
           "id": "kimi-k3",
           "label": "Kimi K3",
           "desc": "1M · 深度推理"
+        },
+        {
+          "id": "kimi-k2.6",
+          "label": "Kimi K2.6",
+          "desc": "256K · 上一代推理旗舰",
+          "uncertainReason": "Marked deprecated on models.dev moonshotai but still listed in official platform.kimi.com/docs/api/chat without a confirmed shutdown date; kept selectable and excluded from MODEL_MIGRATIONS"
         },
         {
           "id": "kimi-k2-turbo-preview",
@@ -841,16 +861,13 @@
     }
   ],
   "retired": [
-    { "id": "gpt-5.4-nano", "provider": "openai", "label": "GPT-5.4 Nano", "migrateTo": "gpt-6-luna", "reason": "Deprecated on models.dev openai" },
-    { "id": "gpt-5.3-codex", "provider": "openai", "label": "GPT-5.3 Codex", "migrateTo": "gpt-6.2-sol", "reason": "Deprecated on models.dev openai" },
-    { "id": "gemini-3-pro-preview", "provider": "gemini", "label": "Gemini 3 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Listed as deprecated/retired in official ai.google.dev/gemini-api/docs/deprecations and removed from models.dev google" },
+    { "id": "gemini-3-pro-preview", "provider": "gemini", "label": "Gemini 3 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Officially shut down per ai.google.dev/gemini-api/docs/deprecations and removed from models.dev google" },
     { "id": "gemini-2.5-pro", "provider": "gemini", "label": "Gemini 2.5 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
     { "id": "gemini-2.5-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "migrateTo": "gemini-3.8-flash", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
-    { "id": "deepseek-v4-flash", "provider": "deepseek", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek-flash", "reason": "Deprecated on models.dev deepseek; replaced by deepseek-flash on api-docs.deepseek.com" },
-    { "id": "kimi-k2.6", "provider": "moonshot", "label": "Kimi K2.6", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev moonshotai & moonshotai-cn" },
+    { "id": "deepseek-v4-flash", "provider": "deepseek", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek-flash", "reason": "Retired and replaced by deepseek-flash (V4.1 Flash) on api-docs.deepseek.com; deprecated on models.dev deepseek" },
     { "id": "kimi-k2.5", "provider": "moonshot", "label": "Kimi K2.5", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev alibaba-cn, absent from models.dev moonshotai and official platform.kimi.com/docs/api/chat" },
-    { "id": "MiniMax-M2.7", "provider": "minimax", "label": "MiniMax M2.7", "migrateTo": "MiniMax-M4", "reason": "Deprecated on models.dev minimax" },
-    { "id": "MiniMax-M2.5", "provider": "minimax", "label": "MiniMax M2.5", "migrateTo": "MiniMax-M3", "reason": "Deprecated on models.dev minimax" },
+    { "id": "MiniMax-M2.7", "provider": "minimax", "label": "MiniMax M2.7", "migrateTo": "MiniMax-M4", "reason": "Officially shut down by MiniMax on 2026-11-18 and marked deprecated on models.dev minimax" },
+    { "id": "MiniMax-M2.5", "provider": "minimax", "label": "MiniMax M2.5", "migrateTo": "MiniMax-M3", "reason": "Officially shut down by MiniMax on 2026-11-18 and marked deprecated on models.dev minimax" },
     { "id": "mimo-v2.5-pro", "provider": "xiaomi", "label": "MiMo v2.5 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models (returns only mimo-v2.6-pro, mimo-v2.6-flash)" },
     { "id": "mimo-v2.5", "provider": "xiaomi", "label": "MiMo v2.5", "migrateTo": "mimo-v2.6-flash", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
     { "id": "mimo-v2-pro", "provider": "xiaomi", "label": "MiMo v2 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },

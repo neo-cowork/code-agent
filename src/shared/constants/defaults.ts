@@ -92,8 +92,6 @@ const RETIRED_MODEL_MIGRATIONS: Readonly<Record<string, { provider: string; targ
   'gpt-4.1-mini': { provider: 'openai', target: 'gpt-5.4-mini' },
   'o3': { provider: 'openai', target: 'gpt-5.5' },
   'o4-mini': { provider: 'openai', target: 'gpt-5.4-mini' },
-  'gpt-5.4-nano': { provider: 'openai', target: 'gpt-6-luna' },
-  'gpt-5.3-codex': { provider: 'openai', target: 'gpt-6.2-sol' },
   // Gemini — retired/deprecated 2.5 & 3-pro preview → active same-tier successors
   'gemini-3-pro-preview': { provider: 'gemini', target: 'gemini-4-hydrogen' },
   'gemini-2.5-pro': { provider: 'gemini', target: 'gemini-4-hydrogen' },
@@ -102,8 +100,7 @@ const RETIRED_MODEL_MIGRATIONS: Readonly<Record<string, { provider: string; targ
   'deepseek-coder': { provider: 'deepseek', target: 'deepseek-flash' },
   'deepseek-v4-flash': { provider: 'deepseek', target: 'deepseek-flash' },
   'deepseek-v4-flash-vision-exp': { provider: 'deepseek', target: 'deepseek-flash' },
-  // Moonshot Kimi — confirmed deprecated K2.6 & retired K2.5 → K3.1 Pro
-  'kimi-k2.6': { provider: 'moonshot', target: 'kimi-k3.1-pro' },
+  // Moonshot Kimi — retired K2.5 → K3.1 Pro (K2.6 still listed in official chat docs; kept selectable)
   'kimi-k2.5': { provider: 'moonshot', target: 'kimi-k3.1-pro' },
   // MiniMax — deprecated M2.x → active M4 / M3
   'MiniMax-M2.7': { provider: 'minimax', target: 'MiniMax-M4' },
@@ -193,7 +190,6 @@ export const MODEL_MAX_OUTPUT_TOKENS: Record<string, number> = {
   'claude-3-5-sonnet-20241022': 8_192,
   'claude-3-5-haiku-20241022': 8_192,
   'glm-5.3': 131_072,
-  'kimi-k2.6': 262_144,
   'kimi-k2.5': 32_768,
   'moonshot-v1-8k': 8_192,
   'moonshot-v1-32k': 32_768,
@@ -214,6 +210,9 @@ export function getModelMaxOutputTokens(
   configuredMaxTokens?: number,
 ): number {
   if (configuredMaxTokens != null) return configuredMaxTokens;
+  if (model && Object.prototype.hasOwnProperty.call(MODEL_MAX_OUTPUT_TOKENS, model)) {
+    return MODEL_MAX_OUTPUT_TOKENS[model];
+  }
   const id = normalizeModelId(model);
   return MODEL_MAX_OUTPUT_TOKENS[id] || MODEL_MAX_TOKENS.DEFAULT;
 }
@@ -235,7 +234,6 @@ export const CONTEXT_WINDOWS: Record<string, number> = {
   'claude-3-5-sonnet-20241022': 200_000,
   'claude-3-5-haiku-20241022': 200_000,
   'glm-5.3': 1_000_000,
-  'kimi-k2.6': 262_144,
   'kimi-k2.5': 262_144,
   'moonshot-v1-8k': 8_192,
   'moonshot-v1-32k': 32_768,
@@ -265,6 +263,9 @@ export function resolveContextWindow(
 ): ResolvedContextWindow {
   if (configuredContextWindow != null) {
     return { tokens: configuredContextWindow, known: true };
+  }
+  if (model && Object.prototype.hasOwnProperty.call(CONTEXT_WINDOWS, model)) {
+    return { tokens: CONTEXT_WINDOWS[model], known: true };
   }
   const id = normalizeModelId(model);
   if (Object.prototype.hasOwnProperty.call(CONTEXT_WINDOWS, id)) {

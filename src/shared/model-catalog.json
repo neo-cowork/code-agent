@@ -77,6 +77,18 @@
           "desc": "400K · 高性价比"
         },
         {
+          "id": "gpt-5.4-nano",
+          "label": "GPT-5.4 Nano",
+          "group": "GPT 系列",
+          "desc": "400K · 超轻量快速"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "label": "GPT-5.3 Codex",
+          "group": "Codex 系列",
+          "desc": "400K · 编码模型"
+        },
+        {
           "id": "gpt-5.2",
           "label": "GPT-5.2",
           "group": "GPT 系列",
@@ -361,6 +373,11 @@
           "id": "kimi-k3",
           "label": "Kimi K3",
           "desc": "1M · 深度推理"
+        },
+        {
+          "id": "kimi-k2.6",
+          "label": "Kimi K2.6",
+          "desc": "256K · 上一代推理旗舰"
         },
         {
           "id": "kimi-k2-turbo-preview",

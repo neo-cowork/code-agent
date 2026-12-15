@@ -30,6 +30,8 @@
     "gpt-5.5-pro": 1050000,
     "gpt-5.4": 1050000,
     "gpt-5.4-mini": 400000,
+    "gpt-5.4-nano": 400000,
+    "gpt-5.3-codex": 400000,
     "gpt-5.2": 400000,
     "claude-opus-5-5": 1000000,
     "claude-sonnet-5-5": 1000000,
@@ -72,6 +74,7 @@
     "kimi-k3.1-pro": 1048576,
     "kimi-k3.1-pro-highspeed": 1048576,
     "kimi-k3": 1048576,
+    "kimi-k2.6": 262144,
     "kimi-k2-turbo-preview": 262144,
     "kimi-k2-thinking": 262144,
     "MiniMax-M4": 1000000,
@@ -125,6 +128,8 @@
     "gpt-5.5-pro": 128000,
     "gpt-5.4": 128000,
     "gpt-5.4-mini": 128000,
+    "gpt-5.4-nano": 128000,
+    "gpt-5.3-codex": 128000,
     "gpt-5.2": 128000,
     "claude-opus-5-5": 128000,
     "claude-sonnet-5-5": 128000,
@@ -167,6 +172,7 @@
     "kimi-k3.1-pro": 1048576,
     "kimi-k3.1-pro-highspeed": 1048576,
     "kimi-k3": 1048576,
+    "kimi-k2.6": 262144,
     "kimi-k2-turbo-preview": 32768,
     "kimi-k2-thinking": 32768,
     "MiniMax-M4": 262144,
@@ -317,6 +323,16 @@
       "input": 0.75,
       "output": 4.5,
       "cacheRead": 0.075
+    },
+    "gpt-5.4-nano": {
+      "input": 0.2,
+      "output": 1.25,
+      "cacheRead": 0.02
+    },
+    "gpt-5.3-codex": {
+      "input": 1.75,
+      "output": 14,
+      "cacheRead": 0.175
     },
     "gpt-5.2": {
       "input": 1.75,
@@ -561,6 +577,11 @@
       "output": 15,
       "cacheRead": 0.3,
       "cacheWrite": 3
+    },
+    "kimi-k2.6": {
+      "input": 0.95,
+      "output": 4,
+      "cacheRead": 0.16
     },
     "kimi-k2-turbo-preview": {
       "input": 1.15,
@@ -870,6 +891,16 @@
       "vision",
       "reasoning"
     ],
+    "gpt-5.4-nano": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
+    "gpt-5.3-codex": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
     "gpt-5.2": [
       "tool",
       "vision",
@@ -1056,6 +1087,11 @@
       "reasoning"
     ],
     "kimi-k3": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
+    "kimi-k2.6": [
       "tool",
       "vision",
       "reasoning"
@@ -1262,6 +1298,7 @@
     "gpt-6.1-sol",
     "gpt-6.2-sol",
     "gpt-6.3-astra",
+    "kimi-k2.6",
     "kimi-k3",
     "kimi-k3.1-pro",
     "kimi-k3.1-pro-highspeed",
@@ -1367,6 +1404,12 @@
       "scaffoldTier": "strong"
     },
     "gpt-5.4-mini": {
+      "reasoning": true
+    },
+    "gpt-5.4-nano": {
+      "reasoning": true
+    },
+    "gpt-5.3-codex": {
       "reasoning": true
     },
     "gpt-5.2": {
@@ -1505,6 +1548,9 @@
       "reasoning": true
     },
     "kimi-k3": {
+      "reasoning": true
+    },
+    "kimi-k2.6": {
       "reasoning": true
     },
     "kimi-k2-turbo-preview": {
