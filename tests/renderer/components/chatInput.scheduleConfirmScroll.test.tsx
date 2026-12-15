@@ -42,7 +42,7 @@ it('keeps the mail confirmation actions outside the viewport-bounded body', asyn
   const cancel = container.querySelector('[data-schedule-confirm-cancel]');
   await waitFor(() => expect(body?.querySelector('#cron-event-mail-account')).not.toBeNull());
   expect(Array.from(body?.classList ?? [])).toEqual(
-    expect.arrayContaining(['min-h-0', 'overflow-y-auto', 'max-h-[30dvh]']),
+    expect.arrayContaining(['min-h-0', 'overflow-y-auto', 'max-h-[40dvh]']),
   );
   expect(submit).not.toBeNull();
   expect(cancel).not.toBeNull();

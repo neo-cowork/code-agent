@@ -10,6 +10,7 @@
 
 import { parseCronLoginWallStop } from './browserLoginWall';
 import { classifyAgentError } from './agentErrorClassification';
+import { CRON_CLOUD_NOT_CONFIGURED } from '../constants/cronErrors';
 import { isCronCloudUnavailableError } from './cronCloudUnavailable';
 import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
 import { hasInsufficientBalanceSignal } from './providerError';
@@ -27,6 +28,7 @@ export type CronFailurePresentationKind =
   | 'auth'
   | 'network'
   | 'login_wall'
+  | 'cloud_not_configured'
   | 'cloud_unavailable'
   | 'runtime_starting'
   | 'project_trust'
@@ -186,6 +188,7 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   const projectTrust = matchProjectTrustFailure(text);
   if (projectTrust) return projectTrust.classification;
   if (parseCronLoginWallStop(text)) return { kind: 'login_wall' };
+  if (text === CRON_CLOUD_NOT_CONFIGURED) return { kind: 'cloud_not_configured' };
   // 云端调度器不可用的固定句先于额度/鉴权/网络：executeJob 落库时会把 cause 报文
   // （fetch failed / 401 等）追加在句子后面，先认固定句才不会被底因冲掉。
   if (isCronCloudUnavailableError(text)) return { kind: 'cloud_unavailable' };
@@ -231,6 +234,7 @@ export function stripCronModelHttpStatus(text: string): string {
 export function cronFailureSourceText(error: unknown): string {
   if (typeof error === 'string') return error;
   if (!(error instanceof Error) && (typeof error !== 'object' || error === null)) return String(error);
+  if ('code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED) return CRON_CLOUD_NOT_CONFIGURED;
   // 项目文件夹信任失败：只落稳定标记，英文句和本机绝对路径不进库。
   const trustMarker = projectTrustMarker(error);
   if (trustMarker) return trustMarker;

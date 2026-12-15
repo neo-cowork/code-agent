@@ -11,6 +11,7 @@
 //   重启后概览与侧栏对同一会话的标题/状态分类/集合一致。
 // ============================================================================
 
+import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
@@ -33,7 +34,7 @@ import type {
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../utils/backgroundFailureReason';
 import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
 import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
@@ -56,7 +57,8 @@ import {
   buildSessionToolCapabilityViews,
 } from '../utils/runWorkbenchProjection';
 import { buildWorkflowTimeline } from '../utils/workflowTimeline';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { stripPairedEmphasis } from '../utils/stripPairedEmphasis';
 import { backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from '../utils/agentFailureCopy';
 import { useDurableSwarmRunDetail } from './useDurableSwarmRunDetail';
 
@@ -347,6 +349,9 @@ function backgroundTaskResumeHint(
   // 完成产物由会话流承担唯一展示；右侧概览只保留“已完成”状态。
   // 这里若再返回 final ref/summary，TaskPanel 会把同一产物重新做成结果卡。
   if (task.status === 'completed') return {};
+  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary)) {
+    return { hint: formatSessionTaskUserDenied(language) };
+  }
   const trust = task.failure?.message && matchProjectTrustFailure(task.failure.message);
   if (trust) {
     const { trustKind, folderName } = trust.classification;
@@ -375,7 +380,7 @@ function backgroundTaskResumeHint(
     // 失败原因先过语义化清洗（ADR-050 / FB-746）：「Cannot read properties of …」这类
     // raw JS 异常清洗为空时不进行，改走 blockedCategory 的 i18n 类别文案；
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
-    const { reason, category } = describeBackgroundFailure(task.failure.message, language);
+    const { reason, category } = backgroundFailureReason(task.failure.message, language, t);
     if (reason) return { hint: reason, failureCategory: category };
     return { blockedCategory: category, failureCategory: category };
   }
@@ -401,7 +406,7 @@ function backgroundTaskResumeHint(
     };
   }
 
-  return task.summary && !isShellBackgroundTask(task) ? { hint: task.summary } : {};
+  return task.summary && !isShellBackgroundTask(task) ? { hint: stripPairedEmphasis(task.summary) } : {};
 }
 
 export function buildLedgerTaskRecords(
@@ -421,12 +426,14 @@ export function buildLedgerTaskRecords(
     .filter((task) => !duplicateTasks.has(task))
     .slice(0, 8)
     .map((task) => {
-      const status = backgroundTaskStatusToTaskStatus(task.status);
+      const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+      const takeoverWord = t.outcomeWords['waiting-user-action'].detail;
+      const status = takeover ? 'user_action' : backgroundTaskStatusToTaskStatus(task.status);
       const waitingApproval = status === 'in_progress'
         && hasPendingActivityApproval(taskActivityIds(task), currentSessionId, permission);
       const outputRefs = task.status === 'completed' ? [] : buildTaskOutputRefs(task, t);
       const duration = formatBackgroundTaskDuration(task.durationMs);
-      const resume = backgroundTaskResumeHint(task, outputRefs, language);
+      const resume = takeover ? { hint: takeoverWord.reason } : backgroundTaskResumeHint(task, outputRefs, language);
       const failureMessage = status === 'blocked' && typeof task.failure?.message === 'string' ? task.failure.message.trim() : undefined;
       return {
         id: `background:${task.id}`,
@@ -440,7 +447,7 @@ export function buildLedgerTaskRecords(
         ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
         steps: [
           {
-            title: backgroundTaskStatusLabel(task, t),
+            title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
             status,
           },
           ...(duration ? [{

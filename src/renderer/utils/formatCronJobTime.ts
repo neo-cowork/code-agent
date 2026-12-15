@@ -38,6 +38,7 @@ export function formatCronScheduleLabelWithZone(
   language: CronHumanLang,
 ): string {
   const base = formatCronExpressionLabel(expression, timeZone, language);
+  if (timeZone && base.endsWith(` · ${timeZone}`)) return base;
   return formatCronTimeZoneSuffix(base, timeZone, language);
 }
 

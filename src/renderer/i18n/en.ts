@@ -1,3 +1,4 @@
+import { capabilitySheetEn } from './capabilitySheet';
 import { connectorRecoveryEn } from './connectorRecovery';
 import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from './agentRoleLabels'; import { authEn } from './auth';
 // ============================================================================
@@ -710,7 +711,7 @@ export const en = {
       model: 'Something went wrong on the AI model side',
       logic: 'The task\'s preconditions are not met',
       handback: 'A sub-assistant finished; the main assistant needs to verify and continue',
-      unknown: 'Hit an obstacle it could not work around',
+      unknown: 'No readable reason was received',
     },
     taskDependencySummaryWaiting: '{count} waiting on dependencies',
     taskDependencySummaryUnlocking: { one: '{count} unlocking follow-up', other: '{count} unlocking follow-ups' },
@@ -913,6 +914,7 @@ export const en = {
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
+  capabilitySheet: capabilitySheetEn,
   ...connectorRecoveryEn,
   ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn, ...cronMailSyncEn,
   ...previewWorkspaceEn,
@@ -980,6 +982,8 @@ export const en = {
       prefillCommand: 'Prefill command',
       executeNow: 'Runs now',
       builtinCommand: 'Builtin command',
+      projectCommand: 'Project command',
+      userCommand: 'User command',
       paramsPrefix: 'Args: ',
       noParams: 'No args',
       mcpPromptFallback: 'MCP prompt command',

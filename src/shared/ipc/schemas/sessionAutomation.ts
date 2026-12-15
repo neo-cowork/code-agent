@@ -19,6 +19,7 @@ const SessionAutomationDomainRequestSchema = z.object({
     'listLaunchApprovalsBySession',
     'listAwaitingApprovalRuns',
     'listParkedApprovals',
+    'listResolvedParkedApprovals',
     'listOutboundDrafts',
     'listPendingReview',
     'markReviewed',

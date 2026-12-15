@@ -355,6 +355,7 @@ export interface IpcInvokeHandlers {
   [SKILL_CHANNELS.DRAFT_LIST]: () => Promise<Array<{
     id: string;
     name: string;
+    displayName?: string;
     description: string;
     patternKey: string;
     toolSequence: string[];
@@ -740,6 +741,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.AUTH_PASSWORD_RESET_CALLBACK]: (data: { accessToken: string; refreshToken: string }) => void;
   [IPC_CHANNELS.POSTHOG_IDENTITY]: (data: { distinctId: string | null }) => void;
   [IPC_CHANNELS.SYNC_EVENT]: (status: SyncStatus) => void;
+  [IPC_CHANNELS.CLOUD_QUEUE_CHANGED]: (snapshot: import('./schemas/cloudQueue').CloudQueueSnapshot) => void;
   [IPC_CHANNELS.QUEUED_INPUT_SETTLED]: (settled: QueuedInputSettledEvent) => void;
   [IPC_CHANNELS.QUEUED_INPUT_ACTIVATED]: (activated: QueuedInputActivatedEvent) => void;
   [IPC_CHANNELS.SESSION_UPDATED]: (event: SessionUpdatedEvent) => void;
@@ -748,6 +750,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.UPDATE_EVENT]: (event: UpdateEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_CLICKED]: (event: NotificationClickedEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
+  [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;
   [IPC_CHANNELS.MCP_EVENT]: (event: MCPEvent) => void;

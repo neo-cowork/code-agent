@@ -17,6 +17,7 @@ import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope
 import type { Project } from '@shared/contract/project';
 import { SKILL_CHANNELS } from '@shared/ipc/channels';
 import { generateMessageId } from '@shared/utils/id';
+import { truncateAtWordBoundary } from '@shared/utils/truncateAtWordBoundary';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import { useComposerStore, spaceScopeKey } from '../../../stores/composerStore';
@@ -35,6 +36,17 @@ export interface ProjectComposerProps {
 }
 
 const TITLE_MAX_LENGTH = 30;
+const TITLE_ELLIPSIS = '…';
+
+function formatSessionTitle(source: string): string {
+  if (source.length <= TITLE_MAX_LENGTH) return source;
+
+  const budget = TITLE_MAX_LENGTH - TITLE_ELLIPSIS.length;
+  // A UTF-16 cut can land between the two units of a supplementary character.
+  const splitsSurrogatePair = (source.codePointAt(budget - 1) ?? 0) > 0xffff;
+  const prefix = source.slice(0, splitsSurrogatePair ? budget - 1 : budget);
+  return truncateAtWordBoundary(source, Array.from(prefix).length) ?? `${prefix}${TITLE_ELLIPSIS}`;
+}
 
 const logger = createLogger('ProjectComposer');
 
@@ -88,7 +100,7 @@ export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => 
     setSending(true);
     try {
       const titleSource = content || envelope.attachments?.[0]?.name || '';
-      const title = titleSource.length > TITLE_MAX_LENGTH ? titleSource.slice(0, TITLE_MAX_LENGTH) : titleSource;
+      const title = formatSessionTitle(titleSource);
       // createSession 内 handoffActiveScopeToSession：space 槽 → 新会话槽 + pin 物化 + 专家 bind
       const session = await useSessionStore.getState().createSession(title || undefined, {
         workingDirectory: project?.workspacePath ?? undefined,

@@ -139,6 +139,7 @@ export const IPC_CHANNELS = {
   SYNC_FORCE_FULL: 'sync:force-full',
   SYNC_RESOLVE_CONFLICT: 'sync:resolve-conflict',
   SYNC_EVENT: 'sync:event',
+  CLOUD_QUEUE_CHANGED: 'cloud-queue:changed',
   QUEUED_INPUT_SETTLED: 'queued-input:settled',
   QUEUED_INPUT_ACTIVATED: 'queued-input:activated',
 
@@ -184,6 +185,7 @@ export const IPC_CHANNELS = {
   // 会话级自动化回流消息：主进程写入 automation 通知后实时推渲染端
   // （打开中的源会话即时 append，其他会话标记未读）
   SESSION_AUTOMATION_MESSAGE: 'sessionAutomation:message',
+  CRON_EXECUTION_SETTLED: 'cron:executionSettled',
 
   // Security channels (API Key setup, tool create confirm)
   SECURITY_CHECK_API_KEY_CONFIGURED: 'security:check-api-key-configured',

@@ -249,7 +249,7 @@ export interface NativeDesktopActionMap {
     result: boolean;
   };
   controlVoiceAec: {
-    payload: { command: 'clear' | 'mute' | 'unmute' };
+    payload: { command: NativeVoiceAecCommand };
     result: boolean;
   };
   stopVoiceAec: {
@@ -384,7 +384,9 @@ export async function writeNativeVoiceAecPlayback(data: string): Promise<boolean
   return invokeNativeDesktopAction('writeVoiceAecPlayback', { data });
 }
 
-export async function controlNativeVoiceAec(command: 'clear' | 'mute' | 'unmute'): Promise<boolean> {
+export type NativeVoiceAecCommand = 'clear' | 'mute' | 'unmute' | 'duck' | 'unduck' | 'pause' | 'resume';
+
+export async function controlNativeVoiceAec(command: NativeVoiceAecCommand): Promise<boolean> {
   return invokeNativeDesktopAction('controlVoiceAec', { command });
 }
 

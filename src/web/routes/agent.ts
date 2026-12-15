@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
@@ -83,10 +84,13 @@ import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlement
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
+import { readStoredBrowserTakeoverTaskHandoff } from '../../host/services/commandCenter/browserTakeoverTaskHandoff';
 import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
+import { failedTaskProgress } from './failedTaskProgress';
 import { AgentRunEventCollector } from './agentRunEventCollector';
+import { sessionConflictReason } from './sessionConflictReason';
 import { RunRegistry, RunSessionConflictError } from '../../host/runtime/runRegistry';
 import { isTerminalRunStatus, type RunEnvelope } from '../../shared/contract/durableRun';
 import {
@@ -934,6 +938,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             code: error.code,
             sessionId,
             activeRunId: error.existingRunId,
+            conflictReason: await sessionConflictReason(sessionId, error.existingRunId),
           });
           return;
         }
@@ -1612,12 +1617,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       });
 
       const agentLoop = createAgentLoop(config, (event) => {
+        // Loop failures can be recoverable (context overflow). Forward the error,
+        // but only the stored verdict may publish failed progress before completion.
+        if (event.type === 'agent_complete' || (event.type === 'task_progress' && event.data.phase === 'failed')) return;
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
         if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);
         // 终态（完成/取消/失败）只由本路由收尾处发一次：引擎失败时 runFinalizer 先发 error 再抛出，
         // 这里再转一遍手机就收到两条 error ⇒ 两条「任务失败」推送（FB-193，爸 build 51 真机）。
-        if (event.type !== 'agent_complete' && event.type !== 'agent_cancelled' && event.type !== 'error') {
+        if (event.type !== 'agent_cancelled' && event.type !== 'error') {
           deps.publishCompanionEvent?.(sessionId, event.type, { event: event.data, runId: runContext.runId });
         }
       }, messages, sessionId, undefined, runToolExecutor, runContext, runHandle.traceContext);
@@ -1703,13 +1711,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         await runController.updateSessionStatus('running');
       }
 
-      // 宿主自己起的轮次（抽干排队消息、断连后续跑）：这条用户消息只有宿主知道，
-      // 前端没有本地乐观副本，不广播的话屏幕上只有回答、没有对应的问题
-      // ——2026-08-01 验收截图里排队消息就是这样只剩「丙一收到」。
-      // 直连轮不发：前端发出去的那一刻已经自己上屏了。
-      if (!transport.connectedClient) {
-        runController.emitSSE('message', { ...userMsg, sessionId });
-      }
+      // 宿主自起轮推给全部连接，直连轮仅镜像给排除发起页外的其他 `/api/events` 标签页（同 id 幂等）。
+      runController.emitUserMessage({ ...userMsg, sessionId });
       finishOpeningUserMessage?.(true);
       await attachment;
 
@@ -1850,17 +1853,22 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !runController.hadTerminalError
+        && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
+        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
+        : undefined;
       const closeResult = await closeBackgroundRunAtTerminal(
         sessionId,
         finalStatus === 'interrupted' ? 'agent_cancelled' : 'agent_complete',
         new Map(),
         runContext.runId,
-        { settlementInput },
+        { settlementInput: browserTakeoverServiceKey ? { status: 'completed', browserTakeoverServiceKey } : settlementInput },
       );
       if (!closeResult.inBackground
         && !closeResult.hasUnfinishedDelegates
         && finalStatus === 'completed'
-        && closeResult.settlementInput.status === 'completed') {
+        && closeResult.settlementInput.status === 'completed'
+        && !closeResult.settlementInput.browserTakeoverServiceKey) {
         if (isWebServiceMode()) {
           logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
         } else {
@@ -1873,6 +1881,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
       // session:updated 和 session:list-updated 已按运行状态广播
 
+      if (!isBackground && terminalConclusion.status === 'error') {
+        runController.emitAgentEvent(failedTaskProgress(terminalConclusion, runEventCollector.lastTaskTurnId ?? runEventCollector.lastTurnId ?? runContext.runId));
+      }
       // 发送 agent_complete（useAgent 依赖此事件清除处理状态）
       runController.emitAgentEvent({ type: 'agent_complete', data: null });
       deps.publishCompanionEvent?.(sessionId,

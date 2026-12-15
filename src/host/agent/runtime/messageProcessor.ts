@@ -80,6 +80,7 @@ import { noteStagnationFingerprint } from '../../model/cacheHitObservation';
 import { attachTurnQualityMetadata } from './turnQuality';
 import { wasMessagePersistedByContextAssembly } from './contextAssembly/systemContextStack';
 import { shouldEndRunForPlanApproval } from './planApprovalRunBoundary';
+import { shouldEndTurnAfterPreannouncedDelegate } from './preannouncedDelegateHandoff';
 import { settleForegroundToolDenial } from './foregroundDenialHandoff';
 import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
@@ -93,7 +94,6 @@ type LangfuseSpanFacade = { endSpan(spanId: string, output?: unknown, level?: 'D
 export class MessageProcessor {
   /** 2a: 防呆/重试计数自持状态（原 RuntimeContext 字段，ADR-038 批2a 下沉） */
   private readonly guardState = {
-    recentToolFingerprints: [] as string[],
     recentToolNames: [] as string[],
     stagnationWarningEmitted: false,
     searchSpamWarningEmitted: false,
@@ -673,6 +673,7 @@ export class MessageProcessor {
     wasForceExecuted: boolean,
     iterations: number,
     langfuse: LangfuseSpanFacade,
+    keepWatching = false,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -840,6 +841,10 @@ export class MessageProcessor {
 
     toolResults.forEach((r: ToolResult, i: number) => {
       const matchedToolCall = toolCalls.find((tc: ToolCall) => tc.id === r.toolCallId);
+      // The wake card is the visible conclusion even when the watch had no assistant text.
+      if (keepWatching && matchedToolCall?.name === 'sleep_until' && r.success && r.metadata?.wakeId) {
+        r.metadata = { ...r.metadata, endRunWithoutAssistant: true };
+      }
       const phase = matchedToolCall ? classifyExecutionPhase(matchedToolCall.name) : undefined;
       const safeResult = sanitizeToolResultForObservation(matchedToolCall, r);
       logger.debug(`   Result ${i + 1}: success=${r.success}, phase=${phase || 'unknown'}, error=${safeResult.error || 'none'}`);
@@ -911,7 +916,8 @@ export class MessageProcessor {
     // normal execution tools before the user approves. CLI/testing opts into
     // the established auto-approval path and continues unchanged.
     const waitsForPlanApproval = shouldEndRunForPlanApproval(toolResults, this.ctx.autoApprovePlan);
-    if (endsWithoutAssistant || waitsForPlanApproval) {
+    const endedAfterPreannouncedDelegate = shouldEndTurnAfterPreannouncedDelegate(this.ctx, toolCalls, toolResults);
+    if (endsWithoutAssistant || waitsForPlanApproval || endedAfterPreannouncedDelegate) {
       this.contextAssembly.flushHookMessageBuffer();
       langfuse.endSpan(this.ctx.turn.currentIterationSpanId, {
         type: 'tool_calls',
@@ -919,6 +925,7 @@ export class MessageProcessor {
         successCount: toolResults.filter((result: ToolResult) => result.success).length,
         endsWithoutAssistant,
         waitingForPlanApproval: waitsForPlanApproval,
+        endedAfterPreannouncedDelegate,
       });
       this.ctx.telemetryAdapter?.onTurnEnd(
         this.ctx.turn.currentTurnId,
@@ -931,9 +938,11 @@ export class MessageProcessor {
         data: { turnId: this.ctx.turn.currentTurnId },
       });
       this.contextAssembly.updateContextHealth();
-      logger.info(endsWithoutAssistant
-        ? '[AgentLoop] Tool owns the next visible UI; ending run without assistant follow-up'
-        : '[AgentLoop] Plan proposal is waiting for desktop approval; ending run');
+      if (!endedAfterPreannouncedDelegate) {
+        logger.info(endsWithoutAssistant
+          ? '[AgentLoop] Tool owns the next visible UI; ending run without assistant follow-up'
+          : '[AgentLoop] Plan proposal is waiting for desktop approval; ending run');
+      }
       return 'break';
     }
 
@@ -978,7 +987,7 @@ export class MessageProcessor {
 
     if (fingerprints.length > 0) {
       noteStagnationFingerprint(this.ctx.sessionId, fingerprints[fingerprints.length - 1]);
-      const detection = detectStepStagnation(this.guardState.recentToolFingerprints, toolCalls, fingerprints);
+      const detection = detectStepStagnation(this.ctx.control.recentToolFingerprints, toolCalls, fingerprints);
       if (detection.detected && !this.guardState.stagnationWarningEmitted) {
         logger.warn(
           `[Stagnation] detected ${detection.matchCount}× repeat of fingerprint ${detection.sameFingerprint} — injecting hint to model`,

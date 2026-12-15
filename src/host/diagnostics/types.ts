@@ -41,6 +41,8 @@ export interface DoctorItem {
   /** Probe auth response contradicted by recent successful real calls. */
   probeHttpStatus?: 401 | 403;
   details?: string;
+  /** Text-only reports need the cause that was moved out of the row summary. */
+  includeDetailsInText?: boolean;
   /** 失败时给的修复建议 */
   suggestion?: string;
   /** 本项耗时，便于定位慢检查 */

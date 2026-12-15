@@ -243,6 +243,9 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
 
   it('parks on 402 without calling fallback, stays parked until user clicks confirm, then switches override and continues same run', async () => {
     vi.useFakeTimers();
+    // The notice's updatedAt comes from this clock. A wall-clock epoch can itself contain "402"
+    // (e.g. 1797055402500) and trip the no-HTTP-code check below, so start from a fixed instant.
+    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
     const { repository, registry: reg, handle, runId, sessionId } = await setupDurableHarness();
     const resumedConfigs: ModelConfig[] = [];
     const resumes = vi.fn(async (sid: string, rid: string) => {

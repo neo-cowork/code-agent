@@ -31,6 +31,7 @@ export interface DurableRunView {
   engine: RunEngineRef | null;
   terminal: boolean;
   abandonedParked?: true;
+  sessionFailedAfterChild?: true;
   attempt?: number;
   updatedAt?: number;
   interruptCause?: RunInterruptCause;
@@ -69,6 +70,13 @@ export class DurableRunReadService {
     });
     if (selected.source !== 'durable') return mapLegacyRunView(consumer, sessionId, selected.value);
     const view = mapDurableRunView(consumer, selected.value);
+    // The latest durable row can be a helper. Its successful execution predates
+    // the resident parent's wake verdict, which has no durable row of its own.
+    const run = selected.value;
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'completed'
+      && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
+      view.sessionFailedAfterChild = true;
+    }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
   }
 
@@ -161,6 +169,7 @@ export function projectDurableRunToSessionPayload(view: DurableRunView): {
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
+  if (view.sessionFailedAfterChild) return { status: 'error' };
   const durableResume = projectDurableResumeState(view);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
@@ -196,6 +205,18 @@ function projectDurableResumeState(view: DurableRunView): DurableResumeState | u
   }
   // 按停靠标记（ADR-075 修订二）：crash_or_quit 的 waiting 是等审批，不出「继续」。
   const canContinue = view.status === 'waiting' && view.continuable !== false && view.interruptCause !== 'crash_or_quit';
+  // 租约还没被本进程认领时，env_blocked 仍要在首屏说「等你允许」。canContinue 保持 false，继续/放弃先不出现。
+  if (!canContinue && view.status === 'waiting' && view.continuable === false && view.interruptCause === 'env_blocked') {
+    return {
+      runId: view.runId,
+      mode: 'continue',
+      interruptCause: view.interruptCause,
+      autoResumeCount,
+      maxAutoResumeCount: MAX_AUTO_RESUME_COUNT,
+      canContinue: false,
+      ...(view.envBlocked ? { envBlocked: view.envBlocked } : {}),
+    };
+  }
   if (!canContinue) return undefined;
   const quotaWait = view.interruptCause === 'quota_wait' && typeof view.quotaWaitDueAt === 'number'
     ? { dueAt: view.quotaWaitDueAt, duePassed: view.quotaWaitDueAt <= Date.now() }

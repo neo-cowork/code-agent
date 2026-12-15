@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants/defaults';
+import { PROVIDER_REGISTRY } from '../../../src/shared/constants/providers';
 import type { Message, Session } from '../../../src/shared/contract';
 
 interface SeededMessageSpec {
@@ -23,33 +24,123 @@ interface ScenarioSpecFile {
   };
 }
 
-function parseDataDirArg(argv: string[]): string {
+interface ParsedSeedArgs {
+  dataDir: string;
+  loopbackBaseUrl: string;
+}
+
+const DUMMY_LOOPBACK_API_KEY = 'local-windows-realrun-dummy';
+
+function parseSeedArgs(argv: string[]): ParsedSeedArgs {
   let dataDir = '';
+  let loopbackBaseUrl = '';
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    const next = argv[i + 1] ?? '';
     if (arg === '--data-dir') {
-      dataDir = argv[i + 1] ?? '';
+      dataDir = next;
+      i += 1;
+    } else if (arg === '--loopback-base-url') {
+      loopbackBaseUrl = next;
       i += 1;
     } else {
       throw new Error(`Unknown option for seed-meeting-notes-session: ${arg}`);
     }
   }
-  if (!dataDir.trim()) {
-    throw new Error('Usage: seed-meeting-notes-session.ts --data-dir <isolatedDataDir>');
+  if (!dataDir.trim() || dataDir.startsWith('--')) {
+    throw new Error(
+      'Usage: seed-meeting-notes-session.ts --data-dir <isolatedDataDir> [--loopback-base-url <http://127.0.0.1:port>]',
+    );
   }
-  return path.resolve(dataDir);
+  if (loopbackBaseUrl) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(loopbackBaseUrl);
+    } catch {
+      throw new Error(`Invalid --loopback-base-url "${loopbackBaseUrl}"`);
+    }
+    if (parsedUrl.protocol !== 'http:' || parsedUrl.hostname !== '127.0.0.1') {
+      throw new Error(`--loopback-base-url must target http://127.0.0.1:<port> (got "${loopbackBaseUrl}")`);
+    }
+  }
+  return {
+    dataDir: path.resolve(dataDir),
+    loopbackBaseUrl: loopbackBaseUrl.trim(),
+  };
+}
+
+function writeIsolatedLoopbackConfig(dataDir: string, loopbackBaseUrl: string): {
+  provider: 'zhipu';
+  model: string;
+  baseUrl: string;
+} {
+  const model = PROVIDER_REGISTRY.zhipu.defaultModel;
+  const route = { provider: 'zhipu' as const, model };
+  // Write dataDir/.env first so webServer loadDotenv stops here and never falls through to ~/.code-agent/.env.
+  fs.writeFileSync(
+    path.join(dataDir, '.env'),
+    `ZHIPU_API_KEY=${DUMMY_LOOPBACK_API_KEY}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dataDir, 'config.json'),
+    `${JSON.stringify(
+      {
+        ui: { language: 'zh' },
+        models: {
+          default: 'zhipu',
+          defaultProvider: 'zhipu',
+          providers: {
+            zhipu: {
+              enabled: true,
+              apiKey: DUMMY_LOOPBACK_API_KEY,
+              model,
+              baseUrl: loopbackBaseUrl,
+            },
+          },
+          routing: {
+            code: route,
+            fast: route,
+            chat: route,
+            vision: route,
+          },
+          taskStrategy: {
+            mode: 'manual',
+            defaultProfile: 'main',
+            profiles: { main: route },
+            fallback: { enabled: false, allowCrossProvider: false },
+          },
+        },
+        cloud: { enabled: false, warmupOnInit: false },
+        connectors: { enabledNative: [] },
+        mcp: { servers: [] },
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  return { provider: 'zhipu', model, baseUrl: loopbackBaseUrl };
 }
 
 async function main(): Promise<void> {
-  const dataDir = parseDataDirArg(process.argv.slice(2));
+  const { dataDir, loopbackBaseUrl } = parseSeedArgs(process.argv.slice(2));
   fs.mkdirSync(dataDir, { recursive: true });
   process.env.CODE_AGENT_DATA_DIR = dataDir;
+
+  const loopbackConfig = loopbackBaseUrl
+    ? writeIsolatedLoopbackConfig(dataDir, loopbackBaseUrl)
+    : null;
 
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   const spec = JSON.parse(
     fs.readFileSync(path.join(moduleDir, 'scenario-spec.json'), 'utf8'),
   ) as ScenarioSpecFile;
   const seed = spec.seededConversation;
+
+  const sessionModelConfig = loopbackConfig
+    ? { provider: loopbackConfig.provider, model: loopbackConfig.model }
+    : { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL };
 
   const db = new DatabaseService(dataDir);
   try {
@@ -60,10 +151,7 @@ async function main(): Promise<void> {
         id: seed.sessionId,
         userId: null,
         title: seed.title,
-        modelConfig: {
-          provider: DEFAULT_PROVIDER,
-          model: DEFAULT_MODEL,
-        },
+        modelConfig: sessionModelConfig,
         createdAt: seed.createdAt,
         updatedAt: seed.updatedAt,
         status: 'idle',
@@ -79,6 +167,11 @@ async function main(): Promise<void> {
         db.addMessage(seed.sessionId, message);
       }
       db.updateSession(seed.sessionId, { updatedAt: seed.updatedAt });
+    } else if (loopbackConfig) {
+      db.updateSession(seed.sessionId, {
+        modelConfig: sessionModelConfig,
+        updatedAt: seed.updatedAt,
+      });
     }
 
     const sessions = db.listSessions(10, 0, false, null);
@@ -99,6 +192,8 @@ async function main(): Promise<void> {
       title: seed.title,
       knownPhrase: seed.knownPhrase,
       messageCount: messages.length,
+      loopbackConfigured: Boolean(loopbackConfig),
+      loopbackBaseUrl: loopbackConfig?.baseUrl ?? null,
     })}\n`);
   } finally {
     db.close();

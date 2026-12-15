@@ -5,7 +5,8 @@
 // ============================================================================
 
 import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
-import { stripCronOutcomeLine } from './cronRunDigest';
+import { MAILBOX_DIGEST } from './constants/mailbox';
+import { cleanCronSummary, stripCronOutcomeLine } from './cronRunDigest';
 
 interface CronRunMessageSegment {
   kind: 'text' | 'alert' | 'summary';
@@ -20,6 +21,10 @@ const ARTIFACT_LINE = /^\s*artifact:\s*(\S.*)?\s*$/i;
 /** Per-event decision lines an event run ends with: ledger data (automation detail), never prose. */
 const EVENT_DECISION_BLOCK = new RegExp(
   `<${CRON_EVENT_DECISIONS.DECISION_TAG}\\b[^>]*>[\\s\\S]*?</${CRON_EVENT_DECISIONS.DECISION_TAG}\\s*>`,
+  'gi',
+);
+const MAILBOX_DIGEST_SUMMARY_BLOCK = new RegExp(
+  `<${MAILBOX_DIGEST.SUMMARY_TAG}\\b[^>]*>[\\s\\S]*?(?:</${MAILBOX_DIGEST.SUMMARY_TAG}\\s*>|$)`,
   'gi',
 );
 const ARTIFACT_HEADER = /^\s*artifact:\s*/i;
@@ -44,7 +49,7 @@ function summarySegment(body: string): CronRunMessageSegment {
     }
     lines.push(line);
   }
-  return { kind: 'summary', text: lines.join('\n').trim(), artifacts };
+  return { kind: 'summary', text: cleanCronSummary(lines.join('\n')), artifacts };
 }
 
 function unclosedBody(match: string): string {
@@ -57,7 +62,9 @@ function unclosedBody(match: string): string {
  * the body typed so far). Text with no machine tags comes back as one segment.
  */
 export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
-  source = stripCronOutcomeLine(source.replace(EVENT_DECISION_BLOCK, ''));
+  source = stripCronOutcomeLine(
+    source.replace(EVENT_DECISION_BLOCK, '').replace(MAILBOX_DIGEST_SUMMARY_BLOCK, ''),
+  );
   if (!source) return [];
   const segments: CronRunMessageSegment[] = [];
   const pattern = new RegExp(CRON_MACHINE_BLOCK_SOURCE, 'gi');
@@ -89,7 +96,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
 /** Flatten a cron reply into user-facing prose without machine metadata. */
 export function readableCronRunText(source: string): string {
   return splitCronRunMessage(source).map((segment) => (
-    segment.text
+    cleanCronSummary(segment.text)
       .split(/\r?\n/)
       .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))
       .join('\n')

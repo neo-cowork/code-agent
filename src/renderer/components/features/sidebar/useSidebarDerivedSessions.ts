@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useReducer, useState, type Dispatch, t
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentTrajectorySessionQualitySummary } from '@shared/contract/agentTrajectory';
 import type { AdminReviewQueueItem } from '@shared/contract/productClosure';
+import type { ProjectDetail } from '@shared/contract/project';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CrossSessionSearchProjectScope, CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
 import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
 import { useSessionUIStore, type TrajectoryReviewFilter } from '../../../stores/sessionUIStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
+import { useCronStore } from '../../../stores/cronStore';
 import { useWorkflowStore } from '../../../stores/workflowStore';
 import { useTaskStore } from '../../../stores/taskStore';
 import ipcService from '../../../services/ipcService';
@@ -20,6 +22,8 @@ import {
   getSessionStatusPresentation,
   matchesSessionStatusFilter,
 } from '../../../utils/sessionPresentation';
+import { findCronExecutionForSidebarSession } from './sidebarCronRunFolding';
+import { useSidebarCronRunOutcomes } from './useSidebarCronRunOutcomes';
 import { getSessionWaitingDetail } from '../../../utils/sessionNeedsInput';
 import { sortSidebarSessionsForRecovery } from '../../../utils/sidebarSessionOrdering';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';
@@ -33,6 +37,7 @@ import {
 } from '../../../utils/sidebarMessageSearch';
 import { buildSessionReplayEvidenceMap } from '../../../utils/sessionReplayEvidence';
 import { getProjectArtifacts, getProjectDetail } from '../../../services/projectClient';
+import { subscribeProjectSourcesSaved } from '../../../services/projectSourceEvents';
 import {
   hideArchivedCollaborationSpaces,
   mergeEmptyCollaborationSpaces,
@@ -110,6 +115,15 @@ export interface SidebarDerivedSessions {
   setProjectMetaById: Dispatch<SetStateAction<Record<string, SidebarProjectMeta>>>;
 }
 
+function projectSourceMeta(detail: ProjectDetail): Pick<SidebarProjectMeta, 'name' | 'primaryPath' | 'folderMissing'> {
+  return {
+    name: detail.project.name,
+    primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
+      || detail.project.workspacePath || undefined,
+    folderMissing: primarySourceFolderMissing(detail.sources),
+  };
+}
+
 /**
  * Sidebar 派生会话数据 hook：把会话分组、搜索范围、消息内容搜索、项目摘要、待审 issue
  * 等纯派生逻辑（8 个 memo + 3 个数据加载 effect + 其内部 state）从 `Sidebar` 巨型组件抽出。
@@ -135,6 +149,20 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
+  const latestCronExecutions = useCronStore((state) => state.latestExecutions);
+  const recentCronExecutions = useCronStore((state) => state.recentExecutions);
+  const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
+
+  const cronExecutionLookup = useMemo(
+    () => ({
+      executionsBySessionId: cronExecutionsBySessionId,
+      latestExecutions: latestCronExecutions,
+      recentExecutions: recentCronExecutions,
+      executionsByJobId: cronExecutionsByJobId,
+    }),
+    [cronExecutionsByJobId, cronExecutionsBySessionId, latestCronExecutions, recentCronExecutions],
+  );
 
   const backgroundSessionMap = useMemo(
     () => new Map(backgroundSessions.map((session) => [session.sessionId, session])),
@@ -236,6 +264,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       remoteSidebarSessions: remoteSearchSessions.filter((session) => !loadedIds.has(session.id) && shouldShow(session)),
     };
   }, [draftRevision, language, remoteSearchSessions, sessionRuntimes, sessions, sessionStates]);
+  // 定时运行每行的终态认它自己那次执行：列表一加载就按会话补齐执行记录（冷启动缓存里没有旧运行）。
+  useSidebarCronRunOutcomes(sessions, remoteSearchSessions);
 
   const searchableSessions = useMemo(
     () => sidebarSessions.filter((session) => session.status !== 'archived'),
@@ -359,6 +389,10 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
         messageCount: session.messageCount,
         turnCount: session.turnCount,
         sessionStatus: session.status,
+        sessionType: session.type,
+        originKind: session.origin?.kind,
+        cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
+        language,
         hasNeedsInput: hasNeedsInputForSession(session.id),
       });
       const hasPendingReview = (reviewItemsBySessionId[session.id] ?? []).some(
@@ -396,6 +430,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     });
   }, [
     backgroundSessionMap,
+    cronExecutionLookup,
     hasNeedsInputForSession,
     allowedSearchSessionIds,
     language,
@@ -454,6 +489,10 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           messageCount: session.messageCount,
           turnCount: session.turnCount,
           sessionStatus: session.status,
+          sessionType: session.type,
+          originKind: session.origin?.kind,
+          cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
+          language,
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
         return buildSessionSearchText({
@@ -466,6 +505,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
   }, [
     allowedSearchSessionIds,
+    cronExecutionLookup,
     language,
     remoteSidebarSessions,
     backgroundSessionMap,
@@ -564,6 +604,9 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               messageCount: session.messageCount,
               turnCount: session.turnCount,
               sessionStatus: session.status,
+              sessionType: session.type,
+              originKind: session.origin?.kind,
+              cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
               hasNeedsInput: hasNeedsInputForSession(session.id),
             }).kind,
           (session) =>
@@ -574,7 +617,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
             ),
         ),
       })),
-    [backgroundSessionMap, filteredSessions, hasNeedsInputForSession, sessionRuntimes, sessionStates, spaceProjectIds, t],
+    [backgroundSessionMap, cronExecutionLookup, filteredSessions, hasNeedsInputForSession, sessionRuntimes, sessionStates, spaceProjectIds, t],
   );
   const groupedWithEmptySpaces = useMemo(
     () => mergeEmptyCollaborationSpaces(
@@ -645,9 +688,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           return [
             projectId,
             {
-              name: detail.project.name,
-              primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
-                || detail.project.workspacePath || undefined,
+              ...projectSourceMeta(detail),
               status: detail.project.status,
               description: detail.project.description,
               spacePromotedAt: detail.project.spacePromotedAt ?? null,
@@ -683,7 +724,6 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               })),
               sessionCount: detail.sessionIds.length,
               updatedAt: detail.project.updatedAt,
-              folderMissing: primarySourceFolderMissing(detail.sources),
             },
           ];
         } catch (error) {
@@ -708,6 +748,14 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     // 否则活动轮里每个 SSE tick 都会重拉 → 请求风暴。
     // collaborationSpaceRevision：改名/归档/删除后 id 集合可能不变，仍要重拉详情。
   }, [collaborationSpaceRevision, visibleProjectIdsKey]);
+
+  // 编辑项目保存后只改这一个项目的主文件夹相关字段，其它项目和其余详情不重拉。
+  useEffect(() => subscribeProjectSourcesSaved((detail) => {
+    const projectId = detail.project.id;
+    setProjectMetaById((current) => (current[projectId]
+      ? { ...current, [projectId]: { ...current[projectId], ...projectSourceMeta(detail) } }
+      : current));
+  }), []);
 
   useEffect(() => {
     if (!canOpenSessionReplay || visibleSessionIds.length === 0) {

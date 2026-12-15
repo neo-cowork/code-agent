@@ -1,24 +1,36 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
+import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
-import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../cron/types';
 import { hasFailedCurrentRequest } from '../../../utils/overviewRunHeader';
 import { useLiveBackgroundAgentCount } from '../../../hooks/useLiveBackgroundAgentCount';
 import React from 'react';
-import { Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
+import { CircleAlert, Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
 import { GhostButton, IconButton } from '../../primitives';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import type { SessionState } from '../../../stores/taskStore';
-import { getDisplaySessionTitle, getLocalizedSessionTitle, getSessionStatusPresentation, splitCronSessionTitleParts } from '../../../utils/sessionPresentation';
+import {
+  getDisplaySessionTitle,
+  getLocalizedSessionTitle,
+  getSessionStatusPresentation,
+  splitCronSessionTitleParts,
+} from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
+import { useCloudQueueStore } from '../../../stores/cloudQueueStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
-import { getSidebarCronTaskId } from './sidebarCronRunFolding';
+import {
+  findCronExecutionForSidebarSession,
+  getSidebarCronRunStatusLabel,
+  getSidebarCronTaskId,
+  usesCronCenterHistory,
+} from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
 import type { SidebarRowActions } from './useSidebarRowActions';
@@ -61,6 +73,7 @@ function getForkParentSessionId(session: SessionWithMeta): string | null {
 
 export interface SidebarSessionItemProps {
   session: SessionWithMeta;
+  overlapTarget?: 'latest' | 'activity';
   unreadSessionIds: Set<string>;
   automationSummariesBySessionId: Record<string, SessionAutomationSessionSummary>;
   /** cron/heartbeat 任务 id → { runCount, latestSessionId }；由 Sidebar.tsx 计算。 */
@@ -100,7 +113,7 @@ export interface SidebarSessionItemProps {
 }
 
 /** SidebarSessionItem 除 `session` 外的共享 props，供 SidebarProjectGroup 按会话批量透传。 */
-export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session'>;
+export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session' | 'overlapTarget'>;
 
 /**
  * 单条会话行（Codex 风极简版）：默认只显「标题 + 右侧时间」，运行中显 spinner，
@@ -111,6 +124,7 @@ export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'sessi
  */
 export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   session,
+  overlapTarget,
   unreadSessionIds,
   currentSessionId,
   cronRunAggregatesByTaskId,
@@ -141,17 +155,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const { t, language } = useI18n();
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
-  const cronTaskId = getSidebarCronTaskId(session);
-  const cronExecution = useCronStore((state) => {
-    if (!cronTaskId) return undefined;
-    const latest = state.latestExecutions[cronTaskId];
-    return latest?.sessionId === session.id ? latest
-      : state.recentExecutions.find((execution) => execution.sessionId === session.id)
-        ?? state.executionsByJobId[cronTaskId]?.find((execution) => execution.sessionId === session.id);
-  });
-  const deniedStatus = cronExecution && isPermissionDeniedExecution(cronExecution)
-    ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
-    : undefined;
+  const cronTaskId = usesCronCenterHistory(session) ? undefined : getSidebarCronTaskId(session);
+  const cronExecution = useCronStore((state) => findCronExecutionForSidebarSession(session, state));
   const isUnread = unreadSessionIds.has(session.id);
   // 二级页（Spaces/能力中心/设置等）盖住会话区时，旧会话行不再高亮；选一个布尔避免无谓重渲染。
   const secondaryPageActive = useAppStore((state) => isSecondaryPageActive(state));
@@ -163,25 +168,41 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const backgroundSession = backgroundSessionMap.get(session.id);
   const surfaceExecutionSession = useSurfaceExecutionRunSession(session.id);
   const sessionTurnActive = useSessionTurnActive(session.id);
+  const browserTakeoverWaiting = useBackgroundTaskStore((state) => state.tasks.some(
+    (task) => task.sessionId === session.id && task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER,
+  ));
   const failedCurrentRequest = useSessionStore((state) => state.currentSessionId === session.id && hasFailedCurrentRequest(state.messages));
   const liveBackgroundCount = useLiveBackgroundAgentCount(session.id, session.status === 'error' || session.status === 'running', session.status === 'running' && !failedCurrentRequest);
   const terminalFailure = liveBackgroundCount === 0 && (failedCurrentRequest || session.status === 'error');
-  const status = getSessionStatusPresentation(terminalFailure ? { sessionStatus: 'error' } : {
+  const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  const status = getSessionStatusPresentation(terminalFailure && !parkedBackground ? { sessionStatus: 'error', language } : {
     backgroundSession,
     runtime: sessionRuntime,
     taskState: sessionStates[session.id],
     messageCount: session.messageCount,
     turnCount: session.turnCount,
     sessionStatus: session.status,
+    sessionType: session.type,
+    originKind: session.origin?.kind,
+    cronExecution,
     hasNeedsInput: hasNeedsInputForSession(session.id),
+    browserTakeoverWaiting: !sessionTurnActive && browserTakeoverWaiting,
+    language,
   });
   const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
+    status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
-  const attentionDotClass = getAttentionDotClassName(status.kind);
+  const position = useCloudQueueStore(state => state.positions.get(session.id));
+  const showQueue = position && !isRunning && status.kind !== 'approval';
+  const takeover = status.outcomeKey === 'waiting-user-action';
+  // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
+  const cronRunStatusLabel = !isRenaming && !isRunning
+    ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
+    : undefined;
+  const attentionDotClass = takeover ? 'bg-mark-warning' : cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
-  const waitingText = waitingDetail?.kind === 'permission'
+  const waitingText = takeover ? status.label : waitingDetail?.kind === 'permission'
     ? waitingAppName
       ? s.waitingPermissionApp.replace('{app}', () => waitingAppName)
       : s.waitingPermission
@@ -207,19 +228,87 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const forkParentSessionId = getForkParentSessionId(session);
   const cronRunAggregate = cronTaskId ? cronRunAggregatesByTaskId?.[cronTaskId] : undefined;
   const latestRunTime = formatLocalDateTime(latestActivityAt, language);
+  if (overlapTarget === 'activity') {
+    const waiting = status.kind === 'approval';
+    const label = s.earlierRun
+      .replace('{time}', formatLocalDateTime(session.createdAt, language))
+      .replace('{status}', () => waiting ? waitingText : t.sidebarFilters.running)
+      .replace('{title}', () => displayTitle);
+    return (
+      <IconButton
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        data-session-id={session.id}
+        data-testid={`sidebar-session-${session.id}`}
+        aria-label={label}
+        title={label}
+        onClick={() => handleSelectSession(session.id)}
+        icon={waiting
+          ? <CircleAlert className="text-badge-warning" />
+          : <Loader2 data-testid="session-active-dot" className="animate-spin text-badge-success" />}
+      />
+    );
+  }
   const cronRunsToggleLabel = cronRunsExpanded
     ? projectCopy.cronRunsCollapseWithLatestTime.replace('{time}', latestRunTime)
     : projectCopy.cronRunsExpandWithLatestTime.replace('{time}', latestRunTime);
   // 档位前缀（[Schedule] 等）不进截断段：前缀固定宽，名字才是截断的尾巴，
   // 行宽吃紧时先省略名字尾部，不让「[Schedule] …」把任务名整个吞掉。
   const cronTitleParts = splitCronSessionTitleParts(getDisplaySessionTitle(session.title, language));
+  // 该任务的 xN 开关：有状态行时跟着终态标签落到状态行，没有时仍在标题行的行尾。
+  const isLatestCronRun = Boolean(
+    !isRenaming && cronRunAggregate && cronRunAggregate.runCount > 1 && cronRunAggregate.latestSessionId === session.id,
+  );
+  const renderCronRunToggle = () => {
+    if (!isLatestCronRun || !cronRunAggregate) return null;
+    return onToggleCronRuns && cronTaskId ? (
+      <GhostButton
+        type="button"
+        size="sm"
+        data-testid="sidebar-cron-run-toggle"
+        data-task-id={cronTaskId}
+        aria-expanded={cronRunsExpanded}
+        aria-label={cronRunsToggleLabel}
+        title={cronRunsToggleLabel}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleCronRuns(cronTaskId);
+        }}
+        leftIcon={<ChevronRight className={`h-3 w-3 transition-transform ${cronRunsExpanded ? 'rotate-90' : ''}`} />}
+        /* 尺寸覆盖必须带 v4 尾缀 !：GhostButton 的 size 样式同场写 px-3/gap-1.5，
+           平写 px-1 会被样式表顺序压掉（实测 57px 开关就是这样来的），标题被挤成「[Schedule] …」。 */
+        className="h-auto shrink-0 px-0.5! py-0! gap-0.5! text-[11px]! tabular-nums text-zinc-500"
+      >
+        <span data-testid="sidebar-cron-run-count">x{cronRunAggregate.runCount}</span>
+      </GhostButton>
+    ) : (
+      <span
+        className="shrink-0 text-[11px] tabular-nums text-zinc-500"
+        data-testid="sidebar-cron-run-count"
+      >
+        x{cronRunAggregate.runCount}
+      </span>
+    );
+  };
+  const cronRunStatusLine = cronRunStatusLabel ? (
+    <div data-testid="sidebar-cron-run-status-line" className="mt-0.5 flex items-center gap-1.5">
+      <span
+        data-testid={cronRunStatusLabel.testId}
+        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${cronRunStatusLabel.className}`}
+      >
+        {cronRunStatusLabel.label}
+      </span>
+      {renderCronRunToggle()}
+    </div>
+  ) : null;
 
   return (
     <div
       key={session.id}
       onClick={() => handleSelectSession(session.id)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           void handleSelectSession(session.id);
         }
@@ -232,7 +321,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       data-session-id={session.id}
       data-testid={`sidebar-session-${session.id}`}
       title={formatDateTime(latestActivityAt, language)}
-      className={`group relative pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
+      className={`group relative min-w-0 flex-1 pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
     >
       <div className="flex items-center gap-2">
         {/* 多选 Checkbox */}
@@ -240,10 +329,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
           isChecked ? <CheckSquare className="w-4 h-4 text-badge-info shrink-0" /> : <Square className="w-4 h-4 text-zinc-500 shrink-0" />
         )}
 
-        {/* 前导槽：宽度恒定 16px，有没有置顶标记标题左缘都不动
+        {/* 前导槽：重叠运行时由行首活动按钮占位，其余宽度恒定 16px，有没有置顶标记标题左缘都不动
             （此前置顶 12px / 未读 6px / 无标记 0px 三档，标题左缘跟着漂移）。
             未读点已挪到行尾状态列。 */}
-        {!multiSelectMode && (
+        {!multiSelectMode && (overlapTarget !== 'latest' || isPinned) && (
           <span className="w-4 shrink-0 flex items-center justify-center">
             {isPinned && <Pin className="w-3 h-3 text-badge-warning -rotate-45" />}
           </span>
@@ -261,18 +350,21 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             className="flex-1 text-sm bg-zinc-600/80 text-zinc-200 px-1.5 py-0.5 rounded border border-zinc-600 focus:border-badge-info focus:outline-hidden"
           />
         ) : cronTitleParts ? (
-          <span
-            onDoubleClick={(e) => handleDoubleClick(e, session)}
-            className="flex min-w-0 flex-1 items-baseline gap-1"
-          >
-            <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{cronTitleParts.prefix}</span>
+          <div className="min-w-0 flex-1">
             <span
-              data-testid="sidebar-cron-task-name"
-              className={`min-w-0 flex-1 truncate text-sm ${titleToneClass}`}
+              onDoubleClick={(e) => handleDoubleClick(e, session)}
+              className="flex min-w-0 items-baseline gap-1"
             >
-              {cronTitleParts.name}
+              <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{cronTitleParts.prefix}</span>
+              <span
+                data-testid="sidebar-cron-task-name"
+                className={`min-w-0 flex-1 truncate text-sm ${titleToneClass}`}
+              >
+                {cronTitleParts.name}
+              </span>
             </span>
-          </span>
+            {cronRunStatusLine}
+          </div>
         ) : (
           <div className="min-w-0 flex-1">
             <span
@@ -285,58 +377,27 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
               /* 审批副标题：应用名必须留在视野内，放不下就折行（最多 2 行截断），
                   不用单行 truncate——英文长文案会把应用名整段吃掉（2026-10-16 返修）。 */
               <div
-                className="line-clamp-2 break-words text-[11px] text-badge-accent"
+                className={`line-clamp-2 break-words text-[11px] ${takeover ? 'text-badge-warning' : 'text-badge-accent'}`}
                 title={waitingText}
                 data-testid="sidebar-session-waiting-text"
               >
                 {waitingText}
               </div>
             )}
-            {status.kind !== 'approval' && importSourceLabel && (
+            {showQueue && (
+              <div className="truncate text-[11px] text-text-secondary" data-testid="sidebar-session-cloud-queue">
+                {s.cloudQueue.replace('{n}', String(position))}
+              </div>
+            )}
+            {!showQueue && status.kind !== 'approval' && importSourceLabel && (
               <div className="truncate text-[11px] text-zinc-500" data-testid="sidebar-session-import-source">
                 {importSourceLabel}
               </div>
             )}
+            {cronRunStatusLine}
           </div>
         )}
-        {!isRenaming && !isRunning && deniedStatus && (
-          <span
-            data-testid="sidebar-cron-permission-denied"
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${deniedStatus.className}`}
-          >
-            {deniedStatus.label}
-          </span>
-        )}
-        {!isRenaming && cronRunAggregate && cronRunAggregate.runCount > 1 && cronRunAggregate.latestSessionId === session.id && (
-          onToggleCronRuns && cronTaskId ? (
-            <GhostButton
-              type="button"
-              size="sm"
-              data-testid="sidebar-cron-run-toggle"
-              data-task-id={cronTaskId}
-              aria-expanded={cronRunsExpanded}
-              aria-label={cronRunsToggleLabel}
-              title={cronRunsToggleLabel}
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleCronRuns(cronTaskId);
-              }}
-              leftIcon={<ChevronRight className={`h-3 w-3 transition-transform ${cronRunsExpanded ? 'rotate-90' : ''}`} />}
-              /* 尺寸覆盖必须带 v4 尾缀 !：GhostButton 的 size 样式同场写 px-3/gap-1.5，
-                 平写 px-1 会被样式表顺序压掉（实测 57px 开关就是这样来的），标题被挤成「[Schedule] …」。 */
-              className="h-auto shrink-0 px-0.5! py-0! gap-0.5! text-[11px]! tabular-nums text-zinc-500"
-            >
-              <span data-testid="sidebar-cron-run-count">x{cronRunAggregate.runCount}</span>
-            </GhostButton>
-          ) : (
-            <span
-              className="shrink-0 text-[11px] tabular-nums text-zinc-500"
-              data-testid="sidebar-cron-run-count"
-            >
-              x{cronRunAggregate.runCount}
-            </span>
-          )
-        )}
+        {!cronRunStatusLine && renderCronRunToggle()}
 
         {/* 行尾状态轴：**一个**固定 16px 槽，内容按优先级互斥 ——
             临时状态 > 分叉标记 > 用过实时语音。
@@ -349,62 +410,53 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             代价说清楚：分叉/语音会话正在运行或需关注时，这一刻只显示状态，身份标记等状态清了再回来。
             分叉标记点击跳回父会话；hover 动作簇上来时本槽让位。 */}
         {!isRenaming && (
-          <span className="w-4 shrink-0 flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
-            {surfaceExecutionSession ? (
-              <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
-            ) : isRunning ? (
-              <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
-            ) : attentionDotClass ? (
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
-            ) : isUnread && !multiSelectMode ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
-            ) : forkParentSessionId && !multiSelectMode ? (
-              <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
-                type="button"
-                data-testid="fork-lineage-marker"
-                aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
-                title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleSelectSession(forkParentSessionId);
-                }}
-                className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
-              >
-                <GitFork className="h-3.5 w-3.5" />
-              </button>
-            ) : hadLiveVoice ? (
-              <AudioLines
-                className="h-3.5 w-3.5 shrink-0 text-zinc-500"
-                aria-label={s.liveVoiceSession}
-                data-testid="session-live-voice-badge"
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+            <span className={multiSelectMode ? 'flex' : 'flex group-hover:hidden group-focus-visible:hidden group-has-[[data-archive]:focus-visible]:hidden'}>
+              {surfaceExecutionSession ? (
+                <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
+              ) : isRunning ? (
+                <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
+              ) : attentionDotClass ? (
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
+              ) : isUnread && !multiSelectMode ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
+              ) : forkParentSessionId && !multiSelectMode ? (
+                <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
+                  type="button"
+                  data-testid="fork-lineage-marker"
+                  aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
+                  title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleSelectSession(forkParentSessionId);
+                  }}
+                  className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
+                >
+                  <GitFork className="h-3.5 w-3.5" />
+                </button>
+              ) : hadLiveVoice ? (
+                <AudioLines
+                  className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+                  aria-label={s.liveVoiceSession}
+                  data-testid="session-live-voice-badge"
+                />
+              ) : null}
+            </span>
+            {!multiSelectMode && (
+              <IconButton
+                data-archive=""
+                className={`hidden! shrink-0 group-hover:inline-flex! group-focus-visible:inline-flex! focus-visible:inline-flex! ${isSelected ? "hover:bg-transparent!" : "group-hover:bg-zinc-800!"}`}
+                icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
+                onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
+                variant="ghost"
+                size="sm"
+                title={session.isArchived ? s.unarchive : s.archive}
               />
-            ) : null}
+            )}
           </span>
         )}
       </div>
-
-      {/* Hover 动作簇：只留归档（2026-07-29 侧栏项目区 redesign，对齐 Codex 极简行）。
-          Replay / 产物入口仍在右键菜单与项目 ⋯ 菜单，不删功能只删行内图标。
-          显隐用 group-focus-visible 而非 group-focus-within（2026-07-26 打磨批 D D3）：
-          鼠标点击按钮后 Chrome 会留下 :focus（但不标 :focus-visible），focus-within
-          因此粘滞——鼠标移开后动作簇仍常驻；键盘 Tab 聚焦照样命中 focus-visible，
-          可及性不受损。
-          对齐返工二（2026-08-02 真侧栏 Chromium 几何）：状态点/徽章圆心距行右缘 14px；
-          归档 svg 圆心距动作簇右缘 11px（IconButton p-1 + 14px 图标半径）。
-          所以簇右侧留 3px，3 + 11 = 14，让图标圆心与状态轴心对心；
-          top-1/2 + -translate-y-1/2 独立保证图标继续沿行内竖向居中。 */}
-      {!multiSelectMode && !isRenaming && (
-        <div className="absolute right-[3px] top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-md bg-zinc-800 pl-2 shadow-[-8px_0_8px_-4px_rgba(24,24,27,0.95)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-          <IconButton
-            icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
-            aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
-            onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
-            variant="ghost"
-            size="sm"
-            title={session.isArchived ? s.unarchive : s.archive}
-          />
-        </div>
-      )}
 
       {/* 搜索命中列表（仅搜索态展开） */}
       {!isRenaming && messageSearchHitGroup && (

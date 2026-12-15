@@ -62,6 +62,27 @@ export const MAILBOX_FORWARD = {
 } as const;
 
 /**
+ * Controlled mailbox subscription inside an existing scheduled report (N-CONNECTOR-AGENTMAIL-PHASE2-DIGEST).
+ * Separate cursor, durable intake, and bounded text limits from the mail-forward job.
+ */
+export const MAILBOX_DIGEST = {
+  /** Max length of the literal subject prefix. */
+  MAX_SUBJECT_PREFIX_CHARS: 120,
+  /** Max body characters persisted per matched mail before summarization. */
+  MAX_BODY_CHARS: 4_000,
+  /** Max characters kept for one anchored summary line in the report. */
+  MAX_SUMMARY_CHARS: 320,
+  /** Max queued items summarized in one scheduled report run. */
+  MAX_ITEMS_PER_REPORT: 20,
+  /** Messages listed per page during ascending catch-up polls. */
+  POLL_LIST_LIMIT: 50,
+  /** Cap on pages fetched in a single poll tick so large bursts catch up across ticks cleanly. */
+  MAX_PAGES_PER_POLL: 5,
+  /** Machine tag carrying anchored per-item summaries from the model turn; stripped from UI prose. */
+  SUMMARY_TAG: 'mailbox_digest_summary',
+} as const;
+
+/**
  * Mac Mail refresh before the mail tool lists messages. Mail's `synchronize` and
  * `check for new mail` return at once and give no "finished" signal, so the read waits.
  */

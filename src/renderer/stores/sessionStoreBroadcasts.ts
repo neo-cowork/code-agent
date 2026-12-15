@@ -1,22 +1,40 @@
 // initializeSessionStore 的 IPC 订阅。从 sessionStore 拆出，只留接线（max-lines）。
 
 import type { Session, SessionStatus } from '@shared/contract';
-import type { BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
-import { IPC_CHANNELS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
+import { isTerminalTaskStatus, type Task } from '@shared/contract/backgroundTask';
+import type { BackgroundTaskUpdateEvent, SessionRuntimeSummary } from '@shared/contract/sessionState';
+import type { CloudQueueSnapshot } from '@shared/ipc/schemas/cloudQueue';
+import { useCloudQueueStore } from './cloudQueueStore';
+import { useServerConnectionStore } from './serverConnectionStore';
+import { IPC_CHANNELS, IPC_DOMAINS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { isStreamRecoveryMessage, isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
 import { useAppStore } from './appStore';
+import { useBackgroundTaskStore } from './backgroundTaskStore';
 import { usePendingStopStore } from './pendingStopStore';
 import { rememberLastViewedSession } from './sessionBootDraft';
 import { runningBroadcastLightsTurn } from './parkedContinueTurn';
 import { useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
+import { selectHasStoppableSwarmWork, useSwarmStore } from './swarmStore';
 import { useTaskStore } from './taskStore';
 import { closeFinishedRunState } from './closeFinishedRunState';
+import {
+  clearDeferredRunningRuntime,
+  openSessionAwaitingForeignNewTurn,
+  rememberDeferredRunningRuntime,
+} from './foreignTurnLiveStateGuard';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { createTerminalStatusReconciler } from './terminalStatusReconcile';
 
 type NormalizableSession = Session & { messageCount?: number; turnCount?: number };
+
+/** 宿主最近一次报「在跑」时，该会话在账本里已是终态的任务 id。 */
+const terminalTasksWhileHostRunning = new Map<string, Set<string>>();
+
+function hostReportsRunning(runtime: Pick<SessionRuntimeSummary, 'status' | 'activeAgentCount'> | undefined): boolean {
+  return Boolean(runtime && (runtime.status === 'running' || runtime.activeAgentCount > 0));
+}
 
 // 终态广播对账（语义与宽限期见 terminalStatusReconcile.ts）：模块级单例，
 // 与 streamSnapshotRehydrate 的 handler 同款接线。
@@ -42,7 +60,10 @@ export async function bindInitializedSessionBroadcasts(
   normalize: (session: NormalizableSession) => SessionWithMeta,
 ): Promise<void> {
   useSessionStore.subscribe((state, previous) => {
-    if (state.currentSessionId !== previous.currentSessionId) rememberLastViewedSession(state.currentSessionId);
+    if (state.currentSessionId !== previous.currentSessionId) {
+      clearDeferredRunningRuntime();
+      rememberLastViewedSession(state.currentSessionId);
+    }
   });
   rememberLastViewedSession(useSessionStore.getState().currentSessionId);
 
@@ -62,6 +83,7 @@ export async function bindInitializedSessionBroadcasts(
     // switchSession 里按 activeRun 点亮的运行态会永远亮着（那一轮的 SSE 已经跟着旧页面断了，
     // agent_complete 到不了这个新页面）。
     if (isTerminalRecoverySessionStatus(updates?.status)) {
+      clearDeferredRunningRuntime(sessionId);
       // 终态粘滞：记下宿主戳，拦住终局前读库的旧 load 响应与开跑时的旧 running 广播。
       useTerminalRunGuardStore.getState().markTerminal(
         sessionId,
@@ -79,6 +101,7 @@ export async function bindInitializedSessionBroadcasts(
     if (
       runningBroadcastLightsTurn({ updates, previous })
       && !hostStampPredatesTerminal(sessionId, updates?.updatedAt)
+      && !openSessionAwaitingForeignNewTurn(sessionId, updates)
     ) {
       useAppStore.getState().setSessionProcessing(sessionId, true);
       const keepCancelling = useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelling'
@@ -102,10 +125,52 @@ export async function bindInitializedSessionBroadcasts(
   });
 
   ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
+    if (event.status === 'running' && openSessionAwaitingForeignNewTurn(event.sessionId)) {
+      rememberDeferredRunningRuntime(event);
+      useSessionStore.getState().updateSessionRuntime({ ...event, status: 'idle' });
+      return;
+    }
+    clearDeferredRunningRuntime(event.sessionId);
     useSessionStore.getState().updateSessionRuntime(event);
+    if (hostReportsRunning(event)) {
+      terminalTasksWhileHostRunning.set(event.sessionId, new Set(useBackgroundTaskStore.getState().tasks
+        .filter((task) => task.sessionId === event.sessionId && isTerminalTaskStatus(task.status))
+        .map((task) => task.id)));
+    }
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
-      closeFinishedRunState(event.sessionId);
+      terminalTasksWhileHostRunning.delete(event.sessionId);
+      closeFinishedRunState(event.sessionId, { hostSettledIdle: true });
+    }
+  });
+
+  useBackgroundTaskStore.subscribe((state) => {
+    const runningIds = new Set<string>([
+      ...useSessionStore.getState().runningSessionIds,
+      ...useAppStore.getState().processingSessionIds,
+    ]);
+    if (runningIds.size === 0) return;
+    const guard = useTerminalRunGuardStore.getState();
+    const swarmState = useSwarmStore.getState();
+    const runtimes = useSessionStore.getState().sessionRuntimes;
+    for (const sessionId of runningIds) {
+      if (!guard.hasTerminal(sessionId)) continue;
+      // 宿主还报在跑时，账本里早已是终态的任务（上一轮遗留）不能证明这一轮的后台线结束了——它可能还没入账本。
+      const settledBefore = hostReportsRunning(runtimes.get(sessionId)) ? terminalTasksWhileHostRunning.get(sessionId) : null;
+      if (settledBefore === undefined) continue;
+      let sawTerminalTask = false;
+      let hasLiveTask = false;
+      for (const task of state.tasks as readonly Task[]) {
+        if (task.sessionId !== sessionId) continue;
+        if (isTerminalTaskStatus(task.status)) sawTerminalTask ||= !settledBefore?.has(task.id);
+        else {
+          hasLiveTask = true;
+          break;
+        }
+      }
+      if (sawTerminalTask && !hasLiveTask && !selectHasStoppableSwarmWork(swarmState, sessionId)) {
+        closeFinishedRunState(sessionId, { hostSettledIdle: true });
+      }
     }
   });
 
@@ -120,6 +185,33 @@ export async function bindInitializedSessionBroadcasts(
     useStatusStore.getState().setGitInfo(event.branch, useStatusStore.getState().workingDirectory);
     useStatusStore.getState().setGitChanges(event.changes);
   });
+
+  // A push or account change supersedes any outstanding read.
+  let revision = 0;
+  const replace = useCloudQueueStore.getState().replace;
+  const hydrate = async () => {
+    const request = ++revision;
+    try {
+      const rows = await ipcService.invokeDomain<CloudQueueSnapshot>(IPC_DOMAINS.CLOUD_QUEUE, 'snapshot');
+      if (request === revision) replace(rows);
+    } catch {
+      // The next stream connection refreshes the snapshot.
+    }
+  };
+  ipcService.on(IPC_CHANNELS.CLOUD_QUEUE_CHANGED, (rows) => {
+    revision++;
+    replace(rows);
+  });
+  ipcService.on(IPC_CHANNELS.AUTH_EVENT, ({ type }) => {
+    if (type !== 'signed_out' && type !== 'signed_in') return;
+    revision++;
+    replace([]);
+    if (type === 'signed_in') void hydrate();
+  });
+  useServerConnectionStore.subscribe((state, previous) => {
+    if (state.eventStreamRevision !== previous.eventStreamRevision) void hydrate();
+  });
+  void hydrate();
 
   try {
     const backgroundSessions = await ipcService.invoke(IPC_CHANNELS.BACKGROUND_GET_TASKS);

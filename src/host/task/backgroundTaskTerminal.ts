@@ -12,12 +12,13 @@
 // 中段可恢复 error（terminal:false / warning 级）不再单独决定失败。判据与
 // createTerminalEventTracker（durableRunTerminal）同形：isTerminalAgentError。
 
+import { readStoredBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
 import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -30,7 +31,7 @@ import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
-import { isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
+import { backgroundWakeForSession, didBackgroundCompletionWakeFail, isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
 import { withholdHelperCompletionNotice } from './backgroundWakeCompletionNotice';
 
 const logger = createLogger('BackgroundTaskTerminal');
@@ -59,10 +60,15 @@ export async function settleBackgroundOnTaskComplete(
   const isSubTask = eventKey !== sessionId;
   // The wake measures only the report turn. The completed job also includes the helper's work.
   const duration = !isSubTask && !isBackgroundCompletionWake(sessionId) ? data.duration : undefined;
+  const group = isSubTask ? undefined : parallelWakeOutcome(sessionId);
+  if (group?.deferNotice) return;
+  const wakeFailed = !isSubTask && (group?.failed || didBackgroundCompletionWakeFail(sessionId));
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration });
+    const browserTakeoverServiceKey = error ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error', errorMessage: group?.failureSummary } : { status: 'completed', browserTakeoverServiceKey };
+    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
   }
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
@@ -79,15 +85,16 @@ export async function settleBackgroundOnTaskComplete(
     return;
   }
   await notifyForegroundTaskComplete(sessionId, {
-    summary: data.summary,
+    summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
+    ...(wakeFailed ? { succeeded: false } : {}),
   });
 }
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[] },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
@@ -106,7 +113,10 @@ export async function notifyForegroundTaskComplete(
     summary: data.summary,
     ...(data.duration !== undefined ? { duration: data.duration } : {}),
     toolsUsed: data.toolsUsed || [],
+    ...(data.succeeded !== undefined ? { succeeded: data.succeeded } : {}),
   }, { userInitiated });
+  const wake = backgroundWakeForSession(sessionId);
+  if (wake?.taskId && data.succeeded === false) wake.failureNotified = true;
   logger.info('Foreground completion notice processed', { sessionId, userInitiated });
 }
 
@@ -184,13 +194,17 @@ export async function closeBackgroundRunAtTerminal(
     ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
+    ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
     : undefined;
-  const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
+  let settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
       : conclusionError ?? { status: 'completed' as const, ...leftovers });
+  if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !runError && !settlementInput.leftoverPaths?.length) {
+    const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
+  }
   if (!backgroundManager.isInBackground(sessionId)) {
     const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
     return { settlementInput, inBackground: false, hasUnfinishedDelegates };
@@ -232,9 +246,18 @@ export async function settlePrimaryRunSessionStatus(
   const conclusion = eventType === 'agent_complete' && !runError
     ? await resolveStoredRunTerminalConclusion(sessionId, runId)
     : { status: 'completed' as const };
+  const group = parallelWakeOutcome(sessionId);
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
+    : group?.pending ? 'running'
+    : group?.failed || (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
+  group?.setPendingStatus(status === 'running'
+    ? failed => writeSessionStatus(sessionId, failed ? 'error' : 'completed')
+    : undefined);
+  await writeSessionStatus(sessionId, status);
+}
+
+async function writeSessionStatus(sessionId: string, status: SessionStatus): Promise<void> {
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });

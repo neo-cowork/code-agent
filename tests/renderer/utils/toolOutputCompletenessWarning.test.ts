@@ -77,7 +77,7 @@ describe('toolOutputCompletenessWarning', () => {
     try {
       const target = path.join(tmpDir, 'config.json');
       await fs.writeFile(target, '{\n  "a": 1,\n  "b": 2\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(target);
+      await fileReadTracker.recordReadWithStats(target, { actorId: 'test-completeness-helper:test-agent' });
 
       const handler = await editModule.createHandler();
       const result = await handler.execute(

@@ -138,8 +138,17 @@ export class CloudRunLedger {
         toState: reclaimTransition.toState,
       });
       this.notify(reclaimTransition);
+    } else if (!duplicate && record.state === 'queued') {
+      this.notifyQueue();
     }
     return { record, duplicate, position };
+  }
+
+  readByClientMessage(sessionId: string, clientMessageId: string) {
+    const accountId = this.resolveAccountId();
+    if (!accountId) return null;
+    const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
+    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
   }
 
   readRun(runId: string) {
@@ -182,6 +191,23 @@ export class CloudRunLedger {
     if (!promoted) return null;
     this.notify(promoted.transition);
     return promoted.record;
+  }
+
+  /**
+   * The reclaim a channel redelivery's admission performs, addressed by run ID: the row keeps its account,
+   * run ID and delivery key, so (as with promotion) no verified session is needed. Null when not reclaimable.
+   */
+  reclaimChannelRun(runId: string): CloudRunRecord | null {
+    const reclaimed = this.repository.reclaimChannelRun(runId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+    if (!reclaimed) return null;
+    logger.info('[CloudRunLedger] Reclaimed channel delivery by run ID', {
+      runId,
+      accountId: reclaimed.record.accountId,
+      fromState: reclaimed.reclaimTransition.fromState,
+      toState: reclaimed.reclaimTransition.toState,
+    });
+    this.notify(reclaimed.reclaimTransition);
+    return reclaimed.record;
   }
 
   /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
@@ -252,7 +278,30 @@ export class CloudRunLedger {
   }
 
   /** 迁移已提交：监听器抛错只 warn 留痕，绝不回滚、不中断其余监听器。 */
+  private readonly queueListeners = new Set<() => void>();
+
+  onQueueChange(listener: () => void): () => void {
+    this.queueListeners.add(listener);
+    return () => this.queueListeners.delete(listener);
+  }
+
+  queuedSnapshot() {
+    const accountId = this.resolveAccountId();
+    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+  }
+
+  private notifyQueue(): void {
+    for (const listener of [...this.queueListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        logger.warn('[CloudRunLedger] queue listener failed after commit', error);
+      }
+    }
+  }
+
   private notify(transition: CloudRunTransitionRecord): void {
+    this.notifyQueue();
     for (const listener of [...this.listeners]) {
       try {
         listener(transition);

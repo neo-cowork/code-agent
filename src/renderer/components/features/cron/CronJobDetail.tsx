@@ -24,6 +24,7 @@ import {
 } from '../../../utils/formatCronJobTime';
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
+import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -105,6 +106,14 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
     [executions, selectedId, revealLatestRun]
   );
 
+  // The templates and job settings can put the requested run below the fold.
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (notificationSessionId && notifiedExecution?.id && selectedExecutionId === null) {
+      historyHeading.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [notificationSessionId, notifiedExecution?.id, selectedExecutionId]);
+
   if (!job) {
     return (
       <div className="flex h-full items-center justify-center bg-zinc-900/40">
@@ -154,7 +163,8 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const handleTrigger = async () => {
     setIsTriggering(true);
     try {
-      await triggerJob(job.id);
+      const run = await triggerJob(job.id);
+      if (job.runsOn === 'cloud' && run?.status === 'failed') setSelectedExecutionId(run.id);
     } finally {
       setIsTriggering(false);
     }
@@ -276,6 +286,17 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
+          {job.runsOn === 'local' && job.action.type === 'agent' && job.action.mailboxDigest?.enabled && (
+            <div
+              className="mt-2 border-t border-zinc-800/70 pt-2"
+              data-testid="cron-detail-mailbox-digest"
+            >
+              <SummaryItem
+                label={cronMailboxDigest[language].detailLabel}
+                value={formatMailboxDigestScope(job.action.mailboxDigest, language)}
+              />
+            </div>
+          )}
           {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
@@ -341,7 +362,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
       <div className="min-h-[200px] p-5">
         <div className="mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-badge-info" />
-          <h4 className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
+          <h4 ref={historyHeading} className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
         </div>
         {executions.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 px-6 py-8 text-center text-sm text-zinc-500">

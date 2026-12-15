@@ -4,6 +4,10 @@
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
 
 export const toolErrorCodesZh = {
+  HELPER_CANNOT_ASK_USER: {
+    summary: '这位助手不能直接向你提问',
+    detail: '可以让 Neo 现在问你，改用后台助手并在聊天里回答它的问题，或等助手汇报后再问。',
+  },
   USER_INPUT_TIMEOUT: {
     summary: '等待你的决定超时',
     detail: '当前是无头运行，已按安全规则拒绝；需要继续时请在有交互界面的会话里重新发起。',
@@ -50,7 +54,7 @@ export const toolErrorCodesZh = {
   },
   UPDATE_FAILED: {
     summary: '授权写入失败：Project 状态已变化',
-    detail: '请重试一次；若仍失败，刷新会话后再试。',
+    detail: '请刷新会话，确认最新状态后再试。',
   },
   PR_ON_DEFAULT_BRANCH: {
     summary: '当前在默认分支 {branch}，不能从这里创建 PR',
@@ -135,6 +139,10 @@ export const toolErrorCodesZh = {
 };
 
 export const toolErrorCodesEn: typeof toolErrorCodesZh = {
+  HELPER_CANNOT_ASK_USER: {
+    summary: 'This helper cannot ask you directly',
+    detail: 'Neo can ask you now, start a background helper whose question appears in “Waiting for you”, or ask after the helper reports.',
+  },
   USER_INPUT_TIMEOUT: {
     summary: 'Timed out waiting for your decision',
     detail: 'This headless run applied the safe denial rule. Retry from a session with an interactive UI to continue.',
@@ -181,7 +189,7 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   },
   UPDATE_FAILED: {
     summary: 'Grant write failed: the Project state changed',
-    detail: 'Retry once; if it still fails, refresh the session and try again.',
+    detail: 'Refresh the session and check the latest state before trying again.',
   },
   PR_ON_DEFAULT_BRANCH: {
     summary: 'On the default branch {branch}; cannot create a PR from here',

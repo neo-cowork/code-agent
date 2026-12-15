@@ -2,6 +2,7 @@
 // Jev browser step loop — execute_goal inner ring, fail-closed to main model
 // ============================================================================
 
+import { extractTaskUrls } from './taskUrlText';
 import {
   BROWSER_STEP_OPERATIONS,
   BROWSER_STEP_THRESHOLDS,
@@ -28,6 +29,7 @@ import {
   type JevCapturedSnapshot,
   type PreparedJevSnapshot,
 } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
+import { MissingBrowserTargetRefError } from '../../../services/infra/browser/targetRefRegistry';
 import type { ToolContext, ToolExecutionResult } from '../../../tools/types';
 import type { Logger } from '../../../protocol/tools';
 import { createLogger } from '../../../services/infra/logger';
@@ -53,7 +55,6 @@ const BROWSER_JEV_TIME_LIMIT_MS = 100_000;
 const BROWSER_JEV_DEFAULT_BUDGET_USD = 0.03;
 const NO_PROGRESS_LIMIT = 3;
 const UPLOAD_TASK = /upload|上传|file|文件|传上/i;
-const TASK_URL_RE = /https?:\/\/[^\s<>"'`)]+/i;
 const MANUAL_TAKEOVER_COPY = /manual takeover|user takeover|take over manually|requires manual|人工接管|用户接管/i;
 const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复)\s*)?(?:until\b|直到)|\s+(?:until\b|直到)|直到(?=页面|显示|出现|看到|进入|跳转|变成|变为|完成))/gi;
 
@@ -247,8 +248,7 @@ function resolveSoftStepLimit(): number {
 }
 
 function extractTaskUrl(task: string): string | null {
-  const match = task.match(TASK_URL_RE);
-  return match ? match[0] : null;
+  return extractTaskUrls(task)[0] ?? null;
 }
 
 function capturedHasPasswordOrForm(captured: JevCapturedSnapshot): boolean {
@@ -365,6 +365,8 @@ async function runJevBrowserStepLoop(
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
   let truncatedWithoutScroll = 0;
   let incompatibleRetryUsed = false;
+  let navigatedTab: string | undefined;
+  let refreshedFill = false;
   let carriedSnapshot: JevCapturedSnapshot | undefined;
   let carriedPrepared: PreparedJevSnapshot | undefined;
 
@@ -630,10 +632,14 @@ async function runJevBrowserStepLoop(
       }
     }
 
+    const previousNavigation = navigatedTab;
+    navigatedTab = undefined;
     let opResult = 'ok';
     try {
       if (applied.operation === 'click' && target) {
-        await deps.host.clickTargetRef(target.targetRef);
+        if (await deps.host.clickTargetRef(target.targetRef) === 'navigated') {
+          navigatedTab = target.targetRef.tabId;
+        }
       } else if (applied.operation === 'type' && target) {
         const value = await generateTypeValue(
           task,
@@ -658,7 +664,15 @@ async function runJevBrowserStepLoop(
       }
     } catch (error) {
       if (isStaleTargetRefError(error)) {
-        // 与基线对齐：不按 name 重绑（重名控件会误点别的元素），stale 直接交回主模型重选。
+        // A surface observation can replace the registry after navigation.
+        // Re-enter every guard with fresh candidates, never replay by name.
+        if (!refreshedFill && applied.operation === 'type' && target && previousNavigation
+          && previousNavigation === target.targetRef.tabId && error instanceof MissingBrowserTargetRefError
+          && error.refId === target.targetRef.refId && error.snapshotId === captured.snapshot.snapshotId) {
+          refreshedFill = true;
+          logDecision('browser jev refresh before fill', { refId: error.refId });
+          continue;
+        }
         return finish('fallback', 'stale_target: 目标已失效，请重新观察页面');
       } else if (MUTATING_OPERATIONS.has(applied.operation)) {
         // 超时/异常不代表动作未送达（如点击已提交支付但 Promise 超时）。

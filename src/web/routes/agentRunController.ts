@@ -7,9 +7,9 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { notificationService } from '../../host/services/infra/notificationService';
 import { buildApprovalNotification } from '../../host/services/infra/approvalNotification';
 import { MessageDeltaAccumulator } from '../../host/protocol/messageDeltaAccumulator';
-import { createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
+import { attachSessionIdToAgentEventData, createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
 import { broadcastSSE, sendSSE } from '../helpers/sse';
-import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
+import { envelopeWebAgentEvent, nextWebAgentEventSeq } from '../helpers/agentStreamCursor';
 import type { AgentSessionManagerLike } from './agentRouteTypes';
 import type { WebRouteLogger } from './routeTypes';
 import type { RunHandle } from '../../host/runtime/runContext';
@@ -137,7 +137,41 @@ export class AgentRunController {
       || event === 'subagent_run_end';
   }
 
+  private broadcastAgentEventEnvelope(
+    event: string,
+    data: unknown,
+    broadcastsEverything: boolean,
+  ): void {
+    // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
+    // 直连轮也把事件镜像到其他 `/api/events` 连接（排除发起窗口的 clientInstanceId），
+    // 这样先打开的窗口不用刷新就能实时看到本轮对话和审批卡，同时发起窗口不会收到重复帧；
+    // 无 clientInstanceId（外部 /api/run 调用方）或 broadcastsEverything 时推给全部连接。
+    const payload = isRecord(data) ? data : undefined;
+    const sessionId = typeof payload?.sessionId === 'string'
+      ? payload.sessionId
+      : this.deps.sessionId;
+    const envelope = envelopeWebAgentEvent(sessionId, {
+      type: event as AgentEvent['type'],
+      data: data as AgentEvent['data'],
+      // 这几个调用方（task_start / tool_call_local / 直连轮镜像 user message）
+      // 不过 batcher，data 里没有预分配 seq；缺 sessionId 时 renderer 会误算到当前会话头上。
+    } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
+    if (!broadcastsEverything && this.deps.originClientInstanceId) {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope, {
+        excludeClientInstanceId: this.deps.originClientInstanceId,
+      });
+    } else {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope);
+    }
+  }
+
   emitSSE(event: string, data: unknown): void {
+    // Direct run frames and their broadcast mirrors must share one cursor.
+    // Otherwise ipcService drops the initiating window's unsequenced warning.
+    if (event === 'tool_warning') {
+      const { sessionId } = this.deps;
+      data = attachSessionIdToAgentEventData(data, sessionId, nextWebAgentEventSeq(sessionId));
+    }
     const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground
       || this.shouldBroadcastAfterStreamClosed(event);
     // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
@@ -152,33 +186,29 @@ export class AgentRunController {
         request: data,
       });
     }
-    // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
-    // 直连轮也把事件镜像到其他 `/api/events` 连接（排除发起窗口的 clientInstanceId），
-    // 这样先打开的窗口不用刷新就能实时看到本轮对话和审批卡，同时发起窗口不会收到重复帧；
-    // 无 clientInstanceId（外部 /api/run 调用方）或 broadcastsEverything 时推给全部连接。
-    const payload = isRecord(data) ? data : undefined;
-    const sessionId = typeof payload?.sessionId === 'string'
-      ? payload.sessionId
-      : this.deps.sessionId;
-    const envelope = envelopeWebAgentEvent(sessionId, {
-      type: event as AgentEvent['type'],
-      data: data as AgentEvent['data'],
-      // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
-      // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
-    } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
-    if (!broadcastsEverything && this.deps.originClientInstanceId) {
-      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope, {
-        excludeClientInstanceId: this.deps.originClientInstanceId,
-      });
-    } else {
-      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope);
-    }
+    this.broadcastAgentEventEnvelope(event, data, broadcastsEverything);
     if (!this.canWriteSSE()) return;
     try {
       sendSSE(this.deps.res, event, data);
     } catch (error) {
       this.deps.logger.warn(`[AgentRouter] Failed to write SSE event ${event} for ${this.deps.sessionId}:`, error);
     }
+  }
+
+  /**
+   * 广播已落库的用户消息：
+   * - 无直连客户端（队列抽干 / 断连后续跑）：走 emitSSE 同时写响应流并广播给全部 `/api/events`；
+   * - 直连轮：发起页已有本地乐观气泡，不往直连 res 回写，但排除 originClientInstanceId 后以同 id
+   *   镜像 `agent:event`（type='message'）给其他连接。与 task_start 相同，该镜像帧分配的会话 seq
+   *   不出现在发起页的 `/api/run` 流上，仅服务于其他 `/api/events` 连接的连续序号流。
+   */
+  emitUserMessage(data: Record<string, unknown>): void {
+    const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground;
+    if (broadcastsEverything) {
+      this.emitSSE('message', data);
+      return;
+    }
+    this.broadcastAgentEventEnvelope('message', data, false);
   }
 
   /**

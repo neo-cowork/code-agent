@@ -192,7 +192,7 @@ describe('N-FIX-ERROR-CARD-AI-DIRECTIVES-LEAK — renderer cards for all 4 scene
       // 2b. Real Edit result with broken JSON
       const brokenJson = path.join(tmpDir, 'package.json');
       await fs.writeFile(brokenJson, '{\n  "name": "demo",\n  "version": "1.0.0"\n}\n', 'utf-8');
-      await fileReadTracker.recordReadWithStats(brokenJson);
+      await fileReadTracker.recordReadWithStats(brokenJson, { actorId: 'test-ai-directives-leak:test-agent' });
 
       const editHandler = await editModule.createHandler();
       const editRes = await editHandler.execute(

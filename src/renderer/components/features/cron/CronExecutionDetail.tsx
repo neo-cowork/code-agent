@@ -15,6 +15,7 @@ import {
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
 } from '@shared/cronDeniedApprovalReplay';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '@shared/utils/cronCloudUnavailable';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -23,6 +24,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { CronRunWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { CronMailSyncWarning } from './CronMailSyncWarning';
+import { CronMailboxDigestResultSection } from './CronMailboxDigestResultSection';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import { Button } from '../../primitives/Button';
@@ -37,6 +39,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { cronLoginWallCopy, openCronLoginWallSite } from './cronLoginWallNotice';
+import { openCloudCronSettings } from '../../../utils/cronCloudSettingsNavigation';
 import { cronFailureSentence } from './cronFailureNotice';
 import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
@@ -451,6 +454,18 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
+          {classified?.kind === 'cloud_not_configured' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="mt-3"
+              data-testid="cron-failure-action"
+              onClick={() => openCloudCronSettings()}
+            >
+              {cc.cloudCreate.settings}
+            </Button>
+          )}
           {action === 'model' && (
             <Button
               type="button"
@@ -491,7 +506,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           <details className="mt-3" data-testid="cron-failure-technical">
             <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
             <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400 whitespace-pre-wrap">
-              {classified?.kind === 'project_trust' ? failureSentence : execution.error}
+              {classified?.kind === 'project_trust' || classified?.kind === 'cloud_not_configured'
+                ? failureSentence
+                : classified?.kind === 'cloud_unavailable'
+                  ? language === 'en' ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH
+                  : execution.error}
             </pre>
           </details>
         </section>
@@ -509,6 +528,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             : !recorded.loading && (memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language]
               : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText)}
         </div>
+        <CronMailboxDigestResultSection result={execution.result} />
         {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
             <h6 className="text-xs text-zinc-400">{cc.resultFiles}</h6>

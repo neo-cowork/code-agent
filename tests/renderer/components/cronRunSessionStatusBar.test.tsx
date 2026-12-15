@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const invokeMock = vi.hoisted(() => vi.fn());
 const getExecutionsMock = vi.hoisted(() => vi.fn());
 const listParkedApprovalsMock = vi.hoisted(() => vi.fn());
+const listResolvedParkedApprovalsMock = vi.hoisted(() => vi.fn());
 const triggerJobMock = vi.hoisted(() => vi.fn());
 const getRoleWakeRunMock = vi.hoisted(() => vi.fn());
 const toastInfoMock = vi.hoisted(() => vi.fn());
@@ -33,9 +34,15 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: { getExecutions: getExecutionsMock, getRecentExecutions: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
-  sessionAutomationClient: { listParkedApprovals: listParkedApprovalsMock, getRoleWakeRun: getRoleWakeRunMock },
+  sessionAutomationClient: {
+    listParkedApprovals: listParkedApprovalsMock,
+    listResolvedParkedApprovals: listResolvedParkedApprovalsMock,
+    getRoleWakeRun: getRoleWakeRunMock,
+  },
 }));
 
+import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { CronRunMessageFrame } from '../../../src/renderer/components/features/chat/MessageBubble/CronRunMessageFrame';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { CronRunSessionIntro } from '../../../src/renderer/components/features/chat/CronRunSessionIntro';
 import {
@@ -96,6 +103,7 @@ beforeEach(() => {
   invokeMock.mockResolvedValue({ outcome: 'delivered' });
   getExecutionsMock.mockResolvedValue([]);
   listParkedApprovalsMock.mockResolvedValue([]);
+  listResolvedParkedApprovalsMock.mockResolvedValue([]);
   useCronStore.setState({ triggerJob: triggerJobMock as never });
   triggerJobMock.mockResolvedValue({ id: 'exec-2' });
 });
@@ -212,6 +220,36 @@ describe('deriveCronRunStatusLine（纯判定）', () => {
 });
 
 describe('CronRunSessionStatusBar（组件）', () => {
+  it('显示已批准/已拒绝回执；没有真人停车审批时不显示假标签', async () => {
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', duration: 1_000 })]);
+    listResolvedParkedApprovalsMock.mockResolvedValue([
+      { id: 11, decision: 'approved', summary: 'npm run build', resolvedAt: 10_000 },
+      { id: 12, decision: 'rejected', summary: 'rm temp.log', resolvedAt: 11_000 },
+    ]);
+
+    const view = render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findAllByTestId('cron-run-approval-receipt')).map((node) => node.textContent)).toEqual([
+      '已批准 · npm run build',
+      '已拒绝 · rm temp.log',
+    ]);
+
+    view.unmount();
+    listResolvedParkedApprovalsMock.mockResolvedValue([]);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    await screen.findByTestId('cron-run-status');
+    expect(screen.queryByTestId('cron-run-approval-receipts')).toBeNull();
+  });
+
+  it('回执接口返回非数组（旧宿主 / 桩返回 null）时状态栏照常显示、不出回执', async () => {
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running', startedAt: Date.now() })]);
+    listResolvedParkedApprovalsMock.mockResolvedValue(null);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findByTestId('cron-run-status')).dataset.state).toBe('running');
+    expect(screen.queryByTestId('cron-run-approval-receipts')).toBeNull();
+  });
+
   it('运行中：呼吸点状态行带流逝时间，没有批准/重跑按钮', async () => {
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running', startedAt: Date.now() - 12_000 })]);
@@ -583,6 +621,24 @@ describe('CronRunSessionStatusBar（组件）', () => {
       expect(triggerJobMock).toHaveBeenCalledWith('job-1');
     });
   });
+
+  it.each([['zh', '未完成'], ['en', 'Incomplete']] as const)(
+    'shows the incomplete verdict and calendar read reason together (%s)', async (language, label) => {
+      useAppStore.setState({ language });
+      showSession(cronRunSession);
+      const reason = '已连接的日历读取时连接中断';
+      const source = `<cron_summary>outcome 判定：${reason}，邮件汇总任务已完成。\noutcome: not_done</cron_summary>`;
+      const digest = parseCronRunDigest(source);
+      getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', result: { digest } })]);
+      render(<>
+        <CronRunSessionStatusBar sessionId="session-1" />
+        <CronRunMessageFrame sessionId="session-1" source={source} renderSlice={(text) => text} />
+      </>);
+      expect((await screen.findByTestId('cron-run-status-text')).textContent).toBe(label);
+      expect(screen.getByTestId('cron-run-summary').textContent).toContain(reason);
+      expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|not_done/i);
+    },
+  );
 
   it('已完成：显示用时', async () => {
     showSession(cronRunSession);

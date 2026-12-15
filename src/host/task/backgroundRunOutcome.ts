@@ -18,6 +18,8 @@ import {
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
+import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
@@ -118,6 +120,7 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
 
 type BackgroundRunTerminal = (
   | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
+  | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
 ) & { data: { sensitiveStepReport?: string } };
@@ -175,6 +178,7 @@ export function resolveBackgroundRunTerminal(input: {
   messages: readonly Message[];
   finalText: string | undefined;
   artifactCount: number;
+  sessionId?: string;
   workingDirectory: string | undefined;
   locale: SessionTaskResultStatusWordLocale;
 }): BackgroundRunTerminal {
@@ -187,6 +191,8 @@ export function resolveBackgroundRunTerminal(input: {
     includeOutcome: false,
   });
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
+  const serviceKey = resolveBrowserTakeoverTaskHandoff(input.sessionId, messages, deliveryFailure);
+  if (serviceKey) return { type: 'task_waiting_for_user', data: { serviceKey, detail: BROWSER_TAKEOVER_TASK_COPY[locale].reason } };
   const handback = resolveSensitiveStepReport(messages, locale);
   const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
   const unfinishedDetail = handback && parsed.remainingWork && cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive);

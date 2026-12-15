@@ -9,7 +9,8 @@ import { getProviderHealthMonitor } from '../../../src/host/model/providerHealth
 import { checkProviderHealth } from '../../../src/host/diagnostics/checks/providerHealth';
 import type { StreamChunk, StreamCallback } from '../../../src/host/model/types';
 import type { StreamSnapshot } from '../../../src/host/model/providers/sseStream';
-import type { ModelConfig, ToolDefinition } from '../../../src/shared/contract';
+import { handleTruncatedToolCalls } from '../../../src/host/agent/runtime/messageProcessorToolTruncation';
+import type { Message, ModelConfig, ToolDefinition } from '../../../src/shared/contract';
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -264,6 +265,67 @@ describe('inferenceViaAiSdk —— 流式映射', () => {
     expect(errorChunk.error).toContain('模型参数不兼容');
     expect(errorChunk.error).toContain('默认温度 1');
     expect(errorChunk.error).not.toContain('litellm.BadRequestError');
+  });
+
+  // The live provider emitted file_path as a whole fragment, then stopped.
+  // Keep the path relative and also replay a prefix of the retry's content fragment.
+  const pathParts = ['{', '"file_path": "pomodoro.html"'];
+  const contentPrefix = String.raw`, "content": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>`;
+  async function replayWrite(deltas: string[], finishReason = 'length') {
+    vi.mocked(streamText).mockReturnValue(fakeStream([
+      { type: 'tool-input-start', id: 'call_write', toolName: 'Write' },
+      ...deltas.map(delta => ({ type: 'tool-input-delta', id: 'call_write', delta })),
+      { type: 'finish', finishReason },
+    ]));
+    return inferenceViaAiSdk([{ role: 'user', content: 'make html' }], [], CONFIG, makeCollector().onStream);
+  }
+
+  it('marks cut off Write JSON inside content instead of fabricating empty arguments', async () => {
+    const parts = [...pathParts, contentPrefix];
+    const response = await replayWrite(parts);
+    expect(response.truncated).toBe(true);
+    expect(response.toolCalls?.[0].arguments).toEqual({
+      __parseError: true,
+      __errorMessage: expect.any(String),
+      __rawArguments: parts.join(''),
+    });
+    expect(response.toolCalls?.[0].arguments).not.toEqual({});
+  });
+
+  it('bounds malformed input on clean finish and preserves absent arguments', async () => {
+    const raw = contentPrefix + 'x'.repeat(1100);
+    const malformed = await replayWrite([...pathParts, raw], 'tool-calls');
+    expect(malformed.toolCalls?.[0].arguments).toMatchObject({
+      __parseError: true,
+      __rawArguments: (pathParts.join('') + raw).slice(0, 1000),
+    });
+    const empty = await replayWrite([], 'tool-calls');
+    expect(empty.toolCalls?.[0].arguments).toEqual({});
+  });
+
+  it('skips the entire truncated batch, persists failed results and boosts maxTokens', async () => {
+    const response = await replayWrite(pathParts);
+    const calls = [{ id: 'read', name: 'Read', arguments: { path: 'notes' } }, ...response.toolCalls!];
+    const modelConfig = { ...CONFIG, maxTokens: 4096 };
+    const ctx = {
+      modelConfig, turn: {}, stats: {}, turnQualityState: {}, contextHealth: {}, onEvent: vi.fn(),
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[0];
+    const messages: Message[] = [];
+    const assembly = {
+      generateId: () => String(messages.length),
+      addAndPersistMessage: async (message: Message) => { messages.push(message); },
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[1];
+
+    // 'continue' returns from handleToolResponse before executeToolsWithHooks.
+    expect(await handleTruncatedToolCalls(ctx, assembly, response, calls)).toBe('continue');
+    expect(modelConfig.maxTokens).toBeGreaterThan(4096);
+    expect(messages.map(m => m.role)).toEqual(['assistant', 'tool']);
+    expect(messages[0].toolCalls?.map(tc => tc.id)).toEqual(['read', 'call_write']);
+    expect(messages[1].toolResults).toEqual(calls.map(tc => expect.objectContaining({
+      toolCallId: tc.id, success: false, duration: 0,
+      error: expect.stringMatching(/cut off at the output limit.*Nothing was written or run.*Resend.*Write.*Append/),
+    })));
+    expect(messages[1].content).not.toContain('<tool-args-validation-error>');
   });
 
   it('终态 tool-call input 为空时保留已流式累积的参数', async () => {

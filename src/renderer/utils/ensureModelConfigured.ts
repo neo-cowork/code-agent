@@ -10,7 +10,11 @@ import ipcService from '../services/ipcService';
 import { useAppStore } from '../stores/appStore';
 import { useAuthStore } from '../stores/authStore';
 import { createLogger } from './logger';
-import { isOfflineTransportError, OFFLINE_SEND_FAILED_CODE } from './offlineSend';
+import {
+  isOfflineTransportError,
+  OFFLINE_SEND_FAILED_CODE,
+  OFFLINE_SEND_PENDING_CODE,
+} from './offlineSend';
 import { isWebMode } from './platform';
 
 const logger = createLogger('modelSetup');
@@ -53,6 +57,9 @@ export async function validateOfflineRetry(sessionId: string | null): Promise<Er
   const allowCloudManaged = useAuthStore.getState().isAuthenticated;
   const modelState = await readSessionRuntimeModelState(sessionId, { allowCloudManaged });
   if (modelState === 'ready' && (!allowCloudManaged || useAuthStore.getState().isAuthenticated)) return;
+  if (modelState === 'offline') {
+    return Object.assign(new Error('Offline retry preflight still offline'), { code: OFFLINE_SEND_PENDING_CODE });
+  }
   return Object.assign(new Error('Offline retry preflight failed'), { code: OFFLINE_SEND_FAILED_CODE });
 }
 

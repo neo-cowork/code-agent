@@ -60,6 +60,7 @@ const SAMPLE_PAYLOADS: { [K in UserVisibleSystemEventKey]: NonNullable<MessageMe
   backgroundWakeFailed: { taskId: 'session-work-1', reason: 'wake_failed' },
   backgroundWakeDeferred: { taskId: 'session-work-1', outcome: 'completed' },
   mailForwardReplyWithheld: true,
+  cronSourceChatUnavailable: true,
   backgroundTaskInterrupted: { taskId: 'session-work-1' },
   turnCheckoutNote: {
     operation: 'checkout',

@@ -1,6 +1,6 @@
 import { formatDateTime } from '../../../../utils/formatDateTime';
 import type { CreateCronJobInput } from '../../../../services/cronClient';
-import { CRON_EVENT_TRIGGER } from '@shared/constants';
+import { CRON_EVENT_TRIGGER, CRON_SOURCE_CHAT_CONTEXT } from '@shared/constants';
 import { humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
 import type { CronJobExecution } from '@shared/contract/cron';
@@ -15,6 +15,9 @@ interface ScheduleConfirmLabels {
   what: string;
   when: string;
   notifyWhen: string;
+  sourceChat?: string;
+  sourceChatCurrent?: string;
+  sourceChatValue?: (title: string, maxMessages: number) => string;
   result: string;
   fallbackWhat: string;
   fallbackNotifyWhen: string;
@@ -36,7 +39,7 @@ export interface ScheduleEventConfirmLabels {
 }
 
 interface ScheduleConfirmRow {
-  key: 'what' | 'when' | 'estimate' | 'notifyWhen' | 'result' | 'group' | 'budget' | 'mail';
+  key: 'what' | 'when' | 'estimate' | 'notifyWhen' | 'sourceChat' | 'result' | 'group' | 'budget' | 'mail';
   label: string;
   value: string;
   hint?: string;
@@ -168,39 +171,40 @@ function readValidAction(value: unknown): CreateCronJobInput['action'] | null {
 /** LLM 草案进确认卡前的统一规范化。展示字段非字符串一律当缺失；schedule/action 结构缺失返回 null。 */
 export function normalizeScheduleDraft(raw: unknown): NormalizedScheduleDraft | null {
   if (!isPlainObject(raw)) return null;
-  const { restatement: rawRestatement, groupName: rawGroupName, ...rawInput } = raw;
-  const action = readValidAction(rawInput.action);
+  const action = readValidAction(raw.action);
   if (!action) return null;
-  const schedule = readValidSchedule(rawInput.schedule);
+  const schedule = readValidSchedule(raw.schedule);
   if (!schedule) return null;
   // event 草案只支持 agent 动作（host 护栏同款）：非 agent 直接判无效，
   // 不给「看起来能确认」的假口子（模型也不该产出，双保险）。
   if (schedule.type === 'event' && asTrimmedString(action.type) !== 'agent') return null;
-  const input = { ...rawInput, action, schedule } as Record<string, unknown>;
-  const name = asTrimmedString(rawInput.name);
-  const description = asTrimmedString(rawInput.description);
-  const resultChannel = asTrimmedString(rawInput.resultChannel);
-  if (name) input.name = name;
-  else delete input.name;
-  if (description) input.description = description;
-  else delete input.description;
-  if (resultChannel) input.resultChannel = resultChannel;
-  else delete input.resultChannel;
+  // Model drafts cannot supply metadata or other fields outside the create contract.
+  const input: Record<string, unknown> = { action, schedule };
+  for (const key of [
+    'scheduleType', 'runsOn', 'maxRunBudget', 'maxRuns', 'enabled', 'maxRetries',
+    'retryDelay', 'timeout', 'tags', 'actionMode',
+  ]) {
+    if (Object.hasOwn(raw, key)) input[key] = raw[key];
+  }
+  for (const key of ['name', 'description', 'resultChannel']) {
+    const value = asTrimmedString(raw[key]);
+    if (value) input[key] = value;
+  }
   // event 草案的固定口径：scheduleType 标 event、钉在本机、预算预填缺省
   //（owner 裁定 10-14：0.5 可改；模型给的非法/非正值也压回缺省）。
   // groupName 是草稿级提示（供卡里按群名预选），不进 createJob 载荷。
   if (schedule.type === 'event') {
     input.scheduleType = 'event';
     input.runsOn = 'local';
-    const rawBudget = rawInput.maxRunBudget;
+    const rawBudget = raw.maxRunBudget;
     input.maxRunBudget = typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0
       ? rawBudget
       : CRON_EVENT_TRIGGER.DEFAULT_RUN_BUDGET_USD;
   }
-  const eventGroupName = asTrimmedString(rawGroupName);
+  const eventGroupName = asTrimmedString(raw.groupName);
   return {
     input: input as unknown as CreateCronJobInput,
-    restatement: readRestatement(rawRestatement),
+    restatement: readRestatement(raw.restatement),
     eventGroupName: schedule.type === 'event' && eventGroupName ? eventGroupName : undefined,
   };
 }
@@ -238,12 +242,34 @@ function formatScheduleWhenLabel(
   }
 }
 
+function buildSourceChatRow(
+  isAgentAction: boolean,
+  runsOn: unknown,
+  sourceSessionId: unknown,
+  labels: ScheduleConfirmLabels,
+  lang: CronHumanLang,
+  sourceChatTitle?: string | null,
+): ScheduleConfirmRow | null {
+  if (!isAgentAction || runsOn === 'cloud' || !asTrimmedString(sourceSessionId) || !labels.sourceChat) {
+    return null;
+  }
+  const defaults = languages[lang].scheduleConfirm;
+  const displayName = asTrimmedString(sourceChatTitle) || labels.sourceChatCurrent || defaults.sourceChatCurrent;
+  const formatValue = labels.sourceChatValue ?? defaults.sourceChatValue;
+  return {
+    key: 'sourceChat',
+    label: labels.sourceChat,
+    value: formatValue(displayName, CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES),
+  };
+}
+
 export function buildScheduleConfirmRows(
-  draft: Pick<PendingScheduleDraft, 'input' | 'restatement' | 'eventGroupName' | 'eventBindingNames'>,
+  draft: Pick<PendingScheduleDraft, 'input' | 'restatement' | 'eventGroupName' | 'eventBindingNames'> & { sourceSessionId?: string | null },
   labels: ScheduleConfirmLabels,
   lang: CronHumanLang,
   eventLabels?: ScheduleEventConfirmLabels,
   estimateHistory?: readonly CronJobExecution[],
+  sourceChatTitle?: string | null,
 ): readonly ScheduleConfirmRow[] {
   // 草案已经过 normalizeScheduleDraft，但这里仍按不可信输入读：任何字段非字符串都当缺失，不抛错。
   const input = draft.input as unknown as Record<string, unknown>;
@@ -261,6 +287,7 @@ export function buildScheduleConfirmRows(
   // 通知判据只有 agent 动作能生效（prompt 注入 + 通知门都挂在 agent 执行链上）：
   // 非 agent 草案整行不出，不给「看起来可配置」的假口子（N-CRON-RESTATE-HUMAN-WHEN）。
   const isAgentAction = isPlainObject(input.action) && asTrimmedString(input.action.type) === 'agent';
+  const sourceChatRow = buildSourceChatRow(isAgentAction, input.runsOn, draft.sourceSessionId, labels, lang, sourceChatTitle);
 
   // event 草案没有「什么时候」：换成「监听哪个群/邮箱」+「单次预算」两行（值随卡内编辑走），
   // 交互本体（账号/群或账号/邮箱选择、预算输入）由 CronEventScheduleFields /
@@ -276,6 +303,7 @@ export function buildScheduleConfirmRows(
       { key: 'what', label: labels.what, value: what },
       { key: 'mail', label: eventLabels?.mail ?? '', value: mailValue },
       ...(isAgentAction ? [{ key: 'notifyWhen' as const, label: labels.notifyWhen, value: notifyWhen }] : []),
+      ...(sourceChatRow ? [sourceChatRow] : []),
       { key: 'budget', label: eventLabels?.budget ?? '', value: typeof budget === 'number' ? String(budget) : '' },
       { key: 'result', label: labels.result, value: result },
     ];
@@ -300,6 +328,7 @@ export function buildScheduleConfirmRows(
       { key: 'what', label: labels.what, value: what },
       { key: 'group', label: eventLabels?.group ?? '', value: groupValue },
       ...(isAgentAction ? [{ key: 'notifyWhen' as const, label: labels.notifyWhen, value: notifyWhen }] : []),
+      ...(sourceChatRow ? [sourceChatRow] : []),
       { key: 'budget', label: eventLabels?.budget ?? '', value: typeof budget === 'number' ? String(budget) : '' },
       { key: 'result', label: labels.result, value: result },
     ];
@@ -333,6 +362,7 @@ export function buildScheduleConfirmRows(
     });
   }
   if (isAgentAction) rows.push({ key: 'notifyWhen', label: labels.notifyWhen, value: notifyWhen });
+  if (sourceChatRow) rows.push(sourceChatRow);
   rows.push({ key: 'result', label: labels.result, value: result });
   return rows;
 }

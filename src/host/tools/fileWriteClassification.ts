@@ -413,18 +413,26 @@ function classifyTarget(
   if (!workspaceBoundary || !workspace) return outsideProjectWriteAsk(toolName, resolved, startTime, context);
   // 任务目录就是家目录时，家目录里的文件不是「项目目录内」。否则 ~/x.txt 展开后仍会自动放行。
   if (isPathInside(resolved, workspace) && workspace !== CANONICAL_HOME_DIR) {
-    return { decision: 'approve', reason: '写入项目目录内', confidence: 0.95, cached: false, workspaceWrite: true };
+    return {
+      decision: 'approve', reason: '写入项目目录内', confidence: 0.95, cached: false, workspaceWrite: true,
+      traceStep: createTraceStep('permission_classifier', 'workspace_write', 'allow', 'Write inside the workspace', startTime),
+    };
   }
   // Symlink that looks in-workspace but resolves outside is a boundary escape;
   // check before the /tmp allowlist so a link into /tmp cannot become implicit approval.
   if (isPathInside(candidate, workspaceBoundary)) return outsideProjectWriteAsk(toolName, resolved, startTime, context);
-  if (toolName === 'ExcelAutomate') return outsideProjectWriteAsk(toolName, resolved, startTime, context);
+  if (context.permissionMode !== 'bypassPermissions' || toolName === 'ExcelAutomate') {
+    return outsideProjectWriteAsk(toolName, resolved, startTime, context);
+  }
   const tmpRoot = resolveCanonicalRunPath(os.tmpdir());
   if (
     isPathWithinRoot(resolved, tmpRoot)
     || (process.platform !== 'win32' && isPathWithinRoot(resolved, '/tmp'))
   ) {
-    return { decision: 'approve', reason: '写入临时目录', confidence: 0.95, cached: false };
+    return {
+      decision: 'approve', reason: '写入临时目录', confidence: 0.95, cached: false,
+      traceStep: createTraceStep('permission_classifier', 'temp_dir_write', 'allow', 'Write inside the temporary directory', startTime),
+    };
   }
   return outsideProjectWriteAsk(toolName, resolved, startTime, context);
 }

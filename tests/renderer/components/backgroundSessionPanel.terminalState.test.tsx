@@ -17,7 +17,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import type { BackgroundSessionInfo } from '../../../src/shared/contract/sessionState';
-import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
 
 function backgroundTask(overrides: Partial<BackgroundSessionInfo>): BackgroundSessionInfo {
   return {
@@ -64,6 +64,20 @@ describe('状态行映射（经渲染）', () => {
       expect(itemLine()).toBe('2小时2分钟');
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each([['zh', '等待你操作'], ['en', 'Waiting for you']] as const)('shows the %s browser handoff without a failure', (language, label) => {
+    const previous = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      renderPanelWith(backgroundTask({ status: 'completed', completionMessage: BACKGROUND_TASK_BROWSER_TAKEOVER }));
+      expect(itemLine()).toBe(label);
+      expect(screen.getByTestId('background-session-item').getAttribute('data-status')).toBe('user_action');
+      expect(screen.queryByTestId('background-session-stop')).toBeNull();
+    } finally {
+      cleanup();
+      useAppStore.setState({ language: previous });
     }
   });
 
@@ -128,7 +142,7 @@ describe('状态行映射（经渲染）', () => {
     cleanup();
 
     renderPanelWith(backgroundTask({ status: 'failed', completionMessage: 'Provider auth failure' }));
-    expect(itemLine()).toBe('遇到了没能自动处理的障碍');
+    expect(itemLine()).toBe('没有收到可读的失败原因。可以点「查看原始报错」了解详情。');
   });
 });
 

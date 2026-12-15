@@ -45,6 +45,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { computerStepLabelArgs } from '../../../utils/computerStepApp';
 import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
@@ -142,14 +143,14 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             envWaitingRuntime: envParkedStep?.toolCallId === tc.id ? envParkedStep.isRuntime : undefined,
           }, t).line;
         }
-        const stepStatus = terminal.stepStatus;
+        const stepStatus = terminal.neverRun ? 'failed' : terminal.stepStatus;
         const preflight = toolPreflightCopy({ name: tc.name, arguments: tc.args, result: tc.result === undefined ? undefined : {
           toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result,
           metadata: tc.recovered ? { ...tc.metadata, recovered: true } : tc.metadata,
         } }, t);
         const step = preflight?.action ?? humanizeToolStep(
           tc.name,
-          tc.args as Record<string, unknown> | undefined,
+          computerStepLabelArgs(tc, tc.args as Record<string, unknown> | undefined, stepStatus === 'running'),
           t,
           tc.shortDescription,
           stepStatus,
@@ -225,13 +226,21 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       if (notRun) notRunNames.push(tc.name);
     }
     if (skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
+    const summarize = (names: string[], stepStatus: ToolStepStatus, notRun = false, skipped = 0) => {
+      const activityNames = names.filter(name => classifyToolName(name) !== 'taskStatus');
+      const query = names.find(name => classifyToolName(name) === 'taskStatus');
+      return [
+        humanizeToolGroupLabel(activityNames, t, stepStatus, notRun, skipped),
+        query ? humanizeToolStep(query, undefined, t, undefined, stepStatus, undefined, { notRun }) : '',
+      ].filter(Boolean).join(t.deliveryExperience.labelSeparator);
+    };
     return [
       ...Array.from(byStatus, ([stepStatus, names]) => {
-        if (stepStatus === 'completed') return humanizeToolGroupLabel(names, t, stepStatus, false, skippedBash);
-        if (stepStatus !== 'failed' || notRunNames.length === 0) return humanizeToolGroupLabel(names, t, stepStatus);
+        if (stepStatus === 'completed') return summarize(names, stepStatus, false, skippedBash);
+        if (stepStatus !== 'failed' || notRunNames.length === 0) return summarize(names, stepStatus);
         const rest = [...names];
         for (const name of notRunNames) rest.splice(rest.indexOf(name), 1);
-        return [humanizeToolGroupLabel(notRunNames, t, 'failed', true), humanizeToolGroupLabel(rest, t, 'failed')]
+        return [summarize(notRunNames, 'failed', true), summarize(rest, 'failed')]
           .filter(Boolean).join(t.deliveryExperience.labelSeparator);
       }),
       ...helperOutcomeLabels,
@@ -499,9 +508,13 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
   }, [toolCalls]);
   // 结局优先：这组里有多少次失败已被后续成功恢复——只用于安静地标个「已恢复」，不顶红。
-  // skipped（从未执行）的行虽会被投影层降级成 recovered，但不是「失败后恢复」，不计入。
+  // skipped（从未执行的 Bash）和 neverRun（审批拒绝、关卡拦截或批次跳过）都会被投影层
+  // 降级成 recovered，但都不是「失败后恢复」，不计入。已交给后台的调用另计。
   const recoveredCount = useMemo(
-    () => nodes.filter((n) => n.toolCall?.recovered && !terminalById.get(n.toolCall.id)?.skipped && !terminalById.get(n.toolCall.id)?.handedOff).length,
+    () => nodes.filter((n) => {
+      const terminal = n.toolCall ? terminalById.get(n.toolCall.id) : undefined;
+      return n.toolCall?.recovered && !terminal?.skipped && !terminal?.handedOff && !terminal?.neverRun;
+    }).length,
     [nodes, terminalById],
   );
   const totalDuration = useMemo(() => {
@@ -591,6 +604,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             : 'px-1 py-0.5 text-zinc-400 hover:bg-surface-subtle hover:text-zinc-300'
         }`}
         aria-expanded={ariaExpanded}
+        data-recovered-count={recoveredCount}
       >
         {ariaExpanded ? (
           <ChevronDown className="w-3 h-3 flex-shrink-0 self-center text-zinc-500" />

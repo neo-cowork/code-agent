@@ -111,11 +111,15 @@ function formatResetTime(resetAt: string, locale: string): string | null {
 
 /** 按 category 查 i18n 文案；context_length 的建议带 token 数模板，usage_limit 带窗口词与恢复时间。 */
 export function resolveAgentErrorCopy(
-  error: Pick<AgentErrorMetadata, 'category' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'>,
+  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'>,
   t: Translations,
   locale = 'zh-CN',
 ): { title: string; suggestion: string } {
   const copy = t.agentError.categories[error.category] ?? t.agentError.categories.generic;
+  if (error.category === 'generic' && error.httpStatus && error.httpStatus >= 500) {
+    const generic = t.agentError.categories.generic;
+    return { title: generic.serviceTitle.replace('{status}', String(error.httpStatus)), suggestion: generic.serviceSuggestion };
+  }
   if (error.category === 'usage_limit') {
     const usage = t.agentError.categories.usage_limit;
     const resetTime = error.resetAt ? formatResetTime(error.resetAt, locale) : null;
@@ -248,7 +252,7 @@ const AgentErrorCard: React.FC<{
     : null;
   const technicalItems = showTechnicalDetails ? buildTechnicalItems(error, t, false, language, providerNames) : [];
   const repeatNotice = buildRepeatNotice(run, error.category, t);
-  const readableProviderReason = error.category === 'generic' && !error.goalAbort
+  const readableProviderReason = error.category === 'generic' && !error.goalAbort && (error.httpStatus ?? 0) < 500
     ? extractReadableProviderReason(error.rawMessage, language)
     : null;
   const providerReasonLine = readableProviderReason
@@ -267,7 +271,7 @@ const AgentErrorCard: React.FC<{
       </div>
 
       <div className="mt-0.5 pl-[22px] text-[13px] leading-relaxed text-text-secondary">
-        <HumanizedText text={suggestion} />
+        {!providerReasonLine && <HumanizedText text={suggestion} />}
         {repeatNotice && (
           <span className={language === 'zh' ? undefined : 'ml-1'}>{repeatNotice}</span>
         )}

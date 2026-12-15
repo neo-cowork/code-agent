@@ -5,6 +5,7 @@
 // Lightweight route (see src/cli/index.ts): does not load chat/run/serve.
 // `sandbox` only probes seatbelt/bwrap. Bare `doctor` runs the full report.
 
+import { formatDoctorMessage } from '../../shared/commands/formatDoctorMessage';
 import { Command } from 'commander';
 import { formatOsSandboxProbe, probeOsSandbox } from '../../host/sandbox/probe';
 
@@ -20,7 +21,7 @@ async function runFullDoctor(options: DoctorJsonOptions): Promise<void> {
   } else {
     for (const item of report.items) {
       const glyph = item.status === 'pass' ? '✓' : item.status === 'warn' ? '⚠' : item.status === 'fail' ? '✗' : '-';
-      process.stdout.write(`  ${glyph} ${item.name}: ${item.message}\n`);
+      process.stdout.write(`  ${glyph} ${item.name}: ${formatDoctorMessage(item)}\n`);
     }
     const { pass, warn, fail, skip } = report.summary;
     process.stdout.write(`\nSummary: ${pass} pass / ${warn} warn / ${fail} fail / ${skip} skip\n`);

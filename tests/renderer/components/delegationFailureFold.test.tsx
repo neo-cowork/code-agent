@@ -1,14 +1,11 @@
 // @vitest-environment jsdom
-// Consecutive same-cause failed delegation cards fold to a grey line; only the newest stays red.
 
 import React from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
-import { projectSupersededDelegationFailures } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationFailureRuns';
-import { deriveDelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 
 const mocks = vi.hoisted(() => ({
   tasks: [] as Task[],
@@ -105,15 +102,45 @@ afterEach(cleanup);
 const flow = (n: number) => [userMsg(n), assistantCall(n)];
 
 describe('delegation failure fold', () => {
-  it('3a: three consecutive same-cause failures keep one red card and two grey lines', () => {
+  it.each([
+    ['zh', '查看详情', '重试'],
+    ['en', 'View details', 'Retry'],
+  ] as const)('three consecutive same-cause failures keep three red cards with independent actions (%s)', (language, details, retry) => {
+    mocks.language = language;
     setup([task(1, 'failed'), task(2, 'failed'), task(3, 'failed')], [...flow(1), ...flow(2), ...flow(3)]);
     const view = renderAll(3);
-    expect(view.getAllByTestId('delegation-failure')).toHaveLength(1);
-    expect(view.getAllByTestId('delegation-failed-actions')).toHaveLength(1);
-    expect(view.getAllByTestId('delegation-failure-superseded')).toHaveLength(2);
-    expect(view.getAllByTestId('delegation-headline')).toHaveLength(3);
-    // newest keeps the red card
-    expect(view.getByTestId('delegation-failure').closest('[data-testid="delegation-receipt"]')?.parentElement?.textContent).toContain('打开示例页面 3');
+    const failures = view.getAllByTestId('delegation-failure');
+    expect(failures).toHaveLength(3);
+    expect(view.getAllByTestId('delegation-failed-actions')).toHaveLength(3);
+    expect(view.queryAllByTestId('delegation-failure-superseded')).toHaveLength(0);
+    expect(view.container.textContent).not.toMatch(/和下面最近一次是同一个问题|Same problem as the latest attempt, shown below/);
+    const headlines = view.getAllByTestId('delegation-headline');
+    expect(headlines).toHaveLength(3);
+    failures.forEach((failure, index) => {
+      expect(headlines[index].textContent).toContain(`打开示例页面 ${index + 1}`);
+      expect(failure.classList.contains('text-badge-danger')).toBe(true);
+      const receipt = failure.closest<HTMLElement>('[data-testid="delegation-receipt"]');
+      if (!receipt) throw new Error('Missing delegation receipt');
+      const actions = within(within(receipt).getByTestId('delegation-failed-actions'));
+      expect(actions.getByRole('button', { name: details })).toBeTruthy();
+      expect(actions.getByRole('button', { name: retry })).toBeTruthy();
+    });
+  });
+
+  it.each([
+    ['zh', '模型服务暂时限流'],
+    ['en', 'model service temporarily rate-limited'],
+  ] as const)('localizes provider rate limits and preserves unrelated failures (%s)', (language, expected) => {
+    mocks.language = language;
+    const providerMessage = 'Rate limit exceeded. Please try again later.';
+    setup([task(1, 'failed', providerMessage), task(2, 'failed'), task(3, 'failed', TIMEOUT_TEXT)],
+      [...flow(1), ...flow(2), ...flow(3)]);
+    const view = renderAll(3);
+    expect(view.getAllByTestId('delegation-failure').map(row => row.textContent)).toEqual([
+      expected, expected, TIMEOUT_TEXT,
+    ]);
+    expect(view.container.textContent).not.toContain(providerMessage);
+    expect(mocks.tasks[0].failure?.message).toBe(providerMessage);
   });
 
   it('3b: different causes are not folded', () => {
@@ -131,7 +158,7 @@ describe('delegation failure fold', () => {
     expect(view.queryAllByTestId('delegation-failure-superseded')).toHaveLength(0);
   });
 
-  it('3c: a completed delegation or a later successful reply resets the run', () => {
+  it('3c: a completed delegation or a later successful reply keeps both failures visible', () => {
     setup([task(1, 'failed'), task(2, 'completed'), task(3, 'failed')], [...flow(1), ...flow(2), ...flow(3)]);
     let view = renderAll(3);
     expect(view.queryAllByTestId('delegation-failure-superseded')).toHaveLength(0);
@@ -144,10 +171,10 @@ describe('delegation failure fold', () => {
     expect(view.getAllByTestId('delegation-failure')).toHaveLength(2);
   });
 
-  it('3c: an acknowledgement sent before the failure finished does not reset', () => {
+  it('3c: an acknowledgement sent before the failure finished keeps both cards', () => {
     setup([task(1, 'failed'), task(2, 'failed')], [userMsg(1), assistantCall(1), reply(1, 1100), ...flow(2)]);
     const view = renderAll(2);
-    expect(view.getAllByTestId('delegation-failure-superseded')).toHaveLength(1);
+    expect(view.getAllByTestId('delegation-failure')).toHaveLength(2);
   });
 
   it('3d: a single failure is unchanged', () => {
@@ -156,25 +183,5 @@ describe('delegation failure fold', () => {
     expect(view.getAllByTestId('delegation-failure')).toHaveLength(1);
     expect(view.getAllByTestId('delegation-failed-actions')).toHaveLength(1);
     expect(view.queryAllByTestId('delegation-failure-superseded')).toHaveLength(0);
-  });
-
-  it.each(['zh', 'en'] as const)('3e: grey line has no internal words (%s)', (language) => {
-    mocks.language = language;
-    setup([task(1, 'failed'), task(2, 'failed')], [...flow(1), ...flow(2)]);
-    const view = renderAll(2);
-    const line = view.getByTestId('delegation-failure-superseded');
-    expect(line.textContent?.length).toBeGreaterThan(0);
-    expect(line.textContent).not.toMatch(/deliverable|repair scope|rate_limited|failureCode|task-\d|call-\d|delegate_task/i);
-    expect(line.className).not.toContain('danger');
-    expect(line.querySelector('button')).toBeNull();
-  });
-
-  it('public projection returns the older ids and persists nothing', () => {
-    const tasks = [task(1, 'failed'), task(2, 'failed'), task(3, 'failed')];
-    const messages = [...flow(1), ...flow(2), ...flow(3)];
-    const before = JSON.stringify(messages);
-    const ids = projectSupersededDelegationFailures(messages, (c) => deriveDelegationPresentation(c, tasks, []));
-    expect([...ids]).toEqual(['call-1', 'call-2']);
-    expect(JSON.stringify(messages)).toBe(before);
   });
 });

@@ -40,9 +40,11 @@ import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
+import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
+import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
-import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
+import { evaluateBashMemoryWrites, evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
 import { createFileCheckpointIfNeeded } from './middleware/fileCheckpointMiddleware';
 import { getFileCheckpointService } from '../services/checkpoint';
 import { getConfirmationGate } from '../agent/confirmationGate';
@@ -73,9 +75,9 @@ import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
-import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
+import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
-import { checkNeoTagToolGuard } from './neoTagToolGuard';
+import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
   browserComputerConsequenceForcesClassification,
@@ -150,8 +152,9 @@ import {
   createDirectiveMemoryWriteGrant,
 } from '../memory/directiveMemoryPathAuthority';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
+import { memoryWriteSchema } from './modules/lightMemory/memoryWrite.schema';
 import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
-import { resolveToolWriteTargets } from './writeTargets';
+import { resolveBashWorkingDirectory, resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
 // N-PERM-POLICYVERSION E2/E4/E5/E6：run 有效视图（外部放宽冻结、收紧与 UI 放宽即时）
@@ -185,30 +188,36 @@ async function probeApprovalBrowser(context: ToolContext) {
   return browserPool.peek(context.agentId);
 }
 
-async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext) {
-  if ((tool !== 'Browser' && tool !== 'browser_action')
-    || (params.action !== 'click' && params.action !== 'type') || !params.targetRef) return params;
-
-  // Reference actions take precedence over selectors. Use the snapshot record
-  // from the action's browser, since an object supplied by the model can lie.
-  const { action, text, targetRef } = params;
-  let label: string | undefined;
-  if (params.engine !== 'relay'
+async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext,
+  formSubmit?: { controlLabel?: string }) {
+  if (tool !== 'Browser' && tool !== 'browser_action') return params;
+  const { action, text, targetRef, secretRef, selector } = params;
+  const savedSecret = action === 'type' && typeof secretRef === 'string' && secretRef.length > 0;
+  const referenceAction = (action === 'click' || action === 'type') && targetRef;
+  if (!referenceAction && !formSubmit && !savedSecret) return params;
+  const candidates: Array<string | null | undefined> = [formSubmit?.controlLabel];
+  if (savedSecret && !targetRef && typeof selector === 'string') candidates.push(selector);
+  // Read the name from the action's browser because the model can mislabel a reference.
+  if (referenceAction && params.engine !== 'relay'
     && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+    const timeoutMessage = 'Browser approval target lookup timed out';
     try {
-      const browser = await probeApprovalBrowser(context);
       const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
-      const resolved = await browser?.resolveTargetRef(targetRef, tabId);
-      const target = resolved?.targetRef;
-      label = [target?.name, target?.textHint, target?.selector]
-        .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
-        .find((value) => value && !/\btref_[\w-]+/iu.test(value));
-    } catch {
-      logger.debug('Browser approval preview target reference could not be resolved');
+      const lookup = probeApprovalBrowser(context).then(browser => browser?.resolveTargetRef(targetRef, tabId));
+      const target = (await withTimeout(lookup, BROWSER_TIMEOUTS.APPROVAL_TARGET_LOOKUP, timeoutMessage))?.targetRef;
+      const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
+      candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
+    } catch (error) {
+      logger.warn('Browser approval preview target reference could not be resolved', {
+        reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'error',
+      });
     }
   }
-  // These arguments are only for the redacted, length-limited display preview.
-  return { action, text, targetRef: label };
+  const label = candidates
+    .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
+    .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+  if (savedSecret && !formSubmit) return { action, targetRef: label, secretRef };
+  return formSubmit ? { action, formSubmitTarget: label, text: action === 'click_text' ? text : undefined } : { action, text, targetRef: label };
 }
 
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
@@ -648,6 +657,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
@@ -849,10 +859,7 @@ export class ToolExecutor {
     ) {
       // 相对写目标锚 bash 的真实执行基准（working_directory），不是会话 cwd——
       // bindRunScopedParams 已把它约束进 scope 并规范化成绝对路径。
-      const bashWorkingDirectory = typeof params.working_directory === 'string'
-        && params.working_directory.trim()
-        ? nodePath.resolve(this.executionCwd, params.working_directory)
-        : this.executionCwd;
+      const bashWorkingDirectory = resolveBashWorkingDirectory(this.executionCwd, params.working_directory);
       const bashTargets = resolveToolWriteTargets({
         definition: toolDef, params, workingDirectory: bashWorkingDirectory,
       });
@@ -924,7 +931,9 @@ export class ToolExecutor {
       escalations.subagentForcesConfirmation = forceConfirm;
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
-        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
+        const start = Date.now();
+        const trace = subagentDenialTrace(executionToolName, subagentDenial, start);
+        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, start, trace, effectiveSessionId, this.ledgerOrigin);
         return {
           success: false, error: subagentDenial.error,
           metadata: { hostReason: createHostReason(HostReasonCode.SubagentStepDenied, subagentDenial.error) },
@@ -977,9 +986,7 @@ export class ToolExecutor {
     // runContext 下 bindRunScopedParams 已把它约束并规范化到 workspace 内；基座 executor
     // 仍允许显式 cwd，因此不能继续拿会话 cwd 代替实际 cwd 做 rm/凭据路径分类。
     const bashWorkingDirectory = isBashToolName(normalizedRequestedToolName)
-      && typeof params.working_directory === 'string'
-      && params.working_directory.trim()
-      ? nodePath.resolve(this.executionCwd, params.working_directory)
+      ? resolveBashWorkingDirectory(this.executionCwd, params.working_directory)
       : this.executionCwd;
 
     const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
@@ -994,15 +1001,14 @@ export class ToolExecutor {
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
-    // Bash 不进这道守卫：从命令行推断会读哪些路径，枚举漏一个就等于放行，shell
-    // 语义的形状枚举不完（ADR-065；推断线已于 ai-review 第 8 轮摘掉）。
-    // Bash 的跨槽读拦截待下沉 seatbelt 沙箱，另行开单。
+    // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
-      ? { allowed: true }
+      ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
       : evaluateToolSlotDataDirAccess(
         executionToolName,
         params,
         this.executionCwd,
+        { writing: toolDef.permissionLevel === 'write' },
       );
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
@@ -1141,7 +1147,7 @@ export class ToolExecutor {
     const directiveMemoryAssessment = assessDirectiveMemoryWrite({
       definition: toolDef,
       params,
-      workingDirectory: this.executionCwd,
+      workingDirectory: bashWorkingDirectory,
       agentRole: options.agentRole,
       // 门跑在 dispatch 前，bash 子进程的 sanitized env 尚未组装；传它的基准
       // process.env 供 uncertain 写目标里的 $VAR 展开核验（PR #1790）。
@@ -1201,12 +1207,21 @@ export class ToolExecutor {
           view: directiveMemoryAssessment.buildConfirmView(),
         });
         if (!confirmation.confirmed) {
+          const error = directiveMemoryConfirmationFailureError(confirmation);
+          // Only a user's response to the save card can mark the optional step declined.
+          const declined = executionToolName === memoryWriteSchema.name && confirmation.confirmed === false
+            && confirmation.timedOut === false && !confirmation.headlessNoUi;
+          if (declined) {
+            recordDecision(executionToolName, params, 'ask-denied', 'user', permStartTime,
+              undefined, effectiveSessionId, this.ledgerOrigin);
+          }
           return {
             success: false,
-            // 文案唯一来源在 memory/directiveMemoryMessages.ts（headless/超时/拒绝分流）
-            error: directiveMemoryConfirmationFailureError(confirmation),
+            error,
             metadata: {
               code: 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED',
+              // Cron needs the explicit choice, but this is not a general tool permission denial.
+              ...(declined ? { directiveMemorySaveDeclined: true } : {}),
               targets: directiveMemoryAssessment.targets,
             },
           };
@@ -1552,7 +1567,10 @@ export class ToolExecutor {
     };
 
     if (options.neoTag) {
-      const neoTagGuard = checkNeoTagToolGuard(executionToolName, params);
+      const baseGuard = checkNeoTagToolGuard(executionToolName, params);
+      const neoTagGuard = baseGuard.allowed
+        ? checkNeoTagFileTools(options.neoTag, toolDef, params, this.executionCwd)
+        : baseGuard;
       if (!neoTagGuard.allowed) {
         logger.warn('Blocked by Neo Tag safety guard', {
           toolName: executionToolName,
@@ -1914,6 +1932,11 @@ export class ToolExecutor {
     const nlRule = resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId);
     const nlExecPolicy = nlRule.kind === 'preapproved' ? nlPreapprovalExecPolicy(policyToolName, params.command, effectiveSessionId, effectiveRunId) : null;
     if (nlExecPolicy === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+    if (isBashToolName(policyToolName) && typeof params.command === 'string' && params.command) {
+      try {
+        if (matchEffectiveExecPolicy(params.command, effectiveSessionId, effectiveRunId) === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+      } catch { /* exec policy not initialized, skip */ }
+    }
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
@@ -1944,7 +1967,8 @@ export class ToolExecutor {
     const inputs = shortcutInputs();
     const isPreApproved = !resolvePermissionShortcut('preApproved', inputs).blocked
       && ((options.preApprovedTools !== undefined && options.preApprovedTools.size > 0
-        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)) || nlPreapproved);
+        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)
+        && !(isBashToolName(policyToolName) && await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }))) || nlPreapproved);
     if (isPreApproved) {
       logger.debug('Tool pre-approved by Skill system, skipping permission check', { toolName: executionToolName });
       recordDecision(executionToolName, params, 'auto-approve', 'pre-approved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
@@ -1979,7 +2003,6 @@ export class ToolExecutor {
       // 命令拆词失败时只允许下方的进程内只读探测（它真执行成功才放行），其余放行路径一律不走。
       if (!commandAnalysisFailedReason) try {
         const policyDecision = matchEffectiveExecPolicy(cmd, effectiveSessionId);
-        if (policyDecision === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
         if (policyDecision === 'allow' && !resolvePermissionShortcut('execPolicy', inputs).blocked) {
           isSafeCommand = true;
           logger.debug('Command allowed by exec policy', { command: cmd.substring(0, 80) });
@@ -2106,6 +2129,7 @@ export class ToolExecutor {
       // 的 ask 提升为 medium，避免审批卡同时出现 ask + safe 的冲突标签。
       let commandRiskUnknown = false;
       let deterministicAskReason: string | undefined;
+      let formSubmitPreview: { controlLabel?: string } | undefined;
       let knownAskCommandRisk: 'medium' | undefined;
       if (guardFabricTraceStep) {
         traceBuilder.addStep(
@@ -2158,6 +2182,7 @@ export class ToolExecutor {
             launderRetryForcesAsk: escalations.launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
             browserSubmitProbe: () => probeApprovalBrowser(context),
+            onFormSubmitAsk: (controlLabel) => { formSubmitPreview = { controlLabel }; },
           }), escalations.readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
           // B2 无人值守停车 / B4 target 授权与审计消费）。此处入 traceBuilder 覆盖 deny/ask 路径；
@@ -2310,7 +2335,7 @@ export class ToolExecutor {
       try {
         const gate = getConfirmationGate();
         const previewArgs = needsUserApproval
-          ? await browserReferencePreviewArgs(executionToolName, params, context)
+          ? await browserReferencePreviewArgs(executionToolName, params, context, formSubmitPreview)
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,

@@ -89,20 +89,26 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(result.content).toBe('recovered');
   });
 
-  it('流式：首字节前卡住到 firstByteTimeoutMs → first-byte timeout → 重试（emittedOutput 闸门允许），第二次出字', async () => {
+  it('keeps the first-byte deadline when the SDK emits start before the provider responds', async () => {
     let calls = 0;
     vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
       calls += 1;
-      if (calls === 1) return hangingStream((opts as { abortSignal?: AbortSignal }).abortSignal);
+      if (calls === 1) return hangingStream(opts.abortSignal, [{ type: 'start' }]);
       return streamOf([
         { type: 'text-delta', id: 't', text: 'hello' },
         { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 1, outputTokens: 1 } },
       ]);
     });
     const col = makeCollector();
+    const onInferenceRetry = vi.fn();
 
-    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, { firstByteTimeoutMs: 1000, inactivityTimeoutMs: 9000 });
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, {
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 9000,
+      onInferenceRetry,
+    });
     await vi.advanceTimersByTimeAsync(1000); // first-byte 看门狗 abort 第一次
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', error: 'first-byte timeout' }));
     await vi.advanceTimersByTimeAsync(1000); // 流式重试退避 STREAM_RETRY_BASE_DELAY_MS
     const result = await p;
 
@@ -240,5 +246,113 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(result.content).toBe('resumed');
     expect(retryInfos).toHaveLength(1);
     expect(retryInfos[0]).toMatchObject({ kind: 'reconnect', attempt: 1 });
+  });
+
+  it('lets ordinary streams deliver the first token 90s after start-step without retrying', async () => {
+    vi.mocked(streamText).mockImplementation(() => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step', request: {}, warnings: [] };
+        await new Promise<void>((resolve) => setTimeout(resolve, 90_000));
+        yield { type: 'text-delta', id: 't', text: 'ready' };
+        yield { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    }) as unknown as ReturnType<typeof streamText>);
+    const onInferenceRetry = vi.fn();
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, makeCollector().onStream, undefined, {
+      onInferenceRetry,
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(false);
+    expect((await p).content).toBe('ready');
+    expect(onInferenceRetry).not.toHaveBeenCalled();
+    expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it('foreground command center keeps the first-byte deadline across start-step and empty envelope frames before the first output token', async () => {
+    let calls = 0;
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
+      calls += 1;
+      if (calls === 1) {
+        return hangingStream(opts.abortSignal, [
+          { type: 'start' },
+          { type: 'start-step', request: {}, warnings: [] },
+          { type: 'reasoning-start', id: 'r' },
+          { type: 'reasoning-delta', id: 'r', text: '' },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', text: '' },
+        ]);
+      }
+      return streamOf([
+        { type: 'text-delta', id: 't', text: 'delegated' },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 2, outputTokens: 1 } },
+      ]);
+    });
+    const col = makeCollector();
+    const onInferenceRetry = vi.fn();
+
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 9000,
+      onInferenceRetry,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', error: 'first-byte timeout' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await p;
+
+    expect(calls).toBe(2);
+    expect(result.content).toBe('delegated');
+  });
+
+  it('reconnects a mid-tool-call stall after submission_key and completes delegate_task cleanly', async () => {
+    let calls = 0;
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
+      calls += 1;
+      if (calls === 1) {
+        return hangingStream(opts.abortSignal, [
+          { type: 'start' },
+          { type: 'start-step', request: {}, warnings: [] },
+          { type: 'reasoning-delta', id: 'r', text: 'Route curl request via delegate_task.' },
+          { type: 'tool-input-start', id: 'call_stalled', toolName: 'delegate_task' },
+          { type: 'tool-input-delta', id: 'call_stalled', delta: '{"title":"fetch","submission_key":"curl-example-1"' },
+        ]);
+      }
+      return streamOf([
+        { type: 'tool-input-start', id: 'call_ok', toolName: 'delegate_task' },
+        { type: 'tool-input-delta', id: 'call_ok', delta: '{"title":"fetch","prompt":"curl https://example.com -o example.html"}' },
+        {
+          type: 'tool-call',
+          toolCallId: 'call_ok',
+          toolName: 'delegate_task',
+          input: { title: 'fetch', prompt: 'curl https://example.com -o example.html' },
+        },
+        { type: 'finish', finishReason: 'tool-calls', totalUsage: { inputTokens: 10, outputTokens: 20 } },
+      ]);
+    });
+    const col = makeCollector();
+    const retryInfos: Array<{ kind: string; attempt: number }> = [];
+
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'curl example.com' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 1500,
+      onInferenceRetry: (info) => retryInfos.push(info),
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await p;
+
+    expect(calls).toBe(2);
+    expect(retryInfos).toEqual([expect.objectContaining({ kind: 'reconnect', attempt: 1 })]);
+    expect(result.toolCalls).toEqual([
+      {
+        id: 'call_ok',
+        name: 'delegate_task',
+        arguments: { title: 'fetch', prompt: 'curl https://example.com -o example.html' },
+      },
+    ]);
   });
 });

@@ -761,6 +761,12 @@ export class TerminalOutput {
         this.startThinking(`Compacting context${tokensLabel}...`, 'compacting');
         break;
       }
+      // 压缩被跳过/拒绝/冷却时不会有 context_compacted，靠信号收掉「Compacting」提示，
+      // 否则终端一直显示正在压缩（12-12 重放：18 次被拒都停在 Compacting）。
+      case 'context_compression_signal': {
+        if (event.data?.kind !== 'success') this.stopThinking();
+        break;
+      }
       case 'context_compacted': {
         const cd = event.data;
         this.stopThinking();

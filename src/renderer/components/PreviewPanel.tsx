@@ -3,7 +3,7 @@
 // ============================================================================
 
 import './reportPreview.css';
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Check, ChevronDown, File, Folder, X, RefreshCw, ExternalLink, Maximize2, Minimize2, Camera, Save, FolderOpen, Presentation, MousePointerClick, MoreHorizontal } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../stores/appStore';
@@ -12,6 +12,7 @@ import { formatDateTime } from '../utils/formatDateTime';
 import { createLogger } from '../utils/logger';
 import { isWebMode, copyPathToClipboard } from '../utils/platform';
 import { formatPathForDisplay } from '../utils/formatPathForDisplay';
+import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
@@ -209,8 +210,7 @@ function DesignPptScreenshots({ artifact }: { artifact: DesignPptScreenshotArtif
   );
 }
 
-// 加载/保存失败的展示层：message 永远是人话摘要（loadFileFailed/saveFailed 等既有
-// 键），原始 IPC/引擎错误文本只挂在 title tooltip 里，不裸露进可见文案。
+// 加载/保存失败的展示层：message 是人话摘要，detail 是可选的悬浮提示。
 export function PreviewErrorState({
   message,
   detail,
@@ -454,8 +454,7 @@ export const PreviewPanel: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // IPC/引擎原始错误信息（往往是英文异常消息）不直接进 error 的可见文案，
-  // 只挂在 tooltip 里给需要排查的人看——error 本身永远是人话摘要。
+  // 错误摘要和供悬浮提示使用的详情分别保存。
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const setErrorState = (message: string | null, detail?: string) => {
     setError(message);
@@ -469,7 +468,8 @@ export const PreviewPanel: React.FC = () => {
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishInfo, setPublishInfo] = useState<DeliverablePublishInfo | null>(null);
-  const [selectedPublishedVersion, setSelectedPublishedVersion] = useState<PublishedDeliverableVersion | null>(null);
+  const selectedPublishedVersion = activeTab?.selectedPublishedVersion ?? null;
+  const requestPreviewReload = useAppStore((s) => s.requestPreviewReload);
   const { fileMetadata, refreshFileMetadata } = usePreviewFileMetadata(previewFilePath);
   const moreActionsRef = useRef<HTMLDivElement | null>(null);
   const versionsRef = useRef<HTMLDivElement | null>(null);
@@ -492,11 +492,13 @@ export const PreviewPanel: React.FC = () => {
   const hasSourceModes = isMarkdown || isHtml;
   const isDirty = !isBinary && !isArchive && !isOffice && !isText && !isHeic && !isLegacyOffice && content !== savedContent;
   const isVirtual = activeTab?.kind === 'virtual';
+  const screenshotLabel = !isVirtual
+    ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
+    : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
   useEffect(() => {
-    setSelectedPublishedVersion(null);
     setVersionsOpen(false);
     if (!previewFilePath || isVirtual || directPublishedVersion) {
       setPublishInfo(null);
@@ -526,11 +528,19 @@ export const PreviewPanel: React.FC = () => {
     };
   }, [moreActionsOpen, versionsOpen]);
 
+  // Invalidate outstanding reads even when switching back to the same tab.
+  const tabGeneration = useRef(0);
+  useLayoutEffect(() => {
+    setErrorState(null);
+    setIsLoading(false);
+    setPreviewHtml(null);
+    return () => { tabGeneration.current++; };
+  }, [activePreviewTabId]);
+
   // Load content when the active tab changes and hasn't been loaded yet.
   useEffect(() => {
-    if (!activeTab) return;
-    if (activeTab.isLoaded) return;
-    void loadContent(activeTab.id, activeTab.path);
+    if (!activeTab || activeTab.isLoaded) return;
+    void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
   }, [activeTab?.id, activeTab?.isLoaded, activeTab?.reloadNonce]);
 
   // 产物更新回执：只在同一 tab 的磁盘重载落地、且新内容不是用户刚看到/刚保存的
@@ -563,12 +573,19 @@ export const PreviewPanel: React.FC = () => {
   }, [content, previewFilePath, isHtml]);
 
   const loadContent = async (tabId: string, filePath: string) => {
+    const generation = tabGeneration.current;
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return generation === tabGeneration.current && state.activePreviewTabId === tabId
+        && state.previewTabs.find((tab) => tab.id === tabId)?.reloadNonce === activeTab?.reloadNonce;
+    };
     setIsLoading(true);
     setErrorState(null);
     try {
       const formatted = await loadFormatPreview(filePath, invokeWorkspace);
+      let loaded: string;
       if (formatted !== null) {
-        markPreviewTabLoaded(tabId, formatted);
+        loaded = formatted;
       } else {
       const tabDispatch = previewDispatch(filePath);
       const isArchiveTab = tabDispatch.isArchive;
@@ -581,18 +598,18 @@ export const PreviewPanel: React.FC = () => {
           filePath,
           limit: 200,
         });
-        markPreviewTabLoaded(tabId, JSON.stringify(inspection, null, 2));
+        loaded = JSON.stringify(inspection, null, 2);
       } else if (isPresentationTab) {
         const preview = await invokeWorkspace<PresentationPagePreviewResult>('previewPresentation', { filePath });
-        markPreviewTabLoaded(tabId, JSON.stringify(preview, null, 2));
+        loaded = JSON.stringify(preview, null, 2);
       } else if (isDocxTab) {
         const result = await commandApi()?.extractDocxHtml(filePath);
         if (!result) throw new Error('DOCX preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildDocxPreviewSpec(filePath, result));
+        loaded = buildDocxPreviewSpec(filePath, result);
       } else if (isExcelTab) {
         const result = await commandApi()?.extractExcelJson(filePath);
         if (!result) throw new Error('Excel preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildExcelPreviewSpec(filePath, result));
+        loaded = buildExcelPreviewSpec(filePath, result);
       } else if (isBinaryTab) {
         // Media: fetch as base64 + mime, store the data: URL as content. It
         // never diverges from savedContent (read-only), so isDirty stays false.
@@ -600,43 +617,50 @@ export const PreviewPanel: React.FC = () => {
           'readBinary', { filePath },
         );
         const dataUrl = `data:${binary.mimeType};base64,${binary.base64}`;
-        markPreviewTabLoaded(tabId, dataUrl);
+        loaded = dataUrl;
       } else {
         const fetched = await invokeWorkspace<string>('readFile', { filePath });
         // readFile returns '' for empty files — that's valid content, not an error.
-        markPreviewTabLoaded(tabId, fetched ?? '');
+        loaded = fetched ?? '';
       }
       }
+      if (!isCurrent()) return;
+      markPreviewTabLoaded(tabId, loaded);
       void refreshFileMetadata(filePath);
     } catch (err) {
+      if (!isCurrent()) return;
       logger.error('Failed to load file', err);
-      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)));
-      setErrorState(message, detail);
+      const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
+      const displayName = errorScreenshotName ?? basename(filePath);
+      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', displayName), pv.fileNotFoundNamed.replace('{name}', displayName));
+      const originalName = basename(filePath.replaceAll('\\', '/'));
+      setErrorState(message, errorScreenshotName && detail.toLowerCase().includes(originalName.toLowerCase()) ? message : detail);
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
   };
 
   const handleRefresh = () => {
-    if (activeTab) void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
+    if (activeTab) requestPreviewReload(activeTab.id, selectedPublishedVersion);
   };
 
   const handleVersionSelect = (version: PublishedDeliverableVersion | null) => {
     if (!activeTab) return;
-    setSelectedPublishedVersion(version);
     setVersionsOpen(false);
-    void loadContent(activeTab.id, version?.snapshotPath ?? activeTab.path);
+    requestPreviewReload(activeTab.id, version);
   };
 
   const handleFollowToggle = () => {
     if (!currentSessionId || !activeTab) return;
     setSessionPaused(currentSessionId, !followPaused);
     if (!followPaused) return;
-    clearFollowAttention(currentSessionId, activeTab.path); void loadContent(activeTab.id, activeTab.path);
+    clearFollowAttention(currentSessionId, activeTab.path);
+    requestPreviewReload(activeTab.id, null);
   };
 
   const handleSave = async () => {
     if (!activeTab || !isDirty || isSaving || viewingPublishedVersion) return;
+    const generation = tabGeneration.current;
     setIsSaving(true);
     setErrorState(null);
     try {
@@ -646,6 +670,7 @@ export const PreviewPanel: React.FC = () => {
         .then(setPublishInfo)
         .catch(() => undefined);
     } catch (err) {
+      if (generation !== tabGeneration.current) return;
       logger.error('Failed to save file', err);
       const { message, detail } = toPreviewErrorState(err, pv.saveFailed);
       setErrorState(message, detail);
@@ -703,6 +728,7 @@ export const PreviewPanel: React.FC = () => {
   if (activeTab.kind === 'liveDev') return null;
 
   const completedMeta = artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
+  const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;
   const visibleFollowPhase = followEntry?.phase === 'generating' && sessionTurnActive
     ? 'generating'
     : followEntry?.phase ? 'complete' : undefined;
@@ -719,12 +745,12 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
+          title={screenshotLabel ? pv.copyPath : copyPathTitle}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath
             ? activeTab.title
-            : `${previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title} · ${t.deliveryExperience.currentFile}`}
+            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${t.deliveryExperience.currentFile}`}
         </button>
         {activeTab.deliverableStatus && <DeliverableStatusBadge status={activeTab.deliverableStatus} />}
         {directPublishedVersion && (
@@ -837,7 +863,7 @@ export const PreviewPanel: React.FC = () => {
           }
         }}
       >
-        {isLoading || (visibleFollowPhase === 'generating' && !activeTab.isLoaded) ? (
+        {isLoading || (!activeTab.isLoaded && (!error || visibleFollowPhase === 'generating')) ? (
           <ArtifactPreviewLoading label={visibleFollowPhase === 'generating' ? pv.waitingForFile : pv.loading} />
         ) : error ? (
           <PreviewErrorState message={error} detail={errorDetail} onRetry={handleRefresh} />
@@ -845,7 +871,7 @@ export const PreviewPanel: React.FC = () => {
           <div className="flex items-center justify-center h-full overflow-auto bg-zinc-950 p-4">
             <img
               src={content}
-              alt={previewFilePath ?? 'image preview'}
+              alt={screenshotLabel ?? previewFilePath ?? 'image preview'}
               className="max-w-full max-h-full object-contain"
             />
           </div>

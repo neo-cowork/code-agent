@@ -3,16 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readModelCredentialsFromDataDir } from '../../src/host/services/core/secureStorage';
-import { lastAssistantText } from './db';
+import { getSettings, putSettings } from './api';
+import { inSessions, lastAssistantText } from './db';
 import type { FlowDef, ServerInfo } from './types';
 import { driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
-// 首启引导（F18）。隔离 home 上模型已被 neo-realrun 预配好，引导入口 checkApiKeyConfigured 恒真，
-// 引导默认不出现；产品自带的 e2e 钩子（CODE_AGENT_E2E=1 + CODE_AGENT_E2E_FORCE_MODEL_ONBOARDING_AFTER）
-// 就是给这种「模型已配好但要验首启」的场景用的——不改产品代码。prepare 里停服务、带着钩子环境变量
-// 重启（neo-realrun 每次 launch 都重写 config.json，settings 清零，completedAt 自然为空），页面上走的
-// 每一步都是真用户路径：欢迎页 → 密钥路线（中转站，URL/Key 用的就是隔离 home 里已有的 dogfood 配置）
-// → 验证 → 默认模型 → 继续进入聊天 → 首条消息。
+// F18：neo-realrun 每次启动都预配模型并写入 onboarding.completedAt。
+// 带强制首启钩子重启后，通过设置接口清除完成时间并读回确认，再打开页面。
+// 欢迎页 → 密钥验证 → 默认模型 → 继续进入聊天 → 首条消息。
 const FORCE_ENV = 'CODE_AGENT_E2E_FORCE_MODEL_ONBOARDING_AFTER';
 const FIRST_MESSAGE = '你好，用一句话说说你能帮我做什么';
 const WALK_TIMEOUT_MS = 120_000;
@@ -59,11 +57,16 @@ function relayConfig(server: ServerInfo): { baseUrl: string; apiKey: string; mod
   return { baseUrl: provider.baseUrl, apiKey, model: provider.model };
 }
 
+let forcedAfter: number;
+
 async function prepare(server: ServerInfo): Promise<void> {
-  // 停服务 → 带首启强制钩子重启；重启时 writeConfig 重写 config.json，settings（含 onboarding）清零。
   // kill9 而不是 stop：stop 等 SIGTERM 收尾，超时后进程可能还活着，restart 会拒绝启动
   await realrun(server, 'kill9');
-  await realrun(server, 'restart', { [FORCE_ENV]: String(Date.now()) });
+  forcedAfter = Date.now();
+  await realrun(server, 'restart', { [FORCE_ENV]: String(forcedAfter) });
+  await putSettings(server, { onboarding: { completedAt: 0 } });
+  const completedAt = (await getSettings(server)).onboarding?.completedAt;
+  if (completedAt) throw new Error(`F18 prepare 首启状态重置失败：onboarding.completedAt=${completedAt}`);
 }
 
 async function cleanup(server: ServerInfo): Promise<void> {
@@ -84,6 +87,7 @@ export const f18: FlowDef = {
       text: '首次打开，出现「初始化 Neo」引导。',
       run: async (env) => {
         await env.page.getByTestId('onboarding-welcome').waitFor({ state: 'visible', timeout: 60_000 });
+        env.note('prepare 已确认未完成引导，onboarding-welcome 可见');
       },
     },
     {
@@ -113,6 +117,7 @@ export const f18: FlowDef = {
         await continueButton.waitFor({ state: 'visible', timeout: 30_000 });
         if (await continueButton.isDisabled()) throw new Error('「继续」按钮是灰的（模型没有选中）');
         await continueButton.click();
+        env.note('已点击 onboarding-continue-to-chat');
         // 引导后段：连接来源 → 快捷键页，都可以跳过/下一步，走到完成
         await page.getByTestId('onboarding-connectors-next').or(page.getByTestId('onboarding-connectors-skip')).first().click({ timeout: 30_000 });
         await page.getByTestId('onboarding-voice-hotkey-skip').click({ timeout: 30_000 });
@@ -131,7 +136,11 @@ export const f18: FlowDef = {
         // config.json 本身就是 AppSettings：onboarding 在根上，不在 settings 包裹层。
         const parsed = JSON.parse(raw) as { onboarding?: { completedAt?: number }; settings?: { onboarding?: { completedAt?: number } } };
         const completedAt = parsed.onboarding?.completedAt ?? parsed.settings?.onboarding?.completedAt;
-        if (!completedAt) throw new Error(`config.json 里 onboarding.completedAt 没有值：${raw.slice(0, 200)}`);
+        const timing = `config.json onboarding.completedAt=${completedAt}, forcedAfter=${forcedAfter}`;
+        if (typeof completedAt !== 'number' || completedAt < forcedAfter) {
+          throw new Error(`本轮引导未写入有效的完成时间：${timing}`);
+        }
+        env.note(timing);
         // 第二次打开不再弹引导
         await page.reload();
         await page.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
@@ -140,6 +149,13 @@ export const f18: FlowDef = {
         const { data } = await env.readDb();
         const reply = lastAssistantText(data, env.sessionIds);
         if (!reply) throw new Error('完成引导后第一条消息没有收到回复');
+        // 首轮终错会同时落下保留的正文和带 agentError 的助手消息。
+        for (const row of inSessions(data.messages, env.sessionIds)) {
+          if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+          const metadata = JSON.parse(row.metadata) as { agentError?: { code?: string } } | null;
+          if (metadata?.agentError) throw new Error(`首条消息回复未完成：${metadata.agentError.code ?? 'unknown'}`);
+        }
+        env.note('重开后引导未再出现，数据库中有首条消息的回复');
       },
     },
   ],

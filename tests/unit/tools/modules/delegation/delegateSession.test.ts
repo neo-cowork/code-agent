@@ -80,6 +80,7 @@ describe('delegate_session', () => {
     const result = await executeDelegateSession({ action: 'delegate_existing', candidateSetId: projection.candidateSetId, candidateRef: projection.candidates[0].candidateRef, text: 'do it' }, ctx, async () => ({ allow: true }));
     expect(result.ok).toBe(true);
     if (result.ok === true) {
+      expect(JSON.parse(result.output)).toEqual({ delegationId: expect.any(String), target: 'Target', status: 'active', queuedAhead: 0 });
       expect(result.meta).not.toHaveProperty('reused');
       expect(JSON.parse(result.output)).not.toHaveProperty('reused');
       // 渲染端「查看目标会话」按钮要的目标 id：只在 meta，模型可见的 output 不带。
@@ -472,6 +473,7 @@ describe('delegate_session outcome telemetry (ADR-072 E6)', () => {
     try {
       const result = await executeDelegateSession({ action: 'create_new', content: 'fresh work' }, ctx, async () => ({ allow: true }));
       expect(result.ok).toBe(true);
+      if (result.ok) expect(JSON.parse(result.output)).toEqual({ delegationId: 'delegation_new1', target: 'fresh work', status: 'active', queuedAhead: 0 });
       expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ useSettingsPermissionDefault: true }));
       expect(trackNodeCalls).toHaveLength(1);
       expect(trackNodeCalls[0].event).toBe('delegate_session_outcome');

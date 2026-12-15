@@ -6,6 +6,7 @@ import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import { getTaskManager } from '../task';
 import type { ConfigService } from '../services/core/configService';
 import { getSessionManager } from '../services';
+import { channelOverflowOptions, originalChannelSender } from './channelOverflowTurn';
 import { getChannelManager } from './channelManager';
 import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelGuestTurn, ChannelSender } from '../../shared/contract/channel';
 import type { AttachmentCategory, MessageAttachment, AgentEvent, ModelConfig, MessageMetadata } from '../../shared/contract';
@@ -381,7 +382,7 @@ export class ChannelAgentBridge {
         throw new Error('Failed to get response callback');
       }
 
-      await this.handleSyncMessage(accountId, processMessage, orchestrator, attachments, responseCallback);
+      await this.handleSyncMessage(accountId, processMessage, orchestrator, attachments, responseCallback, originalChannelSender(processMessage, parts.length));
       this.markPartsCompleted(accountId, parts);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -394,9 +395,41 @@ export class ChannelAgentBridge {
     }
   }
 
-  /** Shared cloud turn executor for inline admission and queued promotion. */
+  /**
+   * Shared cloud turn executor for inline admission and queued promotion.
+   * A row promoted after a restart has no in-memory ingress claim, so its parts are
+   * claimed for the turn: a platform retry of the same message is then dropped as a
+   * duplicate instead of re-entering ingress (busy hint) while its own turn runs.
+   */
   async runAdmittedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
-    return runChannelCloudTurn(this.cloudSurface(), payload, runId);
+    const ids = payload.partIds.length > 0 ? payload.partIds : [payload.message.id];
+    const claimed = ids.filter((id) => this.markMessageProcessing(payload.accountId, id));
+    let outcome: 'deferred' | 'succeeded' | 'failed' = 'failed';
+    try {
+      const result = await runChannelCloudTurn(this.cloudSurface(), payload, runId);
+      outcome = result === null ? 'deferred' : result ? 'succeeded' : 'failed';
+      return result;
+    } finally {
+      for (const id of claimed) {
+        // A deferred turn never started; release the claim for whichever attempt comes next.
+        if (outcome === 'deferred') this.processedMessages.delete(this.getMessageProcessKey(payload.accountId, id));
+        else if (outcome === 'succeeded') this.markMessageCompleted(payload.accountId, id);
+        else this.markMessageFailed(payload.accountId, id);
+      }
+    }
+  }
+
+  /**
+   * Runs a turn a restart interrupted, after the ledger reclaimed its row once the channel was
+   * back. The reclaim already decided that this path owns the turn.
+   */
+  async recoverInterruptedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
+    logger.warn('[ChannelCloud] re-running a turn the restart interrupted', {
+      accountId: payload.accountId,
+      messageId: payload.message.id,
+      runId,
+    });
+    return this.runAdmittedChannelTurn(payload, runId);
   }
 
   /** 云端账本路径用的桥面：私有步骤收进闭包，编排逻辑全住在 channelCloudAdmission.ts。 */
@@ -408,7 +441,7 @@ export class ChannelAgentBridge {
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
       callback: getCloudChannelCallback,
-      turn: (accountId, message, orchestrator, attachments, responseCallback) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback),
+      turn: (accountId, message, orchestrator, attachments, responseCallback, senderId) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId),
       locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },
       fail: (accountId, message, errorMessage) => this.sendErrorResponse(accountId, message, errorMessage),
@@ -424,7 +457,8 @@ export class ChannelAgentBridge {
     message: ChannelMessage,
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
-    responseCallback: ChannelResponseCallback
+    responseCallback: ChannelResponseCallback,
+    senderId?: string,
   ): Promise<boolean> {
     // 收集响应
     let fullResponse = '';
@@ -467,6 +501,7 @@ export class ChannelAgentBridge {
           mode: 'normal',
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
+          ...channelOverflowOptions(message, senderId),
           ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest, message.content, this.resolveChannelLocale())], channelGuest: guest, disableAutoAgent: true } : {}),
         },
         this.buildChannelMessageMetadata(accountId, message),
