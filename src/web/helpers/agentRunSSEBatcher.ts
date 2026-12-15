@@ -1,10 +1,14 @@
 import type { AgentEvent } from '../../shared/contract';
 import { EventBatcher } from '../../host/agent/eventBatcher';
+import { getApplicationRunRegistry } from '../../host/app/applicationRunRegistry';
+import { registerActiveStreamBatchParticipant } from '../../host/session/activeStreamBatchRegistry';
 import {
   getWebStreamEpoch,
   nextWebAgentEventSeq,
   resetWebAgentEventSequencesForTests,
 } from './agentStreamCursor';
+
+const activeSSEBatcherCleanupCallbacks = new Set<() => void>();
 
 export type AgentRunSSEWriter = (event: string, data: unknown) => void;
 
@@ -26,11 +30,16 @@ export function attachSessionIdToAgentEventData(
 export function createAgentRunSSEBatcher(
   writeEvent: AgentRunSSEWriter,
   sessionId: string,
+  runId?: string,
 ): {
   emit: (event: AgentEvent) => void;
   flush: () => void;
   destroy: () => void;
 } {
+  const explicitRunId = runId?.trim() || undefined;
+  const initialRegistryRunId = explicitRunId
+    ? undefined
+    : getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId;
   const batcher = new EventBatcher<AgentEvent>({
     flushInterval: 16,
     maxBatchSize: 50,
@@ -45,13 +54,42 @@ export function createAgentRunSSEBatcher(
     },
   });
 
+  const unregister = registerActiveStreamBatchParticipant({
+    matchesRun(target) {
+      if (target.sessionId !== sessionId) return false;
+      if (explicitRunId) return explicitRunId === target.runId;
+      const liveRunId = getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId;
+      if (initialRegistryRunId) {
+        return initialRegistryRunId === target.runId && liveRunId === initialRegistryRunId;
+      }
+      return liveRunId ? liveRunId === target.runId : true;
+    },
+    seal() {
+      batcher.sealMatching();
+    },
+    flush() {
+      batcher.flush();
+    },
+  });
+  const cleanup = (): void => {
+    unregister();
+    activeSSEBatcherCleanupCallbacks.delete(cleanup);
+  };
+  activeSSEBatcherCleanupCallbacks.add(cleanup);
+
   return {
     emit: (event) => batcher.emit(event),
     flush: () => batcher.flush(),
-    destroy: () => batcher.destroy(),
+    destroy: () => {
+      cleanup();
+      batcher.destroy();
+    },
   };
 }
 
 export function resetAgentRunSSESequencesForTests(): void {
+  for (const cleanup of [...activeSSEBatcherCleanupCallbacks]) {
+    cleanup();
+  }
   resetWebAgentEventSequencesForTests();
 }

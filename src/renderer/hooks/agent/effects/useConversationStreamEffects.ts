@@ -7,6 +7,14 @@ import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
+import {
+  clearTurnSequencedDeltaBuffer,
+  recordTurnSequencedDelta,
+  registerLiveTurnWatermarkMap,
+  resetTurnStreamSequence,
+  resolveTurnKeyForStreamTarget,
+  seedAndAcceptTurnDeltaSeq,
+} from '../../../stores/streamTurnWatermark';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
 import { useStatusStore } from '../../../stores/statusStore';
 import { useEnvAssistStore } from '../../../stores/envAssistStore';
@@ -104,13 +112,9 @@ function acceptDeltaSeq(
   state: ConversationStreamState,
   turnKey: string | null | undefined,
   deltaSeq: unknown,
+  messages: readonly Message[],
 ): boolean {
-  if (typeof deltaSeq !== 'number' || !turnKey) return true;
-  const seen = state.lastDeltaSeqByTurn;
-  const last = seen.get(turnKey);
-  if (last !== undefined && deltaSeq <= last) return false;
-  seen.set(turnKey, deltaSeq);
-  return true;
+  return seedAndAcceptTurnDeltaSeq(state.lastDeltaSeqByTurn, turnKey, deltaSeq, messages);
 }
 
 export interface ConversationStreamState {
@@ -244,6 +248,7 @@ export function applyConversationStreamEvent(
           toolCalls: [],
           metadata: { correlation: { turnId } },
         };
+        resetTurnStreamSequence(turnId, state.lastDeltaSeqByTurn);
         actions.addMessage(newMessage);
         state.currentTurnMessageId = turnId;
         state.committedAssistantMessageIds.delete(turnId);
@@ -255,10 +260,11 @@ export function applyConversationStreamEvent(
         const chunkData = normalizeStreamTextPayload(event.data);
         if (!chunkData?.content) break;
         if (chunkData.isMeta) break;
+        const turnKey = resolveTurnKeyForStreamTarget(state, chunkData.turnId);
         const targetMessageId = resolveStreamTargetId(state, chunkData.turnId || state.currentTurnMessageId);
-        // 序号回头 = 重连重放，整条丢；有序号时不再看内容（内容判不了重放）。
-        if (!acceptDeltaSeq(state, targetMessageId, (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq)) break;
         const freshMsgs = getFreshMessages();
+        // 序号回头 = 重连重放，整条丢；有序号时不再看内容（内容判不了重放）。
+        if (!acceptDeltaSeq(state, turnKey, (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq, freshMsgs)) break;
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
           : freshMsgs[freshMsgs.length - 1];
@@ -308,18 +314,24 @@ export function applyConversationStreamEvent(
         const deltaData = normalizeMessageDeltaPayload(event.data);
         if (!deltaData?.text) break;
         if (deltaData.isMeta) break;
+        const turnKey = resolveTurnKeyForStreamTarget(state, deltaData.turnId, deltaData.messageId);
         const targetMessageId = resolveStreamTargetId(state, deltaData.messageId || deltaData.turnId || state.currentTurnMessageId);
+        const freshMsgs = getFreshMessages();
         // 生产里真正带 deltaSeq 的就是这条分支（eventBatcher 只在 message_delta 上透传），
         // 序号去重必须接在这里，接漏了等于没接（ai-review #1696 第三轮）。
         const deltaSeq = (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq;
-        if (!acceptDeltaSeq(state, targetMessageId, deltaSeq)) break;
-        const freshMsgs = getFreshMessages();
+        if (!acceptDeltaSeq(state, turnKey, deltaSeq, freshMsgs)) break;
+        const field = deltaData.path === 'reasoning' ? 'reasoning' : 'content';
+        if (deltaData.op !== 'replace') {
+          recordTurnSequencedDelta(turnKey, deltaSeq, field === 'reasoning'
+            ? { reasoning: deltaData.text }
+            : { content: deltaData.text });
+        }
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
           : freshMsgs[freshMsgs.length - 1];
 
         if (targetMessage?.role === 'assistant') {
-          const field = deltaData.path === 'reasoning' ? 'reasoning' : 'content';
           if (deltaData.op === 'replace') {
             actions.updateMessage(targetMessage.id, field === 'reasoning'
               ? { reasoning: deltaData.text }
@@ -406,6 +418,7 @@ export function applyConversationStreamEvent(
               streamResumeNote: { attempt: reconnectData.attempt, maxReconnects: reconnectData.maxReconnects },
             },
           };
+          clearTurnSequencedDeltaBuffer(turnId);
           actions.addMessage(segmentMessage);
           state.segmentRedirectByTurn.set(turnId, {
             segmentId: segmentMessage.id,
@@ -648,6 +661,8 @@ export const useConversationStreamEffects = ({
   const lastDeltaSeqByTurnRef = useRef<Map<string, number>>(new Map());
   // ADR-068 刀 4：B2 分段重定向同因挂 ref（同 lastDeltaSeqByTurn 的寿命要求）
   const segmentRedirectByTurnRef = useRef<Map<string, { segmentId: string; splitAtAttempt: number }>>(new Map());
+
+  useEffect(() => registerLiveTurnWatermarkMap(lastDeltaSeqByTurnRef.current), []);
 
   useEffect(() => {
     const unsubscribe = ipcService.on('agent:event', (event: AgentEvent) => {
@@ -922,7 +937,10 @@ export const useConversationStreamEffects = ({
             if (!endedTurnId || signal?.turnId === endedTurnId) {
               useStreamResumeStore.getState().clear();
             }
-            if (endedTurnId) segmentRedirectByTurnRef.current.delete(endedTurnId);
+            if (endedTurnId) {
+              segmentRedirectByTurnRef.current.delete(endedTurnId);
+              clearTurnSequencedDeltaBuffer(endedTurnId);
+            }
           }
           logger.debug('turn_end', { turnId: normalizeTurnIdPayload(event.data).turnId });
           break;

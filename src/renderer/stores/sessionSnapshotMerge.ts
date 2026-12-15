@@ -1,7 +1,17 @@
-import type { ContentPart, Message } from '@shared/contract';
+import type { ContentPart, Message, SessionStatus, StreamRecoverySnapshot } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
 import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
-import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
+import {
+  isSessionActiveForStreamRecovery,
+  isStreamRecoveryMessage,
+  mergeStreamSnapshotIntoMessages,
+  stripStreamRecoveryMarker,
+} from '../utils/streamRecoveryMessage';
+import {
+  advanceTurnWatermarkOnMerge,
+  applyBufferedTurnDeltasToRecoveryMessages,
+  mergeSequencedSnapshotFields,
+} from './streamTurnWatermark';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
@@ -70,7 +80,9 @@ function findLiveCounterpart(
     && sharesToolCallId(snapshotMessage, liveMessage)
   ));
   if (sharedToolCallLive) return sharedToolCallLive;
-  const snapshotKey = correlationTurnId(snapshotMessage);
+  const snapshotKey = correlationTurnId(snapshotMessage)
+    ?? snapshotMessage.metadata?.streamRecovery?.turnId?.trim()
+    ?? undefined;
   if (snapshotKey) {
     for (const liveMessage of live) {
       if (!liveById.has(liveMessage.id)) continue;
@@ -177,8 +189,36 @@ function pickBody(snapshotBody: string | undefined, liveBody: string | undefined
   return liveBody.length > snapshotBody.length ? liveBody : snapshotBody;
 }
 
-function mergedContentOf(snapshotMessage: Message, liveMessage: Message): string {
-  return pickBody(snapshotMessage.content, liveMessage.content) ?? '';
+function resolveMergedTextFields(
+  snapshotMessage: Message,
+  liveMessage: Message,
+): { content: string; reasoning: string | undefined } {
+  const snapshotSeq = snapshotMessage.metadata?.streamRecovery?.deltaSeq;
+  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim() || snapshotMessage.id;
+  if (typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)) {
+    const sequenced = mergeSequencedSnapshotFields({
+      turnId: recoveryTurnId,
+      snapshotWatermark: snapshotSeq,
+      snapshotContent: snapshotMessage.content,
+      snapshotReasoning: snapshotMessage.reasoning,
+      liveContent: liveMessage.content,
+      liveReasoning: liveMessage.reasoning,
+    });
+    advanceTurnWatermarkOnMerge(
+      recoveryTurnId,
+      sequenced.watermark,
+      sequenced.content.length,
+      (sequenced.reasoning ?? '').length,
+    );
+    return {
+      content: sequenced.content,
+      reasoning: sequenced.reasoning,
+    };
+  }
+  return {
+    content: pickBody(snapshotMessage.content, liveMessage.content) ?? '',
+    reasoning: pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
+  };
 }
 
 /**
@@ -202,7 +242,11 @@ function pickContentParts(
   return best;
 }
 
-function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Partial<Message> {
+function mergeArrayPayloads(
+  snapshotMessage: Message,
+  liveMessage: Message,
+  mergedContent: string,
+): Partial<Message> {
   const out: Record<string, unknown> = {};
   const keys = new Set([...Object.keys(snapshotMessage), ...Object.keys(liveMessage)]);
   for (const key of keys) {
@@ -213,7 +257,7 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
       out[key] = pickContentParts(
         a as ContentPart[] | undefined,
         b as ContentPart[] | undefined,
-        mergedContentOf(snapshotMessage, liveMessage),
+        mergedContent,
       );
       continue;
     }
@@ -225,20 +269,21 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
 function mergeAssistantPair(snapshotMessage: Message, liveMessage: Message): Message {
   const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
     && isPersistedStreamInterruptionMessage(snapshotMessage);
+  const mergedText = resolveMergedTextFields(snapshotMessage, liveMessage);
   return {
     ...snapshotMessage,
     ...liveMessage,
     ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
-    content: mergedContentOf(snapshotMessage, liveMessage),
+    content: mergedText.content,
     // live 草稿的时间戳是开轮时刻，落库那条是写入时刻；取晚的，轮次用时才覆盖到最终回复。
     timestamp: Math.max(snapshotMessage.timestamp, liveMessage.timestamp),
-    reasoning: pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
+    reasoning: mergedText.reasoning,
     // live 草稿的 metadata 可能只有 correlation 一个键（turn_start 建的草稿就是），
     // 整体铺开会把 snapshot 落库的 agentError / turnQuality 等键抹掉——按键合并，
     // live 提供的键赢，snapshot 独有的键保留（ai-review #1706）。
     metadata: mergeMetadata(snapshotMessage, liveMessage),
     // 所有数组载荷统一处理，不逐个点名（见 mergeArrayPayloads 的注释）。
-    ...mergeArrayPayloads(snapshotMessage, liveMessage),
+    ...mergeArrayPayloads(snapshotMessage, liveMessage, mergedText.content),
   };
 }
 
@@ -315,7 +360,7 @@ function mergeLiveTailMessages(merged: Message[], tail: Message[], live: Message
  * has not flushed yet. Fold that buffer into the live drafts before the merge, so both
  * sides are compared whole and the buffer is not appended again after the longer body wins.
  */
-export function withBufferedStreamDeltas(live: Message[]): Message[] {
+function withBufferedStreamDeltas(live: Message[]): Message[] {
   const accumulator = useStreamingMessageAccumulatorStore.getState();
   return live.map((message) => {
     const entry = message.role === 'assistant' && accumulator.entries[message.id]
@@ -343,7 +388,12 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
     // 在先、最终回复 B 在后，messageProcessor :783 vs :956），分叉正文就是「这两条
     // 不是同一条」的信号——合并会让较早落库者覆盖用户已看到的最终回复
     // （ai-review #1706 第三轮），不配对则两条都保留，宁可多一条草稿也不少一条终版。
-    if (!sameIdLive && correlationTurnId(message) !== undefined && !sharesToolCallId(message, liveMessage)) {
+    if (
+      !sameIdLive
+      && (correlationTurnId(message) !== undefined || message.metadata?.streamRecovery?.turnId !== undefined)
+      && !sharesToolCallId(message, liveMessage)
+      && typeof message.metadata?.streamRecovery?.deltaSeq !== 'number'
+    ) {
       const snapshotBody = message.content ?? '';
       const liveBody = liveMessage.content ?? '';
       // 空正文快照（工具消息这类占位落库）不抢非空 live：'' 是任何正文的前缀，
@@ -362,5 +412,35 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
   return {
     messages: hydrateToolCallResults(mergeLiveTailMessages(merged, [...liveById.values()], live)),
     hasLiveTail,
+  };
+}
+
+export function hydrateLoadedSessionMessages(input: {
+  sessionMessages: Message[] | undefined;
+  streamSnapshot: StreamRecoverySnapshot | null;
+  session: { activeRun?: boolean; status?: SessionStatus };
+  liveMessages: Message[];
+  shouldMergeLiveTail: boolean;
+}): {
+  messages: Message[];
+  hasLiveTail: boolean;
+} {
+  const activeForRecovery = isSessionActiveForStreamRecovery(input.session);
+  const hydratedBase = hydrateToolCallResults(input.sessionMessages || []);
+  const rawSnapshotMessages = mergeStreamSnapshotIntoMessages(
+    hydratedBase,
+    input.streamSnapshot,
+    activeForRecovery,
+  );
+  if (input.shouldMergeLiveTail) {
+    return mergeSnapshotWithLiveTail(rawSnapshotMessages, withBufferedStreamDeltas(input.liveMessages));
+  }
+  return {
+    messages: applyBufferedTurnDeltasToRecoveryMessages(
+      rawSnapshotMessages,
+      input.streamSnapshot,
+      (nextSnapshot) => mergeStreamSnapshotIntoMessages(hydratedBase, nextSnapshot, activeForRecovery),
+    ),
+    hasLiveTail: false,
   };
 }

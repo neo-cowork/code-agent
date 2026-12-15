@@ -39,6 +39,8 @@ export interface StreamSnapshot {
   content: string;
   /** Accumulated reasoning/thinking so far */
   reasoning: string;
+  /** Turn-scoped message_delta sequence watermark covered by content and reasoning */
+  deltaSeq?: number;
   /** Tool calls assembled so far */
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   /** Estimated output tokens */

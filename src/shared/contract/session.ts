@@ -76,6 +76,8 @@ export interface StreamRecoverySnapshot {
   turnId: string;
   content: string;
   reasoning: string;
+  /** Turn-scoped message_delta sequence watermark covered by content and reasoning. */
+  deltaSeq?: number;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   estimatedTokens: number;
   timestamp: number;

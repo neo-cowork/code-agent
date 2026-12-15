@@ -57,6 +57,8 @@ export class TurnState {
 
   // --- 推理流转 ---
   private _lastStreamedContent = '';
+  private _emittedDeltaContent = '';
+  private _emittedDeltaReasoning = '';
   private _commandCenterPreannounce = '';
   /** Preview already shown for this user submission. Survives inference retries; beginRun clears it. */
   private _submissionCommandCenterPreannounce = '';
@@ -103,6 +105,8 @@ export class TurnState {
   get toolsUsedInTurn(): string[] { return this._toolsUsedInTurn; }
   get requestToolNames(): readonly string[] | undefined { return this._requestToolNames; }
   get lastStreamedContent(): string { return this._lastStreamedContent; }
+  get emittedDeltaContent(): string { return this._emittedDeltaContent; }
+  get emittedDeltaReasoning(): string { return this._emittedDeltaReasoning; }
   get needsReinference(): boolean { return this._needsReinference; }
   get isSimpleTaskMode(): boolean { return this._isSimpleTaskMode; }
   get modelFacingUserMessage(): ModelFacingUserMessage | undefined { return this._modelFacingUserMessage; }
@@ -126,6 +130,8 @@ export class TurnState {
   beginRun(runUserPrompt?: string): void {
     this._browserBusyResults = 0;
     this._currentTurnId = '';
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._advisoryTailBlocks.clear();
@@ -149,6 +155,8 @@ export class TurnState {
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._messageDeltaSeq = 0;
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
     this._currentIterationSpanId = iterationSpanId;
   }
 
@@ -167,6 +175,14 @@ export class TurnState {
     return ++this._messageDeltaSeq;
   }
 
+  /** 自增 deltaSeq 并同步记录实际发往渲染层的正文/思考字节（与快照水位严格同源） */
+  recordEmittedMessageDelta(path: 'content' | 'reasoning', text: string): number {
+    const seq = this.nextMessageDeltaSeq();
+    if (path === 'reasoning') this._emittedDeltaReasoning += text;
+    else this._emittedDeltaContent += text;
+    return seq;
+  }
+
   claimDeferredPreloadWarning(toolName: string): boolean {
     if (this._deferredPreloadWarnings.has(toolName)) return false;
     this._deferredPreloadWarnings.add(toolName);
@@ -179,6 +195,8 @@ export class TurnState {
 
   resetStreamedContent(): void {
     this._lastStreamedContent = '';
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
     this._commandCenterPreannounce = '';
   }
 

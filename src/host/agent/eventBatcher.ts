@@ -259,50 +259,52 @@ export class EventBatcher<TEvent extends AgentEvent = AgentEvent> {
   }
 
   /**
+   * 构造当前文本缓冲对应的事件（不改动缓冲状态）
+   */
+  private buildStreamTextEvent(buffered: StreamTextBuffer): TEvent {
+    if (buffered.type === 'message_delta') {
+      return {
+        type: 'message_delta',
+        data: {
+          role: buffered.role ?? 'assistant',
+          path: buffered.path ?? 'content',
+          op: buffered.op ?? 'append',
+          text: buffered.content,
+          turnId: buffered.turnId,
+          messageId: buffered.messageId,
+          ...(buffered.deltaSeq !== undefined ? { deltaSeq: buffered.deltaSeq } : {}),
+          parentToolUseId: buffered.parentToolUseId,
+          ...(buffered.isMeta ? { isMeta: true } : {}),
+        },
+        ...(hasEnvelopeMeta(buffered.meta) ? buffered.meta : {}),
+      } as TEvent;
+    }
+    return {
+      type: buffered.type,
+      data: {
+        content: buffered.content,
+        turnId: buffered.turnId,
+        parentToolUseId: buffered.parentToolUseId,
+        ...(buffered.isMeta ? { isMeta: true } : {}),
+      },
+      ...(hasEnvelopeMeta(buffered.meta) ? buffered.meta : {}),
+    } as TEvent;
+  }
+
+  /**
    * 刷新流式文本缓冲
    */
   private flushStreamText(): void {
     if (this.streamTextBuffer && this.streamTextBuffer.content.length > 0) {
-      const buffered = this.streamTextBuffer;
-      if (buffered.type === 'message_delta') {
-        this.batch.push({
-          type: 'message_delta',
-          data: {
-            role: buffered.role ?? 'assistant',
-            path: buffered.path ?? 'content',
-            op: buffered.op ?? 'append',
-            text: buffered.content,
-            turnId: buffered.turnId,
-            messageId: buffered.messageId,
-            ...(buffered.deltaSeq !== undefined ? { deltaSeq: buffered.deltaSeq } : {}),
-            parentToolUseId: buffered.parentToolUseId,
-            ...(buffered.isMeta ? { isMeta: true } : {}),
-          },
-          ...(hasEnvelopeMeta(buffered.meta) ? buffered.meta : {}),
-        } as TEvent);
-      } else {
-        this.batch.push({
-          type: buffered.type,
-          data: {
-            content: buffered.content,
-            turnId: buffered.turnId,
-            parentToolUseId: buffered.parentToolUseId,
-            ...(buffered.isMeta ? { isMeta: true } : {}),
-          },
-          ...(hasEnvelopeMeta(buffered.meta) ? buffered.meta : {}),
-        } as TEvent);
-      }
+      this.batch.push(this.buildStreamTextEvent(this.streamTextBuffer));
       this.streamTextBuffer = null;
     }
   }
 
   /**
-   * 刷新工具参数流缓冲
+   * 构造当前工具参数流缓冲对应的事件（不改动缓冲状态）
    */
-  private flushToolCallDelta(): void {
-    if (!this.streamToolCallDeltaBuffer) return;
-
-    const buffered = this.streamToolCallDeltaBuffer;
+  private buildToolCallDeltaEvent(buffered: StreamToolCallDeltaBuffer): TEvent {
     const data: {
       index?: number;
       name?: string;
@@ -315,13 +317,77 @@ export class EventBatcher<TEvent extends AgentEvent = AgentEvent> {
     if (buffered.argumentsDelta.length > 0) data.argumentsDelta = buffered.argumentsDelta;
     if (buffered.turnId !== undefined) data.turnId = buffered.turnId;
     if (buffered.parentToolUseId !== undefined) data.parentToolUseId = buffered.parentToolUseId;
-
-    this.batch.push({
+    return {
       type: 'stream_tool_call_delta',
       data,
       ...(hasEnvelopeMeta(buffered.meta) ? buffered.meta : {}),
-    } as TEvent);
+    } as TEvent;
+  }
+
+  /**
+   * 刷新工具参数流缓冲
+   */
+  private flushToolCallDelta(): void {
+    if (!this.streamToolCallDeltaBuffer) return;
+    this.batch.push(this.buildToolCallDeltaEvent(this.streamToolCallDeltaBuffer));
     this.streamToolCallDeltaBuffer = null;
+  }
+
+  /**
+   * 封存匹配会话/轮次的当前合并缓冲，防止后续 delta 跨越已发布的快照水位合并
+   */
+  sealMatching(predicate?: (meta: { sessionId?: string; turnId?: string }) => boolean): void {
+    if (
+      this.streamTextBuffer &&
+      (!predicate || predicate({
+        sessionId: this.streamTextBuffer.meta.sessionId,
+        turnId: this.streamTextBuffer.turnId,
+      }))
+    ) {
+      this.flushStreamText();
+    }
+    if (
+      this.streamToolCallDeltaBuffer &&
+      (!predicate || predicate({
+        sessionId: this.streamToolCallDeltaBuffer.meta.sessionId,
+        turnId: this.streamToolCallDeltaBuffer.turnId,
+      }))
+    ) {
+      this.flushToolCallDelta();
+    }
+  }
+
+  /**
+   * 仅刷新匹配的待发送事件，保留其它会话的待发送批次与合并缓冲不动
+   */
+  flushMatching(predicate: (event: TEvent) => boolean): void {
+    if (this.streamTextBuffer && this.streamTextBuffer.content.length > 0) {
+      if (predicate(this.buildStreamTextEvent(this.streamTextBuffer))) {
+        this.flushStreamText();
+      }
+    }
+    if (this.streamToolCallDeltaBuffer) {
+      if (predicate(this.buildToolCallDeltaEvent(this.streamToolCallDeltaBuffer))) {
+        this.flushToolCallDelta();
+      }
+    }
+
+    if (this.batch.length === 0) return;
+
+    const matching: TEvent[] = [];
+    const remaining: TEvent[] = [];
+    for (const event of this.batch) {
+      if (predicate(event)) matching.push(event);
+      else remaining.push(event);
+    }
+    this.batch = remaining;
+    if (this.batch.length === 0 && !this.streamTextBuffer && !this.streamToolCallDeltaBuffer && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (matching.length > 0) {
+      this.onFlush(matching);
+    }
   }
 
   /**

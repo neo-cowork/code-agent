@@ -16,7 +16,10 @@ import { getChannelManager } from '../channels';
 import { getMainWindow } from './window';
 import { EventBatcher } from '../agent/eventBatcher';
 import type { RunRegistry } from '../runtime/runRegistry';
+import { getApplicationRunRegistry } from './applicationRunRegistry';
 import { envelopeRendererAgentEvent } from '../protocol/rendererAgentStreamCursor';
+import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlementHold';
+import { registerActiveStreamBatchParticipant } from '../session/activeStreamBatchRegistry';
 
 const logger = createLogger('Bootstrap:AgentRuntime');
 
@@ -41,6 +44,19 @@ export function createAgentRuntime(configService: ConfigService, runRegistry?: R
         return;
       }
       mainWindow.webContents.send(IPC_CHANNELS.AGENT_EVENT_BATCH, sequencedEvents);
+    },
+  });
+  registerActiveStreamBatchParticipant({
+    matchesRun(target) {
+      const activeRunId = executingBackgroundPrimaryRunId(target.sessionId)
+        ?? (runRegistry ?? getApplicationRunRegistry()).getBySessionId(target.sessionId)?.context.runId;
+      return activeRunId === target.runId;
+    },
+    seal(target) {
+      rendererEventBatcher.sealMatching((meta) => meta.sessionId === target.sessionId);
+    },
+    flush(target) {
+      rendererEventBatcher.flushMatching((event) => event.sessionId === target.sessionId);
     },
   });
 

@@ -9,7 +9,7 @@ import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapter
 import { getConfigService, getLangfuseService } from '../../../services';
 import { logCollector } from '../../../mcp/logCollector.js';
 import { ContextLengthExceededError } from '../../../model/modelRouter';
-import { createSnapshotHandler } from '../../../session/streamSnapshot';
+import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import {
   getCoreToolDefinitions,
@@ -812,17 +812,13 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       artifactRepairWritePriority,
     });
     let response: ModelResponse;
+    const snapshotCapture = createTurnStreamSnapshotCapture(ctx.runtime);
     try {
       const engineOptions: InferenceOptions = {
         ...ctx.runtime.inferenceOptions,
         searchEnabled: ctx.runtime.turn.searchEnabled,
         retryFingerprint: ctx.inferenceRecovery.retryFingerprint,
-        onSnapshot: createSnapshotHandler({
-          sessionId: ctx.runtime.sessionId,
-          runId: ctx.runtime.runId!,
-          turnId: ctx.runtime.turn.currentTurnId,
-          workingDir: ctx.runtime.workingDirectory,
-        }),
+        onSnapshot: snapshotCapture.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
@@ -845,6 +841,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       ));
       roundSucceeded = true;
     } finally {
+      snapshotCapture.dispose();
       stopArtifactProgress();
       if (!roundSucceeded) narrationHold.settle(false);
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）

@@ -15,6 +15,10 @@ import {
   deriveStreamInterruptionReason,
   isPersistedStreamInterruptionMessage,
 } from './streamInterruptionPresentation';
+import {
+  advanceTurnWatermarkOnMerge,
+  clearHydratedTurnWatermark,
+} from '../stores/streamTurnWatermark';
 
 /** metadata 标记：这条 assistant 消息是从 streamSnapshot 回填的（非 DB 落库消息）。 */
 const STREAM_RECOVERY_META_KEY = 'streamRecovery';
@@ -128,7 +132,10 @@ export function buildStreamRecoveryMessage(
     timestamp: snapshot.timestamp,
     toolCalls,
     metadata: {
-      [STREAM_RECOVERY_META_KEY]: { turnId: snapshot.turnId },
+      [STREAM_RECOVERY_META_KEY]: {
+        turnId: snapshot.turnId,
+        ...(typeof snapshot.deltaSeq === 'number' ? { deltaSeq: snapshot.deltaSeq } : {}),
+      },
       ...(interruptionReason ? { streamInterruptionReason: interruptionReason } : {}),
     },
   };
@@ -185,6 +192,16 @@ export function mergeStreamSnapshotIntoMessages(
   isSessionActive = false,
 ): Message[] {
   if (!snapshot || snapshot.isFinal) return messages;
+  if (typeof snapshot.deltaSeq === 'number') {
+    advanceTurnWatermarkOnMerge(
+      snapshot.turnId,
+      snapshot.deltaSeq,
+      snapshot.content.length,
+      snapshot.reasoning.length,
+    );
+  } else {
+    clearHydratedTurnWatermark(snapshot.turnId);
+  }
   if (messages.some((message) => message.id === snapshot.turnId)) return messages;
   const hasToolCalls = snapshot.toolCalls.some((toolCall) => Boolean(toolCall.name));
   const hasPartial = Boolean(snapshot.content.trim() || snapshot.reasoning.trim()) || hasToolCalls;
