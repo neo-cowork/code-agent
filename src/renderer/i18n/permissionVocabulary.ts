@@ -12,8 +12,10 @@
 // ============================================================================
 
 export const permissionVocabularyZh = {
-  /** 动手前都先问你 —— 会话档 default / 专家档 strict */
+  /** 每一步都先问你 —— 专家档 strict */
   ask: '每次先问我',
+  /** 工作文件夹内直接写，写到别处、改动类命令和网络操作才问 —— 会话档 default。和 strict 行为不同，别再并回一个词 */
+  askOutsideFolder: '文件夹外先问我',
   /** 只看不动 —— 会话档 readOnly（专家档没有这一档） */
   readOnly: '只读',
   /** 常规操作自己来，风险操作才问你 —— 会话档 acceptEdits / 专家档 development */
@@ -28,6 +30,7 @@ export const permissionVocabularyZh = {
 
 export const permissionVocabularyEn: typeof permissionVocabularyZh = {
   ask: 'Ask every time',
+  askOutsideFolder: 'Ask outside folder',
   readOnly: 'Read only',
   autoApprove: 'Approve for me',
   fullAccess: 'Full access',
