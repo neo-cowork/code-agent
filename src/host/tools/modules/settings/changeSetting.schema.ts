@@ -2,6 +2,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const changeSettingSchema: ToolSchema = {
   name: 'change_setting',
+  stepLabel: { default: 'changeSetting' },
   description:
     'Change one Agent Neo app setting when the user asks for it, or undo your last change in this conversation. '
     + 'Takes effect immediately without a confirmation card, so only call it for something the user asked for, '

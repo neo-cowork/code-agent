@@ -2,6 +2,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const viewSettingsSchema: ToolSchema = {
   name: 'view_settings',
+  stepLabel: { default: 'viewSettings' },
   description:
     'Show the Agent Neo app settings you can change for the user, with current values and allowed values. '
     + 'Covers appearance, language, shortcuts, default chat model, web search sources, voice calls and window captures. '
