@@ -7,10 +7,9 @@ import { applyAppGrantsSchema } from '../../src/host/services/core/database/sche
 import type { AgentEvent } from '../../src/shared/contract/agent';
 import type { VoiceEvent, VoiceTransport } from '../../src/shared/contract/voice';
 import type { JevAnswers, JevQuestionSpec } from '../../src/shared/constants/jevQuestions';
-import type { ToolDefinition } from '../../src/shared/contract';
+import type { PermissionAskResult, ToolDefinition } from '../../src/shared/contract';
 import type { ToolExecutionResult } from '../../src/host/tools/types';
 import type { BoundedBackgroundToolInput } from '../../src/host/task/boundedBackgroundTool';
-import type { RequestPermissionResult } from '../../src/host/tools/toolExecutor';
 import { runBoundedBackgroundTool, abortBoundedBackgroundTool } from '../../src/host/task/boundedBackgroundTool';
 
 type FakeTaskEvent = { type: string; sessionId: string; data: Record<string, unknown> };
@@ -24,7 +23,7 @@ const harness = vi.hoisted(() => ({
   toolCalls: [] as Array<{ toolName: string; params: Record<string, unknown>; startedAt: number; endedAt: number }>,
   permissionRequests: [] as Array<{ tool: string; details?: Record<string, unknown>; requestId: string }>,
   permissionBehavior: 'deny' as 'allow' | 'deny' | 'pending',
-  pendingPermissionResolvers: [] as Array<(result: RequestPermissionResult) => void>,
+  pendingPermissionResolvers: [] as Array<(result: PermissionAskResult) => void>,
   toolExecutionDelayMs: 80,
   cuaLaunchRegistered: true,
   legacyComputerRegistered: true,
@@ -34,7 +33,7 @@ const harness = vi.hoisted(() => ({
   jevResponder: null as null | ((state: Record<string, unknown>, questions: Record<string, JevQuestionSpec>) => Promise<JevAnswers>),
   speakerVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
-  backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<RequestPermissionResult>; getWorkingDirectory: () => string } }>(),
+  backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<PermissionAskResult>; getWorkingDirectory: () => string } }>(),
   lastOnEvent: null as null | ((event: VoiceEvent) => void),
   lastOnToolCall: null as null | Parameters<VoiceTransport['connect']>[0]['onToolCall'],
   upstreamRespond: vi.fn(),
@@ -45,7 +44,11 @@ const harness = vi.hoisted(() => ({
   permissionRequestSeq: 0,
 }));
 
-function makeToolDefinitions(): Record<string, ToolDefinition> {
+type FakeToolEntry = ToolDefinition & {
+  execute: (params: Record<string, unknown>, context: unknown) => Promise<ToolExecutionResult>;
+};
+
+function makeToolDefinitions(): Record<string, FakeToolEntry> {
   const execute = (toolName: string) => async (params: Record<string, unknown>): Promise<ToolExecutionResult> => {
     const startedAt = Date.now();
     if (harness.toolExecutionDelayMs > 0) {
@@ -55,7 +58,7 @@ function makeToolDefinitions(): Record<string, ToolDefinition> {
     harness.toolCalls.push({ toolName, params: { ...params }, startedAt, endedAt });
     return { success: true, output: `Executed ${toolName}` };
   };
-  const defs: Record<string, ToolDefinition> = {};
+  const defs: Record<string, FakeToolEntry> = {};
   if (harness.cuaLaunchRegistered) {
     defs['mcp__cua-driver__launch_app'] = {
       name: 'mcp__cua-driver__launch_app',
@@ -347,7 +350,7 @@ vi.mock('../../src/host/task', () => ({
       runBoundedBackgroundTool({
         backgroundRuns: harness.backgroundRuns as never,
         createOrchestrator: (sessionId, eventKey) => {
-          const pendingForRun: Array<(result: RequestPermissionResult) => void> = [];
+          const pendingForRun: Array<(result: PermissionAskResult) => void> = [];
           return {
             getWorkingDirectory: () => '/tmp/voice-early-test',
             cancel: async () => {
@@ -375,7 +378,7 @@ vi.mock('../../src/host/task', () => ({
               if (harness.permissionBehavior === 'deny') {
                 return { approved: false, denialSource: 'user' };
               }
-              return new Promise<RequestPermissionResult>((resolve) => {
+              return new Promise<PermissionAskResult>((resolve) => {
                 pendingForRun.push(resolve);
                 harness.pendingPermissionResolvers.push(resolve);
               });
