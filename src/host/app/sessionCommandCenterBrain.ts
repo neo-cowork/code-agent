@@ -5,6 +5,7 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
+import { DESIGN_CANVAS_TOOL_NAMES } from '../tools/dispatch/toolDefinitions';
 import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
@@ -222,9 +223,13 @@ export function getTextForegroundToolNamesForPrompt(
   allowedConnectorIds?: readonly string[],
   imageTurn?: ForegroundImageTurn,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
+  designCanvasActive?: boolean,
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 本会话开着设计画布：inference 会把画布工具提进工具表，这里不放行就会被 run policy 又剔掉。
+  // 只提议不落地——改画布要用户在画布上批准，视频和付费配图另有费用确认。
+  if (designCanvasActive) extras.push(...DESIGN_CANVAS_TOOL_NAMES);
   if (isEnglishDeliverableRequest(prompt)) {
     extras.push('declare_deliverables');
   }
@@ -297,7 +302,7 @@ export function withSessionCommandCenterBrain(
     maxIterations: resolveForegroundBrainTurnBudget(
       text, lastAssistantStoppedByStepLimit, options?.maxIterations, undefined, budgetRule,
     ),
-    allowedToolNames: getTextForegroundToolNamesForPrompt(text, options?.toolScope?.allowedConnectorIds, imageTurn, priorMessages),
+    allowedToolNames: getTextForegroundToolNamesForPrompt(text, options?.toolScope?.allowedConnectorIds, imageTurn, priorMessages, options?.executionIntent?.designCanvasActive),
     foregroundToolFace: true,
     turnSystemContext,
   };

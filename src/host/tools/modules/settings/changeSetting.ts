@@ -53,7 +53,7 @@ export const changeSettingModule: ToolModule<Record<string, unknown>, string> = 
 
       let patch;
       try {
-        patch = setting.plan(undo ? last?.before : args.value, settings);
+        patch = setting.plan(undo ? last?.before : args.value, settings, undo);
       } catch (error) {
         return fail('INVALID_VALUE', error instanceof Error ? error.message : String(error));
       }

@@ -165,7 +165,10 @@ export async function executeProposeCanvasOps(
 
     if (decision.verdict === 'apply') {
       const applied = decision.appliedCount ?? ops.length;
-      const skipped = decision.skippedCount ?? 0;
+      const failure = decision.generateFailure;
+      const skipped = (decision.skippedCount ?? 0) - (failure?.count ?? 0);
+      // 出图失败不是用户否决：单独说清原因，别让模型误报成「被跳过」。reason 可能含第三方返回正文，限长。
+      const failNote = failure ? `，出图失败 ${failure.count} 张（不是用户取消；原因：${failure.reason.slice(0, 300)}）。如实告诉用户原因，不要自动重试` : '';
       const skipNote = skipped > 0 ? `，跳过 ${skipped} 项（目标已变更，或被用户取消勾选——勿重复提议被否决项）` : '';
       // 二刀：含付费生成时回灌实际合计花费，让模型知道真烧了多少。
       const costNote = typeof decision.costCny === 'number' && decision.costCny > 0 ? `，本次生成实际花费 ¥${decision.costCny.toFixed(2)}` : '';
@@ -175,9 +178,9 @@ export async function executeProposeCanvasOps(
         const tail = auto.exhausted
           ? `自主信封已耗尽（剩 ${auto.remainingVariants} 个变体 / ¥${auto.remainingCny.toFixed(2)}）。停止生成，让用户从变体里挑选一个。`
           : `自主信封剩余 ${auto.remainingVariants} 个变体 / ¥${auto.remainingCny.toFixed(2)}。可继续提议下一个**明显不同方向**的变体，或停下让用户挑选。`;
-        return { ok: true, output: `已在自主信封内自动应用：${applied} 项画布操作${skipNote}${costNote}（${describeOps(ops)}）。${tail}` };
+        return { ok: true, output: `已在自主信封内自动应用：${applied} 项画布操作${skipNote}${failNote}${costNote}（${describeOps(ops)}）。${tail}` };
       }
-      return { ok: true, output: `用户已批准并应用：${applied} 项画布操作${skipNote}${costNote}（${describeOps(ops)}）。画布已更新。` };
+      return { ok: true, output: `用户已批准并应用：${applied} 项画布操作${skipNote}${failNote}${costNote}（${describeOps(ops)}）。${applied > 0 ? '画布已更新。' : '画布没有变化。'}` };
     }
     const fb = decision.feedback ? `\n用户意见：${decision.feedback}` : '';
     return { ok: true, output: `用户拒绝了本次画布提议。${fb}\n请据此调整后再提议，或改用其它方式。不要假设任何修改已应用。` };

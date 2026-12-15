@@ -63,10 +63,10 @@ function ModelRow({
     supportsVision: model.supportsVision,
   });
   const isDefault = defaultSelection.provider === provider && defaultSelection.model === model.id;
-  // 优先用发现/配置捕获的真值，回退到内置模型表（按规范化 id 查）。
+  // 优先用发现/配置捕获的真值，再查完整目录 ID，最后才尝试去掉服务商前缀。
   const normId = normalizeModelId(model.id);
-  const contextWindow = model.contextWindow ?? CONTEXT_WINDOWS[normId];
-  const maxOutput = model.maxTokens ?? MODEL_MAX_OUTPUT_TOKENS[normId];
+  const contextWindow = model.contextWindow ?? CONTEXT_WINDOWS[model.id] ?? CONTEXT_WINDOWS[normId];
+  const maxOutput = model.maxTokens ?? MODEL_MAX_OUTPUT_TOKENS[model.id] ?? MODEL_MAX_OUTPUT_TOKENS[normId];
   // 在 JSX 外算好本地化标签：渲染表达式里出现 model.id 会撞 internal-text-leak 门。
   const displayLabel = localizeModelLabel(model.id, model.label, language);
   // 能力徽章文字只从 i18n 表取：表里没登记的 feature id 一个 chip 都不渲染，绝不把原始 id 怼给用户。

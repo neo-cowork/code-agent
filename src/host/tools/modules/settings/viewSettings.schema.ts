@@ -5,7 +5,7 @@ export const viewSettingsSchema: ToolSchema = {
   stepLabel: { default: 'viewSettings' },
   description:
     'Show the Agent Neo app settings you can change for the user, with current values and allowed values. '
-    + 'Covers appearance, language, shortcuts, default chat model, web search sources, voice calls and window captures. '
+    + 'Covers appearance, language, shortcuts, default chat model, default image and video models for the design canvas, web search sources, voice calls and window captures. '
     + 'Call this before change_setting to get the exact key. Do not read or edit config.json directly.',
   outputSchema: { type: 'string' },
   inputSchema: {

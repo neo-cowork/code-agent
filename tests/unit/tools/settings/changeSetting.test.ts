@@ -160,6 +160,39 @@ describe('change_setting', () => {
   });
 });
 
+describe('默认生图/生视频模型', () => {
+  it('只能选已接好的；改一项不动另一项；撤销回到内置默认', async () => {
+    for (const name of ['ZHIPU_OFFICIAL_API_KEY', 'DASHSCOPE_API_KEY']) vi.stubEnv(name, '');
+    expect(await change({ key: 'design.defaultImageModelId', value: 'cogview-4' })).toMatchObject({ ok: false, code: 'INVALID_VALUE' });
+    vi.stubEnv('ZHIPU_OFFICIAL_API_KEY', 'test-key');
+    vi.stubEnv('DASHSCOPE_API_KEY', 'test-key');
+    expect(await change({ key: 'design.defaultVideoModelId', value: 'wanx2.1-i2v-turbo' })).toMatchObject({ ok: true });
+    expect(await change({ key: 'design.defaultImageModelId', value: 'cogview-4' })).toMatchObject({ ok: true });
+    expect((await onDisk()).design).toEqual({ defaultImageModelId: 'cogview-4', defaultVideoModelId: 'wanx2.1-i2v-turbo' });
+    expect(events).toContainEqual({ type: 'updated', changed: ['design'] });
+    expect(await change({ undo: true })).toMatchObject({ ok: true });
+    expect((await onDisk()).design).toEqual({ defaultImageModelId: '', defaultVideoModelId: 'wanx2.1-i2v-turbo' });
+  });
+});
+
+describe('撤销回到名单外的旧值', () => {
+  it.each([
+    ['design.defaultImageModelId', 'cogview-4', { design: { defaultImageModelId: 'custom-agnes:agnes-image' } }, 'custom-agnes:agnes-image'],
+    ['design.defaultVideoModelId', 'wanx2.1-i2v-turbo', { design: { defaultVideoModelId: 'custom:my-video' } }, 'custom:my-video'],
+    ['ui.fontSize', 13, { ui: { fontSize: 15 } }, 15],
+    ['models.default', 'deepseek/ds-a', { models: { default: 'openai', defaultProvider: 'openai', providers: {
+      openai: { enabled: false, model: 'gone' }, deepseek: { enabled: true, apiKey: 'k', model: 'ds-a', models: { 'ds-a': { enabled: true } } },
+    } } }, 'openai/gone'],
+  ])('%s', async (key, value, initial, before) => {
+    for (const name of ['ZHIPU_OFFICIAL_API_KEY', 'DASHSCOPE_API_KEY']) vi.stubEnv(name, 'test-key');
+    await mods.config.getConfigService().updateSettings(initial as never);
+    expect(await change({ key, value })).toMatchObject({ ok: true, meta: { before, after: value } });
+    // 名单外的值只能靠撤销回去，不能直接指定
+    expect(await change({ key, value: before })).toMatchObject({ ok: false, code: 'INVALID_VALUE' });
+    expect(await change({ undo: true })).toMatchObject({ ok: true, meta: { after: before } });
+  });
+});
+
 describe('view_settings', () => {
   it('列出的每一项都能用当前值原样写回，且不含密钥或名单外内容', async () => {
     const { output } = await view() as { output: string };

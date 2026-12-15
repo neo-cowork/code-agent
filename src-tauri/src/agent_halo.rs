@@ -8,6 +8,9 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder,
 };
 
+#[path = "agent_halo_countdown.rs"]
+pub mod countdown;
+
 const HALO_LABEL: &str = "agent-halo";
 const VISIBLE_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -165,6 +168,7 @@ impl<W: Clone> HaloLifecycle<W> {
 #[derive(Default)]
 pub struct AgentHaloState {
     lifecycle: Mutex<HaloLifecycle<WebviewWindow>>,
+    countdown: Mutex<countdown::CountdownState>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -413,6 +417,7 @@ fn spawn_cursor_poller(app: AppHandle, window: WebviewWindow, generation: u64) {
             }
 
             if let Ok(sample) = resolve_cursor_sample(&app) {
+                countdown::poll(&app, &window, sample);
                 let mut lifecycle = match state.lifecycle.lock() {
                     Ok(lifecycle)
                         if lifecycle.is_ready_generation(generation)
@@ -458,6 +463,11 @@ fn spawn_cursor_poller(app: AppHandle, window: WebviewWindow, generation: u64) {
 /// 创建并显示光晕 overlay（首次创建隐藏窗口，PageLoadEvent::Finished 后才初始化并显示）。
 #[tauri::command]
 pub fn agent_halo_show(app: AppHandle, state: State<'_, AgentHaloState>) -> Result<(), String> {
+    countdown::set_owner(&state, true);
+    show_overlay(app, state)
+}
+
+fn show_overlay(app: AppHandle, state: State<'_, AgentHaloState>) -> Result<(), String> {
     let action = state
         .lifecycle
         .lock()
@@ -559,6 +569,7 @@ pub fn agent_halo_mode(state: State<'_, AgentHaloState>, mode: String) -> Result
 /// 隐藏持久 WebView；poller 降频等待，下一次 show 会 resume 并强制推送当前指针。
 #[tauri::command]
 pub fn agent_halo_hide(state: State<'_, AgentHaloState>) -> Result<(), String> {
+    if countdown::set_owner(&state, false) { return Ok(()); }
     let mut lifecycle = state
         .lifecycle
         .lock()
