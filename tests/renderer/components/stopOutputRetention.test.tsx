@@ -97,6 +97,30 @@ it('restores the cancelled dispatch from parallel sealed calls and retracts the 
   expect(document.body.textContent).not.toContain(text);
 });
 
+// 12-15 审查：派发行的取消标记曾让整轮被当成断流，同轮已写成的文件没有改动卡，也没有撤销入口。
+it('keeps the file change card when only the dispatch was stopped, and keeps reasoning on the retracted preview', async () => {
+  const text = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+  const correlation = { turnId: 't' };
+  const error = '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
+  const messages: Message[] = [user, {
+    id: 'write', role: 'assistant', content: '', timestamp: 2, metadata: { correlation },
+    toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: '/work/周报.md', content: '本周完成三项\n' },
+      result: { toolCallId: 'w', success: true, output: 'Created file: /work/周报.md' } }],
+  }, {
+    id: 'sealed', role: 'assistant', content: text, reasoning: '先写周报再派后台', timestamp: 3,
+    metadata: { correlation, backgroundTaskPreannounce: { text, toolCallId: 'call' } },
+    toolCalls: [{ id: 'call', name: 'delegate_task', arguments: { title: '网页摘要' }, result: { toolCallId: 'call', success: false, error } }],
+  }, {
+    id: 'stop', role: 'assistant', content: text + '\n\n[cancelled]', timestamp: 4, metadata: { correlation },
+  }];
+  const turn = projectTurns(messages, 's', false).turns[0];
+  expect(turn.nodes.some(n => n.reasoning === '先写周报再派后台')).toBe(true);
+  await act(async () => { render(<TurnCard turn={turn} sessionId="s" isLastTurn />); });
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).toContain('周报.md');
+  expect(document.body.textContent).not.toContain(text);
+});
+
 it.each([true, false])('keeps the second call when Stop interrupts a parallel listing and dispatch (live=%s)', async (live) => {
   const recovery = snapshot('delegate_task', '\n\n\n');
   recovery.toolCalls.unshift({ id: 'list', name: 'ListDirectory', arguments: '{"path":"."}' });
