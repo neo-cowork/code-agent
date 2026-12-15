@@ -1185,7 +1185,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         startReached={handleStartReached}
         overscan={300}
         increaseViewportBy={{ top: 200, bottom: 200 }}
-        defaultItemHeight={80}
+        // Let Virtuoso measure a real turn for its initial estimate before a large wheel.
         components={{
           Header,
           Footer,

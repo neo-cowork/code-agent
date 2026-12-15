@@ -54,7 +54,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
     <section
       aria-label={t.decisionCard.permission.genericApprovalTitle}
       data-testid="parked-approval-card"
-      className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface-primary p-3 text-sm"
+      className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface p-3 text-sm"
     >
       <div className="mb-2 font-medium text-zinc-200">
         {humanizeToolStep(

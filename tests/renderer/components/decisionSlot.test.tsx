@@ -201,11 +201,13 @@ describe('DecisionSlot', () => {
     // 高危命令卡默认展开，不再需要点开。
     expect(screen.queryByRole('button', { name: '更多选项与详情' })).toBeNull();
     expect(screen.getByTestId('permission-card-details-scroll').className).toContain('overflow-y-auto');
+    // 超出卡高时底边渐隐，不硬切（授权范围选项在详情末尾）。
+    expect(screen.getByTestId('permission-card-details-scroll').className).toContain('chat-scroll-fade');
     expect(screen.getByTestId('permission-card-face').textContent).toContain('不允许');
     expect(screen.queryByTestId('permission-card-actions')).toBeNull();
     expect(screen.getByTestId('permission-card').className).not.toContain('px-4');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain(
-      'max-h-[40vh]',
+      'max-h-[60vh]',
     );
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('shadow-md');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('dark:shadow-2xl');
