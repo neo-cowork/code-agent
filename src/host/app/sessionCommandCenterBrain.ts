@@ -5,12 +5,14 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
+import { DESIGN_CANVAS_TOOL_NAMES } from '../tools/dispatch/toolDefinitions';
 import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
+import { isSettingsChatIntent } from './settingsChatIntent';
 import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
 import { getConfigService } from '../services/core/configService';
@@ -221,9 +223,13 @@ export function getTextForegroundToolNamesForPrompt(
   allowedConnectorIds?: readonly string[],
   imageTurn?: ForegroundImageTurn,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
+  designCanvasActive?: boolean,
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 本会话开着设计画布：inference 会把画布工具提进工具表，这里不放行就会被 run policy 又剔掉。
+  // 只提议不落地——改画布要用户在画布上批准，视频和付费配图另有费用确认。
+  if (designCanvasActive) extras.push(...DESIGN_CANVAS_TOOL_NAMES);
   if (isEnglishDeliverableRequest(prompt)) {
     extras.push('declare_deliverables');
   }
@@ -241,6 +247,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   const roleProactivity = isRoleProactivityChatIntent(prompt);
   if (roleProactivity) extras.push('set_role_proactivity');
+  if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
   const skillDraft = isSkillDraftChatIntent(prompt);
   if (skillDraft) extras.push('propose_skill');
@@ -295,7 +302,7 @@ export function withSessionCommandCenterBrain(
     maxIterations: resolveForegroundBrainTurnBudget(
       text, lastAssistantStoppedByStepLimit, options?.maxIterations, undefined, budgetRule,
     ),
-    allowedToolNames: getTextForegroundToolNamesForPrompt(text, options?.toolScope?.allowedConnectorIds, imageTurn, priorMessages),
+    allowedToolNames: getTextForegroundToolNamesForPrompt(text, options?.toolScope?.allowedConnectorIds, imageTurn, priorMessages, options?.executionIntent?.designCanvasActive),
     foregroundToolFace: true,
     turnSystemContext,
   };

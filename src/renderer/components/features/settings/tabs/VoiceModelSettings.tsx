@@ -24,7 +24,7 @@ import type { VoiceLiveSettings } from '@shared/contract/settings';
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
-import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '../../voice/voiceSettingsDerivation';
+import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '@shared/voiceSettingsDerivation';
 import { VoiceApiKeyConfig, fillVoiceProviderName, type VoiceApiKeyCopyProfile } from './VoiceApiKeyConfig';
 import { Button } from '../../../primitives';
 import { toast } from '../../../../hooks/useToast';

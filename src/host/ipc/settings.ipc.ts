@@ -17,7 +17,7 @@ import { isRuntimeProviderConfigured } from '../../shared/modelRuntime';
 import { resolveProviderIconAsset, saveProviderIconAsset } from '../services/providerIconAssets';
 import { getOutboundMaskRecords } from '../security/outboundSecretMaskRecorder';
 import { handleDiscoverModels, type DiscoveredProviderModel, type DiscoverModelsResult } from './provider.ipc';
-import { refreshRegisteredVoiceInstructions } from '../services/capabilities/hostCapabilityPorts';
+import { applySettingsUpdate } from '../services/settings/applySettingsUpdate';
 import { createLogger } from '../services/infra/logger';
 import type { DomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { SettingsSchemas, type SettingsDomainRequest } from '../../shared/ipc/schemas/settings';
@@ -304,23 +304,7 @@ async function handleSet(
 ): Promise<void> {
   const configService = getConfigService();
   if (!configService) throw new Error('Config service not initialized');
-  const updates = extractSettingsUpdate(payload);
-  // 会前提醒只能由宿主在日历授权确认后打开（envAssist.enableSettingGrant，ADR-090）；这里只许关
-  if (updates?.meeting?.calendarReminder === true) delete updates.meeting.calendarReminder;
-  await configService.updateSettings((updates ?? {}) as Partial<AppSettings>);
-  const liveUpdates = updates.voice?.live;
-  if (liveUpdates && Object.prototype.hasOwnProperty.call(liveUpdates, 'speechRate')) {
-    refreshRegisteredVoiceInstructions();
-  }
-  // 自动整理开关变更 → 立即对齐 consolidation cron job 的 dryRun（失败不阻塞设置保存）
-  if (updates.memory && Object.prototype.hasOwnProperty.call(updates.memory, 'autoConsolidate')) {
-    try {
-      const { syncMemoryConsolidationJob } = await import('../lightMemory/consolidationJobSync');
-      await syncMemoryConsolidationJob(updates.memory.autoConsolidate === true);
-    } catch (error) {
-      logger.warn('memory consolidation job sync failed (settings saved):', (error as Error).message);
-    }
-  }
+  await applySettingsUpdate(configService, extractSettingsUpdate(payload));
 }
 
 async function handleTestApiKey(payload: { provider: string; apiKey: string }): Promise<{ success: boolean; error?: string }> {
