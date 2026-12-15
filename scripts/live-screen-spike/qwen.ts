@@ -8,11 +8,11 @@ export function qwenSession(endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/r
 }
 
 type Details = { audio_tokens?: number; text_tokens?: number; image_tokens?: number };
-type Tokens = { input_token_details?: Details; output_token_details?: Details; input_tokens?: number; output_tokens?: number };
+type Tokens = { input_tokens_details?: Details; output_tokens_details?: Details; input_tokens?: number; output_tokens?: number };
 
 export function tokenCost(tokens: Tokens) {
-  const i = tokens.input_token_details;
-  const o = tokens.output_token_details;
+  const i = tokens.input_tokens_details;
+  const o = tokens.output_tokens_details;
   const audioIn = i?.audio_tokens ?? 0;
   const audioOut = o?.audio_tokens ?? 0;
   const visualAndText = tokens.input_tokens === undefined

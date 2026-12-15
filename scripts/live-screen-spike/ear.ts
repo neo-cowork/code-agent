@@ -111,7 +111,7 @@ export async function listen(options: {
             case 'response.done':
               if (!committed || event.response?.status === 'failed') { fail(Error('invalid response')); break; }
               usage = tokenCost(event.response?.usage ?? {});
-              if (sentAt && usage && event.response.usage.input_token_details.image_tokens > 0) status.frameAccepted = true;
+              if (sentAt && usage && event.response.usage.input_tokens_details.image_tokens > 0) status.frameAccepted = true;
               if (!execution) { fail(Error('no dispatch')); break; }
               void execution.then(() => ok(), fail);
               break;

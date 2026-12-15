@@ -1,0 +1,63 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import type { Frame } from './ear';
+
+export type Step = {
+  action: string; target: unknown; elements: unknown[];
+  frameCapturedAt: number; commandReadyAt: number; execStartAt: number; execEndAt: number;
+  nextFrameAt?: number; screenSettledAt?: number;
+};
+
+export async function capture(signal: AbortSignal) {
+  const { stdout } = await promisify(execFile)('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', '-'],
+    { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, signal });
+  return stdout;
+}
+
+export class Recorder {
+  readonly steps: Step[] = [];
+  private latest!: Frame;
+  private previous?: Buffer;
+  private failure?: unknown;
+  constructor(private dir: string, private source: typeof capture, private signal: AbortSignal) {}
+
+  async start() {
+    const sample = async () => {
+      const start = Date.now();
+      const input = await this.source(this.signal);
+      const at = Date.now();
+      const jpeg = await sharp(input).resize(854, 480, { fit: 'fill' }).jpeg().toBuffer();
+      const small = sharp(jpeg).resize(214, 120);
+      const pixels = await small.clone().greyscale().raw().toBuffer();
+      const thumbnail = await small.jpeg().toBuffer();
+      this.signal.throwIfAborted();
+      writeFileSync(join(this.dir, at + '.jpg'), thumbnail, { flag: 'wx' });
+      const prev = this.previous;
+      const stable = prev && pixels.reduce((sum, x, i) => sum + Math.abs(x - prev[i]), 0) / pixels.length < 2;
+      for (const step of this.steps) {
+        if (at > step.execEndAt) step.nextFrameAt ??= at;
+        if (stable && this.latest.at > step.execEndAt) step.screenSettledAt ??= this.latest.at;
+      }
+      this.latest = { at, jpeg };
+      this.previous = pixels;
+      void sleep(200 - (Date.now() - start), undefined, { signal: this.signal })
+        .then(sample).catch(error => { this.failure = error; });
+    };
+    await sample();
+    return () => {
+      if (this.failure) throw this.failure;
+      return this.latest;
+    };
+  }
+
+  async settle() {
+    while (this.steps.some(s => !s.screenSettledAt)) {
+      if (this.failure) throw this.failure;
+      await sleep(25, undefined, { signal: this.signal });
+    }
+  }
+}
