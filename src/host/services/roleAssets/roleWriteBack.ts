@@ -207,7 +207,7 @@ function buildJudgePrompt(input: WriteBackInput, existingIndex: string): string 
   - 只在当前项目/工作目录有意义 → "project"
   - 和角色无关、和项目无关的用户级事实 → "global"
   - 不确定时选更窄的层（project 优先于 role，role 优先于 global）
-- 该角色已有的记忆索引如下，相关的内容用相同 filename 更新（合并新旧信息），不要新建重复条目：
+- 该角色已有的 role 层记忆索引如下，相关的内容用相同 filename 且保持 layer 为 "role" 更新（合并新旧信息），不要新建重复条目：
 ${existingIndex || '（暂无）'}
 
 ${transcript}`;
