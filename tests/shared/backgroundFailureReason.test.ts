@@ -7,5 +7,7 @@ it.each([
   ['en', 'This run exceeded the task time limit of 4.2s'],
 ] as const)('shows the cron time limit in the %s rail', (language, expected) => {
   const raw = 'Cron job run exceeded its 4.2s time limit.';
-  expect(backgroundFailureReason(raw, language, languages[language]).reason).toBe(expected);
+  const failure = backgroundFailureReason(raw, language, languages[language]);
+  expect(failure.reason).toBe(expected);
+  expect(failure.nextStep).toContain(language === 'zh' ? '延长执行时限' : 'Increase the time limit');
 });

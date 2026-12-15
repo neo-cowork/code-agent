@@ -10,6 +10,7 @@ interface BackgroundFailureReason {
   category: TaskBlockedCategory;
   reason: string;
   detail?: string;
+  nextStep?: string;
   modelRateLimit?: true;
 }
 
@@ -23,7 +24,11 @@ function readablePrefix(reason: string): string {
 export function backgroundFailureReason(raw: string, language: Language, t: Translations, toolName?: string): BackgroundFailureReason {
   const seconds = cronTimeLimitSeconds(raw);
   if (seconds && classifyCronFailure(raw).kind === 'timeout') {
-    return { category: 'resource', reason: t.cronCenter.runTimeExceeded.replace('{seconds}', seconds) };
+    return {
+      category: 'unknown',
+      reason: t.cronCenter.runTimeExceeded.replace('{seconds}', seconds),
+      nextStep: t.backgroundPanel.runTimeExceededNextStep,
+    };
   }
   const failure = describeBackgroundFailure(raw, language, toolName);
   const { resourceName, serviceStatus, category } = failure;
