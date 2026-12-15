@@ -90,12 +90,12 @@ function findFirstTurnAgentError(rows: Array<Record<string, unknown>>): string |
       continue;
     }
     const err = parsed?.agentError;
-    if (!err || typeof err !== 'object') continue;
-    const code = typeof err.code === 'string' && err.code.trim() ? err.code.trim() : 'unknown';
+    if (!err || typeof err !== 'object' || Array.isArray(err)) continue;
+    const code = typeof err.code === 'string' && err.code.trim() ? redactErrorText(err.code) : 'unknown';
     const tags: string[] = [];
-    if (typeof err.provider === 'string' && err.provider.trim()) tags.push(`provider=${err.provider.trim()}`);
-    if (typeof err.modelId === 'string' && err.modelId.trim()) tags.push(`model=${err.modelId.trim()}`);
-    if (typeof err.category === 'string' && err.category.trim()) tags.push(`category=${err.category.trim()}`);
+    if (typeof err.provider === 'string' && err.provider.trim()) tags.push(`provider=${redactErrorText(err.provider)}`);
+    if (typeof err.modelId === 'string' && err.modelId.trim()) tags.push(`model=${redactErrorText(err.modelId)}`);
+    if (typeof err.category === 'string' && err.category.trim()) tags.push(`category=${redactErrorText(err.category)}`);
     if (typeof err.httpStatus === 'number' && Number.isFinite(err.httpStatus)) tags.push(`httpStatus=${err.httpStatus}`);
     if (typeof err.rawMessage === 'string' && err.rawMessage.trim()) {
       tags.push(`reason=${redactErrorText(err.rawMessage)}`);
@@ -104,6 +104,21 @@ function findFirstTurnAgentError(rows: Array<Record<string, unknown>>): string |
     return `首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：${code}${detail}`;
   }
   return null;
+}
+
+function assertValidAssistantMetadata(rows: Array<Record<string, unknown>>): void {
+  for (const row of rows) {
+    if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+    let parsed: { agentError?: unknown } | null;
+    try {
+      parsed = JSON.parse(row.metadata) as { agentError?: unknown } | null;
+    } catch {
+      throw new Error('首条消息助手元数据损坏（JSON 解析失败）');
+    }
+    if (parsed?.agentError) {
+      throw new Error('首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：unknown');
+    }
+  }
 }
 
 async function prepare(server: ServerInfo): Promise<void> {
@@ -195,11 +210,14 @@ export const f18: FlowDef = {
         if (await page.getByTestId('onboarding-welcome').isVisible().catch(() => false)) throw new Error('完成引导并重开后，首启引导又弹出来了');
         env.note('重开后引导未再出现');
         const { data } = await env.readDb();
-        // 先判终态 agentError 再判空正文：首字节超时等零输出终错 content 为空，先判 !reply 会误报成引导未生效或页面丢事件。
-        const terminalError = findFirstTurnAgentError(inSessions(data.messages, env.sessionIds));
+        const sessionMessages = inSessions(data.messages, env.sessionIds);
+        // 先判结构化终态 agentError 再判空正文：首字节超时等零输出终错 content 为空，先判 !reply 会误报成引导未生效或页面丢事件。
+        const terminalError = findFirstTurnAgentError(sessionMessages);
         if (terminalError) throw new Error(terminalError);
         const reply = lastAssistantText(data, env.sessionIds);
         if (!reply) throw new Error('完成引导后第一条消息没有收到回复');
+        // 放行保留正文前拒绝损坏的助手 metadata 或非对象真值 agentError，且不外泄原始 metadata。
+        assertValidAssistantMetadata(sessionMessages);
         env.note('数据库中有首条消息的回复');
       },
     },

@@ -159,4 +159,44 @@ describe('nightly F18 onboarding', () => {
     messages.splice(2, 1);
     await expect(f18.steps[3].run(env)).rejects.toThrow('完成引导后第一条消息没有收到回复');
   });
+
+  it('rejects unparseable assistant metadata and truthy non-object agentError when retained partial text exists without exposing raw metadata', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter + 10 } }));
+    const rawSecret = ['raw', 'meta', 'secret'].join('-');
+    const messages: Array<Record<string, unknown>> = [
+      { session_id: 'first', role: 'assistant', content: 'retained partial reply', metadata: `{broken:${rawSecret}` },
+    ];
+    const env = {
+      server,
+      note: vi.fn(),
+      sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+
+    let malformedErr = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      malformedErr = (err as Error).message;
+    }
+    expect(malformedErr).toMatch(/助手元数据损坏/);
+    expect(malformedErr).not.toContain(rawSecret);
+
+    messages[0] = {
+      session_id: 'first',
+      role: 'assistant',
+      content: 'retained partial reply',
+      metadata: JSON.stringify({ agentError: `non-object-${rawSecret}` }),
+    };
+    let nonObjectErr = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      nonObjectErr = (err as Error).message;
+    }
+    expect(nonObjectErr).toMatch(/首条消息终态报错.*unknown/);
+    expect(nonObjectErr).not.toContain(rawSecret);
+  });
 });
