@@ -192,14 +192,13 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
       finalOutput: TUESDAY_BODY,
       sessionId: secondSession,
     });
-    expect(secondRun.executed).toBe(true);
-    expect(secondRun.written).toBe(0);
-    expect(secondRun.diverted).toBe(1);
-
     // Active role memory still says Wednesday; index has only active memory
     const activeRaw = await readScopedMemory({ scope: 'role', roleId }, FILENAME);
     expect(activeRaw).toContain(WEDNESDAY_BODY);
     expect(activeRaw).not.toContain(TUESDAY_BODY);
+    expect(secondRun.executed).toBe(true);
+    expect(secondRun.written).toBe(0);
+    expect(secondRun.diverted).toBe(1);
     const activeList = await listScopedMemories({ scope: 'role', roleId });
     expect(activeList.map((m) => m.filename)).toEqual([FILENAME]);
     const roleIndex = await fs.readFile(getRoleMemoryIndexPath(roleId), 'utf-8');
@@ -282,13 +281,12 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
       finalOutput: TUESDAY_BODY,
       sessionId,
     });
-    expect(wbResult.executed).toBe(true);
-    expect(wbResult.written).toBe(0);
-    expect(wbResult.diverted).toBe(1);
-
     // Active project memory still says Wednesday; index excludes candidate
     const activeRaw = await readScopedMemory({ scope: 'project', workspacePath }, FILENAME);
     expect(activeRaw).toContain(WEDNESDAY_BODY);
+    expect(wbResult.executed).toBe(true);
+    expect(wbResult.written).toBe(0);
+    expect(wbResult.diverted).toBe(1);
     const projectIndex = await fs.readFile(getProjectMemoryIndexPath(workspacePath), 'utf-8');
     expect(projectIndex).toContain(FILENAME);
     expect(projectIndex).not.toContain('-pending-');
