@@ -19,6 +19,7 @@ import {
   QUICK_LANE_THINKING_OFF_MODELS,
   QUICK_MODEL_AUTH_BLACKLIST_MS,
 } from '../../shared/constants';
+import { resolveModelRequestTemperature } from '../../shared/modelSampling';
 import { getConfigService } from '../services/core/configService';
 import { normalizeApiKey } from '../services/core/configHelpers';
 import { getProviderLimiter } from './concurrencyLimiter';
@@ -493,11 +494,12 @@ async function executeQuickAttempt(
       undefined,
       { provider: config.provider, model: config.model },
     );
+    const temperature = resolveModelRequestTemperature(config.model, config.temperature ?? 0.1);
     const body: Record<string, unknown> = {
       model: config.model,
       messages: outboundMask?.messages ?? [{ role: 'user', content: prompt }],
       max_tokens: effectiveMaxTokens,
-      temperature: config.temperature ?? 0.1,
+      ...(temperature !== undefined ? { temperature } : {}),
       stream: false,
     };
     if (config.disableThinking) {

@@ -96,10 +96,12 @@ export abstract class BaseOpenAIProvider implements Provider {
   ): Record<string, unknown> {
     const openAITools = convertToolsToOpenAI(tools);
 
+    const model = config.model || DEFAULT_MODEL;
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || DEFAULT_MODEL,
+      model,
       messages: convertToOpenAIMessages(messages, { thinkingMode: this.isThinkingMode(config) }),
-      temperature: resolveModelRequestTemperature(config.model, config.temperature ?? 0.7),
+      ...(temperature !== undefined ? { temperature } : {}),
       max_tokens: config.maxTokens ?? MODEL_MAX_TOKENS.DEFAULT,
       stream: true,
       stream_options: { include_usage: true },

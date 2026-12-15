@@ -7,6 +7,7 @@ import type { ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToOpenAIMessages, convertToTextOnlyMessages, normalizeJsonSchema } from './shared';
 import { getModelMaxOutputTokens } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 import { createLogger } from '../../services/infra/logger';
 
@@ -49,12 +50,14 @@ export class OpenRouterProvider extends BaseOpenAIProvider {
       },
     }));
 
+    const model = config.model || 'google/gemini-3-flash-preview';
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || 'google/gemini-3-flash-preview',
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages)
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
+      ...(temperature !== undefined ? { temperature } : {}),
       max_tokens: config.maxTokens ?? recommendedMaxTokens,
       stream: true,
       stream_options: { include_usage: true },

@@ -132,15 +132,27 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
       };
       break;
     case 'moonshot':
-      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）。
+      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）；
+      // Kimi K3.1 Pro 等目录标记不支持 temperature 的模型省略 temperature，不写死 1.0。
       settings = {
         includeUsage: true,
         headers: { 'User-Agent': 'claude-code/1.0' },
-        transformRequestBody: (b) => ({
-          ...b,
-          temperature: b.temperature ?? 1.0,
-          top_p: b.top_p ?? 0.95,
-        }),
+        transformRequestBody: (b) => {
+          const out: Record<string, unknown> = {
+            ...b,
+            top_p: b.top_p ?? 0.95,
+          };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+          }
+          return out;
+        },
       };
       break;
     case 'qwen':
@@ -167,10 +179,18 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
         transformRequestBody: (b) => {
           const out: Record<string, unknown> = {
             ...b,
-            temperature: b.temperature ?? 1.0,
             top_p: b.top_p ?? 0.95,
             thinking: { type: thinkingEnabled ? 'enabled' : 'disabled' },
           };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+          }
           if (out.max_tokens != null && out.max_completion_tokens == null) {
             out.max_completion_tokens = out.max_tokens;
             delete out.max_tokens;

@@ -25,6 +25,7 @@ import { parseClaudeSSEEvent } from './wrappers/anthropicWrapper';
 import { extractToolCallMeta } from './toolCallMeta';
 import { normalizeClaudeUsage, type NormalizedTokenUsage } from './wrappers/usageNormalization';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import {
   buildClaudeApi20261021ContextManagement,
   isClaudeApi20261021Enabled,
@@ -489,9 +490,10 @@ export class ClaudeProvider implements Provider {
       });
     }
 
+    const requestModel = config.model || 'claude-sonnet-4-6';
     const requestBody: Record<string, unknown> = {
-      model: config.model || 'claude-sonnet-4-6',
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || 'claude-sonnet-4-6'),
+      model: requestModel,
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(requestModel),
       messages: convertToClaudeMessages(otherMessages),
     };
 
@@ -550,6 +552,9 @@ export class ClaudeProvider implements Provider {
     }
 
     const useClaudeApi20261021 = isClaudeApi20261021Enabled();
+    if (resolveModelRequestTemperature(requestModel, config.temperature) === undefined) {
+      delete requestBody.temperature;
+    }
     if (useClaudeApi20261021) {
       delete requestBody.temperature;
       delete requestBody.top_p;
