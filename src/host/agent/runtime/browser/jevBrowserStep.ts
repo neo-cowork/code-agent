@@ -37,7 +37,7 @@ import { createJevQuickType } from '../jevQuickType';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
   evaluateJevAssertions,
-  extractJevAssertions,
+  resolveJevAssertions,
   pageFingerprint,
   quotedFillNeedles,
   type JevPageAssertion,
@@ -395,8 +395,7 @@ async function runJevBrowserStepLoop(
 
   if (typeof input.task !== 'string' || !input.task.trim()) return finish('fallback', 'empty_task');
   const task = input.task;
-  const hasExplicitAssertions = Boolean(input.assertions && input.assertions.length > 0);
-  const assertions = extractJevAssertions(task, input.assertions);
+  const { assertions, hasExplicitAssertions } = resolveJevAssertions(task, input.assertions);
 
   if (turn.mode === 'sticky_visual') {
     return finish('fallback', 'sticky_visual');

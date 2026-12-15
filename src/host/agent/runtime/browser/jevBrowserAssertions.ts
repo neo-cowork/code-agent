@@ -2,18 +2,10 @@
 // Jev browser step assertions — rule extraction + page evidence (no model)
 // ============================================================================
 
+import { JEV_ASSERTION_KINDS } from '../../../../shared/constants/jevQuestions';
 import { extractTaskUrls } from './taskUrlText';
 
-type JevAssertionKind =
-  | 'url_includes'
-  | 'url_equals'
-  | 'title_includes'
-  | 'heading_includes'
-  | 'element_text_includes'
-  | 'form_value_equals'
-  | 'element_exists'
-  | 'download_artifact_present'
-  | 'url_not_includes';
+type JevAssertionKind = typeof JEV_ASSERTION_KINDS[number];
 
 export interface JevPageAssertion {
   id: string;
@@ -43,18 +35,6 @@ export interface JevAssertionEvidence {
 
 const QUOTE_RE = /[“”«»『』「」]([^“”«»『』「」]{1,80})[“”«»『』「」]|"([^"]{1,80})"|'([^']{1,80})'|‘([^’]{1,80})’/g;
 const PATH_RE = /(?:^|[\s,;:（(])(\/[\w\-./]+)(?=$|[\s,;:)）])/g;
-
-const JEV_ASSERTION_KINDS: readonly JevAssertionKind[] = [
-  'url_includes',
-  'url_equals',
-  'title_includes',
-  'heading_includes',
-  'element_text_includes',
-  'form_value_equals',
-  'element_exists',
-  'download_artifact_present',
-  'url_not_includes',
-];
 
 function isAssertionKind(value: unknown): value is JevAssertionKind {
   return typeof value === 'string' && (JEV_ASSERTION_KINDS as readonly string[]).includes(value);
@@ -213,13 +193,18 @@ export function extractJevAssertions(
   task: string,
   override?: Array<JevPageAssertion | Record<string, unknown>>,
 ): JevPageAssertion[] {
+  return resolveJevAssertions(task, override).assertions;
+}
+
+export function resolveJevAssertions(task: string, override?: Array<JevPageAssertion | Record<string, unknown>>) {
   if (override && override.length > 0) {
     const kept: JevPageAssertion[] = [];
     override.forEach((assertion, index) => {
       const sanitized = sanitizeOverrideAssertion(assertion, index);
       if (sanitized) kept.push(sanitized);
     });
-    return kept;
+    if (kept.length) return { assertions: kept, hasExplicitAssertions: true };
+    console.warn(`[jevBrowserAssertions] dropped all ${override.length} assertions; extracting from task`);
   }
 
   const found: JevPageAssertion[] = [];
@@ -271,7 +256,7 @@ export function extractJevAssertions(
     pathMatch = PATH_RE.exec(task);
   }
 
-  return found;
+  return { assertions: found, hasExplicitAssertions: false };
 }
 
 export function evaluateJevAssertions(
