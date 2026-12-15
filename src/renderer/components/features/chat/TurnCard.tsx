@@ -30,7 +30,7 @@ import { StreamingIndicator, getRunningSubagentCount, getRunningToolStartTime, g
 import { TurnDiffSummary } from './MessageBubble/TurnDiffSummary';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
-import { envParkedTurnDuration } from '../../../utils/envParkedTurn';
+import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { getTurnChipOwnerId, getTurnFinalTextNode, getTurnUserNode } from '../../../utils/turnRailItems';
 import { hasUsedMemory } from './MemorySourceChip';
@@ -130,6 +130,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const [isForking, setIsForking] = useState(false);
   const hasEnvPark = useMemo(() => turn.nodes.some(node => node.metadata?.envAssist?.parkedToolCallId), [turn.nodes]);
   const messages = useSessionStore(state => hasEnvPark && state.currentSessionId === sessionId ? state.messages : undefined);
+  const parkedSpans = useMemo(
+    () => (hasEnvPark ? envParkedSpans(turn, messages ?? []) : []),
+    [hasEnvPark, turn, messages],
+  );
   const stats = useMemo(() => {
     const duration = envParkedTurnDuration(turn, messages ?? []);
     const time = new Date(turn.startTime).toLocaleTimeString('zh-CN', {
@@ -411,6 +415,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
               hasNonThinkingContentAfterThinking={hasNonThinkingContentAfterThinking}
               turnEndTime={turn.endTime}
               pendingSinceMs={pendingThinkingSince}
+              parkedSpans={parkedSpans}
             />}
             {displayNodes.map((d, i) => {
               if (d.kind === 'tool_group') {

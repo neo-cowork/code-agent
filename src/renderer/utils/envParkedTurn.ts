@@ -41,10 +41,15 @@ function parkedCallIssuedAt(callId: string, node: TraceNode, index: number, turn
   return Math.min(carrier ?? node.timestamp, node.timestamp);
 }
 
-/** Message timestamps include recovery tool receipts, which have no standalone trace node. */
-export function envParkedTurnDuration(turn: TraceTurn, messages: readonly Message[]): number | null {
-  if (turn.endTime === undefined) return null;
-  const endTime = turn.endTime;
+export type ParkedSpan = readonly [start: number, end: number];
+
+/**
+ * Merged, non-overlapping parked wait intervals for this turn.
+ * While a park is still open on a streaming turn (`turn.endTime === undefined`), its end stays unbounded
+ * (`Infinity`) until a resumed message/node or resolved notice closes it, so live timers freeze during the park.
+ */
+export function envParkedSpans(turn: TraceTurn, messages: readonly Message[]): ParkedSpan[] {
+  const endLimit = turn.endTime;
   const spans = turn.nodes.flatMap((node, index) => {
     const notice = node.metadata?.envAssist;
     const callId = notice?.parkedToolCallId;
@@ -55,19 +60,52 @@ export function envParkedTurnDuration(turn: TraceTurn, messages: readonly Messag
       : parkedCallIssuedAt(callId, node, index, turn, messages);
     const start = Math.max(turn.startTime, parkedAt);
     const resumedMessage = messages.find(message => message.timestamp > node.timestamp
-      && message.timestamp <= endTime && (message.role === 'assistant'
+      && (endLimit === undefined || message.timestamp <= endLimit)
+      && (message.role === 'assistant'
         || (message.role === 'tool' && message.toolResults?.some(result => result.toolCallId === callId)))
       && !message.metadata?.envAssist);
     // A trace supplied without its raw history can still bound the wait by its first resumed node.
     const resumedNode = turn.nodes.slice(index + 1).find(candidate => candidate.timestamp > node.timestamp
+      && (endLimit === undefined || candidate.timestamp <= endLimit)
       && !candidate.metadata?.envAssist && (candidate.type === 'assistant_text' || candidate.type === 'tool_call'));
-    return [[start, Math.min(endTime, resumedMessage?.timestamp ?? resumedNode?.timestamp ?? endTime)] as const];
+    const resolvedAt = notice.phase === 'resolved'
+      && typeof notice.updatedAt === 'number'
+      && notice.updatedAt > node.timestamp
+      ? notice.updatedAt
+      : undefined;
+    const rawEnd = resumedMessage?.timestamp ?? resumedNode?.timestamp ?? resolvedAt ?? (endLimit ?? Number.POSITIVE_INFINITY);
+    const clampedEnd = endLimit === undefined ? rawEnd : Math.min(endLimit, rawEnd);
+    return clampedEnd > start ? [[start, clampedEnd] as const] : [];
   }).sort((a, b) => a[0] - b[0]);
-  let wait = 0;
-  let previousEnd = turn.startTime;
+
+  const merged: Array<readonly [number, number]> = [];
   for (const [start, end] of spans) {
-    wait += Math.max(0, end - Math.max(start, previousEnd));
-    previousEnd = Math.max(previousEnd, end);
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) {
+      merged[merged.length - 1] = [last[0], Math.max(last[1], end)];
+    } else {
+      merged.push([start, end]);
+    }
   }
-  return Math.max(0, endTime - turn.startTime - wait);
+  return merged;
+}
+
+/** Excludes only the portion of `spans` overlapping `[start, end]`. */
+export function subtractParkedSpans(start: number, end: number, spans: readonly ParkedSpan[]): number {
+  if (end <= start) return 0;
+  let active = end - start;
+  for (const [parkStart, parkEnd] of spans) {
+    if (parkEnd <= start) continue;
+    if (parkStart >= end) break;
+    const overlapStart = Math.max(start, parkStart);
+    const overlapEnd = Math.min(end, parkEnd);
+    if (overlapEnd > overlapStart) active -= (overlapEnd - overlapStart);
+  }
+  return Math.max(0, active);
+}
+
+/** Message timestamps include recovery tool receipts, which have no standalone trace node. */
+export function envParkedTurnDuration(turn: TraceTurn, messages: readonly Message[]): number | null {
+  if (turn.endTime === undefined) return null;
+  return subtractParkedSpans(turn.startTime, turn.endTime, envParkedSpans(turn, messages));
 }
