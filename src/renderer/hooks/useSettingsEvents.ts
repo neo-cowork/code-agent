@@ -1,6 +1,6 @@
 // ============================================================================
 // 设置在别处改了（对话里让 Neo 改、直接编辑 config.json）→ 界面立刻跟上。
-// 设置页自己保存也会收到同一事件，各 setter 幂等，重放无副作用。
+// 设置页自己保存也会收到同一事件：各 setter 幂等；模型例外，见 applyDefaultModelChange。
 // ============================================================================
 import { useEffect } from 'react';
 import type { AppSettings } from '@shared/contract';
@@ -11,7 +11,7 @@ import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { getCurrentKeybindingPlatform, mergeKeybindingsWithDefaults } from '@shared/keybindings';
 import { interpolate } from '../i18n/interpolate';
 import ipcService from '../services/ipcService';
-import { applyModelSettings } from '../services/modelSettings';
+import { applyDefaultModelChange } from '../services/modelSettings';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../services/nativeCommandFacade';
 import { useAppStore } from '../stores/appStore';
 import { useAppshotsStore } from '../stores/appshotsStore';
@@ -35,7 +35,7 @@ async function applyChangedSettings(changed: ReadonlyArray<keyof AppSettings>, s
     if (settings.ui.disclosureLevel) setDisclosureLevel(settings.ui.disclosureLevel);
     setDeveloperMode(settings.ui.developerMode === true);
   }
-  if (changed.includes('models')) applyModelSettings(settings);
+  if (changed.includes('models')) applyDefaultModelChange(settings);
   if (changed.includes('keybindings')) {
     emitKeybindingsChanged(mergeKeybindingsWithDefaults(settings.keybindings, getCurrentKeybindingPlatform()));
   }

@@ -22,7 +22,7 @@ function blockedReason(sessionId: string): string | undefined {
   const modes = getPermissionModeManager();
   if (isEmergencyStopActive()) return 'Emergency stop is active; nothing can be changed.';
   if (modes.isUnattendedSession(sessionId)) return 'Settings can only be changed while the user is present, not in scheduled or background runs.';
-  if (['readOnly', 'plan'].includes(modes.getModeForSession(sessionId))) return 'This conversation is read-only; the user can change the setting in Settings.';
+  if (['readOnly', 'plan', 'dontAsk'].includes(modes.getModeForSession(sessionId))) return 'This conversation does not allow changes; the user can change the setting in Settings.';
   return undefined;
 }
 

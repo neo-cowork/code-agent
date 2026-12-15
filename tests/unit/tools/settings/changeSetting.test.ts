@@ -151,7 +151,7 @@ describe('change_setting', () => {
 
   it('无人值守、只读档、计划档下拒绝', async () => {
     const modes = mods.modes.getPermissionModeManager();
-    for (const mode of ['readOnly', 'plan'] as const) {
+    for (const mode of ['readOnly', 'plan', 'dontAsk'] as const) {
       modes.setSessionMode(SESSION, mode);
       expect(await change({ key: 'ui.theme', value: 'light' }), mode).toMatchObject({ ok: false, code: 'NOT_ALLOWED' });
     }

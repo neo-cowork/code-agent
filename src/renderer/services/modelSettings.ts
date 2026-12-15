@@ -7,9 +7,25 @@ import { useAppStore } from '../stores/appStore';
 import ipcService from './ipcService';
 import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlags } from '../observability/privacyFlags';
 
+const defaultModelOf = (settings: AppSettings) => {
+  const provider = resolveConfiguredDefaultProvider(settings.models, DEFAULT_PROVIDER);
+  return `${provider}/${settings.models.providers?.[provider]?.model ?? ''}`;
+};
+let appliedDefaultModel: string | undefined;
+
+/**
+ * 设置在别处改了之后套用默认模型。appStore.modelConfig 同时是模型设置页的编辑态，重置它会切走
+ * 正在编辑的服务商、丢掉没保存的密钥，所以只在默认模型真的变了、且设置页没开着时才动。
+ */
+export function applyDefaultModelChange(settings: AppSettings): void {
+  if (useAppStore.getState().showSettings || defaultModelOf(settings) === appliedDefaultModel) return;
+  applyModelSettings(settings);
+}
+
 /** Both startup and an explicit retry apply the same configured model defaults. */
 export function applyModelSettings(settings: AppSettings | undefined): void {
   if (settings?.models) {
+    appliedDefaultModel = defaultModelOf(settings);
     const provider = resolveConfiguredDefaultProvider(settings.models, DEFAULT_PROVIDER);
     const config = settings.models.providers?.[provider];
     if (config) {
