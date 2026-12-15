@@ -9,6 +9,7 @@ import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
+import { isScheduledTaskInventoryIntent } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
@@ -139,7 +140,8 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('change_setting');
   }
 
-  if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  if (isScheduledTaskInventoryIntent(userText)) tools.add('list_scheduled_tasks');
+  else if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
   if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {

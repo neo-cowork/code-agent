@@ -1,3 +1,4 @@
+import { isMaintenanceTag } from '../../../../shared/cronMaintenance';
 import { cronJobBoundRoleId } from '../../../../shared/cronRoleBinding';
 import { listAllAgents } from '../../../agent/agentRegistry';
 import { getCronService } from '../../../cron/cronService';
@@ -30,6 +31,7 @@ export const listScheduledTasksModule: ToolModule<Record<string, unknown>, strin
         const labels = new Map(roles.map(role => [role.id, role.displayName?.trim() || role.name.trim() || role.id]));
         const roleId = matches[0]?.id;
         const tasks = getCronService().listJobs()
+          .filter(job => !job.tags?.some(isMaintenanceTag))
           .filter(job => !roleId || cronJobBoundRoleId(job) === roleId)
           .map(job => {
             const id = cronJobBoundRoleId(job);

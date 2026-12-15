@@ -1,3 +1,4 @@
+import { isMaintenanceTag as isBuiltinTag } from '@shared/cronMaintenance';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 // ============================================================================
 // builtinJobDisplay —— 内置维护定时任务在 UI 层的本地化名称、描述与动作文案映射。
@@ -66,12 +67,6 @@ const BUILTIN_EN_COPY: Record<BuiltinJobTag, BuiltinJobDisplay> = {
     actionLabel: 'Distill workflows',
   },
 };
-
-function isBuiltinTag(tag: string): tag is BuiltinJobTag {
-  return tag === MEMORY_CONSOLIDATION.JOB_TAG
-    || tag === DREAM_CRON_JOB_TAG
-    || tag === DISTILL_CRON_JOB_TAG;
-}
 
 function findBuiltinTag(tags?: string[]): BuiltinJobTag | null {
   return tags?.find(isBuiltinTag) ?? null;
