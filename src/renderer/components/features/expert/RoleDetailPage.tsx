@@ -43,6 +43,7 @@ import { SettingsSection } from "../settings/SettingsLayout";
 import { RoleWakeLedger } from "./RoleWakeLedger";
 import { RoleBindingsSection } from "../settings/tabs/RoleBindingsSection";
 import { RoleMemoryActions } from "./RoleMemoryActions";
+import { RoleMemoryCandidates } from "./RoleMemoryCandidates";
 import { useAppStore } from "../../../stores/appStore";
 import { Badge, Button, TimeInput24 } from "../../primitives";
 import { FullScreenPage, FullScreenPageHeader } from "../shared/FullScreenPage";
@@ -382,7 +383,7 @@ const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged }) => {
               <button /* ds-allow:button: 记忆编辑图标按钮 p-1.5，primitive 变体会改变尺寸与外观 */
                 type="button"
                 title={commonText.edit}
-                onClick={() => setEditing(true)}
+                onClick={() => { setEditContent(memory.content); setEditing(true); }}
                 className="rounded p-1.5 text-zinc-400 transition-colors hover:bg-zinc-700/60 hover:text-zinc-200"
               >
                 <Pencil className="h-3.5 w-3.5" />
@@ -455,6 +456,7 @@ const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged }) => {
           {memory.content}
         </pre>
       )}
+      <RoleMemoryCandidates roleId={roleId} memory={memory} onChanged={onChanged} />
       {error ? <div className="mt-2 text-xs text-badge-danger">{error}</div> : null}
     </div>
   );

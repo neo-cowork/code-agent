@@ -64,7 +64,6 @@ const save = (file: string) => executor().execute('Write', { file_path: file, co
 beforeEach(() => {
   getProtocolRegistry();
   sandbox.available = true;
-  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   policy.prompt = false;
   policy.fileRule = false;
   asked = [];
@@ -75,6 +74,7 @@ beforeEach(() => {
   vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
   resetExecPolicyStore();
   db = new Database(':memory:');
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin'); // 要在打开数据库之后：better-sqlite3 按 platform 选原生库
   applyToolGrantsSchema(db, silent);
   bindToolGrantDatabase(db, true);
 });
