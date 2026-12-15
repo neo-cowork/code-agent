@@ -773,7 +773,8 @@ export class ChannelManager extends EventEmitter {
     } else if (channel instanceof FeishuChannel) {
       callback = (channel as FeishuChannel).getResponseCallback(
         message.context.chatId,
-        message.id
+        message.id,
+        message.context.threadId
       );
     } else if (channel instanceof TelegramChannel) {
       callback = (channel as TelegramChannel).getResponseCallback(
@@ -820,6 +821,7 @@ export class ChannelManager extends EventEmitter {
       chatId: message.context.chatId,
       content: `错误: ${summary || channelSummary}${retryHint ? `\n${retryHint}` : ''}`,
       replyToMessageId: message.id,
+      threadId: message.context.threadId,
     });
   }
 
