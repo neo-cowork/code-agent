@@ -71,6 +71,7 @@ use native_desktop::{
     desktop_update_analyze_text, desktop_write_voice_aec_playback, NativeDesktopState,
 };
 use native_notification::{post_system_notification, retract_system_notification};
+use agent_halo::annotate::{end_screen_annotation, start_screen_annotation};
 use agent_halo::countdown::{end_halo_countdown, start_halo_countdown};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
@@ -4755,6 +4756,8 @@ fn main() {
             pip_hide,
             start_halo_countdown,
             end_halo_countdown,
+            start_screen_annotation,
+            end_screen_annotation,
             agent_halo_show,
             agent_halo_mode,
             agent_halo_hide,

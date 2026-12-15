@@ -160,9 +160,9 @@ describe('AgentEventSchema', () => {
     const countdown = AgentEventSchema.options.filter((schema) => schema.shape.type.value === 'cua_grace_countdown');
     expect(countdown).toHaveLength(1);
     expect(countdown[0]?.meta()?.stability).toBe('experimental');
-    expect(stabilityMetadata).toHaveLength(82);
+    expect(stabilityMetadata).toHaveLength(83);
     expect(stabilityMetadata.filter((stability) => stability === 'stable')).toHaveLength(12);
-    expect(stabilityMetadata.filter((stability) => stability === 'experimental')).toHaveLength(70);
+    expect(stabilityMetadata.filter((stability) => stability === 'experimental')).toHaveLength(71);
     const scheduleSchema = AgentEventSchema.options.find((schema) => schema.shape.type.value === 'schedule_draft_requested');
     expect(scheduleSchema?.meta()?.stability).toBe('experimental');
     expect(STABLE_EVENT_TYPES).toEqual(new Set([

@@ -456,6 +456,8 @@ export interface ComputerUseElementViewV1 {
   label?: string | null;
   value?: string | null;
   frame?: { x: number; y: number; width: number; height: number } | null;
+  /** Driver element_index from the observation that produced this view. */
+  elementIndex?: number;
   parentRef?: string | null;
   depth?: number | null;
 }

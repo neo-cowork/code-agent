@@ -194,6 +194,14 @@
       }
     },
     {
+      "id": "deny-point_on_screen-in-eval-workspace",
+      "effect": "deny",
+      "tool": "point_on_screen",
+      "match": {
+        "requestType": "file_read"
+      }
+    },
+    {
       "id": "deny-photo_archive-in-eval-workspace",
       "effect": "deny",
       "tool": "photo_archive",

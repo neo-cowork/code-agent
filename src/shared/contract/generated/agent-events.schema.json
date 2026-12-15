@@ -5,7 +5,7 @@
       "$ref": "#/$defs/__schema0"
     },
     {
-      "$ref": "#/$defs/__schema257"
+      "$ref": "#/$defs/__schema260"
     }
   ],
   "title": "AgentEventEnvelope",
@@ -258,6 +258,9 @@
         },
         {
           "$ref": "#/$defs/__schema254"
+        },
+        {
+          "$ref": "#/$defs/__schema257"
         }
       ],
       "title": "AgentEvent",
@@ -6657,6 +6660,69 @@
       "additionalProperties": false
     },
     "__schema257": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/__schema258"
+        },
+        "data": {
+          "$ref": "#/$defs/__schema259"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "additionalProperties": false,
+      "stability": "experimental",
+      "description": "Experimental event. Its shape may change or be removed."
+    },
+    "__schema258": {
+      "type": "string",
+      "const": "screen_annotation"
+    },
+    "__schema259": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "show"
+        },
+        "id": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "phase",
+        "id",
+        "x",
+        "y",
+        "width",
+        "height",
+        "caption",
+        "durationMs"
+      ],
+      "additionalProperties": false
+    },
+    "__schema260": {
       "type": "object",
       "properties": {
         "streamEpoch": {

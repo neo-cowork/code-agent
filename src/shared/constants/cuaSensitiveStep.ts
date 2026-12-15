@@ -27,6 +27,13 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
 
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
+/** How long a teaching mark stays up before it clears itself. */
+export const SCREEN_ANNOTATION_DURATION_MS = 5000;
+/** How long the host waits for the desktop shell to confirm the mark was drawn. */
+export const SCREEN_ANNOTATION_ACK_MS = 3000;
+/** One short instruction, counted in Unicode scalars. */
+export const SCREEN_ANNOTATION_CAPTION_MAX_CHARS = 80;
+
 const SENSITIVE_STEP_REPORTS = {
   en: {
     payment: ['You completed the payment yourself. Neo did not click the payment button.', 'The payment step was skipped. Neo did not click the payment button.'],

@@ -1,4 +1,5 @@
 import { cancelCuaGrace } from '../permissions/cuaIrreversibleGrace';
+import { settleScreenAnnotation } from '../plugins/builtin/computerUse/screenAnnotationBridge';
 import type { IpcMain } from '../platform';
 import {
   IPC_DOMAINS,
@@ -357,6 +358,15 @@ export function registerSurfaceExecutionHandlers(
             return invalid('Expected graceId and cancellation reason.');
           }
           cancelCuaGrace({ graceId: p.graceId, reason: p.reason });
+          return { success: true };
+        }
+        if (request?.action === 'settleScreenAnnotation') {
+          const p = request.payload;
+          if (!isRecord(p) || !hasOnlyKeys(p, new Set(['id', 'shown']))
+            || typeof p.id !== 'string' || typeof p.shown !== 'boolean') {
+            return invalid('Expected id and shown.');
+          }
+          settleScreenAnnotation(p.id, p.shown);
           return { success: true };
         }
         if (request?.action === 'getSnapshot') {

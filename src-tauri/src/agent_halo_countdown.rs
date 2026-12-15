@@ -1,9 +1,11 @@
+use super::escape::{register_temporary_escape, LIFECYCLE};
 use super::{
-    agent_halo_hide, resolve_cursor_sample, show_overlay, AgentHaloState, CursorSample, HALO_LABEL,
+    agent_halo_hide, annotate, on_temporary_escape, resolve_cursor_sample, show_overlay,
+    AgentHaloState, CursorSample, HALO_LABEL,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 const POINTER_THRESHOLD_PX: f64 = 10.0;
 
@@ -30,30 +32,6 @@ fn tick(elapsed_ms: u64, duration_ms: u64, pointer_delta_px: f64, esc_pressed: b
     }
 }
 
-// Only the caller that successfully acquired Escape may release it.
-pub(crate) fn register_temporary_escape(
-    app: &AppHandle,
-    pressed: impl Fn(&AppHandle) + Send + Sync + 'static,
-) -> bool {
-    if app.global_shortcut().is_registered("Escape") {
-        eprintln!("Temporary Escape unavailable: shortcut already registered");
-        return false;
-    }
-    match app
-        .global_shortcut()
-        .on_shortcut("Escape", move |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                pressed(app);
-            }
-        }) {
-        Ok(()) => true,
-        Err(err) => {
-            eprintln!("Temporary Escape unavailable: {err}");
-            false
-        }
-    }
-}
-
 struct Countdown {
     id: String,
     started: Instant,
@@ -70,29 +48,6 @@ pub(super) struct CountdownState {
     active: Vec<Countdown>,
     owned: bool,
 }
-
-// Escape is process-wide. Serialize first-show/registration through insertion,
-// and last-removal through unregister, without holding the cursor poller's lock
-// across window or shortcut calls. The deadline fallback uses the same lock.
-#[derive(Default)]
-struct EscapeLease(bool);
-
-impl EscapeLease {
-    fn acquire(&mut self, register: impl FnOnce() -> bool) {
-        if !self.0 {
-            self.0 = register();
-        }
-    }
-
-    fn release(&mut self, unregister: impl FnOnce() -> bool) {
-        if self.0 && unregister() {
-            self.0 = false;
-        }
-    }
-}
-
-static LIFECYCLE: tauri::async_runtime::Mutex<EscapeLease> =
-    tauri::async_runtime::Mutex::const_new(EscapeLease(false));
 
 pub(super) fn set_owner(state: &AgentHaloState, owned: bool) -> bool {
     let mut guard = state.countdown.lock().unwrap();
@@ -121,13 +76,12 @@ pub async fn start_halo_countdown(
     };
     if first {
         show_overlay(app.clone(), state.clone())?;
+    }
+    annotate::withdraw_live(&app);
+    if first {
         lease.acquire(|| {
             register_temporary_escape(&app, |app| {
-                let state = app.state::<AgentHaloState>();
-                let mut guard = state.countdown.lock().unwrap();
-                if let Some(c) = guard.active.first_mut() {
-                    update(app, c, None, true);
-                }
+                on_temporary_escape(app);
             })
         });
     }
@@ -185,6 +139,16 @@ fn clear(app: &AppHandle) {
     }
 }
 
+pub(super) fn on_escape(app: &AppHandle) -> bool {
+    let state = app.state::<AgentHaloState>();
+    let mut guard = state.countdown.lock().unwrap();
+    if let Some(c) = guard.active.first_mut() {
+        update(app, c, None, true);
+        return true;
+    }
+    false
+}
+
 pub(super) fn poll(app: &AppHandle, window: &WebviewWindow, sample: CursorSample) {
     let state = app.state::<AgentHaloState>();
     let mut guard = state.countdown.lock().unwrap();
@@ -238,27 +202,6 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn overlapping_starts_cannot_lose_escape_ownership() {
-        let mut first = LIFECYCLE.try_lock().unwrap();
-        first.acquire(|| {
-            assert!(LIFECYCLE.try_lock().is_err());
-            true
-        });
-        drop(first);
-        let mut second = LIFECYCLE.try_lock().unwrap();
-        second.acquire(|| panic!("already registered"));
-        let mut releases = 0;
-        second.release(|| {
-            releases += 1;
-            true
-        });
-        second.release(|| panic!("already released"));
-        assert_eq!(releases, 1);
-        second.acquire(|| false);
-        second.release(|| panic!("never acquired"));
-    }
 
     #[test]
     fn ticks_3_2_1_then_elapsed() {

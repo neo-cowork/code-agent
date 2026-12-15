@@ -80,6 +80,10 @@ export interface CuaStatefulExecutionResult {
   imageDataUrl?: string;
 }
 
+export type AnnotationTarget =
+  | { ok: true; frame: { x: number; y: number; width: number; height: number } }
+  | { ok: false; reason: 'missing' | 'stale' | 'wrong_window' | 'no_frame' };
+
 export interface CuaStateOwnershipMetadata {
   sessionId: string;
   surfaceSessionId: string;
@@ -131,6 +135,16 @@ function integer(value: unknown): number | undefined {
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function usableAnnotationFrame(
+  frame: { x: number; y: number; width: number; height: number } | null | undefined,
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (!frame) return undefined;
+  const { x, y, width, height } = frame;
+  if (![x, y, width, height].every((value) => Number.isFinite(value))) return undefined;
+  if (width <= 0 || height <= 0) return undefined;
+  return { x, y, width, height };
 }
 
 function parseJsonObject(output: string | undefined): JsonRecord | undefined {
@@ -350,6 +364,32 @@ export class CuaStateAdapter {
     this.rootsByOwner.delete(key);
   }
 
+  async readAnnotationTarget(
+    context: CuaDriverCallContext,
+    stateId: string,
+    elementIndex: number,
+  ): Promise<AnnotationTarget> {
+    const state = Number.isInteger(elementIndex) ? this.findAnnotationState(context, stateId) : undefined;
+    if (!state) return { ok: false, reason: 'missing' };
+    if (this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
+    if (await this.validateCurrentRoot(state, context)) return { ok: false, reason: 'wrong_window' };
+    const stored = [...state.elements.values()].find((item) => item.providerIndex === elementIndex);
+    if (!stored) return { ok: false, reason: 'missing' };
+    const frame = usableAnnotationFrame(stored.view.frame);
+    if (!frame) return { ok: false, reason: 'no_frame' };
+    return { ok: true, frame };
+  }
+
+  private findAnnotationState(context: CuaDriverCallContext, stateId: string): StoredState | undefined {
+    const exact = this.statesByOwner.get(ownerKey(context))?.get(stateId);
+    if (exact) return exact;
+    for (const bucket of this.statesByOwner.values()) {
+      const state = bucket.get(stateId);
+      if (state?.sessionId === context.sessionId) return state;
+    }
+    return undefined;
+  }
+
   getStateOwnership(
     stateId: string,
     context: CuaDriverCallContext,
@@ -449,6 +489,7 @@ export class CuaStateAdapter {
         role,
         ...(typeof raw.label === 'string' ? { label: raw.label } : {}),
         ...(typeof raw.value === 'string' ? { value: raw.value } : {}),
+        elementIndex: providerIndex,
         ...(x !== undefined && y !== undefined && width !== undefined && height !== undefined
           ? { frame: { x, y, width, height } }
           : {}),
