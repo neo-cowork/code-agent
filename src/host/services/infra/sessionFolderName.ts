@@ -1,6 +1,6 @@
 import * as path from 'path';
-import { getDefaultWorkDirectory, isLegacyDefaultWorkDirectory } from '../../config/configPaths';
-import { isPlannedSessionWorkDirectory } from '../../config/sessionWorkDirectory';
+import { isLegacyDefaultWorkDirectory } from '../../config/configPaths';
+import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../config/sessionWorkDirectory';
 import { deriveInitMemorySessionTitle } from '../../../shared/sessionTitlePlaceholder';
 
 /** 用户自选工作目录的文件夹名；缺失或系统分配的目录（默认/旧默认/按会话规划）返回 undefined。 */
@@ -8,7 +8,7 @@ function userChosenFolderName(workingDirectory?: string): string | undefined {
   if (!workingDirectory?.trim()) return undefined;
   const resolved = path.resolve(workingDirectory.trim());
   if (
-    resolved === path.resolve(getDefaultWorkDirectory())
+    isDefaultWorkDirectory(resolved)
     || isLegacyDefaultWorkDirectory(resolved)
     || isPlannedSessionWorkDirectory(resolved)
   ) return undefined;
