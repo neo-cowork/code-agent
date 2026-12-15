@@ -17,6 +17,8 @@ import {
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
 import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
+import { handleVoiceEarlyFirstStepTranscript } from './voiceEarlyFirstStepSession';
+import { flushNarrationQueue } from './voiceNarrationQueue';
 import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS } from '../../../shared/constants/voice';
 
@@ -85,13 +87,25 @@ export function evaluateInterrupt(
   }
   const assistantPlaying = candidate.assistantPlaying
     ?? (session.upstream.kind === 'relay' && session.upstream.isResponding());
+  const speakerMismatch = session.speaker.tracker?.verdictFor(candidateId) === 'mismatch';
   const { decision, evidence: interruptEvidence, priorStartedAt } = evaluateVoiceInterruptDecision({
     candidate,
     candidates: session.interruption.candidates.values(),
     assistantPlaying,
     text,
     stage,
-    speakerMismatch: session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+    speakerMismatch,
+  });
+
+  const earlyStep = handleVoiceEarlyFirstStepTranscript({
+    isSessionLive,
+    session,
+    candidateId,
+    candidate,
+    text,
+    stage,
+    assistantSaying: assistantSayingNow(session),
+    speakerMismatch,
   });
 
   if (stage === 'partial' && !decision.terminal) {
@@ -122,11 +136,11 @@ export function evaluateInterrupt(
         releaseUserFinal(session, text, identity.itemId);
         identity.onUserFinalReleased?.(text);
       }
-      applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence });
+      applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence, suppressResponse: earlyStep.suppressResponse });
     });
     return;
   }
-  applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, evidence: interruptEvidence });
+  applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, evidence: interruptEvidence, suppressResponse: earlyStep.suppressResponse });
 }
 
 /** 回复文字常比音频先到齐、response.done 时缓冲就删了，播放尾段插话时退到已落定的最后一条助手字幕。 */
@@ -190,9 +204,10 @@ function applyInterruptDecision(
     identity: { classificationSource?: 'empty-text-fallback' | 'transcript' };
     decision: VoiceInterruptDecision;
     evidence: VoiceInterruptEvidence;
+    suppressResponse?: boolean;
   },
 ): void {
-  const { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision } = input;
+  const { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, suppressResponse } = input;
   const interruptEvidence = input.evidence;
   // L2 证据闸：判定与遥测消费同一份 evidence，避免「量的一套、判的另一套」。
   if (decision.terminal && !candidate.decided) {
@@ -247,7 +262,10 @@ function applyInterruptDecision(
   if (stage === 'final' && text.trim()) {
     confirmHeldInterrupt(session, candidateId, candidate, 'final_transcript');
   }
-  if (stage === 'final' && decision.shouldRespond && !candidate.responseRequested) {
+  if (stage === 'final' && suppressResponse) {
+    flushNarrationQueue(session);
+  }
+  if (stage === 'final' && decision.shouldRespond && !suppressResponse && !candidate.responseRequested) {
     candidate.responseRequested = true;
     void requestResponse(isSessionLive, session, text);
   }

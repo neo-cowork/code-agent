@@ -25,14 +25,8 @@ import { createVoiceCallRecorder, isVoiceCallRecordingEnabled } from './voiceCal
 import { runVoiceRecordingRetention } from './voiceRecordingRetention';
 import { getRealtimeVoiceProviderApiKey, resolveConfiguredRealtimeVoiceProfile } from './customRealtimeVoiceProviders';
 import { detectVoiceReceptionAmbiguity, resolveVoiceRouting } from './voiceRouting';
-import { beginVoiceDispatch, endVoiceDispatch, noteVoiceSpeechStopped, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
-import {
-  composeVoiceInstructions,
-  focusChanged,
-  loadVoiceContinuity,
-  readVoiceLiveSettings,
-  withLanguageDirective,
-} from './voiceContextAssembler';
+import { beginVoiceDispatch, endVoiceDispatch, noteVoiceSpeechStopped, noteVoiceUtteranceStarted, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
+import { composeVoiceInstructions, focusChanged, loadVoiceContinuity, readVoiceLiveSettings, withLanguageDirective } from './voiceContextAssembler';
 import { isVoiceScreenContextSupported } from './voiceScreenContext';
 import { addTokenUsage, recordVoiceCall } from './voiceUsageLedger';
 import { startVoiceBudgetWatch, stopVoiceBudgetWatch, tickVoiceBudget } from './voiceBudget';
@@ -526,6 +520,7 @@ async function connectAndBind(
           }
           const candidateId = event.candidateId ?? `candidate-${Date.now()}`;
           active.interruption.currentCandidateId = candidateId;
+          noteVoiceUtteranceStarted(candidateId);
           active.interruption.candidates.set(candidateId, {
             startedAt: Date.now(),
             decided: false,
@@ -541,14 +536,15 @@ async function connectAndBind(
           }
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
-          noteVoiceSpeechStopped();
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
+          noteVoiceSpeechStopped(Date.now(), candidateId ?? undefined);
           const candidate = candidateId ? active.interruption.candidates.get(candidateId) : undefined;
           // 声纹：按 speech_stopped 时刻从环形缓冲切这一段去算 embedding（异步，判定不等它）。
           if (candidateId) void active.speaker.tracker?.onSpeechStopped(candidateId, event.durationMs);
           if (candidate) {
             candidate.durationMs = event.durationMs;
             if (candidateId) startFalseInterruptionWindowOnSpeechStopped(active, candidateId, candidate, () => active?.id === id);
+            candidate.speechStopped = true;
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;

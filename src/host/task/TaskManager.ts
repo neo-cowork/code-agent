@@ -53,6 +53,7 @@ import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
+import { abortBoundedBackgroundTool, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -410,9 +411,21 @@ export class TaskManager extends EventEmitter {
     }
   }
 
+  async executeBoundedBackgroundTool(input: BoundedBackgroundToolInput) {
+    if (!this.configService || !this.onAgentEvent) throw new Error('TaskManager not initialized. Call initialize() first.');
+    return runBoundedBackgroundTool({
+      backgroundRuns: this.backgroundRuns,
+      createOrchestrator: (sessionId, eventKey, title) => this.createOrchestrator(sessionId, eventKey, title),
+      emitEvent: (type, sessionId, data) => this.emitEvent(type, sessionId, data),
+      emitAgentEvent: (sessionId, event, eventKey) => this.handleAgentEvent(sessionId, event, eventKey),
+      release: (taskId) => releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners),
+    }, input);
+  }
+
   async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
     const run = this.backgroundRuns.get(taskId);
     if (!run) return false;
+    abortBoundedBackgroundTool(taskId);
     Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
     await run.orchestrator.cancel(reason);
     return true;
