@@ -192,23 +192,24 @@ function sameOriginAndPath(left: string, right: string): boolean {
   }
 }
 
+export function sanitizeJevOverrides(override?: Array<JevPageAssertion | Record<string, unknown>>) {
+  if (!override?.length) return undefined;
+  const kept: JevPageAssertion[] = [];
+  override.forEach((assertion, index) => {
+    const sanitized = sanitizeOverrideAssertion(assertion, index);
+    if (sanitized) kept.push(sanitized);
+  });
+  if (kept.length) return kept;
+  console.warn(`[jevBrowserAssertions] dropped all ${override.length} assertions; extracting from task`);
+  return undefined;
+}
+
 export function extractJevAssertions(
   task: string,
   override?: Array<JevPageAssertion | Record<string, unknown>>,
 ): JevPageAssertion[] {
-  return resolveJevAssertions(task, override).assertions;
-}
-
-export function resolveJevAssertions(task: string, override?: Array<JevPageAssertion | Record<string, unknown>>) {
-  if (override && override.length > 0) {
-    const kept: JevPageAssertion[] = [];
-    override.forEach((assertion, index) => {
-      const sanitized = sanitizeOverrideAssertion(assertion, index);
-      if (sanitized) kept.push(sanitized);
-    });
-    if (kept.length) return { assertions: kept, hasExplicitAssertions: true };
-    console.warn(`[jevBrowserAssertions] dropped all ${override.length} assertions; extracting from task`);
-  }
+  const explicit = sanitizeJevOverrides(override);
+  if (explicit) return explicit;
 
   const found: JevPageAssertion[] = [];
   const byKey = new Map<string, JevPageAssertion>();
@@ -259,7 +260,7 @@ export function resolveJevAssertions(task: string, override?: Array<JevPageAsser
     pathMatch = PATH_RE.exec(task);
   }
 
-  return { assertions: found, hasExplicitAssertions: false };
+  return found;
 }
 
 export function evaluateJevAssertions(

@@ -39,7 +39,8 @@ import {
   evaluateJevAssertions,
   JevFormReadbacks,
   stripUrlQuerySecrets,
-  resolveJevAssertions,
+  extractJevAssertions,
+  sanitizeJevOverrides,
   pageFingerprint,
   quotedFillNeedles,
   type JevPageAssertion,
@@ -399,7 +400,9 @@ async function runJevBrowserStepLoop(
 
   if (typeof input.task !== 'string' || !input.task.trim()) return finish('fallback', 'empty_task');
   const task = input.task;
-  const { assertions, hasExplicitAssertions } = resolveJevAssertions(task, input.assertions);
+  const explicit = sanitizeJevOverrides(input.assertions);
+  const hasExplicitAssertions = Boolean(explicit);
+  const assertions = explicit ?? extractJevAssertions(task);
 
   if (turn.mode === 'sticky_visual') {
     return finish('fallback', 'sticky_visual');
