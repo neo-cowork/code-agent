@@ -107,6 +107,7 @@ describe('useSettingsEvents', () => {
       await flush();
       expect(useAppStore.getState().modelConfig).toMatchObject({ provider: 'openai', apiKey: 'draft' });
     });
+  });
 
   it('默认生图/生视频模型：启动就套到画布，之后改了也立即跟上', async () => {
     cleanup();
