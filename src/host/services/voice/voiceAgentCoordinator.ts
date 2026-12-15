@@ -36,6 +36,7 @@ import { buildApprovalWaitingNarration, buildBlockedNarration, buildMilestoneNar
 import { describeWorkFailure } from './workFailureDescription';
 import type { SessionTaskSlotRecovery } from '../commandCenter/sessionTaskSlotLedger';
 import { resolveVoiceWorkOutcome } from './voiceWorkEvidence';
+import { VoiceFirstStepClock } from './voiceFirstStepClock';
 import { recordVoiceWorkEvent } from './voiceTelemetry';
 import { captureVoiceScreenContext } from './voiceScreenContext';
 import { screenCaptureFailureSpeech, screenCapturedSpeech } from './voiceScreenSpeech';
@@ -69,6 +70,10 @@ const logger = createLogger('VoiceCoordinator');
 // ponytail: 通话是全局单路（voiceSessionService 的互斥），一个模块级账本就够，
 // 不为「将来可能多路」预建 Map。
 let ledger: LedgerState | null = null;
+
+export function noteVoiceSpeechStopped(at = Date.now()): void {
+  if (ledger) ledger.speechStoppedAt = at;
+}
 
 async function notifyVoiceWorkSettledAfterHangup(
   state: LedgerState,
@@ -117,6 +122,7 @@ export function beginVoiceDispatch(binding: VoiceDispatchBinding): void {
     items: new Map(),
     slots,
     runRequests: new Map(),
+    firstStepClocks: new Map(),
     pendingStartedAtById: new Map(),
     runConclusions: new Map(), runToolResults: new Map(),
     legacyEventFallbackId: null,
@@ -247,6 +253,11 @@ function settle(
 ): void {
   const item = state.items.get(id);
   if (!item || TERMINAL.includes(item.status)) return;
+  const clock = state.firstStepClocks.get(id);
+  if (clock) {
+    state.firstStepClocks.delete(id);
+    logger.info('voice work settled without first action', { workItemId: id, reason: clock.reason });
+  }
   const settled = {
     ...item,
     status,
@@ -538,6 +549,11 @@ function onAgentStreamEvent(
   if (sessionId !== state.neoSessionId) return;
   taskId ??= state.legacyEventFallbackId ?? undefined;
   if (!taskId) return;
+  const clock = state.firstStepClocks.get(taskId);
+  const dispatchedAt = state.pendingStartedAtById.get(taskId);
+  if (clock && dispatchedAt !== undefined && clock.record(taskId, dispatchedAt, event)) {
+    state.firstStepClocks.delete(taskId);
+  }
   if (event.type === 'tool_call_end') {
     state.runToolResults.set(taskId, [...(state.runToolResults.get(taskId) ?? []), event.data]);
   }
@@ -908,6 +924,9 @@ async function startRun(
     return { outcome: 'reused', workItemId: admission.slot.workItemId };
   }
 
+  if (request.speechStoppedAt !== undefined) {
+    state.firstStepClocks.set(workItemId, new VoiceFirstStepClock(request.speechStoppedAt));
+  }
   state.runRequests.set(workItemId, request);
   upsert(state, {
     id: workItemId,
@@ -938,6 +957,8 @@ async function delegateTask(
   origin?: VoiceToolCallOrigin,
 ): Promise<string> {
   const request = normalizeSpawnRequest({ title, prompt, shortName, laneKey, submissionKey, origin });
+  // Replacement and overflow may defer admission until after another utterance.
+  request.speechStoppedAt = state.speechStoppedAt;
   const running = [...state.items.values()].filter((item) => item.status === 'running');
   const laneActive = running.find((item) => (
     item.laneKey === request.laneKey && item.status === 'running'
