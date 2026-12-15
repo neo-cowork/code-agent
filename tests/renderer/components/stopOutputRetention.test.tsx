@@ -129,3 +129,34 @@ it.each([true, false])('keeps the second call when Stop interrupts a parallel li
   expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
   expect(screen.getByTestId('tool-call-row-ListDirectory').textContent).toContain(cancelled);
 });
+
+it.each([true, false])('keeps the completed change card beside a stopped streaming dispatch (live=%s)', async (live) => {
+  await act(async () => stopped([user, {
+    id: 'write', role: 'assistant', content: '', timestamp: 2, metadata: { correlation: { turnId: 'previous' } },
+    toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: 'status-note.md', content: '18 of 24 workflows passed.' },
+      result: { toolCallId: 'w', success: true, output: 'Created file: status-note.md' } }],
+  }], snapshot('delegate_task', ''), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(screen.getByText('status-note.md')).toBeTruthy();
+  expect(screen.getByText('撤销')).toBeTruthy();
+});
+
+it.each([true, false])('keeps inspection facts without an active handoff after Stop (live=%s)', async (live) => {
+  const fact = 'Report is here (659B).';
+  const preview = 'Handing the summary to a background task now.';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + ' ' + preview), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(preview);
+});
+
+it('only retracts the trailing handoff for a matching cancelled dispatch', async () => {
+  const fact = '周报在这里。';
+  const handoff = '我正在把摘要交给后台处理。';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(handoff);
+  cleanup();
+  await act(async () => stopped([user], snapshot('Bash', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact + handoff);
+});
