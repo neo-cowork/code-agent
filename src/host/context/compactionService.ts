@@ -11,11 +11,9 @@ import type {
 import type { ToolCall, ToolResult } from '../../shared/contract/tool';
 import { estimateTokens } from './tokenEstimator';
 import { withTelemetryRecoveryNoticeForModel } from '../../shared/telemetryRecovery';
-import { COMPACTION_ECONOMICS, COMPACTION_SUMMARY } from '../../shared/constants';
-import {
-  compactModelSummarizeWithMetadata,
-  type CompactModelSummaryMetadata,
-} from './compactModel';
+import { COMPACTION_ECONOMICS, COMPACTION_SUMMARY, resolveContextWindow } from '../../shared/constants';
+import * as compactModel from './compactModel';
+import type { CompactModelSummaryMetadata } from './compactModel';
 import { recordCompactionAuditSnapshot } from './compactionAuditRecorder';
 import {
   runPostCompactHooks,
@@ -41,7 +39,9 @@ import {
 
 const SUMMARY_VERSION = 1;
 const DEFAULT_PRESERVE_RECENT_COUNT = 10;
-const TRANSCRIPT_MAX_TOKENS = 12000;
+const TRANSCRIPT_MAX_TOKENS = 12_000;
+const TRANSCRIPT_MAX_WINDOW_TOKENS = 120_000;
+const TRANSCRIPT_MIN_HEADROOM_TOKENS = 200;
 const TRANSCRIPT_ITEM_MAX_CHARS = 1200;
 const TOOL_ARGS_MAX_CHARS = 700;
 const TOOL_ERROR_MAX_CHARS = 600;
@@ -59,6 +59,7 @@ export interface CompactionPlanOptions {
   hookManager?: CompactionHookManagerLike;
   usagePercent?: number | null;
   skipAudit?: boolean;
+  useSummaryWindow?: boolean;
   now?: number;
   archivedToolResults?: ToolResultArchiveRef[];
   focusText?: string;
@@ -79,6 +80,8 @@ export interface CompactionPlan {
   modelConfig?: Pick<ModelConfig, 'provider' | 'model'>;
   hookPreservedContext?: string;
   focusText?: string;
+  transcriptMaxTokens?: number;
+  useSummaryWindow?: boolean;
 }
 
 export interface CompactionServiceResult {
@@ -315,13 +318,55 @@ function countMessageTokens(messages: Message[]): number {
   return messages.reduce((sum, message) => sum + estimateTokens(serializeForCompaction(message)), 0);
 }
 
-function buildTranscript(messages: Message[]): string {
+function resolveSelectedSummaryModel(): { provider?: string; model: string } | null {
+  try {
+    return compactModel.getCompactModelInfo();
+  } catch {
+    return null;
+  }
+}
+
+function resolveTranscriptBudgetForModel(
+  modelInfo: { provider?: string; model: string } | null | undefined,
+  promptOverheadTokens: number,
+): number {
+  if (!modelInfo?.model) return TRANSCRIPT_MAX_TOKENS;
+  const window = resolveContextWindow(modelInfo.model, modelInfo.provider);
+  if (!window.known) return TRANSCRIPT_MAX_TOKENS;
+  const quarter = Math.floor(window.tokens / 4);
+  const bounded = Math.min(TRANSCRIPT_MAX_WINDOW_TOKENS, Math.max(TRANSCRIPT_MAX_TOKENS, quarter));
+  const headroom = Math.max(
+    TRANSCRIPT_MIN_HEADROOM_TOKENS,
+    window.tokens - promptOverheadTokens - COMPACTION_SUMMARY.MAX_TOKENS,
+  );
+  return Math.min(bounded, headroom);
+}
+
+function computeSummaryPromptOverheadTokens(
+  plan: CompactionPlan,
+  previousSummary?: string,
+  repairInstruction?: string,
+): number {
+  return estimateTokens(
+    buildSummaryPrompt({ ...plan, contentToSummarize: '' }, previousSummary, repairInstruction),
+  );
+}
+
+function isSummaryContextLengthError(error: unknown): boolean {
+  const maybeError = error as { code?: string; message?: string; name?: string } | undefined;
+  if (maybeError?.code === 'CONTEXT_LENGTH_EXCEEDED' || maybeError?.name === 'ContextLengthExceededError') {
+    return true;
+  }
+  return /context length|上下文长度超出|maximum context length/i.test(maybeError?.message ?? '');
+}
+
+function buildTranscript(messages: Message[], maxTotalTokens = TRANSCRIPT_MAX_TOKENS): string {
   // The summary model is another model-facing consumer. First apply its
   // message budget to the unprojected transcript; only the surviving message
   // set may establish a Read receipt, so a receipt cannot outlive its source.
   const budgetedMessages = compactMessagesForSummary(messages.map(toTranscriptMessage), {
     maxItemChars: TRANSCRIPT_ITEM_MAX_CHARS,
-    maxTotalTokens: TRANSCRIPT_MAX_TOKENS,
+    maxTotalTokens,
   });
   const survivingIds = new Set(
     budgetedMessages
@@ -476,10 +521,8 @@ export function createCompactionPlan(options: CompactionPlanOptions): Compaction
     dataFingerprintText: dataFingerprintStore.toSummary(),
     archivedToolResults: options.archivedToolResults,
   });
-  // 摘要模型读的是这份转录：由运行记录还原的消息在此补回「可能已脱敏」声明（plan 里的消息本体不改）。
-  const contentToSummarize = buildTranscript(withTelemetryRecoveryNoticeForModel(split.compactedMessages));
-
-  return {
+  const useSummaryWindow = options.useSummaryWindow !== false;
+  const basePlan: CompactionPlan = {
     sessionId: options.sessionId,
     source: options.source,
     anchorMessageId: split.anchorMessageId,
@@ -488,11 +531,27 @@ export function createCompactionPlan(options: CompactionPlanOptions): Compaction
     compactedMessages: split.compactedMessages,
     preservedMessages: split.preservedMessages,
     manifest,
-    contentToSummarize,
+    contentToSummarize: '',
     originalTokens: countMessageTokens(split.compactedMessages),
     systemPrompt: options.systemPrompt,
     modelConfig: options.modelConfig,
     focusText: normalizeFocusText(options.focusText),
+    useSummaryWindow,
+  };
+  const promptOverheadTokens = computeSummaryPromptOverheadTokens(basePlan);
+  const transcriptMaxTokens = useSummaryWindow
+    ? resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), promptOverheadTokens)
+    : TRANSCRIPT_MAX_TOKENS;
+  // 摘要模型读的是这份转录：由运行记录还原的消息在此补回「可能已脱敏」声明（plan 里的消息本体不改）。
+  const contentToSummarize = buildTranscript(
+    withTelemetryRecoveryNoticeForModel(split.compactedMessages),
+    transcriptMaxTokens,
+  );
+
+  return {
+    ...basePlan,
+    contentToSummarize,
+    transcriptMaxTokens,
   };
 }
 
@@ -544,12 +603,49 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
   /** 摘要调用消耗（prompt 输入 + 摘要输出，含 repair 重试），供经济学闸算净节省 */
   callCostTokens: number;
 }> {
-  const prompt = buildSummaryPrompt(plan);
-  let summaryResult = await compactModelSummarizeWithMetadata(prompt, COMPACTION_SUMMARY.MAX_TOKENS);
+  let activePlan = plan;
+  const useSummaryWindow = plan.useSummaryWindow !== false;
+  // A pre-compact hook, fallback or repair draft can only shrink the original allocation.
+  function shrinkTranscript(budget: number): boolean {
+    if (budget >= (activePlan.transcriptMaxTokens ?? TRANSCRIPT_MAX_TOKENS)) return false;
+    activePlan = {
+      ...activePlan,
+      contentToSummarize: buildTranscript(
+        withTelemetryRecoveryNoticeForModel(activePlan.compactedMessages),
+        budget,
+      ),
+      transcriptMaxTokens: budget,
+    };
+    return true;
+  }
+
+  if (useSummaryWindow) {
+    shrinkTranscript(resolveTranscriptBudgetForModel(
+      resolveSelectedSummaryModel(), computeSummaryPromptOverheadTokens(plan),
+    ));
+  }
+  let prompt = buildSummaryPrompt(activePlan);
+  let summaryResult;
+  try {
+    summaryResult = await compactModel.compactModelSummarizeWithMetadata(prompt, COMPACTION_SUMMARY.MAX_TOKENS);
+  } catch (error) {
+    if (!useSummaryWindow || !isSummaryContextLengthError(error)) {
+      throw error;
+    }
+    const retryOverhead = computeSummaryPromptOverheadTokens(activePlan);
+    const tighterBudget = Math.min(
+      TRANSCRIPT_MAX_TOKENS,
+      resolveTranscriptBudgetForModel(activePlan.modelConfig, retryOverhead),
+      resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), retryOverhead),
+    );
+    if (!shrinkTranscript(tighterBudget)) throw error;
+    prompt = buildSummaryPrompt(activePlan);
+    summaryResult = await compactModel.compactModelSummarizeWithMetadata(prompt, COMPACTION_SUMMARY.MAX_TOKENS);
+  }
   let summary = summaryResult.summary;
   let summaryModel = summaryResult.metadata;
   let callCostTokens = estimateTokens(prompt) + estimateTokens(summary);
-  let validation = validateCompactionSummary(summary, toSharedManifest(plan.manifest), {
+  let validation = validateCompactionSummary(summary, toSharedManifest(activePlan.manifest), {
     truncated: summaryResult.metadata.truncated,
     tokenCount: estimateTokens(summary),
     maxSummaryTokens: COMPACTION_SUMMARY.MAX_TOKENS,
@@ -558,15 +654,24 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
 
   if (!validation.ok) {
     const repairInstruction = buildSummaryRepairInstruction(validation);
-    const repairPrompt = buildSummaryPrompt(plan, summary, repairInstruction);
-    summaryResult = await compactModelSummarizeWithMetadata(repairPrompt, COMPACTION_SUMMARY.MAX_TOKENS);
+    if (useSummaryWindow) {
+      const repairOverhead = computeSummaryPromptOverheadTokens(activePlan, summary, repairInstruction);
+      const retryCandidates = [resolveTranscriptBudgetForModel(summaryModel, repairOverhead)];
+      const currentSelected = resolveSelectedSummaryModel();
+      if (currentSelected) {
+        retryCandidates.push(resolveTranscriptBudgetForModel(currentSelected, repairOverhead));
+      }
+      shrinkTranscript(Math.min(...retryCandidates));
+    }
+    const repairPrompt = buildSummaryPrompt(activePlan, summary, repairInstruction);
+    summaryResult = await compactModel.compactModelSummarizeWithMetadata(repairPrompt, COMPACTION_SUMMARY.MAX_TOKENS);
     summary = summaryResult.summary;
     summaryModel = metadataWithSummedUsage(
       summaryResult.metadata,
       sumSummaryUsage(summaryModel.usage, summaryResult.metadata.usage),
     );
     callCostTokens += estimateTokens(repairPrompt) + estimateTokens(summary);
-    validation = validateCompactionSummary(summary, toSharedManifest(plan.manifest), {
+    validation = validateCompactionSummary(summary, toSharedManifest(activePlan.manifest), {
       truncated: summaryResult.metadata.truncated,
       tokenCount: estimateTokens(summary),
       maxSummaryTokens: COMPACTION_SUMMARY.MAX_TOKENS,
