@@ -338,6 +338,38 @@ describe('delegationDispatchStatus',() => {
       expect(icon('delegate_task')).toBe(expected);
     });
 
+    it.each([
+      ['zh', '待确认事项', '未创建后台任务', '未加入排队'],
+      ['en', 'Open questions', 'Background task not created', 'not queued'],
+    ] as const)('declined delegation stays uncreated in collapsed and expanded steps (%s)', (language, shortName, headline, detail) => {
+      useAppStore.setState({ language });
+      const node: TraceNode = {
+        id: 'declined', type: 'tool_call', content: '', timestamp: 2,
+        toolCall: {
+          id: 'delegate-call', name: 'delegate_task', args: { title: shortName }, success: true,
+          result: 'opaque receipt', metadata: { sessionTask: { outcome: 'declined', shortName, tasks: [] } },
+        },
+      };
+      const view = render(<ToolStepGroup nodes={[node]} sessionId={SESSION} />);
+      const row = screen.getByTestId('tool-call-row-delegate_task');
+      const check = () => {
+        expect(row.textContent).toContain(headline);
+        expect(row.textContent).toContain(shortName);
+        expect(view.container.textContent).not.toMatch(/Started background task|Done|已完成|已启动|已在后台开始|opaque receipt|●/);
+      };
+      check();
+      fireEvent.click(row);
+      expect(row.getAttribute('aria-expanded')).toBe('true');
+      check();
+      expect(view.container.textContent).toContain(detail);
+      fireEvent.click(row);
+      expect(row.getAttribute('aria-expanded')).toBe('false');
+      check();
+      const other: TraceNode = { ...node, id: 'read', toolCall: { id: 'read', name: 'Read', args: {}, success: true, result: 'ok' } };
+      view.rerender(<ToolStepGroup nodes={[other, node]} sessionId={SESSION} />);
+      expect(screen.getByTestId('tool-group-head-label').textContent).toContain(headline);
+    });
+
     it('with no record of the delegated work yet, the dispatch receipt still decides',() => {
       render(<ToolCallDisplay toolCall={delegateCall()} index={0} total={1} />);
       expect(icon('delegate_task')).toBe('success');

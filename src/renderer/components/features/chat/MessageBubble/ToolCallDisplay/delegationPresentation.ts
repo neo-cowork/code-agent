@@ -18,7 +18,7 @@ import {
   taskActivityIds,
 } from '../../../../../utils/agentActivity';
 
-type DelegationReceiptState = 'queued' | 'awaitingStart' | 'working' | 'completed' | 'failed' | 'cancelled';
+type DelegationReceiptState = 'declined' | 'queued' | 'awaitingStart' | 'working' | 'completed' | 'failed' | 'cancelled';
 
 interface DelegationReceiptOutput {
   id: string;
@@ -161,7 +161,7 @@ export function toDelegationDisplayToolCall(
           ? ''
           : presentation.outcomeKey
             ? t.outcomeWords[presentation.outcomeKey].badge.label
-            : presentation.state === 'queued' || presentation.state === 'awaitingStart'
+            : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart'
               ? '' : t.chat.delegationReceipt[presentation.state];
       } else {
         output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
@@ -323,6 +323,15 @@ export function deriveDelegationPresentation(
   return { ...presentation, retryTitle };
 }
 
+// A declined request has no task ID or ledger row. Never infer it from translated output.
+export function declinedTaskName(name: string, metadata: Record<string, unknown> | undefined): string | undefined {
+  if (name !== 'delegate_task') return;
+  const receipt = metadata?.sessionTask as { outcome?: unknown; shortName?: unknown } | undefined;
+  if (receipt?.outcome === 'declined' && typeof receipt.shortName === 'string' && receipt.shortName.trim()) {
+    return displayPaths(receipt.shortName.trim());
+  }
+}
+
 function derivePresentation(
   toolCall: ToolCall,
   tasks: Task[],
@@ -345,6 +354,8 @@ function derivePresentation(
     };
   }
   if (toolCall.name === 'delegate_task') {
+    const declined = toolCall.result.success && declinedTaskName(toolCall.name, toolCall.result.metadata);
+    if (declined) return { state: 'declined', title: declined, outputs: [], activityIds: [] };
     const taskId = delegatedBackgroundTaskId(toolCall);
     const task = tasks.find((candidate) => candidate.toolCallId === toolCall.id || candidate.id === taskId);
     return task ? fromTask(task, t) : null;

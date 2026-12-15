@@ -62,7 +62,7 @@ export function projectBackgroundReceipts(
       delegateCallsByMessage.set(node.messageId, calls);
     }
     const taskId = receipt?.memberId ?? delegatedBackgroundTaskId(call);
-    if (stopped || (taskId && stoppedTaskIds.has(taskId))) failedCallIds.add(call.id);
+    if (receipt?.state === 'declined' || stopped || (taskId && stoppedTaskIds.has(taskId))) failedCallIds.add(call.id);
     if (!node.messageId) continue;
     // Only a restart interruption means nothing more will arrive; an ordinary failure
     // still wakes the foreground brain with the outcome. One live/finished/failed call
