@@ -5,6 +5,7 @@
 // No live account DB writes, no transcript/session-ID output, no silent model swap.
 import '../../src/host/tools/protocolRegistry';
 import { test, vi } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,9 @@ const SUMMARY_CONCURRENCY = Math.max(1, Number(process.env.HANDOFF_EVAL_SUMMARY_
 const ANSWER_CONCURRENCY = Math.max(1, Number(process.env.HANDOFF_EVAL_ANSWER_CONCURRENCY || 4));
 const AUTO_HANDOFF_HEADER =
   '[Context Handoff] Another language model worked on this task and produced the following summary. Use this to build on the work already done.';
+// Concurrent summaries share a transport mock. Only a rejected dogfood summary
+// may use the larger reasoning allowance, never another session or an answer.
+const retrySummary = new AsyncLocalStorage<boolean>();
 const logger = createLogger('HandoffEval');
 // Tool debug lines include search terms derived from private questions.
 logger.debug = () => {};
@@ -217,14 +221,17 @@ async function complete(
         model: endpoint.model,
         messages,
         ...(tools ? { tools } : {}),
+        ...(!tools && endpoint.provider === 'xiaomi'
+          ? { temperature: 0.3, ...(!retrySummary.getStore() ? { thinking: { type: 'disabled' } } : {}) }
+          : {}),
         ...(endpoint.provider === 'xiaomi'
-          ? { max_completion_tokens: maxTokens }
+          ? { max_completion_tokens: !tools && retrySummary.getStore() ? Math.max(16_384, maxTokens) : maxTokens }
           : { max_tokens: maxTokens }),
       };
       const res = await fetch(url, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(300_000),
+        signal: AbortSignal.timeout(600_000),
         headers: {
           Authorization: `Bearer ${endpoint.key}`,
           'Content-Type': 'application/json',
@@ -525,7 +532,7 @@ test('four paired handoff arms on verified read-only corpus', async () => {
     });
 
     const compacted = await mapWithConcurrency(activeSessions, SUMMARY_CONCURRENCY, async (session) => {
-      let result = await compactMessagesWithSummary({
+      const compact = () => compactMessagesWithSummary({
         sessionId: session.id,
         messages: session.messages,
         source: 'auto_threshold',
@@ -533,21 +540,12 @@ test('four paired handoff arms on verified read-only corpus', async () => {
         skipAudit: true,
         useSummaryWindow,
       });
-      for (
-        let retry = 0;
-        !result.success
-        && result.reason === 'invalid_summary_projection'
-        && retry < 2;
-        retry++
-      ) {
-        result = await compactMessagesWithSummary({
-          sessionId: session.id,
-          messages: session.messages,
-          source: 'auto_threshold',
-          preserveRecentCount: 2,
-          skipAudit: true,
-          useSummaryWindow,
-        });
+      let result = await compact();
+      // Same endpoint, same prompt, same production admission test. Empty
+      // responses can consume the completion allowance on hidden reasoning.
+      const maxRetries = summaryEndpoint === mainEndpoint ? 7 : 2;
+      for (let retry = 0; result.reason === 'invalid_summary_projection' && retry < maxRetries; retry++) {
+        result = await retrySummary.run(retry >= 2, compact);
       }
       // On small corpus sessions (e.g. ~20 messages), a validated summary can still fail the
       // auto_threshold WP2-3 net-savings post-gate; reuse that validated summary directly so
