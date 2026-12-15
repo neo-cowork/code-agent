@@ -377,7 +377,7 @@ function isContactGet(value: unknown): value is ContactGet {
   return typeof value === 'function';
 }
 
-async function resolveContactName(client: unknown, openId: string): Promise<string | undefined> {
+export async function resolveContactName(client: unknown, openId: string): Promise<string | undefined> {
   if (!isRecord(client)) return undefined;
   let cache = contactNames.get(client);
   if (!cache) {
@@ -414,8 +414,10 @@ async function resolveContactName(client: unknown, openId: string): Promise<stri
     }
     const data = isRecord(response.data) ? response.data : undefined;
     const info = data && isRecord(data.user) ? data.user : undefined;
-    const name = info ? readString(info, 'name')?.trim() : undefined;
-    return remember(name && !name.startsWith('ou_') ? name : undefined);
+    const name = info
+      ? (readString(info, 'name')?.trim() || readString(info, 'nickname')?.trim() || readString(info, 'en_name')?.trim())
+      : undefined;
+    return remember(name && !name.startsWith('ou_') && !name.startsWith('on_') ? name : undefined);
   } catch {
     return remember(undefined);
   } finally {
