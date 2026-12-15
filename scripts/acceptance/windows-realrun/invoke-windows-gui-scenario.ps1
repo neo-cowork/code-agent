@@ -481,8 +481,6 @@ try {
     throw "Unable to parse EdgeDriver version from '$($driverInfo.Raw)'"
   }
   $resolvedDriverVerStr = $driverInfo.Version.Full
-
-  # Log versions before launching the window.
   Write-ScenarioLog "installedExe=$exePath appVersion=$appVersionStr webview2Runtime=$resolvedRuntimeVerStr edgeDriver=$resolvedDriverVerStr edgeDriverPath=$($driverInfo.Path)"
 
   if ($parsedRuntime.Build -ne $driverInfo.Version.Build) {
@@ -507,10 +505,10 @@ try {
   $psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$debugPort"
   $appProcess = [System.Diagnostics.Process]::Start($psi)
   Write-ScenarioLog "Launched installed Agent Neo pid=$($appProcess.Id) with process-local CODE_AGENT_DATA_DIR=$DataDir and loopback debugPort=$debugPort"
-
   $windowDeadline = [DateTime]::UtcNow.AddSeconds(75)
   $lastCdpError = 'none'
   $lastTargetUrls = 'no response'
+  $lastWindowHandle = 0
   $webviewReady = $false
   while ([DateTime]::UtcNow -lt $windowDeadline) {
     $appProcess.Refresh()
@@ -518,7 +516,8 @@ try {
       $errorCode = 'APP_EXITED_DURING_BOOT'
       throw "Installed Agent Neo exited during startup with code $($appProcess.ExitCode)"
     }
-    if ($appProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+    $lastWindowHandle = $appProcess.MainWindowHandle.ToInt64()
+    if ($lastWindowHandle -ne 0) {
       try {
         $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/list" -UseBasicParsing -TimeoutSec 3
         $lastTargetUrls = ($targets | ForEach-Object { $_.url }) -join ', '
@@ -546,9 +545,12 @@ try {
   }
   if (-not $webviewReady) {
     $errorCode = 'WEBVIEW2_TARGET_TIMEOUT'
-    throw "Timed out waiting for foreground Agent Neo window and WebView2 target on 127.0.0.1:$debugPort (last CDP error=$lastCdpError, target URLs=[$($lastTargetUrls -replace '[\r\n]+', ' ')])"
+    try {
+      . (Join-Path $scriptRoot 'webview2-timeout-diagnostics.ps1')
+      $details = Get-WebView2TimeoutDiagnostics $lastWindowHandle $psi $appProcess $debugPort
+    } catch { $details = "mainWindowHandle=$lastWindowHandle diagnosticsError=$($_.Exception.Message)" }
+    throw "Timed out waiting for foreground Agent Neo window and WebView2 target on 127.0.0.1:$debugPort (last CDP error=$lastCdpError, target URLs=[$($lastTargetUrls -replace '[\r\n]+', ' ')]) $details"
   }
-
   Focus-AppWindow
 
   $driverPsi = [System.Diagnostics.ProcessStartInfo]::new($driverInfo.Path, "--port=$driverPort")
