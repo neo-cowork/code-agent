@@ -6,6 +6,7 @@ import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import type { LedgerState } from './voiceDispatchTypes';
 import { VoiceFirstStepClock } from './voiceFirstStepClock';
 import { resolveNarrationSpeaker } from './voiceNarration';
+import { abortBoundedBackgroundTool } from '../../task/boundedBackgroundTool';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
 import { recordVoiceWorkEvent } from './voiceTelemetry';
 import {
@@ -107,6 +108,14 @@ export function noteEarlyUtteranceSpeechStopped(
       state.firstStepClocks.delete(workItemId);
     }
   }
+}
+
+export function hasLiveNonEarlyWork(state: LedgerState): boolean {
+  for (const item of state.items.values()) {
+    if (item.status !== 'running' && item.status !== 'queued') continue;
+    if (!state.earlyFirstStep.utteranceByWorkItem.has(item.id)) return true;
+  }
+  return false;
 }
 
 export function isEarlyFirstStepWorkItem(state: LedgerState, workItemId: string): boolean {
@@ -329,7 +338,7 @@ export async function dispatchEarlyFirstStepIntent(
         const retraction = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
         if (retraction?.mode === 'stop') speakStoppedOnce(state, record);
       }
-      return 'EARLY_FIRST_STEP_COMPLETED';
+      return record.retracted ? 'EARLY_FIRST_STEP_RETRACTED' : 'EARLY_FIRST_STEP_COMPLETED';
     }
     if (cancelled) {
       record.status = 'cancelled';
@@ -374,51 +383,75 @@ export async function retractEarlyFirstStepIntent(
     acknowledged: previous?.acknowledged ?? false,
   });
 
-  let record = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
-  if (!record && intent.mode === 'stop' && intent.fallbackToRecent) {
-    const recent = [...state.earlyFirstStep.recordsByUtterance.values()].pop();
-    if (recent && !recent.retractionAcknowledged && (
-      recent.status === 'provisional'
-      || recent.status === 'awaiting_approval'
-      || recent.status === 'running'
-      || recent.status === 'completed'
-    )) {
-      record = recent;
-      state.earlyFirstStep.retractedUtterances.set(recent.utteranceId, {
-        mode: 'stop',
-        acknowledged: recent.retractionAcknowledged,
-      });
+  const targets: EarlyFirstStepRecord[] = [];
+  const direct = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
+  if (direct) targets.push(direct);
+
+  if (intent.mode === 'stop') {
+    for (const candidateRecord of state.earlyFirstStep.recordsByUtterance.values()) {
+      if (candidateRecord === direct) continue;
+      const isPending =
+        candidateRecord.status === 'provisional'
+        || candidateRecord.status === 'awaiting_approval'
+        || candidateRecord.status === 'running';
+      const isRecentCompleted =
+        intent.fallbackToRecent === true
+        && !direct
+        && candidateRecord.status === 'completed'
+        && !candidateRecord.retractionAcknowledged;
+      if (isPending || isRecentCompleted) {
+        targets.push(candidateRecord);
+        state.earlyFirstStep.retractedUtterances.set(candidateRecord.utteranceId, {
+          mode: 'stop',
+          acknowledged: candidateRecord.retractionAcknowledged,
+        });
+      }
     }
   }
-  if (!record) {
+
+  if (targets.length === 0) {
     return 'EARLY_FIRST_STEP_RETRACTED';
   }
-  record.retracted = true;
-  if (intent.mode === 'stop') {
-    record.suppressFinalDelegate = true;
-  }
 
-  if (
-    record.status === 'provisional'
-    || record.status === 'awaiting_approval'
-    || record.status === 'running'
-  ) {
-    record.status = 'cancelled';
-    const clock = state.firstStepClocks.get(record.workItemId);
-    if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(record.workItemId);
-    try {
-      const tm = await getVoiceTaskManager();
-      await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId);
-    } catch (error) {
-      logger.warn('failed to cancel pending early first step', {
-        workItemId: record.workItemId,
-        message: error instanceof Error ? error.message : String(error),
-      });
+  let ackAnchor: EarlyFirstStepRecord | undefined;
+  for (const record of targets) {
+    record.retracted = true;
+    if (intent.mode === 'stop') {
+      record.suppressFinalDelegate = true;
+    }
+    if (
+      record.status === 'provisional'
+      || record.status === 'awaiting_approval'
+      || record.status === 'running'
+    ) {
+      record.status = 'cancelled';
+      abortBoundedBackgroundTool(record.workItemId);
+      const clock = state.firstStepClocks.get(record.workItemId);
+      if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(record.workItemId);
+      try {
+        const tm = state.taskManagerRef ?? await getVoiceTaskManager();
+        await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId);
+      } catch (error) {
+        logger.warn('failed to cancel pending early first step', {
+          workItemId: record.workItemId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (!ackAnchor && !record.retractionAcknowledged) {
+      ackAnchor = record;
     }
   }
 
   if (intent.mode === 'stop') {
-    speakStoppedOnce(state, record);
+    if (ackAnchor) {
+      speakStoppedOnce(state, ackAnchor);
+      for (const record of targets) {
+        record.retractionAcknowledged = true;
+        const entry = state.earlyFirstStep.retractedUtterances.get(record.utteranceId);
+        if (entry) entry.acknowledged = true;
+      }
+    }
     return 'I stopped there.';
   }
   return 'EARLY_FIRST_STEP_REPLACED';
@@ -433,8 +466,9 @@ export async function abortEarlyFirstStepsOnEndCall(state: LedgerState): Promise
     ) {
       record.retracted = true;
       record.status = 'cancelled';
+      abortBoundedBackgroundTool(record.workItemId);
       try {
-        const tm = await getVoiceTaskManager();
+        const tm = state.taskManagerRef ?? await getVoiceTaskManager();
         await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId);
       } catch {
         // Call is tearing down; best-effort cancellation.
@@ -443,8 +477,31 @@ export async function abortEarlyFirstStepsOnEndCall(state: LedgerState): Promise
   }
 }
 
-const FOLLOW_ON_ACTION_PATTERN =
-  /\b(?:click|type|enter|fill|submit|send|delete|remove|edit|write|create|compose|calculate|compute|search|find|summarize|compare|download|upload|buy|pay|reply|post|message|email|draft|copy|paste|export)\b|(?:\u70b9\u51fb|\u8f93\u5165|\u586b\u5199|\u63d0\u4ea4|\u53d1\u9001|\u5220\u9664|\u7f16\u8f91|\u5199\u5165|\u521b\u5efa|\u8ba1\u7b97|\u641c\u7d22|\u603b\u7ed3|\u5bf9\u6bd4|\u4e0b\u8f7d|\u4e0a\u4f20|\u652f\u4ed8|\u56de\u590d|\u53d1\u5e03)/i;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boolean {
+  let rest = prompt.trim();
+  if (!rest) return true;
+  const targets = record.action.kind === 'open_application'
+    ? [record.action.targetApp, record.label]
+    : [record.action.url, record.label];
+  for (const target of targets) {
+    if (!target) continue;
+    const escaped = escapeRegExp(target);
+    rest = rest.replace(new RegExp(escaped, 'gi'), ' ');
+  }
+  // Remove leading open verb + polite filler; only treat as pure-open if nothing substantive remains.
+  rest = rest
+    .replace(/^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|go\s+to|navigate\s+to|bring\s+up|switch\s+to)\s+(?:the\s+)?/i, '')
+    .replace(/^\s*(?:\u8bf7|\u9ebb\u70e6|\u5e2e\u6211|\u7ed9\u6211)*\s*(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u8fdb\u5165|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?/g, '')
+    .replace(/[\s,.;:!?'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/g, ' ')
+    .trim();
+  if (!rest) return true;
+  // Benign self-purpose trailing phrase (no action requested of Neo) counts as pure open.
+  return /^(?:for\s+me|for\s+the\s+user|please|now|right\s+now|app|application|page|website|so\s+(?:the\s+user|i)\s+can\s+(?:check|view|look\s+at|use|see)\b[^.!?]*|i\s+want\s+to\s+(?:check|view|look\s+at|use|see)\b[^.!?]*|\u4e00\u4e0b|\u5427|\u5e94\u7528|\u7f51\u9875)$/i.test(rest);
+}
 
 function delegateMatchesEarlyRecord(
   record: EarlyFirstStepRecord,
@@ -488,6 +545,9 @@ export function reconcileFinalDelegateWithEarlyStep(
   if (record.retracted && record.suppressFinalDelegate) {
     return { decision: 'blocked_retracted', speech: 'I stopped there.' };
   }
+  if (record.retracted) {
+    return { decision: 'proceed' };
+  }
   if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {
     return { decision: 'proceed' };
   }
@@ -502,8 +562,8 @@ export function reconcileFinalDelegateWithEarlyStep(
     };
   }
 
-  const hasFollowOnWork = FOLLOW_ON_ACTION_PATTERN.test(input.prompt);
-  if (!hasFollowOnWork) {
+  const pureSameOpen = isPureSameOpenPrompt(record, input.prompt);
+  if (pureSameOpen) {
     if (record.status === 'completed') {
       return {
         decision: 'deduplicated_completed',

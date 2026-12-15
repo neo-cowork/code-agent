@@ -50,7 +50,7 @@ import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
 import { appendVoiceTranscript, buildVoiceTranscriptBlock, type VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 export type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
-import { abortEarlyFirstStepsOnEndCall, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
+import { abortEarlyFirstStepsOnEndCall, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
 
 const logger = createLogger('VoiceCoordinator');
 
@@ -60,6 +60,10 @@ let ledger: LedgerState | null = null;
 
 export function noteVoiceUtteranceStarted(utteranceId: string): void {
   if (ledger) noteEarlyUtteranceStarted(ledger, utteranceId);
+}
+
+export function hasLiveNonEarlyVoiceWork(): boolean {
+  return ledger ? hasLiveNonEarlyWork(ledger) : false;
 }
 
 export function noteVoiceSpeechStopped(at = Date.now(), utteranceId?: string): void {

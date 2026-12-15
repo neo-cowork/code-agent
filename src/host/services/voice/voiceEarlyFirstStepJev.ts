@@ -63,7 +63,7 @@ const EN_ALT_APP_PATTERN =
   /\b(?:open|launch|start)\s+(?:the\s+)?[A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?\s+\bor\b\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|$))/gi;
 
 const ZH_OPEN_APP_PATTERN =
-  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
+  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97\u4e00\u4e0b|\u8ba1\u7b97\u4e00\u4e0b|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
 
 const ZH_ALT_APP_PATTERN =
   /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f)\s*[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,16}?(?:\u6216\u8005|\u8fd8\u662f)\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,20}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|$))/g;
@@ -86,6 +86,9 @@ const REPLACEMENT_PATTERNS: readonly RegExp[] = [
   /(?:\u6539\u6253\u5f00|\u6362\u6210\u6253\u5f00|\u6539\u6210\u6253\u5f00|\u4e0d\u662f.*(?:\u6253\u5f00|\u5f00))/,
 ];
 
+const RETRACTION_CUE_GLOBAL =
+  /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|don['’]?t\s+open|do\s+not\s+open|hold\s+on[\s,]+stop|instead|rather|no[\s,]+(?=open|launch|go\s+to)|actually[\s,]+(?=open|launch|go\s+to))\b|(?:\u7b97\u4e86|\u5148\u505c\u4e0b|\u522b\u5f00\u4e86|\u522b\u6253\u5f00|\u4e0d\u8981\u6253\u5f00|\u53d6\u6d88\u6253\u5f00|\u4e0d\u7528\u6253\u5f00|\u6539\u6253\u5f00|\u6362\u6210\u6253\u5f00|\u6539\u6210\u6253\u5f00)/gi;
+
 function stripTrailingPunctuation(value: string): string {
   return value.replace(/[.,!?;:)\]]+$/, '').trim();
 }
@@ -93,6 +96,17 @@ function stripTrailingPunctuation(value: string): string {
 export function detectEarlyFirstStepRetraction(text: string): EarlyFirstStepRetractionKind | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
+
+  const cueMatches = [...trimmed.matchAll(RETRACTION_CUE_GLOBAL)];
+  if (cueMatches.length > 0) {
+    const lastCue = cueMatches[cueMatches.length - 1];
+    const cueStart = lastCue.index ?? 0;
+    const afterCue = trimmed.slice(cueStart + lastCue[0].length).trim();
+    if (afterCue && extractEarlyFirstStepCandidates(afterCue).length > 0) {
+      return 'replace';
+    }
+  }
+
   if (REPLACEMENT_PATTERNS.some((pattern) => pattern.test(trimmed))) {
     const candidates = extractEarlyFirstStepCandidates(trimmed);
     if (candidates.length > 0) return 'replace';

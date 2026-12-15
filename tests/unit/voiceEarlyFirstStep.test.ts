@@ -32,6 +32,8 @@ const harness = vi.hoisted(() => ({
   jevCalls: [] as Array<{ state: Record<string, unknown>; questions: Record<string, JevQuestionSpec> }>,
   jevResponder: null as null | ((state: Record<string, unknown>, questions: Record<string, JevQuestionSpec>) => Promise<JevAnswers>),
   speakerVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
+  speakerPostStopVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
+  speakerTrackerEnabled: true,
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
   backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<PermissionAskResult>; getWorkingDirectory: () => string } }>(),
   lastOnEvent: null as null | ((event: VoiceEvent) => void),
@@ -270,13 +272,18 @@ vi.mock('../../src/host/services/voice/voiceprintService', async (importOriginal
       withholdContinuity: false,
       activate: () => undefined,
       initialState: () => ({
-        tracker: {
-          feedAudio: vi.fn(),
-          onSpeechStarted: vi.fn(),
-          onSpeechStopped: vi.fn(async () => undefined),
-          admitCandidate: vi.fn(),
-          verdictFor: (candidateId: string) => harness.speakerVerdicts.get(candidateId) ?? 'match',
-        },
+        tracker: harness.speakerTrackerEnabled
+          ? {
+              feedAudio: vi.fn(),
+              onSpeechStarted: vi.fn(),
+              onSpeechStopped: vi.fn(async (candidateId: string) => {
+                const next = harness.speakerPostStopVerdicts.get(candidateId);
+                if (next) harness.speakerVerdicts.set(candidateId, next);
+              }),
+              admitCandidate: vi.fn(),
+              verdictFor: (candidateId: string) => harness.speakerVerdicts.get(candidateId) ?? 'match',
+            }
+          : null,
         ownerConfirmed: true,
         heldContinuity: null,
       }),
@@ -461,6 +468,8 @@ describe('Voice early first-step open (production path)', () => {
     harness.legacyComputerRegistered = true;
     harness.browserActionRegistered = true;
     harness.speakerVerdicts.clear();
+    harness.speakerPostStopVerdicts.clear();
+    harness.speakerTrackerEnabled = true;
     harness.backgroundRuns.clear();
     harness.startBackgroundTask.mockClear();
     harness.upstreamRespond.mockClear();
@@ -1025,5 +1034,227 @@ describe('Voice early first-step open (production path)', () => {
     expect(rejectedClick.metadata?.code).toBe('EARLY_FIRST_STEP_ACTION_NOT_PERMITTED');
     expect(rejectedClick.metadata?.executionStarted).toBe(false);
     expect(harness.toolCalls).toHaveLength(1);
+  });
+
+  it('defers early open on a granted target under realistic unknown-to-mismatch speaker timing', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    // Realistic voiceprint timing: verdict is 'unknown' while speaking, and only becomes
+    // 'mismatch' after speech.stopped runs the embedding check.
+    harness.speakerVerdicts.set('utt-unknown-mismatch', 'unknown');
+    harness.speakerPostStopVerdicts.set('utt-unknown-mismatch', 'mismatch');
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-unknown-mismatch' });
+    vi.advanceTimersByTime(300);
+    onEvent({
+      type: 'user.transcript',
+      text: 'Open Calculator',
+      done: false,
+      candidateId: 'utt-unknown-mismatch',
+      itemId: 'turn-unknown-mismatch',
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+
+    // Unknown speaker MUST defer to full turn even when Calculator already has a live session grant.
+    expect(harness.jevCalls).toHaveLength(0);
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // Speech stops -> tracker computes 'mismatch'; still zero early opens.
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-unknown-mismatch', durationMs: 420 });
+    await flushMicrotasks();
+    expect(harness.speakerVerdicts.get('utt-unknown-mismatch')).toBe('mismatch');
+    expect(harness.toolCalls).toHaveLength(0);
+    expect(firstActionSpans()).toHaveLength(0);
+  });
+
+  it('invalidates a delayed positive verdict across an ambiguous update and cancels pending approval on cue-less rewrite even with late approval', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    // 1) Delayed positive answer across "Open Calculator" -> "Open Calculator or Notes".
+    let resolveDelayedJudge!: (answers: JevAnswers) => void;
+    harness.jevResponder = () => new Promise<JevAnswers>((resolve) => { resolveDelayedJudge = resolve; });
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-ambig-race' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-ambig-race' });
+    await flushMicrotasks();
+    expect(harness.jevCalls).toHaveLength(1);
+
+    // Later partial introduces ambiguity while retaining "Calculator".
+    onEvent({ type: 'user.transcript', text: 'Open Calculator or Notes', done: false, candidateId: 'utt-ambig-race' });
+    await flushMicrotasks();
+
+    // Stale positive answer for Calculator arrives -> MUST be invalidated (zero opens).
+    resolveDelayedJudge({
+      early_first_step_kind: { choice: 'open_app', confidence: 0.96 },
+      early_first_step_target: { choice: 'app_1', confidence: 0.96 },
+      early_first_step_confident: { noul: 0.95 },
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // 2) Pending approval on "Open Calendar" directly rewritten to "Open Notes" (no cue words),
+    //    followed by a LATE approval delivery -> MUST execute zero obsolete opens!
+    harness.jevResponder = null;
+    harness.permissionBehavior = 'pending';
+    onEvent({ type: 'speech.started', candidateId: 'utt-rewrite-pending' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-rewrite-pending' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(1);
+    const pendingResolversBefore = [...harness.pendingPermissionResolvers];
+    expect(pendingResolversBefore).toHaveLength(1);
+
+    // Direct target rewrite with NO cue words ("Open Notes").
+    onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId: 'utt-rewrite-pending' });
+    await flushMicrotasks();
+
+    // Deliver a LATE positive approval to the superseded resolver.
+    for (const resolve of pendingResolversBefore) {
+      resolve({ approved: true, approvalSource: 'user' });
+    }
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+
+    expect(harness.toolCalls).toEqual([]);
+  });
+
+  it('binds delayed final delegates via onToolCall to originating utterance A after utterance B starts and still allows independent B open', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent, onToolCall } = await startCall();
+
+    // Utterance A opens Calculator early and finalizes.
+    onEvent({ type: 'speech.started', candidateId: 'utt-orig-A' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-orig-A', itemId: 'turn-orig-A' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-orig-A', durationMs: 300 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: true, candidateId: 'utt-orig-A', itemId: 'turn-orig-A' });
+    await flushMicrotasks();
+
+    // Utterance B starts BEFORE A's delayed final delegate arrives via onToolCall!
+    onEvent({ type: 'speech.started', candidateId: 'utt-next-B' });
+    await flushMicrotasks();
+
+    const delayedA = await onToolCall({
+      callId: 'call-delayed-A',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Open Calculator',
+        short_name: '打开计算',
+        lane_key: 'calc-a',
+        submission_key: 'sub-a',
+        prompt: 'Open Calculator',
+      }),
+      origin: 'function_call',
+    });
+    expect(delayedA).toContain('Calculator is already open.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+    expect(harness.toolCalls).toHaveLength(1);
+
+    // Independent utterance B can still open Calculator!
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-next-B', itemId: 'turn-next-B' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-next-B', durationMs: 300 });
+    expect(harness.toolCalls).toHaveLength(2);
+
+    // Retracted utterance C: delayed delegate via onToolCall after utterance D starts stays blocked!
+    onEvent({ type: 'speech.started', candidateId: 'utt-retract-C' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-retract-C', itemId: 'turn-retract-C' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop', done: false, candidateId: 'utt-retract-C', itemId: 'turn-retract-C' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-retract-C', durationMs: 400 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop.', done: true, candidateId: 'utt-retract-C', itemId: 'turn-retract-C' });
+    await flushMicrotasks();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-next-D' });
+    const delayedC = await onToolCall({
+      callId: 'call-delayed-C',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Follow-on C',
+        short_name: '后续任务',
+        lane_key: 'calc-c',
+        submission_key: 'sub-c',
+        prompt: 'Open Calculator and check 18% tax',
+      }),
+      origin: 'function_call',
+    });
+    expect(delayedC).toBe('I stopped there.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('preserves follow-on work after early open, treats retraction-with-new-target as replace, and cancels all pending early opens on stop', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    mintAppGrantSession(SESSION_ID, { name: 'Notes' }, EPOCH);
+    const { onEvent, onToolCall } = await startCall();
+
+    // 1) Follow-on work after early open ("打开计算器算一下 18% 的税") MUST NOT be dropped!
+    onEvent({ type: 'speech.started', candidateId: 'utt-followon' });
+    onEvent({ type: 'user.transcript', text: '打开计算器', done: false, candidateId: 'utt-followon' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-followon', durationMs: 500 });
+    onEvent({ type: 'user.transcript', text: '打开计算器算一下 18% 的税', done: true, candidateId: 'utt-followon' });
+    await flushMicrotasks();
+
+    await onToolCall({
+      callId: 'call-followon',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: '计算税额',
+        short_name: '计算税额',
+        lane_key: 'tax',
+        submission_key: 'sub-tax',
+        prompt: '打开计算器算一下 18% 的税',
+      }),
+      origin: 'function_call',
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+
+    // 2) "never mind, open Chrome" / "算了，打开计算器" is a REPLACE (not a full stop).
+    harness.upstreamRespond.mockClear();
+    onEvent({ type: 'speech.started', candidateId: 'utt-replace-cue' });
+    onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId: 'utt-replace-cue' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'user.transcript', text: 'Open Notes, never mind, open Chrome', done: false, candidateId: 'utt-replace-cue' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-replace-cue', durationMs: 500 });
+    onEvent({ type: 'user.transcript', text: 'Open Notes, never mind, open Chrome', done: true, candidateId: 'utt-replace-cue' });
+    await flushMicrotasks();
+    expect(harness.upstreamRespond).toHaveBeenCalled();
+
+    // 3) Two concurrent pending early opens -> stop cancels BOTH (even with late approvals).
+    harness.permissionBehavior = 'pending';
+    onEvent({ type: 'speech.started', candidateId: 'utt-pend-1' });
+    onEvent({ type: 'user.transcript', text: 'Open Safari', done: false, candidateId: 'utt-pend-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.started', candidateId: 'utt-pend-2' });
+    onEvent({ type: 'user.transcript', text: 'Open Preview', done: false, candidateId: 'utt-pend-2' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    const pendingBoth = [...harness.pendingPermissionResolvers];
+    expect(pendingBoth.length).toBeGreaterThanOrEqual(2);
+
+    const opensBeforeStop = harness.toolCalls.length;
+    onEvent({ type: 'speech.started', candidateId: 'utt-stop-all' });
+    onEvent({ type: 'user.transcript', text: 'Actually, stop', done: true, candidateId: 'utt-stop-all' });
+    await flushMicrotasks();
+
+    for (const resolve of pendingBoth) {
+      resolve({ approved: true, approvalSource: 'user' });
+    }
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(harness.toolCalls.length).toBe(opensBeforeStop);
   });
 });

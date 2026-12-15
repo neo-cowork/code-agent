@@ -40,8 +40,12 @@ export interface VoiceInterruptCandidate {
   earlyOpenJudging?: boolean;
   /** Bounded early first step was dispatched for this utterance. */
   earlyOpenDispatched?: boolean;
+  /** Canonical action key of the dispatched early first step (used to detect direct target rewrites). */
+  earlyOpenActionKey?: string;
   /** Utterance retracted or replaced its early first step. */
   earlyOpenRetracted?: boolean;
+  /** Retraction mode for this utterance: pure stop suppresses follow-on response; replace allows new target. */
+  earlyOpenRetractionMode?: 'stop' | 'replace';
   /** Last partial text evaluated by the early first-step judge. */
   earlyOpenLastEvaluatedText?: string;
   falseInterruptionTimer?: NodeJS.Timeout;
