@@ -319,7 +319,7 @@ describe('user-only endpoint routing for checkpoint writer and compaction summar
     expect(written).toContain('`--budget 3000`');
   });
 
-  it('1b: compactModelSummarizeWithMetadata falls back from factory moonshot to user xiaomi endpoint with compact_model_missing_api_key', async () => {
+  it('1b: compactModelSummarizeWithMetadata selects user xiaomi endpoint directly without cross-provider fallback', async () => {
     h.replyText = 'Summary: 3-day Hangzhou family trip drafted with budget and museum schedule.';
 
     const result = await compactModelSummarizeWithMetadata(
@@ -337,7 +337,7 @@ describe('user-only endpoint routing for checkpoint writer and compaction summar
     );
     expect(result.metadata.provider).toBe('xiaomi');
     expect(result.metadata.useMainModel).toBe(true);
-    expect(result.metadata.fallbackReason).toBe('compact_model_missing_api_key');
+    expect(result.metadata.fallbackReason).toBeUndefined();
     expect(capturedUrls).toEqual(['https://user-endpoint.example/v1/chat/completions']);
     for (const url of capturedUrls) {
       expect(new URL(url).host).toBe('user-endpoint.example');

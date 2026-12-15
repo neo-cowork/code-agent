@@ -77,7 +77,7 @@ describe('GPT-6 Sol catalogue entries', () => {
       cacheWrite: 2.5,
       longContext: { thresholdPromptTokens: 272000, inputMultiplier: 2, outputMultiplier: 1.5, cacheMultiplier: 2 },
     });
-    expect(PRICING_TABLE_VERSION).toBe(3);
+    expect(PRICING_TABLE_VERSION).toBe(4);
   });
 
   it('switches both Sol ids onto the responses protocol while gpt-5.5 stays chat-completions', () => {
