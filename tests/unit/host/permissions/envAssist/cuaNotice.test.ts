@@ -1,14 +1,22 @@
-// Evidence class: hermetic-protocol (fake MCP session + fake bridges). A headless run cannot trigger real TCC.
+// Evidence class: hermetic-protocol (fake MCP session, real helper bridge with native boundaries mocked). A headless run cannot trigger real TCC.
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { envAssistZh } from '../../../../../src/renderer/i18n/envAssist';
+import { createCuaHelperGrantBridge } from '../../../../../src/host/permissions/envAssist/grants/cuaHelperGrantBridge';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message, ToolResult } from '../../../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../../../src/shared/contract/envAssist';
 
 const mocks = vi.hoisted(() => ({
+  stat: vi.fn(), execFile: vi.fn(), info: vi.fn(),
+  app: '/opt/Agent Neo Computer Use Dev.app',
   messages: [] as Message[],
   structured: { accessibility: true, screen_recording: false, screen_recording_capturable: false, direct_capture_status: 'unknown', source: 'helper' } as Record<string, unknown>,
   calls: [] as Array<{ server: string; tool: string; args: Record<string, unknown> }>,
   status: 'connected',
 }));
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: mocks.execFile }));
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), stat: mocks.stat }));
 vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
     getMessages: async () => mocks.messages,
@@ -21,11 +29,14 @@ vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
 }));
 vi.mock('../../../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true, openEnvSettings: vi.fn() }));
 vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) => ({
-  ...await importOriginal<object>(), createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
+  ...await importOriginal<object>(), createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: mocks.info, error: vi.fn() }),
 }));
 vi.mock('../../../../../src/host/mcp/mcpClient', () => ({
   getMCPClient: () => ({
-    getServerState: () => ({ status: mocks.status }),
+    getServerState: () => ({
+      status: mocks.status,
+      config: { name: 'cua-driver', command: mocks.app + '/Contents/Resources/agent-neo-computer-use-mcp.sh', enabled: true },
+    }),
     callTool: async (_id: string, server: string, tool: string, args: Record<string, unknown>): Promise<ToolResult> => {
       mocks.calls.push({ server, tool, args });
       return { toolCallId: _id, success: true, output: 'ok', metadata: { mcpStructuredContent: mocks.structured } };
@@ -175,5 +186,95 @@ describe('② act on a cua notice uses the helper bridge only', () => {
     expect(helperGrant).toHaveBeenCalledTimes(firstGrants + 1);
     expect(open.mock.calls).toEqual([[pane], [pane]]);
     expect(shell).toEqual({ passive: 0, prompting: 0 });
+  });
+});
+
+describe.each([
+  { pane: 'screenCapture', target: 'helperScreen', label: '允许查看屏幕', denial: 'Screen Recording permission not granted' },
+  { pane: 'accessibility', target: 'helperComputer', label: '允许操作电脑', denial: 'Accessibility permission not granted' },
+] as const)('real helper bridge $pane', ({ pane, target, label, denial }) => {
+  it.each([
+    { live: false, available: true, status: 'checked' },
+    { live: true, available: true, status: 'opened' },
+    { live: true, available: false, status: 'not_available' },
+  ] as const)('live=$live settings=$available -> $status', async ({ live, available, status }) => {
+    const user = '看一下我屏幕上现在开着哪些窗口';
+    const bundle = 'com.agentneo.computeruse.dev';
+    const run = [pane, live, available].join('-');
+    const tool = 'get_window_state';
+    const name = 'mcp__cua-driver__get_window_state';
+    const grant = () => { mocks.structured = { accessibility: true, screen_recording: true }; };
+    mocks.structured = { accessibility: pane !== 'accessibility', screen_recording: pane !== 'screenCapture' };
+    const client = {
+      callTool: async () => {
+        const ok = mocks.structured.accessibility && mocks.structured.screen_recording;
+        return { isError: !ok, content: [{ type: 'text', text: ok ? 'Finder' : denial }] };
+      },
+    };
+    const registry = new MCPToolRegistry();
+    const request = async () => {
+      const result = await registry.callExternalTool('call-1', 'cua-driver', tool, {}, client as never);
+      return ensureFailedToolResultError(name, result) as ToolResult;
+    };
+    const result = await request();
+    expect(result.success).toBe(false);
+    const notices = await publish(name, result, run);
+    expect(notices).toHaveLength(1);
+    const [notice] = notices;
+    expect(notice).toMatchObject({
+      phase: 'needs_user', target: { id: target },
+      action: { kind: 'request_grant', labelKey: `env.allow.${target}`, payload: { pane } },
+    });
+    expect(envAssistZh.allow[target]).toBe(label);
+    expect(result.error).toContain('In one short sentence');
+    if (!live) process.stdout.write('[3a] ' + JSON.stringify({ user, pane, cards: notices.length, label, action: notice.action, error: result.error }) + '\n');
+
+    mocks.stat.mockReset();
+    if (live) mocks.stat.mockResolvedValue({ isSocket: () => true });
+    else mocks.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    mocks.execFile.mockReset().mockImplementation((file: string, _args: string[], callback: (err: null, output: string) => void) => {
+      if (!live && file === '/usr/bin/open') grant();
+      callback(null, file === '/usr/libexec/PlistBuddy' ? bundle : '');
+    });
+    let handler: HandlerFn | undefined;
+    vi.spyOn(ipcHost, 'handle').mockImplementation((_channel, fn) => { handler = fn; });
+    const open = vi.fn(async () => true);
+    registerEnvAssistHandlers({
+      available: () => available, open, cuaHelperGrantBridge: createCuaHelperGrantBridge(),
+      findNotice: async (id) => mocks.messages.find((m) => m.id === `env-assist:${id}`)?.metadata?.envAssist,
+    });
+    const act = async (expected: string) => {
+      mocks.info.mockClear();
+      const response = await handler!({} as never, { action: 'act', payload: {
+        noticeId: notice.id, actionKind: 'request_grant', payload: { pane },
+      } });
+      expect(response).toMatchObject({ data: { status: expected } });
+      const logs = mocks.info.mock.calls.filter(([message]) => message === 'Env-assist act settled');
+      const route = !live && expected === 'rejected' ? 'rejected_input' : 'helper';
+      const outcome = expected === 'rejected' ? null : live ? 'denied' : 'granted';
+      expect(logs).toEqual([['Env-assist act settled', expect.objectContaining({
+        noticeId: notice.id, pane, status: expected, route, outcome,
+      })]]);
+      process.stdout.write('[3e] ' + JSON.stringify({ count: logs.length, record: logs[0] }) + '\n');
+    };
+    await act(status);
+    await act('rejected');
+    const launches = mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/open').map(([, args]) => args);
+    expect(launches).toEqual(live ? [] : [[
+      '-g', mocks.app, '--args', 'serve', '--socket', path.join(process.env.TMPDIR || tmpdir(), bundle, 'cua-driver.sock'),
+      '--host-bundle-id', bundle,
+    ]]);
+    expect(mocks.stat).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls).toEqual(live && available ? [[pane]] : []);
+    process.stdout.write((live ? '[3c] ' : '[3b] ') + JSON.stringify({ pane, live, available, launches, settings: open.mock.calls, status, duplicate: 'rejected' }) + '\n');
+
+    grant();
+    const replay = await request();
+    expect(replay.success).toBe(true);
+    expect(replay.output).toContain('Finder');
+    const again = await publish(name, replay, run + '-retry');
+    expect(again).toHaveLength(0);
+    expect(mocks.messages).toHaveLength(1);
+    process.stdout.write('[3d] ' + JSON.stringify({ pane, tool, success: replay.success, output: replay.output, notices: again.length }) + '\n');
   });
 });
