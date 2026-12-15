@@ -12,6 +12,7 @@ import {
   normalizeProviderId,
   resolveContextWindow,
   resolveRetiredModelMigration,
+  type ModelPricingEntry,
 } from '../../shared/constants';
 import type { ModelCapability, ModelInfo, ModelProviderProtocol } from '../../shared/contract';
 import { inferModelCapabilities, isPureGenerationModel } from '../../shared/modelRuntime';
@@ -32,9 +33,11 @@ const CACHE_SCHEMA_VERSION = 1;
 const MAX_BACKOFF_EXPONENT = 10;
 
 const NON_CHAT_MODEL_ID_PATTERN =
-  /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|(?:^|[/\s_-])(bge|asr|transcribe|transcription)(?:[/\s_.-]|$)/i;
+  /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
 
 const inFlightRequests = new Map<string, Promise<DiscoverModelsResult>>();
+const latestSuccessSeq = new Map<string, number>();
+let nextRequestSeq = 0;
 
 interface LiveCatalogCacheEntry {
   stamp: string;
@@ -191,6 +194,14 @@ function sanitizeError(
   };
 }
 
+function clonePricing(entry: ModelPricingEntry | undefined): ModelPricingEntry | null {
+  if (!entry) return null;
+  return {
+    ...entry,
+    ...(entry.longContext ? { longContext: { ...entry.longContext } } : {}),
+  };
+}
+
 function isNonChatModel(modelId: string, capabilities?: ModelCapability[]): boolean {
   if (NON_CHAT_MODEL_ID_PATTERN.test(modelId)) {
     return true;
@@ -226,7 +237,7 @@ function filterAndEnrichLiveModels(
       continue;
     }
 
-    const pricing = getCuratedModelPricing(provider, model.id) ?? null;
+    const pricing = clonePricing(getCuratedModelPricing(provider, model.id));
 
     if (catalogModel) {
       const resolvedCtx = resolveContextWindow(model.id);
@@ -283,7 +294,7 @@ function buildBuiltinCatalogModels(provider: string): DiscoveredProviderModel[] 
       supportsTool: model.supportsTool,
       supportsVision: model.supportsVision,
       supportsStreaming: model.supportsStreaming,
-      pricing: getCuratedModelPricing(normalizedProvider, model.id) ?? null,
+      pricing: clonePricing(getCuratedModelPricing(normalizedProvider, model.id)),
     });
   }
   return models;
@@ -316,8 +327,10 @@ async function fetchAndUpdateLiveCatalog(
   apiKey: string,
   cacheKey: string,
   stamp: string,
+  flightKey: string,
   fetchOnce: () => Promise<DiscoverModelsResult>,
 ): Promise<DiscoverModelsResult> {
+  const requestSeq = ++nextRequestSeq;
   const requestStartedAt = Date.now();
   const liveResult = await fetchOnce();
   const afterFetchNow = Date.now();
@@ -325,22 +338,25 @@ async function fetchAndUpdateLiveCatalog(
   const { store: latestStore } = readDiskStore();
   const rawLatest = latestStore.entries[cacheKey];
   const latestEntry = rawLatest?.stamp === stamp ? rawLatest : undefined;
+  const supersededByNewerSuccess = Boolean(
+    latestEntry
+    && latestEntry.fetchedAt > 0
+    && (
+      (latestSuccessSeq.get(flightKey) ?? 0) > requestSeq
+      || latestEntry.fetchedAt > requestStartedAt
+    ),
+  );
+
+  if (supersededByNewerSuccess && latestEntry) {
+    return {
+      success: true,
+      models: latestEntry.models,
+      latencyMs: liveResult.latencyMs,
+      source: 'cache',
+    };
+  }
 
   if (!liveResult.success) {
-    // Do not let a slower failing request clobber a newer successful list for this stamp
-    if (
-      latestEntry
-      && latestEntry.fetchedAt >= requestStartedAt
-      && latestEntry.models.length > 0
-    ) {
-      return {
-        success: true,
-        models: latestEntry.models,
-        latencyMs: liveResult.latencyMs,
-        source: 'cache',
-      };
-    }
-
     const nextFailureCount = (latestEntry?.failureCount ?? 0) + 1;
     const holdUntil = afterFetchNow + computeBackoffHoldMs(nextFailureCount);
     const sanitizedError = sanitizeError(liveResult.error, apiKey);
@@ -379,32 +395,23 @@ async function fetchAndUpdateLiveCatalog(
     };
   }
 
-  if (
-    latestEntry
-    && latestEntry.fetchedAt > afterFetchNow
-    && latestEntry.models.length > 0
-  ) {
-    return {
-      success: true,
-      models: latestEntry.models,
-      latencyMs: liveResult.latencyMs,
-      source: 'cache',
-    };
-  }
-
   const liveModels = filterAndEnrichLiveModels(payload.provider, liveResult.models);
   const existingModels = latestEntry && latestEntry.models.length > 0 ? latestEntry.models : undefined;
   const isShorterListing =
     existingModels !== undefined
     && (liveModels.length === 0 || liveModels.length < existingModels.length);
+  const isInitialEmptyListing = existingModels === undefined && liveModels.length === 0;
   const isAtOrAfterRecheck = Boolean(
     latestEntry && latestEntry.recheckAt > 0 && afterFetchNow >= latestEntry.recheckAt,
   );
 
   const shouldHoldUnion = isShorterListing && !isAtOrAfterRecheck && existingModels !== undefined;
+  const shouldScheduleRecheck = shouldHoldUnion || (isInitialEmptyListing && !isAtOrAfterRecheck);
   const finalModels = shouldHoldUnion ? mergeModelUnion(existingModels, liveModels) : liveModels;
-  const nextRecheckAt = shouldHoldUnion
-    ? afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS
+  const nextRecheckAt = shouldScheduleRecheck
+    ? (latestEntry && latestEntry.recheckAt > afterFetchNow
+      ? latestEntry.recheckAt
+      : afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS)
     : 0;
 
   latestStore.entries[cacheKey] = {
@@ -416,6 +423,7 @@ async function fetchAndUpdateLiveCatalog(
     recheckAt: nextRecheckAt,
   };
   writeDiskStore(latestStore);
+  latestSuccessSeq.set(flightKey, requestSeq);
 
   return {
     success: true,
@@ -521,6 +529,7 @@ export async function discoverLiveModelCatalog(
     apiKey,
     cacheKey,
     stamp,
+    flightKey,
     fetchOnce,
   ).finally(() => {
     if (inFlightRequests.get(flightKey) === requestPromise) {

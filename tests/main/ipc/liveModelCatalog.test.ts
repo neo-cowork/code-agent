@@ -368,6 +368,9 @@ describe('live model catalog cache via handleDiscoverModels', () => {
           { id: 'qwen-image-max' },
           { id: 'cogview-3-flash' },
           { id: 'cogvideox-flash' },
+          { id: 'dall-e-3' },
+          { id: 'openai/dall-e-3' },
+          { id: 'black-forest-labs/FLUX.1-dev' },
           { id: 'qwen3-asr-flash-realtime' },
           { id: 'text-embedding-v4' },
           { id: 'bge-m3' },
@@ -400,6 +403,9 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(ids).not.toContain('qwen-image-max');
     expect(ids).not.toContain('cogview-3-flash');
     expect(ids).not.toContain('cogvideox-flash');
+    expect(ids).not.toContain('dall-e-3');
+    expect(ids).not.toContain('openai/dall-e-3');
+    expect(ids).not.toContain('black-forest-labs/FLUX.1-dev');
     expect(ids).not.toContain('qwen3-asr-flash-realtime');
     expect(ids).not.toContain('text-embedding-v4');
     expect(ids).not.toContain('bge-m3');
@@ -527,6 +533,42 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(after.stale).toBeUndefined();
     expect(after.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an older overlapping slow success from overwriting a newer forceRefresh list', async () => {
+    let resolveSlowStale!: (value: Response) => void;
+    const slowStalePromise = new Promise<Response>((resolve) => {
+      resolveSlowStale = resolve;
+    });
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => slowStalePromise)
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'mimo-v2.6-flash' }] }));
+
+    const basePayload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://overlap-success.test/v1',
+      apiKey: 'sk-overlap-success-key',
+      liveCatalog: true,
+    };
+
+    const slowReq = handleDiscoverModels(basePayload);
+    const fastFresh = await handleDiscoverModels({ ...basePayload, forceRefresh: true });
+    expect(fastFresh.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+
+    // Older slow response returns a larger list containing a retired model
+    resolveSlowStale(
+      Response.json({
+        data: [{ id: 'mimo-v2.6-flash' }, { id: 'mimo-retired-old' }],
+      }),
+    );
+    const slowResult = await slowReq;
+    expect(slowResult.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+
+    // Subsequent cached read must retain the newer list, not the stale slow response
+    const cached = await handleDiscoverModels(basePayload);
+    expect(cached.source).toBe('cache');
+    expect(cached.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
   });
 
   it('returns built-in catalog with zero fetches when no apiKey is resolvable', async () => {
