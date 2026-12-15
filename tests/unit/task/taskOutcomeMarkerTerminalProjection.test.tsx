@@ -591,8 +591,12 @@ describe('delegated empty final file receipt', () => {
   ].join('\n');
 
   const labelledRequest = '请生成相机商品展示图，文件名：camera-product-showcase.png。';
+  const literalRequest = '请生成相机商品展示图，文件名： 输出结果.png。';
   it.each([
     ['plan', cameraRequest],
+    ['wrapped literal', literalRequest],
+    ['wrapped literal truncated', literalRequest],
+    ['wrapped literal adjacent', '请生成相机商品展示图，文件名：输出结果.png。'],
     ['wrapped', cameraRequest],
     ['wrapped label', labelledRequest],
     ['wrapped save', '请生成相机商品展示图，保存为camera-product-showcase.png。'],
@@ -608,12 +612,14 @@ describe('delegated empty final file receipt', () => {
   ])('camera %s', async (scenario, request) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
     const timestamp = Date.now() - 100;
-    const name = 'camera-product-showcase.png';
-    const target = scenario === 'input only' ? 'camera-front.jpg' : scenario.includes('unrelated') ? 'draft.png' : name;
+    const name = scenario.startsWith('wrapped literal') ? '输出结果.png' : 'camera-product-showcase.png';
+    const target = scenario === 'input only' ? 'camera-front.jpg'
+      : scenario === 'wrapped literal truncated' ? '结果.png'
+        : scenario.includes('unrelated') ? 'draft.png' : name;
     const path = join(host.workspace, target);
     const absent = scenario === 'label absent';
     if (!absent) copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
-    const plan = scenario === 'wrapped explicit over plan' ? cameraPlan.replace(name, 'draft.png') : cameraPlan;
+    const plan = cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
       { id: 'request', role: 'user', content, timestamp },
@@ -664,12 +670,17 @@ describe('delegated empty final file receipt', () => {
     expect(projection.stored.outputRefs.map((ref) => ref.label)).toEqual(['actions.csv', 'owners.csv']);
   });
 
-  it.each(['source only', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+  const sourceRequests: Record<string, string> = {
+    'source only': '把 notes.csv 转成 meeting-actions.csv',
+    'existing export': 'Create a CSV deliverable from the meeting. The existing export is notes.csv and must not be modified.',
+    'source mention': '请生成周报，数据见 notes.csv',
+  };
+  it.each(['source only', 'existing export', 'source mention', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
     const name = 'meeting-actions.csv';
-    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : scenario === 'source only' ? 'notes.csv' : name);
+    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : sourceRequests[scenario] ? 'notes.csv' : name);
     const timestamp = Date.now() - 100;
-    const request = scenario === 'source only' ? '把 notes.csv 转成 meeting-actions.csv' : buildDelegatedTaskPrompt(
+    const request = sourceRequests[scenario] ?? buildDelegatedTaskPrompt(
       'Create a CSV deliverable. Output file to create: meeting-actions.csv',
       'Use delegate_task to turn 会议纪要.md into the CSV file meeting-actions.csv in the background. Include the three action items with owners and due dates. Let the task card present the finished file and leave the final background reply empty.',
     );

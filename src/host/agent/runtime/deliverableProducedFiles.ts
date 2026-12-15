@@ -186,10 +186,14 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
 // successful write to the input of "convert a.csv to b.csv" proves nothing.
 function outputNames(text: string, format: string): string[] {
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
-  // Leave separators outside the match so a verb immediately after a comma
-  // wins over the generic token boundary. Only a drive letter may carry a colon.
+  // Consume a label and its separators together. The next token is literal,
+  // even when its first characters also form a verb (文件名： 输出结果.png).
   const destination = '文件名为?|命名为|保存[为到至]?|存为|写入|生成|创建|转成|转换为|导出[为到至]?|输出[为到至]?';
-  const start = String.raw`(?:${destination}|^|(?<=[\s"'「：:(（、，,\x60]))`;
+  // Require the cue to introduce this name. An earlier instruction to create
+  // a report does not make a later mention of a source file a destination.
+  const chineseTarget = new RegExp(`(?:${destination})(?:一个|一份|一张)?(?:文件|图片|表格)?$`);
+  const englishTarget = /\b(?:write|produce|create|make|generate|save|export|named|output|destination|into|to|as)(?:\s+(?:a|an|the|new|csv|image|pdf|html|file|document|report|spreadsheet|workbook)){0,4}$/i;
+  const start = String.raw`(?:(?:${destination})[\s"'「：:\x60]*|^|(?<=[\s"'「：:(（、，,\x60]))`;
   const file = String.raw`((?:[a-z]:(?=[\\/]))?[^\s"'「」()（），、,：:\x60]+\.(?:${extensions[format] ?? format}))`;
   const names = new RegExp(String.raw`${start}${file}(?=$|[\s"'」,，。:：(（)）、\x60]|\.(?:\s|$))`, 'gi');
   const targets: string[] = [];
@@ -200,8 +204,7 @@ function outputNames(text: string, format: string): string[] {
     if (/^\s*(?:转成|转换为|导出为|\b(?:to|into)\b)/i.test(text.slice(match.index + match[0].length))) continue;
     if (!continuation) {
       if (/(?:\b(?:from|read|using|input|source|convert|turn)|读取|把|输入|来源|使用|用|(?:源|输入|参考)文件名为?)$/i.test(prefix)) continue;
-      const clause = prefix.split(/[。！？;；\n]/).pop() ?? '';
-      if (!/(?:文件名|命名为|转成|转换为|创建|生成|写入|导出|保存|存为|输出|\b(?:write|produce|create|make|generate|save|export|named|output|destination|into|to|as)\b)/i.test(clause)) continue;
+      if (!chineseTarget.test(prefix) && !englishTarget.test(prefix)) continue;
     }
     targets.push(match[1]);
     previousEnd = match.index + match[0].length;
