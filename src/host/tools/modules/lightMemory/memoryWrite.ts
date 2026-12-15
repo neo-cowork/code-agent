@@ -263,7 +263,7 @@ async function executeScopedWrite(
     };
   }
 
-  if (result.outcome === 'diverted-to-candidate' || result.outcome === 'skipped-known') {
+  if (result.outcome === 'diverted-to-candidate' || result.outcome === 'skipped-known' || result.outcome === 'skipped-closed') {
     const candidatePath = result.candidatePath ?? result.filePath;
     const artifact = await createFileArtifact(candidatePath, schema.name, ctx, {
       kind: 'text',
@@ -279,11 +279,14 @@ async function executeScopedWrite(
         description,
       },
     });
+    const output = result.outcome === 'diverted-to-candidate'
+      ? `Memory suggestion saved for review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active; conflicting update is pending review.`
+      : result.outcome === 'skipped-known'
+        ? `Memory suggestion already pending review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active.`
+        : `Memory update skipped: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active; this suggestion was already reviewed and remains closed.`;
     return {
       ok: true,
-      output: result.outcome === 'diverted-to-candidate'
-        ? `Memory suggestion saved for review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active; conflicting update is pending review.`
-        : `Memory suggestion already pending review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active.`,
+      output,
       meta: {
         action: 'write',
         outcome: result.outcome,

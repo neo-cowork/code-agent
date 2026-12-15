@@ -564,7 +564,8 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     if (!roleId || !filename) {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'roleId and filename are required' } };
     }
-    const existed = await deleteScopedMemory({ scope: 'role', roleId }, filename);
+    const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
+    const existed = await withScopedMemoryLock(entryId, () => deleteScopedMemory({ scope: 'role', roleId }, filename));
     return { success: true, data: { existed } };
   },
   updateMemory: async (_ctx, payload) => {

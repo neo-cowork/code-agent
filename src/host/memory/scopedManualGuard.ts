@@ -140,7 +140,7 @@ function parseProjectCandidateEntryId(entryId: string): { projectKey: string; fi
 function parseRoleCandidateEntryId(entryId: string): { roleId: string; filename: string } | null {
   if (!entryId.startsWith(ROLE_CANDIDATE_PREFIX)) return null;
   const rest = entryId.slice(ROLE_CANDIDATE_PREFIX.length);
-  const sep = rest.indexOf(':');
+  const sep = rest.lastIndexOf(':');
   if (sep <= 0) return null;
   const roleId = rest.slice(0, sep);
   const filename = rest.slice(sep + 1);
@@ -180,7 +180,8 @@ function stripLeadingHeaders(content: string): string {
   return body;
 }
 
-function parseScopedFile(raw: string): ParsedScopedFile {
+/** 只拆最外层 frontmatter 围栏，绝不剥离正文开头的次级 YAML 头（防手动兜底重写截断正文）。 */
+function parseOuterFrontmatterOnly(raw: string): ParsedScopedFile {
   const match = raw.match(/^\s*---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) return { frontmatterLines: [], fields: {}, body: raw.trim() };
   const lines = match[1].split(/\r?\n/);
@@ -192,8 +193,28 @@ function parseScopedFile(raw: string): ParsedScopedFile {
   return {
     frontmatterLines: lines,
     fields,
-    body: stripLeadingHeaders(raw.slice(match[0].length)).trim(),
+    body: raw.slice(match[0].length).replace(/^\r?\n/, '').trimEnd(),
   };
+}
+
+function parseScopedFile(raw: string): ParsedScopedFile {
+  const outer = parseOuterFrontmatterOnly(raw);
+  return {
+    frontmatterLines: outer.frontmatterLines,
+    fields: outer.fields,
+    body: stripLeadingHeaders(outer.body).trim(),
+  };
+}
+
+async function readOriginalStrict(filePath: string): Promise<string | null> {
+  try {
+    return await fs.readFile(filePath, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function computeBaseHash(raw: string): string {
@@ -335,7 +356,7 @@ export async function recordManualScopedMemorySave(params: {
     return params.afterRaw;
   } catch (error) {
     params.onJournalError?.(error);
-    const parsed = parseScopedFile(params.afterRaw);
+    const parsed = parseOuterFrontmatterOnly(params.afterRaw);
     if (hasManualFallbackMarker(parsed)) {
       return params.afterRaw;
     }
@@ -377,7 +398,8 @@ type GuardedScopedWriteOutcome =
   | 'written'
   | 'skipped-equivalent'
   | 'diverted-to-candidate'
-  | 'skipped-known';
+  | 'skipped-known'
+  | 'skipped-closed';
 
 interface GuardedScopedWriteInput {
   target: ScopedMemoryTarget;
@@ -406,7 +428,7 @@ export async function writeScopedMemoryWithGuard(input: GuardedScopedWriteInput)
   const targetFilePath = path.join(dirs.memoriesDir, filename);
 
   return withScopedMemoryLock(entryId, async () => {
-    const currentRaw = await readScopedMemory(input.target, filename);
+    const currentRaw = await readOriginalStrict(targetFilePath);
     const currentParsed = currentRaw !== null ? parseScopedFile(currentRaw) : null;
     const lookup = currentRaw !== null ? lookupLatestJournalActor(entryId) : ({ status: 'empty' } as const);
     const isManuallyProtected = currentRaw !== null && (
@@ -454,13 +476,25 @@ export async function writeScopedMemoryWithGuard(input: GuardedScopedWriteInput)
       } catch (error) {
         const err = error as NodeJS.ErrnoException;
         if (err.code === 'EEXIST') {
+          let existingStatus: MemoryEntryStatus;
+          try {
+            const existingRaw = await fs.readFile(candidatePath, 'utf-8');
+            existingStatus = normalizeStatus(parseOuterFrontmatterOnly(existingRaw).fields.status);
+          } catch {
+            existingStatus = 'rejected';
+          }
+          const outcome: GuardedScopedWriteOutcome = existingStatus === 'candidate'
+            ? 'skipped-known'
+            : 'skipped-closed';
           logger.info('Scoped manual write guard: candidate already exists', {
             entryId,
             candidateEntryId,
             actor: input.journal.actor,
+            existingStatus,
+            outcome,
           });
           return {
-            outcome: 'skipped-known',
+            outcome,
             entryId,
             filePath: targetFilePath,
             candidateEntryId,
@@ -646,7 +680,9 @@ export async function listProjectScopedCandidateEntries(): Promise<MemoryEntry[]
       try {
         const [raw, stat] = await Promise.all([fs.readFile(filePath, 'utf-8'), fs.stat(filePath)]);
         const entry = await projectCandidateFileToEntry(dir.name, filename, raw, stat.mtimeMs, workspacePath);
-        if (entry) entries.push(entry);
+        // Only surface pending candidates in Settings > Memory; rejected/archived files stay on disk
+        // solely for retry deduplication so rejected suggestions never linger as undeletable rows.
+        if (entry?.status === 'candidate') entries.push(entry);
       } catch (error) {
         logger.warn('Failed to read project memory candidate', {
           projectKey: dir.name,

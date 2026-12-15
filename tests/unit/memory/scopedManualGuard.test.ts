@@ -20,7 +20,35 @@ import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools
 const holder = vi.hoisted(() => ({
   database: null as unknown,
   quickTask: vi.fn(),
+  failNextReadMatch: null as string | null,
 }));
+
+vi.mock('node:fs/promises', async () => {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return {
+    ...actual,
+    readFile: ((filePath: Parameters<typeof actual.readFile>[0], options?: Parameters<typeof actual.readFile>[1]) => {
+      if (holder.failNextReadMatch && String(filePath).includes(holder.failNextReadMatch)) {
+        holder.failNextReadMatch = null;
+        return Promise.reject(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+      }
+      return actual.readFile(filePath, options as never);
+    }) as typeof actual.readFile,
+  };
+});
+vi.mock('fs/promises', async () => {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return {
+    ...actual,
+    readFile: ((filePath: Parameters<typeof actual.readFile>[0], options?: Parameters<typeof actual.readFile>[1]) => {
+      if (holder.failNextReadMatch && String(filePath).includes(holder.failNextReadMatch)) {
+        holder.failNextReadMatch = null;
+        return Promise.reject(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+      }
+      return actual.readFile(filePath, options as never);
+    }) as typeof actual.readFile,
+  };
+});
 
 vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/services/core/database/nativeLoader', async () => {
@@ -755,5 +783,192 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     );
     expect(mwProjAfterAppendFail.meta?.outcome).toBe('diverted-to-candidate');
     expect(await readScopedMemory({ scope: 'project', workspacePath: wsAppendFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    // Nested YAML-like block at start of body must survive manual_guard fallback rewrite intact
+    const nestedBody = '---\nnested: keep-me\n---\nClient preference: we meet on Wednesday every week.';
+    const nestedWs = path.join(dataDir, `ws-nested-yaml-${++seq}`);
+    await fs.mkdir(nestedWs, { recursive: true });
+    const nestedKey = getProjectKey(nestedWs);
+    const nestedEntryId = `project:${nestedKey}:${FILENAME}`;
+    await writeScopedMemory({ scope: 'project', workspacePath: nestedWs }, { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY });
+    const appendSpy2 = vi.spyOn(database, 'appendFileMemoryJournal').mockImplementation(() => {
+      throw new Error('journal append failed');
+    });
+    try {
+      await updateProjectScopedMemoryEntry({ entryId: nestedEntryId, title: NAME, summary: DESCRIPTION, content: nestedBody });
+    } finally {
+      appendSpy2.mockRestore();
+    }
+    const nestedOnDisk = await readScopedMemory({ scope: 'project', workspacePath: nestedWs }, FILENAME);
+    expect(nestedOnDisk).toContain('manual_guard: user_manual');
+    expect(nestedOnDisk).toContain('nested: keep-me');
+  });
+
+  it('aborts without overwriting Wednesday when original read fails with EIO in both scopes and callers', async () => {
+    const roleId = `eio-role-${++seq}`;
+    const workspacePath = path.join(dataDir, `eio-ws-${seq}`);
+    await ensureRoleAssetDirs(roleId);
+    await fs.mkdir(workspacePath, { recursive: true });
+
+    const roleEntryId = await manualEditRoleMemory(roleId, WEDNESDAY_BODY);
+    const projectKey = getProjectKey(workspacePath);
+    const projectEntryId = `project:${projectKey}:${FILENAME}`;
+    await writeScopedMemory({ scope: 'project', workspacePath }, { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY });
+    await updateProjectScopedMemoryEntry({ entryId: projectEntryId, title: NAME, summary: DESCRIPTION, content: WEDNESDAY_BODY });
+
+    const roleJournalBefore = database.listMemoryJournal({ entryId: roleEntryId }).length;
+    const projJournalBefore = database.listMemoryJournal({ entryId: projectEntryId }).length;
+
+    const roleOriginalSuffix = path.join(roleId, 'memories', FILENAME);
+    const projOriginalSuffix = path.join(projectKey, 'memory', 'memories', FILENAME);
+
+    const handler = await memoryWriteModule.createHandler();
+    const ctxBase: ToolContext = {
+      sessionId: makeSession(false),
+      workingDir: workspacePath,
+      subagent: { agentRole: roleId },
+      abortSignal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: () => undefined,
+    };
+
+    // 1. MemoryWriteHandler role EIO
+    holder.failNextReadMatch = roleOriginalSuffix;
+    try {
+      const res = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, ctxBase, ALLOW);
+      expect(res.ok).toBe(false);
+      expect(res.code).toBe('FS_ERROR');
+    } finally {
+      holder.failNextReadMatch = null;
+    }
+    expect(await readScopedMemory({ scope: 'role', roleId }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(database.listMemoryJournal({ entryId: roleEntryId })).toHaveLength(roleJournalBefore);
+
+    // 2. MemoryWriteHandler project EIO
+    holder.failNextReadMatch = projOriginalSuffix;
+    try {
+      const res = await handler.execute({ action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, { ...ctxBase, subagent: undefined }, ALLOW);
+      expect(res.ok).toBe(false);
+      expect(res.code).toBe('FS_ERROR');
+    } finally {
+      holder.failNextReadMatch = null;
+    }
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(database.listMemoryJournal({ entryId: projectEntryId })).toHaveLength(projJournalBefore);
+
+    // 3. runRoleWriteBack role EIO
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    holder.failNextReadMatch = roleOriginalSuffix;
+    try {
+      const wb = await runRoleWriteBack({ roleId, taskPrompt: 'Role EIO', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+      expect(wb.written).toBe(0);
+    } finally {
+      holder.failNextReadMatch = null;
+    }
+    expect(await readScopedMemory({ scope: 'role', roleId }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(database.listMemoryJournal({ entryId: roleEntryId })).toHaveLength(roleJournalBefore);
+
+    // 4. runRoleWriteBack project EIO
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    holder.failNextReadMatch = projOriginalSuffix;
+    try {
+      const wb = await runRoleWriteBack({ roleId, workspacePath, taskPrompt: 'Project EIO', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+      expect(wb.written).toBe(0);
+    } finally {
+      holder.failNextReadMatch = null;
+    }
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(database.listMemoryJournal({ entryId: projectEntryId })).toHaveLength(projJournalBefore);
+  });
+
+  it('distinguishes still-pending retries from rejected closed retries across tool output, Work history, next role context, and Settings overlay', async () => {
+    const roleId = `closed-retry-role-${++seq}`;
+    const workspacePath = path.join(dataDir, `closed-retry-ws-${seq}`);
+    await ensureRoleAssetDirs(roleId);
+    await fs.mkdir(workspacePath, { recursive: true });
+    await manualEditRoleMemory(roleId, WEDNESDAY_BODY);
+
+    const projectKey = getProjectKey(workspacePath);
+    const projectEntryId = `project:${projectKey}:${FILENAME}`;
+    await writeScopedMemory({ scope: 'project', workspacePath }, { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY });
+    await updateProjectScopedMemoryEntry({ entryId: projectEntryId, title: NAME, summary: DESCRIPTION, content: WEDNESDAY_BODY });
+
+    const handler = await memoryWriteModule.createHandler();
+    const roleCtx: ToolContext = {
+      sessionId: makeSession(false),
+      workingDir: workspacePath,
+      subagent: { agentRole: roleId },
+      abortSignal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: () => undefined,
+    };
+
+    // 1. Initial conflict creates pending candidate; still-pending retry reports skipped-known (already pending review)
+    const firstRole = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
+    expect(firstRole.meta?.outcome).toBe('diverted-to-candidate');
+    const pendingRetryRole = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
+    expect(pendingRetryRole.meta?.outcome).toBe('skipped-known');
+    expect(pendingRetryRole.output).toContain('already pending review');
+
+    // 2. Reject the role candidate -> closed
+    const roleCand = ((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? [])[0];
+    expect(roleCand).toBeDefined();
+    const rejected = await reviewRoleMemoryCandidate({ roleId, candidateId: roleCand.candidateId, decision: 'reject' });
+    expect(rejected).toMatchObject({ ok: true, decision: 'reject' });
+    expect((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? []).toEqual([]);
+
+    // 3. Retry identical Tuesday proposal after rejection via MemoryWriteHandler -> skipped-closed, NO false "pending review"
+    const closedRetryMw = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
+    expect(closedRetryMw.ok).toBe(true);
+    expect(closedRetryMw.meta?.outcome).toBe('skipped-closed');
+    expect(closedRetryMw.output).not.toMatch(/pending review/i);
+    expect(closedRetryMw.output).toMatch(/already reviewed|remains closed/i);
+    expect((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? []).toEqual([]);
+
+    // 4. Retry identical Tuesday proposal via runRoleWriteBack with a misleading judge summary -> neutral closed history, NO pending/adoption claim
+    holder.quickTask.mockResolvedValue({
+      success: true,
+      content: JSON.stringify({
+        memories: [{ layer: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }],
+        historySummary: 'Updated client meeting preference to Tuesday weekly, superseding old Wednesday record.',
+      }),
+    });
+    const closedRetryWb = await runRoleWriteBack({
+      roleId,
+      taskPrompt: 'Retry scheduling handoff after rejection',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(closedRetryWb.written).toBe(0);
+    expect(closedRetryWb.diverted).toBeUndefined();
+    expect((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? []).toEqual([]);
+    expect(await readScopedMemory({ scope: 'role', roleId }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    const historyLines = await loadRoleHistory(roleId);
+    expect(historyLines).toHaveLength(1);
+    expect(historyLines[0]).not.toContain('Updated client meeting preference to Tuesday');
+    expect(historyLines[0]).not.toMatch(/待确认|pending review/i);
+    expect(historyLines[0]).toMatch(/已保留当前手动修改|kept the current manually edited memory/i);
+
+    const nextContext = await buildRoleContextBlock(roleId);
+    expect(nextContext).not.toContain('Updated client meeting preference to Tuesday');
+    expect(nextContext).not.toMatch(/待确认|pending review/i);
+
+    // 5. Rejected project candidate disappears from Settings > Memory overlay (no stuck rejected ghost row)
+    const projConflict = await handler.execute({ action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, { ...roleCtx, subagent: undefined }, ALLOW);
+    expect(projConflict.meta?.outcome).toBe('diverted-to-candidate');
+    const projCandId = projConflict.meta?.candidateEntryId as string;
+    const beforeRejectOverlay = await overlayProjectScopedEntries(EMPTY_LIST(), database);
+    expect(beforeRejectOverlay.entries.some((e) => e.id === projCandId)).toBe(true);
+
+    const projRejected = await reviewMemoryEntriesWithScopedSupport(database, { entryIds: [projCandId], decision: 'reject' });
+    expect(projRejected.updated).toHaveLength(1);
+    const afterRejectOverlay = await overlayProjectScopedEntries(EMPTY_LIST(), database);
+    expect(afterRejectOverlay.entries.some((e) => e.id === projCandId)).toBe(false);
+
+    // Closed project retry reports skipped-closed and keeps overlay clean
+    const closedRetryProj = await handler.execute({ action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, { ...roleCtx, subagent: undefined }, ALLOW);
+    expect(closedRetryProj.meta?.outcome).toBe('skipped-closed');
+    expect((await overlayProjectScopedEntries(EMPTY_LIST(), database)).entries.some((e) => e.id === projCandId)).toBe(false);
   });
 });

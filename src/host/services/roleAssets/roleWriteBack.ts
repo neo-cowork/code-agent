@@ -25,7 +25,10 @@ import { reconcileManualMemoryWrite } from '../../lightMemory/manualMemoryGuard'
 import { resolveJournalContext } from '../../memory/memoryJournalActor';
 import { writeScopedMemoryWithGuard } from '../../memory/scopedManualGuard';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { getDivertedWriteBackHistorySummary } from '../../../shared/i18n/scopedMemoryHistory';
+import {
+  getClosedConflictWriteBackHistorySummary,
+  getDivertedWriteBackHistorySummary,
+} from '../../../shared/i18n/scopedMemoryHistory';
 import {
   appendRoleHistory,
   guardText,
@@ -125,34 +128,40 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
   // 3. 按层落盘
   let written = 0;
   let diverted = 0;
-  let conflictKnown = 0;
+  let conflictPending = 0;
+  let conflictClosed = 0;
   for (const candidate of accepted) {
     try {
       const outcome = await writeCandidate(candidate, input);
       if (outcome === 'written') written++;
       else if (outcome === 'diverted') diverted++;
-      else if (outcome === 'conflict-known') conflictKnown++;
+      else if (outcome === 'conflict-pending') conflictPending++;
+      else if (outcome === 'conflict-closed') conflictClosed++;
     } catch (err) {
       logger.warn('Failed to write memory candidate', { filename: candidate.filename, error: String(err) });
     }
   }
 
   // 4. 履历（产物清单）—— 即使没有记忆值得写，工作过就要记履历
-  // 若有候选因手写保护被转入待确认（或命中已有冲突候选），绝不采用判断器在落盘前
+  // 若有候选因手写保护被转入待确认（或命中已有待确认/已关闭冲突），绝不采用判断器在落盘前
   // 预写的 historySummary（它可能把未采纳的建议写成「已更新/已覆盖」并注入下一轮上下文）。
   let historyAppended = false;
   try {
     const date = new Date().toISOString().slice(0, 10);
-    const hasPendingConflict = diverted > 0 || conflictKnown > 0;
+    const hasPendingConflict = diverted > 0 || conflictPending > 0;
+    const hasClosedConflict = !hasPendingConflict && conflictClosed > 0;
+    const suppressJudgeSummary = hasPendingConflict || hasClosedConflict;
     // 履历摘要回落：用户原话可截断；内部合成指令（首次醒来 / 巡检醒来）绝不外显，回落固定短句
     //（2026-11-12 owner 裁决：专家列表的最近工作行不得出现首次醒来的提示词文本）。
     const summary = isFirstWakeTaskPrompt(input.taskPrompt)
-      ? (hasPendingConflict ? ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY)
+      ? (suppressJudgeSummary ? ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY)
       : ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN.test(input.taskPrompt)
-        ? (hasPendingConflict ? ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY)
+        ? (suppressJudgeSummary ? ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY)
         : hasPendingConflict
-          ? getDivertedWriteBackHistorySummary(getHostUiLocale())
-          : judgment?.historySummary || truncate(input.taskPrompt.replace(/\s+/g, ' '), 60);
+          ? getDivertedWriteBackHistorySummary(getHostUiLocale(), { hasWritten: written > 0 })
+          : hasClosedConflict
+            ? getClosedConflictWriteBackHistorySummary(getHostUiLocale())
+            : judgment?.historySummary || truncate(input.taskPrompt.replace(/\s+/g, ' '), 60);
     const primaryArtifact = input.artifacts?.[0];
     await appendRoleHistory(input.roleId, {
       date,
@@ -351,7 +360,7 @@ export function applyWriteGate(
 async function writeCandidate(
   candidate: WriteBackCandidate,
   input: WriteBackInput,
-): Promise<'written' | 'diverted' | 'conflict-known' | 'skipped'> {
+): Promise<'written' | 'diverted' | 'conflict-pending' | 'conflict-closed' | 'skipped'> {
   const entry: RoleMemoryEntry = {
     filename: candidate.filename,
     name: candidate.name,
@@ -374,7 +383,8 @@ async function writeCandidate(
     });
     if (result.outcome === 'written') return 'written';
     if (result.outcome === 'diverted-to-candidate') return 'diverted';
-    if (result.outcome === 'skipped-known') return 'conflict-known';
+    if (result.outcome === 'skipped-known') return 'conflict-pending';
+    if (result.outcome === 'skipped-closed') return 'conflict-closed';
     return 'skipped';
   }
 
