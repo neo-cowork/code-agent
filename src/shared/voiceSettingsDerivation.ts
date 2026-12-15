@@ -6,9 +6,9 @@
 // 一起写回，两侧永不分叉。纯函数，单测钉住映射。
 // ============================================================================
 
-import type { VoiceTurnDetectionConfig } from '@shared/contract/voice';
-import type { VoiceLiveSettings } from '@shared/contract/settings';
-import { VOICE_TURN_DETECTION_DEFAULT } from '@shared/constants/voice';
+import type { VoiceTurnDetectionConfig } from './contract/voice';
+import type { VoiceLiveSettings } from './contract/settings';
+import { VOICE_TURN_DETECTION_DEFAULT } from './constants/voice';
 
 type InterruptMode = NonNullable<VoiceLiveSettings['interrupt']>;
 type VadSensitivity = NonNullable<VoiceLiveSettings['vadSensitivity']>;

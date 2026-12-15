@@ -1,4 +1,5 @@
 import type {
+  CuaGraceCancel,
   SurfaceConversationSnapshotV1,
   SurfaceFramePayloadV1,
   SurfaceFrameRequestV1,
@@ -159,4 +160,8 @@ export async function deletePersistedSurfaceTerminalFrames(
     throw new Error('Invalid Surface Execution terminal frame delete result');
   }
   return result;
+}
+
+export async function cancelCuaGrace(payload: CuaGraceCancel): Promise<void> {
+  await ipcService.invokeDomain(IPC_DOMAINS.SURFACE_EXECUTION, 'cancelCuaGrace', payload);
 }

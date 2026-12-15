@@ -216,3 +216,5 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 - 判定位置：`src/host/tools/toolExecutor.ts:resolvePreAskGrant`、`src/host/tools/toolExecutor.ts:cuaAppGrantForcesClassification`、`src/host/tools/toolExecutor.ts:buildPermissionRequest`
 - 契约与常量：`src/shared/contract/permission.ts:PermissionRequestReason`、`src/shared/contract/permission.ts:permissionReasonText`、`src/shared/constants/timeouts.ts:INTERACTION_TIMEOUTS`
 - 无人值守：`src/host/permissions/modes.ts:markUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedApprovalTerminal`、`src/host/permissions/unattendedReadOnlyTools.ts:isUnattendedAllowedReadOnlyTool`、`src/host/agent/unattendedApprovalTerminal.ts:UNATTENDED_APPROVAL_TIMEOUT`、`src/host/services/infra/notificationService.ts:notifyNeedsInput`
+
+**Owner 决策 A**　同一词表的 `irreversible`（发送、删除、永久删除、提交及 send/delete/submit）只触发暂停，绝不触发交回卡。原生桌面免卡点击（含像素点击的窗口级匹配）和 Cmd+Shift+D、Cmd+Return/Enter 在执行前等 3 秒。按 Esc 或移动鼠标只取消这一步。接受 Delete draft 等误暂停。支付、验证码和密码仍优先交回，用户已点卡批准的步骤不再等待。
