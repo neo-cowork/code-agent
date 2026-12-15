@@ -207,7 +207,7 @@ describe('memory model 专档与回落', () => {
       provider: 'openai',
       model: 'gpt-5.4-mini',
       routeSource: 'memory',
-      disableThinking: false,
+      disableThinking: true,
     });
   });
 

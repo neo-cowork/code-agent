@@ -52,7 +52,6 @@
           "label": "GPT-6.1 Terra",
           "group": "GPT 系列",
           "desc": "1.05M · 高性价比日常主力",
-          "scaffoldTier": "strong",
           "thinking": { "kind": "effort", "levels": ["low", "medium", "high"] }
         },
         {
@@ -127,8 +126,7 @@
         {
           "id": "claude-fable-5-2",
           "label": "Claude Fable 5.2",
-          "desc": "1M · 顶级复杂推理与创作",
-          "scaffoldTier": "strong"
+          "desc": "1M · 顶级复杂推理与创作"
         },
         {
           "id": "claude-opus-4-7",
@@ -167,14 +165,12 @@
         {
           "id": "gemini-4-neon",
           "label": "Gemini 4 Neon",
-          "desc": "1M · Gemini 4 高性能推理",
-          "scaffoldTier": "strong"
+          "desc": "1M · Gemini 4 高性能推理"
         },
         {
           "id": "gemini-4-carbon",
           "label": "Gemini 4 Carbon",
-          "desc": "1M · Gemini 4 旗舰档",
-          "scaffoldTier": "strong"
+          "desc": "1M · Gemini 4 旗舰档"
         },
         {
           "id": "gemini-3.8-flash",
@@ -327,8 +323,7 @@
         {
           "id": "qwen3.8-max",
           "label": "Qwen3.8 Max",
-          "desc": "1M · 推理旗舰",
-          "scaffoldTier": "strong"
+          "desc": "1M · 推理旗舰"
         },
         {
           "id": "qwen3.7-plus",
@@ -376,14 +371,12 @@
         {
           "id": "kimi-k3.1-pro-highspeed",
           "label": "Kimi K3.1 Pro Highspeed",
-          "desc": "1M · 高速推理旗舰",
-          "scaffoldTier": "strong"
+          "desc": "1M · 高速推理旗舰"
         },
         {
           "id": "kimi-k3",
           "label": "Kimi K3",
-          "desc": "1M · 深度推理",
-          "scaffoldTier": "strong"
+          "desc": "1M · 深度推理"
         }
       ]
     },
@@ -405,8 +398,7 @@
         {
           "id": "MiniMax-M4-Highspeed",
           "label": "MiniMax M4 Highspeed",
-          "desc": "1M · 高速旗舰",
-          "scaffoldTier": "strong"
+          "desc": "1M · 高速旗舰"
         },
         {
           "id": "MiniMax-M3",
@@ -466,8 +458,7 @@
         {
           "id": "mimo-v2.6-pro-ultraspeed",
           "label": "MiMo v2.6 Pro UltraSpeed",
-          "desc": "1M · 超高速全模态旗舰",
-          "scaffoldTier": "strong"
+          "desc": "1M · 超高速全模态旗舰"
         },
         {
           "id": "mimo-v2.6-flash",
@@ -498,24 +489,21 @@
           "label": "Claude Sonnet 5.5",
           "group": "Anthropic Claude",
           "desc": "1M · 速度与智能平衡",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
+          "evalEligible": false
         },
         {
           "id": "anthropic/claude-opus-4.7",
           "label": "Claude Opus 4.7",
           "group": "Anthropic Claude",
           "desc": "1M · 上一代旗舰",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
+          "evalEligible": false
         },
         {
           "id": "anthropic/claude-sonnet-4.6",
           "label": "Claude Sonnet 4.6",
           "group": "Anthropic Claude",
           "desc": "1M · 性价比",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
+          "evalEligible": false
         },
         {
           "id": "openai/gpt-6.2-sol",
@@ -559,8 +547,7 @@
           "label": "Gemini 3.1 Pro",
           "group": "Google Gemini",
           "desc": "1M · 上一代推理",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
+          "evalEligible": false
         },
         {
           "id": "google/gemini-3-flash-preview",
@@ -706,8 +693,7 @@
         {
           "id": "grok-4.6",
           "label": "Grok 4.6",
-          "desc": "500K · 上一代旗舰",
-          "scaffoldTier": "strong"
+          "desc": "500K · 上一代旗舰"
         },
         {
           "id": "grok-4.3",

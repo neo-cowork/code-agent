@@ -1237,7 +1237,6 @@
     },
     "gpt-6.1-terra": {
       "reasoning": true,
-      "scaffoldTier": "strong",
       "thinking": {
         "kind": "effort",
         "levels": [
@@ -1288,8 +1287,7 @@
       "reasoning": true
     },
     "claude-fable-5-2": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "claude-opus-4-7": {
       "reasoning": true,
@@ -1307,12 +1305,10 @@
       "scaffoldTier": "strong"
     },
     "gemini-4-neon": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "gemini-4-carbon": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "gemini-3.8-flash": {
       "reasoning": true
@@ -1375,8 +1371,7 @@
       "scaffoldTier": "strong"
     },
     "qwen3.8-max": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "qwen3.7-plus": {
       "reasoning": true
@@ -1398,20 +1393,17 @@
       "scaffoldTier": "strong"
     },
     "kimi-k3.1-pro-highspeed": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "kimi-k3": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "MiniMax-M4": {
       "reasoning": true,
       "scaffoldTier": "strong"
     },
     "MiniMax-M4-Highspeed": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "MiniMax-M3": {
       "reasoning": true
@@ -1440,8 +1432,7 @@
       "scaffoldTier": "strong"
     },
     "mimo-v2.6-pro-ultraspeed": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "mimo-v2.6-flash": {
       "reasoning": true
@@ -1451,16 +1442,13 @@
       "scaffoldTier": "strong"
     },
     "anthropic/claude-sonnet-5.5": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "anthropic/claude-opus-4.7": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "anthropic/claude-sonnet-4.6": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "openai/gpt-6.2-sol": {
       "reasoning": true,
@@ -1480,8 +1468,7 @@
       "scaffoldTier": "strong"
     },
     "google/gemini-3.1-pro-preview": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "google/gemini-3-flash-preview": {
       "reasoning": true
@@ -1523,8 +1510,7 @@
       "scaffoldTier": "strong"
     },
     "grok-4.6": {
-      "reasoning": true,
-      "scaffoldTier": "strong"
+      "reasoning": true
     },
     "grok-4.3": {
       "reasoning": true
