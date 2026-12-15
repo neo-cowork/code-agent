@@ -1007,7 +1007,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                   capacityAutoSwitch={currentProviderConfig?.capacityAutoSwitch === true}
                   onCapacityAutoSwitchChange={handleCapacityAutoSwitchChange}
                   temperature={temperatureControl.temperature ?? config.temperature ?? MODEL.DEFAULT_TEMPERATURE}
-                  temperatureLocked={temperatureControl.locked}
+                  temperatureReason={temperatureControl.reason}
                   onMaxConcurrentChange={handleMaxConcurrentChange}
                   onProxyModeChange={handleProxyModeChange}
                   onTemperatureChange={(temperature) => {
