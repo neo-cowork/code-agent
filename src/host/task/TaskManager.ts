@@ -325,7 +325,11 @@ export class TaskManager extends EventEmitter {
       }
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         runId,
         error: errorMessage,
@@ -1085,7 +1089,11 @@ export class TaskManager extends EventEmitter {
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       // 结构化失败标记：message 已被归一成字符串，能救回来的原因只剩生产者带的字段。
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         error: errorMessage,
         ...(failure ? { failure } : {}),

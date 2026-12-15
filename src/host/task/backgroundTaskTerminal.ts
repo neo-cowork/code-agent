@@ -289,8 +289,36 @@ async function writeSessionStatus(sessionId: string, status: SessionStatus): Pro
  * 与事件流收线互为幂等；用户取消在调用方（两个 run 入口的 catch）更早的取消分支
  * 返回，不会走到这里。
  */
-export async function settleBackgroundRunOnRejection(sessionId: string, errorMessage: string, runId: string): Promise<void> {
+export async function settleBackgroundRunOnRejection(
+  sessionId: string,
+  errorMessage: string,
+  runId: string,
+  coordination?: {
+    awaitPendingTerminal?: () => Promise<void>;
+    readRunError?: () => BackgroundRunErrorRecord | undefined;
+  },
+): Promise<void> {
+  // onEvent 不被 await。先等已经发出的终态收口，否则这里会先把仍在跑的行写成失败，
+  // 后到的接管收口被 running-guard 挡掉。快照要在等待前留下：收口会删掉错误账和已批删除记录。
+  const approvedRmBefore = hasApprovedRmSettlementTargets(sessionId, runId);
+  const earlyError = coordination?.readRunError?.();
+  await coordination?.awaitPendingTerminal?.();
   const backgroundManager = getBackgroundTaskManager();
   if (!backgroundManager.isInBackground(sessionId) || !backgroundManager.isTaskRunning(sessionId)) return;
+  const runError = coordination?.readRunError?.() ?? earlyError;
+  const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
+    || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+    || approvedRmBefore
+    || hasApprovedRmSettlementTargets(sessionId, runId);
+  if (!blocksBrowserTakeover) {
+    const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    if (serviceKey) {
+      await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, {
+        status: 'completed',
+        browserTakeoverServiceKey: serviceKey,
+      });
+      return;
+    }
+  }
   await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'error', errorMessage });
 }
