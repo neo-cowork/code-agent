@@ -44,7 +44,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
 
 function emitConnectorEvent(statuses: ConnectorStatusSummary[]): void {
-  const event: ConnectorEvent = { type: 'status:changed', data: statuses };
+  const event: ConnectorEvent = { type: 'status_changed', data: statuses };
   for (const listener of Array.from(mocks.connectorListeners)) {
     listener(event);
   }
@@ -231,7 +231,7 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
 
     const eventDraft = makeDraft('When a new email arrives in my mailbox, summarize it', {
       scheduleType: 'event',
-      schedule: { type: 'event', source: 'connector', connector: 'mail', eventName: 'message' },
+      schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: '', eventName: 'message' },
     });
     rerender(
       <ScheduleConfirmCard
