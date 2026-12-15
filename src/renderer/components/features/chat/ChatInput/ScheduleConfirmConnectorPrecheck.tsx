@@ -128,7 +128,7 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
             key={row.id}
             data-schedule-connector-row={row.id}
             data-connector-readiness={row.state}
-            className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+            className={`flex shrink-0 items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
               isReady
                 ? 'border-badge-success/25 bg-emerald-500/10 text-badge-success'
                 : 'border-badge-warning/25 bg-amber-500/10 text-badge-warning'
