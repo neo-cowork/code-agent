@@ -238,7 +238,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       <IconButton
         variant="ghost"
         size="sm"
-        className="shrink-0"
+        className={isSelected && !multiSelectMode ? 'shrink-0 bg-zinc-700/60' : 'shrink-0'}
+        aria-current={isSelected && !multiSelectMode ? 'true' : undefined}
         data-session-id={session.id}
         data-testid={`sidebar-session-${session.id}`}
         aria-label={label}
