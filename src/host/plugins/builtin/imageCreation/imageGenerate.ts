@@ -202,7 +202,9 @@ function buildBriefing(params: {
     `我理解你要的是：${params.prompt}`,
     multiRef
       ? `· 画面比例跟随最后一张参考图（共 ${params.referenceCount} 张，图1/图2/图3 按给出顺序），出图模型 ${params.engineLabel}`
-      : `· 画面比例 ${aspectRatioLabel(params.aspectRatio)}，出图模型 ${params.engineLabel}`,
+      : params.referenceCount === 1
+        ? `· 画面比例跟随参考图，出图模型 ${params.engineLabel}`
+        : `· 画面比例 ${aspectRatioLabel(params.aspectRatio)}，出图模型 ${params.engineLabel}`,
   ];
   const styleLabel = params.style ? STYLE_LABELS[params.style] : undefined;
   if (styleLabel) lines.push(`· 风格 ${styleLabel}`);
@@ -239,14 +241,14 @@ function buildVerdict(params: {
   generationTimeMs: number;
   imagePath?: string;
   sizeBytes?: number;
-  /** 多参考图：比例跟随最后一张参考图，与所要 aspect_ratio 无从比对，只报实测尺寸。 */
-  ratioFollowsLastReference?: boolean;
+  /** 有参考图：比例跟随参考图、请求里不带 aspect_ratio，只报实测尺寸，不判「没按比例出」。 */
+  ratioFollowsReference?: boolean;
 }): string {
   const lines: string[] = [];
 
   if (params.dimensions) {
     const { width, height } = params.dimensions;
-    const matches = params.ratioFollowsLastReference
+    const matches = params.ratioFollowsReference
       ? undefined
       : aspectRatioMatches(width, height, params.aspectRatio);
     if (matches === true) {
@@ -540,14 +542,13 @@ async function readExpandedPromptFromResponse(
 
 async function expandPromptWithLLM(
   prompt: string,
-  engine: ImageEngine | undefined,
+  engine: ImageEngine,
   outerSignal: AbortSignal,
   logger: ToolContext['logger'],
   style?: string,
 ): Promise<string> {
   const configService = getConfigService();
   const fallback = style ? addStyleSuffix(prompt, style) : prompt;
-  if (!engine) return fallback;
 
   if (engine === 'cogview') {
     const zhipuApiKey = configService.getApiKey('zhipu') ?? '';
@@ -695,6 +696,8 @@ export async function executeImageGenerate(
   try {
     // 参考图出图只用百炼 key；智谱/OpenRouter 此时只影响可选的扩写，缺了不该拦住出图。
     const engine = params.referencePaths.length > 0 ? imageEngineIfConfigured() : determineImageEngine();
+    const expandPrompt = params.expandPrompt && engine !== undefined;
+    if (params.expandPrompt && !expandPrompt) ctx.logger.warn('image_generate prompt expand skipped', { reason: 'missing_api_key' });
     const user = getAuthService().getCurrentUser();
     const isAdmin = user?.isAdmin ?? false;
     const fluxModel = isAdmin ? FLUX_MODELS.pro : FLUX_MODELS.schnell;
@@ -723,7 +726,7 @@ export async function executeImageGenerate(
         prompt: count > 1 ? params.prompts[0] + '（以及另外 ' + (count - 1) + ' 条）' : params.prompts[0],
         aspectRatio: params.aspectRatio,
         style: params.style,
-        expandPrompt: params.expandPrompt,
+        expandPrompt,
         engineLabel,
         outputPath: firstOutputPath,
         referenceCount: params.referencePaths.length,
@@ -765,7 +768,7 @@ export async function executeImageGenerate(
         const outputPath = outputPathFor(request.index);
         const unexpandedPrompt = params.style ? addStyleSuffix(request.prompt, params.style) : request.prompt;
         let finalPrompt = request.prompt;
-        if (params.expandPrompt) {
+        if (expandPrompt && engine) {
           finalPrompt = await expandPromptWithLLM(
             request.prompt, engine, ctx.abortSignal, ctx.logger, params.style,
           );
@@ -863,7 +866,7 @@ export async function executeImageGenerate(
           generationTimeMs,
           imagePath: workspaceRelativePath(outputPath, ctx),
           sizeBytes: imageBuffer.length,
-          ratioFollowsLastReference: multiRef,
+          ratioFollowsReference: params.referencePaths.length > 0,
         }) + (params.referencePaths.length
           ? `\n· references used: ${params.referencePaths.length} of ${params.referencePaths.length}`
           : '');
