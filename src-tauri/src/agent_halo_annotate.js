@@ -1,4 +1,5 @@
-(x, y, w, h, caption) => {
+// Rust evaluates this expression in the target webview and calls the returned function.
+(({ document, innerWidth }) => (x, y, w, h, caption) => {
   const root = document.createElement('div');
   root.id = 'mark';
   const ring = document.createElement('div');
@@ -21,4 +22,4 @@
   arrow.style.left = (x + w / 2 - 10) + 'px';
   arrow.style.top = (labelTop < y ? labelTop + labelHeight : labelTop - 16) + 'px';
   if (labelTop < y) arrow.style.transform = 'rotate(180deg)';
-}
+})(globalThis)
