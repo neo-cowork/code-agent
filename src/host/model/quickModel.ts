@@ -502,8 +502,14 @@ async function executeQuickAttempt(
   defaultTimeoutMs: number = INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
-  const timeoutController = signal ? undefined : new AbortController();
-  const effectiveSignal = signal ?? timeoutController!.signal;
+  let timeoutController: AbortController | undefined;
+  let effectiveSignal: AbortSignal;
+  if (signal) {
+    effectiveSignal = signal;
+  } else {
+    timeoutController = new AbortController();
+    effectiveSignal = timeoutController.signal;
+  }
   const timeoutId = timeoutController
     ? setTimeout(() => {
         timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
