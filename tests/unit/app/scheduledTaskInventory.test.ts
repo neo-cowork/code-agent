@@ -22,7 +22,9 @@ describe('scheduled inventory foreground routing', () => {
     expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('call list_scheduled_tasks');
   });
 
-  it.each(['怎么查看定时任务', 'delete my scheduled task', '查看定时任务日志', '每天早上9点汇总销售表', 'list my daily reminders'])(
+  it.each([
+    '项目名下有哪些文件', '看看自动化测试结果', '定时任务是什么', '什么是定时任务', '设计师名下在跑什么脚本',
+    'show automation test results', 'What are scheduled tasks?', '怎么查看定时任务', 'delete my scheduled task', '查看定时任务日志', '每天早上9点汇总销售表', 'list my daily reminders'])(
     'does not route %s to inventory', prompt => {
       expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('list_scheduled_tasks');
     });

@@ -15,7 +15,7 @@ import { formatCronJobDateTime, formatCronScheduleLabelWithZone } from '../../..
 import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
 import { isUnattendedBudgetUsedUpError } from '@shared/i18n/unattendedBudgetUsedUp';
 import { isCronExecutionPermissionDenialError } from '../chat/cronRunSessionStatus';
-import { getRoleWakeJobLabel } from '../cron/builtinJobDisplay';
+import { getRoleWakeJobLabel } from '@shared/cronRoleBinding';
 import { Button } from '../../primitives/Button';
 import { SettingsSection } from '../settings/SettingsLayout';
 

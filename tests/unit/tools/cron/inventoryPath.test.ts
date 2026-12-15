@@ -4,6 +4,7 @@ import { registerMigratedTools } from '../../../../src/host/tools/modules';
 import { BUILTIN_MAINTENANCE_JOB_TAGS } from '../../../../src/shared/constants/memory';
 
 const { listJobs, listAllAgents } = vi.hoisted(() => ({ listJobs: vi.fn(), listAllAgents: vi.fn() }));
+vi.mock('../../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => 'en' }));
 vi.mock('../../../../src/host/cron/cronService', () => ({ getCronService: () => ({ listJobs }) }));
 vi.mock('../../../../src/host/agent/agentRegistry', () => ({ listAllAgents }));
 
@@ -38,6 +39,10 @@ describe('scheduled inventory path', () => {
     }
     expect(await query({})).toEqual({ ok: true, output: JSON.stringify([active, paused,
       { name: revenue.name, role: '分析师', enabled: true, nextRunAt: null, nextRunLocal: null }]) });
+    listJobs.mockReturnValue([{ ...asset, name: '[Cadence] Designer' }]);
+    expect(await query({ role: 'art' })).toEqual({ ok: true, output: JSON.stringify([
+      { ...paused, name: 'Scheduled wake-up · Designer' },
+    ]) });
     listJobs.mockReturnValue([asset, revenue]);
     expect(await query({ role: '设计师' })).toEqual({ ok: true, output: JSON.stringify([paused]) });
     expect(emit).not.toHaveBeenCalled();
