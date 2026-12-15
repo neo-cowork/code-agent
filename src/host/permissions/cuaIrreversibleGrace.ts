@@ -15,7 +15,7 @@ function graceLabel(tool: string, params: Record<string, unknown>): string | und
   if (tool !== 'hotkey' && tool !== 'press_key') return irreversibleClickLabel(tool, params);
   const mods = params.modifiers ?? [];
   const keys = tool === 'hotkey' ? params.keys
-    : Array.isArray(mods) ? [...mods, params.key] : [];
+    : Array.isArray(mods) ? [...(mods as unknown[]), params.key] : [];
   const chord = cuaKeyTokens(keys).map(key => {
     if (['command', 'meta', 'super'].includes(key)) return 'cmd';
     return key === 'enter' ? 'return' : key;
