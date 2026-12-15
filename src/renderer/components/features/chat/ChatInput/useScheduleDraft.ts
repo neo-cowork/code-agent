@@ -44,8 +44,9 @@ export function buildPendingScheduleDraft(
   description: string,
   sourceSessionId: string | null,
   handoffPrompt?: string,
+  trackChanges?: boolean,
 ): PendingScheduleDraft | null {
-  const normalized = normalizeScheduleDraft(raw);
+  const normalized = normalizeScheduleDraft(raw, trackChanges);
   if (!normalized) return null;
   return {
     input: normalized.input,
