@@ -91,7 +91,9 @@ describe('CloudRunLedger queue ETA derivation (ADR-087 §7)', () => {
     const snapBefore = ledger.queuedSnapshot();
     expect(snapBefore).toHaveLength(1);
     expect('estimatedStartAt' in snapBefore[0]).toBe(false);
-    expect(CloudQueueSchemas.REQUEST.response.parse({ success: true, data: snapBefore }).success).toBe(true);
+    const responseSchema = CloudQueueSchemas.REQUEST.response;
+    if (!responseSchema) throw new Error('Expected CloudQueueSchemas.REQUEST.response');
+    expect(responseSchema.parse({ success: true, data: snapBefore }).success).toBe(true);
 
     // Finish r1 as 3rd succeeded run (duration = 14m; samples = [6m, 10m, 14m] -> median = 10m)
     now = r1.record.createdAt + 14 * MINUTE;
@@ -138,7 +140,7 @@ describe('CloudRunLedger queue ETA derivation (ADR-087 §7)', () => {
       { sessionId: 'q_second', queuePosition: 2, ahead: 1, estimatedStartAt: startB + median },
       { sessionId: 'q_third', queuePosition: 3, ahead: 2, estimatedStartAt: startA + 2 * median },
     ]);
-    expect(CloudQueueSchemas.REQUEST.response.parse({ success: true, data: snapshot }).success).toBe(true);
+    expect(responseSchema.parse({ success: true, data: snapshot }).success).toBe(true);
     expect(ledger.readRun(queuedFirst.record.runId)?.position?.estimatedStartAt).toBe(startA + median);
   });
 
