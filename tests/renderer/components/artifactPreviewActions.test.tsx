@@ -16,15 +16,22 @@ afterEach(() => {
   useAppStore.setState({ language: originalLanguage });
 });
 
-function preview() {
+function preview(cloud = false) {
   let current = task;
   const trigger = vi.fn();
   const invoke = async (domain: string, action: string, input: unknown) => {
     if (domain === IPC_DOMAINS.WORKSPACE && action === 'getPublishInfo') {
       return { success: true, data: { artifactActions: [current] } };
     }
+    if (domain === IPC_DOMAINS.CRON && action === 'getExecutions') {
+      return { success: true, data: [
+        { jobId: task.jobId, id: 'other', status: 'completed', scheduledAt: 1 },
+        { jobId: task.jobId, id: 'tracked', status: 'failed', scheduledAt: 1 },
+      ] };
+    }
     if (domain === IPC_DOMAINS.CRON && action === 'triggerJob') {
       trigger(input);
+      if (cloud) return { success: true, data: { id: 'tracked', jobId: task.jobId, status: 'running' } };
       return { success: true, data: {
         jobId: task.jobId, status: 'completed', scheduledAt: 1, result: { digest: { notDone: true } },
       } };
@@ -64,4 +71,15 @@ it('does not submit a stale preview confirmation', async () => {
   fireEvent.click(await screen.findByText('Run'));
   expect(await screen.findByText(/changed or is unavailable/)).toBeTruthy();
   expect(trigger).not.toHaveBeenCalled();
+});
+
+it('keeps the action disabled until the matching cloud execution settles', async () => {
+  const { trigger } = preview(true);
+  const button = await screen.findByRole('button', { name: 'Run existing task' });
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByText('Run'));
+  await waitFor(() => expect(trigger).toHaveBeenCalledTimes(1));
+  expect(button.hasAttribute('disabled')).toBe(true);
+  expect(await screen.findByText(/Failed/, {}, { timeout: 5000 })).toBeTruthy();
+  expect(trigger).toHaveBeenCalledTimes(1);
 });

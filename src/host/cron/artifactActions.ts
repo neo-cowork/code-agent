@@ -9,9 +9,12 @@ import type { ArtifactAction } from '../../shared/contract/deliverable';
 import type { CronJobDefinition } from '../../shared/contract/cron';
 import { portabilityDigest } from '../services/sessionFork/portability/canonical';
 import { getDatabase } from '../services/core/databaseService';
+import { createLogger } from '../services/infra/logger';
+import { normalizeAction, normalizeSchedule } from './cronNormalizers';
 import type { CronService } from './cronService';
 
-type Service = Pick<CronService, 'listJobs' | 'getJob' | 'createJob' | 'updateJob' | 'triggerJob'>;
+const logger = createLogger('ArtifactActions');
+type Service = Pick<CronService, 'getJobExecutions' | 'listJobs' | 'getJob' | 'createJob' | 'updateJob' | 'triggerJob'>;
 type Kind = ArtifactAction['kind'];
 const htmlPath = z.string().refine(path => isAbsolute(path) && /\.html?$/i.test(path));
 const setup = z.object({
@@ -33,10 +36,16 @@ function fingerprint(job: CronJobDefinition) {
 
 export function recordArtifactConfirmation(job: CronJobDefinition, kind: Kind) {
   if (!job.createdAt) return;
+  // Reconciliation can materialize omitted defaults. Admit only the two exact
+  // representations known at confirmation, never normalize away subsequent edits.
+  const action = normalizeAction(job.action);
+  const schedule = normalizeSchedule(job.schedule);
+  const fingerprints = new Set([fingerprint(job)]);
+  if (action && schedule) fingerprints.add(fingerprint({ ...job, action, schedule }));
   getDatabase().getDb()?.prepare(`
     INSERT OR REPLACE INTO artifact_action_confirmations(job_id, kind, fingerprint, revision)
     VALUES (?, ?, ?, ?)
-  `).run(job.id, kind, fingerprint(job), randomUUID());
+  `).run(job.id, kind, JSON.stringify([...fingerprints]), randomUUID());
 }
 
 export async function saveArtifactRefresh(service: Service, payload: unknown) {
@@ -73,7 +82,8 @@ async function declaredId(filePath: string) {
     const tag = html.slice(loc.startOffset, loc.endOffset);
     if (!/^<meta\s+(?:name\s*=\s*["']neo-action["']\s+content\s*=\s*["'][\w-]+["']|content\s*=\s*["'][\w-]+["']\s+name\s*=\s*["']neo-action["'])\s*\/?>$/i.test(tag)) return;
     return id;
-  } catch {
+  } catch (error) {
+    logger.debug('Static action declaration unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
     return undefined;
   }
 }
@@ -83,9 +93,12 @@ function resolve(service: Service, kind: Kind, filePath: string, hint?: string):
   const job = id && service.getJob(id);
   if (!job || job.id !== id || !job.enabled || !job.name.trim()) return;
   const proof = getDatabase().getDb()?.prepare(
-    'SELECT revision FROM artifact_action_confirmations WHERE job_id = ? AND kind = ? AND fingerprint = ?',
+    `SELECT revision FROM artifact_action_confirmations WHERE job_id = ? AND kind = ?
+      AND ? IN (SELECT value FROM json_each(fingerprint))`,
   ).get(id, kind, fingerprint(job)) as { revision: string } | undefined;
   if (!proof) return;
+  if (job.runsOn === 'cloud' && service.getJobExecutions(job.id, 20)
+    .some(run => run.status === 'running' || run.status === 'pending')) return;
   return { kind, jobId: job.id, name: job.name, revision: proof.revision, updatedAt: job.updatedAt };
 }
 

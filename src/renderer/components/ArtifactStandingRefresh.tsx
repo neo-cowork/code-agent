@@ -9,6 +9,7 @@
 // ============================================================================
 
 import type { ArtifactAction, DeliverablePublishInfo } from '@shared/contract/deliverable';
+import { CRON_PREVIEW_RECEIPT_POLL_MS } from '@shared/constants/cronSchedule';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
 import { getLatestExecutionStatus } from './features/cron/types';
 import { formatDateTime } from '../utils/formatDateTime';
@@ -269,6 +270,11 @@ function ArtifactButtons({ filePath, actions, onSettled }: {
   const [running, setRunning] = useState<ArtifactAction>();
   const [receipt, setReceipt] = useState<{ name: string; status: string }>();
   const busy = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const label = (action: ArtifactAction) => action.kind === 'refresh' ? pv.artifactUpdate : pv.artifactRun;
 
   const confirm = async () => {
@@ -281,7 +287,17 @@ function ArtifactButtons({ filePath, actions, onSettled }: {
       const info = await invokeWorkspace<DeliverablePublishInfo>('getPublishInfo', { filePath, includeActions: true });
       const current = info.artifactActions?.some(action => action.kind === kind && action.jobId === jobId
         && action.revision === revision && action.updatedAt === updatedAt && action.name === name);
-      const result = current ? await cronClient.triggerJob(jobId, { filePath, kind, revision, updatedAt }) : null;
+      if (!mounted.current) return;
+      let result = current ? await cronClient.triggerJob(jobId, { filePath, kind, revision, updatedAt }) : null;
+      // A cloud trigger can acknowledge a run before its terminal event.
+      // Keep the button locked and follow that exact execution, never the latest one.
+      while (result?.jobId === jobId && (result.status === 'running' || result.status === 'pending')) {
+        const executionId = result.id;
+        await new Promise(resolve => setTimeout(resolve, CRON_PREVIEW_RECEIPT_POLL_MS));
+        if (!mounted.current) return;
+        const runs = await cronClient.getExecutions(jobId);
+        result = runs.find(run => run.id === executionId) ?? null;
+      }
       if (result?.jobId !== jobId) {
         setReceipt({ name, status: pv.artifactChanged });
       } else if (kind === 'task' || result.status !== 'completed' || isIncompleteCronResult(result.result)) {
@@ -292,8 +308,10 @@ function ArtifactButtons({ filePath, actions, onSettled }: {
       setReceipt({ name, status: pv.artifactFailed });
     } finally {
       busy.current = false;
-      setRunning(undefined);
-      onSettled(kind === 'refresh');
+      if (mounted.current) {
+        setRunning(undefined);
+        onSettled(kind === 'refresh');
+      }
     }
   };
 

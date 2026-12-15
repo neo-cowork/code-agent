@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
+import { normalizeCronJobRow } from '../../../src/host/cron/cronNormalizers';
 import { saveCronJob } from '../../../src/host/cron/cronPersistence';
 import {
   artifactActions, recordArtifactConfirmation, saveArtifactRefresh, triggerArtifactAction,
@@ -21,6 +22,7 @@ let dir: string;
 let filePath: string;
 let job: CronJobDefinition;
 const service = {
+  getJobExecutions: vi.fn(() => []),
   listJobs: () => [job],
   getJob: (id: string) => id === job.id ? job : null,
   createJob: vi.fn(),
@@ -103,4 +105,33 @@ it('requires setup Save for legacy refresh metadata and never grants task proven
   expect(await actions()).toMatchObject([{ kind: 'refresh', jobId: job.id }]);
   job.enabled = false;
   expect(await actions()).toEqual([]);
+});
+
+it('keeps proof across event defaults filled by the persisted job reader', async () => {
+  job.scheduleType = 'event';
+  job.schedule = { type: 'event', source: 'channel', accountId: 'inbox', eventName: 'message' };
+  job.actionMode = 'observe';
+  await saveCronJob(job);
+  recordArtifactConfirmation(job, 'task');
+  expect(await actions()).toHaveLength(1);
+  const loaded = normalizeCronJobRow(state.db?.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(job.id));
+  if (!loaded) throw new Error('Missing persisted job');
+  job = loaded;
+  expect(job.schedule).toMatchObject({ batchWindowSec: expect.any(Number), minRunIntervalSec: expect.any(Number) });
+  expect(await actions()).toHaveLength(1);
+  job.schedule = { type: 'event', source: 'channel', accountId: 'other', eventName: 'message' };
+  expect(await actions()).toEqual([]);
+});
+
+it('cannot claim a second cloud run while the first execution is active', async () => {
+  job.runsOn = 'cloud';
+  recordArtifactConfirmation(job, 'task');
+  const [action] = await actions();
+  vi.mocked(service.getJobExecutions).mockReturnValueOnce([{
+    id: 'cloud-run', jobId: job.id, status: 'running', scheduledAt: 1, retryAttempt: 0,
+  }]);
+  expect(await triggerArtifactAction(service, job.id, {
+    filePath, kind: action.kind, revision: action.revision, updatedAt: action.updatedAt,
+  })).toBeNull();
+  expect(service.triggerJob).not.toHaveBeenCalled();
 });
