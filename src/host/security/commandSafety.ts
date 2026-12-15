@@ -207,11 +207,10 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
   // base64: 不带 -o/--output 是安全的（只输出到 stdout）
   base64: (args) => !args.some(a => a === '-o' || a.startsWith('--output')),
 
-  // curl: 不带 -o/-O/-d/--data/--upload 是安全的（只 GET 到 stdout）
-  curl: (args) => !args.some(a =>
-    ['-o', '-O', '-d', '--data', '--upload-file', '-T', '-X', '--request'].includes(a)
-      // POST/PUT/DELETE 等不是只读
-      || (a === '-X' || a === '--request')
+  // Short options can be clustered and take an attached argument (-sLoFILE).
+  curl: (args) => !args.some(arg =>
+    /^-[^-]/.test(arg) ? /[oODcdFTX]/.test(arg)
+      : /^--(?:(?:output|remote-name|remote-name-all|dump-header|cookie-jar|json|upload-file|request)(?:=|$)|trace|data|form)/.test(arg)
   ),
 
   // wget: 版本查询，或 -q -O - 管道模式安全
