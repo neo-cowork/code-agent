@@ -14,8 +14,9 @@ import { SettingsSection } from '../SettingsLayout';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
-import { zh, type Translations } from '../../../../i18n';
+import { zh, type Language, type Translations } from '../../../../i18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
+import { localeForLanguage } from '../../../../utils/i18nTime';
 import {
   buildInboxItems,
   buildMemoryInboxResolvePayload,
@@ -26,11 +27,11 @@ import {
   type MemoryAuditPayload,
 } from './memoryAuditClient';
 
-function formatTime(value: number | null, t: Translations = zh): string {
+function formatTime(value: number | null, t: Translations = zh, language: Language = 'zh'): string {
   if (!value) return t.knowledgeMemory.timeUnknown;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return t.knowledgeMemory.timeUnknown;
-  return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString(localeForLanguage(language), { month: 'short', day: 'numeric' });
 }
 
 export function KnowledgeInboxList({
@@ -58,7 +59,7 @@ export function KnowledgeInboxList({
   onCancelEdit: () => void;
   onApproveEdit: (item: InboxItem, value: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   return (
     <div className="space-y-2">
       {items.map((item) => {
@@ -76,7 +77,7 @@ export function KnowledgeInboxList({
                 </div>
                 <h4 className="mt-1 line-clamp-2 text-sm font-medium text-zinc-100">{item.title}</h4>
               </div>
-              <span className="shrink-0 text-[11px] text-zinc-600">{formatTime(item.updatedAt, t)}</span>
+              <span className="shrink-0 text-[11px] text-zinc-600">{formatTime(item.updatedAt, t, language)}</span>
             </div>
             <p className="mt-2 line-clamp-3 text-xs leading-5 text-zinc-400">{item.summary}</p>
             <dl className="mt-3 space-y-1 text-[11px] leading-4 text-zinc-500">
