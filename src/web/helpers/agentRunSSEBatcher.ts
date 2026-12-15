@@ -38,13 +38,9 @@ export function createAgentRunSSEBatcher(
   destroy: () => void;
 } {
   const explicitRunId = runId?.trim() || undefined;
-  const resolveSessionLiveRunId = (): string | undefined => (
-    executingBackgroundPrimaryRunId(sessionId)
-    ?? getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId
-  );
   const initialRegistryRunId = explicitRunId
     ? undefined
-    : resolveSessionLiveRunId();
+    : getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId;
   const batcher = new EventBatcher<AgentEvent>({
     flushInterval: 16,
     maxBatchSize: 50,
@@ -63,11 +59,16 @@ export function createAgentRunSSEBatcher(
     matchesRun(target) {
       if (target.sessionId !== sessionId) return false;
       if (explicitRunId) return explicitRunId === target.runId;
-      const liveRunId = resolveSessionLiveRunId();
+      const registry = getApplicationRunRegistry();
+      const foregroundRunId = registry.getBySessionId(sessionId)?.context.runId;
       if (initialRegistryRunId) {
-        return initialRegistryRunId === target.runId && liveRunId === initialRegistryRunId;
+        return initialRegistryRunId === target.runId && foregroundRunId === initialRegistryRunId;
       }
-      return Boolean(liveRunId && liveRunId === target.runId);
+      return Boolean(
+        (foregroundRunId && foregroundRunId === target.runId)
+        || registry.get(target.runId)?.context.sessionId === sessionId
+        || executingBackgroundPrimaryRunId(sessionId) === target.runId,
+      );
     },
     seal() {
       batcher.sealMatching();

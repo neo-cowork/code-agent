@@ -11,6 +11,7 @@ import type { AgentEvent, Message, Session, StreamRecoverySnapshot } from '../..
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import { getApplicationRunRegistry } from '../../../src/host/app/applicationRunRegistry';
 import { loadStreamSnapshot, saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
+import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { createAgentRunSSEBatcher, resetAgentRunSSESequencesForTests } from '../../../src/web/helpers/agentRunSSEBatcher';
 import { createHealthRouter } from '../../../src/web/routes/health';
 import { broadcastSSE } from '../../../src/web/helpers/sse';
@@ -907,5 +908,95 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       '断点前半截正文。',
       '续答第一句。',
     ]);
+  });
+
+  it('preserves trailing underscore outcome-marker flush fragments (foo_ / bar__) emitted without deltaSeq across rehydration', async () => {
+    const sessionId = 'session-outcome-tail';
+    const turnId = 'turn-outcome-tail';
+    const user: Message = { id: 'u-tail', role: 'user', content: '返回下划线变量名', timestamp: 1 };
+    const registry = getApplicationRunRegistry();
+    const runHandle = registry.start({ sessionId, workspace: workspaceDir });
+    cleanups.push(() => registry.unregister(runHandle.context.runId, runHandle));
+
+    // Persist non-final snapshot through production saveStreamSnapshot (which runs stripStreamingTaskOutcomeMarker(..., false),
+    // stripping trailing '_' / '__' on disk at deltaSeq 2).
+    saveStreamSnapshot({
+      content: '输出变量 foo_',
+      reasoning: '思考变量 bar__',
+      deltaSeq: 2,
+      toolCalls: [],
+      estimatedTokens: 8,
+      timestamp: 50,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId,
+      runId: runHandle.context.runId,
+      turnId,
+    });
+
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        return { success: true, data: makeSessionPayload(sessionId, user, snap) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') return { success: true, data: [] };
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      electronAPI: { invoke: vi.fn(async () => null), on: vi.fn(() => () => {}), off: vi.fn() },
+    };
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const wireEvents: AgentEvent[] = [];
+    const batcher = createAgentRunSSEBatcher((type, data) => {
+      wireEvents.push({ type, data, sessionId } as AgentEvent);
+    }, sessionId);
+    cleanups.push(() => batcher.destroy());
+    const filter = new BackgroundRunEventFilter();
+
+    for (const raw of [
+      { type: 'turn_start', data: { turnId } } as AgentEvent,
+      { type: 'message_delta', data: { role: 'assistant', path: 'reasoning', op: 'append', text: '思考变量 bar__', turnId, messageId: turnId, deltaSeq: 1 } } as AgentEvent,
+      { type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'append', text: '输出变量 foo_', turnId, messageId: turnId, deltaSeq: 2 } } as AgentEvent,
+      { type: 'turn_end', data: { turnId } } as AgentEvent,
+    ]) {
+      for (const filtered of filter.apply(sessionId, raw)) batcher.emit(filtered);
+    }
+    batcher.flush();
+
+    for (const ev of wireEvents) {
+      applyConversationStreamEvent(ev, state, {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      });
+    }
+
+    await useSessionStore.getState().switchSession(sessionId, { force: true });
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId)).toBe('输出变量 foo_');
+    expect(projectedReasoningText(useSessionStore.getState().messages, sessionId)).toBe('思考变量 bar__');
   });
 });

@@ -10,6 +10,7 @@ import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import {
   clearTurnSequencedDeltaBuffer,
   recordTurnSequencedDelta,
+  recordTurnUnsequencedTail,
   registerLiveTurnWatermarkMap,
   resetTurnStreamSequence,
   resolveTurnKeyForStreamTarget,
@@ -323,9 +324,9 @@ export function applyConversationStreamEvent(
         if (!acceptDeltaSeq(state, turnKey, deltaSeq, freshMsgs)) break;
         const field = deltaData.path === 'reasoning' ? 'reasoning' : 'content';
         if (deltaData.op !== 'replace') {
-          recordTurnSequencedDelta(turnKey, deltaSeq, field === 'reasoning'
-            ? { reasoning: deltaData.text }
-            : { content: deltaData.text });
+          const recordedDelta = field === 'reasoning' ? { reasoning: deltaData.text } : { content: deltaData.text };
+          if (deltaSeq === undefined) recordTurnUnsequencedTail(turnKey, turnKey ? state.lastDeltaSeqByTurn.get(turnKey) : undefined, recordedDelta);
+          else recordTurnSequencedDelta(turnKey, deltaSeq, recordedDelta);
         }
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
@@ -939,7 +940,6 @@ export const useConversationStreamEffects = ({
             }
             if (endedTurnId) {
               segmentRedirectByTurnRef.current.delete(endedTurnId);
-              clearTurnSequencedDeltaBuffer(endedTurnId);
             }
           }
           logger.debug('turn_end', { turnId: normalizeTurnIdPayload(event.data).turnId });

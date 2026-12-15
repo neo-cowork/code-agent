@@ -14,6 +14,7 @@ import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getApplicationRunRegistry } from '../../../src/host/app/applicationRunRegistry';
 import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
 import { registerActiveStreamBatchParticipant, drainActiveRunStreamBeforeSnapshotRead } from '../../../src/host/session/activeStreamBatchRegistry';
+import { withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
 import {
   loadStreamSnapshot,
   saveStreamSnapshot,
@@ -501,7 +502,7 @@ describe('stream snapshot watermark capture and active-run batch draining', () =
     });
   });
 
-  it('anchors pre-read capture sync timestamps to turn start rather than read-time Date.now() and skips unbound SSE batchers when registry has no matching active run', () => {
+  it('anchors pre-read capture sync timestamps to turn start rather than read-time Date.now() and drains foreground batchers even when a background primary run coexists', async () => {
     vi.useFakeTimers();
     const sessionId = 'session-timestamp-anchor';
     const registry = getApplicationRunRegistry();
@@ -562,5 +563,32 @@ describe('stream snapshot watermark capture and active-run batch draining', () =
       runId: 'run-nonexistent',
     });
     expect(idleFlushed).toHaveLength(0);
+
+    // Foreground SSE batcher still flushes when a background primary run coexists on the same session:
+    const fgFlushed: unknown[] = [];
+    const fgSSEBatcher = createAgentRunSSEBatcher((_type, data) => {
+      fgFlushed.push(data);
+    }, sessionId);
+    cleanups.push(() => fgSSEBatcher.destroy());
+    fgSSEBatcher.emit({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'content',
+        op: 'append',
+        text: '前台批次在后台primary并存时仍正常排空。',
+        turnId: 'turn-anchor-1',
+        messageId: 'turn-anchor-1',
+        deltaSeq: 2,
+      },
+    });
+    await withBackgroundPrimaryRun(sessionId, 'run-bg-primary-coexisting', async () => {
+      drainActiveRunStreamBeforeSnapshotRead({
+        workspace: workspaceDir,
+        sessionId,
+        runId: handle.context.runId,
+      });
+    });
+    expect(fgFlushed).toHaveLength(1);
   });
 });

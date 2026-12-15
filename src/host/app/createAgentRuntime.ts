@@ -48,9 +48,10 @@ export function createAgentRuntime(configService: ConfigService, runRegistry?: R
   });
   registerActiveStreamBatchParticipant({
     matchesRun(target) {
-      const activeRunId = executingBackgroundPrimaryRunId(target.sessionId)
-        ?? (runRegistry ?? getApplicationRunRegistry()).getBySessionId(target.sessionId)?.context.runId;
-      return activeRunId === target.runId;
+      const registry = runRegistry ?? getApplicationRunRegistry();
+      return executingBackgroundPrimaryRunId(target.sessionId) === target.runId
+        || registry.get(target.runId)?.context.sessionId === target.sessionId
+        || registry.getBySessionId(target.sessionId)?.context.runId === target.runId;
     },
     seal(target) {
       rendererEventBatcher.sealMatching((meta) => meta.sessionId === target.sessionId);

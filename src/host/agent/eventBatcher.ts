@@ -146,7 +146,8 @@ export class EventBatcher<TEvent extends AgentEvent = AgentEvent> {
             this.streamTextBuffer.messageId !== data.messageId ||
             this.streamTextBuffer.parentToolUseId !== data.parentToolUseId ||
             this.streamTextBuffer.isMeta !== data.isMeta ||
-            this.streamTextBuffer.meta.sessionId !== meta.sessionId
+            this.streamTextBuffer.meta.sessionId !== meta.sessionId ||
+            (this.streamTextBuffer.deltaSeq !== undefined) !== (data.deltaSeq !== undefined)
           )
         ) {
           this.flushStreamText();
