@@ -204,6 +204,11 @@ const gates = [
     args: ['scripts/renderer-cjk-literal-ratchet.mjs'],
   },
   {
+    ci: 'swarm-ci / smoke / Renderer CJK expanded ratchet',
+    command: 'node',
+    args: ['scripts/ci/renderer-cjk-expanded-ratchet.mjs'],
+  },
+  {
     ci: 'swarm-ci / smoke / Internal text leak gate',
     command: 'npm',
     args: ['run', 'gate:internal-text-leak'],

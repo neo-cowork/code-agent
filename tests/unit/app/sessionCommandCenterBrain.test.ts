@@ -501,6 +501,20 @@ describe('文件交付轮的模型可见工具面（组装末端形状）', () =
     expect(surface.map(tool => tool.name)).toContain('delegate_task');
   });
 
+  it.each([[true, true], [false, false], [undefined, false]])('设计画布开着=%s：画布工具最终送到模型=%s', async (active, visible) => {
+    const { DESIGN_CANVAS_TOOL_NAMES, getCoreToolDefinitions, withDesignCanvasTools } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { filterToolsByRunPolicyObserved } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const prompt = '画一只在月球上喝咖啡的猫';
+    // 桌面与 web 两条装配路必须给出同一份白名单
+    const desktop = withSessionCommandCenterBrain({ executionIntent: { designCanvasActive: active } }, prompt).allowedToolNames;
+    expect(desktop).toEqual(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, undefined, active));
+    const surface = filterToolsByRunPolicyObserved(withDesignCanvasTools(getCoreToolDefinitions({}), active), {
+      allowedToolNames: desktop, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof filterToolsByRunPolicyObserved>[1]).map((tool) => tool.name);
+    for (const name of DESIGN_CANVAS_TOOL_NAMES) expect(surface.includes(name), name).toBe(visible);
+    expect(surface).not.toContain('Bash');
+  });
+
   it.each(['把 note.md 转成 .xlsx', '生成一份 budget.xlsx'])('保留单轮表格交付：%s', (prompt) => {
     expect(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
   });

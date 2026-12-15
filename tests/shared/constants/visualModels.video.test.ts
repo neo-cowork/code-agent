@@ -3,7 +3,6 @@ import {
   VIDEO_MODELS,
   videoModelById,
   defaultVideoModelId,
-  videoModelsWithCap,
   clampVideoDuration,
 } from '../../../src/shared/constants/visualModels';
 
@@ -26,9 +25,9 @@ describe('VIDEO_MODELS 注册表', () => {
     }
   });
 
-  it('videoModelsWithCap 按能力过滤：t2v 与 i2v 各至少一个', () => {
-    expect(videoModelsWithCap('t2v').length).toBeGreaterThan(0);
-    expect(videoModelsWithCap('i2v').length).toBeGreaterThan(0);
+  it('VIDEO_MODELS 按能力过滤：t2v 与 i2v 各至少一个', () => {
+    expect(VIDEO_MODELS.filter((m) => m.caps.includes('t2v')).length).toBeGreaterThan(0);
+    expect(VIDEO_MODELS.filter((m) => m.caps.includes('i2v')).length).toBeGreaterThan(0);
   });
 
   it('defaultVideoModelId 命中一个真实注册项', () => {
@@ -69,8 +68,8 @@ describe('Seedance（ark）内置视频模型', () => {
     expect(fast?.caps).toEqual(expect.arrayContaining(['t2v', 'i2v']));
   });
   it('Seedance 同时出现在 t2v 和 i2v 列表', () => {
-    expect(videoModelsWithCap('t2v').some((m) => m.provider === 'ark')).toBe(true);
-    expect(videoModelsWithCap('i2v').some((m) => m.provider === 'ark')).toBe(true);
+    expect(VIDEO_MODELS.filter((m) => m.caps.includes('t2v')).some((m) => m.provider === 'ark')).toBe(true);
+    expect(VIDEO_MODELS.filter((m) => m.caps.includes('i2v')).some((m) => m.provider === 'ark')).toBe(true);
   });
   it('duration clamp 配置合法（min ≤ default ≤ max）', () => {
     for (const m of VIDEO_MODELS.filter((x) => x.provider === 'ark')) {

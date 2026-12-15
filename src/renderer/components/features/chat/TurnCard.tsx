@@ -30,6 +30,7 @@ import { StreamingIndicator, getRunningSubagentCount, getRunningToolStartTime, g
 import { TurnDiffSummary } from './MessageBubble/TurnDiffSummary';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
+import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
 import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { getTurnChipOwnerId, getTurnFinalTextNode, getTurnUserNode } from '../../../utils/turnRailItems';
@@ -164,7 +165,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       .map((change) => [change.filePath, change]),
   ), [deliverableDiffPaths, turn]);
   const hasStreamInterruption = useMemo(() => turn.nodes.some((node) => (
-    !isBareInterruptionNode(node) && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
+    !isBareInterruptionNode(node) && !isSealedStoppedDispatch(node) && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
   )), [turn.nodes]);
   const voiceDispatch = useMemo(() => {
     for (const node of turn.nodes) {
@@ -319,7 +320,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   };
   return (
     <div
-      className={`mb-2 transition-colors group/turncard ${
+      // Virtuoso measures the border box. Collapsed margins would change the gap as rows mount.
+      className={`pb-2 transition-colors group/turncard ${
         highlightActive ? 'bg-amber-500/5' : ''
       }`}
     >

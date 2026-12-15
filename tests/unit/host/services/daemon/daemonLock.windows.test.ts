@@ -46,7 +46,7 @@ const WIN_NODE_LINE
     + 'C:\\Users\\x\\AppData\\Local\\com.linchen.code-agent\\resources\\webServer.cjs';
 /** 与实现同字面（钉探针字符串；Rust 侧 resident_host_windows.rs 有同一断言）。 */
 const PROBE_SCRIPT = (pid: number): string =>
-  `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
+  `if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $writer = [Console]::Out }; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine) }`;
 
 const tempDirs: string[] = [];
 

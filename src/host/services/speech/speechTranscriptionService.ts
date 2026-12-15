@@ -8,6 +8,9 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import Groq from 'groq-sdk';
+import { Dispatcher1Wrapper, ProxyAgent } from 'undici';
+import { MODEL_API_ENDPOINTS } from '../../../shared/constants';
+import { getProviderProxyUrl } from '../../model/providers/providerHttp';
 import {
   DEFAULT_SPEECH_INPUT_SETTINGS,
   type SpeechInputSettings,
@@ -433,7 +436,8 @@ async function transcribeWithGroq(
     throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', '未配置 Groq API Key');
   }
 
-  const groq = new Groq({ apiKey });
+  const proxyUrl = getProviderProxyUrl(process.env.GROQ_BASE_URL || MODEL_API_ENDPOINTS.groq, 'groq');
+  const proxy = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
   const fileStream = fs.createReadStream(filePath);
   fileStream.on('error', (error) => {
     logger.warn('Groq speech file stream error', {
@@ -441,6 +445,10 @@ async function transcribeWithGroq(
     });
   });
   try {
+    // Node fetch uses the older dispatcher API. Keep its native FormData for the SDK upload.
+    const groq = proxy
+      ? new Groq({ apiKey, fetchOptions: { dispatcher: new Dispatcher1Wrapper(proxy) } })
+      : new Groq({ apiKey });
     const transcription: unknown = await groq.audio.transcriptions.create({
       file: fileStream,
       model: 'whisper-large-v3-turbo',
@@ -451,6 +459,7 @@ async function transcribeWithGroq(
     return parseGroqTranscription(transcription);
   } finally {
     fileStream.destroy();
+    await proxy?.close();
   }
 }
 

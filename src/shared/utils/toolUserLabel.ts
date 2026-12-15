@@ -97,6 +97,8 @@ const TOOL_USER_LABELS: Record<string, string> = {
   screenshotpage: '截取网页内容',
   sendinput: '给助手发送指令',
   setroleproactivity: '调整专家主动工作设置',
+  viewsettings: '查看设置',
+  changesetting: '修改设置',
   sleepuntil: '定时恢复工作',
   spacecreate: '创建空间',
   spawnagent: '启动协作助手',
@@ -115,6 +117,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
 };
 
 const TOOL_USER_LABELS_EN: Record<string, string> = {
+  viewsettings: 'View settings', changesetting: 'Change a setting',
   bash: 'Run command', write: 'Write file', writefile: 'Write file', edit: 'Edit file', editfile: 'Edit file',
   append: 'Append to file', multiedit: 'Edit file', notebookedit: 'Edit notebook',
   listdirectory: 'View directory', ls: 'View directory',
