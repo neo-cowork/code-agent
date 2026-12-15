@@ -34,6 +34,7 @@ import {
   normalizeApiKey,
   normalizeBaseUrl,
   migrateQuickFreeTierToOkiFlash,
+  migrateRetiredCatalogModels,
 } from './configHelpers';
 import { assertValidNlPermissionRules, assertValidUserPermissionRules } from '../../../shared/permissionRuleSyntax';
 import { isProtectedAllowRule } from '../../permissions/permissionRuleDraft';
@@ -141,6 +142,10 @@ export class ConfigService implements IReadConfigService {
     await this.restoreFromKeychain();
     this.migrateLegacyLongCatProvider();
     this.migrateRetiredLongCatPreviewModel();
+    const retiredMigrated = migrateRetiredCatalogModels(this.settings.models);
+    if (retiredMigrated > 0) {
+      logger.info('Migrated retired catalog model picks via MODEL_MIGRATIONS', { count: retiredMigrated });
+    }
     const quickMigrated = migrateQuickFreeTierToOkiFlash(this.settings.models);
     if (quickMigrated > 0) {
       logger.info('Migrated retired quick default glm-4-flash to 0ki model', { count: quickMigrated, model: DEFAULT_MODELS.quick });
@@ -242,6 +247,7 @@ export class ConfigService implements IReadConfigService {
         return false;
       }
       this.settings = this.mergeAppSettings(DEFAULT_SETTINGS, loaded as Partial<AppSettings>, true);
+      migrateRetiredCatalogModels(this.settings.models);
       // 与 initialize 末尾保持一致:重新注入需要全局状态的配置
       this.applyUserPermissionRules();
       this.applyProviderConcurrencyOverrides();

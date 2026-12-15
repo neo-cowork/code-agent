@@ -3,17 +3,12 @@
 import { PROVIDER_MODELS } from '@shared/constants';
 import type { Language } from './index';
 
-/** model id → 改成英文之前的目录 label。只覆盖这 11 个带中文限定词的条目。 */
+/** model id → 改成英文之前的目录 label。只覆盖仍在目录里的带中文限定词条目。 */
 const ZH_MODEL_LABELS: Record<string, string> = {
   'deepseek-v4-pro': 'DeepSeek V4 Pro (推理)',
-  'deepseek-v4-flash': 'DeepSeek V4 Flash（兼容名）',
-  'deepseek-chat': 'DeepSeek Chat（旧版）',
-  'deepseek-reasoner': 'DeepSeek Reasoner（旧版）',
   'glm-4.7-flash': 'GLM-4.7 Flash (免费)',
   'glm-4-flash': 'GLM-4 Flash (免费)',
   'glm-4.6v': 'GLM-4.6V (视觉)',
-  'qwen-vl-max': 'Qwen VL Max (视觉)',
-  'deepseek/deepseek-v4-flash': 'DeepSeek V4 Flash（兼容名）',
   'qwen3.5:9b': 'Qwen3.5 9B 原版',
   'huihui_ai/qwen3.5-abliterated:9b-Qwopus-q4_K': 'Qwen3.5 9B Qwopus (agent 调优)',
 };

@@ -1,6 +1,6 @@
 import type { ServiceApiKey } from '../../../shared/contract/configService';
 import type { AppSettings } from '../../../shared/contract';
-import { DEFAULT_MODELS } from '../../../shared/constants';
+import { DEFAULT_MODELS, MODEL_MIGRATIONS, normalizeProviderId } from '../../../shared/constants';
 
 const CLOUD_MANAGED_SERVICE_KEY_PREFIX = 'cloud-service-key:';
 const CLOUD_MANAGED_SERVICE_BASE_URL_PREFIX = 'serviceBaseUrl.cloud.';
@@ -88,5 +88,73 @@ export function migrateQuickFreeTierToOkiFlash(models: AppSettings['models']): n
     models.routing.fast.model = DEFAULT_MODELS.quick;
     migrated += 1;
   }
+  return migrated;
+}
+
+function isManagedBuiltinProvider(providerId: string | undefined): boolean {
+  const canonical = normalizeProviderId(providerId);
+  return canonical !== undefined && canonical !== 'local' && canonical !== 'custom';
+}
+
+function resolveRetiredMigrationTarget(modelId: string | undefined): string | undefined {
+  if (!modelId) return undefined;
+  return Object.hasOwn(MODEL_MIGRATIONS, modelId) ? MODEL_MIGRATIONS[modelId] : undefined;
+}
+
+/**
+ * Rewrite stored picks in `settings.models` ONLY when the model id is explicitly
+ * listed as retired in `MODEL_MIGRATIONS` and belongs to a built-in (non-local,
+ * non-custom) provider. Still-on-sale models, relay/third-party providers, and
+ * `settings.contextCompression` (owned separately) are never touched.
+ * Idempotent: running a second time returns 0 and mutates nothing.
+ */
+export function migrateRetiredCatalogModels(models: AppSettings['models']): number {
+  let migrated = 0;
+
+  for (const [providerId, providerConfig] of Object.entries(models.providers ?? {})) {
+    if (!providerConfig || !isManagedBuiltinProvider(providerId)) continue;
+
+    const targetModel = resolveRetiredMigrationTarget(providerConfig.model);
+    if (targetModel && targetModel !== providerConfig.model) {
+      providerConfig.model = targetModel;
+      migrated += 1;
+    }
+
+    if (providerConfig.models) {
+      for (const [modelId, entry] of Object.entries(providerConfig.models)) {
+        const entryTarget = resolveRetiredMigrationTarget(modelId);
+        if (!entryTarget || entryTarget === modelId) continue;
+        const { label: _retiredLabel, ...preservedSettings } = entry;
+        providerConfig.models[entryTarget] = {
+          ...preservedSettings,
+          ...providerConfig.models[entryTarget],
+        };
+        delete providerConfig.models[modelId];
+        migrated += 1;
+      }
+    }
+  }
+
+  for (const route of Object.values(models.routing ?? {})) {
+    if (!route || !isManagedBuiltinProvider(route.provider)) continue;
+    const target = resolveRetiredMigrationTarget(route.model);
+    if (target && target !== route.model) {
+      route.model = target;
+      migrated += 1;
+    }
+  }
+
+  const profiles = models.taskStrategy?.profiles;
+  if (profiles) {
+    for (const slot of Object.values(profiles)) {
+      if (!slot || !isManagedBuiltinProvider(slot.provider)) continue;
+      const target = resolveRetiredMigrationTarget(slot.model);
+      if (target && target !== slot.model) {
+        slot.model = target;
+        migrated += 1;
+      }
+    }
+  }
+
   return migrated;
 }
