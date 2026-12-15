@@ -137,6 +137,8 @@ export interface CanvasProposalDecision {
   skippedCount?: number;
   /** 二刀：本批付费生成的实际合计花费（¥）。仅含真出图的成本，让 agent 知道真烧了多少。 */
   costCny?: number;
+  /** 出图失败（非用户取消）：失败张数（已含在 skippedCount 内）+ 首个原因，让 agent 能如实告诉用户。 */
+  generateFailure?: { count: number; reason: string };
   /**
    * ADR-027 自主：本次在自主信封内自动应用后的剩余预算 + 是否耗尽。
    * 仅自动路径（auto）回填——让 agent 知道还能发散几张、还是该停下让用户挑选。

@@ -680,7 +680,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
                 {t.decisionCard.permission.deniedNextStep}
               </p>
             )}
-            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface-primary px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
+            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
               {details}
             </pre>
           </details>

@@ -444,7 +444,12 @@ export function buildLedgerTaskRecords(
         status,
         ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
-        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
+        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? {
+          outcomeKey: 'delete-incomplete' as const,
+          ledgerTaskId: task.id,
+          leftoverPaths: task.leftoverPaths,
+          completedAt: task.completedAt ?? task.updatedAt,
+        } : {}),
         steps: [
           {
             title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
