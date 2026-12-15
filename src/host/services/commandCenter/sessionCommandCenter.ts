@@ -672,10 +672,10 @@ export class SessionCommandCenter {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
         return;
       }
-      // 没做完就停下（撞步数上限 / 最后一轮没有结论）：换成白话结论，且不再标「已完成」。
       const stopped = resolveStoppedTaskOutcome({
         status: 'completed',
         detail: conclusion,
+        requestedFileDelivered: !!data?.requestedWrite && collectBackgroundTaskDeliverables(artifacts, task).length > 0,
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap,
       });

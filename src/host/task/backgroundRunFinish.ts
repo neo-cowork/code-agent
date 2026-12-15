@@ -1,6 +1,11 @@
 // 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
 // 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
+import { basename, resolve } from 'node:path';
+import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
+import { delegatedOriginalUserRequest } from '../services/commandCenter/delegationGuidance';
+import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
@@ -43,10 +48,27 @@ export function resolveBackgroundRunCompletion(
     sessionId,
     locale: resolveSessionTaskResultLocale(),
   });
+  const prompt = messages.findLast((message) => message.role === 'user')?.content;
+  const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
+    && workingDirectory && prompt
+    ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
+      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? prompt,
+    }).requestedWrite
+    : undefined;
+  if (requestedWrite && workingDirectory) {
+    const original = artifacts.find((item) => item.path && resolve(workingDirectory, item.path) === requestedWrite.path);
+    // Only project the verified output when it is the sole basis for completion.
+    artifacts.splice(0, artifacts.length, {
+      kind: inferArtifactKind(requestedWrite.path), role: 'deliverable', mimeType: inferMimeType(requestedWrite.path),
+      ...original, path: requestedWrite.path, label: basename(requestedWrite.path),
+      sizeBytes: requestedWrite.sizeBytes,
+    });
+  }
   return {
     type: terminal.type,
     data: {
       ...terminal.data,
+      ...(requestedWrite ? { requestedWrite } : {}),
       ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
     },
   };

@@ -25,7 +25,7 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedRequestedFileWrittenThisTurn, verifyRequestedWrite } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -99,6 +99,7 @@ export interface DeliverableDiskCheckResult {
   /** 落盘核对通过的存在性证据（kind:'file'，小文件带 digest 记 read，超大文件记 candidate） */
   evidenceRefs: EvidenceRef[];
   missing: DeliverableMissing[];
+  requestedWrite?: { outcome: 'written_this_run'; path: string; sizeBytes: number };
 }
 
 /** NFC 归一化后的路径分段比对：macOS 盘上可能是 NFD，声称串一般是 NFC。 */
@@ -205,6 +206,7 @@ function runTouchedPathValues(
   messages: readonly Message[],
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  producersOnly = false,
 ): string[] {
   const values: string[] = [];
   const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
@@ -214,7 +216,7 @@ function runTouchedPathValues(
   };
   for (const message of currentMessages(messages)) {
     for (const result of message.toolResults ?? []) {
-      if (!result.success) continue;
+      if (!result.success || (producersOnly && !artifactCallIds.has(result.toolCallId))) continue;
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
@@ -435,13 +437,17 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function requestedDeliverableFormat(messages: readonly Message[]): string | undefined {
+function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
   if (userRequestExemptsPlaceholderScan(messages)) return undefined;
-  const text = latestCurrentUserText(messages);
+  const text = delegatedRequest ?? latestCurrentUserText(messages);
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
   if (isConversationalReadRequest(text)) return undefined;
   const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
+  if (delegatedRequest && !verbIndexes.length) {
+    const verb = /\b(?:write|turn|convert)\b|写入|转成|转换为/i.exec(text);
+    if (verb) verbIndexes.push(verb.index);
+  }
   if (verbIndexes.length === 0) return undefined;
   return closestRequestedFileFormat(text, verbIndexes);
 }
@@ -914,32 +920,6 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
 }
 
 /**
- * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
- * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
- */
-function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
-  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
-  const root = resolve(workingDirectory);
-  for (const match of text.matchAll(re)) {
-    const raw = match[1];
-    const base = raw.split(/[/\\:：]/).pop();
-    if (!base) continue;
-    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
-    for (const candidate of candidates) {
-      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
-      try {
-        const info = statSync(candidate);
-        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
-      } catch {
-        // 点名的文件还不在盘上。
-      }
-    }
-  }
-  return false;
-}
-
-/**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
@@ -952,10 +932,11 @@ export function appendRequestedNoneProduced(
     workingDirectory: string;
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
     finalText?: string;
+    delegatedRequest?: string;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
-  const requestedFormat = requestedDeliverableFormat(input.messages);
+  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
@@ -981,6 +962,11 @@ export function appendRequestedNoneProduced(
       reportedFiles: reported,
       outcome,
     });
+  }
+  if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
+    const written = verifyRequestedWrite(input.delegatedRequest, requestedFormat, input.workingDirectory,
+      lastUserTimestamp(input.messages), runTouchedPathValues(input.messages, undefined, [], true));
+    if (written) return { ...check, requestedWrite: { outcome, ...written } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
