@@ -262,7 +262,6 @@ function runOrdinaryChatTurn(userMessage: string) {
   const ctx = {
     systemPrompt: 'You are an AI assistant.',
     modelConfig: { provider: 'mock-provider', model: 'mock-model', maxTokens: 8192 },
-    toolRegistry: { getTools: vi.fn().mockReturnValue([]), getTool: vi.fn() } as unknown as RuntimeContext['toolRegistry'],
     toolExecutor: { execute: vi.fn() } as unknown as RuntimeContext['toolExecutor'],
     messages: [{ id: 'msg-user-1', role: 'user', content: userMessage, timestamp: Date.now() }],
     onEvent: vi.fn(),
