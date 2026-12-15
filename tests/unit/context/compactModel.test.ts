@@ -88,15 +88,20 @@ vi.mock('../../../src/host/model/modelRouter', () => ({
 
 import { COMPACTION_SUMMARY } from '../../../src/shared/constants';
 import {
+  getCompactModelInfo,
   compactModelSummarize,
   compactModelSummarizeWithMetadata,
   resetCompactModel,
 } from '../../../src/host/context/compactModel';
 
+const compression = { enabled: true, warningThreshold: 0.75, preserveRecentCount: 10, auditEnabled: true };
+const initialSettings = structuredClone(compactModelMocks.settings);
+
 describe('compactModelSummarize', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetCompactModel();
+    compactModelMocks.settings = structuredClone(initialSettings);
     compactModelMocks.fallbackConfig = null;
     compactModelMocks.apiKeys = {};
     compactModelMocks.inference.mockReset();
@@ -105,6 +110,12 @@ describe('compactModelSummarize', () => {
     delete process.env.CODE_AGENT_E2E;
     delete process.env.CODE_AGENT_E2E_LOCAL_COMPACT_MODEL;
   });
+
+  function setExplicitFallback(fallback: ModelConfig) {
+    // The router spare is reachable only for an explicit choice without a key.
+    compactModelMocks.settings.contextCompression = { ...compression, compactProvider: 'openrouter', compactModel: 'custom' };
+    compactModelMocks.fallbackConfig = fallback;
+  }
 
   it('uses the local compact model boundary for E2E app-host smokes', async () => {
     process.env.CODE_AGENT_E2E = '1';
@@ -123,12 +134,81 @@ describe('compactModelSummarize', () => {
     expect(compactModelMocks.inference).not.toHaveBeenCalled();
   });
 
+  describe('automatic summary selection', () => {
+    beforeEach(() => {
+      compactModelMocks.apiKeys = { xiaomi: 'xiaomi-key' };
+    });
+
+    it('uses the main model with only the user provider and an identical fast route', async () => {
+      const result = await compactModelSummarizeWithMetadata('summary', 500);
+      expect(result.metadata).toMatchObject({ provider: 'xiaomi', model: 'mimo-v2.5-pro', useMainModel: true });
+      expect(compactModelMocks.getFallbackConfig).not.toHaveBeenCalled();
+    });
+
+    it('uses same-provider fast for inference even with Moonshot configured', async () => {
+      compactModelMocks.apiKeys.moonshot = 'moonshot-key';
+      compactModelMocks.settings.models!.routing!.fast = { provider: 'xiaomi', model: 'relay-fast' };
+      expect(getCompactModelInfo()).toEqual({ provider: 'xiaomi', model: 'relay-fast' });
+      const result = await compactModelSummarizeWithMetadata('summary', 500);
+      expect(result.metadata).toMatchObject({ provider: 'xiaomi', model: 'relay-fast', useMainModel: false });
+      expect(compactModelMocks.inference.mock.calls[0][2]).toMatchObject({
+        provider: 'xiaomi',
+        model: 'relay-fast',
+        apiKey: 'xiaomi-key',
+        baseUrl: 'https://token-plan-sgp.xiaomimimo.com/v1',
+      });
+      expect(compactModelMocks.getFallbackConfig).not.toHaveBeenCalled();
+    });
+
+    it('ignores a different-provider fast route even when that provider has a key', async () => {
+      compactModelMocks.apiKeys.zhipu = 'zhipu-key';
+      compactModelMocks.apiKeys.moonshot = 'moonshot-key';
+      compactModelMocks.settings.models!.routing!.fast = { provider: 'zhipu', model: 'glm-5.3-flash' };
+      expect(getCompactModelInfo()).toEqual({ provider: 'xiaomi', model: 'mimo-v2.5-pro' });
+      const result = await compactModelSummarizeWithMetadata('summary', 500);
+      expect(result.metadata).toMatchObject({ provider: 'xiaomi', model: 'mimo-v2.5-pro', useMainModel: true });
+      expect(compactModelMocks.getFallbackConfig).not.toHaveBeenCalled();
+    });
+
+    it('ignores the stored legacy default even with a Moonshot key', () => {
+      compactModelMocks.apiKeys.moonshot = 'moonshot-key';
+      const legacy = { ...compression, compactProvider: 'moonshot', compactModel: 'kimi-k2.5' };
+      compactModelMocks.settings.contextCompression = { ...legacy };
+      expect(getCompactModelInfo()).toEqual({ provider: 'xiaomi', model: 'mimo-v2.5-pro' });
+      expect(compactModelMocks.settings.contextCompression).toEqual(legacy);
+      expect(compactModelMocks.getFallbackConfig).not.toHaveBeenCalled();
+    });
+
+    it('honors an explicit user choice across providers', () => {
+      compactModelMocks.apiKeys.zhipu = 'zhipu-key';
+      compactModelMocks.settings.contextCompression = { ...compression, compactProvider: 'zhipu', compactModel: 'glm-5.3-flash' };
+      expect(getCompactModelInfo()).toEqual({ provider: 'zhipu', model: 'glm-5.3-flash' });
+    });
+
+    it('re-resolves when the main or fast choice changes without manual reset', () => {
+      compactModelMocks.settings.models!.routing!.fast = { provider: 'xiaomi', model: 'relay-fast' };
+      expect(getCompactModelInfo()).toEqual({ provider: 'xiaomi', model: 'relay-fast' });
+
+      compactModelMocks.settings.models!.routing!.fast = { provider: 'xiaomi', model: 'mimo-v2.5-pro' };
+      expect(getCompactModelInfo()).toEqual({ provider: 'xiaomi', model: 'mimo-v2.5-pro' });
+
+      compactModelMocks.settings.model = { ...initialSettings.model!, provider: 'deepseek', model: 'relay-main' };
+      compactModelMocks.apiKeys.deepseek = 'deepseek-key';
+      expect(getCompactModelInfo()).toEqual({ provider: 'deepseek', model: 'relay-main' });
+    });
+
+    it('resolves nothing without keys', () => {
+      compactModelMocks.apiKeys = {};
+      expect(getCompactModelInfo()).toBeNull();
+    });
+  });
+
   it('uses the selected fallback provider key instead of an unrelated service key', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = {
       moonshot: 'moonshot-key',
       xiaomi: 'xiaomi-key',
@@ -152,11 +232,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('propagates the provider truncated signal in summary metadata', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = { moonshot: 'moonshot-key' };
     compactModelMocks.inference.mockResolvedValue({
       type: 'text',
@@ -172,11 +252,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('falls back to the main model when the compact fallback has no key', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = {
       moonshot: undefined,
       xiaomi: 'xiaomi-key',
@@ -199,11 +279,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('returns metadata for the actual model used by a missing-key fallback', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = {
       moonshot: undefined,
       xiaomi: 'xiaomi-key',
@@ -223,11 +303,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('retries with the main model when the compact model context window is exceeded', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = {
       moonshot: 'moonshot-key',
       xiaomi: 'xiaomi-key',
@@ -280,11 +360,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('returns provider-reported usage and logs it without changing the inference request', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = { moonshot: 'moonshot-key' };
     compactModelMocks.inference.mockResolvedValue({
       type: 'text',
@@ -331,11 +411,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('keeps unreported usage fields undefined on the context-length fallback call', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = {
       moonshot: 'moonshot-key',
       xiaomi: 'xiaomi-key',
@@ -378,11 +458,11 @@ describe('compactModelSummarize', () => {
   });
 
   it('forwards COMPACTION_SUMMARY.MAX_TOKENS (4096) to router.inference without clamping at 2048', async () => {
-    compactModelMocks.fallbackConfig = {
+    setExplicitFallback({
       provider: 'moonshot',
       model: 'kimi-k2.5',
       maxTokens: 2048,
-    };
+    });
     compactModelMocks.apiKeys = { moonshot: 'moonshot-key' };
 
     await compactModelSummarizeWithMetadata('请压缩这段上下文', COMPACTION_SUMMARY.MAX_TOKENS);
