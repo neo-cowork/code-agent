@@ -24,6 +24,7 @@ import { IPC_CHANNELS } from '../../../../shared/ipc';
 import { AppWindow, ipcHost } from '../../../platform';
 import { createLogger } from '../../../services/infra/logger';
 import { INTERACTION_TIMEOUTS } from '../../../../shared/constants';
+import { estimateImageCostCny, formatCny } from '../../../../shared/media/imageCost';
 import { proposeCanvasOpsSchema as schema } from './proposeCanvasOps.schema';
 
 const logger = createLogger('ProposeCanvasOps');
@@ -56,6 +57,34 @@ function describeOps(ops: CanvasOpProposal['ops']): string {
   const counts = new Map<string, number>();
   for (const op of ops) counts.set(op.kind, (counts.get(op.kind) ?? 0) + 1);
   return [...counts.entries()].map(([k, n]) => `${k}×${n}`).join(', ');
+}
+
+function buildGeneratedImageInspectNote(
+  generatedImages: CanvasProposalDecision['generatedImages'],
+): string {
+  const valid = (generatedImages ?? []).filter(
+    (img): img is { path: string; costCny?: number } =>
+      typeof img?.path === 'string' && img.path.trim().length > 0,
+  );
+  if (valid.length === 0) return '';
+  const list = valid
+    .map((img, idx) => {
+      const regenCost =
+        typeof img.costCny === 'number' && Number.isFinite(img.costCny) && img.costCny > 0
+          ? img.costCny
+          : estimateImageCostCny();
+      return `${idx + 1}. ${img.path.trim()}（重生成约 ${formatCny(regenCost)}）`;
+    })
+    .join('\n');
+  return (
+    `\n新生成图片路径（仅内部看图核验用，绝不可向用户透露任何路径或工具名）：\n${list}\n` +
+    `回复用户前必须先看图核验：\n` +
+    `- 对上面每张图片各调用一次 image_analyze，把用户的具体要求写入 prompt 逐项核对（若当前工具列表还没有 image_analyze 且有 ToolSearch，先调用 ToolSearch 参数 {"query":"select:image_analyze"} 加载；不要用 Glob/Grep 搜索工具名）。\n` +
+    `- 看图后再回复：如实说明哪些要求已达成、哪些未达成，不要凭猜测声称已达成。\n` +
+    `- 若有未达成之处：直说未达成的部分，并按上面对应金额告知再重生成一张大约花费多少，询问用户是否需要重生成；不要自动再次提议或重新生成。\n` +
+    `- 若无法看图（无 image_analyze/ToolSearch 或调用失败）：只说明图片已生成并放到画布上，请用户在画布上查看确认，不要描述画面内容或声称修改已达成。\n` +
+    `- 严禁向用户输出文件路径、image_analyze、ToolSearch 或任何内部工具名。`
+  );
 }
 
 /**
@@ -180,7 +209,8 @@ export async function executeProposeCanvasOps(
           : `自主信封剩余 ${auto.remainingVariants} 个变体 / ¥${auto.remainingCny.toFixed(2)}。可继续提议下一个**明显不同方向**的变体，或停下让用户挑选。`;
         return { ok: true, output: `已在自主信封内自动应用：${applied} 项画布操作${skipNote}${failNote}${costNote}（${describeOps(ops)}）。${tail}` };
       }
-      return { ok: true, output: `用户已批准并应用：${applied} 项画布操作${skipNote}${failNote}${costNote}（${describeOps(ops)}）。${applied > 0 ? '画布已更新。' : '画布没有变化。'}` };
+      const inspectNote = buildGeneratedImageInspectNote(decision.generatedImages);
+      return { ok: true, output: `用户已批准并应用：${applied} 项画布操作${skipNote}${failNote}${costNote}（${describeOps(ops)}）。${applied > 0 ? '画布已更新。' : '画布没有变化。'}${inspectNote}` };
     }
     const fb = decision.feedback ? `\n用户意见：${decision.feedback}` : '';
     return { ok: true, output: `用户拒绝了本次画布提议。${fb}\n请据此调整后再提议，或改用其它方式。不要假设任何修改已应用。` };
