@@ -44,6 +44,8 @@ export interface MemoryEntryHistoryListProps {
   locale: string;
   /** 面板有任何写操作在途时禁用撤回 */
   busy: boolean;
+  /** 候选行等受限条目不提供通用撤回 */
+  disableUndo?: boolean;
   /** 恢复尝试失败过的行 id（按行禁用 + 原因，不许重试到假装成功） */
   restoreFailedRowIds: ReadonlySet<number>;
   onRestore: (row: MemoryChangeJournalRow, snapshot: RestorableSnapshot) => Promise<boolean>;
@@ -57,6 +59,7 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
   labels,
   locale,
   busy,
+  disableUndo = false,
   restoreFailedRowIds,
   onRestore,
   onOpenWakeSession,
@@ -112,7 +115,7 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
         <ol className="space-y-1.5">
           {rows.map((row) => {
             const snapshot = parseMemoryJournalSnapshot(row.beforeContent);
-            const undoable = isUndoableJournalRow(row);
+            const undoable = !disableUndo && isUndoableJournalRow(row);
             const restoreFailed = undoable && restoreFailedRowIds.has(row.id);
             const wakeSessionId = wakeSessionIdForJournalRow(row);
             const wakeProblem = wakeSessionId ? wakeProblems[row.id] : undefined;

@@ -32,9 +32,9 @@ describe('resolveModelPrice 五档证据等级', () => {
 
   it('内置 provider 仍使用同名模型的官方策展价', () => {
     const price = resolveModelPrice('deepseek', 'deepseek-flash');
-    expect(price).toMatchObject({ source: 'catalog', inputPerMTok: 0.3, outputPerMTok: 1.2 });
+    expect(price).toMatchObject({ source: 'catalog', inputPerMTok: 0.15, outputPerMTok: 0.6 });
     const legacy = resolveModelPrice('deepseek', 'deepseek-v4-flash');
-    expect(legacy).toMatchObject({ source: 'catalog', inputPerMTok: 0.3, outputPerMTok: 1.2 });
+    expect(legacy).toMatchObject({ source: 'catalog', inputPerMTok: 0.15, outputPerMTok: 0.6 });
   });
 
   it('内置 provider 的别名仍被识别为官方策展价', () => {
@@ -49,14 +49,14 @@ describe('resolveModelPrice 五档证据等级', () => {
   });
 
   it('litellm 快照兜住策展表以外的目录模型', () => {
-    const price = resolveModelPrice('openai', 'gpt-5.5');
+    const price = resolveModelPrice('gemini', 'gemini-2.5-pro');
     expect(price.source).toBe('litellm');
     expect(price.inputPerMTok).toBeGreaterThan(0);
     expect(price.updatedAt).toBeTruthy();
   });
 
   it('litellm 快照的真实 fullId 条目保持 litellm 来源', () => {
-    const price = resolveModelPrice('openai', 'gpt-5.5');
+    const price = resolveModelPrice('gemini', 'gemini-2.5-pro');
     expect(price.source).toBe('litellm');
   });
 

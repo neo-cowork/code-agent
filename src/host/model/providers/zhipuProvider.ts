@@ -8,6 +8,7 @@ import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback } fr
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToolsToOpenAI, convertToOpenAIMessages, convertToTextOnlyMessages } from './shared';
 import { DEFAULT_MODELS, getModelMaxOutputTokens } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { getProviderLimiter } from '../concurrencyLimiter';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 
@@ -34,13 +35,15 @@ export class ZhipuProvider extends BaseOpenAIProvider {
     const useToolCalling = modelInfo?.supportsTool !== false;
     const zhipuTools = convertToolsToOpenAI(tools);
 
+    const model = config.model || DEFAULT_MODELS.quick;
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || DEFAULT_MODELS.quick,
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages)
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || DEFAULT_MODELS.quick),
+      ...(temperature !== undefined ? { temperature } : {}),
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(model),
       stream: true,
       stream_options: { include_usage: true },
     };
