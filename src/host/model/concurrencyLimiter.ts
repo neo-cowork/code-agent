@@ -125,8 +125,7 @@ export class ConcurrencyLimiter {
     if (this.activeRequests >= this.maxConcurrent) return false;
     if (lane === 'primary' || this.maxConcurrent <= 1) return true;
     const backgroundCap = Math.max(1, Math.floor(this.maxConcurrent / 2));
-    return this.activeBackgroundRequests < backgroundCap
-      && this.activeRequests < this.maxConcurrent - 1;
+    return this.activeBackgroundRequests < backgroundCap;
   }
 
   private findNextDispatchableIndex(): number {

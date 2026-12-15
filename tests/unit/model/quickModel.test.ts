@@ -27,7 +27,7 @@ import {
   quickTask,
   resetQuickModel,
 } from '../../../src/host/model/quickModel';
-import { runWithMemoryModelOverride } from '../../../src/host/model/memoryModelOverrideScope';
+import { runWithMemoryModelOverride, runWithQuickModelSignal } from '../../../src/host/model/memoryModelOverrideScope';
 
 /** 构造一个 configService mock，可指定哪些 provider 有 key */
 function mockConfig(opts: {
@@ -397,7 +397,7 @@ describe('thinking 模型回落时自动关闭思考', () => {
   });
 
   it('enforces default request timeout and releases the provider limiter slot when no caller signal is passed', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       mockConfig({
         fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
@@ -431,7 +431,7 @@ describe('thinking 模型回落时自动关闭思考', () => {
   });
 
   it('classifies default timeout while queued in limiter.acquire as transport_error instead of limiter_unavailable', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       mockConfig({
         fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
@@ -461,6 +461,72 @@ describe('thinking 模型回落时自动关闭思考', () => {
 
       for (const c of heldControllers) c.abort();
       await Promise.allSettled(blockers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles an already-aborted signal on a non-limiter provider without invoking fetch or leaking unhandled rejections', async () => {
+    mockConfig({
+      fast: { provider: 'openai', model: 'gpt-4o-mini' },
+      code: { provider: 'openai', model: 'gpt-4o-mini' },
+      keys: { openai: 'ok' },
+      providers: { openai: { enabled: true, baseUrl: 'https://test.local/v1' } },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const fetchMock = vi.fn(() => Promise.reject(new Error('AbortError')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const controller = new AbortController();
+      controller.abort(new Error('user cancelled'));
+      const res = await quickTask('jev fill', 64, controller.signal);
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain('user cancelled');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('still enforces the fallback timeout and releases the slot when a non-timed caller signal never aborts, and honors runWithQuickModelSignal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const nonAbortingController = new AbortController();
+      const pendingQuick = quickTask('jev fill', 64, nonAbortingController.signal);
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+      await expect(pendingQuick).resolves.toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+      });
+
+      const ambientController = new AbortController();
+      const pendingMemory = runWithQuickModelSignal(ambientController.signal, () => memoryTask('judge session', 2048));
+      await vi.advanceTimersByTimeAsync(1_000);
+      ambientController.abort(new Error('Conversation judgment timed out'));
+      await expect(pendingMemory).resolves.toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+      });
     } finally {
       vi.useRealTimers();
     }

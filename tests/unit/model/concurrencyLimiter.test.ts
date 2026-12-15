@@ -124,6 +124,31 @@ describe('ConcurrencyLimiter', () => {
     expect(order).toEqual(['primary', 'background']);
     limiter.release('background');
   });
+
+  it('allows one background request to use an idle 3rd slot when maxConcurrent=3 has 2 active primaries', async () => {
+    const limiter = new ConcurrencyLimiter('zhipu-like', 3, 0);
+    await limiter.acquire(undefined, 'primary');
+    await limiter.acquire(undefined, 'primary');
+
+    let bg1Dispatched = false;
+    let bg2Dispatched = false;
+    const bg1 = limiter.acquire(undefined, 'background').then(() => { bg1Dispatched = true; });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(bg1Dispatched).toBe(true);
+
+    const bg2 = limiter.acquire(undefined, 'background').then(() => { bg2Dispatched = true; });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(bg2Dispatched).toBe(false);
+
+    limiter.release('background');
+    await bg1;
+    await bg2;
+    expect(bg2Dispatched).toBe(true);
+
+    limiter.release('background');
+    limiter.release('primary');
+    limiter.release('primary');
+  });
 });
 
 describe('getProviderLimiter', () => {

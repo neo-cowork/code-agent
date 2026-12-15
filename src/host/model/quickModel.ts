@@ -27,7 +27,7 @@ import { isZhipuFreeModel, resolveProviderApiKey, resolveProviderBaseUrl } from 
 import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
 import { resolveProviderProtocol } from '../../shared/modelRuntime';
 import { resolveModelCapabilities } from './modelCapabilityMatrix';
-import { getMemoryModelOverride, type MemoryModelOverride } from './memoryModelOverrideScope';
+import { getMemoryModelOverride, getQuickModelSignal, type MemoryModelOverride } from './memoryModelOverrideScope';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
 import { looksLikeSse, parseSseChatCompletion, readChatCompletionFinishReason } from './parseSseChatCompletion';
@@ -468,7 +468,7 @@ function isRateLimitFailure(status: number, body: string): boolean {
 }
 
 function toAbortError(signal: AbortSignal): Error {
-  const reason = signal.reason;
+  const reason: unknown = signal.reason;
   if (reason instanceof Error) return reason;
   if (typeof reason === 'string' && reason.length > 0) return new Error(reason);
   return new Error('Quick model request aborted');
@@ -476,7 +476,10 @@ function toAbortError(signal: AbortSignal): Error {
 
 function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(toAbortError(signal));
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(toAbortError(signal));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(toAbortError(signal));
     signal.addEventListener('abort', onAbort, { once: true });
@@ -502,33 +505,29 @@ async function executeQuickAttempt(
   defaultTimeoutMs: number = INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
-  let timeoutController: AbortController | undefined;
-  let effectiveSignal: AbortSignal;
-  if (signal) {
-    effectiveSignal = signal;
-  } else {
-    timeoutController = new AbortController();
-    effectiveSignal = timeoutController.signal;
-  }
-  const timeoutId = timeoutController
-    ? setTimeout(() => {
-        timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
-      }, defaultTimeoutMs)
-    : undefined;
-  timeoutId?.unref?.();
+  const timeoutController = new AbortController();
+  const callerSignal = signal ?? getQuickModelSignal();
+  const raceSignal = callerSignal
+    ? AbortSignal.any([callerSignal, timeoutController.signal])
+    : timeoutController.signal;
+  const fetchSignal = signal ?? raceSignal;
+  const timeoutId = setTimeout(() => {
+    timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
+  }, defaultTimeoutMs);
+  timeoutId.unref?.();
 
   let acquired = false;
   try {
     if (limiter) {
-      await limiter.acquire(effectiveSignal, 'background');
+      await limiter.acquire(raceSignal, 'background');
       acquired = true;
     }
   } catch (error) {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
-    const failureReason: QuickModelFailureReason = effectiveSignal.aborted
+    clearTimeout(timeoutId);
+    const failureReason: QuickModelFailureReason = raceSignal.aborted
       ? 'transport_error'
       : 'limiter_unavailable';
-    const abortReason: unknown = effectiveSignal.aborted ? effectiveSignal.reason : undefined;
+    const abortReason: unknown = raceSignal.aborted ? raceSignal.reason : undefined;
     const message = abortReason instanceof Error
       ? abortReason.message
       : error instanceof Error ? error.message : String(error);
@@ -536,6 +535,9 @@ async function executeQuickAttempt(
   }
 
   try {
+    if (raceSignal.aborted) {
+      throw toAbortError(raceSignal);
+    }
     // 出云密钥掩码（N-PROMPT-SECRET-MASK）：快模型旁路（建议/归档判断等）也带会话原文，
     // 开关开时同样掩码、回包还原；掩码失败落入下方 catch → 失败结果，不发请求。
     const outboundMask = applyOutboundSecretMask(
@@ -567,9 +569,9 @@ async function executeQuickAttempt(
           Authorization: `Bearer ${config.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: effectiveSignal,
+        signal: fetchSignal,
       }),
-      effectiveSignal,
+      raceSignal,
     );
 
     if (!response.ok) {
@@ -593,7 +595,7 @@ async function executeQuickAttempt(
           { authFailed: true, status: response.status },
         );
       }
-      const responseBody = await raceWithAbort(response.text(), effectiveSignal);
+      const responseBody = await raceWithAbort(response.text(), raceSignal);
       if (isRateLimitFailure(response.status, responseBody)) {
         limiter?.onRateLimit();
         return quickFailure(
@@ -621,7 +623,7 @@ async function executeQuickAttempt(
 
     quickModelAuthFailure = null;
     limiter?.onSuccess();
-    const parsed = await raceWithAbort(parseQuickModelResponse(response), effectiveSignal);
+    const parsed = await raceWithAbort(parseQuickModelResponse(response), raceSignal);
     if (requireComplete && parsed.kind !== 'invalid'
         && (parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens')) {
       return quickFailure(config, 'truncated_response', 'Quick model reached its output token limit');
@@ -655,7 +657,7 @@ async function executeQuickAttempt(
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    clearTimeout(timeoutId);
     if (acquired) limiter?.release('background');
   }
 }
