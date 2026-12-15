@@ -31,6 +31,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     signInWithSavedCredentials,
     signUpWithEmail,
     resetPassword,
+    verifyResetCode,
+    updatePassword,
     isLoading,
     error,
     showAuthModal,
@@ -56,6 +58,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [savedEmail, setSavedEmail] = useState<string | null>(null);
   const [credentialsLoaded, setCredentialsLoaded] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState(false);
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [codeVerified, setCodeVerified] = useState(false);
+  const [resetComplete, setResetComplete] = useState(false);
+  const [resendNotice, setResendNotice] = useState(false);
+  const [resending, setResending] = useState(false);
+
+  const clearResetState = () => {
+    setResetEmailSent(false);
+    setResetCode('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setCodeVerified(false);
+    setResetComplete(false);
+    setResendNotice(false);
+    setResending(false);
+  };
 
   // Sign-up never shows saved data nor inherits the sign-in tick; back on sign-in the defaults return.
   const applyMode = (newMode: AuthMode) => {
@@ -135,6 +155,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setShowAuthModal(false);
     // Reset credentials loaded flag so next time we reload
     setCredentialsLoaded(false);
+    clearResetState();
+    setError(null);
     onCloseComplete?.();
   };
 
@@ -166,11 +188,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         await saveCredentials(email, password);
       }
     } else {
-      // reset mode
+      // reset mode (send code email)
       success = await resetPassword(email);
       if (success) {
         setResetEmailSent(true);
-        return; // Don't close modal, show success message
+        setCodeVerified(false);
+        setResetComplete(false);
+        setResendNotice(false);
+        return; // Don't close modal, show code + new password view
       }
       return;
     }
@@ -184,10 +209,55 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleCodeResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResendNotice(false);
+    setError(null);
+
+    const normalizedCode = resetCode.replace(/\D/g, '');
+    if (!codeVerified && !normalizedCode) {
+      setError(t.authModal.verificationCodeRequired);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError(t.auth.passwordReset.mismatchError);
+      return;
+    }
+    if (newPassword.length < 6) {
+      setError(t.auth.passwordReset.tooShortError);
+      return;
+    }
+
+    if (!codeVerified) {
+      const verified = await verifyResetCode(email, normalizedCode);
+      if (!verified) return;
+      setCodeVerified(true);
+    }
+
+    const updated = await updatePassword(newPassword);
+    if (updated) {
+      setResetComplete(true);
+    }
+  };
+
+  const handleResendCode = async () => {
+    setResendNotice(false);
+    setResending(true);
+    try {
+      const sent = await resetPassword(email);
+      if (sent) {
+        setCodeVerified(false);
+        setResendNotice(true);
+      }
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleModeChange = (newMode: AuthMode) => {
     applyMode(newMode);
     setError(null);
-    setResetEmailSent(false);
+    clearResetState();
   };
 
   const getModalTitle = () => {
@@ -212,31 +282,109 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       {/* Reset password mode */}
       {mode === 'reset' ? (
         <div className="space-y-4">
-          {/* Back button */}
-          <button
-            onClick={() => handleModeChange('signin')}
-            className="flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-200 transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            {t.authModal.backToSignIn}
-          </button>
+          {!resetComplete && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              leftIcon={<ArrowLeft className="w-4 h-4" />}
+              onClick={() => handleModeChange('signin')}
+              className="-ml-2"
+            >
+              {t.authModal.backToSignIn}
+            </Button>
+          )}
 
-          {resetEmailSent ? (
-            /* Success message */
+          {resetComplete ? (
+            /* Password updated success view */
             <div className="py-6 text-center space-y-4">
               <CheckCircle className="w-12 h-12 text-badge-success mx-auto" />
               <div className="space-y-2">
-                <p className="text-zinc-200 font-medium">{t.authModal.resetSent}</p>
-                <p className="text-zinc-400 text-sm">
-                  {t.authModal.checkEmail} <span className="text-zinc-400">{email}</span>
-                  <br />
-                  {t.authModal.resetLinkHint}
-                </p>
+                <p className="text-zinc-200 font-medium">{t.auth.passwordReset.successTitle}</p>
+                <p className="text-zinc-400 text-sm">{t.authModal.resetSuccessBody}</p>
               </div>
-              <Button variant="secondary" size="sm" onClick={() => handleModeChange('signin')} className="mt-4">
-                {t.authModal.backToSignIn}
+              <Button onClick={onClose} className="mt-4 px-6">
+                {t.auth.passwordReset.done}
               </Button>
             </div>
+          ) : resetEmailSent ? (
+            /* Verification code + new password form */
+            <form onSubmit={handleCodeResetSubmit} className="space-y-4">
+              <div className="space-y-1">
+                <p className="text-zinc-200 font-medium">{t.authModal.resetSent}</p>
+                <p className="text-zinc-400 text-sm">
+                  {t.authModal.checkEmail} <span className="text-zinc-200">{email}</span>
+                </p>
+                <p className="text-zinc-400 text-xs">
+                  {codeVerified ? t.authModal.codeVerifiedHint : t.authModal.resetLinkHint}
+                </p>
+              </div>
+
+              {resendNotice && (
+                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-badge-success text-sm">
+                  {t.authModal.codeResent}
+                </div>
+              )}
+
+              <FormField label={t.authModal.verificationCode}>
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
+                  placeholder={t.authModal.verificationCodePlaceholder}
+                  disabled={codeVerified}
+                  required={!codeVerified}
+                />
+              </FormField>
+
+              <FormField label={t.auth.passwordReset.newPassword}>
+                <Input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder={t.auth.passwordReset.newPasswordPlaceholder}
+                  autoComplete="new-password"
+                  required
+                />
+              </FormField>
+
+              <FormField label={t.auth.passwordReset.confirmPassword}>
+                <Input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder={t.auth.passwordReset.confirmPasswordPlaceholder}
+                  autoComplete="new-password"
+                  required
+                />
+              </FormField>
+
+              <div className="space-y-2 pt-1">
+                <Button
+                  type="submit"
+                  fullWidth
+                  loading={isLoading && !resending}
+                  disabled={isLoading || resending}
+                  className="min-h-[42px]"
+                >
+                  {t.authModal.resetPasswordSubmit}
+                </Button>
+                {!codeVerified && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    fullWidth
+                    loading={resending}
+                    disabled={isLoading || resending}
+                    onClick={handleResendCode}
+                  >
+                    {t.authModal.resendCode}
+                  </Button>
+                )}
+              </div>
+            </form>
           ) : (
             /* Reset form */
             <form onSubmit={handleEmailSubmit} className="space-y-4">

@@ -33,6 +33,9 @@ export const authZh = {
       sendResetMailFailed: '发送重置邮件失败',
       updatePasswordFailed: '更新密码失败',
       verifyResetLinkFailed: '验证重置链接失败',
+      verifyResetCodeFailed: '验证码验证失败',
+      resetCodeInvalid: '验证码不正确或已过期，请核对后重试或重新发送。',
+      resetRateLimited: '发送过于频繁，请稍后再试。',
     },
   },
 };
@@ -68,6 +71,9 @@ export const authEn = {
       sendResetMailFailed: 'Failed to send the reset email',
       updatePasswordFailed: 'Failed to update the password',
       verifyResetLinkFailed: 'Failed to verify the reset link',
+      verifyResetCodeFailed: 'Failed to verify the code',
+      resetCodeInvalid: 'That code is invalid or expired. Check the code or resend a new one.',
+      resetRateLimited: 'Too many requests. Please wait a moment and try again.',
     },
   },
 };
