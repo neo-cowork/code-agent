@@ -201,7 +201,7 @@ describe('retired catalog model migration at settings read', () => {
         },
         routing: {
           code: { provider: 'openrouter', model: 'kimi-k2.5' },
-          reasoning: { provider: 'qwen', model: 'qwen3-max' },
+          memory: { provider: 'qwen', model: 'qwen3-max' },
           fast: { provider: 'volcengine', model: 'doubao-seed-1-6-flash' },
         },
       },
@@ -218,7 +218,7 @@ describe('retired catalog model migration at settings read', () => {
     expect(settings.models.providers.volcengine.model).toBe('doubao-seed-1-6');
     expect(settings.models.providers.moonshot.model).toBe('kimi-k2-thinking');
     expect(settings.models.routing.code).toEqual({ provider: 'openrouter', model: 'kimi-k2.5' });
-    expect(settings.models.routing.reasoning).toEqual({ provider: 'qwen', model: 'qwen3-max' });
+    expect(settings.models.routing.memory).toEqual({ provider: 'qwen', model: 'qwen3-max' });
     expect(settings.models.routing.fast).toEqual({ provider: 'volcengine', model: 'doubao-seed-1-6-flash' });
   });
 });
