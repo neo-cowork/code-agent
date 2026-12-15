@@ -19,6 +19,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain: invokeDomainMock, invoke: invokeMock },
 }));
 
+import { ToastContainer } from '../../../src/renderer/components/Toast';
 import { VoiceInputSettings } from '../../../src/renderer/components/features/settings/tabs/VoiceInputSettings';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
@@ -171,6 +172,35 @@ describe.each([
     expect(within(row()).queryByText('••••••••')).toBeNull();
     expect(within(row()).queryByRole('button', { name: groq.remove })).toBeNull();
     expect(toasts()).toEqual([{ type: 'success', message: groq.removedToast }]);
+  });
+
+  it('keeps only the latest Groq confirmation during rapid remove, save and remove, preserving other notices', async () => {
+    fakeHost('saved');
+    const otherNotice = 'Other settings saved';
+    useToastStore.getState().addToast('success', otherNotice, 0);
+    render(<><VoiceInputSettings /><ToastContainer /></>);
+    await within(row()).findByText('••••••••');
+
+    const confirmRemoval = async () => {
+      fireEvent.click(rowButton(groq.remove));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: groq.remove }));
+      await within(row()).findByLabelText(groq.title);
+      expect(fillButton()).toBeTruthy();
+      expect(screen.getAllByText(groq.removedToast)).toHaveLength(1);
+      expect(screen.queryByText(groq.savedToast)).toBeNull();
+      expect(screen.getByText(otherNotice)).toBeTruthy();
+    };
+
+    await confirmRemoval();
+    fireEvent.change(keyInput() as HTMLInputElement, { target: { value: DUMMY_KEY } });
+    fireEvent.click(rowButton(groq.save));
+    await within(row()).findByText('gsk_test...');
+    expect(fillButton()).toBeNull();
+    expect(screen.getByText(groq.savedToast)).toBeTruthy();
+    expect(screen.queryByText(groq.removedToast)).toBeNull();
+    expect(screen.getByText(otherNotice)).toBeTruthy();
+
+    await confirmRemoval();
   });
 
   it('a saved key: hides the card button; Replace focuses the input and Cancel restores the mask', async () => {

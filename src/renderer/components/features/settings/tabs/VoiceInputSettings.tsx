@@ -18,7 +18,7 @@ import { VOICE_VOCABULARY_MAX_ENTRIES, VOICE_VOCABULARY_MAX_TERM_LENGTH } from '
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
-import { toast } from '../../../../hooks/useToast';
+import { toast, useToastStore } from '../../../../hooks/useToast';
 import { useAppStore } from '../../../../stores/appStore';
 import { Toggle } from '../../../primitives/Toggle';
 import { Button, Input } from '../../../primitives';
@@ -37,6 +37,14 @@ const SAVED_KEY_MASK = '••••••••';
  */
 function groqKeyUpdate(apiKey: string) {
   return { models: { providers: { groq: { apiKey } } } };
+}
+
+// 通知在切换设置页后仍可见，按 id 只替换上一条 Groq 密钥操作确认。
+let lastGroqConfirmationId: string | undefined;
+
+function showGroqConfirmation(message: string) {
+  if (lastGroqConfirmationId) useToastStore.getState().removeToast(lastGroqConfirmationId);
+  lastGroqConfirmationId = toast.success(message);
 }
 
 const MODE_OPTIONS: Array<{
@@ -235,7 +243,7 @@ export const VoiceInputSettings: React.FC = () => {
       setGroqMasked(maskApiKey(draft));
       setGroqDraft('');
       setGroqEditing(false);
-      toast.success(groqText.savedToast);
+      showGroqConfirmation(groqText.savedToast);
       await refreshGroqKeySource();
     } catch (error) {
       logger.error(voiceText.saveSettingsFailedLog, error);
@@ -253,7 +261,7 @@ export const VoiceInputSettings: React.FC = () => {
       setGroqMasked(null);
       setGroqDraft('');
       setGroqEditing(false);
-      toast.success(groqText.removedToast);
+      showGroqConfirmation(groqText.removedToast);
       await refreshGroqKeySource();
     } catch (error) {
       logger.error(voiceText.saveSettingsFailedLog, error);
