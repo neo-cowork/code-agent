@@ -71,6 +71,14 @@ describe('backgroundTaskStopped after a finished foreground turn', () => {
     const projection = projectBackgroundReceipts(projectTurns([messages[0], dispatch], 'session', false), [], [], languages.en);
     const visible = projection.turns.flatMap(turn => turn.nodes.filter(n => n.type === 'assistant_text').map(n => n.content));
     expect(visible).toEqual(['Keep this.']);
+
+    const echoed = { ...dispatch, content: languages.zh.backgroundPanel.preannounce.generic, metadata: undefined };
+    const replay = (message: Message) => projectBackgroundReceipts(
+      projectTurns([messages[0], message], 'session', false), [], [], languages.zh,
+    ).turns.flatMap(turn => turn.nodes.filter(n => n.type === 'assistant_text').map(n => n.content)).join('');
+    expect(replay(echoed)).toBe('');
+    expect(replay({ ...echoed, toolCalls: undefined })).toBe(echoed.content);
+    expect(replay({ ...echoed, content: 'Keep this.' })).toBe('Keep this.');
   });
 
   it.each([true, false])('retracts the promise only for the interrupted task (explicit link %s)', (linked) => {
