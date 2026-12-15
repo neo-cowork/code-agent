@@ -184,7 +184,7 @@ export function buildDynamicPromptCacheKey(
   ].join('\u0000');
 }
 
-async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<DynamicPromptParts> {
+async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx, retryOnRollover = true): Promise<DynamicPromptParts> {
   const lastUserMessage = getLastUserMessage(ctx);
   const userQuery = typeof lastUserMessage?.content === 'string' ? lastUserMessage.content : '';
   const artifactRepairMode = isArtifactRepairMode(ctx);
@@ -367,6 +367,12 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
 
   // Assemble the date anchor and <env> synchronously, before enhancement can span midnight.
   systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
+
+  // The default anchor and <env> read the clock independently. If midnight fell between
+  // them, discard this prefix before recording it. Retry only once even if the clock jumps.
+  if (retryOnRollover && new Date(now).toDateString() !== new Date().toDateString()) {
+    return buildCachedDynamicSystemPrompt(ctx, false);
+  }
 
   const genNum = 8;
   if (genNum >= 3 && !ctx.runtime.turn.isSimpleTaskMode) {
