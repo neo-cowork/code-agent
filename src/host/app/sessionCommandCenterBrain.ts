@@ -11,6 +11,7 @@ import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput }
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
+import { isSettingsChatIntent } from './settingsChatIntent';
 import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
 import { getConfigService } from '../services/core/configService';
@@ -241,6 +242,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   const roleProactivity = isRoleProactivityChatIntent(prompt);
   if (roleProactivity) extras.push('set_role_proactivity');
+  if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
   const skillDraft = isSkillDraftChatIntent(prompt);
   if (skillDraft) extras.push('propose_skill');
