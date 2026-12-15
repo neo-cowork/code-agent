@@ -39,10 +39,10 @@ describe('model onboarding helpers', () => {
         label: 'GPT-5.4 Mini',
       },
       {
-        id: 'gpt-5.5',
-        label: 'GPT-5.5',
+        id: 'gpt-6.2-sol',
+        label: 'GPT-6.2 Sol',
       },
-    ])).toBe('gpt-5.5');
+    ])).toBe('gpt-6.2-sol');
   });
 
   it('offers a relay card that requires a user-supplied base URL', () => {
