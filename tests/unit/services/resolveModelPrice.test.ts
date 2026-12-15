@@ -49,14 +49,14 @@ describe('resolveModelPrice 五档证据等级', () => {
   });
 
   it('litellm 快照兜住策展表以外的目录模型', () => {
-    const price = resolveModelPrice('openai', 'gpt-5.4-nano');
+    const price = resolveModelPrice('gemini', 'gemini-2.5-pro');
     expect(price.source).toBe('litellm');
     expect(price.inputPerMTok).toBeGreaterThan(0);
     expect(price.updatedAt).toBeTruthy();
   });
 
   it('litellm 快照的真实 fullId 条目保持 litellm 来源', () => {
-    const price = resolveModelPrice('openai', 'gpt-5.4-nano');
+    const price = resolveModelPrice('gemini', 'gemini-2.5-pro');
     expect(price.source).toBe('litellm');
   });
 
