@@ -25,7 +25,8 @@ import {
 } from '../../shared/contract/permission';
 import { getToolCache } from '../services/infra/toolCache';
 import { extractComputerTargetApp } from '../permissions/computerAppTarget';
-import { cuaToolNeedsAppGrant, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
+import { waitForCuaGrace } from '../permissions/cuaIrreversibleGrace';
+import { cuaToolNeedsAppGrant, parseCuaToolName, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
 import {
   classifyCuaSensitiveStep,
   decorateSensitiveStepRequest,
@@ -2838,6 +2839,11 @@ export class ToolExecutor {
           args: params,
           ...(context.approvedToolCall?.sandboxWriteFile ? { sandboxWriteFile: context.approvedToolCall.sandboxWriteFile } : {}),
         };
+      }
+      const cuaTool = !userApproved && parseCuaToolName(executionToolName);
+      if (cuaTool) {
+        const stopped = await waitForCuaGrace(cuaTool, params, options.currentToolCallId ?? executionId, options);
+        if (stopped) return stopped;
       }
       logger.debug('Dispatching to protocol resolver', { toolName: executionToolName, requestedToolName });
       executionLedger.begin();

@@ -218,6 +218,41 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
   });
 
+  it('reports the last decimal window handle including zero and both WebView2 argument sources on timeout', () => {
+    const ps = readRepoText(PS_SCRIPT_REL);
+    const helper = readRepoText('scripts/acceptance/windows-realrun/webview2-timeout-diagnostics.ps1');
+    expect(ps.trimEnd().split('\n').length).toBeLessThanOrEqual(1000);
+    expect(ps).toContain('$lastWindowHandle = 0');
+    expect(ps).toMatch(/\$lastWindowHandle = \$appProcess\.MainWindowHandle\.ToInt64\(\)\s+if \(\$lastWindowHandle -ne 0\) \{\s+try \{\s+\$targets = Invoke-RestMethod/);
+    const start = ps.indexOf("$errorCode = 'WEBVIEW2_TARGET_TIMEOUT'");
+    const timeout = ps.slice(start, ps.indexOf('  Focus-AppWindow', start));
+    expect(timeout).toContain(". (Join-Path $scriptRoot 'webview2-timeout-diagnostics.ps1')");
+    expect(timeout).toContain('$details = Get-WebView2TimeoutDiagnostics $lastWindowHandle $psi $appProcess $debugPort');
+    expect(timeout).toMatch(/throw "Timed out waiting for foreground .*\$details"/);
+    expect(helper).toContain('$handle = ([long]$LastHandle).ToString()');
+    expect(helper).toContain("$launchArgs = $StartInfo.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']");
+    expect(helper).toContain("Name = 'msedgewebview2.exe' AND ParentProcessId = $($App.Id)");
+    expect(helper).toContain('Get-CimInstance Win32_Process -Filter $filter');
+    expect(helper).toContain('$_.CommandLine');
+    expect(helper).toContain("'none found'");
+    expect(helper).toContain('$commandLines = "error: $($_.Exception.Message)"');
+    expect(helper).toContain('return "mainWindowHandle=$handle WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$launchArgs webView2CommandLines=$commandLines');
+    expect(helper).not.toContain('$errorCode');
+  });
+
+  it('records final /json/list URLs or error outside the window handle guard after the readiness loop', () => {
+    const ps = readRepoText(PS_SCRIPT_REL);
+    const helper = readRepoText('scripts/acceptance/windows-realrun/webview2-timeout-diagnostics.ps1');
+    expect(ps).toMatch(/Start-Sleep -Milliseconds 500\s+\}\s+if \(-not \$webviewReady\) \{\s+\$errorCode = 'WEBVIEW2_TARGET_TIMEOUT'\s+try \{\s+\. \(Join-Path [^\n]+\s+\$details = Get-WebView2TimeoutDiagnostics/);
+    expect(helper).not.toMatch(/if\s*\([^)]*handle/i);
+    expect(helper).toMatch(/^ {2}try \{\s+\$targets = Invoke-RestMethod -Uri "http:\/\/127\.0\.0\.1:\$Port\/json\/list"/m);
+    expect(helper).toContain('$urls = ($targets | ForEach-Object { $_.url })');
+    expect(helper).toContain('$finalProbe = "[$urls]"');
+    expect(helper).toContain('$finalProbe = "error: $($_.Exception.Message)"');
+    expect(helper).toContain('finalTargetUrls=$finalProbe');
+    expect(helper.match(/\} catch \{/g)).toHaveLength(4);
+  });
+
   it('static: default build keeps its signed updater build and test publishing separate from GUI evidence', () => {
     const steps = parseWorkflow().jobs?.['build-windows-test']?.steps ?? [];
     const onlyBuild = steps.filter((step) => step.if === BUILD_ONLY);

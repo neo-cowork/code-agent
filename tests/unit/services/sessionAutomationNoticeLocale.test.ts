@@ -171,7 +171,7 @@ const EXPECTED = {
     loopTitle: '循环 · check the build',
     loopTurns: ['0 轮', '1 轮'],
     loopSummary: '已完成 1 轮',
-    maxRuns: '自动化已完成：Daily notes digest\n已达运行次数上限（1 次），任务已自动停用。可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。',
+    maxRuns: '自动化已完成：Daily notes digest\n已达运行次数上限（1 次），任务已自动停用。可在「自动化 → 自动化任务」重新启用，重新启用后计数清零。',
     connectorLost: `自动化待过目：Daily notes digest\n今天的定时运行没能读取「飞书」：它当前未登录。请在聊天或设置里重新连接后再运行。\n下次运行：${dateText('zh', NEXT_RUN)}`,
   },
   en: {

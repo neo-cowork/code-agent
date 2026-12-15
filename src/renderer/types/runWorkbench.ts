@@ -106,6 +106,10 @@ export interface TaskRecord {
   failed?: boolean;
   /** 失败行的终态词键：有就按它取徽章词（删除没成功 → 未完成），缺省仍是「失败」 */
   outcomeKey?: OutcomeKey;
+  /** 删除未完成时，与聊天回执共用账本任务 ID 和结束时间来识别重试。 */
+  ledgerTaskId?: string;
+  leftoverPaths?: string[];
+  completedAt?: number;
   /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
   failureCategory?: TaskBlockedCategory;
   failureNextStep?: string;
