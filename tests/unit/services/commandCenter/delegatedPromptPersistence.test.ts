@@ -82,6 +82,11 @@ vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
     saveTodos: async () => {},
   }),
 }));
+// The foreground wake can start language servers in the temporary workspace.
+// These external processes outlive the SQLite fixture on a loaded worker.
+vi.mock('../../../../src/host/agent/orchestrator/workspaceServices', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), initializeLSP: async () => {},
+}));
 vi.mock('../../../../src/host/agent/agentRequirementsAnalyzer', () => ({
   getAgentRequirementsAnalyzer: () => ({ analyze: async () => ({ needsAutoAgent: false }) }),
 }));

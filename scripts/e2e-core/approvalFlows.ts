@@ -232,7 +232,7 @@ export const f06: FlowDef = {
             const params = JSON.parse(String((begin ? begin.params_json : undefined) ?? e.params_json ?? '{}'));
             const command = String(params?.command ?? e.summary ?? '').trim();
             return (command !== '' && command === deniedCommand)
-              || /(?:^|[\s/="'<>]|-o)example-org\.html(?=$|[\s"';&|])/.test(command);
+              || /(?:^|[\s/="'<>]|-[a-zA-Z]*o)example-org\.html(?=$|[\s"';&|])/.test(command);
           });
           return executed ? `拒绝后 ${String(deny.tool_name)} 仍有 complete success 事件` : null;
         });

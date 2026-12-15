@@ -227,6 +227,7 @@ describe('e2e-core F06 approval deny flow', () => {
     ['curl -o example-org.html https://example.org', 999, false],
     ['curl -o example-org.html https://example.org', 1000, true],
     ['curl --output=example-org.html https://example.org', 1001, true],
+    ['curl -sLoexample-org.html https://example.org', 1001, true],
     ['curl -O https://example.org', 1001, true],
   ] as const)('checks successful %s at %i against the denied action', async (command, recorded_at, violation) => {
     document.body.innerHTML = '<div aria-label="助手消息">命令被拒绝，未执行。</div>';
