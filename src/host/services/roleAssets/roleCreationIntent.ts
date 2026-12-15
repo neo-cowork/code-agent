@@ -48,11 +48,12 @@ const NL_CREATE_DUTY_ROLE =
 const NL_WORK_ROLE_NAME = /(?:专家|助理|助手|管家|研究员|分析师|设计师|工程师|经理|总监|顾问|编辑|秘书|教练|客服)$/;
 const NL_NON_EXPERT_ROLE_CONTEXT = /数据库|只读|权限|授权|授予|策略|信任关系|\b(?:postgres(?:ql)?|mysql|sqlite|sql|oracle|aws|iam|lambda|rbac)\b|(?:游戏|小说|故事|剧本)(?:中|里)(?:的)?/i;
 const NL_FICTIONAL_ROLE_MODIFIER = /(?:游戏|小说|故事|剧本)(?:中|里)(?:的)?/;
-const NL_TRAILING_OBJECT_OK = /^[，。；,.;！!？?：:]|^(?:负责|帮我|职责|职能|任务)/;
+const NL_TRAILING_OBJECT_OK = /^[，。；,.;！!？?：:]|^(?:负责|帮我|职责|职能|任务)|^(?:吧|啊)(?:$|[，。；,.;！!？?：:\s])/;
 const NL_NEGATION = /(?:不要|别|不想|暂不|先不|不用|无需|不必|不是|没必要|不需要)/;
 const NL_QUESTION = /(?:要不要|是否|能不能|能否|该不该|可不可以|怎么样?|怎样|如何|什么是|吗)/;
 const NL_EXISTING_ROLE_VERB = /(?:列出|查看|删除|移除|修改|编辑|更新|禁用|启用|有哪些|已有|现有|已经?创建|创建过|之前创建)/;
 const NL_PAST_CREATE_VERB = /(?:已经?创建|创建过|之前创建)/;
+const NL_DUTY_COMPOUND_CREATE = /(?:创建|新建|建立|做一个|建一个|配一个|招一个)/;
 
 function passesChineseCreateRoleGuards(
   text: string,
@@ -61,6 +62,11 @@ function passesChineseCreateRoleGuards(
 ): boolean {
   const [, modifier, kind] = match;
   if (NL_FICTIONAL_ROLE_MODIFIER.test(modifier)) return false;
+  if (mode === 'duty') {
+    if (/^(?:已有|现有)的$/.test(modifier.trim())) return false;
+    if (NL_DUTY_COMPOUND_CREATE.test(modifier)) return false;
+    if (modifier.includes('角色') && NL_NON_EXPERT_ROLE_CONTEXT.test(modifier)) return false;
+  }
   const after = text.slice(match[0].length).trimStart();
   // The expert/assistant must be the requested object, not a modifier of an
   // artifact such as an assistant website or an expert introduction page.
@@ -87,9 +93,9 @@ function isNaturalLanguageCreateRoleRequest(userText: string): boolean {
   const text = userText.trim();
   if (!text || text.length > NL_MAX_LENGTH || text.startsWith('/')) return false;
   const shortMatch = NL_CREATE_ROLE.exec(text);
-  if (shortMatch && passesChineseCreateRoleGuards(text, shortMatch, 'short')) return true;
+  if (shortMatch) return passesChineseCreateRoleGuards(text, shortMatch, 'short');
   const dutyMatch = NL_CREATE_DUTY_ROLE.exec(text);
-  if (dutyMatch && passesChineseCreateRoleGuards(text, dutyMatch, 'duty')) return true;
+  if (dutyMatch) return passesChineseCreateRoleGuards(text, dutyMatch, 'duty');
   return isEnglishCreateRoleRequest(text);
 }
 
