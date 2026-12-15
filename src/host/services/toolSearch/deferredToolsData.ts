@@ -890,6 +890,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   },
   {
     name: 'list_scheduled_tasks',
+    omitFromPromptSummary: true,
     shortDescription: 'Read scheduled tasks across roles, including paused tasks and next runs',
     tags: ['planning'],
     aliases: ['list scheduled tasks', 'scheduled task inventory', '定时任务列表', '名下在跑什么'],
