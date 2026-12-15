@@ -98,7 +98,7 @@ const BUILTIN_ROLE_COPY_EN: Readonly<Record<string, BuiltinRoleCopyEn>> = {
   },
 };
 
-export interface BuiltinRoleCopy {
+interface BuiltinRoleCopy {
   description?: string;
   tags?: string[];
   quickPrompts?: string[];
