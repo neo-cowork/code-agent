@@ -240,10 +240,10 @@ export class AgentOrchestrator {
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
     if (persistUserMessage) {
-      const userMessage: Message = { id: clientMessageId ?? generateMessageId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata };
-      this.messageHistory.applyHistoryVisibility(userMessage, options?.inputHistoryVisibility ? { ...options, historyVisibility: options.inputHistoryVisibility } : options);
+      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata };
+      this.applyHistoryVisibility(userMessage, options?.inputHistoryVisibility ? { ...options, historyVisibility: options.inputHistoryVisibility } : options);
 
-      this.messageHistory.addMessage(userMessage);
+      this.addMessage(userMessage);
       logger.debug('User message added, hasAttachments:', !!userMessage.attachments?.length, 'count:', userMessage.attachments?.length || 0);
 
       // 录制开轮已下沉到 AgentLoop.run —— 那才是所有入口（桌面 /api/run、CLI、
@@ -670,12 +670,17 @@ export class AgentOrchestrator {
   // Private Methods
   // --------------------------------------------------------------------------
 
+  private addMessage(message: Message): void { this.messageHistory.addMessage(message); }
+
+  private applyHistoryVisibility(message: Message, options?: AgentRunOptions): Message {
+    return this.messageHistory.applyHistoryVisibility(message, options);
+  }
+
+  private generateId(): string { return generateMessageId(); }
+
   private async resolveSessionId(): Promise<string | null> {
-    if (this.sessionId) {
-      return this.sessionId;
-    }
-    const currentSession = await getSessionManager().getCurrentSession();
-    return currentSession?.id || null;
+    if (this.sessionId) return this.sessionId;
+    return (await getSessionManager().getCurrentSession())?.id || null;
   }
 
   /** Delegates to extracted resolveModelConfig */
@@ -692,8 +697,8 @@ export class AgentOrchestrator {
   ): Promise<void> {
     await runDeepResearch(this.applyTurnSystemContext(topic, options), options?.reportStyle, onEvent, modelConfig, {
       toolExecutor: this.toolExecutor,
-      generateId: generateMessageId,
-      addMessage: (msg) => this.messageHistory.addMessage(this.messageHistory.applyHistoryVisibility(msg, options)),
+      generateId: () => this.generateId(),
+      addMessage: (msg) => this.addMessage(this.applyHistoryVisibility(msg, options)),
     });
   }
 
@@ -704,8 +709,7 @@ export class AgentOrchestrator {
     sessionId?: string,
     options?: AgentRunOptions,
   ): Promise<void> {
-    const receipt = observeSpawnDenial(deliver);
-    const onEvent = receipt.onEvent;
+    const { onEvent, finish } = observeSpawnDenial(deliver);
     const sessionStateManager = getSessionStateManager();
     if (sessionId) {
       sessionStateManager.updateStatus(sessionId, 'running');
@@ -744,8 +748,8 @@ export class AgentOrchestrator {
           workingDirectory: this.workingDirectory, requestPermission: async (request) => (await this.permissions.requestPermission(request as Parameters<OrchestratorPermissionIsland['requestPermission']>[0])).approved,
           sessionId: this.sessionId,
           taskListManager: this.taskListManager,
-          generateId: generateMessageId,
-          addMessage: (msg) => this.messageHistory.addMessage(this.messageHistory.applyHistoryVisibility(msg, options)),
+          generateId: () => this.generateId(),
+          addMessage: (msg) => this.addMessage(this.applyHistoryVisibility(msg, options)),
           sendDAGStatusEvent: (dagId, agentId, status) => this.syncAutoAgentDAGStatus(dagId, agentId, status),
           runStandardAgentLoop: (c, e, m, s, executionPrompt, toolScope, executionIntent) =>
             this.runStandardAgentLoop(c, e, m, s, executionPrompt, toolScope, executionIntent, options),
@@ -810,10 +814,10 @@ export class AgentOrchestrator {
       }
     }
 
-    if (await receipt.finish(async message => {
-      const visible = this.messageHistory.applyHistoryVisibility(message, options);
+    if (await finish(async message => {
+      const visible = this.applyHistoryVisibility(message, options);
       if (sessionId) await getSessionManager().addMessageToSession(sessionId, visible);
-      this.messageHistory.addMessage(visible);
+      this.addMessage(visible);
     })) return;
     if (terminalError) throw terminalError;
   }
@@ -1101,7 +1105,7 @@ export class AgentOrchestrator {
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
-            await getSessionManager().addMessageToSession(sessionId, this.messageHistory.applyHistoryVisibility(message, options));
+            await getSessionManager().addMessageToSession(sessionId, this.applyHistoryVisibility(message, options));
           }
         : undefined,
       });
