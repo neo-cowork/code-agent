@@ -21,7 +21,7 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { hydrateLoadedSessionMessages } from './sessionSnapshotMerge';
+import { mergeSnapshotWithLiveTail, prepareLoadedSessionHydration } from './sessionSnapshotMerge';
 import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
 import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
@@ -431,13 +431,10 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           });
           const streamSnapshot = session.streamSnapshot || null;
           const liveMessages = get().messages;
-          const snapshotMerge = hydrateLoadedSessionMessages({
-            sessionMessages: session.messages,
-            streamSnapshot,
-            session,
-            liveMessages,
-            shouldMergeLiveTail: Boolean(options?.force || liveMessages !== messagesAtHydrationStart),
-          });
+          const hydration = prepareLoadedSessionHydration({ sessionMessages: session.messages, streamSnapshot, session, liveMessages });
+          const snapshotMerge = options?.force || liveMessages !== messagesAtHydrationStart
+            ? mergeSnapshotWithLiveTail(hydration.rawSnapshotMessages, hydration.liveMessagesWithDeltas)
+            : { messages: hydration.bufferedRecoveryMessages(), hasLiveTail: false };
           const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge.messages, session.messages || []);
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
           const preserveLiveRunState = snapshotMerge.hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)

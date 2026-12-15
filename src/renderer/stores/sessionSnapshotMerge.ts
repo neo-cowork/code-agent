@@ -415,15 +415,15 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
   };
 }
 
-export function hydrateLoadedSessionMessages(input: {
+export function prepareLoadedSessionHydration(input: {
   sessionMessages: Message[] | undefined;
   streamSnapshot: StreamRecoverySnapshot | null;
   session: { activeRun?: boolean; status?: SessionStatus };
   liveMessages: Message[];
-  shouldMergeLiveTail: boolean;
 }): {
-  messages: Message[];
-  hasLiveTail: boolean;
+  rawSnapshotMessages: Message[];
+  liveMessagesWithDeltas: Message[];
+  bufferedRecoveryMessages: () => Message[];
 } {
   const activeForRecovery = isSessionActiveForStreamRecovery(input.session);
   const hydratedBase = hydrateToolCallResults(input.sessionMessages || []);
@@ -432,15 +432,13 @@ export function hydrateLoadedSessionMessages(input: {
     input.streamSnapshot,
     activeForRecovery,
   );
-  if (input.shouldMergeLiveTail) {
-    return mergeSnapshotWithLiveTail(rawSnapshotMessages, withBufferedStreamDeltas(input.liveMessages));
-  }
   return {
-    messages: applyBufferedTurnDeltasToRecoveryMessages(
+    rawSnapshotMessages,
+    liveMessagesWithDeltas: withBufferedStreamDeltas(input.liveMessages),
+    bufferedRecoveryMessages: () => applyBufferedTurnDeltasToRecoveryMessages(
       rawSnapshotMessages,
       input.streamSnapshot,
       (nextSnapshot) => mergeStreamSnapshotIntoMessages(hydratedBase, nextSnapshot, activeForRecovery),
     ),
-    hasLiveTail: false,
   };
 }

@@ -31,33 +31,38 @@ const { restoreSessionMock, getSessionMock } = vi.hoisted(() => ({
   getSessionMock: vi.fn(),
 }));
 
-vi.mock('../../../src/host/services', () => ({
+vi.mock('../../../src/host/services', async (importOriginal) => ({
+  ...(await importOriginal()),
   getSessionManager: () => ({
     restoreSession: restoreSessionMock,
     getSession: getSessionMock,
   }),
 }));
 
-vi.mock('../../../src/host/services/infra/sessionManager', () => ({
+vi.mock('../../../src/host/services/infra/sessionManager', async (importOriginal) => ({
+  ...(await importOriginal()),
   getSessionManager: () => ({
     restoreSession: restoreSessionMock,
     getSession: getSessionMock,
   }),
 }));
 
-vi.mock('../../../src/host/session/modelOverridePersistence', () => ({
+vi.mock('../../../src/host/session/modelOverridePersistence', async (importOriginal) => ({
+  ...(await importOriginal()),
   rehydrateModelOverrideFromSession: vi.fn(),
   persistModelOverride: vi.fn(),
   clearPersistedModelOverride: vi.fn(),
 }));
 
-vi.mock('../../../src/host/services/surfaceExecution/UserBrowserLinkService', () => ({
+vi.mock('../../../src/host/services/surfaceExecution/UserBrowserLinkService', async (importOriginal) => ({
+  ...(await importOriginal()),
   getUserBrowserLinkService: () => ({
     end: vi.fn(async () => undefined),
   }),
 }));
 
-vi.mock('../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter', () => ({
+vi.mock('../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter', async (importOriginal) => ({
+  ...(await importOriginal()),
   getManagedBrowserProviderAdapter: () => ({
     activateConversationResumeState: vi.fn(),
   }),
