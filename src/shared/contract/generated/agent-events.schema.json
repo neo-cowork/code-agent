@@ -4851,6 +4851,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "trackChanges": {
+          "type": "boolean"
         }
       },
       "required": [
