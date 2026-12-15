@@ -481,18 +481,51 @@ describe('SidebarProjectGroup cron run folding', () => {
     expect(toggleAfter?.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('does not fold while search filters are active and never hides the open run', () => {
+  it('does not fold while search filters are active; heartbeat keeps the open older run while cron stays single-row', () => {
     const { unmount } = renderGroup({ hasSearchFilters: true });
     expect(screen.getByTestId('sidebar-session-run-old-1')).toBeTruthy();
     expect(screen.getByTestId('sidebar-session-run-old-2')).toBeTruthy();
     expect(screen.queryByTestId('sidebar-cron-run-toggle')).toBeNull();
     unmount();
 
-    renderGroup({
+    const hb = renderGroup({
       sessionItemProps: sharedSessionProps({ currentSessionId: 'run-old-2' }),
-    });
+    }, heartbeat);
     expect(screen.getByTestId('sidebar-session-run-old-2')).toBeTruthy();
     expect(screen.queryByTestId('sidebar-session-run-old-1')).toBeNull();
+    hb.unmount();
+
+    // 定时任务从「自动化」打开旧会话后，侧栏仍只占一行（最近一次运行），不弹出第二行；
+    // 即使最新运行落在 rowCap 之后，也会锚定露出这唯一一行。
+    const plain = Array.from({ length: 6 }, (_, i) => ({
+      ...session(`plain-${i}`, `普通会话 ${i}`, 20 - i),
+      origin: { kind: 'manual' },
+    }));
+    const cronView = renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [
+          ...plain,
+          session('run-new', '[Schedule] Notes digest', 3),
+          session('run-old-1', '[Schedule] Notes digest', 2),
+          session('run-old-2', '[Schedule] Notes digest', 1),
+        ],
+        latestActivityAt: 20,
+      },
+      sessionItemProps: sharedSessionProps({ currentSessionId: 'run-old-2' }),
+    });
+    expect(cronView.container.querySelectorAll('.sidebar-project-row')).toHaveLength(7);
+    expect(screen.getByTestId('sidebar-session-run-new')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-session-run-old-1')).toBeNull();
+    expect(screen.queryByTestId('sidebar-session-run-old-2')).toBeNull();
+    expect(screen.getAllByTestId('sidebar-cron-task-name')).toHaveLength(1);
+    expect(screen.queryByTestId('sidebar-cron-run-toggle')).toBeNull();
+    expect(screen.queryByTestId('sidebar-cron-run-count')).toBeNull();
   });
 
   // ── 返工 2026-10-15：57px 开关把标题挤成「[Schedule] …」，任务名整个被截掉 ──
@@ -779,7 +812,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     useCronStore.setState({ executionsBySessionId: { latest: ownSucceeded('latest') } });
     const handleSelectSession = vi.fn();
     const activity = (status: string) => ({ ...session('active', '[Schedule] Brief', 1), type: 'schedule', status });
-    const viewFor = (status: string, pending = false) => groupElement({
+    const viewFor = (status: string, pending = false, currentSessionId: string | null = null) => groupElement({
       group: {
         key: '__chats__', name: 'Chats', paths: [], isUncategorized: true, latestActivityAt: 10,
         sessions: [
@@ -790,6 +823,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
         ],
       },
       sessionItemProps: sharedSessionProps({
+        currentSessionId,
         handleSelectSession, hasNeedsInputForSession: id => pending && id === 'active',
         cronRunAggregatesByTaskId: { 'job-1': { runCount: 2, latestSessionId: 'latest' } },
       }),
@@ -809,6 +843,16 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     view.rerender(viewFor('idle', true));
     expect(screen.getByTestId('sidebar-session-active').getAttribute('aria-label')).toContain(languages.en.sidebarSession.waitingInput);
     expect(screen.getByTestId('sidebar-session-active').querySelector('.text-badge-warning')).toBeTruthy();
+    view.rerender(viewFor('running', false, 'active'));
+    expect(view.container.querySelectorAll('.sidebar-project-row')).toHaveLength(7);
+    expect(screen.getByTestId('sidebar-session-active').closest('.sidebar-project-row')).toBe(
+      screen.getByTestId('sidebar-session-latest').closest('.sidebar-project-row'),
+    );
+    expect(screen.getByTestId('sidebar-session-active').getAttribute('aria-current')).toBe('true');
+    view.rerender(viewFor('completed', false, 'active'));
+    expect(screen.queryByTestId('sidebar-session-active')).toBeNull();
+    expect(screen.getByTestId('sidebar-session-latest')).toBeTruthy();
+    expect(view.container.querySelectorAll('.sidebar-project-row')).toHaveLength(7);
     view.rerender(viewFor('completed'));
     expect(screen.queryByTestId('sidebar-session-active')).toBeNull();
     expect(view.container.querySelectorAll('.sidebar-project-row')).toHaveLength(5);

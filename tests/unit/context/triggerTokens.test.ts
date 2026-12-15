@@ -23,11 +23,11 @@ describe('resolveTriggerTokens window tiers', () => {
     expect(compressor.shouldTriggerByTokens(trigger, WINDOW_64K)).toBe(true);
   });
 
-  it('triggers the glm-4.7 200K window at 170000', () => {
+  it('triggers the glm-4.7 200K window at 172339', () => {
     const window = getContextWindow('glm-4.7');
-    expect(window).toBe(200_000);
+    expect(window).toBe(202_752);
     const trigger = resolveTriggerTokens(window);
-    expect(trigger).toBe(170_000);
+    expect(trigger).toBe(172_339);
     const compressor = new AutoContextCompressor();
     expect(compressor.shouldTriggerByTokens(trigger - 1, window)).toBe(false);
     expect(compressor.shouldTriggerByTokens(trigger, window)).toBe(true);

@@ -15,7 +15,7 @@ import { Input } from '../../primitives/Input';
 import { useI18n } from '../../../hooks/useI18n';
 import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
 import { isTauriMode } from '../../../utils/platform';
-import { foldHomePrefixForDisplay, formatPathForDisplay } from '../../../utils/formatPathForDisplay';
+import { foldHomePrefixForDisplay } from '../../../utils/formatPathForDisplay';
 
 /** 路径最后一段，用作展示名（完整路径放 tooltip）。 */
 export function cronFolderDisplayName(folder: string): string {
@@ -79,7 +79,7 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
           <FolderOpen className="h-4 w-4 shrink-0 text-zinc-500" />
           <span
             className={`min-w-0 flex-1 truncate text-sm ${folder ? 'text-zinc-200' : 'text-zinc-500'}`}
-            title={folder ? formatPathForDisplay(folder) : undefined}
+            title={folder ? foldHomePrefixForDisplay(folder) : undefined}
             data-testid="cron-working-folder-name"
           >
             {folder ? cronFolderDisplayName(folder) : copy.notSelected}
