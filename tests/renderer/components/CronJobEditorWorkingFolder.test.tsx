@@ -29,7 +29,7 @@ import { CronJobWorkingFolderStatus, CronRunWorkingFolderStatus } from '../../..
 import { CronWorkingFolderRow } from '../../../src/renderer/components/features/cron/CronWorkingFolderRow';
 import { buildSimpleDraft } from '../../../src/renderer/components/features/cron/CronSimpleCreate';
 import { buildCronJobInput } from '../../../src/renderer/components/features/cron/types';
-import { formatPathForDisplay } from '../../../src/renderer/utils/formatPathForDisplay';
+import { foldHomePrefixForDisplay, formatPathForDisplay } from '../../../src/renderer/utils/formatPathForDisplay';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -155,10 +155,55 @@ describe('桌面定时任务与聊天工作区隔离', () => {
     expect(picker.pickNativeDirectory).toHaveBeenCalledTimes(1);
     expect(isInaccessible(label)).toBe(false);
     expect(label.title).toBe(title);
+    expect(label.title).toBe(foldHomePrefixForDisplay(picked));
     expect(label.title).toBe(formatPathForDisplay(picked));
     expect(label.title).toContain('Documents');
     expect(label.title).toContain(name);
     expect(label.title).not.toContain('/Users/');
+    expectChatUnchanged();
+
+    if (job) {
+      const input = await saveEdit();
+      expect(input.metadata).toMatchObject({ workingDirectory: picked });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '创建自动化' }));
+      await confirmSave();
+      await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(createJob).mock.calls[0][0].metadata).toMatchObject({ workingDirectory: picked });
+    }
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expectChatUnchanged();
+  });
+
+  it.each([
+    { mode: '新建', name: 'Exhibit Notes', picked: '/Volumes/Archive/Projects/Exhibit Notes' },
+    { mode: '编辑替换', name: 'Archive Notes', picked: '/Users/Shared/Team/Archive Notes' },
+  ])('$mode：非个人家目录长路径悬停保留完整绝对路径 $picked（不截成末两段），且不切换聊天工作区', async ({ mode, name, picked }) => {
+    picker.pickNativeDirectory.mockResolvedValue(picked);
+    const job = mode === '新建' ? null : makeJob({ metadata: { workingDirectory: '/Volumes/Archive/Projects/Old Notes' } });
+    const { createJob, updateJob } = useCronStore.getState();
+    vi.mocked(createJob).mockResolvedValue(makeJob());
+    vi.mocked(updateJob).mockResolvedValue(makeJob());
+    const onClose = vi.fn();
+    render(<CronJobEditor isOpen job={job} onClose={onClose} />);
+    if (job) {
+      fireEvent.click(await screen.findByText('执行动作'));
+      const initial = screen.getByTestId('cron-working-folder-name');
+      expect(initial.textContent).toBe('Old Notes');
+      expect(initial.title).toBe('/Volumes/Archive/Projects/Old Notes');
+    } else {
+      fireEvent.change(await screen.findByPlaceholderText(/读一遍我关注的竞品动态/), {
+        target: { value: '汇总展陈笔记' },
+      });
+    }
+
+    fireEvent.click(screen.getByTestId('cron-working-folder-pick'));
+    await waitFor(() => expect(screen.getByTestId('cron-working-folder-name').textContent).toBe(name));
+    const label = screen.getByTestId('cron-working-folder-name');
+    expect(picker.pickNativeDirectory).toHaveBeenCalledTimes(1);
+    expect(isInaccessible(label)).toBe(false);
+    expect(label.title).toBe(picked);
+    expect(label.title).toBe(foldHomePrefixForDisplay(picked));
     expectChatUnchanged();
 
     if (job) {

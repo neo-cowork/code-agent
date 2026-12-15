@@ -111,7 +111,7 @@ function resolveAdapterDefaults(
   config: ModelConfig,
   engine: 'aisdk' | 'legacy',
 ): TraceEventDataMap['request_manifest']['adapterDefaults'] {
-  const constrainedTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+  const constrainedTemperature = resolveModelRequestTemperature(config.model, config.temperature, config.provider);
   let temperature: { value: number | null; source: string } | null = null;
   if (config.temperature == null) {
     if (constrainedTemperature != null) {
