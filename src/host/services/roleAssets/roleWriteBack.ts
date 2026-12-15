@@ -22,13 +22,15 @@ import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY } from '../../../shared/constants';
 import { ensureMemoryDir, getMemoryIndexPath } from '../../lightMemory/indexLoader';
 import { reconcileManualMemoryWrite } from '../../lightMemory/manualMemoryGuard';
+import { resolveJournalContext } from '../../memory/memoryJournalActor';
+import { writeScopedMemoryWithGuard } from '../../memory/scopedManualGuard';
 import {
   appendRoleHistory,
   guardText,
   isPersistentRole,
   listScopedMemories,
-  writeScopedMemory,
   type RoleMemoryEntry,
+  type ScopedMemoryTarget,
 } from './roleAssetService';
 
 const logger = createLogger('RoleWriteBack');
@@ -50,6 +52,8 @@ export interface WriteBackInput {
   finalOutput: string;
   /** 实例产出的产物（履历用） */
   artifacts?: Array<{ label: string; ref?: string }>;
+  /** 触发此次写回的会话 ID（记入 journal 以便溯源与判定唤醒 actor） */
+  sessionId?: string;
 }
 
 export interface WriteBackCandidate extends RoleMemoryEntry {
@@ -61,6 +65,8 @@ export interface WriteBackResult {
   executed: boolean;
   /** 实际写入的记忆条数 */
   written: number;
+  /** 冲突转入同域待确认候选的条数 */
+  diverted?: number;
   /** 被 write gate 拒绝的条数 */
   rejected: number;
   /** 履历是否已追加 */
@@ -116,9 +122,12 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
 
   // 3. 按层落盘
   let written = 0;
+  let diverted = 0;
   for (const candidate of accepted) {
     try {
-      if (await writeCandidate(candidate, input)) written++;
+      const outcome = await writeCandidate(candidate, input);
+      if (outcome === 'written') written++;
+      else if (outcome === 'diverted') diverted++;
     } catch (err) {
       logger.warn('Failed to write memory candidate', { filename: candidate.filename, error: String(err) });
     }
@@ -151,11 +160,12 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
   logger.info('Role write-back completed', {
     roleId: input.roleId,
     written,
+    diverted,
     rejected: rejected.length,
     historyAppended,
   });
 
-  return { executed: true, written, rejected: rejected.length, historyAppended };
+  return { executed: true, written, ...(diverted > 0 ? { diverted } : {}), rejected: rejected.length, historyAppended };
 }
 
 // ----------------------------------------------------------------------------
@@ -330,7 +340,10 @@ export function applyWriteGate(
 // 3. 按层落盘
 // ----------------------------------------------------------------------------
 
-async function writeCandidate(candidate: WriteBackCandidate, input: WriteBackInput): Promise<boolean> {
+async function writeCandidate(
+  candidate: WriteBackCandidate,
+  input: WriteBackInput,
+): Promise<'written' | 'diverted' | 'skipped'> {
   const entry: RoleMemoryEntry = {
     filename: candidate.filename,
     name: candidate.name,
@@ -338,23 +351,26 @@ async function writeCandidate(candidate: WriteBackCandidate, input: WriteBackInp
     content: candidate.content,
   };
 
-  if (candidate.layer === 'project') {
-    if (input.workspacePath) {
-      await writeScopedMemory({ scope: 'project', workspacePath: input.workspacePath }, entry);
-      return true;
-    }
-    // 没有 workspace 时降级到角色层（路由规则：不确定降级到更窄的层不可行时取相邻层）
-    await writeScopedMemory({ scope: 'role', roleId: input.roleId }, entry);
-    return true;
-  }
-
-  if (candidate.layer === 'role') {
-    await writeScopedMemory({ scope: 'role', roleId: input.roleId }, entry);
-    return true;
+  if (candidate.layer === 'project' || candidate.layer === 'role') {
+    const target: ScopedMemoryTarget = candidate.layer === 'project' && input.workspacePath
+      ? { scope: 'project', workspacePath: input.workspacePath }
+      // 没有 workspace 时降级到角色层（路由规则：不确定降级到更窄的层不可行时取相邻层）
+      : { scope: 'role', roleId: input.roleId };
+    const fallbackActor = isFirstWakeTaskPrompt(input.taskPrompt) || isSyntheticWakeTask(input.taskPrompt)
+      ? 'role_wake'
+      : 'auto_review';
+    const result = await writeScopedMemoryWithGuard({
+      target,
+      entry,
+      journal: resolveJournalContext(input.sessionId, fallbackActor),
+    });
+    if (result.outcome === 'written') return 'written';
+    if (result.outcome === 'diverted-to-candidate') return 'diverted';
+    return 'skipped';
   }
 
   // global 层：写入现有 Light Memory（~/.code-agent/memory/ + INDEX.md）
-  return writeGlobalMemory(entry);
+  return (await writeGlobalMemory(entry)) ? 'written' : 'skipped';
 }
 
 /** 全局层写入：复用 Light Memory 的文件格式和 INDEX.md 维护逻辑 */

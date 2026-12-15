@@ -1,0 +1,580 @@
+// ============================================================================
+// Scoped Manual Guard Integration Tests (Real SQLite + Production Entry Points)
+// ============================================================================
+// Covers:
+// - runRoleWriteBack (role, project, project-to-role fallback, ordinary writes)
+// - MemoryWriteHandler (role + project scopes, wake + normal sessions)
+// - Same-body retry preserving user_manual provenance
+// - Conflict candidate deduplication & rejected-candidate protection
+// - Scoped isolation (roleA vs roleB, projectA vs projectB, role vs project)
+// - Interleaved manual edit coordination & stale-base rejection
+// - Deliberate scoped approve/reject & blocking generic status activation
+// ============================================================================
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
+
+const holder = vi.hoisted(() => ({
+  database: null as unknown,
+  quickTask: vi.fn(),
+}));
+
+vi.unmock('better-sqlite3');
+vi.mock('../../../src/host/services/core/database/nativeLoader', async () => {
+  const module = await import('better-sqlite3');
+  return { loadBetterSqlite3: () => module.default };
+});
+vi.mock('../../../src/host/services/core/databaseService', async () => {
+  const actual = await vi.importActual<typeof import('../../../src/host/services/core/databaseService')>(
+    '../../../src/host/services/core/databaseService',
+  );
+  return {
+    ...actual,
+    getDatabase: () => holder.database as InstanceType<typeof actual.DatabaseService>,
+  };
+});
+vi.mock('../../../src/host/model/quickModel', () => ({
+  quickTask: holder.quickTask,
+}));
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  LogLevel: { DEBUG: 0, INFO: 1, WARN: 2, ERROR: 3 },
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+import { DatabaseService } from '../../../src/host/services/core/databaseService';
+import {
+  deleteProjectScopedMemoryEntry,
+  overlayProjectScopedEntries,
+  updateProjectScopedMemoryEntry,
+} from '../../../src/host/memory/projectScopedMemoryEntries';
+import {
+  buildScopedMemoryEntryId,
+  listRoleMemoryCandidates,
+  reviewMemoryEntriesWithScopedSupport,
+  reviewRoleMemoryCandidate,
+  withScopedMemoryLock,
+} from '../../../src/host/memory/scopedManualGuard';
+import { journalScopedMemoryChange } from '../../../src/host/memory/scopedMemoryJournal';
+import {
+  getProjectCandidatesDir,
+  getProjectKey,
+  getProjectMemoryIndexPath,
+  getRoleCandidatesDir,
+  getRoleMemoryIndexPath,
+} from '../../../src/host/services/roleAssets/roleAssetPaths';
+import {
+  ensureRoleAssetDirs,
+  listScopedMemories,
+  readScopedMemory,
+  writeScopedMemory,
+} from '../../../src/host/services/roleAssets/roleAssetService';
+import { runRoleWriteBack } from '../../../src/host/services/roleAssets/roleWriteBack';
+import { memoryWriteModule } from '../../../src/host/tools/modules/lightMemory/memoryWrite';
+import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
+
+const ALLOW: CanUseToolFn = async () => ({ allow: true });
+const EMPTY_LIST = () => ({ entries: [], sourceCounts: { light_file: 0, db_memory: 0 } });
+
+const FILENAME = 'client-meeting.md';
+const NAME = 'Client meeting preference';
+const DESCRIPTION = 'Recurring client meeting day';
+const TUESDAY_BODY = 'Client preference: we meet on Tuesday every week.';
+const WEDNESDAY_BODY = 'Client preference: we meet on Wednesday every week.';
+const THURSDAY_BODY = 'Client preference: we meet on Thursday every week.';
+
+describe('scopedManualGuard — real SQLite & production callers', () => {
+  let dataDir: string;
+  let previousDataDir: string | undefined;
+  let database: DatabaseService;
+  let seq = 0;
+
+  function makeSession(wake = false): string {
+    const sessionId = `scoped-guard-session-${++seq}`;
+    database.createSessionWithId(sessionId, {
+      title: 'Client meeting handoff',
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      ...(wake ? { origin: { kind: 'cron' as const, name: ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId: 'coord' } } } : {}),
+    });
+    return sessionId;
+  }
+
+  function mockWriteBackProposal(layer: 'role' | 'project', content = TUESDAY_BODY, filename = FILENAME) {
+    holder.quickTask.mockResolvedValue({
+      success: true,
+      content: JSON.stringify({
+        memories: [
+          {
+            layer,
+            filename,
+            name: NAME,
+            description: DESCRIPTION,
+            content,
+          },
+        ],
+        historySummary: 'Prepared scheduling handoff for client meeting.',
+      }),
+    });
+  }
+
+  async function manualEditRoleMemory(roleId: string, content: string, filename = FILENAME): Promise<string> {
+    const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
+    return withScopedMemoryLock(entryId, async () => {
+      const before = await readScopedMemory({ scope: 'role', roleId }, filename);
+      const writtenPath = await writeScopedMemory(
+        { scope: 'role', roleId },
+        { filename, name: NAME, description: DESCRIPTION, content },
+      );
+      journalScopedMemoryChange(entryId, before, await fs.readFile(writtenPath, 'utf-8'), { actor: 'user_manual' });
+      return entryId;
+    });
+  }
+
+  beforeAll(async () => {
+    previousDataDir = process.env.CODE_AGENT_DATA_DIR;
+    dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scoped-manual-guard-'));
+    process.env.CODE_AGENT_DATA_DIR = dataDir;
+    database = new DatabaseService(dataDir);
+    holder.database = database;
+    await database.initialize();
+  }, 30_000);
+
+  afterAll(async () => {
+    holder.database = null;
+    database?.close();
+    if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+    if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
+    else process.env.CODE_AGENT_DATA_DIR = previousDataDir;
+  });
+
+  beforeEach(() => {
+    holder.quickTask.mockReset();
+  });
+
+  it('protects manually edited role memory during runRoleWriteBack and journals ordinary write, manual edit, and candidate separately', async () => {
+    const roleId = `coord-role-${++seq}`;
+    await ensureRoleAssetDirs(roleId);
+
+    // 1. Ordinary unprotected write via runRoleWriteBack
+    const firstSession = makeSession(false);
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    const firstRun = await runRoleWriteBack({
+      roleId,
+      taskPrompt: 'Record client meeting day',
+      finalOutput: TUESDAY_BODY,
+      sessionId: firstSession,
+    });
+    expect(firstRun.executed).toBe(true);
+    expect(firstRun.written).toBe(1);
+
+    const roleEntryId = `role:${roleId}:${FILENAME}`;
+    const afterOrdinary = database.listMemoryJournal({ entryId: roleEntryId });
+    expect(afterOrdinary).toHaveLength(1);
+    expect(afterOrdinary[0]).toMatchObject({ actor: 'auto_review', operation: 'create', sessionId: firstSession });
+    expect(JSON.parse(afterOrdinary[0].afterContent!).content).toBe(TUESDAY_BODY);
+
+    // 2. Manual edit Tuesday -> Wednesday
+    await manualEditRoleMemory(roleId, WEDNESDAY_BODY);
+    const afterManual = database.listMemoryJournal({ entryId: roleEntryId });
+    expect(afterManual).toHaveLength(2);
+    expect(afterManual[0]).toMatchObject({ actor: 'user_manual', operation: 'update' });
+    expect(JSON.parse(afterManual[0].beforeContent!).content).toBe(TUESDAY_BODY);
+    expect(JSON.parse(afterManual[0].afterContent!).content).toBe(WEDNESDAY_BODY);
+
+    // 3. Conflicting Tuesday proposal from runRoleWriteBack -> diverted to candidate
+    const secondSession = makeSession(false);
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    const secondRun = await runRoleWriteBack({
+      roleId,
+      taskPrompt: 'Write a short scheduling handoff for next week.',
+      finalOutput: TUESDAY_BODY,
+      sessionId: secondSession,
+    });
+    expect(secondRun.executed).toBe(true);
+    expect(secondRun.written).toBe(0);
+    expect(secondRun.diverted).toBe(1);
+
+    // Active role memory still says Wednesday; index has only active memory
+    const activeRaw = await readScopedMemory({ scope: 'role', roleId }, FILENAME);
+    expect(activeRaw).toContain(WEDNESDAY_BODY);
+    expect(activeRaw).not.toContain(TUESDAY_BODY);
+    const activeList = await listScopedMemories({ scope: 'role', roleId });
+    expect(activeList.map((m) => m.filename)).toEqual([FILENAME]);
+    const roleIndex = await fs.readFile(getRoleMemoryIndexPath(roleId), 'utf-8');
+    expect(roleIndex).toContain(FILENAME);
+    expect(roleIndex).not.toContain('-pending-');
+
+    // Original journal untouched (still 2 rows, latest user_manual)
+    expect(database.listMemoryJournal({ entryId: roleEntryId })).toHaveLength(2);
+
+    // Candidate exists in same scope and has its own journal row
+    const candidatesMap = await listRoleMemoryCandidates(roleId);
+    const candidates = candidatesMap.get(FILENAME) ?? [];
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0].content).toBe(TUESDAY_BODY);
+    expect(candidates[0].stale).toBe(false);
+
+    const candJournal = database.listMemoryJournal({ entryId: candidates[0].candidateId });
+    expect(candJournal).toHaveLength(1);
+    expect(candJournal[0]).toMatchObject({
+      entryId: candidates[0].candidateId,
+      actor: 'auto_review',
+      operation: 'create',
+      sessionId: secondSession,
+      beforeContent: null,
+    });
+    expect(JSON.parse(candJournal[0].afterContent!)).toMatchObject({
+      summary: NAME,
+      status: 'candidate',
+      content: TUESDAY_BODY,
+    });
+
+    // 4. Retry same conflicting body -> no duplicate candidate or second journal row
+    mockWriteBackProposal('role', '  client preference:   we meet on TUESDAY every week. ');
+    const retryRun = await runRoleWriteBack({
+      roleId,
+      taskPrompt: 'Retry handoff',
+      finalOutput: TUESDAY_BODY,
+      sessionId: secondSession,
+    });
+    expect(retryRun.written).toBe(0);
+    expect(retryRun.diverted).toBeUndefined();
+    expect((await listRoleMemoryCandidates(roleId)).get(FILENAME)).toHaveLength(1);
+    expect(database.listMemoryJournal({ entryId: candidates[0].candidateId })).toHaveLength(1);
+  });
+
+  it('protects project memory via runRoleWriteBack, overlays candidate in Settings > Memory, blocks generic activation, and enforces scoped review', async () => {
+    const roleId = `coord-proj-${++seq}`;
+    const workspacePath = path.join(dataDir, `ws-proj-${seq}`);
+    await fs.mkdir(workspacePath, { recursive: true });
+    await ensureRoleAssetDirs(roleId);
+    const projectKey = getProjectKey(workspacePath);
+    const projectEntryId = `project:${projectKey}:${FILENAME}`;
+
+    // Seed project memory with Tuesday using existing scoped writer
+    await writeScopedMemory(
+      { scope: 'project', workspacePath },
+      { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY },
+    );
+
+    // Edit to Wednesday via Settings > Memory path
+    await updateProjectScopedMemoryEntry({
+      entryId: projectEntryId,
+      title: NAME,
+      summary: DESCRIPTION,
+      content: WEDNESDAY_BODY,
+    });
+    const manualRows = database.listMemoryJournal({ entryId: projectEntryId });
+    expect(manualRows).toHaveLength(1);
+    expect(manualRows[0]).toMatchObject({ actor: 'user_manual', operation: 'update' });
+    expect(JSON.parse(manualRows[0].beforeContent!).content).toBe(TUESDAY_BODY);
+    expect(JSON.parse(manualRows[0].afterContent!).content).toBe(WEDNESDAY_BODY);
+
+    // Replay conflicting Tuesday project candidate through runRoleWriteBack
+    const sessionId = makeSession(false);
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    const wbResult = await runRoleWriteBack({
+      roleId,
+      workspacePath,
+      taskPrompt: 'Project handoff',
+      finalOutput: TUESDAY_BODY,
+      sessionId,
+    });
+    expect(wbResult.executed).toBe(true);
+    expect(wbResult.written).toBe(0);
+    expect(wbResult.diverted).toBe(1);
+
+    // Active project memory still says Wednesday; index excludes candidate
+    const activeRaw = await readScopedMemory({ scope: 'project', workspacePath }, FILENAME);
+    expect(activeRaw).toContain(WEDNESDAY_BODY);
+    const projectIndex = await fs.readFile(getProjectMemoryIndexPath(workspacePath), 'utf-8');
+    expect(projectIndex).toContain(FILENAME);
+    expect(projectIndex).not.toContain('-pending-');
+
+    // Original journal still has only the 1 manual row
+    expect(database.listMemoryJournal({ entryId: projectEntryId })).toHaveLength(1);
+
+    // Settings > Memory overlay shows original active + pending candidate
+    const overlaid = await overlayProjectScopedEntries(EMPTY_LIST(), database);
+    const original = overlaid.entries.find((e) => e.id === projectEntryId);
+    const candidate = overlaid.entries.find((e) => e.scopedCandidate?.targetEntryId === projectEntryId);
+    expect(original?.status).toBe('active');
+    expect(original?.content).toBe(WEDNESDAY_BODY);
+    expect(candidate?.status).toBe('candidate');
+    expect(candidate?.content).toBe(TUESDAY_BODY);
+    expect(candidate?.scopedCandidate?.stale).toBe(false);
+
+    // Candidate journal row recorded with auto_review + sessionId
+    const candRows = database.listMemoryJournal({ entryId: candidate!.id });
+    expect(candRows).toHaveLength(1);
+    expect(candRows[0]).toMatchObject({ actor: 'auto_review', operation: 'create', sessionId });
+
+    // Generic editor update/delete MUST NOT activate or mutate the candidate
+    await expect(updateProjectScopedMemoryEntry({
+      entryId: candidate!.id,
+      status: 'active',
+    })).rejects.toThrow(/scoped review/i);
+    await expect(deleteProjectScopedMemoryEntry({ entryId: candidate!.id })).rejects.toThrow(/scoped review/i);
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    // Reject via explicit scoped batch review -> original stays Wednesday, candidate becomes rejected
+    const rejectResult = await reviewMemoryEntriesWithScopedSupport(database, {
+      entryIds: [candidate!.id],
+      decision: 'reject',
+    });
+    expect(rejectResult.skipped).toEqual([]);
+    expect(rejectResult.updated).toHaveLength(1);
+    expect(rejectResult.updated[0].status).toBe('rejected');
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    // Attempting to approve the rejected candidate cannot change the original
+    const approveRejected = await reviewMemoryEntriesWithScopedSupport(database, {
+      entryIds: [candidate!.id],
+      decision: 'approve',
+    });
+    expect(approveRejected.updated).toEqual([]);
+    expect(approveRejected.skipped).toEqual([{ entryId: candidate!.id, reason: 'not-candidate' }]);
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    // Ordinary unprotected project write to another filename still writes and journals normally
+    mockWriteBackProposal('project', 'Sprint demos happen on Friday afternoon.', 'sprint-demo.md');
+    const ordinaryProj = await runRoleWriteBack({
+      roleId,
+      workspacePath,
+      taskPrompt: 'Record sprint demo day',
+      finalOutput: 'Sprint demos happen on Friday afternoon.',
+      sessionId,
+    });
+    expect(ordinaryProj.written).toBe(1);
+    const ordinaryRows = database.listMemoryJournal({ entryId: `project:${projectKey}:sprint-demo.md` });
+    expect(ordinaryRows).toHaveLength(1);
+    expect(ordinaryRows[0]).toMatchObject({ actor: 'auto_review', operation: 'create', sessionId });
+  });
+
+  it('guards no-workspace project-to-role fallback, equivalent retries, scoped isolation, interleaved edits, and stale/fresh approve', async () => {
+    const roleA = `role-a-${++seq}`;
+    const roleB = `role-b-${++seq}`;
+    const ws1 = path.join(dataDir, `ws-iso-1-${seq}`);
+    const ws2 = path.join(dataDir, `ws-iso-2-${seq}`);
+    await Promise.all([
+      ensureRoleAssetDirs(roleA),
+      ensureRoleAssetDirs(roleB),
+      fs.mkdir(ws1, { recursive: true }),
+      fs.mkdir(ws2, { recursive: true }),
+    ]);
+
+    // Manual edit on roleA
+    await manualEditRoleMemory(roleA, WEDNESDAY_BODY);
+    const roleAEntryId = `role:${roleA}:${FILENAME}`;
+
+    // 1. Same-body equivalent retry preserves manual provenance without adding a journal row
+    mockWriteBackProposal('role', '  client preference: we meet on   WEDNESDAY every week.\n');
+    const eqRun = await runRoleWriteBack({
+      roleId: roleA,
+      taskPrompt: 'Confirm meeting day',
+      finalOutput: WEDNESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(eqRun.written).toBe(0);
+    expect(eqRun.diverted).toBeUndefined();
+    expect(database.listMemoryJournal({ entryId: roleAEntryId })).toHaveLength(1);
+    expect(database.listMemoryJournal({ entryId: roleAEntryId })[0].actor).toBe('user_manual');
+
+    // 2. No-workspace project-to-role fallback is also guarded on roleA!
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    const fallbackRun = await runRoleWriteBack({
+      roleId: roleA,
+      // workspacePath intentionally omitted -> falls back to roleA
+      taskPrompt: 'Fallback test',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(fallbackRun.written).toBe(0);
+    expect(fallbackRun.diverted).toBe(1);
+    expect(await readScopedMemory({ scope: 'role', roleId: roleA }, FILENAME)).toContain(WEDNESDAY_BODY);
+    const roleACandidates = (await listRoleMemoryCandidates(roleA)).get(FILENAME) ?? [];
+    expect(roleACandidates).toHaveLength(1);
+
+    // 3. Scoped isolation: roleB and ws1/ws2 are unaffected by roleA's manual edit
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    const roleBRun = await runRoleWriteBack({
+      roleId: roleB,
+      taskPrompt: 'Role B unprotected write',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(roleBRun.written).toBe(1);
+    expect(await readScopedMemory({ scope: 'role', roleId: roleB }, FILENAME)).toContain(TUESDAY_BODY);
+
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    const ws1Run = await runRoleWriteBack({
+      roleId: roleA,
+      workspacePath: ws1,
+      taskPrompt: 'Project ws1 unprotected write',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(ws1Run.written).toBe(1);
+    expect(await readScopedMemory({ scope: 'project', workspacePath: ws1 }, FILENAME)).toContain(TUESDAY_BODY);
+    expect(await readScopedMemory({ scope: 'project', workspacePath: ws2 }, FILENAME)).toBeNull();
+
+    // Cross-role candidate review is rejected
+    const crossReview = await reviewRoleMemoryCandidate({
+      roleId: roleB,
+      candidateId: roleACandidates[0].candidateId,
+      decision: 'approve',
+    });
+    expect(crossReview).toEqual({ ok: false, reason: 'invalid-id', candidateEntryId: roleACandidates[0].candidateId });
+
+    // 4. Stale candidate check: edit roleA from Wednesday -> Thursday, old candidate becomes stale & cannot overwrite Thursday
+    await manualEditRoleMemory(roleA, THURSDAY_BODY);
+    const staleList = (await listRoleMemoryCandidates(roleA)).get(FILENAME) ?? [];
+    expect(staleList[0].stale).toBe(true);
+    const staleApprove = await reviewRoleMemoryCandidate({
+      roleId: roleA,
+      candidateId: staleList[0].candidateId,
+      decision: 'approve',
+    });
+    expect(staleApprove).toEqual({ ok: false, reason: 'stale-base', candidateEntryId: staleList[0].candidateId });
+    expect(await readScopedMemory({ scope: 'role', roleId: roleA }, FILENAME)).toContain(THURSDAY_BODY);
+
+    // 5. Fresh candidate against Thursday -> deliberate approve updates original to Tuesday and records user_manual
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    const freshDivert = await runRoleWriteBack({
+      roleId: roleA,
+      taskPrompt: 'Fresh Tuesday conflict against Thursday',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(freshDivert.diverted).toBe(1);
+    const freshCandidate = ((await listRoleMemoryCandidates(roleA)).get(FILENAME) ?? []).find((c) => !c.stale);
+    expect(freshCandidate).toBeDefined();
+
+    const approved = await reviewRoleMemoryCandidate({
+      roleId: roleA,
+      candidateId: freshCandidate!.candidateId,
+      decision: 'approve',
+    });
+    expect(approved).toMatchObject({ ok: true, decision: 'approve', targetEntryId: roleAEntryId });
+    expect(await readScopedMemory({ scope: 'role', roleId: roleA }, FILENAME)).toContain(TUESDAY_BODY);
+    expect(database.listMemoryJournal({ entryId: roleAEntryId })[0].actor).toBe('user_manual');
+
+    // 6. Interleaved manual edit while write-back judgment is in flight -> manual edit wins
+    const roleInterleave = `role-interleave-${++seq}`;
+    await ensureRoleAssetDirs(roleInterleave);
+    await writeScopedMemory(
+      { scope: 'role', roleId: roleInterleave },
+      { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY },
+    );
+
+    let releaseJudge!: () => void;
+    const judgeStarted = new Promise<void>((resolve) => {
+      holder.quickTask.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseJudge = done; });
+        return {
+          success: true,
+          content: JSON.stringify({
+            memories: [{ layer: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }],
+            historySummary: 'Interleaved write-back',
+          }),
+        };
+      });
+    });
+
+    const wbPromise = runRoleWriteBack({
+      roleId: roleInterleave,
+      taskPrompt: 'Interleaved task',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    await judgeStarted;
+    // Manual edit happens while write-back is in flight
+    await manualEditRoleMemory(roleInterleave, WEDNESDAY_BODY);
+    releaseJudge();
+
+    const interleavedResult = await wbPromise;
+    expect(interleavedResult.written).toBe(0);
+    expect(interleavedResult.diverted).toBe(1);
+    expect(await readScopedMemory({ scope: 'role', roleId: roleInterleave }, FILENAME)).toContain(WEDNESDAY_BODY);
+  });
+
+  it('MemoryWriteHandler diverts same-name role and project writes against manually edited entries without double-updating original', async () => {
+    const roleId = `mw-role-${++seq}`;
+    const workspacePath = path.join(dataDir, `mw-ws-${seq}`);
+    await ensureRoleAssetDirs(roleId);
+    await fs.mkdir(workspacePath, { recursive: true });
+
+    const handler = await memoryWriteModule.createHandler();
+
+    // Seed + manual edit both role and project entries to Wednesday
+    await manualEditRoleMemory(roleId, WEDNESDAY_BODY);
+    const roleEntryId = `role:${roleId}:${FILENAME}`;
+
+    const projectKey = getProjectKey(workspacePath);
+    const projectEntryId = `project:${projectKey}:${FILENAME}`;
+    await writeScopedMemory(
+      { scope: 'project', workspacePath },
+      { filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY },
+    );
+    await updateProjectScopedMemoryEntry({
+      entryId: projectEntryId,
+      title: NAME,
+      summary: DESCRIPTION,
+      content: WEDNESDAY_BODY,
+    });
+
+    // Replay conflicting Tuesday via registered MemoryWriteHandler (role scope in wake session)
+    const wakeSession = makeSession(true);
+    const roleCtx: ToolContext = {
+      sessionId: wakeSession,
+      workingDir: workspacePath,
+      subagent: { agentRole: roleId },
+      abortSignal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: () => undefined,
+    };
+    const roleWriteResult = await handler.execute(
+      { action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY },
+      roleCtx,
+      ALLOW,
+    );
+    expect(roleWriteResult.ok).toBe(true);
+    expect(roleWriteResult.meta).toMatchObject({ outcome: 'diverted-to-candidate', scope: 'role' });
+    expect(await readScopedMemory({ scope: 'role', roleId }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(await fs.readFile(getRoleMemoryIndexPath(roleId), 'utf-8')).not.toContain('-pending-');
+    expect(await fs.readdir(getRoleCandidatesDir(roleId))).toHaveLength(1);
+    expect(database.listMemoryJournal({ entryId: roleEntryId })).toHaveLength(1);
+    const roleCandId = roleWriteResult.meta?.candidateEntryId as string;
+    const roleCandRows = database.listMemoryJournal({ entryId: roleCandId });
+    expect(roleCandRows).toHaveLength(1);
+    expect(roleCandRows[0]).toMatchObject({ actor: 'role_wake', operation: 'create', sessionId: wakeSession });
+
+    // Replay conflicting Tuesday via registered MemoryWriteHandler (project scope in normal session)
+    const normalSession = makeSession(false);
+    const projCtx: ToolContext = {
+      sessionId: normalSession,
+      workingDir: workspacePath,
+      abortSignal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: () => undefined,
+    };
+    const projWriteResult = await handler.execute(
+      { action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY },
+      projCtx,
+      ALLOW,
+    );
+    expect(projWriteResult.ok).toBe(true);
+    expect(projWriteResult.meta).toMatchObject({ outcome: 'diverted-to-candidate', scope: 'project' });
+    expect(await readScopedMemory({ scope: 'project', workspacePath }, FILENAME)).toContain(WEDNESDAY_BODY);
+    expect(await fs.readFile(getProjectMemoryIndexPath(workspacePath), 'utf-8')).not.toContain('-pending-');
+    expect(await fs.readdir(getProjectCandidatesDir(workspacePath))).toHaveLength(1);
+    expect(database.listMemoryJournal({ entryId: projectEntryId })).toHaveLength(1);
+    const projCandId = projWriteResult.meta?.candidateEntryId as string;
+    const projCandRows = database.listMemoryJournal({ entryId: projCandId });
+    expect(projCandRows).toHaveLength(1);
+    expect(projCandRows[0]).toMatchObject({ actor: 'unknown', operation: 'create', sessionId: normalSession });
+  });
+});
