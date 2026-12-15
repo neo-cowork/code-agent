@@ -647,7 +647,8 @@ fn windows_process_is_alive(pid: u32) -> bool {
 #[cfg(target_os = "windows")]
 fn windows_process_command_line(pid: u32) -> Option<String> {
     let script = format!(
-        "{}(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine",
+        "{}$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; \
+         if ($p.CommandLine) {{ $writer.WriteLine($p.CommandLine) }}",
         resident_host_windows::WINDOWS_PROBE_PREFIX
     );
     let output = windows_command_no_window("powershell")

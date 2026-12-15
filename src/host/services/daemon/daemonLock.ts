@@ -92,7 +92,8 @@ interface ProcessIdentity {
  * ($p)` 不成立、输出为空；CommandLine 为 null 时只有时间戳没有命令段。
  */
 function windowsIdentityProbeScript(pid: number): string {
-  return `${WINDOWS_SHELL_ENCODING_PRELUDE}; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
+  // Redirected PowerShell 5.1 stdout must not depend on a console code page.
+  return `if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { ${WINDOWS_SHELL_ENCODING_PRELUDE}; $writer = [Console]::Out }; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine) }`;
 }
 
 /** 探针输出形状：ISO-8601 时间戳（'o' 档固定 7 位小数；容忍 0-7 位变体）+ 空格

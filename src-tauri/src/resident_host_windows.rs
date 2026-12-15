@@ -51,14 +51,15 @@ pub fn attach_supported_on(is_unix: bool, is_windows: bool, windows_enabled: boo
 // 身份探针（纯构造 + 薄 runner）
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(crate) const WINDOWS_PROBE_PREFIX: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; ";
+// Write directly to the pipe without a BOM or a console handle under CREATE_NO_WINDOW.
+pub(crate) const WINDOWS_PROBE_PREFIX: &str = "if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $writer = [Console]::Out }; $ProgressPreference='SilentlyContinue'; ";
 
 /// win32 身份探针脚本（与 daemonLock.ts windowsIdentityProbeScript 同一字符串）。
 /// pid 不存在时 `if ($p)` 不成立、输出为空；CommandLine 为 null 时只有时间戳。
 pub fn windows_identity_probe_script(pid: u32) -> String {
     format!(
         "{WINDOWS_PROBE_PREFIX}$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; \
-         if ($p) {{ $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }}"
+         if ($p) {{ $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine) }}"
     )
 }
 
@@ -431,8 +432,8 @@ mod tests {
         assert!(script.starts_with(WINDOWS_PROBE_PREFIX));
         assert_eq!(
             script,
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter \"ProcessId=4242\"; if ($p) { \
-             $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }"
+            "if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $writer = [Console]::Out }; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter \"ProcessId=4242\"; if ($p) { \
+             $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine) }"
         );
     }
 
