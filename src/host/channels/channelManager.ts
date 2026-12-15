@@ -771,10 +771,11 @@ export class ChannelManager extends EventEmitter {
     if (channel instanceof ApiChannel) {
       callback = (channel as ApiChannel).getResponseCallback(message.id);
     } else if (channel instanceof FeishuChannel) {
+      const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
       callback = (channel as FeishuChannel).getResponseCallback(
         message.context.chatId,
         message.id,
-        message.context.threadId
+        outboundThreadId
       );
     } else if (channel instanceof TelegramChannel) {
       callback = (channel as TelegramChannel).getResponseCallback(
@@ -817,11 +818,12 @@ export class ChannelManager extends EventEmitter {
       return;
     }
 
+    const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
     await channel.sendMessage({
       chatId: message.context.chatId,
       content: `错误: ${summary || channelSummary}${retryHint ? `\n${retryHint}` : ''}`,
       replyToMessageId: message.id,
-      threadId: message.context.threadId,
+      threadId: outboundThreadId,
     });
   }
 

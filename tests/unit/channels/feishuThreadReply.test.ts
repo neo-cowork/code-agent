@@ -2,7 +2,9 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
+import type { ConfigService } from '../../../src/host/services/core/configService';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 
 type WsStartOptions = {
@@ -23,6 +25,9 @@ vi.mock('@larksuiteoapi/node-sdk', async () => {
       message: {
         create: sdkMocks.create,
         reply: sdkMocks.reply,
+      },
+      messageReaction: {
+        create: vi.fn().mockResolvedValue({ code: 0, msg: 'ok' }),
       },
     };
   }
@@ -318,6 +323,216 @@ describe('Feishu thread-aware outbound routing', () => {
         (call[1] as { msg?: unknown }).msg === 'parent message not found',
     );
     expect(warn2).toBeDefined();
+  });
+
+  it('keeps 1:1 p2p messages with a root-derived threadId on im.message.create for both sendText and sendErrorResponse', async () => {
+    const accountId = await addConnectedAccount('feishu');
+    const manager = ChannelManager.getInstance();
+
+    const p2pQuotedMsg = makeMessage({
+      id: 'om_p2p_quoted_1',
+      chatId: 'oc_p2p_chat_1',
+      chatType: 'p2p',
+      threadId: 'om_p2p_root_1',
+    });
+
+    const callback = manager.getResponseCallback(accountId, p2pQuotedMsg);
+    expect(callback).not.toBeNull();
+    const sendRes = await callback!.sendText('p2p quoted answer');
+    expect(sendRes).toEqual({ success: true, messageId: 'om_created_1' });
+
+    await manager.sendErrorResponse(accountId, p2pQuotedMsg, 'upstream failure');
+
+    expect(sdkMocks.reply).not.toHaveBeenCalled();
+    expect(sdkMocks.create).toHaveBeenCalledTimes(2);
+    expect(sdkMocks.create).toHaveBeenNthCalledWith(1, {
+      params: { receive_id_type: 'chat_id' },
+      data: {
+        receive_id: 'oc_p2p_chat_1',
+        msg_type: 'text',
+        content: JSON.stringify({ text: 'p2p quoted answer' }),
+      },
+    });
+    const errCall = sdkMocks.create.mock.calls[1]?.[0] as {
+      params: { receive_id_type: string };
+      data: { receive_id: string; msg_type: string; content: string };
+    };
+    expect(errCall.params).toEqual({ receive_id_type: 'chat_id' });
+    expect(errCall.data.receive_id).toBe('oc_p2p_chat_1');
+    expect(errCall.data.msg_type).toBe('text');
+    expect(JSON.parse(errCall.data.content).text).toContain('错误:');
+  });
+
+  it('routes overlapping requests from distinct senders in separate topics back to their own inbound message via production ChannelAgentBridge', async () => {
+    const accountId = await addConnectedAccount('feishu');
+    const configService = {
+      getSettings: () => ({ ui: { language: 'zh' } }),
+    } as unknown as ConfigService;
+    const bridge = new ChannelAgentBridge({ configService });
+    const bindings = new Map<string, {
+      messages: Array<{ role: string; content: string }>;
+      startedAt: number;
+      finishedAt?: number;
+      release: () => void;
+      answer: string;
+    }>();
+    const startedOrder: string[] = [];
+    const inFlight = new Set<string>();
+    let maxConcurrent = 0;
+
+    let allThreeInFlightResolve!: () => void;
+    const allThreeInFlight = new Promise<void>((resolve) => {
+      allThreeInFlightResolve = resolve;
+    });
+
+    const cases = [
+      {
+        label: 'A',
+        sender: { id: 'ou_alice', name: 'Alice' },
+        inboundId: 'om_concurrent_in_A',
+        threadId: 'omt_concurrent_A',
+        prompt: '整理支付回归结果',
+        answer: 'ANSWER_TOPIC_A_PAYMENTS',
+      },
+      {
+        label: 'B',
+        sender: { id: 'ou_bob', name: 'Bob' },
+        inboundId: 'om_concurrent_in_B',
+        threadId: 'omt_concurrent_B',
+        prompt: '列出权限审批清单',
+        answer: 'ANSWER_TOPIC_B_PERMISSIONS',
+      },
+      {
+        label: 'C',
+        sender: { id: 'ou_carol', name: 'Carol' },
+        inboundId: 'om_concurrent_in_C',
+        threadId: 'omt_concurrent_C',
+        prompt: '同步灰度招募进度',
+        answer: 'ANSWER_TOPIC_C_CANARY',
+      },
+    ] as const;
+
+    const getOrCreateSpy = vi
+      .spyOn(
+        bridge as unknown as {
+          getOrCreateChannelOrchestrator: (
+            sessionKey: string,
+            accId: string,
+            msg: ChannelMessage,
+          ) => Promise<unknown>;
+        },
+        'getOrCreateChannelOrchestrator',
+      )
+      .mockImplementation(async (_sessionKey, _accId, msg) => {
+        const entry = cases.find((c) => c.threadId === msg.context.threadId);
+        if (!entry) throw new Error(`Unexpected threadId: ${String(msg.context.threadId)}`);
+        const messages: Array<{ role: string; content: string }> = [];
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const record = {
+          messages,
+          startedAt: 0,
+          finishedAt: undefined as number | undefined,
+          release,
+          answer: entry.answer,
+        };
+        bindings.set(entry.label, record);
+        return {
+          getMessages: () => messages,
+          sendMessage: async () => {
+            record.startedAt = Date.now();
+            startedOrder.push(entry.label);
+            inFlight.add(entry.label);
+            maxConcurrent = Math.max(maxConcurrent, inFlight.size);
+            if (inFlight.size === 3) {
+              allThreeInFlightResolve();
+            }
+            await gate;
+            messages.push({ role: 'assistant', content: entry.answer });
+            inFlight.delete(entry.label);
+            record.finishedAt = Date.now();
+          },
+        };
+      });
+
+    try {
+      // Tighten debounce to 20ms on the production pipeline instance so all 3 fire fast while still testing real debounce + per-sessionKey concurrency.
+      const pipelineInternal = (bridge as unknown as {
+        pipeline: { config: { debounceMs: number } };
+      }).pipeline;
+      pipelineInternal.config.debounceMs = 20;
+
+      const handleInbound = (bridge as unknown as {
+        handleChannelMessage: (accId: string, msg: ChannelMessage) => Promise<void>;
+      }).handleChannelMessage.bind(bridge);
+
+      await Promise.all(
+        cases.map((c) =>
+          handleInbound(accountId, {
+            id: c.inboundId,
+            channelId: accountId,
+            sender: { ...c.sender },
+            context: {
+              chatId: 'oc_group_concurrent',
+              chatType: 'group',
+              threadId: c.threadId,
+            },
+            content: c.prompt,
+            timestamp: Date.now(),
+            ingressAuth: 'paired',
+          }),
+        ),
+      );
+
+      // Wait until all 3 topic turns are simultaneously in flight
+      await allThreeInFlight;
+      expect(maxConcurrent).toBe(3);
+      expect(startedOrder).toHaveLength(3);
+
+      // Release out of order: C finishes first, then A, then B
+      bindings.get('C')!.release();
+      await new Promise((r) => setTimeout(r, 20));
+      bindings.get('A')!.release();
+      await new Promise((r) => setTimeout(r, 20));
+      bindings.get('B')!.release();
+
+      // Wait until all 6 outbound replies (3 acks + 3 final answers) are sent
+      await vi.waitFor(() => {
+        expect(sdkMocks.reply).toHaveBeenCalledTimes(6);
+      }, { timeout: 5000 });
+
+      expect(sdkMocks.create).not.toHaveBeenCalled();
+
+      const callsByTarget = new Map<string, string[]>();
+      for (const [payload] of sdkMocks.reply.mock.calls as Array<[
+        { path: { message_id: string }; data: { content: string; msg_type: string } },
+      ]>) {
+        const text = (JSON.parse(payload.data.content) as { text: string }).text;
+        const list = callsByTarget.get(payload.path.message_id) ?? [];
+        list.push(text);
+        callsByTarget.set(payload.path.message_id, list);
+      }
+
+      for (const c of cases) {
+        const texts = callsByTarget.get(c.inboundId) ?? [];
+        expect(texts).toHaveLength(2);
+        expect(texts[0]).toContain(`[${c.sender.name}]`);
+        expect(texts[0]).toContain('收到，开始处理');
+        expect(texts[1]).toContain(`[${c.sender.name}]`);
+        expect(texts[1]).toContain(c.answer);
+        // Verify no cross-topic leakage into this inbound target
+        for (const other of cases) {
+          if (other.label !== c.label) {
+            expect(texts.join('\n')).not.toContain(other.answer);
+          }
+        }
+      }
+    } finally {
+      getOrCreateSpy.mockRestore();
+      await bridge.shutdown();
+    }
   });
 
   it('enforces outbound allowlist on chatId before attempting im.message.reply', async () => {
