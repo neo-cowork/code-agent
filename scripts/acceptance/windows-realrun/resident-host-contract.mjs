@@ -39,7 +39,7 @@ function hasNonAsciiChars(value) {
 }
 
 function expectedWindowsIdentityProbeScript(pid) {
-  return `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
+  return `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
 }
 
 // Character-for-character port of src-tauri/src/resident_host_windows.rs:parse_windows_identity

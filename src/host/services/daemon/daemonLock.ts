@@ -35,6 +35,7 @@
 import fs from 'fs';
 import { execFileSync } from 'child_process';
 import path from 'path';
+import { WINDOWS_SHELL_ENCODING_PRELUDE } from '../../../shared/constants/tools';
 import { WEB_DAEMON } from '../../../shared/constants/webServer';
 
 /** pid 文件名（落在数据目录根下，与 .dev-token 同级）。 */
@@ -91,7 +92,7 @@ interface ProcessIdentity {
  * ($p)` 不成立、输出为空；CommandLine 为 null 时只有时间戳没有命令段。
  */
 function windowsIdentityProbeScript(pid: number): string {
-  return `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
+  return `${WINDOWS_SHELL_ENCODING_PRELUDE}; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
 }
 
 /** 探针输出形状：ISO-8601 时间戳（'o' 档固定 7 位小数；容忍 0-7 位变体）+ 空格
