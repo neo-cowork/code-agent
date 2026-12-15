@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ToolContext } from '../../../../../src/host/protocol/tools';
+import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
 import { executeImageAnnotate } from '../../../../../src/host/plugins/builtin/imageCreation/imageAnnotate';
 import { executeScreenshotPage } from '../../../../../src/host/tools/modules/network/screenshotPage';
 
@@ -16,7 +16,7 @@ vi.mock('../../../../../src/host/services', () => ({
 
 const official = 'https://open.bigmodel.cn/api/coding/paas/v4';
 const paas = 'https://api.0ki.cn/api/paas/v4';
-const allow = async () => ({ allow: true });
+const allow: CanUseToolFn = async () => ({ allow: true });
 let ctx: ToolContext;
 
 beforeEach(() => {
