@@ -138,7 +138,7 @@ describe('point_on_screen through ToolExecutor', () => {
       ctx: { sessionId?: string; runId?: string; agentId?: string; currentToolCallId?: string },
     ): Promise<ToolExecutionResult> => {
       dispatched.push(name);
-      const handler = tool.createHandler();
+      const handler = await tool.createHandler();
       const result: ToolResult<string> = await handler.execute(args, {
         sessionId: ctx.sessionId ?? '',
         runId: ctx.runId,
