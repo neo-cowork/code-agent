@@ -6,6 +6,8 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import { HostReasonCode } from '../../shared/contract/permission';
+import { DECLINED_COMMAND_RECEIPT } from '../../shared/i18n/sessionTaskClosingCopy';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -169,6 +171,25 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+function hasDeclinedCommandBeforeExecution(messages: readonly Message[]): boolean {
+  const commands = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls ?? []) {
+        if (isBashToolName(call.name)) commands.add(call.id);
+      }
+    }
+    for (const result of message.toolResults ?? []) {
+      const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
+      if (commands.has(result.toolCallId) && !result.success && result.metadata?.executionStarted === false
+        && result.metadata.denialSource === 'user' && reason?.code === HostReasonCode.PermissionDeniedByUser) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * 后台助手跑完后的终态事件。error / conclusion 是折叠面的那一句；命令行、报错原文、助手自己的说明
  * 放 rawDetail，只在展开详情里出现。宿主已有更具体的判决（等不到批准 / 工具连续出错）时，那句是折叠句，
@@ -215,6 +236,14 @@ export function resolveBackgroundRunTerminal(input: {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
+    // The delivery verdict has already ruled out artifacts and successful writes.
+    // Scope this receipt to the command that never ran, regardless of the model's summary.
+    if (!sensitiveStepReport && hasDeclinedCommandBeforeExecution(messages)) {
+      return {
+        type: 'task_cancelled',
+        data: { detail: formatSessionTaskUserDenied(locale), conclusion: DECLINED_COMMAND_RECEIPT[locale] },
+      };
+    }
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
     // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
     const declinedConclusion = !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined;
