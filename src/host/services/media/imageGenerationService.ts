@@ -222,10 +222,14 @@ export function getGptImageConfig(): { base: string; key: string } | undefined {
   return { base: base.replace(/\/+$/, ''), key };
 }
 
-export function determineImageEngine(): ImageEngine {
+export function imageEngineIfConfigured(): ImageEngine | undefined {
   if (getZhipuOfficialApiKey()) return 'cogview';
-  const configService = getConfigService();
-  if (configService.getApiKey('openrouter')) return 'flux';
+  return getConfigService().getApiKey('openrouter') ? 'flux' : undefined;
+}
+
+export function determineImageEngine(): ImageEngine {
+  const engine = imageEngineIfConfigured();
+  if (engine) return engine;
   throw new Error('图片生成需要本地 API Key：请在设置中配置智谱（CogView-4）或 OpenRouter（FLUX）API Key。');
 }
 

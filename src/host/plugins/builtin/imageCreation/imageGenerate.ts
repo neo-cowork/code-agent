@@ -35,6 +35,7 @@ import {
 } from './imageGenerateReuse';
 import {
   determineImageEngine,
+  imageEngineIfConfigured,
   generateImage,
   generateImageFromReference,
   downloadImageAsBase64,
@@ -44,7 +45,7 @@ import { generateImageFromReferences } from '../../../services/media/imageMultiR
 import {
   referenceMimeType,
   readReferencesAsDataUrls,
-  multiRefEngineLabel,
+  referenceEngineLabel,
 } from './imageGenerateReferences';
 import { IMAGE_MULTI_REF } from '../../../../shared/constants/visualModels';
 import { readChatCompletionText } from '../typedResponseGuards';
@@ -200,7 +201,7 @@ function buildBriefing(params: {
   const lines = [
     `我理解你要的是：${params.prompt}`,
     multiRef
-      ? `· 画面比例跟随最后一张参考图（共 ${params.referenceCount} 张，图1/图2/图3 按给出顺序），出图模型 ${multiRefEngineLabel()}`
+      ? `· 画面比例跟随最后一张参考图（共 ${params.referenceCount} 张，图1/图2/图3 按给出顺序），出图模型 ${params.engineLabel}`
       : `· 画面比例 ${aspectRatioLabel(params.aspectRatio)}，出图模型 ${params.engineLabel}`,
   ];
   const styleLabel = params.style ? STYLE_LABELS[params.style] : undefined;
@@ -294,7 +295,7 @@ async function buildReusedSavedImage(input: {
   ctx: ToolContext;
   saved: GenerationLedgerSavedOutput;
   prompt: string;
-  engine: ImageEngine;
+  engine?: ImageEngine;
   aspectRatio: string;
   autoPersisted: boolean;
   ledger: { ledgerDir: string; toolName: string; fingerprint: string };
@@ -537,13 +538,14 @@ async function readExpandedPromptFromResponse(
 
 async function expandPromptWithLLM(
   prompt: string,
-  engine: ImageEngine,
+  engine: ImageEngine | undefined,
   outerSignal: AbortSignal,
   logger: ToolContext['logger'],
   style?: string,
 ): Promise<string> {
   const configService = getConfigService();
   const fallback = style ? addStyleSuffix(prompt, style) : prompt;
+  if (!engine) return fallback;
 
   if (engine === 'cogview') {
     const zhipuApiKey = configService.getApiKey('zhipu') ?? '';
@@ -689,11 +691,14 @@ export async function executeImageGenerate(
     });
   };
   try {
-    const engine = determineImageEngine();
+    // 参考图出图只用百炼 key；智谱/OpenRouter 此时只影响可选的扩写，缺了不该拦住出图。
+    const engine = params.referencePaths.length > 0 ? imageEngineIfConfigured() : determineImageEngine();
     const user = getAuthService().getCurrentUser();
     const isAdmin = user?.isAdmin ?? false;
     const fluxModel = isAdmin ? FLUX_MODELS.pro : FLUX_MODELS.schnell;
-    const engineLabel = engine === 'cogview'
+    const engineLabel = params.referencePaths.length > 0
+      ? referenceEngineLabel(params.referencePaths.length)
+      : engine === 'cogview'
       ? 'CogView-4 (智谱)'
       : 'FLUX (' + (isAdmin ? 'Pro' : 'Schnell') + ')';
     // 复用判定在复述句之前：整批复用时没有任何付费调用，复述句的「真实付费调用」
@@ -780,7 +785,7 @@ export async function executeImageGenerate(
               referenceImageDataUrl: referenceDataUrls[0],
               outerSignal: ctx.abortSignal,
             })
-            : await generateImage(engine, fluxModel, finalPrompt, params.aspectRatio, ctx.abortSignal);
+            : await generateImage(engine ?? determineImageEngine(), fluxModel, finalPrompt, params.aspectRatio, ctx.abortSignal);
         let imageBase64 = generated.imageData;
         if (isRemoteImageData(imageBase64)) {
           try {
