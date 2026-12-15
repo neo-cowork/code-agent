@@ -191,6 +191,7 @@ export const enSettingsModels = {
         temperature: 'Temperature',
         temperaturePrecise: 'Precise',
         temperatureCreative: 'Creative',
+        temperatureUnsupportedHint: 'This model does not support setting the temperature.',
         temperatureDefaultOnlyHint: 'This model only supports the default temperature 1. Runtime requests will use that value automatically.',
       },
       toast: {

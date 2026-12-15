@@ -15,6 +15,7 @@ import type { ToolContext, CanUseToolFn, Logger } from '../../../../../src/host/
 
 const service = vi.hoisted(() => ({
   determineImageEngine: vi.fn(() => 'cogview' as const),
+  imageEngineIfConfigured: vi.fn(() => 'cogview' as const),
   generateImage: vi.fn(),
   generateImageFromReference: vi.fn(),
   downloadImageAsBase64: vi.fn(),
