@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, QUICK_MODEL_AUTH_BLACKLIST_MS } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, INFERENCE_TIMEOUTS, MODEL_API_ENDPOINTS, QUICK_MODEL_AUTH_BLACKLIST_MS } from '../../../src/shared/constants';
 
 const { getConfigServiceMock, loggerErrorMock, loggerInfoMock } = vi.hoisted(() => ({
   getConfigServiceMock: vi.fn(),
@@ -394,6 +394,40 @@ describe('thinking 模型回落时自动关闭思考', () => {
     await quickTask('hi', 32, controller.signal);
 
     expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+  });
+
+  it('enforces default request timeout and releases the provider limiter slot when no caller signal is passed', async () => {
+    vi.useFakeTimers();
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      let settledResult: Awaited<ReturnType<typeof quickTask>> | undefined;
+      const pending = quickTask('generate follow-up suggestions').then((r) => {
+        settledResult = r;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+
+      expect(settledResult).toBeDefined();
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain(`timed out after ${INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS}ms`);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

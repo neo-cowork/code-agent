@@ -12,12 +12,38 @@ import {
   setProviderConcurrencyOverrides,
 } from '../../../src/host/model/concurrencyLimiter';
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { quickTask, resetQuickModel } from '../../../src/host/model/quickModel';
 import type { ModelConfig } from '../../../src/shared/contract';
 
-vi.mock('../../../src/host/model/providers/providerResolution', () => ({
-  resolveProviderBaseUrl: () => 'https://test.local/v1',
-  resolveProviderApiKey: () => 'test-key',
+const { getConfigServiceMock } = vi.hoisted(() => ({
+  getConfigServiceMock: vi.fn(() => ({
+    onSettingsUpdated: vi.fn(),
+    getSettings: () => ({
+      models: {
+        providers: { xiaomi: { enabled: true, baseUrl: 'https://test.local/v1' } },
+        routing: {
+          fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+          code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        },
+      },
+    }),
+    getApiKey: () => 'test-key',
+    getZhipuOfficialKey: () => undefined,
+  })),
 }));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => getConfigServiceMock(),
+}));
+
+vi.mock('../../../src/host/model/providers/providerResolution', async (importActual) => {
+  const actual = await importActual<typeof import('../../../src/host/model/providers/providerResolution')>();
+  return {
+    ...actual,
+    resolveProviderBaseUrl: () => 'https://test.local/v1',
+    resolveProviderApiKey: () => 'test-key',
+  };
+});
 
 vi.mock('ai', async (importActual) => {
   const actual = await importActual<typeof import('ai')>();
@@ -25,7 +51,9 @@ vi.mock('ai', async (importActual) => {
 });
 
 afterEach(() => {
+  resetQuickModel();
   setProviderConcurrencyOverrides({});
+  vi.unstubAllGlobals();
   vi.mocked(streamText).mockReset();
   vi.mocked(generateText).mockReset();
 });
@@ -77,6 +105,24 @@ describe('ConcurrencyLimiter', () => {
     limiter.release();
     await expect(limiter.acquire()).resolves.toBeUndefined();
     limiter.release();
+  });
+
+  it('prioritizes primary waiters ahead of earlier-queued background waiters', async () => {
+    const limiter = new ConcurrencyLimiter('test', 1, 0);
+    await limiter.acquire(undefined, 'primary');
+
+    const order: string[] = [];
+    const bg = limiter.acquire(undefined, 'background').then(() => { order.push('background'); });
+    const primary = limiter.acquire(undefined, 'primary').then(() => { order.push('primary'); });
+
+    limiter.release('primary');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(order).toEqual(['primary']);
+
+    limiter.release('primary');
+    await Promise.all([primary, bg]);
+    expect(order).toEqual(['primary', 'background']);
+    limiter.release('background');
   });
 });
 
@@ -181,5 +227,69 @@ describe('inferenceViaAiSdk shared concurrency gate (foreground + background-sty
 
     const maxInFlight = await measureForegroundAndBackgroundMaxInFlight();
     expect(maxInFlight).toBe(2);
+  });
+
+  it('prevents hung quickTask auxiliary calls from exhausting xiaomi slots and starving inferenceViaAiSdk', async () => {
+    setProviderConcurrencyOverrides({
+      xiaomi: { maxConcurrent: 6, minIntervalMs: 0 },
+    });
+
+    const controllers = Array.from({ length: 6 }, () => new AbortController());
+    let quickFetchesInFlight = 0;
+    let maxQuickFetchesInFlight = 0;
+
+    vi.stubGlobal('fetch', vi.fn((_url: unknown, init?: RequestInit) => {
+      quickFetchesInFlight++;
+      maxQuickFetchesInFlight = Math.max(maxQuickFetchesInFlight, quickFetchesInFlight);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          quickFetchesInFlight--;
+          reject(new Error('aborted'));
+        }, { once: true });
+      });
+    }));
+
+    vi.mocked(streamText).mockImplementation((() => ({
+      stream: (async function* () {
+        yield { type: 'text-delta', text: 'browser-continuation-ok' };
+        yield { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 20, outputTokens: 8 } };
+      })(),
+    })) as unknown as typeof streamText);
+
+    const hungSidecars = controllers.map((c, i) => quickTask(`sidecar-${i}`, 64, c.signal));
+    await new Promise((r) => setTimeout(r, 15));
+
+    const xiaomiConfig: ModelConfig = {
+      provider: 'xiaomi',
+      model: 'neohorse-1.5-flash-preview',
+      temperature: 0.7,
+    } as ModelConfig;
+
+    let starvedError: Error | null = null;
+    let primaryContent: string | undefined;
+    try {
+      const primaryRes = await Promise.race([
+        inferenceViaAiSdk(
+          [{ role: 'user', content: 'open board in browser' }],
+          [],
+          xiaomiConfig,
+          () => {},
+        ),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('inferenceViaAiSdk starved behind hung quickTask sidecars')), 200);
+        }),
+      ]);
+      primaryContent = primaryRes.content;
+    } catch (err) {
+      starvedError = err as Error;
+    } finally {
+      for (const c of controllers) c.abort();
+      const settled = await Promise.all(hungSidecars);
+      expect(settled.every((r) => !r.success)).toBe(true);
+    }
+
+    if (starvedError) throw starvedError;
+    expect(primaryContent).toBe('browser-continuation-ok');
+    expect(maxQuickFetchesInFlight).toBe(3);
   });
 });

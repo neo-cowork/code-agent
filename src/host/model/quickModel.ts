@@ -12,6 +12,7 @@ import { createLogger } from '../services/infra/logger';
 import {
   DEFAULT_MODELS,
   DEFAULT_PROVIDER,
+  INFERENCE_TIMEOUTS,
   MODEL_API_ENDPOINTS,
   MODEL_FEATURES,
   QUICK_LANE_LOW_REASONING_EFFORT_MODELS,
@@ -466,18 +467,58 @@ function isRateLimitFailure(status: number, body: string): boolean {
     || /(?:code\D*)?(?:1302|1305)|速率限制|访问量过大/u.test(body);
 }
 
+function toAbortError(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  if (typeof reason === 'string' && reason.length > 0) return new Error(reason);
+  return new Error('Quick model request aborted');
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(toAbortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(toAbortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function executeQuickAttempt(
   config: QuickModelConfig,
   prompt: string,
   effectiveMaxTokens: number,
   signal?: AbortSignal,
   requireComplete = false,
+  defaultTimeoutMs: number = INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
+  const timeoutController = signal ? undefined : new AbortController();
+  const effectiveSignal = signal ?? timeoutController!.signal;
+  const timeoutId = timeoutController
+    ? setTimeout(() => {
+        timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
+      }, defaultTimeoutMs)
+    : undefined;
+  timeoutId?.unref?.();
 
+  let acquired = false;
   try {
-    await limiter?.acquire(signal);
+    if (limiter) {
+      await limiter.acquire(effectiveSignal, 'background');
+      acquired = true;
+    }
   } catch (error) {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
     return quickFailure(
       config,
       'limiter_unavailable',
@@ -509,15 +550,18 @@ async function executeQuickAttempt(
       body.reasoning_effort = effectiveReasoningEffort;
     }
 
-    const response = await fetch(`${config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    const response = await raceWithAbort(
+      fetch(`${config.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: effectiveSignal,
+      }),
+      effectiveSignal,
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
@@ -540,7 +584,7 @@ async function executeQuickAttempt(
           { authFailed: true, status: response.status },
         );
       }
-      const responseBody = await response.text();
+      const responseBody = await raceWithAbort(response.text(), effectiveSignal);
       if (isRateLimitFailure(response.status, responseBody)) {
         limiter?.onRateLimit();
         return quickFailure(
@@ -568,7 +612,7 @@ async function executeQuickAttempt(
 
     quickModelAuthFailure = null;
     limiter?.onSuccess();
-    const parsed = await parseQuickModelResponse(response);
+    const parsed = await raceWithAbort(parseQuickModelResponse(response), effectiveSignal);
     if (requireComplete && parsed.kind !== 'invalid'
         && (parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens')) {
       return quickFailure(config, 'truncated_response', 'Quick model reached its output token limit');
@@ -602,7 +646,8 @@ async function executeQuickAttempt(
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    limiter?.release();
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    if (acquired) limiter?.release('background');
   }
 }
 
@@ -690,7 +735,14 @@ export async function memoryTask(
   const effectiveMaxTokens = maxTokens ?? 512;
   const attempts = candidates.length > 1 ? candidates.slice(0, 2) : [primary, primary];
   for (const [index, config] of attempts.entries()) {
-    const result = await executeQuickAttempt(config, prompt, effectiveMaxTokens, signal);
+    const result = await executeQuickAttempt(
+      config,
+      prompt,
+      effectiveMaxTokens,
+      signal,
+      false,
+      INFERENCE_TIMEOUTS.MEMORY_MODEL_REQUEST_MS,
+    );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
     if (withAttempts.failureReason !== 'rate_limited' && withAttempts.failureReason !== 'server_error') {
