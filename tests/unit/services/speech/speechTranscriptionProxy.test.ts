@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
+import { Agent, Dispatcher1Wrapper } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProviderProxyOverrides } from '../../../../src/host/model/providers/providerHttp';
 import { getSpeechTranscriptionService } from '../../../../src/host/services/speech/speechTranscriptionService';
@@ -17,7 +17,10 @@ vi.mock('../../../../src/host/services/core/configService', () => ({
 }));
 
 describe('Groq speech transcription with the real SDK', () => {
-  const original = getGlobalDispatcher();
+  // undici@8's setter also rewrites Node fetch's v1 slot from its separate v2 agent.
+  // Swap only the v1 slot so a worker's native Agent is restored by identity.
+  const nativeDispatcher = Symbol.for('undici.globalDispatcher.1');
+  let previousDispatcher: unknown;
   const proxyRequests: string[] = [];
   const directHosts: string[] = [];
   let direct: Agent;
@@ -36,7 +39,8 @@ describe('Groq speech transcription with the real SDK', () => {
         callback(new Error('Direct network disabled in test'), null);
       },
     });
-    setGlobalDispatcher(direct);
+    previousDispatcher = Reflect.get(globalThis, nativeDispatcher);
+    Object.defineProperty(globalThis, nativeDispatcher, { value: new Dispatcher1Wrapper(direct) });
     proxy = createServer((req, res) => {
       proxyRequests.push(`${req.method} ${req.url}`);
       res.writeHead(502).end();
@@ -55,9 +59,10 @@ describe('Groq speech transcription with the real SDK', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     setProviderProxyOverrides({});
-    setGlobalDispatcher(original);
+    Object.defineProperty(globalThis, nativeDispatcher, { value: previousDispatcher });
     await direct.close();
     await new Promise<void>(resolve => proxy.close(() => resolve()));
+    expect(Reflect.get(globalThis, nativeDispatcher)).toBe(previousDispatcher);
   });
 
   async function transcribe() {
