@@ -11,9 +11,9 @@ import { bashSchema } from '../../../src/host/tools/modules/shell/bash.schema';
 describe('edit and tool-choice guidance in the model-visible request', () => {
   it('system prompt tells the model to read named files directly and reuse disk-verified edits', () => {
     const prompt = buildPrompt();
-    expect(prompt).toContain('Named files: call Read directly by filename (never Glob/ls first).');
+    expect(prompt).toContain('For any named file path, call Read directly (never Glob/ls first).');
     expect(prompt).toContain('A disk-verified Edit confirms the patch. Never re-read just to verify it.');
-    expect(prompt).toContain('the disk-verified Edit itself suffices; skip unrequested tsc/node commands');
+    expect(prompt).toContain('skip directory listings or package.json reads when stderr names the cause');
     expect(prompt).toContain('Run requested commands verbatim without leading cd.');
     expect(prompt).toContain('For check-only requests, report the observed result, including failure.');
   });
