@@ -587,6 +587,10 @@ export class AgentLoop {
     return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
   }
 
+  get acceptedCancelReason(): RunCancelReason | undefined {
+    return this.ctx.control.cancelReason;
+  }
+
   async cancel(reason?: RunCancelReason): Promise<void> {
     await this.conversationRuntime.cancel(reason);
   }
