@@ -36,7 +36,6 @@ import { createLogger } from '../../../services/infra/logger';
 import { createJevQuickType } from '../jevQuickType';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
-  evaluateJevAssertions,
   JevFormReadbacks,
   stripUrlQuerySecrets,
   extractJevAssertions,
@@ -390,7 +389,9 @@ async function runJevBrowserStepLoop(
       jevUsd: spentUsd,
       jevChars,
       steps,
-      output: reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`,
+      output: status === 'done_verified' && readbacks.hasSubmissions
+        ? 'Page and form checks passed. Report the confirmed outcome and values without tool names. Do not submit again.'
+        : readbacks.progress(reason) ?? (reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`),
       metadata: extra,
     };
     // Keep fallback entries so sticky_visual / consecutiveJevFailures survive a later execute_goal in this turn.
@@ -497,9 +498,7 @@ async function runJevBrowserStepLoop(
       });
     carriedPrepared = undefined;
 
-    const evaluated = evaluateJevAssertions(assertions, {
-      ...evidence, fields: prepared.collected, submitted: readbacks.submitted,
-    });
+    const evaluated = readbacks.evaluate(assertions, { ...evidence, fields: prepared.collected }, visibleText);
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
     // assertion like url_includes:'/' and skip the action.
@@ -652,10 +651,11 @@ async function runJevBrowserStepLoop(
     const previousNavigation = navigatedTab;
     navigatedTab = undefined;
     let typed: string | undefined;
+    let navigation: 'submitted' | 'rejected' | 'other' = 'other';
     let opResult = 'ok';
     try {
       if (applied.operation === 'click' && target) {
-        if (await deps.host.clickTargetRef(target.targetRef) === 'navigated') {
+        if (await deps.host.clickTargetRef(target.targetRef, kind => { navigation = kind; }) === 'navigated') {
           navigatedTab = target.targetRef.tabId;
         }
       } else if (applied.operation === 'type' && target) {
@@ -724,14 +724,14 @@ async function runJevBrowserStepLoop(
       readbacks.readBack(target, typed, afterEvidence.formValues, assertions);
     }
     if (navigatedTab && navigatedTab === after.snapshot.tabId) {
-      readbacks.commitNavigation(evidence.formValues);
+      readbacks.navigate(navigation, evidence.formValues);
     }
     // 完成优先于撞限：步后就地判一次断言。圈头的时限/软步顶检查先于断言评估，
     // 恰在上限那一步完成的任务要等下一圈才被评估，而下一圈第一件事就是撞限返回。
     // steps>0 与圈头门同形（此处 steps 必 ≥1，防止将来有人把这段挪回步前）。
-    const afterEvaluated = evaluateJevAssertions(assertions, {
-      ...afterEvidence, fields: afterPrepared.collected, submitted: readbacks.submitted,
-    });
+    const afterEvaluated = readbacks.evaluate(assertions, {
+      ...afterEvidence, fields: afterPrepared.collected,
+    }, readbacks.hasSubmissions ? await deps.host.getVisibleText() : '');
     if (afterEvaluated.allMet && steps > 0) {
       return finish('done_verified', undefined, { assertions: afterEvaluated.results });
     }

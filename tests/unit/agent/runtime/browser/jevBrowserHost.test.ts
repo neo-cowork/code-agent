@@ -115,7 +115,7 @@ describe('createManagedJevBrowserHost', () => {
     expect(page.waitForLoadState).toHaveBeenCalledWith('load', expect.any(Object));
   });
 
-  it('does not certify a main-frame HTTP error as a successful submission', async () => {
+  it.each([422, 500])('does not certify HTTP %i as a successful submission', async status => {
     const frame = {};
     const listeners = new Map<string, (event: unknown) => void>();
     const page = {
@@ -128,7 +128,7 @@ describe('createManagedJevBrowserHost', () => {
     const service = makeTracedService({
       clickTargetRef: async () => {
         listeners.get('response')?.({
-          status: () => 500, frame: () => frame, request: () => ({ isNavigationRequest: () => true }),
+          status: () => status, frame: () => frame, request: () => ({ isNavigationRequest: () => true }),
         });
         listeners.get('framenavigated')?.(frame);
         return targetRef();
@@ -136,7 +136,13 @@ describe('createManagedJevBrowserHost', () => {
     });
     service.getActiveTab = vi.fn(() => ({ id: 'tab', url: page.url(), title: 'Thanks!', page }));
     const host = createManagedJevBrowserHost(service as unknown as BrowserService);
-    await expect(host.clickTargetRef(targetRef())).rejects.toThrow('navigation_http_error');
+    if (status === 422) {
+      const onNavigation = vi.fn();
+      await expect(host.clickTargetRef(targetRef(), onNavigation)).resolves.toBe('navigated');
+      expect(onNavigation).toHaveBeenCalledWith('rejected');
+    } else {
+      await expect(host.clickTargetRef(targetRef())).rejects.toThrow('navigation_http_error');
+    }
     expect(listeners.size).toBe(0);
   });
 

@@ -6,6 +6,7 @@ import type { Request, Response } from 'playwright';
 import type { BrowserArtifactSummary, BrowserTargetRef } from '../../../services/infra/browser/types';
 import type { JevCapturedSnapshot } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { BrowserTargetRefError } from '../../../services/infra/browser/types';
+import { probeBrowserSubmitClick } from '../../../services/infra/browser/browserSubmitClickProbe';
 import type { BrowserService } from '../../../services/infra/browserService';
 
 interface JevDialogState {
@@ -20,7 +21,10 @@ export interface JevBrowserHost {
   currentUrl(): string;
   waitForLoad(): Promise<string>;
   capture(): Promise<JevCapturedSnapshot>;
-  clickTargetRef(targetRef: BrowserTargetRef): Promise<void | 'navigated'>;
+  clickTargetRef(
+    targetRef: BrowserTargetRef,
+    onNavigation?: (kind: 'submitted' | 'rejected' | 'other') => void,
+  ): Promise<void | 'navigated'>;
   typeTargetRef(targetRef: BrowserTargetRef, text: string): Promise<void>;
   scroll(direction: 'up' | 'down'): Promise<void>;
   pressEnter(): Promise<void>;
@@ -103,7 +107,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       return state;
     },
     capture: async () => service.captureJevPage(),
-    clickTargetRef: async (targetRef) => {
+    clickTargetRef: async (targetRef, onNavigation) => {
       // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
       // inner click must not be recorded as ok in recent_steps.
       return withHostTrace(service, 'click', { targetRef }, async () => {
@@ -115,13 +119,18 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           && typeof page.mainFrame === 'function',
         );
         let navigated = false;
-        let failedNavigation = false;
+        let navigationStatus = 0;
+        const control = onNavigation && page && typeof page.$ === 'function'
+          ? await probeBrowserSubmitClick(page, { selector: targetRef.selector }) : undefined;
+        let postNavigation = false;
         const urlBefore = canTrackNav && page ? page.url() : null;
         let submission: Request | undefined;
         const onRequest = (request: Request) => {
-          if (!request.isNavigationRequest() || request.method() !== 'POST' || request.url() !== urlBefore) return;
+          if (!request.isNavigationRequest() || request.method() !== 'POST') return;
           try {
-            if (request.frame() === page?.mainFrame()) submission = request;
+            if (request.frame() !== page?.mainFrame()) return;
+            postNavigation = true;
+            if (request.url() === urlBefore) submission = request;
           } catch {
             // Playwright cannot attribute this request to the active frame yet.
             return;
@@ -129,7 +138,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
         };
         const onResponse = (response: Response) => {
           if (response.status() >= 400 && response.request().isNavigationRequest()
-            && response.frame() === page?.mainFrame()) failedNavigation = true;
+            && response.frame() === page?.mainFrame()) navigationStatus = response.status();
           if (!submission) return;
           const disposition = response.headers()['content-disposition'] ?? '';
           if (![204, 205].includes(response.status()) && !/^attachment\b/i.test(disposition)) return;
@@ -177,7 +186,9 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
             if (navigated || page.url() !== urlBefore) {
               // Wait for the committed navigation's DOM to parse before post-step capture; let timeouts fail closed.
               await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
-              if (failedNavigation) throw new Error('navigation_http_error');
+              if (navigationStatus >= 500) throw new Error('navigation_http_error');
+              const submitted = postNavigation || (control?.status === 'known' && control.isSubmit);
+              onNavigation?.(navigationStatus >= 400 ? 'rejected' : submitted ? 'submitted' : 'other');
               return 'navigated' as const;
             }
           }

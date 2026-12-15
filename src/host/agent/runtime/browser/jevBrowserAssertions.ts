@@ -283,27 +283,78 @@ function matchesField(assertion: JevPageAssertion, field: JevCandidate): boolean
     && (!assertion.name || [field.name, field.formKey].some(name => normalize(name) === normalize(assertion.name)));
 }
 
-/** Keep assertion identities only. A new document can reuse every form key. */
+interface FormReadback {
+  label: string;
+  value: string;
+  checks: JevPageAssertion[];
+}
+
+// Page innerText represents a description list as alternating label and value
+// lines. Also handle a label and value on one line. Absence is not a conflict.
+function contradictsReceipt(lines: string[], entry: FormReadback): boolean {
+  const label = normalize(entry.label.trim());
+  if (!label) return false;
+  return lines.some((line, index) => {
+    const prefix = normalize(line.slice(0, label.length));
+    if (prefix !== label) return false;
+    const tail = line.slice(label.length).trim();
+    if (tail && !/^[:：]/.test(tail)) return false;
+    const echo = tail.slice(1).trim() || lines[index + 1];
+    return Boolean(echo && echo !== entry.value);
+  });
+}
+
+/** Pending keys are local to one document. Only successful submissions carry them forward. */
 export class JevFormReadbacks {
-  private readonly pending = new Map<string, JevPageAssertion[]>();
-  readonly submitted = new Set<JevPageAssertion>();
+  private readonly pending = new Map<string, FormReadback>();
+  private readonly submitted: FormReadback[] = [];
+  private rejected = false;
 
   readBack(field: JevCandidate, typed: string, values: Record<string, string>, assertions: JevPageAssertion[]) {
     const key = field.formKey;
     if (!key) return;
     this.pending.delete(key);
     if (values[key] !== typed) return;
-    this.pending.set(key, assertions.filter(a =>
-      a.kind === 'form_value_equals' && a.needle === typed && matchesField(a, field)));
+    this.pending.set(key, {
+      label: field.name, value: typed,
+      checks: assertions.filter(a =>
+        a.kind === 'form_value_equals' && a.needle === typed && matchesField(a, field)),
+    });
   }
 
-  commitNavigation(beforeClick: Record<string, string>) {
-    for (const [key, checks] of this.pending) {
-      for (const check of checks) {
-        if (beforeClick[key] === check.needle) this.submitted.add(check);
+  navigate(kind: 'submitted' | 'rejected' | 'other', beforeClick: Record<string, string>) {
+    this.rejected = kind === 'rejected';
+    if (kind === 'other') this.submitted.length = 0;
+    if (kind === 'submitted') {
+      for (const [key, entry] of this.pending) {
+        if (beforeClick[key] === entry.value) this.submitted.push(entry);
       }
     }
     this.pending.clear();
+  }
+
+  evaluate(assertions: JevPageAssertion[], evidence: JevAssertionEvidence, visibleText: string) {
+    const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry));
+    const result = evaluateJevAssertions(assertions, {
+      ...evidence,
+      submitted: new Set(this.submitted.flatMap(entry => entry.checks)),
+    });
+    return { ...result, allMet: result.allMet && !conflict && !this.rejected };
+  }
+
+  get hasSubmissions(): boolean {
+    return this.submitted.length > 0;
+  }
+
+  progress(reason?: string): string | undefined {
+    if (!this.submitted.length || reason !== 'low_confidence') return undefined;
+    return [
+      `Read back and submitted ${this.submitted.length} field(s). Completion is unconfirmed.`,
+      'Do not repeat submitted steps. Check the current page before continuing.',
+      'If the final page confirms success, report the outcome and values even if the guided method stopped early.',
+      'Otherwise describe the observed progress. Omit internal tool names and states.',
+    ].join(' ');
   }
 }
 
