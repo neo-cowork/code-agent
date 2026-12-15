@@ -269,6 +269,7 @@ export function buildCanUseToolFromLegacy(
             ? commandGrantTarget(requestedToolName, input)
             : undefined,
           grantEligible: grantable,
+          folderGrant: undefined, // 按文件夹的授权只由外层执行器给
         },
         reason: requestHint?.reason ?? cleanReason ?? (terminalInput === undefined
           ? `protocol tool ${requestedToolName}`

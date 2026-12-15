@@ -9,8 +9,16 @@ const SENDS = new Set(['sftp', 'ftp', 'nc', 'ncat', 'netcat', 'telnet', 'mail', 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'source', '.']);
 const ELEVATES = new Set(['sudo', 'su', 'doas', 'eval', 'exec', 'launchctl', 'crontab']);
 const UPLOAD_FLAG = /^(?:-[a-zA-Z]*[dFT].*|-X.*|--(?:data|form|json|upload-file|post-data|post-file|body-data|body-file|request|method).*)$/;
-// 内联脚本里看得见的删除；写在脚本文件里的看不见，由沙盒把范围限在工作文件夹内。
-const INLINE_DELETE = /\b(?:rmtree|os\.(?:remove|unlink|rmdir)|rmSync|rmdirSync|unlinkSync|fs\.(?:rm|unlink|rmdir)|send2trash)\b|\.unlink\(|\b(?:system|popen|run|call|check_call|check_output|Popen|exec|execSync|spawn|spawnSync|execFile|execFileSync)\(\s*\[?\s*["'`](?:rm|rmdir|unlink)\b/;
+// 整条命令（含内联脚本和 heredoc 正文）里看得见的删除动作：不按写法逐个认程序，出现就逐次问，宁可多问。
+// 写在脚本文件里的看不见，由沙盒把范围限在工作文件夹内。
+const VISIBLE_DELETES = [
+  /(?<![\w.-])(?:rm|rmdir|unlink|shred|trash|truncate|rimraf|delete|remove)(?![\w.-])/,
+  /--(?:remove|delete)\b/,
+  /\.\s*(?:rm|unlink|rmdir|delete)\s*\(/,
+  /\b(?:rmtree|removedirs|remove_tree|send2trash|rmSync|rmdirSync|unlinkSync)\b/,
+  /\bos\.(?:remove|unlink|rmdir)\b|\b(?:File|Dir|Pathname)\.(?:delete|unlink|rmdir)\b|\bFileUtils\.\w*(?:rm|remove)\w*/,
+  /\b(?:DELETE\s+FROM|DROP\s+TABLE)\b/i,
+];
 // 定界符带引号的 heredoc 正文是纯数据，shell 不展开：去掉正文再看命令本身。
 const QUOTED_HEREDOC = /^([^\n]*?)<<-?\s*(['"])([\w.-]+)\2([^\n]*)\n[\s\S]*?\n\3[ \t]*(?=\n|$)/;
 
@@ -40,7 +48,10 @@ function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecuti
     .some((word) => DELETES.has(word) || SENDS.has(word) || ELEVATES.has(word))) return true;
   if (SHELLS.has(name) && (!args.some((arg) => !arg.startsWith('-')) || args.some((arg) => arg === '-s' || arg.startsWith('/dev/')))) return true;
   if (name === 'curl' && curlSendsLocalData(args)) return true;
-  if (name === 'curl' || name === 'wget') return httpArgsSend(args);
+  if (name === 'curl') return httpArgsSend(args);
+  // wget 的短参数里没有上传（-T 是超时、-d 是调试）。
+  if (name === 'wget') return httpArgsSend(args.filter((arg) => arg.startsWith('--')));
+  if (name === 'zip') return args.some((arg) => /^-[a-zA-Z]*m|^--move/.test(arg));
   // 本机之间的 rsync/scp 不算往外发。
   if (name === 'scp' || name === 'rsync') return args.some((arg) => /^[^/.-][^/]*:/.test(arg));
   if (name === 'find') return args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(arg));
@@ -53,7 +64,7 @@ function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecuti
 
 /** 拆不出执行段的命令也只管这一次。 */
 export function allowOnlyOnce(command: string): boolean {
-  if (INLINE_DELETE.test(command)) return true;
+  if (VISIBLE_DELETES.some((pattern) => pattern.test(command))) return true;
   const { executions } = parseShellCommand(withoutHeredocBody(command));
   return executions.length === 0 || executions.some(onlyThisOnce);
 }

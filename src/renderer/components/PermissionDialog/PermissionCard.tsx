@@ -500,6 +500,8 @@ export function PermissionCard({
   const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
   const faceConsequence = folderGrant
     ? (request.type === 'command' ? p.folderGrantCommand : p.folderGrantSave).replace('{folder}', folderGrant.split(/[\\/]/).pop() ?? folderGrant)
+    // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
+    : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
     : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (

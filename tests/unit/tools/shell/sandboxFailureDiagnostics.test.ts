@@ -504,3 +504,9 @@ describe('diagnoseBashFailure network denial hint', () => {
     expect(run('curl https://example.com', true)).not.toContain('curl -o');
   });
 });
+
+it('读 .env 被沙盒拦下时，告诉模型怎么请用户确认', () => {
+  for (const stderr of ['cat: .env: Operation not permitted', "PermissionError: [Errno 1] Operation not permitted: '.env'", "Error: EPERM: operation not permitted, open '/w/.env.local'"]) {
+    expect(diagnoseBashFailure({ command: 'python3 a.py', stderr, code: 1, sandboxed: true, platform: 'darwin', env: {} }).join(), stderr).toContain('.env 的路径直接写进命令');
+  }
+});

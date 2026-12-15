@@ -239,6 +239,13 @@ export function generateProfile(config: SeatbeltConfig): string {
       lines.push(`(deny file-write* (require-all (regex #"${prefix}(.*/)?${CONFINED_READ_ONLY_NAMES}(/|$)") (require-not (regex #"${prefix}(.*/)?(node_modules|site-packages)/"))))`);
     }
   }
+  if (config.confined) {
+    // 没问过的命令读不到工作文件夹里的 .env（通常是密钥）；示例文件照读。
+    for (const root of writeRoots) {
+      const env = `^${escapeProfileRegex(root)}/(.*/)?[.]env`;
+      lines.push(`(deny file-read-data (require-all (regex #"${env}([.][^/]*)?$") (require-not (regex #"${env}[.](example|sample|template)$"))))`);
+    }
+  }
   lines.push('');
 
   return lines.join('\n');

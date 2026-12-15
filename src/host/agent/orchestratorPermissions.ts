@@ -38,7 +38,7 @@ import { noteSteerSuperseded, quoteAnchorAfterSteer, refuseSupersededReRequest }
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
 import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
-import { matchToolGrant } from '../permissions/toolGrantStore';
+import { matchToolGrant, matchFolderGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
@@ -256,13 +256,17 @@ export class OrchestratorPermissionIsland {
       // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
       const blockedReason = req?.reasonCode
         && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
-      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
+      if (sibling.parked || req?.sessionId !== sessionId) continue;
+      // folderGrant 由执行器给出，本身就说明没有别的强制确认。
+      const folder = runOnly ? undefined : req.details?.folderGrant;
+      const folderHit = folder !== undefined && matchFolderGrant(req.tool, folder);
+      if (!folderHit && (req.details?.grantEligible !== true || req.forceConfirm || blockedReason)) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
       const scopeKey = resolveRunGrantScopeForRequest(req);
       if (runOnly && scopeKey !== answeredScope) continue;
-      const tier = commandTarget
+      const tier = folderHit ? 'always' : commandTarget
         ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
         : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
       if (!tier || (runOnly && tier !== 'run')) continue;

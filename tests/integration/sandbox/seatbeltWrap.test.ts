@@ -347,6 +347,11 @@ suite('seatbelt wrapCommand 真实隔离', () => {
       'mkdir .git', 'mkdir -p sub/.GIT', 'mkdir g && mv g .git', 'mkdir .code-agent', 'echo x > .npmrc', 'mkdir .claude',
     ]) expect((await go(command)).code, command).not.toBe(0);
     expect(fs.readdirSync(dir).sort()).toEqual(['g', 'sub']);
+    fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
+    fs.writeFileSync(path.join(dir, '.env.example'), 'SECRET=');
+    expect((await go('cat .env')).code).not.toBe(0);
+    expect((await go('cat .env', false)).code).toBe(0);
+    expect((await go('cat .env.example')).code).toBe(0);
     const work = await go('sleep 5 & kill $! && echo x > .gitignore && mkdir -p out && node -e "require(\'fs\').writeFileSync(\'out/a.txt\',\'ok\')" && cat out/a.txt');
     expect(work.code, work.stderr).toBe(0);
     expect(work.stdout).toContain('ok');

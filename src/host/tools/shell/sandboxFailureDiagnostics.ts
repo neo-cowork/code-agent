@@ -198,6 +198,9 @@ export function diagnoseSandboxDenial(input: {
   if (!input.sandboxed || !SANDBOX_DENIAL_PATTERN.test(input.failureText)) return undefined;
 
   const deniedPath = readSandboxDeniedPath(input.failureText);
+  if (/[\\/]?\.env(?:\.[\w-]+)?['"]?(?:$|\s|:)/m.test(deniedPath ?? input.failureText)) {
+    return '沙盒拒绝：没有请用户确认过的命令读不了 .env（里面通常是密钥）。下一步：把 .env 的路径直接写进命令里（例如作为脚本参数），会请用户确认。';
+  }
   return deniedPath
     ? `沙盒拒绝：${deniedPath}（沙盒只允许写 ${input.workingDirectory ?? '工作目录'} 与临时目录）。原文件内容没有被改动。下一步：请用户在对话里确认要写入这个位置（或写明「输出目录：路径」），也可以先把文件写到工作目录内再交付。`
     : '沙盒拒绝了工作目录外的写入';

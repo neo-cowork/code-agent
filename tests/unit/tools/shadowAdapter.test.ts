@@ -505,6 +505,12 @@ describe('protocolAdapter — buildCanUseToolFromLegacy', () => {
     },
   );
 
+  it('参数里自报的 folderGrant 不进审批详情', async () => {
+    const requestPermission = vi.fn<LegacyToolContext['requestPermission']>().mockResolvedValue(false);
+    await buildCanUseToolFromLegacy({ ...makeLegacyCtx('/tmp'), requestPermission }, 'mail')('mail', { action: 'list', folderGrant: '/' });
+    expect(requestPermission.mock.calls[0][0].details.folderGrant).toBeUndefined();
+  });
+
   it('legacy requestPermission 返回 true → allow: true', async () => {
     const ctx = {
       workingDirectory: '/tmp',
