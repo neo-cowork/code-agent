@@ -239,4 +239,33 @@ describe('retired catalog model migration at settings read', () => {
     expect(settings.models.routing.memory).toEqual({ provider: 'qwen', model: 'qwen3-max' });
     expect(settings.models.routing.fast).toEqual({ provider: 'volcengine', model: 'doubao-seed-1-6-flash' });
   });
+
+  it('never rewrites a built-in provider pointed at a custom relay baseUrl', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'code-agent-custom-baseurl-migrate-'));
+    await writeFile(join(dataDir, 'config.json'), JSON.stringify({
+      models: {
+        default: 'openai',
+        providers: {
+          openai: {
+            enabled: true,
+            baseUrl: 'https://relay.internal.example/v1',
+            model: 'gpt-4o',
+            models: { 'gpt-4o': { enabled: true } },
+          },
+        },
+        routing: {
+          code: { provider: 'openai', model: 'gpt-4o' },
+        },
+      },
+    }));
+
+    const { ConfigService } = await loadConfigServiceForDataDir(dataDir);
+    const service = new ConfigService();
+    await service.initialize();
+    const settings = service.getSettings();
+
+    expect(settings.models.providers.openai.model).toBe('gpt-4o');
+    expect(settings.models.providers.openai.models?.['gpt-4o']).toEqual({ enabled: true });
+    expect(settings.models.routing.code).toEqual({ provider: 'openai', model: 'gpt-4o' });
+  });
 });
