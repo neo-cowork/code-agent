@@ -584,4 +584,64 @@ describe('cloud run HTTP contract', () => {
       estimatedStartAt: run1Start + 600_000,
     });
   });
+
+  it('wires canPromoteChannelRun into ledger ETA projection and refreshes on channel ready', async () => {
+    let clockNow = 1_800_000_000_000;
+    let channelReady = false;
+    let fireChannelReady: ((readyAccountId: string) => void) | undefined;
+    const timedLedger = createCloudRunLedger({ db, clock: () => clockNow, accountResolver: () => accountId });
+    const queueNotified = vi.fn();
+    timedLedger.onQueueChange(queueNotified);
+
+    const timedRuntime = new CloudRunRouteRuntime({
+      getLedger: () => timedLedger,
+      runRegistry,
+      execute: async () => {},
+      executeChannelRun: async () => {},
+      canPromoteChannelRun: () => channelReady,
+      onChannelReady: (listener) => {
+        fireChannelReady = listener;
+      },
+      logger,
+    });
+    await timedRuntime.runStartupSweep();
+
+    for (let i = 1; i <= 3; i++) {
+      const run = timedLedger.createRun({ sessionId: `ch_seed_${i}`, trigger: 'manual' });
+      timedLedger.transition(run.runId, 'running');
+      clockNow += 600_000;
+      timedLedger.transition(run.runId, 'succeeded');
+    }
+
+    const r1Start = clockNow;
+    timedLedger.admit({ sessionId: 'live_1', trigger: 'manual', requestJson: JSON.stringify({ prompt: 'a' }) });
+    clockNow += 60_000;
+    const r2Start = clockNow;
+    timedLedger.admit({ sessionId: 'live_2', trigger: 'manual', requestJson: JSON.stringify({ prompt: 'b' }) });
+    clockNow += 60_000;
+
+    const chQueued = timedLedger.admit({
+      sessionId: 'sess_ch_unready',
+      trigger: 'channel',
+      requestJson: JSON.stringify({ prompt: 'c' }),
+      channelDeliveryId: 'deliv_unready_route_1',
+    });
+    const userQueued = timedLedger.admit({
+      sessionId: 'sess_user_behind',
+      trigger: 'manual',
+      requestJson: JSON.stringify({ prompt: 'd' }),
+    });
+
+    expect('estimatedStartAt' in chQueued.position!).toBe(false);
+    expect(userQueued.position?.estimatedStartAt).toBe(r1Start + 600_000);
+
+    queueNotified.mockClear();
+    channelReady = true;
+    fireChannelReady?.('acct_a');
+    expect(queueNotified).toHaveBeenCalled();
+
+    const snap = timedLedger.queuedSnapshot();
+    expect(snap.find((r) => r.runId === chQueued.record.runId)?.estimatedStartAt).toBe(r1Start + 600_000);
+    expect(snap.find((r) => r.runId === userQueued.record.runId)?.estimatedStartAt).toBe(r2Start + 600_000);
+  });
 });

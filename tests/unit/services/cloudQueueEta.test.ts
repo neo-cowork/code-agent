@@ -308,4 +308,91 @@ describe('CloudRunLedger queue ETA derivation (ADR-087 §7)', () => {
     // E moved earlier from t0 + 12m to t0 + 10m
     expect(after[0].estimatedStartAt!).toBeLessThan(before.find((r) => r.runId === runE.record.runId)!.estimatedStartAt!);
   });
+
+  it('uses the latest non-pause running entry for deferred and reclaimed channel runs', () => {
+    const ledger = makeLedger();
+    recordCompletedRun(ledger, 'h1', 10 * MINUTE);
+    recordCompletedRun(ledger, 'h2', 10 * MINUTE);
+    recordCompletedRun(ledger, 'h3', 10 * MINUTE);
+
+    // Channel run admitted directly into running at T0, deferred to queued, then promoted at T2 (> T0 + 10m)
+    const chDeferred = ledger.admit({
+      sessionId: 'sess_ch_defer',
+      trigger: 'channel',
+      requestJson: JSON.stringify({ prompt: 'channel msg' }),
+      channelDeliveryId: 'delivery_defer_1',
+    });
+    expect(chDeferred.record.state).toBe('running');
+    now += MINUTE;
+    ledger.deferUnstartedChannelRun(chDeferred.record.runId);
+    // Advance well past T0 + 10m before the channel run actually starts running
+    now += 15 * MINUTE;
+    const deferredRealStart = now;
+    const promoted = ledger.promoteNext(accountId);
+    expect(promoted?.runId).toBe(chDeferred.record.runId);
+
+    // Channel run admitted directly into running at T_reclaim0, interrupted, then reclaimed into running at T_reclaim2
+    const chReclaimed = ledger.admit({
+      sessionId: 'sess_ch_reclaim',
+      trigger: 'channel',
+      requestJson: JSON.stringify({ prompt: 'channel reclaim' }),
+      channelDeliveryId: 'delivery_reclaim_1',
+    });
+    now += MINUTE;
+    ledger.transition(chReclaimed.record.runId, 'interrupted');
+    now += MINUTE;
+    const reclaimedRealStart = now;
+    const reclaimed = ledger.reclaimChannelRun(chReclaimed.record.runId);
+    expect(reclaimed?.state).toBe('running');
+
+    now += MINUTE;
+    const q1 = ledger.admit(request('sess_after_channel'));
+    const q2 = ledger.admit(request('sess_after_channel_2'));
+
+    // Neither deferred nor reclaimed run is treated as overrun from T0; both anchor at their real start
+    expect(q1.position?.estimatedStartAt).toBe(deferredRealStart + 10 * MINUTE);
+    expect(q2.position?.estimatedStartAt).toBe(reclaimedRealStart + 10 * MINUTE);
+  });
+
+  it('skips unpromotable queued channel rows so downstream user runs get the actual slot time', () => {
+    const ledger = makeLedger();
+    recordCompletedRun(ledger, 'h1', 10 * MINUTE);
+    recordCompletedRun(ledger, 'h2', 10 * MINUTE);
+    recordCompletedRun(ledger, 'h3', 10 * MINUTE);
+
+    let channelReady = false;
+    ledger.setPromotionEligibility((record) => record.trigger !== 'channel' || channelReady);
+
+    const run1Start = now;
+    ledger.admit(request('sess_live_1'));
+    now += 2 * MINUTE;
+    const run2Start = now;
+    ledger.admit(request('sess_live_2'));
+    now += MINUTE;
+
+    const blockedChannel = ledger.admit({
+      sessionId: 'sess_channel',
+      trigger: 'channel',
+      requestJson: JSON.stringify({ prompt: 'channel queued' }),
+      channelDeliveryId: 'delivery_unready_1',
+    });
+    const userRun = ledger.admit(request('sess_user'));
+    const sameChannelSession = ledger.admit(request('sess_channel'));
+
+    // Channel callback not ready: channel row omitted, user run gets run1Start + 10m (not +20m), same-session row omitted
+    const snapUnready = ledger.queuedSnapshot();
+    const chRow = snapUnready.find((r) => r.runId === blockedChannel.record.runId)!;
+    const userRow = snapUnready.find((r) => r.runId === userRun.record.runId)!;
+    const sameSessionRow = snapUnready.find((r) => r.runId === sameChannelSession.record.runId)!;
+    expect('estimatedStartAt' in chRow).toBe(false);
+    expect(userRow.estimatedStartAt).toBe(run1Start + 10 * MINUTE);
+    expect('estimatedStartAt' in sameSessionRow).toBe(false);
+
+    // Once channel callback is ready, channel row takes run1Start + 10m, user takes run2Start + 10m, same-session takes run1Start + 20m
+    channelReady = true;
+    const snapReady = ledger.queuedSnapshot();
+    expect(snapReady.find((r) => r.runId === blockedChannel.record.runId)?.estimatedStartAt).toBe(run1Start + 10 * MINUTE);
+    expect(snapReady.find((r) => r.runId === userRun.record.runId)?.estimatedStartAt).toBe(run2Start + 10 * MINUTE);
+    expect(snapReady.find((r) => r.runId === sameChannelSession.record.runId)?.estimatedStartAt).toBe(run1Start + 20 * MINUTE);
+  });
 });

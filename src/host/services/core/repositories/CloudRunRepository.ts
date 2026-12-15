@@ -108,10 +108,12 @@ function resolveFirstRunningAt(
   state: CloudRunState,
   createdAt: number,
   firstFromState: string | null,
-  firstToRunningAt: number | null,
+  latestFreshRunningAt: number | null,
 ): number | null {
+  // Re-entries into running from a non-in-flight state (queued / interrupted / abandoned)
+  // start a new execution attempt; ignore in-flight pause/resume (waiting-approval / waiting-reconnect).
+  if (latestFreshRunningAt !== null) return latestFreshRunningAt;
   if (firstFromState === 'running') return createdAt;
-  if (firstToRunningAt !== null) return firstToRunningAt;
   if (firstFromState === null && state === 'running') return createdAt;
   return null;
 }
@@ -261,9 +263,10 @@ export class CloudRunRepository {
     record: CloudRunRecord,
     now: number,
     maxInFlight: number,
+    canPromote: (candidate: CloudRunRecord) => boolean = () => true,
   ): { queuePosition: number; ahead: number; estimatedStartAt?: number } | null {
     if (record.state !== 'queued' || record.enqueuedSeq === null) return null;
-    const snapshot = this.queuedSnapshot(record.accountId, now, maxInFlight);
+    const snapshot = this.queuedSnapshot(record.accountId, now, maxInFlight, canPromote);
     const match = snapshot.find((row) => row.runId === record.runId);
     if (!match) return null;
     return match.estimatedStartAt !== undefined
@@ -275,22 +278,40 @@ export class CloudRunRepository {
     accountId: string,
     now: number,
     maxInFlight: number,
+    canPromote: (candidate: CloudRunRecord) => boolean = () => true,
   ): Array<{ sessionId: string; runId: string; queuePosition: number; ahead: number; estimatedStartAt?: number }> {
     // Rank counts strictly earlier enqueue sequences, just like getQueuePosition.
     const rows = this.db.prepare(
-      `SELECT session_id AS sessionId, run_id AS runId,
+      `SELECT *,
               RANK() OVER (ORDER BY enqueued_seq) AS queuePosition
        FROM cloud_runs
        WHERE account_id = ? AND state = 'queued' AND enqueued_seq IS NOT NULL
        ORDER BY enqueued_seq`,
-    ).all(accountId) as Array<{ sessionId: string; runId: string; queuePosition: number }>;
+    ).all(accountId) as Array<SQLiteRow & { queuePosition: number }>;
     if (rows.length === 0) return [];
-    const estimates = this.estimateQueueStarts(accountId, now, maxInFlight, rows);
-    return rows.map((row) => {
-      const estimatedStartAt = estimates.get(row.runId);
-      return estimatedStartAt !== undefined
-        ? { ...row, ahead: row.queuePosition - 1, estimatedStartAt }
-        : { ...row, ahead: row.queuePosition - 1 };
+    const queuedRecords = rows.map((row) => ({
+      record: rowToRecord(row),
+      queuePosition: Number(row.queuePosition),
+    }));
+    const estimates = this.estimateQueueStarts(
+      accountId,
+      now,
+      maxInFlight,
+      queuedRecords.map(({ record }) => ({
+        runId: record.runId,
+        sessionId: record.sessionId,
+        promotable: record.requestJson !== null && canPromote(record),
+      })),
+    );
+    return queuedRecords.map(({ record, queuePosition }) => {
+      const estimatedStartAt = estimates.get(record.runId);
+      const base = {
+        sessionId: record.sessionId,
+        runId: record.runId,
+        queuePosition,
+        ahead: queuePosition - 1,
+      };
+      return estimatedStartAt !== undefined ? { ...base, estimatedStartAt } : base;
     });
   }
 
@@ -298,7 +319,7 @@ export class CloudRunRepository {
     accountId: string,
     now: number,
     maxInFlight: number,
-    queuedRows: ReadonlyArray<{ runId: string; sessionId: string }>,
+    queuedRows: ReadonlyArray<{ runId: string; sessionId: string; promotable: boolean }>,
   ): Map<string, number> {
     const completedRows = this.db.prepare(
       `SELECT
@@ -314,18 +335,20 @@ export class CloudRunRepository {
          (
            SELECT t.at
            FROM cloud_run_transitions t
-           WHERE t.run_id = r.run_id AND t.to_state = 'running'
-           ORDER BY t.seq ASC
+           WHERE t.run_id = r.run_id
+             AND t.to_state = 'running'
+             AND t.from_state NOT IN ('waiting-approval', 'waiting-reconnect')
+           ORDER BY t.seq DESC
            LIMIT 1
-         ) AS firstToRunningAt
+         ) AS latestFreshRunningAt
        FROM cloud_runs r
-       JOIN (
-         SELECT run_id, MAX(seq) AS max_seq
-         FROM cloud_run_transitions
-         WHERE to_state = 'succeeded'
-         GROUP BY run_id
-       ) latest_s ON latest_s.run_id = r.run_id
-       JOIN cloud_run_transitions s ON s.seq = latest_s.max_seq
+       JOIN cloud_run_transitions s ON s.seq = (
+         SELECT t.seq
+         FROM cloud_run_transitions t
+         WHERE t.run_id = r.run_id AND t.to_state = 'succeeded'
+         ORDER BY t.seq DESC
+         LIMIT 1
+       )
        WHERE r.account_id = ? AND r.state = 'succeeded'
        ORDER BY s.at DESC, s.seq DESC
        LIMIT ?`,
@@ -333,7 +356,7 @@ export class CloudRunRepository {
       createdAt: number;
       succeededAt: number;
       firstFromState: string | null;
-      firstToRunningAt: number | null;
+      latestFreshRunningAt: number | null;
     }>;
 
     const completedDurationsMs: number[] = [];
@@ -342,7 +365,7 @@ export class CloudRunRepository {
         'succeeded',
         Number(row.createdAt),
         row.firstFromState,
-        row.firstToRunningAt === null ? null : Number(row.firstToRunningAt),
+        row.latestFreshRunningAt === null ? null : Number(row.latestFreshRunningAt),
       );
       if (firstRunningAt !== null) {
         completedDurationsMs.push(Number(row.succeededAt) - firstRunningAt);
@@ -364,10 +387,12 @@ export class CloudRunRepository {
          (
            SELECT t.at
            FROM cloud_run_transitions t
-           WHERE t.run_id = r.run_id AND t.to_state = 'running'
-           ORDER BY t.seq ASC
+           WHERE t.run_id = r.run_id
+             AND t.to_state = 'running'
+             AND t.from_state NOT IN ('waiting-approval', 'waiting-reconnect')
+           ORDER BY t.seq DESC
            LIMIT 1
-         ) AS firstToRunningAt
+         ) AS latestFreshRunningAt
        FROM cloud_runs r
        WHERE r.account_id = ?
          AND r.state IN ('running', 'waiting-approval', 'waiting-reconnect')`,
@@ -376,7 +401,7 @@ export class CloudRunRepository {
       state: CloudRunState;
       createdAt: number;
       firstFromState: string | null;
-      firstToRunningAt: number | null;
+      latestFreshRunningAt: number | null;
     }>;
 
     return estimateCloudQueueStarts({
@@ -390,7 +415,7 @@ export class CloudRunRepository {
           row.state,
           Number(row.createdAt),
           row.firstFromState,
-          row.firstToRunningAt === null ? null : Number(row.firstToRunningAt),
+          row.latestFreshRunningAt === null ? null : Number(row.latestFreshRunningAt),
         ),
       })),
       queuedRuns: queuedRows,

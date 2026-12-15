@@ -82,6 +82,7 @@ export class CloudRunLedger {
   private readonly accountResolver: CloudRunAccountResolver;
   private readonly clock: () => number;
   private readonly listeners = new Set<CloudRunTransitionListener>();
+  private canPromoteForProjection: (record: CloudRunRecord) => boolean = () => true;
 
   constructor(deps: CloudRunLedgerDeps) {
     this.repository = new CloudRunRepository(deps.db);
@@ -130,7 +131,12 @@ export class CloudRunLedger {
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
       now,
     });
-    const position = this.repository.getQueuePosition(record, now, CLOUD_RUN_MAX_IN_FLIGHT);
+    const position = this.repository.getQueuePosition(
+      record,
+      now,
+      CLOUD_RUN_MAX_IN_FLIGHT,
+      this.canPromoteForProjection,
+    );
     if (reclaimTransition) {
       logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
         runId: record.runId,
@@ -150,7 +156,15 @@ export class CloudRunLedger {
     if (!accountId) return null;
     const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
     return record
-      ? { record, position: this.repository.getQueuePosition(record, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) }
+      ? {
+        record,
+        position: this.repository.getQueuePosition(
+          record,
+          this.clock(),
+          CLOUD_RUN_MAX_IN_FLIGHT,
+          this.canPromoteForProjection,
+        ),
+      }
       : null;
   }
 
@@ -158,7 +172,15 @@ export class CloudRunLedger {
     const accountId = this.requireAccountId();
     const record = this.repository.getRunForAccount(runId, accountId);
     if (!record) return null;
-    return { record, position: this.repository.getQueuePosition(record, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) };
+    return {
+      record,
+      position: this.repository.getQueuePosition(
+        record,
+        this.clock(),
+        CLOUD_RUN_MAX_IN_FLIGHT,
+        this.canPromoteForProjection,
+      ),
+    };
   }
 
   /**
@@ -288,9 +310,21 @@ export class CloudRunLedger {
     return () => this.queueListeners.delete(listener);
   }
 
+  /** 注册与 promoteNext 一致的准入就绪判定，使 ETA 模拟跳过回调未就绪的通道行。 */
+  setPromotionEligibility(predicate: (record: CloudRunRecord) => boolean): void {
+    this.canPromoteForProjection = predicate;
+  }
+
+  /** 通道回调就绪但槽位已满时主动刷新排队投影。 */
+  refreshQueueProjection(): void {
+    this.notifyQueue();
+  }
+
   queuedSnapshot() {
     const accountId = this.resolveAccountId();
-    return accountId ? this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) : [];
+    return accountId
+      ? this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT, this.canPromoteForProjection)
+      : [];
   }
 
   private notifyQueue(): void {

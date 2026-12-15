@@ -19,6 +19,7 @@ interface InFlightRunForEta {
 interface QueuedRunForEta {
   runId: string;
   sessionId: string;
+  promotable?: boolean;
 }
 
 interface EstimateCloudQueueStartsInput {
@@ -78,7 +79,11 @@ export function estimateCloudQueueStarts(input: EstimateCloudQueueStartsInput): 
       let pickedIndex = -1;
       for (let i = 0; i < remaining.length; i++) {
         const candidate = remaining[i];
-        if (!activeSessions.has(candidate.sessionId) && !earlierQueuedSessions.has(candidate.sessionId)) {
+        if (
+          candidate.promotable !== false
+          && !activeSessions.has(candidate.sessionId)
+          && !earlierQueuedSessions.has(candidate.sessionId)
+        ) {
           pickedIndex = i;
           break;
         }

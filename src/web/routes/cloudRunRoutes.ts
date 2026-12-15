@@ -151,6 +151,11 @@ export class CloudRunRouteRuntime {
     const ledger = this.deps.getLedger();
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
+      ledger.setPromotionEligibility((record) =>
+        record.trigger !== 'channel' || !this.deps.executeChannelRun
+          ? true
+          : (this.deps.canPromoteChannelRun?.(record) ?? true),
+      );
       ledger.onTransition((transition) => {
         const releasedClaim = transition.toState === 'queued';
         if (!releasedClaim && !isTerminalCloudRunState(transition.toState)) return;
@@ -177,6 +182,8 @@ export class CloudRunRouteRuntime {
           for (const accountId of this.ledger().listQueuedAccountIds()) {
             this.promoteAccount(accountId, 'channel ready', { readyAccountId });
           }
+          // Even when slots stay full, newly ready channel rows change downstream ETAs.
+          this.ledger().refreshQueueProjection();
         } catch (error) {
           this.deps.logger.error('[CloudRun] Channel readiness rescan failed', error);
         }
