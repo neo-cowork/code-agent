@@ -5,6 +5,7 @@
 // cronStore 的编辑器开合都以此为准，两处口径必须一致。
 // ============================================================================
 
+import { scheduledTaskLabels } from './i18n/scheduledTasks';
 import { localizeStoredBuiltinRoleName } from './localizeBuiltinRole';
 import type { CronJobDefinition } from './contract/cron';
 
@@ -35,7 +36,7 @@ export function getRoleWakeJobLabel(
 ): string | null {
   const match = ROLE_WAKE_NAME.exec(name);
   if (!match) return null;
-  const label = language === 'en' ? 'Scheduled wake-up' : '定时唤醒';
+  const label = scheduledTaskLabels[language === 'en' ? 'en' : 'zh'].wake;
   const roleName = localizeStoredBuiltinRoleName(match[1], language, roleId);
   return withRole ? `${label} · ${roleName}` : label;
 }
