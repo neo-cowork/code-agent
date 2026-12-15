@@ -570,6 +570,7 @@ export const enSettingsWork = {
         includeConflicts: 'Include conflicts',
         applyPlan: 'Will apply: {applied} · Will skip: {skipped}',
         table: {
+          title: 'Memory name',
           status: 'Status',
           source: 'Source',
           reason: 'Reason',

@@ -766,7 +766,7 @@ export const MemoryTab: React.FC = () => {
                   <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.status}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.entry}</th>
+                      <th className="px-3 py-2 font-medium">{memoryText.import.table.title}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.source}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.reason}</th>
                     </tr>

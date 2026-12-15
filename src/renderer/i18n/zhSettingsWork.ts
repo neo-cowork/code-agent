@@ -518,7 +518,7 @@ export const zhSettingsWork = {
         title: '自动整理记忆',
         description: 'Neo 会定期合并相似的记忆。记忆较少时会自动跳过，不消耗模型用量。',
         toggleLabel: '整理结果写回记忆文件',
-        toggleOnHint: '开启后，Neo 会保存整理结果，并在每次修改前留下记录。',
+        toggleOnHint: '已开启。Neo 会保存整理结果，并在每次修改前留下记录。',
         toggleOffHint: '默认关闭。关闭时只预览整理建议，不修改记忆文件。',
         saveFailed: '保存失败，请重试',
       },
@@ -571,6 +571,7 @@ export const zhSettingsWork = {
         includeConflicts: '包含冲突项',
         applyPlan: '本次将应用 {applied} 条，跳过 {skipped} 条',
         table: {
+          title: '记忆名称',
           status: '状态',
           source: '来源',
           reason: '原因',
@@ -686,7 +687,7 @@ export const zhSettingsWork = {
           showArchived: '显示已归档',
         },
         table: {
-          entry: '记忆名称',
+          entry: '条目',
           status: '状态',
           kind: '类型',
           source: '来源',
