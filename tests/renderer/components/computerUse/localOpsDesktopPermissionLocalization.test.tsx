@@ -31,7 +31,7 @@ const EN_ACCESSIBILITY_DENIED_DETAIL =
 
 const mockState = vi.hoisted(() => ({
   permissionStatus: 'denied' as NativePermissionState,
-  tauriInvoke: vi.fn(async () => true),
+  tauriInvoke: vi.fn(async (_cmd: string, _args?: Record<string, unknown>): Promise<unknown> => true),
 }));
 
 function buildPermissionSnapshot(status: NativePermissionState): NativePermissionSnapshot {
@@ -162,12 +162,6 @@ vi.mock('../../../../src/renderer/services/nativeDesktop', async (importOriginal
 
 import { openNativeDesktopSystemSettings } from '../../../../src/renderer/services/nativeDesktop';
 
-type TauriWindow = Window & {
-  __TAURI_INTERNALS__?: {
-    invoke: typeof mockState.tauriInvoke;
-  };
-};
-
 function getPermissionRowCard(name: string, badge: string): HTMLElement {
   const labelSpan = screen.getByText(
     (_, element) => element?.tagName === 'SPAN' && element.textContent === `${name} ${badge}`,
@@ -209,8 +203,13 @@ beforeEach(() => {
   mockState.tauriInvoke.mockClear();
   mockState.tauriInvoke.mockResolvedValue(true);
   vi.mocked(openNativeDesktopSystemSettings).mockClear();
-  (window as TauriWindow).__TAURI_INTERNALS__ = {
-    invoke: mockState.tauriInvoke,
+  window.__TAURI_INTERNALS__ = {
+    invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
+      mockState.tauriInvoke(cmd, args) as Promise<T>,
+    metadata: {
+      currentWebview: { windowLabel: 'main', label: 'main' },
+      currentWindow: { label: 'main' },
+    },
   };
   consumeComputerUseSystemSettingsRefresh();
   setComputerUseSnapshot(null);
@@ -220,7 +219,7 @@ afterEach(() => {
   cleanup();
   consumeComputerUseSystemSettingsRefresh();
   setComputerUseSnapshot(null);
-  delete (window as TauriWindow).__TAURI_INTERNALS__;
+  delete window.__TAURI_INTERNALS__;
   useAppStore.getState().setLanguage('zh');
   useAppStore.getState().openLocalOpsPanel('browser');
 });
