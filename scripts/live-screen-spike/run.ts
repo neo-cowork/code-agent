@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { Ledger, estimate } from './ledger';
 import { plan } from './plan';
 import { capture, Recorder, type Step } from './record';
-import { listen } from './ear';
+import { listen, type Frame } from './ear';
 import { approval, execute, type Context } from './execute';
 
 type Result = { id: string; complete: true; success: boolean; elapsedMs: number; cost: number; steps: Step[] };
@@ -87,7 +87,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       let success = false;
       const work = new AbortController();
       try {
-        let frame;
+        let frame: (() => Frame) | undefined;
         if (cell.probe) {
           const jpeg = await sharp({ create: { width: 854, height: 480, channels: 3, background: 'blue' } }).jpeg().toBuffer();
           frame = () => ({ at: Date.now(), jpeg });
