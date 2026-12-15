@@ -24,7 +24,7 @@ export function setProviderProxyOverrides(map: Record<string, ProxyMode>): void 
   }
 }
 
-export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxyAgent<string> | undefined {
+export function getProviderProxyUrl(targetUrl?: string, provider?: string): string | undefined {
   const url = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
   if (!url || process.env.NO_PROXY === 'true' || process.env.DISABLE_PROXY === 'true') {
     return undefined;
@@ -36,6 +36,12 @@ export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxy
   } else if (targetUrl && isDirectConnectHost(targetUrl)) {
     return undefined;
   }
+  return url;
+}
+
+export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxyAgent<string> | undefined {
+  const url = getProviderProxyUrl(targetUrl, provider);
+  if (!url) return undefined;
   if (url !== _cachedProxyUrl) {
     _cachedProxyUrl = url;
     _cachedAgent = new HttpsProxyAgent(url);
