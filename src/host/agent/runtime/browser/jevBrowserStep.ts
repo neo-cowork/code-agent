@@ -36,6 +36,7 @@ import { createLogger } from '../../../services/infra/logger';
 import { createJevQuickType } from '../jevQuickType';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
+  evaluateJevAssertions,
   JevFormReadbacks,
   stripUrlQuerySecrets,
   extractJevAssertions,
@@ -498,7 +499,7 @@ async function runJevBrowserStepLoop(
       });
     carriedPrepared = undefined;
 
-    const evaluated = readbacks.evaluate(assertions, { ...evidence, fields: prepared.collected }, visibleText);
+    const evaluated = evaluateJevAssertions(assertions, { ...evidence, fields: prepared.collected }, readbacks.verify(visibleText));
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
     // assertion like url_includes:'/' and skip the action.
@@ -729,9 +730,9 @@ async function runJevBrowserStepLoop(
     // 完成优先于撞限：步后就地判一次断言。圈头的时限/软步顶检查先于断言评估，
     // 恰在上限那一步完成的任务要等下一圈才被评估，而下一圈第一件事就是撞限返回。
     // steps>0 与圈头门同形（此处 steps 必 ≥1，防止将来有人把这段挪回步前）。
-    const afterEvaluated = readbacks.evaluate(assertions, {
+    const afterEvaluated = evaluateJevAssertions(assertions, {
       ...afterEvidence, fields: afterPrepared.collected,
-    }, readbacks.hasSubmissions ? await deps.host.getVisibleText() : '');
+    }, readbacks.verify(readbacks.hasSubmissions ? await deps.host.getVisibleText() : ''));
     if (afterEvaluated.allMet && steps > 0) {
       return finish('done_verified', undefined, { assertions: afterEvaluated.results });
     }
