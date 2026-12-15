@@ -1,5 +1,6 @@
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
-import { defaultLanguage } from '../i18n';
+import { defaultLanguage, type Language } from '../i18n';
+import { RUN_WORKBENCH_COPY } from '../i18n/runWorkbenchCopy';
 import { isUserDeniedStep } from './hostReasonPresentation';
 import { classifyToolSteps, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
@@ -109,22 +110,12 @@ function humanTaskStep(progress: TaskProgressData | null | undefined, language: 
   return step;
 }
 
-function phaseFromStatus(status: RunUiStatus, taskProgress: TaskProgressData | null | undefined, language: 'zh' | 'en'): string {
+function phaseFromStatus(status: RunUiStatus, taskProgress: TaskProgressData | null | undefined, language: Language): string {
   const humanStep = humanTaskStep(taskProgress, language);
   if (humanStep) return humanStep;
   if (taskProgress?.tool?.trim()) return toolProgressLabel(taskProgress.tool, language);
-
-  const labels: Record<RunUiStatus, string> = {
-    planning: '规划任务',
-    running: '执行中',
-    waiting_approval: WAITING_ON_USER_LABELS[language].approval,
-    using_tools: '调用工具',
-    verifying: '验证结果',
-    completed: '已完成',
-    blocked: '已阻塞',
-    cancelled: '已取消',
-  };
-  return labels[status];
+  if (status === 'waiting_approval') return WAITING_ON_USER_LABELS[language].approval;
+  return RUN_WORKBENCH_COPY[language].phase[status];
 }
 
 /**
@@ -156,12 +147,13 @@ function firstBlockedReason(turn: TraceTurn | null): string | undefined {
   return undefined;
 }
 
-function completionSignal(turn: TraceTurn | null): string | undefined {
+function completionSignal(turn: TraceTurn | null, language: Language): string | undefined {
+  const copy = RUN_WORKBENCH_COPY[language];
   const artifactCount = getTimelineNodes(turn)
     .find((timeline) => timeline.kind === 'artifact_ownership')
     ?.artifactOwnership?.filter((item) => !isReadOnlyArtifactOwnershipItem(item)).length ?? 0;
-  if (artifactCount > 0) return `${artifactCount} 个产物`;
-  if (turn?.status === 'completed') return '最终回复已生成';
+  if (artifactCount > 0) return copy.artifactCount(artifactCount);
+  if (turn?.status === 'completed') return copy.finalReplyReady;
   return undefined;
 }
 
@@ -197,6 +189,7 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
     task.sessionId === undefined || task.sessionId === args.sessionId
   )));
 
+  const language: Language = args.language ?? defaultLanguage;
   return {
     identity: {
       sessionId: args.sessionId,
@@ -207,11 +200,11 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
     },
     title: userInstructionTitle(turn),
     status,
-    phase: phaseFromStatus(status, args.taskProgress, args.language ?? defaultLanguage),
+    phase: phaseFromStatus(status, args.taskProgress, language),
     activeToolName: toolCall?.name,
     waitingApprovalId: args.pendingApprovalId || undefined,
     ...describeBlocked(firstBlockedReason(turn)),
-    completionSignal: completionSignal(turn),
+    completionSignal: completionSignal(turn, language),
     ...(status === 'cancelled' && turn ? { terminalReason: turn.nodes.some((node) => node.metadata?.workbench?.runCancellation?.reason === 'client_disconnect') ? 'client_disconnect' as const : isIdleReapedRun(turn) ? 'idle_reaped' as const : undefined } : {}),
     toolStepOutcome: classifyToolSteps(steps, args.backgroundTasks),
     ...(delegatedTerminal ? { delegatedTerminal } : {}),
@@ -220,9 +213,13 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
   };
 }
 
-export function buildLoopDecisionViews(projection: TraceProjection): LoopDecisionView[] {
+export function buildLoopDecisionViews(
+  projection: TraceProjection,
+  language: Language = defaultLanguage,
+): LoopDecisionView[] {
   const turn = latestTurn(projection);
   if (!turn) return [];
+  const copy = RUN_WORKBENCH_COPY[language].decision;
   const runId = turn.turnId;
   const decisions: LoopDecisionView[] = [];
 
@@ -232,9 +229,9 @@ export function buildLoopDecisionViews(projection: TraceProjection): LoopDecisio
       decisions.push({
         runId,
         step: decisions.length + 1,
-        action: '能力范围',
-        reason: `已选 ${scope.selected.length}，放行 ${scope.allowed.length}，调用 ${scope.invoked.length}`,
-        expectedNextAction: scope.blocked.length > 0 ? '处理未生效能力' : '按已放行能力继续',
+        action: copy.capabilityScope,
+        reason: copy.capabilityScopeReason(scope.selected.length, scope.allowed.length, scope.invoked.length),
+        expectedNextAction: scope.blocked.length > 0 ? copy.resolveBlockedCapabilities : copy.continueAllowedCapabilities,
         blockedReason: scope.blocked[0]?.detail,
       });
     }
@@ -244,7 +241,7 @@ export function buildLoopDecisionViews(projection: TraceProjection): LoopDecisio
       decisions.push({
         runId,
         step: decisions.length + 1,
-        action: '路由',
+        action: copy.routing,
         reason: timeline.routingEvidence.summary,
         expectedNextAction: lastStep?.label,
         blockedReason: lastStep?.tone === 'error' || lastStep?.tone === 'warning'
@@ -257,9 +254,9 @@ export function buildLoopDecisionViews(projection: TraceProjection): LoopDecisio
       decisions.push({
         runId,
         step: decisions.length + 1,
-        action: '产物归属',
-        reason: `本轮产生 ${timeline.artifactOwnership.length} 个输出`,
-        expectedNextAction: '等待用户查看或继续迭代',
+        action: copy.artifactOwnership,
+        reason: copy.artifactOwnershipReason(timeline.artifactOwnership.length),
+        expectedNextAction: copy.waitUserReviewOrIterate,
       });
     }
   }
@@ -270,9 +267,9 @@ export function buildLoopDecisionViews(projection: TraceProjection): LoopDecisio
     decisions.push({
       runId,
       step: decisions.length + 1,
-      action: result === undefined || node.toolCall._streaming ? '工具执行中' : '工具完成',
-      reason: usableToolDescription(node.toolCall) || '工具调用',
-      expectedNextAction: result === undefined ? '等待工具结果' : '汇总工具输出',
+      action: result === undefined || node.toolCall._streaming ? copy.toolRunning : copy.toolCompleted,
+      reason: usableToolDescription(node.toolCall) || copy.toolStepFallback,
+      expectedNextAction: result === undefined ? copy.waitToolResult : copy.summarizeToolOutput,
       ...describeBlocked(node.toolCall.success === false ? node.toolCall.userMessage ?? node.toolCall.result : undefined),
     });
   }
@@ -447,22 +444,20 @@ function usableToolDescription(toolCall: TraceToolCall): string {
   return text && !mentionsRawToolName(text, toolCall.name) ? text : '';
 }
 
-function memoryReason(toolCall: TraceToolCall, action: MemoryAction): string {
+function memoryReason(toolCall: TraceToolCall, action: MemoryAction, language: Language): string {
   const described = usableToolDescription(toolCall);
   if (described) return described;
   const filename = stringValue(toolCall.args, ['filename'])
     || stringValue(toolCall.metadata, ['filename'])
     || undefined;
-  const labels: Record<MemoryAction, string> = {
-    used: '读取记忆',
-    created: '写入记忆',
-    updated: '更新记忆',
-    deleted: '删除记忆',
-  };
-  return filename ? `${labels[action]}: ${filename}` : labels[action];
+  const label = RUN_WORKBENCH_COPY[language].memoryAction[action];
+  return filename ? `${label}: ${filename}` : label;
 }
 
-export function buildMemoryActivityEvents(projection: TraceProjection): MemoryActivityEvent[] {
+export function buildMemoryActivityEvents(
+  projection: TraceProjection,
+  language: Language = defaultLanguage,
+): MemoryActivityEvent[] {
   const turn = latestTurn(projection);
   if (!turn) return [];
   const events: MemoryActivityEvent[] = [];
@@ -477,7 +472,7 @@ export function buildMemoryActivityEvents(projection: TraceProjection): MemoryAc
       memoryId: memoryIdFromToolCall(node.toolCall),
       filename: memoryFilenameFromToolCall(node.toolCall),
       title: summarizeMemoryTitle(node.toolCall),
-      reason: memoryReason(node.toolCall, action),
+      reason: memoryReason(node.toolCall, action, language),
       sourceSessionId: stringValue(node.toolCall.args, ['sourceSessionId', 'sourceSession'])
         || stringValue(node.toolCall.metadata, ['sourceSessionId', 'sourceSession']),
       targetPath: stringValue(node.toolCall.args, ['path', 'file_path'])
@@ -491,11 +486,14 @@ export function buildMemoryActivityEvents(projection: TraceProjection): MemoryAc
 }
 
 /** Session overview aggregation: memory activity is cumulative across every run in this session. */
-export function buildSessionMemoryActivityEvents(projection: TraceProjection): MemoryActivityEvent[] {
+export function buildSessionMemoryActivityEvents(
+  projection: TraceProjection,
+  language: Language = defaultLanguage,
+): MemoryActivityEvent[] {
   const byId = new Map<string, MemoryActivityEvent>();
   for (const turn of projection.turns) {
     const turnProjection = { ...projection, turns: [turn] };
-    for (const event of buildMemoryActivityEvents(turnProjection)) {
+    for (const event of buildMemoryActivityEvents(turnProjection, language)) {
       byId.delete(event.memoryId);
       byId.set(event.memoryId, event);
     }
@@ -759,7 +757,7 @@ function taskProgressHint(progress: TaskProgressData | null | undefined, languag
   const details: string[] = [];
   if (progress.toolTotal && progress.toolTotal > 1) {
     const index = Math.min((progress.toolIndex ?? 0) + 1, progress.toolTotal);
-    details.push(language === 'en' ? `Action ${index} of ${progress.toolTotal}` : `第 ${index}/${progress.toolTotal} 项操作`);
+    details.push(RUN_WORKBENCH_COPY[language].progressActionOf(index, progress.toolTotal));
   }
   const step = humanTaskStep(progress, language);
   if (step) details.unshift(step);

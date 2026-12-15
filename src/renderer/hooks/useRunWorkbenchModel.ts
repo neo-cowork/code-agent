@@ -105,6 +105,7 @@ export function buildGlobalTaskRecords(args: {
       const presentation = getSessionStatusPresentation({
         taskState: state,
         sessionStatus: session?.status,
+        language: args.language,
       });
       const status = sessionStatusKindToTaskStatus(presentation.kind);
       return {
@@ -521,6 +522,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
     : null;
 
   return useMemo(() => {
+    const uiLang = language === 'en' ? 'en' : 'zh';
     const run = buildRunUiState({
       projection,
       sessionId: currentSessionId,
@@ -528,7 +530,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       taskProgress,
       todos: statusRail.todos.items,
       pendingApprovalId,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
       backgroundTasks,
     });
     const sessionTask = buildSessionTaskRecord({
@@ -538,7 +540,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       sessionTasks,
       todos: statusRail.todos.items,
       taskProgress,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
     });
     const ledgerTasks = buildLedgerTaskRecords(backgroundTasks, currentSessionId, language, {
       pendingPermissionRequest,
@@ -550,7 +552,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
 
     return {
       run,
-      loopDecisions: buildLoopDecisionViews(projection),
+      loopDecisions: buildLoopDecisionViews(projection, uiLang),
       tools: buildSessionToolCapabilityViews(projection),
       tasks: [
         ...(sessionTask ? [sessionTask] : []),
@@ -563,7 +565,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
         selectedAgentId: selectedSwarmAgentId,
         language,
       }).concat(workflowSubagents),
-      memoryActivities: buildSessionMemoryActivityEvents(projection),
+      memoryActivities: buildSessionMemoryActivityEvents(projection, uiLang),
       outputs: buildOutputArtifactViews(projection),
     };
   }, [
