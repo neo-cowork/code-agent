@@ -1,14 +1,17 @@
 // Evidence class: hermetic-protocol (fake MCP session, real helper bridge with native boundaries mocked). A headless run cannot trigger real TCC.
 import path from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { envAssistZh } from '../../../../../src/renderer/i18n/envAssist';
 import { createCuaHelperGrantBridge } from '../../../../../src/host/permissions/envAssist/grants/cuaHelperGrantBridge';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentEvent, Message, ToolResult } from '../../../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../../../src/shared/contract/envAssist';
 
 const mocks = vi.hoisted(() => ({
-  stat: vi.fn(), execFile: vi.fn(), info: vi.fn(),
+  execFile: vi.fn(), info: vi.fn(),
   app: '/opt/Agent Neo Computer Use Dev.app',
   messages: [] as Message[],
   structured: { accessibility: true, screen_recording: false, screen_recording_capturable: false, direct_capture_status: 'unknown', source: 'helper' } as Record<string, unknown>,
@@ -16,7 +19,6 @@ const mocks = vi.hoisted(() => ({
   status: 'connected',
 }));
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: mocks.execFile }));
-vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), stat: mocks.stat }));
 vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
     getMessages: async () => mocks.messages,
@@ -193,6 +195,17 @@ describe.each([
   { pane: 'screenCapture', target: 'helperScreen', label: '允许查看屏幕', denial: 'Screen Recording permission not granted' },
   { pane: 'accessibility', target: 'helperComputer', label: '允许操作电脑', denial: 'Accessibility permission not granted' },
 ] as const)('real helper bridge $pane', ({ pane, target, label, denial }) => {
+  // Short, isolated paths stay below the macOS Unix socket path limit.
+  let socketRoot: string;
+  beforeEach(() => {
+    socketRoot = mkdtempSync('/tmp/neo-cua-');
+    vi.stubEnv('TMPDIR', socketRoot);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(socketRoot, { recursive: true, force: true });
+  });
+
   it.each([
     { live: false, available: true, status: 'checked' },
     { live: true, available: true, status: 'opened' },
@@ -229,9 +242,15 @@ describe.each([
     expect(result.error).toContain('In one short sentence');
     if (!live) process.stdout.write('[3a] ' + JSON.stringify({ user, pane, cards: notices.length, label, action: notice.action, error: result.error }) + '\n');
 
-    mocks.stat.mockReset();
-    if (live) mocks.stat.mockResolvedValue({ isSocket: () => true });
-    else mocks.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    const socket = path.join(socketRoot, bundle, 'cua-driver.sock');
+    const connected = vi.fn();
+    if (live) {
+      mkdirSync(path.dirname(socket));
+      const server = createServer((peer) => { connected(); peer.end(); });
+      server.listen(socket);
+      await once(server, 'listening');
+      onTestFinished(() => { server.close(); });
+    }
     mocks.execFile.mockReset().mockImplementation((file: string, _args: string[], callback: (err: null, output: string) => void) => {
       if (!live && file === '/usr/bin/open') grant();
       callback(null, file === '/usr/libexec/PlistBuddy' ? bundle : '');
@@ -264,7 +283,8 @@ describe.each([
       '-g', mocks.app, '--args', 'serve', '--socket', path.join(process.env.TMPDIR || tmpdir(), bundle, 'cua-driver.sock'),
       '--host-bundle-id', bundle,
     ]]);
-    expect(mocks.stat).toHaveBeenCalledTimes(1);
+    if (live) await vi.waitFor(() => expect(connected).toHaveBeenCalledTimes(1));
+    expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/libexec/PlistBuddy')).toHaveLength(1);
     expect(open.mock.calls).toEqual(live && available ? [[pane]] : []);
     process.stdout.write((live ? '[3c] ' : '[3b] ') + JSON.stringify({ pane, live, available, launches, settings: open.mock.calls, status, duplicate: 'rejected' }) + '\n');
 

@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS } from '../../../../shared/constants/envAssist';
 import { CUA_HELPER_APP_NAMES } from '../../../../shared/cuaHelperChannel';
 import { createLogger } from '../../../services/infra/logger';
 import { CUA_DRIVER_SERVER_NAME, isStdioConfig } from '../../../mcp/types';
@@ -15,6 +16,25 @@ export interface CuaHelperGrantBridge {
 
 function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => execFile(file, args, (error, stdout) => (error ? reject(error) : resolve(String(stdout).trim()))));
+}
+
+// A crashed daemon can leave its socket behind. Connect without sending a request.
+function daemonListening(pathname: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const client = createConnection({ path: pathname });
+    client.once('connect', () => {
+      client.destroy();
+      resolve(true);
+    });
+    client.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') return resolve(false);
+      logger.warn('grant_unavailable:cua_helper:socket', { code: error.code });
+      reject(error);
+    });
+    client.setTimeout(ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS, () => {
+      client.destroy(Object.assign(new Error('env_assist_bridge:cua_helper_socket_timeout'), { code: 'ETIMEDOUT' }));
+    });
+  });
 }
 
 /** Helper bundle URL from the connected server's launcher path; never an app name. */
@@ -44,11 +64,7 @@ export function createCuaHelperGrantBridge(): CuaHelperGrantBridge {
       const bundleId = await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', path.join(appDir, 'Contents', 'Info.plist')]);
       if (!bundleId) throw new Error('env_assist_bridge:cua_helper_bundle_id_missing');
       const socket = path.join(process.env.TMPDIR || tmpdir(), bundleId, 'cua-driver.sock');
-      try {
-        if ((await stat(socket)).isSocket()) return 'already_running';
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
+      if (await daemonListening(socket)) return 'already_running';
       await run('/usr/bin/open', ['-g', appDir, '--args', 'serve', '--socket', socket, '--host-bundle-id', bundleId]);
       return 'requested';
     },

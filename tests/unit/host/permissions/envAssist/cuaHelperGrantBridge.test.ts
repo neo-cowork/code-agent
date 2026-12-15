@@ -1,22 +1,20 @@
 // Evidence class: hermetic-protocol (real createCuaHelperGrantBridge, mocked process boundary + MCP config). No real TCC dialog.
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CUA_HELPER_APP_NAMES } from '../../../../../src/shared/cuaHelperChannel';
 import { CUA_DRIVER_SERVER_NAME, type MCPServerConfig } from '../../../../../src/host/mcp/types';
 
 const mocks = vi.hoisted(() => ({
-  stat: vi.fn(),
   execFile: vi.fn(),
   getServerState: vi.fn(),
   plistOutput: 'com.test.cuahelper',
   logs: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock('node:fs/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:fs/promises')>(),
-  stat: mocks.stat,
-}));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: mocks.execFile,
@@ -49,8 +47,18 @@ function printEvidence(label: string, details: Record<string, unknown>): void {
   process.stdout.write(`[cua-helper-grant ${label}] ${JSON.stringify(details)}\n`);
 }
 
+// Short, isolated paths stay below the macOS Unix socket path limit.
+let socketRoot: string;
 beforeEach(() => {
-  mocks.stat.mockReset().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+  socketRoot = mkdtempSync('/tmp/neo-cua-');
+  vi.stubEnv('TMPDIR', socketRoot);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(socketRoot, { recursive: true, force: true });
+});
+
+beforeEach(() => {
   mocks.execFile.mockReset();
   mocks.getServerState.mockReset();
   mocks.logs.warn.mockClear();
@@ -81,11 +89,32 @@ describe('createCuaHelperGrantBridge real helper launch path', () => {
   it('a daemon socket skips open and reports already_running', async () => {
     installServer(stdioConfig());
     mocks.plistOutput = 'com.agentneo.computeruse.dev';
-    mocks.stat.mockResolvedValue({ isSocket: () => true });
+    const socket = path.join(socketRoot, mocks.plistOutput, 'cua-driver.sock');
+    mkdirSync(path.dirname(socket));
+    const server = createServer((peer) => peer.end());
+    server.listen(socket);
+    await once(server, 'listening');
+    onTestFinished(() => { server.close(); });
     await expect(createCuaHelperGrantBridge().requestHelperGrant()).resolves.toBe('already_running');
-    expect(mocks.stat).toHaveBeenCalledExactlyOnceWith(path.join(process.env.TMPDIR || tmpdir(), mocks.plistOutput, 'cua-driver.sock'));
     expect(openCalls()).toEqual([]);
     printEvidence('live', { bundleId: mocks.plistOutput, openCount: openCalls().length });
+  });
+
+  it('launches once when a stale socket has no listener', async () => {
+    installServer(stdioConfig());
+    const socket = path.join(socketRoot, mocks.plistOutput, 'cua-driver.sock');
+    mkdirSync(path.dirname(socket));
+    const server = createServer();
+    server.listen(socket);
+    await once(server, 'listening');
+    // Preserve the socket inode under another name while Node unlinks its original path.
+    renameSync(socket, socket + '.stale');
+    server.close();
+    await once(server, 'close');
+    renameSync(socket + '.stale', socket);
+    await expect(createCuaHelperGrantBridge().requestHelperGrant()).resolves.toBe('requested');
+    expect(openCalls()).toHaveLength(1);
+    printEvidence('stale', { openCount: openCalls().length });
   });
 
   it.each([
