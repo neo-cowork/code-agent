@@ -152,6 +152,19 @@ describe('auth domain route: password reset via email code', () => {
     });
   });
 
+  it('rate-limited verify (over_request_rate_limit / 429) returns stable AUTH_RESET_RATE_LIMITED', async () => {
+    mocks.verifyOtp.mockResolvedValueOnce({
+      data: { user: null, session: null },
+      error: { code: 'over_request_rate_limit', status: 429, message: 'Request rate limit reached' },
+    });
+
+    const res = await call('verifyResetCode', { email: 'reader@example.test', code: '123456' });
+    expect(res).toEqual({
+      success: true,
+      data: { success: false, error: 'AUTH_RESET_RATE_LIMITED' },
+    });
+  });
+
   it('rate-limited resend (over_email_send_rate_limit) returns stable AUTH_RESET_RATE_LIMITED', async () => {
     mocks.resetPasswordForEmail.mockResolvedValueOnce({
       data: {},

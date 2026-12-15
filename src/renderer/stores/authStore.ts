@@ -68,10 +68,8 @@ function getErrorMessage(error: unknown): string {
   return readErrorLikeMessage(error) ?? String(error);
 }
 
-export function formatAuthErrorMessage(message: unknown): string {
+function formatKnownAuthErrorMessage(rawMessage: string): string | null {
   const copy = authErrorCopy();
-  const rawMessage = getErrorMessage(message).trim();
-  if (!rawMessage) return copy.operationFailed;
   if (/^(?:\{\}|\[object Object\])$/i.test(rawMessage)) {
     return copy.backendReachability;
   }
@@ -87,8 +85,14 @@ export function formatAuthErrorMessage(message: unknown): string {
   if (/auth_reset_code_invalid|otp_expired|token has expired or is invalid/i.test(rawMessage)) {
     return copy.resetCodeInvalid;
   }
-  if (/auth_reset_rate_limited|over_email_send_rate_limit|email rate limit exceeded/i.test(rawMessage)) {
+  if (/auth_reset_rate_limited|over_email_send_rate_limit|over_request_rate_limit|email rate limit exceeded/i.test(rawMessage)) {
     return copy.resetRateLimited;
+  }
+  if (/same_password|different from the old password/i.test(rawMessage)) {
+    return copy.passwordSameAsOld;
+  }
+  if (/weak_password|password is too weak|password should be at least|password.*weak/i.test(rawMessage)) {
+    return copy.passwordTooWeak;
   }
   if (/auth_request_failed|fetch failed|failed to fetch|networkerror|network request failed|timeout|timed out|aborted|econn|enotfound|eai_again|epipe|socket hang up|proxy|tls handshake|service unavailable/i.test(rawMessage)) {
     return copy.backendReachability;
@@ -96,7 +100,20 @@ export function formatAuthErrorMessage(message: unknown): string {
   if (/supabase not initialized|auth_backend_unavailable|invalid supabase url|missing supabase anon key/i.test(rawMessage)) {
     return copy.backendStartup;
   }
-  return rawMessage;
+  return null;
+}
+
+export function formatAuthErrorMessage(message: unknown): string {
+  const copy = authErrorCopy();
+  const rawMessage = getErrorMessage(message).trim();
+  if (!rawMessage) return copy.operationFailed;
+  return formatKnownAuthErrorMessage(rawMessage) ?? rawMessage;
+}
+
+function formatLocalizedAuthErrorMessage(message: unknown, fallback: string): string {
+  const rawMessage = getErrorMessage(message).trim();
+  if (!rawMessage) return fallback;
+  return formatKnownAuthErrorMessage(rawMessage) ?? fallback;
 }
 
 function getDisplayErrorMessage(error: unknown): string {
@@ -407,22 +424,18 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     try {
       const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, 'verifyResetCode', { email, code });
       if (result?.success) {
-        set({
-          ...(result.user
-            ? {
-                user: result.user,
-                isAuthenticated: true,
-                signInSkipped: false,
-                sessionTrustState: 'verified',
-                authBackendAvailable: true,
-                hasCachedAdminClaim: false,
-              }
-            : {}),
-          isLoading: false,
-        });
         if (result.user) {
+          set({
+            user: result.user,
+            isAuthenticated: true,
+            signInSkipped: false,
+            sessionTrustState: 'verified',
+            authBackendAvailable: true,
+            hasCachedAdminClaim: false,
+          });
           await reloadSessionsForAuthenticatedUser();
         }
+        set({ isLoading: false });
         return true;
       }
       set({
@@ -439,6 +452,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
   updatePassword: async (newPassword) => {
     set({ isLoading: true, error: null });
+    const fallback = languages[useAppStore.getState().language].auth.errors.updatePasswordFailed;
     try {
       const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, 'updatePassword', { password: newPassword });
       if (result?.success) {
@@ -449,10 +463,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
         return true;
       }
-      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.updatePasswordFailed), isLoading: false });
+      set({ error: formatLocalizedAuthErrorMessage(result?.error, fallback), isLoading: false });
       return false;
     } catch (error) {
-      set({ error: getDisplayErrorMessage(error), isLoading: false });
+      set({ error: formatLocalizedAuthErrorMessage(error, fallback), isLoading: false });
       return false;
     }
   },

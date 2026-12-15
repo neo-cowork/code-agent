@@ -36,6 +36,8 @@ export const authZh = {
       verifyResetCodeFailed: '验证码验证失败',
       resetCodeInvalid: '验证码不正确或已过期，请核对后重试或重新发送。',
       resetRateLimited: '发送过于频繁，请稍后再试。',
+      passwordSameAsOld: '新密码不能与当前密码相同，请更换后重试。',
+      passwordTooWeak: '密码强度不足，请设置更复杂的密码后重试。',
     },
   },
 };
@@ -74,6 +76,8 @@ export const authEn = {
       verifyResetCodeFailed: 'Failed to verify the code',
       resetCodeInvalid: 'That code is invalid or expired. Check the code or resend a new one.',
       resetRateLimited: 'Too many requests. Please wait a moment and try again.',
+      passwordSameAsOld: 'New password must be different from your current password.',
+      passwordTooWeak: 'That password is too weak. Choose a stronger password and try again.',
     },
   },
 };

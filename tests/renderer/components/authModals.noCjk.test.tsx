@@ -176,7 +176,10 @@ describe('AuthModal every-view language coverage', () => {
       if (action === 'updatePassword') {
         updateCount += 1;
         if (updateCount === 1) {
-          return { success: true, data: { success: false } };
+          return { success: true, data: { success: false, error: 'Password is too weak' } };
+        }
+        if (updateCount === 2) {
+          return { success: true, data: { success: false, error: 'Unexpected policy rejection from provider' } };
         }
         return { success: true, data: { success: true } };
       }
@@ -230,23 +233,36 @@ describe('AuthModal every-view language coverage', () => {
     if (en) expectNoCjk(screen.getByRole('dialog'));
     else expectNoEnglishSentence(screen.getByRole('dialog'));
 
-    // Correct code + updatePassword fails first → error shown, code stays accepted
+    // Correct code + updatePassword fails with English provider error → localized reason, no raw provider text, code stays accepted
     fireEvent.change(codeInput, { target: { value: '123456' } });
     fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
-    await waitFor(() => expect(screen.getByText(errCopy.updatePasswordFailed)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(errCopy.passwordTooWeak)).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).not.toContain('Password is too weak');
     expect(verifyCount).toBe(2);
     expect(updateCount).toBe(1);
     expect(codeInput.disabled).toBe(true);
     if (en) expectNoCjk(screen.getByRole('dialog'));
     else expectNoEnglishSentence(screen.getByRole('dialog'));
 
-    // Resubmit → calls ONLY updatePassword (verifyResetCode NOT called again), shows success view, Done closes
+    // Second update failure with unmapped English provider error → localized fallback, still no raw provider text, verify NOT re-called
     fireEvent.change(newPwInput, { target: { value: 'NeoTest-2026y' } });
     fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2026y' } });
     fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
-    await waitFor(() => expect(screen.getByText(resetCopy.successTitle)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(errCopy.updatePasswordFailed)).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).not.toContain('Unexpected policy rejection from provider');
     expect(verifyCount).toBe(2);
     expect(updateCount).toBe(2);
+    expect(codeInput.disabled).toBe(true);
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    // Resubmit → calls ONLY updatePassword (verifyResetCode NOT called again), shows success view, Done closes
+    fireEvent.change(newPwInput, { target: { value: 'NeoTest-2026z' } });
+    fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2026z' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(resetCopy.successTitle)).toBeTruthy());
+    expect(verifyCount).toBe(2);
+    expect(updateCount).toBe(3);
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
     expect(useAuthStore.getState().showAuthModal).toBe(true);
     if (en) expectNoCjk(screen.getByRole('dialog'));

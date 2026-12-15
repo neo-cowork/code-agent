@@ -65,6 +65,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [resetComplete, setResetComplete] = useState(false);
   const [resendNotice, setResendNotice] = useState(false);
   const [resending, setResending] = useState(false);
+  const [submittingReset, setSubmittingReset] = useState(false);
 
   const clearResetState = () => {
     setResetEmailSent(false);
@@ -75,6 +76,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setResetComplete(false);
     setResendNotice(false);
     setResending(false);
+    setSubmittingReset(false);
   };
 
   // Sign-up never shows saved data nor inherits the sign-in tick; back on sign-in the defaults return.
@@ -211,6 +213,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleCodeResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingReset || resending || isLoading) return;
     setResendNotice(false);
     setError(null);
 
@@ -228,19 +231,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    if (!codeVerified) {
-      const verified = await verifyResetCode(email, normalizedCode);
-      if (!verified) return;
-      setCodeVerified(true);
-    }
+    setSubmittingReset(true);
+    try {
+      if (!codeVerified) {
+        const verified = await verifyResetCode(email, normalizedCode);
+        if (!verified) return;
+        setCodeVerified(true);
+      }
 
-    const updated = await updatePassword(newPassword);
-    if (updated) {
-      setResetComplete(true);
+      const updated = await updatePassword(newPassword);
+      if (updated) {
+        setResetComplete(true);
+      }
+    } finally {
+      setSubmittingReset(false);
     }
   };
 
   const handleResendCode = async () => {
+    if (submittingReset || resending || isLoading || codeVerified) return;
     setResendNotice(false);
     setResending(true);
     try {
@@ -365,8 +374,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <Button
                   type="submit"
                   fullWidth
-                  loading={isLoading && !resending}
-                  disabled={isLoading || resending}
+                  loading={submittingReset || (isLoading && !resending)}
+                  disabled={submittingReset || isLoading || resending}
                   className="min-h-[42px]"
                 >
                   {t.authModal.resetPasswordSubmit}
@@ -377,7 +386,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     variant="secondary"
                     fullWidth
                     loading={resending}
-                    disabled={isLoading || resending}
+                    disabled={submittingReset || isLoading || resending}
                     onClick={handleResendCode}
                   >
                     {t.authModal.resendCode}

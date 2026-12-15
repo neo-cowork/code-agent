@@ -24,6 +24,12 @@ import { devFaultOverrideCurrentUser } from '../infra/devFaultLoader';
 import { withTimeout } from '../infra/timeoutController';
 import { AUTH_TIMEOUTS } from '../../../shared/constants';
 
+function isAuthRateLimitError(error: unknown): boolean {
+  const code = readStringProperty(error, 'code');
+  const status = isUnknownRecord(error) && typeof error.status === 'number' ? error.status : undefined;
+  return code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' || status === 429;
+}
+
 const logger = createLogger('AuthService');
 const AUTH_BACKEND_UNAVAILABLE_ERROR = 'AUTH_BACKEND_UNAVAILABLE';
 const AUTH_RESET_CODE_INVALID_ERROR = 'AUTH_RESET_CODE_INVALID';
@@ -826,9 +832,7 @@ class AuthService {
 
     if (error) {
       logger.error('Failed to send password reset email:', error);
-      const code = readStringProperty(error, 'code');
-      const status = isUnknownRecord(error) && typeof error.status === 'number' ? error.status : undefined;
-      if (code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' || status === 429) {
+      if (isAuthRateLimitError(error)) {
         return { success: false, error: AUTH_RESET_RATE_LIMITED_ERROR };
       }
       return { success: false, error: error.message };
@@ -838,21 +842,17 @@ class AuthService {
     return { success: true };
   }
 
-  /**
-   * 校验邮件中的重置验证码并建立 recovery session
-   */
   async verifyResetCode(email: string, code: string): Promise<AuthResult> {
     if (!this.ensureSupabaseReady('verifyResetCode')) {
       return this.authBackendUnavailable();
     }
     const token = code.replace(/\s+/g, '');
-    if (!token) {
-      return { success: false, error: AUTH_RESET_CODE_INVALID_ERROR };
-    }
+    if (!token) return { success: false, error: AUTH_RESET_CODE_INVALID_ERROR };
     const supabase = getSupabase();
     const { data, error } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: 'recovery' });
     if (error) {
       logger.error('Failed to verify password reset code:', error);
+      if (isAuthRateLimitError(error)) return { success: false, error: AUTH_RESET_RATE_LIMITED_ERROR };
       const errCode = readStringProperty(error, 'code');
       const hasNetworkCause = errCode !== 'otp_expired'
         && (isAuthRetryableFetchError(error) || RESET_NETWORK_ERROR_RE.test(error.message || ''));
