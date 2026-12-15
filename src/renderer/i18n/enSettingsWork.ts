@@ -50,6 +50,11 @@ export const enSettingsWork = {
         defaultOpenTarget: 'Default open target',
         defaultOpenTargetCaption: 'How startup chooses the working dir',
         localBridge: 'Local bridge',
+        connectionStatus: {
+          ok: 'Connected',
+          recovering: 'Reconnecting',
+          unavailable: 'Connection problem',
+        },
         localBridgeWebCaption: 'Web mode: backend connected through HTTP API',
         localBridgeIpcCaption: 'In-app IPC channel (renderer ↔ main)',
         recentCount: 'Recent directories',
