@@ -296,6 +296,25 @@ describe('deferred tool preload', () => {
     }
   });
 
+  it.each([
+    '换成深色模式', '字太小了', '把字号调大一点', '新建会话的快捷键改成 Option+J', '默认模型换成 kimi',
+    '通话的时候说话慢一点', '看看你的设置', '改回去', '撤销刚才的', 'Switch to dark mode', 'What keyboard shortcuts do you have?',
+    'The text is too small', 'undo that',
+  ])('设置相关的话带上设置工具，且前台白名单同样放行：%s', (content) => {
+    const tools = ['view_settings', 'change_setting'];
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .toEqual(expect.arrayContaining(tools));
+    expect(getTextForegroundToolNamesForPrompt(content)).toEqual(expect.arrayContaining(tools));
+  });
+
+  it.each([
+    '做一份深色主题的 PPT', '帮我写一封邮件', '把第三段撤销之前的修改，然后重新写一版更正式的开头', '搜一下今天的新闻', 'Build a landing page with a dark theme',
+  ])('不相关的话不带设置工具：%s', (content) => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .not.toContain('change_setting');
+    expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('change_setting');
+  });
+
   it('preloads dynamic workflow for /workflow and script workflow requests', () => {
     const loaded = preloadDeferredToolsForTurn(runtime({
       messages: [{
