@@ -68,7 +68,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       }
       const bound = estimate(cell.ear, cell.seconds, cell.video, cell.executor);
       const before = ledger.totals.combined;
-      const dir = join(out, ledger.reserve(cell.id, bound.realtime + bound.chat));
+      const dir = join(out, ledger.reserve(cell.id, cell.seconds));
       mkdirSync(dir, { mode: 0o700 });
       const log = (event: object) => appendFileSync(join(dir, 'events.jsonl'), encode({ at: Date.now(), ...event }) + '\n');
       const pcm = cell.audio(dir);

@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { minuteCost } from './seed';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,15 +38,45 @@ export function estimate(ear: Ear, seconds: number, video: boolean, executor?: E
 function valid(n: number) { return Number.isFinite(n) && n >= 0; }
 
 type Entry = { id: string; cell: string } & (
-  | { kind: 'reserve'; cny: number }
+  | { kind: 'reserve'; cny: number; seconds: number }
   | { kind: 'call'; vendor: Vendor; service: string; usage: Usage; cny: number }
   | { kind: 'release' }
 );
 
+function reservation(cell: string, seconds: number) {
+  const [mode, second] = cell.split(/[:-]/);
+  const matrix = mode === 'qwen' || mode === 'seed';
+  const ear = matrix ? mode : second;
+  const executor = matrix ? cell.split(':')[1] as Executor : undefined;
+  if ((ear !== 'qwen' && ear !== 'seed') || !(seconds > 0 && seconds <= 120)
+    || (matrix ? seconds !== 120 || !['neo', 'seed-gui', 'resolve'].includes(executor!)
+      : !['check', 'replay', 'call'].includes(mode))) throw Error('invalid reservation');
+  const video = mode !== 'replay';
+  const bound = estimate(ear, seconds, video, executor);
+  return { cell, ear, video, executor, realtime: bound.realtime, remaining: bound.realtime + bound.chat };
+}
+
+function verifyCharge(row: Extract<Entry, { kind: 'call' }>, held: ReturnType<typeof reservation>) {
+  const { usage: u, service, vendor, cny } = row;
+  if (vendor !== (service === 'qwen' ? 'aliyun' : 'volc') || !valid(cny)
+    || !Object.values(u).every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('invalid charge');
+  if (service === 'qwen' && held.ear === service) {
+    const expected = u.estimated === 1 ? held.realtime : qwen(u.audioIn, u.visualAndText, u.audioOut, u.textOut);
+    if (Object.keys(u).length === (u.estimated === 1 ? 1 : 4) && cny > 0 && cny === expected) return;
+  } else if (service === 'seed' && held.ear === service) {
+    if (Object.keys(u).length === 2 && u.video === Number(held.video)
+      && cny === minuteCost(u.ms, held.video).cny) return;
+  } else if ((service === 'ark' && held.executor === 'seed-gui') || (service === 'judge' && held.executor === 'resolve')) {
+    if (Object.keys(u).length === 3 && [0, 1].includes(u.estimated) && u.prompt_tokens > 0
+      && cny === ark(u.prompt_tokens, u.completion_tokens)) return;
+  }
+  throw Error('inconsistent usage');
+}
+
 export class Ledger {
   private file: string;
   private lock: string;
-  private pending = new Map<string, number>();
+  private pending = new Map<string, ReturnType<typeof reservation>>();
   private failed = false;
   private id = '';
   private cell = '';
@@ -78,7 +109,14 @@ export class Ledger {
       if (!stat.isFile() || !(stat.mode & 0o444)) throw Error('unreadable ledger');
       const lines = readFileSync(this.file, 'utf8').split('\n');
       if (lines.shift() !== '{"version":1}' || lines.pop() !== '') throw Error('invalid ledger');
-      for (const line of lines) this.apply(JSON.parse(line));
+      for (const line of lines) {
+        const row = JSON.parse(line);
+        this.apply(row);
+        if (!Number.isSafeInteger(row.at) || row.at <= 0 || row.totals?.combined !== this.totals.combined
+          || row.totals.aliyun !== this.totals.aliyun || row.totals.volc !== this.totals.volc) {
+          throw Error('inconsistent running totals');
+        }
+      }
     } catch {
       this.close();
       throw Error('missing or corrupt ledger');
@@ -87,16 +125,18 @@ export class Ledger {
 
   private apply(row: Entry) {
     const held = this.pending.get(row.id);
-    if (!row.id || !row.cell) throw Error('invalid entry');
+    if (!row.id || !row.cell || (held && held.cell !== row.cell)) throw Error('invalid entry');
     if (row.kind === 'reserve' && held === undefined && valid(row.cny) && row.cny > 0) {
-      this.pending.set(row.id, row.cny);
+      const budget = reservation(row.cell, row.seconds);
+      if (budget.remaining !== row.cny) throw Error('incorrect reservation');
+      this.pending.set(row.id, budget);
     } else if (row.kind === 'release' && held !== undefined) {
       this.pending.delete(row.id);
-    } else if (row.kind === 'call' && held !== undefined && valid(row.cny)
-      && ['aliyun', 'volc'].includes(row.vendor) && row.service && Object.values(row.usage).every(valid)) {
+    } else if (row.kind === 'call' && held) {
+      verifyCharge(row, held);
       this.totals[row.vendor] += row.cny;
       this.totals.combined += row.cny;
-      this.pending.set(row.id, Math.max(0, held - row.cny));
+      held.remaining = Math.max(0, held.remaining - row.cny);
     } else throw Error('invalid entry');
   }
 
@@ -108,13 +148,14 @@ export class Ledger {
     this.failed = false;
   }
 
-  reserve(cell: string, cny: number) {
+  reserve(cell: string, seconds: number) {
+    const cny = reservation(cell, seconds).remaining;
     // An interrupted run keeps its unused reservation across restarts.
-    const spent = [...this.pending.values()].reduce((a, b) => a + b, this.totals.combined);
+    const spent = [...this.pending.values()].reduce((a, b) => a + b.remaining, this.totals.combined);
     if (spent + cny > this.cap) throw Error('cap exceeded');
     this.cell = cell;
     this.id = randomUUID();
-    this.write({ kind: 'reserve', cell, id: this.id, cny });
+    this.write({ kind: 'reserve', cell, id: this.id, cny, seconds });
     return this.id;
   }
 

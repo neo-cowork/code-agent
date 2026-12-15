@@ -37,6 +37,7 @@ const port: CuaDriverPort = {
   },
 };
 
+let action = 'click';
 let target = 'Submit';
 let probability = 0.9;
 let stall = false;
@@ -103,7 +104,7 @@ ws.on('connection', (socket, req) => {
     if (e.type === 'response.create' && !stall) {
       item.end = Date.now();
       const call = (extra: object) => send('response.function_call_arguments.done', {
-        name: 'dispatch_action', arguments: JSON.stringify({ action: 'click', target_description: target, ...extra }),
+        name: 'dispatch_action', arguments: JSON.stringify({ action, target_description: target, ...extra }),
       });
       for (const field of ['x', 'y', 'point', 'coordinates']) call({ [field]: 11 });
       if (!coordinateOnly) call({});
@@ -150,6 +151,7 @@ beforeAll(async () => {
 beforeEach(() => {
   out = mkdtempSync(join(root, 'run-'));
   sessions.length = requests.length = clicks.length = approvals.length = gui = 0;
+  action = 'click';
   target = 'Submit';
   probability = 0.9;
   stall = false;
@@ -330,3 +332,46 @@ it('summarizes ten Neo cells and skips all completed records', async () => {
   expect(await run(args)).toEqual(results);
   expect(sessions).toHaveLength(10);
 });
+
+it('rejects embedded coordinates in both strings before executor requests', async () => {
+  for (const [field, text] of [['target', 'x 120 y 340'], ['action', 'click X:120 Y:340'],
+    ['target', 'at (120 340)'], ['action', 'click 120,340'], ['target', '坐标１２０，３４０']]) {
+    out = mkdtempSync(join(root, 'coords-'));
+    action = field === 'action' ? text : 'click';
+    target = field === 'target' ? text : 'Submit';
+    await run([...one('qwen:neo:form:1'), ...allow]);
+    console.log('embedded', field, text, 'executor requests', requests.length);
+    expect(requests).toEqual([]);
+    expect(events().match(/coordinate-bearing/g)).toHaveLength(5);
+  }
+  target = 'Invoice 120 dated May 3';
+  expect((await run([...one('qwen:neo:open:1'), ...allow]))[0].success).toBe(true);
+});
+
+it('rejects edited call cost before a 0.801 CNY resume even with init', async () => {
+  const first = [...one('qwen:seed-gui:form:1'), ...allow];
+  expect((await run(first))[0].success).toBe(true);
+  const path = join(out, 'ledger.jsonl');
+  const raw = readFileSync(path, 'utf8');
+  const args = ['--cell', 'seed:neo:open:1', '--cap-cny', '0.801', '--init-ledger', ...allow];
+  const rows = journal();
+  expect(rows.at(-1).totals.combined).toBeCloseTo(0.0029335, 9);
+  const call = rows.find(row => row.service === 'qwen');
+  sessions.length = 0;
+  for (const patch of [{ cny: 0 }, { vendor: 'volc' }, { service: 'ark' },
+    { usage: { ...call.usage, audioIn: 0 } }, { totals: { ...call.totals, combined: 0 } }]) {
+    writeFileSync(path, raw.replace(JSON.stringify(call), JSON.stringify({ ...call, ...patch })));
+    try {
+      await expect(run(args)).rejects.toThrow('ledger');
+    } finally {
+      console.log('ledger edit', Object.keys(patch)[0], 'new connections', sessions.length);
+      writeFileSync(path, raw);
+    }
+    expect(sessions.length).toBe(0);
+  }
+  await expect(run(args)).rejects.toThrow('cap exceeded');
+  expect(sessions.length).toBe(0);
+  expect((await run([...one('seed:neo:open:1'), ...allow]))[0].success).toBe(true);
+  expect(sessions.length).toBe(1);
+  console.log('intact ledger 0.801 refused, funded resume connections', sessions.length);
+}, 90000);
