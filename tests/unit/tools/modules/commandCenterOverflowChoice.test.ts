@@ -447,13 +447,13 @@ describe('delegate_task overflow choice in host', () => {
       status: 'answered',
       response: { requestId: 'req-not-now', answers: { 任务已满: '暂不创建' } },
     });
-
     const result = await executeDelegateTask(taskArgs(3), toolContext(session), allow);
 
     expect(result.ok).toBe(true);
     assert(result.ok);
     expect(result.output).toContain('未创建');
     expect(result.output).toContain('未加入排队');
+    expect(result.meta).toMatchObject({ sessionTask: { outcome: 'declined', shortName: '任务3', tasks: [] } });
     expect(getSessionCommandCenter().list(session)).toHaveLength(2);
   });
 
@@ -606,7 +606,7 @@ describe('delegate_task overflow choice in host', () => {
       return handler;
     }
 
-    it.each(['排队', '排着吧', 'queue it', '排着吧！', 'Queue it.', '不用了。', '先不做', 'Not now'])('typed-open-card and receipt via direct chat: %s', async (content) => {
+    it.each(['排队', '排着吧', 'queue it', '排着吧！', 'Queue it.', '不用了', '不用了。', '先不做', 'Not now'])('typed-open-card and receipt via direct chat: %s', async (content) => {
       const { registerAgentHandlers } = await import('../../../../src/host/ipc/agent.ipc');
       const { AppWindow, setBrowserWindowInteractionProbe, ipcHost } = await import('../../../../src/host/platform');
       const { IPC_DOMAINS, IPC_CHANNELS } = await import('../../../../src/shared/ipc');
@@ -647,9 +647,10 @@ describe('delegate_task overflow choice in host', () => {
           await reply;
           expect(interruptAndContinue).not.toHaveBeenCalled();
           expect(sendMessage).toHaveBeenCalledTimes(7);
-          await original;
+          const result = await original;
           expect(questions.listPendingUserQuestions()).toEqual([]);
-          const declined = ['不用了。', '先不做', 'Not now'].includes(content);
+          const declined = ['不用了', '不用了。', '先不做', 'Not now'].includes(content);
+          if (open && declined) expect(result).toMatchObject({ meta: { sessionTask: { outcome: 'declined', shortName: '任务3', tasks: [] } } });
           expect(ledger(sessionId)).toEqual(declined ? RUNNING_TWO : [...RUNNING_TWO, ['任务3', 'queued']]);
           if (!declined) expect(getSessionCommandCenter().list(sessionId)[2]).toMatchObject({
             submissionKey: 'sub-3', laneKey: 'lane-3', workspaceScope: WORKSPACE_SCOPE, parentRunId: sessionId,

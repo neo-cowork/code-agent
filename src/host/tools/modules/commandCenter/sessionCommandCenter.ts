@@ -325,7 +325,13 @@ async function applyOverflowChoice(
   choice: 'queue' | 'decline',
   includeTaskIds: boolean,
 ): Promise<ToolResult<string>> {
-  if (choice === 'decline') return { ok: true, output: card.declinedReceipt };
+  if (choice === 'decline') {
+    return {
+      ok: true,
+      output: card.declinedReceipt,
+      meta: { sessionTask: { outcome: 'declined', shortName: input.shortName, tasks: [] } },
+    };
+  }
   const queued = await getSessionCommandCenter().spawn({ ...input, queueWhenFull: true });
   if (queued.outcome === 'requires_choice') return { ok: true, output: card.unansweredFallback };
   createLogger('SessionCommandCenter').info('Overflow decision', {
