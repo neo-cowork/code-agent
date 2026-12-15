@@ -282,18 +282,67 @@ async function readProjectWorkspacePath(projectKey: string): Promise<string | nu
   }
 }
 
-function getLatestJournalActor(entryId: string): MemoryChangeActor | null {
+type JournalLookupResult =
+  | { status: 'found'; actor: MemoryChangeActor }
+  | { status: 'empty' }
+  | { status: 'unavailable'; reason: string };
+
+const MANUAL_GUARD_FIELD = 'manual_guard';
+const MANUAL_GUARD_VALUE = 'user_manual';
+
+function hasManualFallbackMarker(parsed: ParsedScopedFile): boolean {
+  return parsed.fields[MANUAL_GUARD_FIELD] === MANUAL_GUARD_VALUE;
+}
+
+function lookupLatestJournalActor(entryId: string): JournalLookupResult {
   try {
     const db = getDatabase();
-    if (db.isReady === false) return null;
+    if (db.isReady === false) {
+      return { status: 'unavailable', reason: 'database-not-ready' };
+    }
     const rows = db.listMemoryJournal({ entryId, limit: 1 });
-    return rows[0]?.actor ?? null;
+    const latest = rows[0];
+    if (!latest) return { status: 'empty' };
+    return { status: 'found', actor: latest.actor };
   } catch (error) {
-    logger.warn('Scoped memory journal lookup failed (treating as unprotected)', {
+    const reason = error instanceof Error ? error.message : String(error);
+    logger.warn('Scoped memory journal lookup failed (preserving existing entry)', {
       entryId,
-      reason: error instanceof Error ? error.message : String(error),
+      reason,
     });
-    return null;
+    return { status: 'unavailable', reason };
+  }
+}
+
+/**
+ * 记账手动保存：优先追加 user_manual journal 行；若数据库未就绪或追加失败，
+ * 在原文件 frontmatter 写入 manual_guard: user_manual 作为兜底标记，确保
+ * 手动保存成功后不会因日志故障而失去保护。
+ */
+export async function recordManualScopedMemorySave(params: {
+  entryId: string;
+  filePath: string;
+  beforeRaw: string | null;
+  afterRaw: string;
+  onJournalError?: (error: unknown) => void;
+}): Promise<string> {
+  try {
+    const db = getDatabase();
+    if (db.isReady === false) {
+      throw new Error('database not ready');
+    }
+    journalScopedMemoryChange(params.entryId, params.beforeRaw, params.afterRaw, { actor: 'user_manual' });
+    return params.afterRaw;
+  } catch (error) {
+    params.onJournalError?.(error);
+    const parsed = parseScopedFile(params.afterRaw);
+    if (hasManualFallbackMarker(parsed)) {
+      return params.afterRaw;
+    }
+    const lines = setFrontmatterField(parsed.frontmatterLines, MANUAL_GUARD_FIELD, MANUAL_GUARD_VALUE);
+    const markedRaw = serializeFrontmatterFile(lines, parsed.body);
+    await fs.writeFile(params.filePath, markedRaw, 'utf-8');
+    return markedRaw;
   }
 }
 
@@ -358,13 +407,21 @@ export async function writeScopedMemoryWithGuard(input: GuardedScopedWriteInput)
 
   return withScopedMemoryLock(entryId, async () => {
     const currentRaw = await readScopedMemory(input.target, filename);
-    const latestActor = getLatestJournalActor(entryId);
-    const isManuallyProtected = currentRaw !== null && latestActor === 'user_manual';
+    const currentParsed = currentRaw !== null ? parseScopedFile(currentRaw) : null;
+    const lookup = currentRaw !== null ? lookupLatestJournalActor(entryId) : ({ status: 'empty' } as const);
+    const isManuallyProtected = currentRaw !== null && (
+      lookup.status === 'unavailable'
+      || (lookup.status === 'found' && lookup.actor === 'user_manual')
+      || (currentParsed !== null && hasManualFallbackMarker(currentParsed))
+    );
 
-    if (isManuallyProtected) {
-      const currentParsed = parseScopedFile(currentRaw);
+    if (isManuallyProtected && currentParsed !== null) {
       if (normalizeForCompare(safeContent) === normalizeForCompare(currentParsed.body)) {
-        logger.info('Scoped manual write guard: skipped equivalent body', { entryId, actor: input.journal.actor });
+        logger.info('Scoped manual write guard: skipped equivalent body', {
+          entryId,
+          actor: input.journal.actor,
+          lookupStatus: lookup.status,
+        });
         return { outcome: 'skipped-equivalent', entryId, filePath: targetFilePath };
       }
 
@@ -713,7 +770,18 @@ async function reviewScopedCandidateInternal(params: ScopedReviewParams): Promis
       await updateScopedIndex(projectPaths.indexPath, supersedes, singleLine(nextDescription));
     }
 
-    tryAppendJournal(targetEntryId, currentOriginalRaw, updatedOriginalRaw, { actor: 'user_manual' });
+    await recordManualScopedMemorySave({
+      entryId: targetEntryId,
+      filePath: originalPath,
+      beforeRaw: currentOriginalRaw,
+      afterRaw: updatedOriginalRaw,
+      onJournalError: (error) => {
+        logger.warn('Approved scoped memory journal append failed (fallback marker saved)', {
+          entryId: targetEntryId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      },
+    });
 
     const archivedLines = setFrontmatterField(parsed.frontmatterLines, 'status', 'archived');
     const archivedCandidateRaw = serializeFrontmatterFile(archivedLines, parsed.body);

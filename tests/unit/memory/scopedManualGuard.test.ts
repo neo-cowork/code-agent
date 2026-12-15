@@ -53,11 +53,11 @@ import {
 import {
   buildScopedMemoryEntryId,
   listRoleMemoryCandidates,
+  recordManualScopedMemorySave,
   reviewMemoryEntriesWithScopedSupport,
   reviewRoleMemoryCandidate,
   withScopedMemoryLock,
 } from '../../../src/host/memory/scopedManualGuard';
-import { journalScopedMemoryChange } from '../../../src/host/memory/scopedMemoryJournal';
 import {
   getProjectCandidatesDir,
   getProjectKey,
@@ -66,8 +66,10 @@ import {
   getRoleMemoryIndexPath,
 } from '../../../src/host/services/roleAssets/roleAssetPaths';
 import {
+  buildRoleContextBlock,
   ensureRoleAssetDirs,
   listScopedMemories,
+  loadRoleHistory,
   readScopedMemory,
   writeScopedMemory,
 } from '../../../src/host/services/roleAssets/roleAssetService';
@@ -127,7 +129,12 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
         { scope: 'role', roleId },
         { filename, name: NAME, description: DESCRIPTION, content },
       );
-      journalScopedMemoryChange(entryId, before, await fs.readFile(writtenPath, 'utf-8'), { actor: 'user_manual' });
+      await recordManualScopedMemorySave({
+        entryId,
+        filePath: writtenPath,
+        beforeRaw: before,
+        afterRaw: await fs.readFile(writtenPath, 'utf-8'),
+      });
       return entryId;
     });
   }
@@ -574,5 +581,179 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     const projCandRows = database.listMemoryJournal({ entryId: projCandId });
     expect(projCandRows).toHaveLength(1);
     expect(projCandRows[0]).toMatchObject({ actor: 'unknown', operation: 'create', sessionId: normalSession });
+  });
+
+  it('replaces misleading diverted historySummary so neither Work history nor next role context claims pending Tuesday was adopted', async () => {
+    const roleId = `coord-hist-${++seq}`;
+    await ensureRoleAssetDirs(roleId);
+    await manualEditRoleMemory(roleId, WEDNESDAY_BODY);
+
+    const conflictingSummary = 'Updated client meeting preference to Tuesday weekly, superseding old Wednesday record.';
+    holder.quickTask.mockResolvedValue({
+      success: true,
+      content: JSON.stringify({
+        memories: [
+          {
+            layer: 'role',
+            filename: FILENAME,
+            name: NAME,
+            description: DESCRIPTION,
+            content: TUESDAY_BODY,
+          },
+        ],
+        historySummary: conflictingSummary,
+      }),
+    });
+
+    const wb = await runRoleWriteBack({
+      roleId,
+      taskPrompt: 'Write a short scheduling handoff for next week.',
+      finalOutput: TUESDAY_BODY,
+      sessionId: makeSession(false),
+    });
+    expect(wb.written).toBe(0);
+    expect(wb.diverted).toBe(1);
+    expect(wb.historyAppended).toBe(true);
+
+    const historyLines = await loadRoleHistory(roleId);
+    expect(historyLines).toHaveLength(1);
+    expect(historyLines[0]).not.toContain('Updated client meeting preference to Tuesday');
+    expect(historyLines[0]).not.toContain('superseding old Wednesday');
+    expect(historyLines[0]).toMatch(/待确认|pending review/i);
+
+    const nextContext = await buildRoleContextBlock(roleId);
+    expect(nextContext).toBeTruthy();
+    expect(nextContext).not.toContain('Updated client meeting preference to Tuesday');
+    expect(nextContext).not.toContain('superseding old Wednesday');
+    expect(nextContext).toMatch(/待确认|pending review/i);
+  });
+
+  it('preserves existing entries fail-closed on journal lookup failure and retains manual provenance on manual append failure across both scopes and callers', async () => {
+    const handler = await memoryWriteModule.createHandler();
+
+    // --- Fault A: journal lookup throws on both role & project for both runRoleWriteBack & MemoryWriteHandler ---
+    const roleLookupFail = `fault-lookup-role-${++seq}`;
+    const wsLookupFail = path.join(dataDir, `fault-lookup-ws-${seq}`);
+    await ensureRoleAssetDirs(roleLookupFail);
+    await fs.mkdir(wsLookupFail, { recursive: true });
+    await writeScopedMemory({ scope: 'role', roleId: roleLookupFail }, { filename: FILENAME, name: NAME, description: DESCRIPTION, content: WEDNESDAY_BODY });
+    await writeScopedMemory({ scope: 'project', workspacePath: wsLookupFail }, { filename: FILENAME, name: NAME, description: DESCRIPTION, content: WEDNESDAY_BODY });
+
+    const lookupSpy = vi.spyOn(database, 'listMemoryJournal').mockImplementation(() => {
+      throw new Error('sqlite lookup unavailable');
+    });
+    try {
+      // runRoleWriteBack role + project
+      mockWriteBackProposal('role', TUESDAY_BODY);
+      const wbRole = await runRoleWriteBack({ roleId: roleLookupFail, taskPrompt: 'Role task', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+      expect(wbRole.written).toBe(0);
+      expect(await readScopedMemory({ scope: 'role', roleId: roleLookupFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+      mockWriteBackProposal('project', TUESDAY_BODY);
+      const wbProj = await runRoleWriteBack({ roleId: roleLookupFail, workspacePath: wsLookupFail, taskPrompt: 'Proj task', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+      expect(wbProj.written).toBe(0);
+      expect(await readScopedMemory({ scope: 'project', workspacePath: wsLookupFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+      // MemoryWriteHandler role + project (different conflict text to verify fresh diversion)
+      const roleMwCtx: ToolContext = {
+        sessionId: makeSession(false),
+        workingDir: wsLookupFail,
+        subagent: { agentRole: roleLookupFail },
+        abortSignal: new AbortController().signal,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+        emit: () => undefined,
+      };
+      const mwRole = await handler.execute(
+        { action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: 'Client preference: we meet on Monday every week.' },
+        roleMwCtx,
+        ALLOW,
+      );
+      expect(mwRole.ok).toBe(true);
+      expect(mwRole.meta?.outcome).toBe('diverted-to-candidate');
+      expect(await readScopedMemory({ scope: 'role', roleId: roleLookupFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+      const mwProj = await handler.execute(
+        { action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: 'Client preference: we meet on Monday every week.' },
+        { ...roleMwCtx, subagent: undefined },
+        ALLOW,
+      );
+      expect(mwProj.ok).toBe(true);
+      expect(mwProj.meta?.outcome).toBe('diverted-to-candidate');
+      expect(await readScopedMemory({ scope: 'project', workspacePath: wsLookupFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+    } finally {
+      lookupSpy.mockRestore();
+    }
+
+    // --- Fault B: manual save journal append fails, yet provenance is retained on disk across both scopes & callers ---
+    const roleAppendFail = `fault-append-role-${++seq}`;
+    const wsAppendFail = path.join(dataDir, `fault-append-ws-${seq}`);
+    await ensureRoleAssetDirs(roleAppendFail);
+    await fs.mkdir(wsAppendFail, { recursive: true });
+    const projKeyAppendFail = getProjectKey(wsAppendFail);
+    const projEntryIdAppendFail = `project:${projKeyAppendFail}:${FILENAME}`;
+
+    // First write Tuesday via ordinary auto_review so journal's latest row is auto_review!
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    expect((await runRoleWriteBack({ roleId: roleAppendFail, taskPrompt: 'Initial role', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) })).written).toBe(1);
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    expect((await runRoleWriteBack({ roleId: roleAppendFail, workspacePath: wsAppendFail, taskPrompt: 'Initial proj', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) })).written).toBe(1);
+
+    // Now manual edits run while appendFileMemoryJournal fails
+    const appendSpy = vi.spyOn(database, 'appendFileMemoryJournal').mockImplementation(() => {
+      throw new Error('journal append failed');
+    });
+    try {
+      await manualEditRoleMemory(roleAppendFail, WEDNESDAY_BODY);
+      await updateProjectScopedMemoryEntry({
+        entryId: projEntryIdAppendFail,
+        title: NAME,
+        summary: DESCRIPTION,
+        content: WEDNESDAY_BODY,
+      });
+    } finally {
+      appendSpy.mockRestore();
+    }
+
+    // Journal still only sees auto_review (manual append failed), yet disk carries manual_guard fallback!
+    expect(database.listMemoryJournal({ entryId: `role:${roleAppendFail}:${FILENAME}` })[0]?.actor).toBe('auto_review');
+    expect(database.listMemoryJournal({ entryId: projEntryIdAppendFail })[0]?.actor).toBe('auto_review');
+
+    // Replay conflicting Tuesday through runRoleWriteBack (role + project) -> BOTH still preserve Wednesday!
+    mockWriteBackProposal('role', TUESDAY_BODY);
+    const wbRoleAfterAppendFail = await runRoleWriteBack({ roleId: roleAppendFail, taskPrompt: 'Followup role', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+    expect(wbRoleAfterAppendFail.written).toBe(0);
+    expect(wbRoleAfterAppendFail.diverted).toBe(1);
+    expect(await readScopedMemory({ scope: 'role', roleId: roleAppendFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    mockWriteBackProposal('project', TUESDAY_BODY);
+    const wbProjAfterAppendFail = await runRoleWriteBack({ roleId: roleAppendFail, workspacePath: wsAppendFail, taskPrompt: 'Followup proj', finalOutput: TUESDAY_BODY, sessionId: makeSession(false) });
+    expect(wbProjAfterAppendFail.written).toBe(0);
+    expect(wbProjAfterAppendFail.diverted).toBe(1);
+    expect(await readScopedMemory({ scope: 'project', workspacePath: wsAppendFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    // Replay conflicting Friday through MemoryWriteHandler (role + project) -> BOTH still preserve Wednesday!
+    const appendFailCtx: ToolContext = {
+      sessionId: makeSession(false),
+      workingDir: wsAppendFail,
+      subagent: { agentRole: roleAppendFail },
+      abortSignal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: () => undefined,
+    };
+    const mwRoleAfterAppendFail = await handler.execute(
+      { action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: 'Client preference: we meet on Friday every week.' },
+      appendFailCtx,
+      ALLOW,
+    );
+    expect(mwRoleAfterAppendFail.meta?.outcome).toBe('diverted-to-candidate');
+    expect(await readScopedMemory({ scope: 'role', roleId: roleAppendFail }, FILENAME)).toContain(WEDNESDAY_BODY);
+
+    const mwProjAfterAppendFail = await handler.execute(
+      { action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: 'Client preference: we meet on Friday every week.' },
+      { ...appendFailCtx, subagent: undefined },
+      ALLOW,
+    );
+    expect(mwProjAfterAppendFail.meta?.outcome).toBe('diverted-to-candidate');
+    expect(await readScopedMemory({ scope: 'project', workspacePath: wsAppendFail }, FILENAME)).toContain(WEDNESDAY_BODY);
   });
 });

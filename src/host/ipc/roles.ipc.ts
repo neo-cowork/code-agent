@@ -81,10 +81,10 @@ import { TOOL_ALIASES } from '../services/toolSearch/deferredTools';
 import { getProtocolRegistry } from '../tools/protocolRegistry';
 import { findRecommendedMcpServer } from '../../shared/constants/mcpCatalog';
 import { isManifestBackedAgentEngineKind } from '../../shared/externalEngineManifest';
-import { journalScopedMemoryChange } from '../memory/scopedMemoryJournal';
 import {
   buildScopedMemoryEntryId,
   listRoleMemoryCandidates,
+  recordManualScopedMemorySave,
   reviewRoleMemoryCandidate,
   withScopedMemoryLock,
 } from '../memory/scopedManualGuard';
@@ -582,14 +582,18 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
         { scope: 'role', roleId },
         { filename, name, description, content },
       );
-      try {
-        journalScopedMemoryChange(entryId, previousText, await fs.readFile(writtenPath, 'utf-8'), { actor: 'user_manual' });
-      } catch (error) {
-        logger.warn('Manual role memory journal append failed (memory write kept)', {
-          roleId, filename,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await recordManualScopedMemorySave({
+        entryId,
+        filePath: writtenPath,
+        beforeRaw: previousText,
+        afterRaw: await fs.readFile(writtenPath, 'utf-8'),
+        onJournalError: (error) => {
+          logger.warn('Manual role memory journal append failed (memory write kept)', {
+            roleId, filename,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
       return writtenPath;
     });
     return { success: true, data: { path: filePath } };

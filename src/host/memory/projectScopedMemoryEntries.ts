@@ -35,10 +35,10 @@ import {
 import { createLogger } from '../services/infra/logger';
 
 import { annotateLastChange, type MemoryEntryDatabase } from './memoryEntryRuntime';
-import { journalScopedMemoryChange } from './scopedMemoryJournal';
 import {
   isProjectScopedCandidateEntryId,
   listProjectScopedCandidateEntries,
+  recordManualScopedMemorySave,
   withScopedMemoryLock,
 } from './scopedManualGuard';
 
@@ -295,15 +295,20 @@ export async function updateProjectScopedMemoryEntry(request: MemoryEntryUpdateR
     }
     logger.info('Project memory updated from settings page', { projectKey: ref.projectKey, filename: ref.filename });
 
-    const [updatedContent, stat] = await Promise.all([fs.readFile(filePath, 'utf-8'), fs.stat(filePath)]);
-    try {
-      journalScopedMemoryChange(canonicalEntryId, content, updatedContent, { actor: 'user_manual' });
-    } catch (error) {
-      logger.warn('Manual project memory journal append failed (memory write kept)', {
-        entryId: canonicalEntryId,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const rawWritten = await fs.readFile(filePath, 'utf-8');
+    const updatedContent = await recordManualScopedMemorySave({
+      entryId: canonicalEntryId,
+      filePath,
+      beforeRaw: content,
+      afterRaw: rawWritten,
+      onJournalError: (error) => {
+        logger.warn('Manual project memory journal append failed (memory write kept)', {
+          entryId: canonicalEntryId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      },
+    });
+    const stat = await fs.stat(filePath);
     const workspacePath = await readProjectWorkspacePath(ref.projectKey);
     return {
       entry: projectMemoryFileToEntry(ref.projectKey, ref.filename, updatedContent, stat.mtimeMs, workspacePath),
