@@ -202,13 +202,33 @@ describe('memory model 专档与回落', () => {
     const result = await memoryTask('整理');
 
     expect(result).toMatchObject({ success: true, provider: 'openai', model: 'gpt-5.4-mini' });
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe('gpt-5.4-mini');
+    const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sentBody.model).toBe('gpt-5.4-mini');
+    expect(sentBody.thinking).toBeUndefined();
     expect(loggerInfoMock).toHaveBeenCalledWith('Memory model resolved', {
       provider: 'openai',
       model: 'gpt-5.4-mini',
       routeSource: 'memory',
       disableThinking: false,
     });
+  });
+
+  it('OpenAI / Grok / Qwen 的推理模型走 memory 车道时不注入非标准 thinking 字段', async () => {
+    for (const [provider, model] of [
+      ['openai', 'gpt-6.2-sol'],
+      ['grok', 'grok-4.7'],
+      ['qwen', 'qwen4-max'],
+    ] as const) {
+      mockConfig({
+        memory: { provider, model },
+        keys: { [provider]: 'test-key' },
+      });
+      const fetchMock = mockFetchOnce('ok');
+      const result = await memoryTask('整理');
+      expect(result).toMatchObject({ success: true, provider, model });
+      const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(sentBody.thinking).toBeUndefined();
+    }
   });
 
   it('routing.memory 无 key 时先回落 routing.fast，fast 也无 key 时继续回落 routing.code', async () => {

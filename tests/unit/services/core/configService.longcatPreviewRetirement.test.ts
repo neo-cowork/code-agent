@@ -71,22 +71,23 @@ async function loadConfigServiceForDataDir(dataDir: string) {
 }
 
 describe('①② 内建目录与归一化已摘 LongCat-2.0-Preview', () => {
-  it('① catalog 与 registry 的 longcat 只剩 LongCat-2.0', () => {
+  it('① catalog 与 registry 的 longcat 不含 Preview，保留 LongCat-2.0（并含新默认 LongCat-2.5）', () => {
     const catalogLongcat = PROVIDER_MODELS.find((provider) => provider.id === 'longcat');
-    expect(catalogLongcat?.models.map((model) => model.id)).toEqual(['LongCat-2.0']);
+    expect(catalogLongcat?.models.map((model) => model.id)).toEqual(['LongCat-2.5', 'LongCat-2.0']);
 
-    expect(PROVIDER_REGISTRY.longcat.models.map((model) => model.id)).toEqual(['LongCat-2.0']);
+    expect(PROVIDER_REGISTRY.longcat.models.map((model) => model.id)).toEqual(['LongCat-2.0', 'LongCat-2.5']);
     // Preview 的 thinking 开关由 GA 名继承，迁移过去的用户不丢控制
-    expect(PROVIDER_REGISTRY.longcat.models[0]?.thinking).toEqual({ kind: 'toggle', defaultEnabled: true });
+    const longcat20 = PROVIDER_REGISTRY.longcat.models.find((model) => model.id === 'LongCat-2.0');
+    expect(longcat20?.thinking).toEqual({ kind: 'toggle', defaultEnabled: true });
   });
 
   it('② 兜底/归一化返回 LongCat-2.0，存量 Preview 查表经迁移映射仍命中', () => {
     expect(normalizeLongCatModelId('longcat-2.0-preview')).toBe('LongCat-2.0');
     expect(normalizeLongCatModelId(undefined)).toBe('LongCat-2.0');
     expect(normalizeModelId('LongCat-2.0-Preview')).toBe('LongCat-2.0');
-    // 摘表后老值靠 MODEL_MIGRATIONS 归一命中，不落 128k/16k 兜底
-    expect(getContextWindow('LongCat-2.0-Preview')).toBe(131_072);
-    expect(getModelMaxOutputTokens('LongCat-2.0-Preview')).toBe(32_768);
+    // 摘表后老值靠 MODEL_MIGRATIONS 归一命中 LongCat-2.0（models.dev 2026-12: 1M ctx / 128K out），不落 128k/16k 兜底
+    expect(getContextWindow('LongCat-2.0-Preview')).toBe(1_048_576);
+    expect(getModelMaxOutputTokens('LongCat-2.0-Preview')).toBe(131_072);
   });
 });
 

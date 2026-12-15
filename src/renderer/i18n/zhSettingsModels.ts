@@ -191,6 +191,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         temperature: '温度',
         temperaturePrecise: '精确',
         temperatureCreative: '创意',
+        temperatureUnsupportedHint: '此模型不支持设置温度。',
         temperatureDefaultOnlyHint: '当前模型只支持默认温度 1，运行时会自动使用该值。',
       },
       toast: {
