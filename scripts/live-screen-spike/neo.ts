@@ -6,7 +6,7 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
   const post = (route: string, body: unknown, signal = ctx.signal) => fetch(new URL(route, base), {
     method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream',
-      ...(process.env.NEO_API_TOKEN ? { Authorization: 'Bearer ' + process.env.NEO_API_TOKEN } : {}) },
+      ...(ctx.keys.neo ? { Authorization: 'Bearer ' + ctx.keys.neo } : {}) },
   });
   const response = await post('/api/run', {
     prompt: 'Use only computer_use within ' + ctx.targetApp + '. ' + JSON.stringify(goal),
@@ -20,6 +20,7 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
   let failed = false;
   let acted = false;
   let elements: unknown[] = [];
+  let observationAt: number | undefined;
   let buffer = '';
   try {
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -49,19 +50,19 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
           const args = data.arguments ?? data.input ?? {};
           if (args.operation !== 'observe' && args.operation !== 'list_roots') {
             calls.set(data.id, { start: at, action: args.mutation?.kind ?? goal.action,
-              target: args.mutation?.elementRef ?? args.mutation?.point ?? goal.target_description, elements, at: captured });
+              target: args.mutation?.elementRef ?? args.mutation?.point ?? goal.target_description, elements, at: acted ? (observationAt ?? captured) : captured });
           }
         } else if (event === 'tool_call_end') {
           const call = calls.get(data.toolCallId);
           if (call) {
             ctx.steps.push({ action: call.action, target: call.target, elements: call.elements,
-              frameCapturedAt: call.at, commandReadyAt: Math.max(ready, call.at), execStartAt: call.start, execEndAt: at });
+              frameCapturedAt: call.at, commandReadyAt: acted ? call.start : ready, execStartAt: call.start, execEndAt: at });
             calls.delete(data.toolCallId);
             failed ||= !data.success;
             acted = true;
           }
           const state = data.metadata?.computerUseStateV1;
-          if (state?.elements) { elements = state.elements; captured = at; }
+          if (state?.elements) { elements = state.elements; observationAt = at; }
         } else if (event === 'agent_complete') complete = true;
         else if (event === 'error' || event === 'agent_cancelled') failed = true;
       }

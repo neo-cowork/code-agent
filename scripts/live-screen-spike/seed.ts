@@ -1,7 +1,6 @@
-export function seedSession(endpoint = 'wss://openspeech.bytedance.com/api/v3/realtime') {
+export function seedSession(key: string | undefined, endpoint = 'wss://openspeech.bytedance.com/api/v3/realtime') {
   const url = new URL(endpoint);
   url.searchParams.set('model', 'Seed-Realtime-1.0');
-  const key = process.env.VOLC_SPEECH_API_KEY;
   return { url, key, headers: { 'X-Api-Key': key ?? '' }, interval: 500 };
 }
 

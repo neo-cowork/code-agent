@@ -1,9 +1,8 @@
 import { qwen } from './ledger';
 
-export function qwenSession(endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime') {
+export function qwenSession(key: string | undefined, endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime') {
   const url = new URL(endpoint);
   url.searchParams.set('model', 'qwen3.5-omni-flash-realtime');
-  const key = process.env.DASHSCOPE_API_KEY;
   return { url, key, headers: { Authorization: 'Bearer ' + key }, interval: 1000 };
 }
 

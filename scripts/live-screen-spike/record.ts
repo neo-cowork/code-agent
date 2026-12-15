@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import type { Frame } from './ear';
@@ -12,10 +12,12 @@ export type Step = {
   nextFrameAt?: number; screenSettledAt?: number;
 };
 
-export async function capture(signal: AbortSignal) {
-  const { stdout } = await promisify(execFile)('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', '-'],
-    { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, signal });
-  return stdout;
+export async function capture(signal: AbortSignal, dir: string) {
+  const file = join(dir, 'capture.jpg');
+  try {
+    await promisify(execFile)('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', file], { signal });
+    return readFileSync(file);
+  } finally { rmSync(file, { force: true }); }
 }
 
 export class Recorder {
@@ -28,7 +30,7 @@ export class Recorder {
   async start() {
     const sample = async () => {
       const start = Date.now();
-      const input = await this.source(this.signal);
+      const input = await this.source(this.signal, this.dir);
       const at = Date.now();
       const jpeg = await sharp(input).resize(854, 480, { fit: 'fill' }).jpeg().toBuffer();
       const small = sharp(jpeg).resize(214, 120);
@@ -44,7 +46,7 @@ export class Recorder {
       }
       this.latest = { at, jpeg };
       this.previous = pixels;
-      void sleep(200 - (Date.now() - start), undefined, { signal: this.signal })
+      void sleep(Math.max(1, 200 - (Date.now() - start)), undefined, { signal: this.signal })
         .then(sample).catch(error => { this.failure = error; });
     };
     await sample();

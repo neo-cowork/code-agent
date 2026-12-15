@@ -7,6 +7,7 @@ import { neo } from './neo';
 
 export interface Context {
   targetApp: string; signal: AbortSignal; ledger: Ledger; steps: Step[];
+  keys: { judge?: string; ark?: string; neo?: string };
   neo?: string; judge?: string; ark?: string;
   permit: (tool: string, app: unknown, force?: boolean, id?: string) => boolean;
   port?: CuaDriverPort; now?: () => number;
@@ -21,7 +22,7 @@ export function approval(policy: string, target: string, log: (row: object) => v
 }
 
 async function chat(ctx: Context, kind: 'ark' | 'judge', messages: object[]) {
-  const key = kind === 'judge' && ctx.judge ? process.env.JUDGE_API_KEY : process.env.ARK_API_KEY;
+  const key = kind === 'judge' && ctx.judge ? ctx.keys.judge : ctx.keys.ark;
   if (!key) throw Error('missing chat key');
   ctx.signal.throwIfAborted();
   const max = kind === 'ark' ? 1100 : 128;

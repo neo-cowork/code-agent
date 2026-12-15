@@ -44,6 +44,18 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
   const policy = o.approve ?? 'deny';
   if (!['allow-listed', 'deny'].includes(policy)) throw Error('invalid policy');
   const cells = plan(o);
+  // Snapshot before loading desktop modules, which can initialize the host config.
+  const keys = {
+    qwen: process.env.DASHSCOPE_API_KEY, seed: process.env.VOLC_SPEECH_API_KEY,
+    ark: process.env.ARK_API_KEY, judge: process.env.JUDGE_API_KEY, neo: process.env.NEO_API_TOKEN,
+  };
+  function encode(value: object) {
+    return JSON.stringify(value, (_, item) => {
+      if (typeof item !== 'string') return item;
+      for (const secret of Object.values(keys)) if (secret) item = item.replaceAll(secret, '[redacted]');
+      return item;
+    });
+  }
   const out = o.out ?? join(homedir(), 'work/out/live-screen-spike');
   const ledger = new Ledger(out, Number(o['cap-cny'] ?? 0), o['init-ledger']);
   const results: Result[] = [];
@@ -58,7 +70,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       const before = ledger.totals.combined;
       const dir = join(out, ledger.reserve(cell.id, bound.realtime + bound.chat));
       mkdirSync(dir, { mode: 0o700 });
-      const log = (event: object) => appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ at: Date.now(), ...event }) + '\n');
+      const log = (event: object) => appendFileSync(join(dir, 'events.jsonl'), encode({ at: Date.now(), ...event }) + '\n');
       const pcm = cell.audio(dir);
       if (!pcm.length || pcm.length % 2 || pcm.length / 32 >= cell.seconds * 1000) throw Error('invalid prompt PCM');
       const stop = new AbortController();
@@ -67,6 +79,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
       const recorder = new Recorder(dir, deps.source ?? capture, signal);
       let success = false;
+      const work = new AbortController();
       try {
         let frame;
         if (cell.probe) {
@@ -74,19 +87,22 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
           frame = () => ({ at: Date.now(), jpeg });
         } else if (cell.video) frame = await recorder.start();
         await listen({
-          ear: cell.ear, endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'], signal, pcm,
+          ear: cell.ear, key: keys[cell.ear], endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'], signal, pcm,
           playedMs: cell.playedMs, probe: !!cell.probe, frame, ledger, bound: bound.realtime, log,
           execute: async (goal, captured, ready) => {
             log({ goal, captured, ready });
             if (cell.executor) await execute({
-              targetApp: cell.targetApp, signal, ledger, steps: recorder.steps, port: deps.port, now: deps.now,
+              targetApp: cell.targetApp, keys, signal: AbortSignal.any([signal, work.signal]), ledger, steps: recorder.steps, port: deps.port, now: deps.now,
               permit: approval(policy, cell.targetApp, log), neo: o['neo-url'], ark: o['ark-url'], judge: o['judge-url'],
             }, cell.executor, goal, captured, ready);
           },
         });
         await recorder.settle();
+        signal.throwIfAborted();
         success = true;
       } catch (error) {
+        work.abort();
+        if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(() => undefined);
         const message = error instanceof Error ? error.message : '';
         const reason = signal.aborted ? 'timeout' :
           /^(PERMISSION_DENIED|stale_state|no dispatch|Neo incomplete|missing key|frame unconfirmed|target not open)$/.test(message)
@@ -100,8 +116,8 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       ledger.release();
       const result: Result = { id: cell.id, complete: true, success, elapsedMs: Date.now() - started,
         cost: ledger.totals.combined - before, steps: recorder.steps };
-      writeFileSync(join(dir, 'result.json'), JSON.stringify(result));
-      writeFileSync(join(dir, 'pending'), JSON.stringify(result));
+      writeFileSync(join(dir, 'result.json'), encode(result));
+      writeFileSync(join(dir, 'pending'), encode(result));
       renameSync(join(dir, 'pending'), marker);
       results.push(result);
     }

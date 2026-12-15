@@ -46,6 +46,7 @@ export class Ledger {
   private file: string;
   private lock: string;
   private pending = new Map<string, number>();
+  private failed = false;
   private id = '';
   private cell = '';
   readonly totals = { aliyun: 0, volc: 0, combined: 0 };
@@ -100,8 +101,11 @@ export class Ledger {
   }
 
   private write(row: Entry) {
+    if (this.failed) throw Error('ledger write failed');
+    this.failed = true;
     this.apply(row);
     appendFileSync(this.file, JSON.stringify({ ...row, at: Date.now(), totals: this.totals }) + '\n', { flush: true });
+    this.failed = false;
   }
 
   reserve(cell: string, cny: number) {

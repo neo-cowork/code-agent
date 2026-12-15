@@ -1,0 +1,332 @@
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { WebSocketServer } from 'ws';
+import sharp from 'sharp';
+import { batch } from '../../../scripts/live-screen-spike/run';
+import { plan } from '../../../scripts/live-screen-spike/plan';
+import { ark, estimate } from '../../../scripts/live-screen-spike/ledger';
+import type { CuaDriverPort } from '../../../src/host/mcp/cuaStateAdapter';
+
+const parent = process.env.SPIKE_TEST_OUT ?? tmpdir();
+mkdirSync(parent, { recursive: true });
+const root = mkdtempSync(join(parent, 'fake-'));
+const tasks = join(root, 'tasks.json');
+const dummy = 'offline-probe-value';
+const source = async () => sharp({ create: { width: 200, height: 100, channels: 3, background: 'red' } }).jpeg().toBuffer();
+const clicks: Record<string, unknown>[] = [];
+const port: CuaDriverPort = {
+  getGeneration: () => 'local',
+  async call(name, args) {
+    if (name === 'list_windows') return { success: true, structured: { windows: [{
+      pid: 42, window_id: 7, app_name: 'Notes', title: 'Test', is_on_screen: true, on_current_space: true,
+    }] } };
+    if (name === 'get_window_state') return {
+      success: true, structured: {
+        snapshot_id: 'snapshot', screenshot_width: 200, screenshot_height: 100,
+        elements: [{ element_index: 1, element_token: 'button', role: 'AXButton', label: 'Submit' }],
+      }, screenshot: { mimeType: 'image/jpeg', data: (await source()).toString('base64') },
+    };
+    if (name === 'click') clicks.push(args);
+    return { success: true, output: 'ok' };
+  },
+};
+
+let target = 'Submit';
+let probability = 0.9;
+let stall = false;
+let coordinateOnly = false;
+let gui = 0;
+let app = 'Notes';
+const approvals: string[][] = [];
+const requests: string[] = [];
+const server = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  requests.push(req.url!);
+  if (req.url === '/api/run') {
+    expect(body.prompt).toContain('computer_use');
+    res.setHeader('Content-Type', 'text/event-stream');
+    const emit = (type: string, data: object) => res.write('event: ' + type + '\r\ndata: ' + JSON.stringify({ sessionId: 's', ...data }) + '\r\n\r\n');
+    emit('task_start', { runId: 'r' });
+    emit('tool_call_end', { metadata: { computerUseStateV1: { elements: [{ label: 'Submit' }] } } });
+    emit('tool_call_start', { id: 't', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'click', elementRef: 'e1' } } });
+    emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: { name: app } } });
+    setTimeout(() => {
+      emit('tool_call_end', { toolCallId: 't', success: true });
+      emit('agent_complete', {});
+      res.end();
+    }, 35);
+  } else if (req.url === '/api/agent/permission-response') {
+    approvals.push(body);
+    res.end('{"success":true}');
+  } else {
+    expect(body.tools).toBeUndefined();
+    expect(body.model).toBe('doubao-seed-2-0-lite-260428');
+    expect(req.headers.authorization === 'Bearer ' + dummy).toBe(true);
+    const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : gui++ ? 'DONE' :
+      '<seed:tool_call><function name="click"><parameter name="point" string="true"><point>500 500</point></parameter></function></seed:tool_call>';
+    res.end(JSON.stringify({ usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [{ message: { content } }] }));
+  }
+});
+const ws = new WebSocketServer({ server });
+const sessions: { ear: string; images: Buffer[]; bytes: number; start: number; end: number; stamps: number[] }[] = [];
+ws.on('connection', (socket, req) => {
+  const url = new URL(req.url!, 'http://127.0.0.1');
+  const ear = url.pathname.slice(1);
+  const seed = ear === 'seed';
+  expect(url.searchParams.get('model')).toBe(seed ? 'Seed-Realtime-1.0' : 'qwen3.5-omni-flash-realtime');
+  expect(seed ? req.headers['x-api-key'] === dummy : req.headers.authorization === 'Bearer ' + dummy).toBe(true);
+  const item = { ear, images: [] as Buffer[], bytes: 0, start: Date.now(), end: 0, stamps: [] as number[] };
+  sessions.push(item);
+  const send = (type: string, payload: object = {}) => socket.send(JSON.stringify({ type, ...payload }));
+  socket.on('message', data => {
+    const e = JSON.parse(data.toString());
+    if (e.type === 'session.update') {
+      expect(e.session.tools).toHaveLength(1);
+      expect(e.session.tools[0].name).toBe('dispatch_action');
+      expect(Object.keys(e.session.tools[0].parameters.properties)).toEqual(['action', 'target_description']);
+      send('session.updated');
+    }
+    if (e.type === 'input_audio_buffer.append') item.bytes += Buffer.from(e.audio, 'base64').length;
+    if (e.type === 'input_image_buffer.append') {
+      item.images.push(Buffer.from(e.image, 'base64'));
+      item.stamps.push(Date.now());
+      send('input_image_buffer.appended');
+    }
+    if (e.type === 'response.create' && !stall) {
+      item.end = Date.now();
+      const call = (extra: object) => send('response.function_call_arguments.done', {
+        name: 'dispatch_action', arguments: JSON.stringify({ action: 'click', target_description: target, ...extra }),
+      });
+      for (const field of ['x', 'y', 'point', 'coordinates']) call({ [field]: 11 });
+      if (!coordinateOnly) call({});
+      send('response.done', { response: { usage: { input_tokens: 410, output_tokens: 20,
+        input_tokens_details: { audio_tokens: 5, image_tokens: item.images.length ? 405 : 0 }, output_tokens_details: { audio_tokens: 10 } } } });
+    }
+  });
+});
+
+let flags: string[];
+let out: string;
+let base: string;
+const ready = ['--init-ledger', '--cap-cny', '50'];
+const allow = ['--approve', 'allow-listed'];
+function manifest(count: number) {
+  const file = join(root, 'manifest' + count + '.json');
+  const rows = Array.from({ length: count }, (_, i) => {
+    const pcm = count === 2 ? resolve('tests/eval/voice/fixtures/audio', i ? 'fragA2.pcm' : 'fullB.pcm') : join(root, 'short.pcm');
+    const content = readFileSync(pcm);
+    return { sessionId: 's' + i, text: 'test', playedMs: 75, durationMs: content.length / 32,
+      byteLength: content.length, sha256: createHash('sha256').update(content).digest('hex'), pcm };
+  });
+  writeFileSync(file, JSON.stringify({ format: { sampleRate: 16000, channels: 1, encoding: 's16le' }, rows }));
+  return file;
+}
+
+beforeAll(async () => {
+  for (const key of ['DASHSCOPE_API_KEY', 'VOLC_SPEECH_API_KEY', 'ARK_API_KEY', 'JUDGE_API_KEY', 'NEO_API_TOKEN']) vi.stubEnv(key, dummy);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('address');
+  base = 'http://127.0.0.1:' + address.port;
+  const socket = base.replace('http:', 'ws:');
+  flags = ['--qwen-url', socket + '/qwen', '--seed-url', socket + '/seed',
+    '--neo-url', base, '--ark-url', base + '/ark', '--judge-url', base + '/judge'];
+  console.log('local only', flags.join(' '));
+  const pcm = readFileSync('tests/eval/voice/fixtures/audio/fullB.pcm');
+  writeFileSync(join(root, 'short.pcm'), pcm.subarray(0, 3200));
+  writeFileSync(tasks, JSON.stringify(['open', 'form', 'find', 'draft', 'switch'].map(id => ({
+    id, targetApp: 'Notes', text: 'click submit', pcm: id === 'find' ? resolve('tests/eval/voice/fixtures/audio/fullB.pcm') : 'short.pcm',
+  }))));
+});
+beforeEach(() => {
+  out = mkdtempSync(join(root, 'run-'));
+  sessions.length = requests.length = clicks.length = approvals.length = gui = 0;
+  target = 'Submit';
+  probability = 0.9;
+  stall = false;
+  coordinateOnly = false;
+  app = 'Notes';
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  ws.close();
+  server.close();
+});
+
+const run = (args: string[], now?: () => number) => batch([...flags, '--out', out, '--tasks', tasks, ...args], { source, port, now });
+const one = (name: string) => ['--cell', name, ...ready];
+const journal = () => readFileSync(join(out, 'ledger.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+const events = () => readFileSync(join(out, journal()[1].id, 'events.jsonl'), 'utf8');
+
+it('cap stops default and spent plus estimate before opening a socket', async () => {
+  const cell = ['--cell', 'seed:neo:form:1'];
+  await expect(run([...cell, '--init-ledger'])).rejects.toThrow('cap exceeded');
+  expect(sessions).toHaveLength(0);
+  await run([...cell, ...allow, '--cap-cny', '0.8']);
+  await expect(run(['--cell', 'seed:neo:form:2', '--cap-cny', '0.8'])).rejects.toThrow('cap exceeded');
+  expect(sessions).toHaveLength(1);
+  expect(estimate('seed', 120, true).realtime).toBe(0.8);
+  expect(ark(32768, 10)).toBeCloseTo(0.0196968, 7);
+  expect(ark(32769, 10)).toBeCloseTo(0.0295461, 7);
+  expect(ark(131073, 10)).toBeCloseTo(0.2360394, 7);
+});
+
+it('corrupt ledger never dials, including with init', async () => {
+  const args = one('qwen:neo:form:1');
+  await expect(run(args.slice(0, 2).concat('--cap-cny', '50'))).rejects.toThrow('ledger');
+  const file = join(out, 'ledger.jsonl');
+  for (const data of ['{"version":1}\nbroken\n', '{"version":1}\n{}\n', '']) {
+    writeFileSync(file, data);
+    await expect(run(args)).rejects.toThrow('ledger');
+  }
+  writeFileSync(file, '{"version":1}\n');
+  chmodSync(file, 0);
+  await expect(run(args)).rejects.toThrow('ledger');
+  chmodSync(file, 0o600);
+  expect(sessions).toHaveLength(0);
+});
+
+it.each(['qwen', 'seed'])('%s continuous frames and raw SSE timing', async ear => {
+  const [result] = await run([...one(ear + ':neo:find:1'), ...allow]);
+  expect(result.success).toBe(true);
+  const { stamps, images, bytes } = sessions[0];
+  expect(bytes).toBe(40496);
+  expect(images.length).toBeGreaterThanOrEqual(ear === 'seed' ? 3 : 2);
+  expect(stamps[1] - stamps[0]).toBeGreaterThanOrEqual(ear === 'seed' ? 480 : 980);
+  for (const image of images) expect(await sharp(image).metadata()).toMatchObject({ width: 854, height: 480, format: 'jpeg' });
+  expect(approvals).toEqual([['p', 'allow', 's']]);
+  const step = result.steps[0];
+  const times = [step.frameCapturedAt, step.commandReadyAt, step.execStartAt, step.execEndAt, step.nextFrameAt!, step.screenSettledAt!];
+  expect(times.every(Number.isFinite)).toBe(true);
+  expect(times).toEqual([...times].sort((a, b) => a - b));
+  const frames = readdirSync(join(out, journal()[1].id)).filter(f => f.endsWith('.jpg'));
+  expect(frames.length).toBeGreaterThanOrEqual(6);
+  console.log('record', JSON.stringify(result), 'frames', frames.length, 'vendor frames', images.length);
+  const bill = journal()[2];
+  if (ear === 'qwen') expect(bill.cny).toBeCloseTo(0.0027415, 8);
+  expect(bill.vendor).toBe(ear === 'qwen' ? 'aliyun' : 'volc');
+});
+
+it('coordinate guard rejects all four fields before execution', async () => {
+  coordinateOnly = true;
+  expect((await run(one('seed:neo:open:1')))[0].success).toBe(false);
+  expect(requests).toEqual([]);
+  expect(events().match(/coordinate-bearing/g)).toHaveLength(4);
+});
+
+it('permit denial blocks GUI driver input', async () => {
+  const [result] = await run(one('qwen:seed-gui:form:1'));
+  expect(clicks).toEqual([]);
+  expect(result.success).toBe(false);
+  expect(events()).toContain('PERMISSION_DENIED');
+  expect(events()).toContain('"allow":false');
+}, 90000);
+
+it('GUI clicks a screenshot-bound point and invoices both requests', async () => {
+  const [result] = await run([...one('qwen:seed-gui:form:1'), ...allow]);
+  expect(clicks).toMatchObject([{ x: 100, y: 50 }]);
+  expect(result.steps[0].target).toMatchObject({ screenshotId: expect.stringMatching(/^shot_/) });
+  expect(result.success).toBe(true);
+  expect(journal().filter(r => r.service === 'ark')).toHaveLength(2);
+  console.log('bills', JSON.stringify(journal().filter(r => r.kind === 'call')));
+});
+
+it('expired adapter state returns stale_state through handler.execute', async () => {
+  let time = Date.now();
+  const [result] = await run([...one('qwen:resolve:form:1'), ...allow], () => {
+    const n = time;
+    time += 120001;
+    return n;
+  });
+  expect(result.success).toBe(false);
+  expect(events()).toContain('stale_state');
+  expect(clicks).toEqual([]);
+});
+
+it.each(['text', 'judge', 'unsure'])('resolve %s never emits a point', async tier => {
+  if (tier !== 'text') target = 'something';
+  if (tier === 'unsure') probability = 0.39;
+  const [result] = await run([...one('qwen:resolve:form:1'), ...allow]);
+  expect(result.success).toBe(true);
+  expect(requests.includes('/judge')).toBe(tier !== 'text');
+  expect(requests.includes('/api/run')).toBe(tier === 'unsure');
+  expect(journal().some(r => r.service === 'judge')).toBe(tier !== 'text');
+  expect(result.steps[0].target).toBe('e1');
+  expect(clicks.length).toBe(tier === 'unsure' ? 0 : 1);
+  for (const click of clicks) {
+    expect(click.element_token).toBe('button');
+    expect(click).not.toHaveProperty('x');
+    expect(click).not.toHaveProperty('y');
+  }
+});
+
+it('denies another app over SSE', async () => {
+  app = 'Other';
+  expect((await run([...one('seed:neo:form:2'), ...allow]))[0].success).toBe(false);
+  expect(approvals).toEqual([['p', 'deny', 's']]);
+});
+
+it('plans 40+10 at 120 seconds and runs 8 bounded controls', async () => {
+  const cells = plan({});
+  expect(new Set(cells.map(c => c.id)).size).toBe(50);
+  expect(cells.filter(c => c.executor === 'resolve')).toHaveLength(10);
+  expect(cells.every(c => c.seconds === 120)).toBe(true);
+  const recordings = manifest(4);
+  expect(() => plan({ calls: '8', recordings, 'max-call-s': '91' })).toThrow();
+  const results = await run([...ready, '--recordings', recordings, '--calls', '8', '--max-call-s', '90']);
+  expect(results).toHaveLength(8);
+  expect(results.every(r => r.success && r.elapsedMs <= 90000)).toBe(true);
+  expect(sessions.filter(s => s.ear === 'seed')).toHaveLength(4);
+  expect(sessions.every(s => s.images.length > 0)).toBe(true);
+});
+
+it('kills a running CLI replay then resumes only incomplete rows with real pacing', async () => {
+  const args = [...flags, '--out', out, ...ready, '--audio-replay', manifest(2)];
+  const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/live-screen-spike/index.ts', ...args], { stdio: 'ignore' });
+  try {
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), { timeout: 12000 });
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+  }
+  const results = await batch(args);
+  expect(results.every(r => r.success)).toBe(true);
+  expect(results.length).toBe(4);
+  expect(sessions).toHaveLength(5);
+  expect(sessions.every(s => !s.images.length)).toBe(true);
+  for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 + 60);
+  console.log('killed/resumed replay', JSON.stringify(sessions));
+}, 30000);
+
+it.each(['qwen', 'seed'])('probes %s without exposing credentials', async ear => {
+  const [result] = await run([...ready, '--self-check', ear]);
+  expect(result.success).toBe(true);
+  expect(JSON.stringify(journal()) + events()).not.toContain(dummy);
+});
+
+it('cuts stalled control sockets at the configured deadline', async () => {
+  stall = true;
+  const results = await run([...ready, '--recordings', manifest(4), '--calls', '8', '--max-call-s', '0.4']);
+  expect(results.every(r => !r.success && r.elapsedMs < 1200)).toBe(true);
+  expect(events()).toContain('timeout');
+  expect(journal().filter(r => r.kind === 'call')).toHaveLength(8);
+});
+
+it('summarizes ten Neo cells and skips all completed records', async () => {
+  const args = [...ready, ...allow, '--ear', 'qwen', '--executor', 'neo'];
+  const results = await run(args);
+  expect(results).toHaveLength(10);
+  expect(results.every(r => r.success && r.steps[0].screenSettledAt)).toBe(true);
+  expect(await run(args)).toEqual(results);
+  expect(sessions).toHaveLength(10);
+});

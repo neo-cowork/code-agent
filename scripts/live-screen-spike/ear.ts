@@ -26,13 +26,13 @@ function dispatch(raw: string): Command | undefined {
 }
 
 export async function listen(options: {
-  ear: Ear; endpoint?: string; signal: AbortSignal; pcm: Buffer; playedMs: number;
+  ear: Ear; key?: string; endpoint?: string; signal: AbortSignal; pcm: Buffer; playedMs: number;
   frame?: () => Frame; probe: boolean; ledger: Ledger; bound: number;
   log: (event: object) => void;
   execute: (command: Command, captured: number, ready: number) => Promise<void>;
 }) {
   const { ear, endpoint, signal, pcm, frame, probe, ledger, log } = options;
-  const config = ear === 'seed' ? seedSession(endpoint) : qwenSession(endpoint);
+  const config = ear === 'seed' ? seedSession(options.key, endpoint) : qwenSession(options.key, endpoint);
   const status = { keyPresent: config.key ? 'yes' : 'no', sessionAccepted: false, frameAccepted: false, functionReceived: false };
   const start = Date.now();
   let usage: ReturnType<typeof tokenCost>;
@@ -44,16 +44,17 @@ export async function listen(options: {
     if (!config.key) throw Error('missing key');
     signal.throwIfAborted();
     const socket = ws = new WebSocket(config.url, { headers: config.headers });
+    let execution: Promise<void> | undefined;
     await new Promise<void>((ok, fail) => {
       let sentAt = 0;
-      let execution: Promise<void> | undefined;
+      let done = false;
       let committed = false;
       const send = (type: string, data: object = {}) => {
         pacing.throwIfAborted();
         socket.send(JSON.stringify({ type, ...data }));
       };
       const image = () => {
-        if (!frame) return;
+        if (!frame || socket.readyState !== WebSocket.OPEN) return;
         const latest = frame();
         sentAt = latest.at;
         send('input_image_buffer.append', { image: latest.jpeg.toString('base64') });
@@ -68,15 +69,15 @@ export async function listen(options: {
             image();
             timer = setInterval(() => { try { image(); } catch (error) { fail(error); } }, config.interval);
           }
-          await sleep(epoch + (offset + chunk.length) / 32 - performance.now(), undefined, { signal: pacing });
+          await sleep(Math.max(1, epoch + (offset + chunk.length) / 32 - performance.now()), undefined, { signal: pacing });
         }
         committed = true;
         send('input_audio_buffer.commit');
         send('response.create');
       };
       pacing.addEventListener('abort', () => fail(Error('timeout')), { once: true });
-      socket.on('error', () => fail(Error('socket error')));
-      socket.on('close', () => fail(Error('socket closed')));
+      socket.on('error', () => { if (!done) fail(Error('socket error')); });
+      socket.on('close', () => { if (!done) fail(Error('socket closed')); });
       socket.on('open', () => {
         try {
           send('session.update', { session: {
@@ -88,6 +89,7 @@ export async function listen(options: {
         } catch (error) { fail(error); }
       });
       socket.on('message', bytes => {
+        if (done || pacing.aborted) return;
         try {
           const event = JSON.parse(bytes.toString());
           switch (event.type) {
@@ -113,6 +115,7 @@ export async function listen(options: {
               usage = tokenCost(event.response?.usage ?? {});
               if (sentAt && usage && event.response.usage.input_tokens_details.image_tokens > 0) status.frameAccepted = true;
               if (!execution) { fail(Error('no dispatch')); break; }
+              done = true;
               void execution.then(() => ok(), fail);
               break;
           }
