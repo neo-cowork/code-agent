@@ -10,7 +10,6 @@ import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import type { RmCommandTargets } from '@shared/rmCommandTargets';
 import { isDeleteShellCommand, parseRmTargets } from '@shared/rmCommandTargets';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
-import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
 
 function fileTarget(request: PermissionRequest): string | undefined {
@@ -187,20 +186,6 @@ function isGenericCommandRequest(request: PermissionRequest): boolean {
     // App-specific consent keeps its existing force-confirm command warning.
     && !request.details.targetApp?.name
     && !request.details.command;
-}
-
-// 只收确定只读的工具；WebFetch 能发 POST、命令和写入类都不在内，认不出的也不在内。
-const TASK_SCOPED_READ_TOOLS = new Set([
-  'read', 'readfile', 'readdocument', 'readpdf', 'readdocx', 'readxlsx', 'glob', 'grep', 'listdirectory', 'websearch',
-]);
-
-/** 点一次「允许」在本次任务内都有效的读取 / 查询。 */
-export function isTaskScopedRead(request: PermissionRequest, t: Translations): boolean {
-  const { connectorAccess, localConnector } = request.details;
-  if (connectorAccess) return connectorAccess.access === 'read';
-  if (localConnector) return localConnector.action === 'read';
-  return TASK_SCOPED_READ_TOOLS.has(request.tool.trim().toLowerCase().replace(/[-_\s]/gu, ''))
-    || resolveReadObjectLabel({ toolName: request.tool, labels: t.receiptPresentation.humanToolLabels }) !== undefined;
 }
 
 const MAX_OBJECT_PREVIEW_CHARS = 60;

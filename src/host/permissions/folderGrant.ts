@@ -1,0 +1,49 @@
+// 关在沙盒里的普通命令直接跑、不问；要联网的在每个文件夹问一次，可以「始终允许」。
+// 存到工作文件夹之外也按文件夹记。删除和往外发不在承诺里，仍逐次问；
+// 命令想写到文件夹外，走原有的沙盒扩权卡。
+import path from 'node:path';
+import { resolveOsSandboxDecision, type OsSandboxPermissionMode } from '../sandbox/osSandboxPolicy';
+import { isForbiddenWriteNameUnderRoot } from '../sandbox/sensitivePaths';
+import { containWriteFenceWorkspaceRoot, isOsWriteFenceAvailable } from '../sandbox/writeFence';
+import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { isPathWithinRoot } from '../runtime/workspaceScope';
+import { parseShellCommand } from '../security/commandParse';
+import { allowOnlyOnce, programName, withoutHeredocBody } from '../security/commandReach';
+import { classifyCommand, splitCompoundCommand, validateCommand } from '../security/commandSafety';
+
+// 用登录凭据操作远端的命令行：沙盒管不到远端后果，不并进文件夹授权（仍可按命令前缀记住）。
+const REMOTE_CLIS = new Set(['ssh', 'gh', 'glab', 'aws', 'gcloud', 'az', 'kubectl', 'vercel', 'wrangler', 'netlify', 'kill', 'killall', 'pkill']);
+
+/** 这条命令的影响出不了工作文件夹（删除、外发、高危、进不了沙盒的除外）时，返回文件夹；否则 undefined（照常逐次问）。 */
+export function commandFolder(command: unknown, input: {
+  workingDirectory: string;
+  workspaceRoot: string | undefined;
+  permissionMode: OsSandboxPermissionMode;
+}): string | undefined {
+  if (typeof command !== 'string' || !command.trim() || allowOnlyOnce(command)) return undefined;
+  const root = containWriteFenceWorkspaceRoot(input.workspaceRoot ?? input.workingDirectory);
+  if (!root || !isPathWithinRoot(resolveCanonicalRunPath(input.workingDirectory), root)) return undefined;
+  if (!resolveOsSandboxDecision({
+    command, permissionMode: input.permissionMode, unattended: false, writeFence: false,
+    evalRealRoot: false, multiRoot: false, sandboxAvailable: isOsWriteFenceAvailable(),
+  }).sandboxed) return undefined;
+  const shell = withoutHeredocBody(command);
+  const segments = splitCompoundCommand(shell);
+  if (!segments?.length) return undefined;
+  if (parseShellCommand(shell).executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
+    || (programName(program) === 'git' && (args.includes('remote') || args.includes('config'))))) return undefined;
+  if (segments.some((segment) => classifyCommand(segment) === 'delegated')) return undefined;
+  return ['high', 'critical'].includes(validateCommand(shell).riskLevel) ? undefined : root;
+}
+
+/** 存到工作文件夹之外时，可以长期允许的目标文件夹。主目录本身、数据目录和钩子/凭据类文件名不给。 */
+export function saveFolder(filePath: unknown, workingDirectory: string): string | undefined {
+  if (typeof filePath !== 'string' || !filePath) return undefined;
+  try {
+    const target = resolveCanonicalRunPath(path.resolve(workingDirectory, filePath));
+    const folder = containWriteFenceWorkspaceRoot(path.dirname(target));
+    return folder && !isForbiddenWriteNameUnderRoot(target, folder) ? folder : undefined;
+  } catch {
+    return undefined;
+  }
+}

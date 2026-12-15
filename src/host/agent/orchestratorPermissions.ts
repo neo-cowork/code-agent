@@ -47,7 +47,7 @@ import { buildApprovalNotification } from '../services/infra/approvalNotificatio
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
 // 通知链测试（parkedApprovalBannerClickRoute）装载顺序错乱。
-import { recordHumanGrant } from '../permissions/humanGrantPolicy';
+import { canAlwaysAllow, recordHumanGrant } from '../permissions/humanGrantPolicy';
 const logger = createLogger('AgentOrchestrator');
 
 /** 交互审批只提醒、不裁决；运行取消/会话切换负责最终清理。 */
@@ -233,7 +233,7 @@ export class OrchestratorPermissionIsland {
       logger.warn('Answered approval notification retract failed', err);
     }
     pending.resolve(response, undefined, updatedArgs);
-    if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session') {
+    if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session' || response === 'allow_standing') {
       this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
     }
     return 'delivered';
@@ -560,6 +560,10 @@ export class OrchestratorPermissionIsland {
       ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
       ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
+
+    // details 里混着模型参数：同名键一律由 host 覆盖，防自报。
+    delete fullRequest.details.alwaysAllow;
+    if (canAlwaysAllow(fullRequest)) fullRequest.details.alwaysAllow = true;
 
     // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
     // 「Approval request raised」日志。fullRequest 是本方法新建的副本，在这里摘掉 origin，

@@ -146,6 +146,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // Per-call write-fence obligation. Leak-omitting this lets bash recompute and
     // skip the cage after classifier skip-confirm.
     requiresOsWriteFence: input.legacyCtx.requiresOsWriteFence,
+    requiresOsSandbox: input.legacyCtx.requiresOsSandbox,
     writeFenceWorkspaceRoot: input.legacyCtx.writeFenceWorkspaceRoot,
     deniedReadRoots: input.legacyCtx.deniedReadRoots,
     // 漏搬 = bash 扩权检查拿不到绑定实例，按未核验硬拒（不弹卡）。

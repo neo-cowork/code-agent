@@ -321,15 +321,43 @@ suite('seatbelt wrapCommand 真实隔离', () => {
     expect(r.stdout.trim()).toBe('a-b-c');
   });
 
+  it.each([
+    [`node -e 'console.log(1 != 2, "it is $HOME!")'`, 'true it is $HOME!'],
+    [`sh -c 'printf "%s\\n" "a!b"' && [ ! -f 'nope' ] && echo "done"`, 'a!b\ndone'],
+  ])('含单引号和感叹号的命令原样进沙盒：%s', async (source, expected) => {
+    const { command, cleanup } = wrapCommandForSandbox(source, { workingDirectory: projectDir, allowNetwork: false });
+    const r = await run(command, projectDir);
+    cleanup();
+    expect(r.stdout.trim(), r.stderr).toBe(expected);
+  });
+
+  // 没问过用户的命令用严沙盒：只锁写不够，还要防它开 App、改系统设置、动别的进程、写沙盒外才生效的设置。
+  it('confined：碰不到工作文件夹以外的东西，文件夹里的活照常', async () => {
+    const dir = fs.mkdtempSync(path.join(projectDir, 'confined (1).x-'));
+    const go = async (command: string, confined = true) => {
+      const wrapped = wrapCommandForSandbox(command, { workingDirectory: dir, readWriteRoots: [dir], allowNetwork: false, confined });
+      const result = await run(wrapped.command, dir);
+      wrapped.cleanup();
+      return result;
+    };
+    expect((await go(`kill -0 ${process.pid}`, false)).code).toBe(0);
+    for (const command of [
+      `kill -0 ${process.pid}`,
+      'open -g -b com.example.neo-not-installed', 'defaults write com.example.neo-confined-probe x 1',
+      'mkdir .git', 'mkdir -p sub/.GIT', 'mkdir g && mv g .git', 'mkdir .code-agent', 'echo x > .npmrc', 'mkdir .claude',
+    ]) expect((await go(command)).code, command).not.toBe(0);
+    expect(fs.readdirSync(dir).sort()).toEqual(['g', 'sub']);
+    const work = await go('sleep 5 & kill $! && echo x > .gitignore && mkdir -p out && node -e "require(\'fs\').writeFileSync(\'out/a.txt\',\'ok\')" && cat out/a.txt');
+    expect(work.code, work.stderr).toBe(0);
+    expect(work.stdout).toContain('ok');
+  }, 60_000);
+
   it('省略 allowNetwork 时默认断网（锁死 fail-closed 默认，防回退 ?? true）', () => {
     const { command, cleanup } = wrapCommandForSandbox('echo default-net', {
       workingDirectory: projectDir,
     });
     try {
-      const profilePath = /-f\s+(\S+)/.exec(command)?.[1];
-      expect(profilePath).toBeTruthy();
-      const profile = fs.readFileSync(profilePath!.replace(/['"]/g, ''), 'utf-8');
-      expect(profile).toContain('(deny network*)');
+      expect(command).toContain('(deny network*)');
     } finally {
       cleanup?.();
     }

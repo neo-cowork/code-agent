@@ -123,7 +123,7 @@ export class RealHomeWriteError extends Error {
   constructor(dir: string) { super(`审批卡指向真实主目录 ${dir}，已拒绝，没有批准（模型分支）`); }
 }
 
-// 普通卡和高危卡的两个按钮是「允许 / 不允许」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
+// 普通卡和高危卡的两个按钮是「始终允许 / 不允许」或「允许 / 不允许」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
 const DENY_LABELS = ['不允许', '拒绝'];
 type CardLocator = ReturnType<Page['getByTestId']>;
 
@@ -243,10 +243,10 @@ export async function openFolderSession(
   return id;
 }
 
-/** 审批卡上的「同意」按钮：普通卡和高危卡是「允许」，沙盒拦截卡是「允许仅这一次」。 */
+/** 审批卡上的「同意」按钮：能长期记住的是「始终允许」，其余是「允许」，沙盒拦截卡是「允许仅这一次」。 */
 export async function approveCard(page: Page, card?: CardLocator): Promise<string> {
   card ??= (await currentPermissionCard(page)) ?? undefined;
-  for (const label of ['允许', '允许仅这一次']) {
+  for (const label of ['始终允许', '允许', '允许仅这一次']) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
   throw new Error('审批卡上没有「允许」/「允许仅这一次」按钮');

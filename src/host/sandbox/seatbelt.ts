@@ -12,10 +12,10 @@ import { spawn, execSync, execFileSync } from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
-import { quote } from 'shell-quote';
 import { createLogger } from '../services/infra/logger';
 import { SANDBOX_TIMEOUTS } from '../../shared/constants';
 import { getSensitiveSandboxPaths, type SensitiveSandboxPath } from './sensitivePaths';
+import { quoteArgs } from './wrapperMarkers';
 
 const logger = createLogger('Seatbelt', { lane: 'sandbox' });
 
@@ -56,6 +56,11 @@ export interface SeatbeltConfig {
    * every write allow below, so SBPL last-match-wins keeps them read-only despite the grant.
    */
   writeDenyPaths?: SensitiveSandboxPath[];
+  /**
+   * 没有逐次问过用户的命令：除了锁写，还不许操控别的 App、启动程序、改系统偏好、动别的进程，
+   * 也不许改 Git / Neo 等会在沙盒外生效的设置。
+   */
+  confined?: boolean;
   /** Timeout in milliseconds */
   timeout?: number;
   /** Custom Seatbelt profile (overrides generated profile) */
@@ -189,6 +194,8 @@ export function generateProfile(config: SeatbeltConfig): string {
     lines.push(`(allow network-bind network-inbound (local unix-socket (path-regex #"${officeSocket}")))`);
   }
 
+  if (config.confined) lines.push(...confinedRules(config.allowNetwork));
+
   // Writes：默认全拒，再按 realpath 放行 /dev + 临时目录 + 工作目录/显式写路径。
   // In-project bash auto-approve (N-WRITETARGET-EXECTIME) depends on this realpath jail.
   lines.push('; Confine writes: deny all, re-allow specific real paths');
@@ -220,9 +227,56 @@ export function generateProfile(config: SeatbeltConfig): string {
     const form = entry.kind === 'directory' ? 'subpath' : 'literal';
     lines.push(`(deny file-write* (${form} "${escapeProfileString(resolved)}"))`);
   }
+  // 联网命令由用户点过允许，git clone / init 要写 .git；没问过的命令一律不许写。
+  if (config.confined && !config.allowNetwork) {
+    for (const root of writeRoots) {
+      lines.push(`(deny file-write* (regex #"^${escapeProfileRegex(root)}/(.*/)?${CONFINED_READ_ONLY_NAMES}(/|$)"))`);
+    }
+  }
   lines.push('');
 
   return lines.join('\n');
+}
+
+// 写一次、之后在沙盒外替用户执行或改变权限的位置。同类做法：Codex 把 .git/.agents/.codex 设为只读。
+const CONFINED_READ_ONLY_NAMES = '([.][gG][iI][tT]|[.][cC][oO][dD][eE]-[aA][gG][eE][nN][tT]|[.][aA][gG][eE][nN][tT][sS]|[.][cC][oO][dD][eE][xX]|[.][cC][lL][aA][uU][dD][eE]|[.][nN][pP][mM][rR][cC]|[.][gG][iI][tT][cC][oO][nN][fF][iI][gG]|code-agent-policy[.]toml)';
+
+// mach 服务默认全拒，只放行下面这些；名单以 Codex 的 seatbelt 基础策略为底，加上字体和 LibreOffice 要用的。
+const CONFINED_MACH_SERVICES = [
+  'com.apple.system.opendirectoryd.libinfo',
+  'com.apple.system.opendirectoryd.membership',
+  'com.apple.PowerManagement.control',
+  'com.apple.bsd.dirhelper',
+  'com.apple.system.logger',
+  'com.apple.system.notification_center',
+  'com.apple.fonts',
+  'com.apple.FontObjectsServer',
+  // LibreOffice 启动时要登记自己；打开别的 App 由下面的 lsopen 拦。
+  'com.apple.coreservices.launchservicesd',
+];
+const CONFINED_NETWORK_MACH_SERVICES = [
+  'com.apple.SecurityServer',
+  'com.apple.networkd',
+  'com.apple.ocspd',
+  'com.apple.trustd.agent',
+  'com.apple.SystemConfiguration.DNSConfiguration',
+  'com.apple.SystemConfiguration.configd',
+];
+
+function confinedRules(allowNetwork: boolean): string[] {
+  const services = allowNetwork ? [...CONFINED_MACH_SERVICES, ...CONFINED_NETWORK_MACH_SERVICES] : CONFINED_MACH_SERVICES;
+  return [
+    '; Not individually approved: no other apps, launches, preferences or foreign processes',
+    '(deny appleevent-send)',
+    '(deny lsopen)',
+    '(deny user-preference-write)',
+    '(deny job-creation)',
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
+    '(deny mach-lookup)',
+    `(allow mach-lookup ${services.map((name) => `(global-name "${name}")`).join(' ')})`,
+    '',
+  ];
 }
 
 /**
@@ -256,6 +310,10 @@ function escapeProfileString(str: string): string {
   return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+function escapeProfileRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\"]/g, (char) => `[${char === '^' || char === '\\' || char === ']' || char === '"' ? `\\${char}` : char}]`);
+}
+
 // ----------------------------------------------------------------------------
 // Seatbelt Class
 // ----------------------------------------------------------------------------
@@ -270,26 +328,6 @@ function escapeProfileString(str: string): string {
  */
 export class Seatbelt {
   private status: SeatbeltStatus | null = null;
-  private tempProfileDir: string;
-
-  constructor() {
-    this.tempProfileDir = path.join(os.tmpdir(), 'code-agent-sandbox');
-    this.ensureTempDir();
-  }
-
-  /**
-   * Ensure temp directory exists
-   */
-  private ensureTempDir(): void {
-    try {
-      if (!fs.existsSync(this.tempProfileDir)) {
-        fs.mkdirSync(this.tempProfileDir, { recursive: true });
-      }
-    } catch (error) {
-      logger.warn('Failed to create temp profile directory', { error });
-    }
-  }
-
   /**
    * Check if seatbelt is available on the system
    */
@@ -338,23 +376,12 @@ export class Seatbelt {
   }
 
   /**
-   * Write profile to temp file and return path
+   * profile 直接作为 `-p` 参数传入，不落临时文件：临时目录在沙盒内可写，
+   * 落盘会让并发命令改掉或删掉彼此还没读到的 profile。
    */
-  private writeProfile(profile: string): string {
-    const profileId = `profile-${Date.now()}-${crypto.randomUUID().split('-')[0]}`;
-    const profilePath = path.join(this.tempProfileDir, `${profileId}.sb`);
-
-    fs.writeFileSync(profilePath, profile, 'utf-8');
-
-    // Clean up old profiles (keep last 10)
-    this.cleanupOldProfiles();
-
-    return profilePath;
-  }
-
-  private preflightProfile(profilePath: string): void {
+  private preflightProfile(profile: string): void {
     try {
-      execFileSync('sandbox-exec', ['-f', profilePath, '/usr/bin/true'], {
+      execFileSync('sandbox-exec', ['-p', profile, '/usr/bin/true'], {
         encoding: 'utf-8',
         timeout: 5000,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -362,33 +389,6 @@ export class Seatbelt {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`sandbox-exec profile preflight failed: ${message}`, { cause: error });
-    }
-  }
-
-  /**
-   * Clean up old profile files
-   */
-  private cleanupOldProfiles(): void {
-    try {
-      const files = fs.readdirSync(this.tempProfileDir)
-        .filter(f => f.endsWith('.sb'))
-        .map(f => ({
-          name: f,
-          path: path.join(this.tempProfileDir, f),
-          time: fs.statSync(path.join(this.tempProfileDir, f)).mtime.getTime(),
-        }))
-        .sort((a, b) => b.time - a.time);
-
-      // Keep only the 10 most recent
-      for (const file of files.slice(10)) {
-        try {
-          fs.unlinkSync(file.path);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
-    } catch {
-      // Ignore cleanup errors
     }
   }
 
@@ -414,13 +414,7 @@ export class Seatbelt {
 
     // Generate or use custom profile
     const profile = fullConfig.customProfile || generateProfile(fullConfig);
-    const profilePath = this.writeProfile(profile);
-    try {
-      this.preflightProfile(profilePath);
-    } catch (error) {
-      this.cleanupProfile(profilePath);
-      throw error;
-    }
+    this.preflightProfile(profile);
 
     return new Promise((resolve) => {
       let stdout = '';
@@ -439,7 +433,7 @@ export class Seatbelt {
       Object.assign(env, fullConfig.customEnv);
 
       // Execute with sandbox-exec
-      const proc = spawn('sandbox-exec', ['-f', profilePath, '/bin/sh', '-c', command], {
+      const proc = spawn('sandbox-exec', ['-p', profile, '/bin/sh', '-c', command], {
         cwd: fullConfig.workingDirectory,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -463,7 +457,6 @@ export class Seatbelt {
 
       proc.on('error', (error) => {
         if (timeoutHandle) clearTimeout(timeoutHandle);
-        this.cleanupProfile(profilePath);
         logger.error('Sandbox execution error', error);
         resolve({
           exitCode: -1,
@@ -476,7 +469,6 @@ export class Seatbelt {
 
       proc.on('close', (exitCode) => {
         if (timeoutHandle) clearTimeout(timeoutHandle);
-        this.cleanupProfile(profilePath);
         logger.debug('Sandbox execution complete', {
           exitCode,
           timedOut,
@@ -512,34 +504,15 @@ export class Seatbelt {
     }
     const fullConfig: SeatbeltConfig = { ...DEFAULT_CONFIG, ...config };
     const profile = fullConfig.customProfile || generateProfile(fullConfig);
-    const profilePath = this.writeProfile(profile);
-    try {
-      this.preflightProfile(profilePath);
-    } catch (error) {
-      this.cleanupProfile(profilePath);
-      throw error;
-    }
+    this.preflightProfile(profile);
     // 用 env 在 seatbelt 内覆盖定向配置；原命令仍作为单一 token 交给内层 /bin/sh -c。
     const env = Object.entries(fullConfig.customEnv).map(([key, value]) => `${key}=${value}`);
-    const wrapped = quote([
-      'sandbox-exec', '-f', profilePath,
+    const wrapped = quoteArgs([
+      'sandbox-exec', '-p', profile,
       ...(env.length > 0 ? ['/usr/bin/env', ...env] : []),
       '/bin/sh', '-c', command,
     ]);
-    return { command: wrapped, cleanup: () => this.cleanupProfile(profilePath) };
-  }
-
-  /**
-   * Clean up a profile file
-   */
-  private cleanupProfile(profilePath: string): void {
-    try {
-      if (fs.existsSync(profilePath)) {
-        fs.unlinkSync(profilePath);
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
+    return { command: wrapped, cleanup: () => { /* 无临时文件 */ } };
   }
 
   /**

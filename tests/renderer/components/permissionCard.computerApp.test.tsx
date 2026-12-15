@@ -143,13 +143,14 @@ describe('PermissionCard computer app grant', () => {
     expect(container.textContent).toContain('允许执行这条命令');
   });
 
-  it('allow covers this conversation, deny denies, and permission memory stays untouched', () => {
+  it('always allow remembers the app, deny denies, and permission memory stays untouched', () => {
+    state.request = { ...computerRequest(), details: { ...computerRequest().details, alwaysAllow: true } };
     const { rerender } = render(<PermissionCard />);
-    fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^始终允许$/ }));
     expect(invoke).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
       'permission-app',
-      'allow_session',
+      'allow_standing',
       'session-current',
     );
 

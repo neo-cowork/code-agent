@@ -1,0 +1,48 @@
+// 哪些命令的「允许」只能管这一次：删除/丢弃、往外发送、提权。
+// 按文件夹记住和按命令前缀记住共用这一份判断，别让一条路挡住、另一条路放行。
+import path from 'node:path';
+import { parseShellCommand, type ShellExecution } from './commandParse';
+
+const DELETES = new Set(['rm', 'rmdir', 'unlink', 'shred', 'trash', 'truncate', 'rimraf']);
+const SENDS = new Set(['sftp', 'ftp', 'nc', 'ncat', 'netcat', 'telnet', 'mail', 'sendmail']);
+const ELEVATES = new Set(['sudo', 'su', 'doas', 'eval', 'exec', 'launchctl', 'crontab']);
+const UPLOAD_FLAG = /^(?:-[a-zA-Z]*[dFT].*|-X.*|--(?:data|form|json|upload-file|post-data|post-file|body-data|body-file|request|method).*)$/;
+// 内联脚本里看得见的删除；写在脚本文件里的看不见，由沙盒把范围限在工作文件夹内。
+const INLINE_DELETE = /\b(?:rmtree|os\.(?:remove|unlink|rmdir)|rmSync|rmdirSync|unlinkSync|fs\.(?:rm|unlink|rmdir)|send2trash)\b|\.unlink\(/;
+// 定界符带引号的 heredoc 正文是纯数据，shell 不展开：去掉正文再看命令本身。
+const QUOTED_HEREDOC = /^([^\n]*?)<<-?\s*(['"])(\w+)\2([^\n]*)\n[\s\S]*?\n\3[ \t]*(?=\n|$)/;
+
+/** curl / wget 的参数里有没有上传、提交或改请求方法（含 -sT、-XPOST 这类连写）。 */
+export function httpArgsSend(args: readonly string[]): boolean {
+  return args.some((arg) => UPLOAD_FLAG.test(arg));
+}
+
+export function withoutHeredocBody(command: string): string {
+  return command.replace(QUOTED_HEREDOC, '$1$4');
+}
+
+export function programName(program: string): string {
+  return path.posix.basename(program).toLowerCase();
+}
+
+function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecution): boolean {
+  const name = programName(program);
+  if ([program, originalProgram, ...wrappers].map(programName)
+    .some((word) => DELETES.has(word) || SENDS.has(word) || ELEVATES.has(word))) return true;
+  if (name === 'curl' || name === 'wget') return httpArgsSend(args);
+  // 本机之间的 rsync/scp 不算往外发。
+  if (name === 'scp' || name === 'rsync') return args.some((arg) => /^[^/.-][^/]*:/.test(arg));
+  if (name === 'find') return args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(arg));
+  if (name === 'git') {
+    return args.some((arg) => ['push', 'clean', 'reset', 'restore', 'rm'].includes(arg))
+      || (args.includes('checkout') && args.some((arg) => arg === '--' || arg === '.' || arg === '-f'));
+  }
+  return args.includes('publish');
+}
+
+/** 拆不出执行段的命令也只管这一次。 */
+export function allowOnlyOnce(command: string): boolean {
+  if (INLINE_DELETE.test(command)) return true;
+  const { executions } = parseShellCommand(withoutHeredocBody(command));
+  return executions.length === 0 || executions.some(onlyThisOnce);
+}

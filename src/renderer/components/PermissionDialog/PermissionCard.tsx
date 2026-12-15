@@ -36,7 +36,7 @@ import {
   validateWritebackDraft,
   type WritebackDraft,
 } from './WritebackFields';
-import { isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, isTaskScopedRead, permissionSummary, singleFileDeleteName } from './permissionPresentation';
+import { isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
 import { isSandboxEscalation, sandboxEscalationDeniedPath, sandboxEscalationQuestion } from './sandboxEscalationPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -132,7 +132,9 @@ export function PermissionCard({
   const settled = request?.resolved === true && request.decision !== undefined;
   // 删一条日程或提醒走中性写回卡：主按钮「删除」，不默认突出「取消」、不给红框。
   // 红色只留给删整个系列 / 一次删多条这类收不回的操作。
+  const folderGrant = request?.details.alwaysAllow === true ? request.details.folderGrant : undefined;
   const safeDefaultDeny = request !== null
+    && !folderGrant
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
@@ -144,9 +146,9 @@ export function PermissionCard({
   // 新请求进来时清空选中态（ processedRequestRef 之外的生命周期，独立于记忆直发 ）
   const requestId = request?.id ?? null;
   useEffect(() => {
-    setSelectedLevel(appGrantCard ? 'session' : 'once');
+    setSelectedLevel('once');
     setDraft(null);
-  }, [requestId, appGrantCard]);
+  }, [requestId]);
 
   // 可编辑写回工具：三选一（原样写回 / 修改后写回 / 取消），永远一次性放行
   const editable = request?.rawArgs !== undefined && isEditableTool(request.tool);
@@ -174,18 +176,11 @@ export function PermissionCard({
     !editable &&
     isDangerousRequestShape(request);
 
-  // forceConfirm 该有的职责一点没松：不许走「会话/始终」这类常驻授权，必须逐次点。
-  const browserOnceOnly = Boolean(request?.details.browserSessionGrant
-    && (!request.details.browserSessionGrant.target || !['open', 'wait_for_download'].includes(String(request.details.action))));
-  const hideStandingGrants = isDangerous || editable || request?.forceConfirm === true || sandboxEscalation || browserOnceOnly;
-  // 「允许」管多久，卡上不问：操作应用 = 本次对话；读取、查询和浏览器已按站点限定的操作 = 本次任务；
-  // 其余（命令、写入、删除、外发、认不出的工具）只管这一次。
-  const allowLevel: ApprovalLevel = appGrantCard && !isDangerous
-    ? 'session'
-    : request !== null && !hideStandingGrants && !safeDefaultDeny && !handback
-      && (Boolean(request.details.browserSessionGrant) || isTaskScopedRead(request, t))
-      ? 'run'
-      : 'once';
+  // 卡上只有一个「允许」：主进程说这类操作记得住，就写「始终允许」并长期记住；否则只管这一次。
+  const allowLevel: ApprovalLevel = request?.details.alwaysAllow === true && !safeDefaultDeny && !isDangerous
+    && !editable && !handback && !sandboxEscalation
+    ? 'always'
+    : 'once';
   const dangerActionId = safeDefaultDeny ? allowLevel : undefined;
 
   const memoryRequest = request ? toMemoryRequest(request) : null;
@@ -195,26 +190,8 @@ export function PermissionCard({
     : null;
 
   const toPermissionResponse = (level: ApprovalLevel): PermissionResponse => {
-    if (appGrantCard && !isDangerous) {
-      if (level === 'always') return 'allow_standing';
-      if (level === 'session') return 'allow_session';
-      return 'deny';
-    }
-    switch (level) {
-      case 'run':
-        return 'allow_run';
-      case '24h':
-        return 'allow_24h';
-      case 'once':
-      case 'always':
-        return 'allow';
-      case 'session':
-        return 'allow_session';
-      case 'deny':
-      case 'never':
-      default:
-        return 'deny';
-    }
+    if (level === 'always') return 'allow_standing';
+    return level === 'once' ? 'allow' : 'deny';
   };
 
   const handleApproval = useCallback(
@@ -237,7 +214,7 @@ export function PermissionCard({
       processedRequestRef.current = request.id;
 
       try {
-        if (!appGrantCard && !request.details.connectorAccess && !request.details.browserSessionGrant && (level === 'session' || level === 'always' || level === 'never') && request.forceConfirm !== true) {
+        if (!appGrantCard && !request.details.connectorAccess && !request.details.browserSessionGrant && level === 'never' && request.forceConfirm !== true) {
           const memoryReq: PermissionRequestForMemory = {
             id: request.id,
             tool: request.tool,
@@ -324,7 +301,8 @@ export function PermissionCard({
     if (!request || !memoryResult || !isNewRequest) return;
 
     const timer = setTimeout(() => {
-      handleApproval(memoryResult);
+      // 旧版存在本机的「允许」只放行这一次，不借它铸长期授权。
+      handleApproval(memoryResult === 'never' ? 'never' : 'once');
     }, 100);
     return () => clearTimeout(timer);
   }, [request, memoryResult, handleApproval, isNewRequest]);
@@ -440,7 +418,7 @@ export function PermissionCard({
       shortcut: 'n',
     },
   ];
-  const allowOption: DecisionOption = { id: allowLevel, label: p.allow };
+  const allowOption: DecisionOption = { id: allowLevel, label: allowLevel === 'always' ? p.alwaysAllow : p.allow };
   const denyOption: DecisionOption = { id: 'deny', label: p.notNow, hint: p.denyHint };
 
 
@@ -520,7 +498,9 @@ export function PermissionCard({
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
   // 网页上点击输入、交文件、读剪贴板和授权其他文件夹本身就是外发或越界。读取范围、通用提示留在详情里。
   const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
-  const faceConsequence = quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const faceConsequence = folderGrant
+    ? (request.type === 'command' ? p.folderGrantCommand : p.folderGrantSave).replace('{folder}', folderGrant.split(/[\\/]/).pop() ?? folderGrant)
+    : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
     <span className="flex items-center gap-2">

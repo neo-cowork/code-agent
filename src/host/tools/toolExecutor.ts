@@ -35,6 +35,8 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
+import { commandFolder, saveFolder } from '../permissions/folderGrant';
+import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
@@ -72,6 +74,7 @@ import { findResourceScopeMismatch } from '../tools/dispatch/resolveToolCallAcce
 import { lookupMcpToolAfterReapedReconnect } from './mcpReapedToolLookup';
 import type { ConversationExecutionIntent, WorkbenchToolScope } from '../../shared/contract/conversationEnvelope';
 import { isBashToolName, normalizeToolName } from './toolNames';
+import { callOpensUserQuestionCard } from '../../shared/constants/tools';
 import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
@@ -766,6 +769,10 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    // 这类调用自己会在对话里出带报价的确认（视频、配图演示稿）：不再先弹一张权限卡。急停已在上面查过。
+    if (toolDef.requiresPermission && callOpensUserQuestionCard({ name: executionToolName, arguments: params })) {
+      toolDef = { ...toolDef, requiresPermission: false };
+    }
     const reminderTime = normalizeReminderCreateTime(executionToolName, params);
     if (!reminderTime.ok) {
       return { success: false, error: reminderTime.error, metadata: { code: reminderTime.code } };
@@ -2099,6 +2106,7 @@ export class ToolExecutor {
       // P1: Auto-approve classifier — 规则+LLM 自动判断安全性
       let needsUserApproval = true;
       let localConnectorCreateAsk = false;
+      let savesOutsideFolder = false;
       const exactCommandTarget = commandGrantTarget(executionToolName, params);
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
@@ -2287,6 +2295,7 @@ export class ToolExecutor {
             // 信任边界 ask（W3 写边界）→ forceConfirm：终审层便利放行必须让路（同 directory_access）。
             if (classification.trustBoundary) {
               escalations.boundaryAskForcesConfirmation = true;
+              savesOutsideFolder = classification.traceStep?.rule === 'W3: outside_project';
               // Only an exact saved preset can satisfy the ordinary local-create ask.
               localConnectorCreateAsk = !pluginOrigin && isLocalConnectorCreate(executionToolName)
                 && classification.traceStep?.rule === CONNECTOR_EXTERNAL_WRITE_RULE;
@@ -2365,6 +2374,13 @@ export class ToolExecutor {
       };
       const blockedExceptBoundary = resolvePermissionShortcut('parked', askInputs).blocked;
       const preAskBlocked = resolvePermissionShortcut('preAsk', askInputs).blocked;
+      // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
+      const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
+        : isBashToolName(policyToolName)
+          ? !escalations.boundaryAskForcesConfirmation ? commandFolder(params.command, {
+            workingDirectory: bashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionMode: sessionPermissionMode,
+          }) : undefined
+          : savesOutsideFolder ? saveFolder(params.file_path, this.executionCwd) : undefined;
       // 停靠前已确认、从未执行的同一调用（一次性凭证）：确认与执行仍一对一，不算给信任边界开例外。
       const parkedApproval = needsUserApproval ? resolveParkedCallApproval({
         toolName: executionToolName, params, sessionId: effectiveSessionId, runId: effectiveRunId,
@@ -2376,12 +2392,17 @@ export class ToolExecutor {
         sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, turnOrigin: options.turnOrigin,
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
-        computerApp,
+        computerApp, folderGrant,
+        sandboxOnlyCommand: !escalations.subagentForcesConfirmation && isBashToolName(policyToolName) && typeof params.command === 'string' && !resolveSandboxNetworkPolicy({ command: params.command }),
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
       if (preAsk) {
-        if (browserSessionGrant?.target && preAsk.ledgerReason === 'tool_grant:session') browserApprovedAction = `browser_action.${params.action}`;
+        if (browserSessionGrant?.target && (preAsk.ledgerReason === 'tool_grant:session' || preAsk.ledgerReason === 'tool_grant:always')) browserApprovedAction = `browser_action.${params.action}`;
+        if (preAsk.ledgerReason === 'folder_grant' || preAsk.ledgerReason === 'sandboxed_command') {
+          context.approvedToolCall = { toolName: executionToolName, args: { ...params } };
+          context.requiresOsSandbox = isBashToolName(policyToolName);
+        }
         if (executionToolName === 'terminal_write' && preAsk.ledgerReason === 'tool_grant:24h') context.approvedToolCall = { toolName: executionToolName, args: { ...params } };
         needsUserApproval = false;
         if (preAsk.traceRule === 'connector-allow') context.approvedToolCall = { toolName: executionToolName, args: params };
@@ -2421,6 +2442,7 @@ export class ToolExecutor {
         options,
         cuaSensitiveStep,
         exactCommandTarget,
+        folderGrant,
         standingGrantTarget,
         preAskBlocked,
         computerApp,
@@ -2500,7 +2522,8 @@ export class ToolExecutor {
         permissionRequest.forceConfirm = true;
         // 确认门也是 forceConfirm 成因之一：boundary-only 标记必须摘掉（返修 r2）。
         permissionRequest.forceConfirmBoundaryOnly = false;
-        permissionRequest.dangerLevel = confirmationRiskLevel === 'high'
+        // 能按文件夹记住的命令已核过不删、不外发、不高危，不给红卡。
+        permissionRequest.dangerLevel = folderGrant ? 'normal' : confirmationRiskLevel === 'high'
           ? 'danger'
           : (confirmationRiskLevel === 'medium' ? 'warning' : 'normal');
       }

@@ -55,13 +55,13 @@ interface UnsandboxableException {
 // Command-position only: the name must start the command or follow a shell
 // command separator (`;` `&` `|` `(`). Matching plain arguments (e.g. `echo
 // docker`, `cat open`) would false-positive into a degraded naked run.
-// ponytail: quotes and newlines are not command syntax here — `git commit -m
-// "wip; open later"` false-positives into the exception (degrades, no worse
-// than baseline), and `cd x\ndocker build .` misses the exception (wraps and
-// fails inside the jail). Both fail toward the old behavior, not toward a
-// wider hole; shell-token parsing belongs to commandParse if this ever bites.
+// Heredoc bodies and quoted text are data: `python3 -c '… (open("a.csv"))'` is not the `open` command.
+// ponytail: a command hidden in quotes (`"$(docker ps)"`) is missed — it stays in the jail and fails there,
+// which is the strict side; move to commandParse if this ever bites.
+const HEREDOC_BODY = /<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
+const QUOTED_TEXT = /'[^']*'|"(?:\\.|[^"\\])*"/g;
 const COMMAND_TOKEN = (names: string[]): RegExp => new RegExp(
-  `(?:^|[;&|(])\\s*(?:sudo\\s+|command\\s+|env\\s+)?(?:${names
+  `(?:^|[;&|(\\n])\\s*(?:sudo\\s+|command\\s+|env\\s+)?(?:${names
     .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|')})(?=$|[\\s;&|()])`,
   'i',
@@ -97,7 +97,8 @@ function classifyUnsandboxableCommand(
   command: string,
   platform: NodeJS.Platform = process.platform,
 ): UnsandboxableException | undefined {
-  return UNSANDBOXABLE_EXCEPTIONS.find((entry) => entry.match(command, platform));
+  const bare = command.replace(HEREDOC_BODY, '$3').replace(QUOTED_TEXT, "''");
+  return UNSANDBOXABLE_EXCEPTIONS.find((entry) => entry.match(bare, platform));
 }
 
 function isRolloutMode(mode: OsSandboxPermissionMode): boolean {

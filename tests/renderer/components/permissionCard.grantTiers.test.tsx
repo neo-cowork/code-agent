@@ -53,30 +53,32 @@ describe('PermissionCard grant tiers', () => {
     localStorage.clear();
   });
 
-  const read = { tool: 'Read', type: 'file_read', details: { path: '/tmp/weekly-report/summary.md' } };
   it.each([
-    ['file read', read, 'allow_run'],
-    ['web search', { tool: 'WebSearch', type: 'network', details: { query: 'weather' } }, 'allow_run'],
-    ['calendar read', { tool: 'calendar', type: 'network', details: { action: 'list_events' } }, 'allow_run'],
-    ['connector read', { tool: 'mcp__lark__list', type: 'mcp', details: { connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'read' } } }, 'allow_run'],
-    ['connector write', { tool: 'mcp__lark__send', type: 'mcp', details: { connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'write' } } }, 'allow'],
-    ['file write', {}, 'allow'],
-    ['command', { tool: 'Bash', type: 'command', details: { command: 'npm install lodash' } }, 'allow'],
-    ['single-file delete', { tool: 'Bash', type: 'command', details: { command: 'rm a.txt' } }, 'allow'],
-    ['raw web request', { tool: 'WebFetch', type: 'network', details: { url: 'https://example.com', method: 'POST' } }, 'allow'],
-    ['calendar delete', { tool: 'calendar_delete_event', type: 'network', details: {} }, 'allow'],
-    ['unknown tool', { tool: 'mystery_tool', type: 'command', details: {} }, 'allow'],
-    ['forced confirm read', { ...read, forceConfirm: true }, 'allow'],
-  ] as const)('two buttons only; 允许 on %s answers the expected scope by click and by y', async (_name, overrides, wire) => {
+    ['command', { tool: 'Bash', type: 'command', details: { command: 'pip install pandas', alwaysAllow: true, folderGrant: '/tmp/周报' } }, '以后在「周报」里联网下载不再问。删除文件、往外发送仍会问。'],
+    ['save', { details: { path: '/tmp/周报/a.md', alwaysAllow: true, folderGrant: '/tmp/周报' } }, '以后存到「周报」不再问。'],
+  ] as const)('a folder approval says which folder it covers (%s)', (_name, overrides, text) => {
+    state.request = { ...request, ...overrides } as unknown as PermissionRequest;
+    render(<PermissionCard />);
+    expect(screen.getByText(text, { exact: false })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '始终允许' })).toBeTruthy();
+  });
+
+  it.each([
+    ['remembered', { details: { alwaysAllow: true } }, '始终允许', 'allow_standing'],
+    ['remembered app control', { tool: 'computer_use', type: 'command', details: { alwaysAllow: true, targetApp: { name: '备忘录' } } }, '始终允许', 'allow_standing'],
+    ['not rememberable', {}, '允许', 'allow'],
+    ['forced confirm with a forged flag', { type: 'dangerous_command', dangerLevel: 'danger', details: { command: 'rm -rf x', alwaysAllow: true } }, '允许', 'allow'],
+  ] as const)('two buttons only; the allow label says what is remembered (%s)', async (_name, overrides, label, wire) => {
     for (const act of [
-      () => fireEvent.click(screen.getByRole('button', { name: /^允许$|^创建|^删除/ })),
+      () => fireEvent.click(screen.getByRole('button', { name: label })),
       () => fireEvent.keyDown(window, { key: 'y' }),
     ]) {
       invoke.mockClear();
-      state.request = { ...request, ...overrides } as PermissionRequest;
+      state.request = { ...request, ...overrides } as unknown as PermissionRequest;
       render(<PermissionCard />);
-      expect(screen.getAllByRole('button').length).toBeLessThanOrEqual(3);
-      expect(screen.queryByRole('button', { name: /本次任务|24 小时|始终|更多选项/ })).toBeNull();
+      expect(screen.getByRole('button', { name: '不允许' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: /允许/ })).toHaveLength(2);
+      expect(screen.queryByRole('button', { name: /本次任务|24 小时|更多选项/ })).toBeNull();
       act();
       await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, wire, request.sessionId));
       expect(saveMemory).not.toHaveBeenCalled();
@@ -144,7 +146,7 @@ describe('PermissionCard grant tiers', () => {
     expect(saveMemory).not.toHaveBeenCalled();
   });
 
-  it.each(['session', 'always'] as const)('a seeded legacy %s memory still auto-approves', async (level) => {
+  it.each(['session', 'always'] as const)('a seeded legacy %s memory still auto-approves, once only', async (level) => {
     if (level === 'session') {
       usePermissionStore.setState({ memory: { session: new Map([['file_write:/tmp/weekly-report', 'allow']]), persistent: {} } });
     } else {
@@ -152,7 +154,7 @@ describe('PermissionCard grant tiers', () => {
       await usePermissionStore.persist.rehydrate();
     }
     render(<PermissionCard />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, level === 'session' ? 'allow_session' : 'allow', request.sessionId));
+    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, 'allow', request.sessionId));
   });
 
   it.each([

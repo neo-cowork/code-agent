@@ -207,6 +207,8 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     targetKind: z.enum(FILE_TARGET_KINDS).optional(),
     standingGrantTarget: z.string().optional(),
     commandGrantTarget: z.string().nullable().optional(),
+    alwaysAllow: z.boolean().optional(),
+    folderGrant: z.string().optional(),
     browserSessionGrant: z.object({ target: z.string().nullable(), previousOrigins: z.array(z.string()) }).optional(),
     targetApp: z.object({
       bundleId: z.string().optional(),

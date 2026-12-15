@@ -115,6 +115,8 @@ export interface SandboxWrapOptions {
   deniedReadRoots?: string[];
   /** 是否放行网络（bypass 档默认 true） */
   allowNetwork?: boolean;
+  /** 没有逐次问过用户的命令用更严的沙盒（见 SeatbeltConfig.confined；bwrap 本就全隔离）。 */
+  confined?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -379,6 +381,7 @@ export class SandboxManager {
             writePaths: [...readWriteRoots, npmEnvironment.npmHome],
             writeFiles: readWriteFiles,
             writeDenyPaths: writeDenyEntries,
+            confined: opts.confined,
             workingDirectory: resolved,
             allowWorkingDirectoryWrite: false,
             sensitivePaths,

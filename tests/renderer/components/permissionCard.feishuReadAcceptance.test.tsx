@@ -61,6 +61,7 @@ const feishuReadRequest: PermissionRequest = {
   timestamp: 1,
   details: {
     connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'read' },
+    alwaysAllow: true,
     purpose: AUTOMATION_TITLE,
     // 生产形态：会话 origin.kind='cron' 时 withUserRequestQuote 置这两个字段，
     // 卡面改显示「由定时任务「…」启动」，「用途：」行被同值标题顶掉不渲染。
@@ -120,11 +121,11 @@ describe('PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1)', () =
     expect(invokeDomain).toHaveBeenCalledWith('domain:settings', 'listPermissionGrants');
   });
 
-  it('④ allowing the read card sends allow_run for this task', async () => {
+  it('④ allowing the read card remembers it (allow_standing)', async () => {
     render(<PermissionCard />);
-    fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^始终允许$/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(
-      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, feishuReadRequest.id, 'allow_run', feishuReadRequest.sessionId,
+      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, feishuReadRequest.id, 'allow_standing', feishuReadRequest.sessionId,
     ));
   });
 });
