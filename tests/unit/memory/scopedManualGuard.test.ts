@@ -836,8 +836,7 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     holder.failNextReadMatch = roleOriginalSuffix;
     try {
       const res = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, ctxBase, ALLOW);
-      expect(res.ok).toBe(false);
-      expect(res.code).toBe('FS_ERROR');
+      expect(res).toMatchObject({ ok: false, code: 'FS_ERROR' });
     } finally {
       holder.failNextReadMatch = null;
     }
@@ -848,8 +847,7 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     holder.failNextReadMatch = projOriginalSuffix;
     try {
       const res = await handler.execute({ action: 'write', scope: 'project', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, { ...ctxBase, subagent: undefined }, ALLOW);
-      expect(res.ok).toBe(false);
-      expect(res.code).toBe('FS_ERROR');
+      expect(res).toMatchObject({ ok: false, code: 'FS_ERROR' });
     } finally {
       holder.failNextReadMatch = null;
     }
@@ -907,8 +905,11 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     const firstRole = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
     expect(firstRole.meta?.outcome).toBe('diverted-to-candidate');
     const pendingRetryRole = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
+    expect(pendingRetryRole.ok).toBe(true);
     expect(pendingRetryRole.meta?.outcome).toBe('skipped-known');
-    expect(pendingRetryRole.output).toContain('already pending review');
+    if (pendingRetryRole.ok) {
+      expect(pendingRetryRole.output).toContain('already pending review');
+    }
 
     // 2. Reject the role candidate -> closed
     const roleCand = ((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? [])[0];
@@ -921,8 +922,10 @@ describe('scopedManualGuard — real SQLite & production callers', () => {
     const closedRetryMw = await handler.execute({ action: 'write', scope: 'role', filename: FILENAME, name: NAME, description: DESCRIPTION, content: TUESDAY_BODY }, roleCtx, ALLOW);
     expect(closedRetryMw.ok).toBe(true);
     expect(closedRetryMw.meta?.outcome).toBe('skipped-closed');
-    expect(closedRetryMw.output).not.toMatch(/pending review/i);
-    expect(closedRetryMw.output).toMatch(/already reviewed|remains closed/i);
+    if (closedRetryMw.ok) {
+      expect(closedRetryMw.output).not.toMatch(/pending review/i);
+      expect(closedRetryMw.output).toMatch(/already reviewed|remains closed/i);
+    }
     expect((await listRoleMemoryCandidates(roleId)).get(FILENAME) ?? []).toEqual([]);
 
     // 4. Retry identical Tuesday proposal via runRoleWriteBack with a misleading judge summary -> neutral closed history, NO pending/adoption claim
