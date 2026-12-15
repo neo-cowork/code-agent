@@ -9,6 +9,7 @@ const ZH_MODEL_LABELS: Record<string, string> = {
   'glm-4.7-flash': 'GLM-4.7 Flash (免费)',
   'glm-4-flash': 'GLM-4 Flash (免费)',
   'glm-4.6v': 'GLM-4.6V (视觉)',
+  'qwen-vl-max': 'Qwen VL Max (视觉)',
   'qwen3.5:9b': 'Qwen3.5 9B 原版',
   'huihui_ai/qwen3.5-abliterated:9b-Qwopus-q4_K': 'Qwen3.5 9B Qwopus (agent 调优)',
 };

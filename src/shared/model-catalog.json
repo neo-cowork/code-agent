@@ -315,6 +315,27 @@
           "id": "qwen4-35b-a3b",
           "label": "Qwen4 35B-A3B",
           "desc": "1M · 轻量高性价比"
+        },
+        {
+          "id": "qwen3-max",
+          "label": "Qwen3 Max",
+          "desc": "256K · 推理旗舰"
+        },
+        {
+          "id": "qwen-plus-latest",
+          "label": "Qwen Plus Latest",
+          "desc": "1M · 稳定版"
+        },
+        {
+          "id": "qwen3-coder",
+          "label": "Qwen3 Coder",
+          "desc": "256K · 编码专用"
+        },
+        {
+          "id": "qwen-vl-max",
+          "label": "Qwen VL Max (Vision)",
+          "desc": "多模态",
+          "evalEligible": false
         }
       ]
     },
@@ -340,6 +361,16 @@
           "id": "kimi-k3",
           "label": "Kimi K3",
           "desc": "1M · 深度推理"
+        },
+        {
+          "id": "kimi-k2-turbo-preview",
+          "label": "Kimi K2 Turbo",
+          "desc": "256K · 快速"
+        },
+        {
+          "id": "kimi-k2-thinking",
+          "label": "Kimi K2 Thinking",
+          "desc": "256K · 深度推理"
         }
       ]
     },
@@ -613,6 +644,26 @@
           "id": "doubao-seed-2-0-mini-260428",
           "label": "Doubao Seed 2.0 Mini",
           "desc": "256K · 超轻量经济档"
+        },
+        {
+          "id": "doubao-seed-1-6",
+          "label": "Doubao Seed 1.6",
+          "desc": "256K · 全能多模态"
+        },
+        {
+          "id": "doubao-seed-1-6-thinking",
+          "label": "Doubao Seed 1.6 Thinking",
+          "desc": "256K · 深度思考"
+        },
+        {
+          "id": "doubao-seed-1-6-flash",
+          "label": "Doubao Seed 1.6 Flash",
+          "desc": "256K · 极速 10ms"
+        },
+        {
+          "id": "doubao-seed-1-6-lite",
+          "label": "Doubao Seed 1.6 Lite",
+          "desc": "256K · 高性价比"
         }
       ]
     },

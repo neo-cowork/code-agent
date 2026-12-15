@@ -71,76 +71,89 @@ export const COMPACTION_SUMMARY = {
 } as const;
 
 /**
+ * Provider-scoped retired model migration entries.
+ * Only models with confirmed deprecation/retirement proof belong here; uncertain
+ * legacy IDs remain in the catalog and are never rewritten.
+ */
+const RETIRED_MODEL_MIGRATIONS: Readonly<Record<string, { provider: string; target: string }>> = {
+  // Anthropic
+  'claude-opus-4-6': { provider: 'claude', target: 'claude-opus-4-7' },
+  'claude-opus-4-5-20251101': { provider: 'claude', target: 'claude-opus-4-7' },
+  'claude-opus-4-1-20250805': { provider: 'claude', target: 'claude-opus-4-7' },
+  'claude-opus-4-20250514': { provider: 'claude', target: 'claude-opus-4-7' },
+  'claude-sonnet-4-5-20250929': { provider: 'claude', target: 'claude-sonnet-4-6' },
+  'claude-sonnet-4-20250514': { provider: 'claude', target: 'claude-sonnet-4-6' },
+  'claude-3-5-sonnet-20241022': { provider: 'claude', target: 'claude-sonnet-4-6' },
+  'claude-3-5-haiku-20241022': { provider: 'claude', target: 'claude-haiku-4-5-20251001' },
+  // OpenAI — deprecated/retired models migrate to active same-tier successors
+  'gpt-4o': { provider: 'openai', target: 'gpt-5.4-mini' },
+  'gpt-4o-mini': { provider: 'openai', target: 'gpt-5.4-mini' },
+  'gpt-4.1': { provider: 'openai', target: 'gpt-5.5' },
+  'gpt-4.1-mini': { provider: 'openai', target: 'gpt-5.4-mini' },
+  'o3': { provider: 'openai', target: 'gpt-5.5' },
+  'o4-mini': { provider: 'openai', target: 'gpt-5.4-mini' },
+  'gpt-5.4-nano': { provider: 'openai', target: 'gpt-6-luna' },
+  'gpt-5.3-codex': { provider: 'openai', target: 'gpt-6.2-sol' },
+  // Gemini — retired/deprecated 2.5 & 3-pro preview → active same-tier successors
+  'gemini-3-pro-preview': { provider: 'gemini', target: 'gemini-4-hydrogen' },
+  'gemini-2.5-pro': { provider: 'gemini', target: 'gemini-4-hydrogen' },
+  'gemini-2.5-flash': { provider: 'gemini', target: 'gemini-3.8-flash' },
+  // DeepSeek — V4.1 Flash（deepseek-flash）替代旧 Flash / Coder
+  'deepseek-coder': { provider: 'deepseek', target: 'deepseek-flash' },
+  'deepseek-v4-flash': { provider: 'deepseek', target: 'deepseek-flash' },
+  'deepseek-v4-flash-vision-exp': { provider: 'deepseek', target: 'deepseek-flash' },
+  // Moonshot Kimi — confirmed deprecated K2.6 & retired K2.5 → K3.1 Pro
+  'kimi-k2.6': { provider: 'moonshot', target: 'kimi-k3.1-pro' },
+  'kimi-k2.5': { provider: 'moonshot', target: 'kimi-k3.1-pro' },
+  // MiniMax — deprecated M2.x → active M4 / M3
+  'MiniMax-M2.7': { provider: 'minimax', target: 'MiniMax-M4' },
+  'MiniMax-M2.5': { provider: 'minimax', target: 'MiniMax-M3' },
+  // Xiaomi MiMo — retired v2 / v2.5 / omni (verified via live /models) → active v2.6
+  'mimo-v2.5-pro': { provider: 'xiaomi', target: 'mimo-v2.6-pro' },
+  'mimo-v2.5': { provider: 'xiaomi', target: 'mimo-v2.6-flash' },
+  'mimo-v2-pro': { provider: 'xiaomi', target: 'mimo-v2.6-pro' },
+  'mimo-v2-omni': { provider: 'xiaomi', target: 'mimo-v2.6-flash' },
+  // OpenRouter — retired/non-canonical prefixed IDs (verified via live /v1/models) → active canonical IDs
+  'anthropic/claude-opus-4-7': { provider: 'openrouter', target: 'anthropic/claude-opus-4.7' },
+  'anthropic/claude-sonnet-4-6': { provider: 'openrouter', target: 'anthropic/claude-sonnet-4.6' },
+  'deepseek/deepseek-flash': { provider: 'openrouter', target: 'deepseek/deepseek-v4.1-flash' },
+  'deepseek/deepseek-v4-flash': { provider: 'openrouter', target: 'deepseek/deepseek-v4.1-flash' },
+  // Perplexity — sonar-reasoning removed from API → sonar-reasoning-pro
+  'sonar-reasoning': { provider: 'perplexity', target: 'sonar-reasoning-pro' },
+  // 火山豆包 — 已退役 1.5 & 1.6-vision-250815 → Seed 2.1 Pro
+  'doubao-1.5-pro-256k': { provider: 'volcengine', target: 'doubao-seed-2-1-pro-260915' },
+  'doubao-1.5-thinking-pro': { provider: 'volcengine', target: 'doubao-seed-2-1-pro-260915' },
+  'doubao-seed-1-6-vision-250815': { provider: 'volcengine', target: 'doubao-seed-2-1-pro-260915' },
+  // xAI Grok — officially retired 4.1 fast (2026-05-15) → 4.20
+  'grok-4-1-fast-reasoning': { provider: 'grok', target: 'grok-4.20-0309-reasoning' },
+  'grok-4-1-fast-non-reasoning': { provider: 'grok', target: 'grok-4.20-0309-non-reasoning' },
+  // LongCat — 2026-09-12 上游下线 Preview（/models 只剩 LongCat-2.0），存量配置迁到 GA 名
+  'LongCat-2.0-Preview': { provider: 'longcat', target: 'LongCat-2.0' },
+};
+
+/**
  * 过时模型 → 当前生产级替换的映射。
  * 用于 settings 持久化里存的旧 model ID 平滑迁移（不报错、静默升级），
  * 以及 CONTEXT_WINDOWS / MODEL_MAX_OUTPUT_TOKENS 查表时 fallback。
  */
-export const MODEL_MIGRATIONS: Record<string, string> = {
-  // Anthropic
-  'claude-opus-4-6': 'claude-opus-4-7',
-  'claude-opus-4-5-20251101': 'claude-opus-4-7',
-  'claude-opus-4-1-20250805': 'claude-opus-4-7',
-  'claude-opus-4-20250514': 'claude-opus-4-7',
-  'claude-sonnet-4-5-20250929': 'claude-sonnet-4-6',
-  'claude-sonnet-4-20250514': 'claude-sonnet-4-6',
-  'claude-3-5-sonnet-20241022': 'claude-sonnet-4-6',
-  'claude-3-5-haiku-20241022': 'claude-haiku-4-5-20251001',
-  // OpenAI — deprecated/retired models migrate to active same-tier successors
-  'gpt-4o': 'gpt-5.4-mini',
-  'gpt-4o-mini': 'gpt-5.4-mini',
-  'gpt-4.1': 'gpt-5.5',
-  'gpt-4.1-mini': 'gpt-5.4-mini',
-  'o3': 'gpt-5.5',
-  'o4-mini': 'gpt-5.4-mini',
-  'gpt-5.4-nano': 'gpt-6-luna',
-  'gpt-5.3-codex': 'gpt-6.2-sol',
-  // Gemini — retired/deprecated 2.5 & 3-pro preview → active same-tier successors
-  'gemini-3-pro-preview': 'gemini-4-hydrogen',
-  'gemini-2.5-pro': 'gemini-4-hydrogen',
-  'gemini-2.5-flash': 'gemini-3.8-flash',
-  // DeepSeek — V4.1 Flash（deepseek-flash）替代旧 Flash / Coder
-  'deepseek-coder': 'deepseek-flash',
-  'deepseek-v4-flash': 'deepseek-flash',
-  'deepseek-v4-flash-vision-exp': 'deepseek-flash',
-  // Qwen — retired Qwen3 / legacy aliases → Qwen4 / Qwen3.7+ / Omni
-  'qwen3-max': 'qwen4-max',
-  'qwen-plus-latest': 'qwen3.7-plus',
-  'qwen3-coder': 'qwen4-max',
-  'qwen-vl-max': 'qwen3.8-omni-flash',
-  // Moonshot Kimi — retired K2.x series → K3.1 Pro / Highspeed
-  'kimi-k2.6': 'kimi-k3.1-pro',
-  'kimi-k2.5': 'kimi-k3.1-pro',
-  'kimi-k2-turbo-preview': 'kimi-k3.1-pro-highspeed',
-  'kimi-k2-thinking': 'kimi-k3.1-pro',
-  // MiniMax — deprecated M2.x → active M4 / M3
-  'MiniMax-M2.7': 'MiniMax-M4',
-  'MiniMax-M2.5': 'MiniMax-M3',
-  // Xiaomi MiMo — retired v2 / v2.5 / omni → active v2.6
-  'mimo-v2.5-pro': 'mimo-v2.6-pro',
-  'mimo-v2.5': 'mimo-v2.6-flash',
-  'mimo-v2-pro': 'mimo-v2.6-pro',
-  'mimo-v2-omni': 'mimo-v2.6-flash',
-  // OpenRouter — retired/non-canonical prefixed IDs → active canonical IDs
-  'anthropic/claude-opus-4-7': 'anthropic/claude-opus-4.7',
-  'anthropic/claude-sonnet-4-6': 'anthropic/claude-sonnet-4.6',
-  'deepseek/deepseek-flash': 'deepseek/deepseek-v4.1-flash',
-  'deepseek/deepseek-v4-flash': 'deepseek/deepseek-v4.1-flash',
-  // Perplexity — sonar-reasoning absent from models.dev → sonar-reasoning-pro
-  'sonar-reasoning': 'sonar-reasoning-pro',
-  // 火山豆包 — 1.5 & 1.6 系列 → Seed 2.1 系列
-  'doubao-1.5-pro-256k': 'doubao-seed-2-1-pro-260915',
-  'doubao-1.5-thinking-pro': 'doubao-seed-2-1-pro-260915',
-  'doubao-seed-1-6-vision-250815': 'doubao-seed-2-1-pro-260915',
-  'doubao-seed-1-6': 'doubao-seed-2-1-pro-260915',
-  'doubao-seed-1-6-thinking': 'doubao-seed-2-1-pro-260915',
-  'doubao-seed-1-6-flash': 'doubao-seed-2-1-turbo-260628',
-  'doubao-seed-1-6-lite': 'doubao-seed-2-1-lite-260915',
-  // xAI Grok — retired 4.1 fast → 4.20
-  'grok-4-1-fast-reasoning': 'grok-4.20-0309-reasoning',
-  'grok-4-1-fast-non-reasoning': 'grok-4.20-0309-non-reasoning',
-  // LongCat — 2026-09-12 上游下线 Preview（/models 只剩 LongCat-2.0），存量配置迁到 GA 名
-  'LongCat-2.0-Preview': 'LongCat-2.0',
-};
+export const MODEL_MIGRATIONS: Record<string, string> = Object.fromEntries(
+  Object.entries(RETIRED_MODEL_MIGRATIONS).map(([modelId, entry]) => [modelId, entry.target]),
+);
+
+/**
+ * Resolve a retired model migration ONLY when `(canonicalProvider, modelId)` matches
+ * the owning provider of that retired model. Prevents rewriting same-name models on
+ * a different built-in provider (e.g. a bare ID hosted on another provider or relay).
+ */
+export function resolveRetiredModelMigration(
+  canonicalProvider: string | undefined,
+  modelId: string | undefined,
+): string | undefined {
+  if (!canonicalProvider || !modelId) return undefined;
+  if (!Object.hasOwn(RETIRED_MODEL_MIGRATIONS, modelId)) return undefined;
+  const entry = RETIRED_MODEL_MIGRATIONS[modelId];
+  return entry.provider === canonicalProvider ? entry.target : undefined;
+}
 
 /**
  * 把模型 ID 规范化到 CONTEXT_WINDOWS / MODEL_MAX_OUTPUT_TOKENS 查表用的 key。

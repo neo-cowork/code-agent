@@ -155,6 +155,12 @@ function validateUpstreamProviders(config, modelsDev) {
     if (!upstream || typeof upstream !== 'object' || !upstream.models || typeof upstream.models !== 'object') {
       missingProviders.push(`${provider.id} -> models.dev[${provider.modelsDevProvider}]`);
     }
+    if (provider.pricingModelsDevProvider) {
+      const pricingUpstream = modelsDev[provider.pricingModelsDevProvider];
+      if (!pricingUpstream || typeof pricingUpstream !== 'object' || !pricingUpstream.models || typeof pricingUpstream.models !== 'object') {
+        missingProviders.push(`${provider.id} (pricing) -> models.dev[${provider.pricingModelsDevProvider}]`);
+      }
+    }
   }
   if (missingProviders.length > 0) {
     throw new Error(`models.dev payload missing expected provider(s): ${missingProviders.join(', ')}`);
@@ -402,8 +408,28 @@ export async function runCatalogCheck({
   const deprecatedOrMissing = [];
   const defaultMismatches = [];
   const retiredDefaults = [];
+  const deprecatedKeptDefaults = [];
 
   const configByProvider = Object.fromEntries(config.providers.map((p) => [p.id, p]));
+  const providerByModelId = new Map();
+  for (const provider of config.providers) {
+    for (const m of provider.models) {
+      if (!providerByModelId.has(m.id)) {
+        providerByModelId.set(m.id, provider.id);
+      }
+    }
+  }
+  for (const provider of currentCatalog.providers) {
+    for (const m of provider.models) {
+      if (!providerByModelId.has(m.id)) {
+        providerByModelId.set(m.id, provider.id);
+      }
+    }
+  }
+  const formatModelRef = (modelId) => {
+    const prov = providerByModelId.get(modelId);
+    return prov ? `${prov}/${modelId}` : modelId;
+  };
 
   // 1. Check current catalog providers/models against models.dev
   for (const provider of currentCatalog.providers) {
@@ -414,6 +440,8 @@ export async function runCatalogCheck({
 
     if (retiredSet.has(provider.default)) {
       retiredDefaults.push(`${provider.id}: default "${provider.default}" is retired`);
+    } else if (pConfig.defaultUncertainReason) {
+      deprecatedKeptDefaults.push(`${provider.id}/${provider.default}: ${pConfig.defaultUncertainReason}`);
     }
 
     for (const model of provider.models) {
@@ -433,16 +461,71 @@ export async function runCatalogCheck({
     }
   }
 
-  // 2. Compare catalog structure & generated tables for stale rows
-  if (JSON.stringify(currentCatalog.providers) !== JSON.stringify(expectedCatalog.providers)) {
-    staleRows.push('src/shared/model-catalog.json providers/models differ from models.dev-generated output');
+  // 2. Compare catalog structure & generated tables per model for stale rows
+  const currentProvidersById = new Map(currentCatalog.providers.map((p) => [p.id, p]));
+  const expectedProvidersById = new Map(expectedCatalog.providers.map((p) => [p.id, p]));
+  for (const pid of new Set([...currentProvidersById.keys(), ...expectedProvidersById.keys()])) {
+    const curP = currentProvidersById.get(pid);
+    const expP = expectedProvidersById.get(pid);
+    if (!curP) {
+      staleRows.push(`${pid}: provider missing from model-catalog.json`);
+      continue;
+    }
+    if (!expP) {
+      staleRows.push(`${pid}: unexpected extra provider in model-catalog.json`);
+      continue;
+    }
+    if (curP.default !== expP.default) {
+      staleRows.push(`${pid}: catalog default stale (current="${curP.default}", expected="${expP.default}")`);
+    }
+    const curModels = new Map(curP.models.map((m) => [m.id, m]));
+    const expModels = new Map(expP.models.map((m) => [m.id, m]));
+    for (const mid of new Set([...curModels.keys(), ...expModels.keys()])) {
+      const curM = curModels.get(mid);
+      const expM = expModels.get(mid);
+      if (!curM) {
+        staleRows.push(`${pid}/${mid}: missing from model-catalog.json`);
+      } else if (!expM) {
+        staleRows.push(`${pid}/${mid}: unexpected extra model in model-catalog.json`);
+      } else if (JSON.stringify(curM) !== JSON.stringify(expM)) {
+        staleRows.push(`${pid}/${mid}: catalog metadata stale`);
+      }
+    }
   }
+
   if (!currentTables) {
     staleRows.push('src/shared/model-catalog-tables.json does not exist');
   } else {
-    for (const section of ['defaults', 'contextWindows', 'maxOutputTokens', 'pricingPer1M', 'features', 'temperatureUnsupported', 'reasoningTiers']) {
-      if (JSON.stringify(currentTables[section]) !== JSON.stringify(expectedTables[section])) {
-        staleRows.push(`src/shared/model-catalog-tables.json.${section} is stale compared to models.dev`);
+    // Per-provider defaults
+    const curDefaults = currentTables.defaults ?? {};
+    const expDefaults = expectedTables.defaults ?? {};
+    for (const pid of new Set([...Object.keys(curDefaults), ...Object.keys(expDefaults)])) {
+      if (curDefaults[pid] !== expDefaults[pid]) {
+        staleRows.push(`${pid}: defaults stale (current=${JSON.stringify(curDefaults[pid])}, models.dev=${JSON.stringify(expDefaults[pid])})`);
+      }
+    }
+
+    // Per-model keyed sections
+    for (const section of ['contextWindows', 'maxOutputTokens', 'pricingPer1M', 'features', 'reasoningTiers']) {
+      const curObj = currentTables[section] ?? {};
+      const expObj = expectedTables[section] ?? {};
+      for (const mid of new Set([...Object.keys(curObj), ...Object.keys(expObj)])) {
+        if (JSON.stringify(curObj[mid]) !== JSON.stringify(expObj[mid])) {
+          staleRows.push(
+            `${formatModelRef(mid)}: ${section} stale (current=${JSON.stringify(curObj[mid])}, models.dev=${JSON.stringify(expObj[mid])})`,
+          );
+        }
+      }
+    }
+
+    // Per-model temperatureUnsupported set
+    const curTemp = new Set(currentTables.temperatureUnsupported ?? []);
+    const expTemp = new Set(expectedTables.temperatureUnsupported ?? []);
+    for (const mid of new Set([...curTemp, ...expTemp])) {
+      if (curTemp.has(mid) !== expTemp.has(mid)) {
+        staleRows.push(
+          `${formatModelRef(mid)}: temperatureUnsupported stale (current=${curTemp.has(mid)}, models.dev=${expTemp.has(mid)})`,
+        );
       }
     }
   }
@@ -483,6 +566,8 @@ export async function runCatalogCheck({
   for (const item of defaultMismatches) logger.log(`    - ${item}`);
   logger.log(`  Retired defaults: ${retiredDefaults.length}`);
   for (const item of retiredDefaults) logger.log(`    - ${item}`);
+  logger.log(`  Deprecated-but-kept defaults: ${deprecatedKeptDefaults.length}`);
+  for (const item of deprecatedKeptDefaults) logger.log(`    - ${item}`);
   logger.log(`  Uncertain/kept ids (${uncertain.length}):`);
   for (const u of uncertain) {
     logger.log(`    - ${u.provider}/${u.model} [${u.status}]: ${u.reason}`);
@@ -494,6 +579,7 @@ export async function runCatalogCheck({
     deprecatedOrMissing,
     defaultMismatches,
     retiredDefaults,
+    deprecatedKeptDefaults,
     uncertain,
   };
 }

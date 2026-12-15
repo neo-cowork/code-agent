@@ -32,6 +32,7 @@ export interface CatalogCheckReport {
   deprecatedOrMissing: string[];
   defaultMismatches: string[];
   retiredDefaults: string[];
+  deprecatedKeptDefaults: string[];
   uncertain: UncertainCatalogEntry[];
 }
 

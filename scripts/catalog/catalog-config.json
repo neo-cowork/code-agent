@@ -350,6 +350,51 @@
           "id": "qwen4-35b-a3b",
           "label": "Qwen4 35B-A3B",
           "desc": "1M · 轻量高性价比"
+        },
+        {
+          "id": "qwen3-max",
+          "label": "Qwen3 Max",
+          "desc": "256K · 推理旗舰",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 1.2, "output": 6, "cacheRead": 0.24 },
+          "featuresOverride": ["reasoning", "tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen-plus-latest",
+          "label": "Qwen Plus Latest",
+          "desc": "1M · 稳定版",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 1000000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.4, "output": 1.2, "cacheRead": 0.08 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen3-coder",
+          "label": "Qwen3 Coder",
+          "desc": "256K · 编码专用",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 131072,
+          "pricingOverride": { "input": 0.22, "output": 0.95 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen-vl-max",
+          "label": "Qwen VL Max (Vision)",
+          "desc": "多模态",
+          "evalEligible": false,
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 32768,
+          "maxOutputOverride": 8192,
+          "pricingOverride": { "input": 0.43, "output": 1.3 },
+          "featuresOverride": ["vision", "tool"],
+          "temperatureSupportedOverride": true
         }
       ]
     },
@@ -377,6 +422,28 @@
           "id": "kimi-k3",
           "label": "Kimi K3",
           "desc": "1M · 深度推理"
+        },
+        {
+          "id": "kimi-k2-turbo-preview",
+          "label": "Kimi K2 Turbo",
+          "desc": "256K · 快速",
+          "uncertainReason": "Absent from models.dev moonshotai without live /models rejection or verbatim EOS date; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 1.15, "output": 8 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "kimi-k2-thinking",
+          "label": "Kimi K2 Thinking",
+          "desc": "256K · 深度推理",
+          "uncertainReason": "Absent from models.dev moonshotai without live /models rejection or verbatim EOS date; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.6, "output": 2.5 },
+          "featuresOverride": ["reasoning", "tool"],
+          "temperatureSupportedOverride": true
         }
       ]
     },
@@ -579,37 +646,37 @@
       "description": "AI search service",
       "apiUrl": "https://api.perplexity.ai",
       "modelsDevProvider": "perplexity",
-      "docUrl": "https://docs.perplexity.ai/docs/agent-api/models",
+      "docUrl": "https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview",
       "default": "sonar-pro",
-      "defaultUncertainReason": "Perplexity retired legacy Sonar Chat Completions on 2026-09-27 in favor of the incompatible Agent API (POST /v1/agent); kept pending protocol migration",
+      "defaultUncertainReason": "Deprecated on models.dev; official Perplexity migration guide states Sonar Chat Completions support ended 2026-09-27 while synchronous/streaming requests keep working via Agent API reformulation (no drop-in /chat/completions successor id)",
       "models": [
         {
           "id": "sonar-pro",
           "label": "Sonar Pro",
           "desc": "200K · 搜索+引用",
           "evalEligible": false,
-          "uncertainReason": "Deprecated on models.dev; Perplexity successor is Agent API (POST /v1/agent), no drop-in /chat/completions replacement"
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation while Agent API (POST /v1/agent) has no drop-in /chat/completions id"
         },
         {
           "id": "sonar",
           "label": "Sonar",
           "desc": "128K · 基础搜索",
           "evalEligible": false,
-          "uncertainReason": "Deprecated on models.dev; Perplexity successor is Agent API (POST /v1/agent)"
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
         },
         {
           "id": "sonar-reasoning-pro",
           "label": "Sonar Reasoning Pro",
           "desc": "128K · 搜索+推理",
           "evalEligible": false,
-          "uncertainReason": "Deprecated on models.dev; Perplexity successor is Agent API (POST /v1/agent)"
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
         },
         {
           "id": "sonar-deep-research",
           "label": "Sonar Deep Research",
           "desc": "128K · 深度研究",
           "evalEligible": false,
-          "uncertainReason": "Deprecated on models.dev; Perplexity successor is Agent API (POST /v1/agent)"
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
         }
       ]
     },
@@ -672,6 +739,50 @@
           "id": "doubao-seed-2-0-mini-260428",
           "label": "Doubao Seed 2.0 Mini",
           "desc": "256K · 超轻量经济档"
+        },
+        {
+          "id": "doubao-seed-1-6",
+          "label": "Doubao Seed 1.6",
+          "desc": "256K · 全能多模态",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.12, "output": 1.16 },
+          "featuresOverride": ["tool", "vision"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-thinking",
+          "label": "Doubao Seed 1.6 Thinking",
+          "desc": "256K · 深度思考",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.12, "output": 1.16 },
+          "featuresOverride": ["reasoning", "vision"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-flash",
+          "label": "Doubao Seed 1.6 Flash",
+          "desc": "256K · 极速 10ms",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.02, "output": 0.22 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-lite",
+          "label": "Doubao Seed 1.6 Lite",
+          "desc": "256K · 高性价比",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.04, "output": 0.28 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
         }
       ]
     },
@@ -732,34 +843,24 @@
   "retired": [
     { "id": "gpt-5.4-nano", "provider": "openai", "label": "GPT-5.4 Nano", "migrateTo": "gpt-6-luna", "reason": "Deprecated on models.dev openai" },
     { "id": "gpt-5.3-codex", "provider": "openai", "label": "GPT-5.3 Codex", "migrateTo": "gpt-6.2-sol", "reason": "Deprecated on models.dev openai" },
-    { "id": "gemini-3-pro-preview", "provider": "gemini", "label": "Gemini 3 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Removed from models.dev google" },
-    { "id": "gemini-2.5-pro", "provider": "gemini", "label": "Gemini 2.5 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Deprecated on models.dev google" },
-    { "id": "gemini-2.5-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "migrateTo": "gemini-3.8-flash", "reason": "Deprecated on models.dev google" },
-    { "id": "deepseek-v4-flash", "provider": "deepseek", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek-flash", "reason": "Deprecated on models.dev deepseek" },
-    { "id": "qwen3-max", "provider": "qwen", "label": "Qwen3 Max", "migrateTo": "qwen4-max", "reason": "Removed from models.dev alibaba" },
-    { "id": "qwen-plus-latest", "provider": "qwen", "label": "Qwen Plus Latest", "migrateTo": "qwen3.7-plus", "reason": "Removed from models.dev alibaba" },
-    { "id": "qwen3-coder", "provider": "qwen", "label": "Qwen3 Coder", "migrateTo": "qwen4-max", "reason": "Removed from models.dev alibaba" },
-    { "id": "qwen-vl-max", "provider": "qwen", "label": "Qwen VL Max", "migrateTo": "qwen3.8-omni-flash", "reason": "Removed from models.dev alibaba" },
-    { "id": "kimi-k2.6", "provider": "moonshot", "label": "Kimi K2.6", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev moonshotai" },
-    { "id": "kimi-k2.5", "provider": "moonshot", "label": "Kimi K2.5", "migrateTo": "kimi-k3.1-pro", "reason": "Removed from models.dev moonshotai" },
-    { "id": "kimi-k2-turbo-preview", "provider": "moonshot", "label": "Kimi K2 Turbo", "migrateTo": "kimi-k3.1-pro-highspeed", "reason": "Removed from models.dev moonshotai" },
-    { "id": "kimi-k2-thinking", "provider": "moonshot", "label": "Kimi K2 Thinking", "migrateTo": "kimi-k3.1-pro", "reason": "Removed from models.dev moonshotai" },
+    { "id": "gemini-3-pro-preview", "provider": "gemini", "label": "Gemini 3 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Listed as deprecated/retired in official ai.google.dev/gemini-api/docs/deprecations and removed from models.dev google" },
+    { "id": "gemini-2.5-pro", "provider": "gemini", "label": "Gemini 2.5 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
+    { "id": "gemini-2.5-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "migrateTo": "gemini-3.8-flash", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
+    { "id": "deepseek-v4-flash", "provider": "deepseek", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek-flash", "reason": "Deprecated on models.dev deepseek; replaced by deepseek-flash on api-docs.deepseek.com" },
+    { "id": "kimi-k2.6", "provider": "moonshot", "label": "Kimi K2.6", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev moonshotai & moonshotai-cn" },
+    { "id": "kimi-k2.5", "provider": "moonshot", "label": "Kimi K2.5", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev alibaba-cn, absent from models.dev moonshotai and official platform.kimi.com/docs/api/chat" },
     { "id": "MiniMax-M2.7", "provider": "minimax", "label": "MiniMax M2.7", "migrateTo": "MiniMax-M4", "reason": "Deprecated on models.dev minimax" },
     { "id": "MiniMax-M2.5", "provider": "minimax", "label": "MiniMax M2.5", "migrateTo": "MiniMax-M3", "reason": "Deprecated on models.dev minimax" },
-    { "id": "mimo-v2.5-pro", "provider": "xiaomi", "label": "MiMo v2.5 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Removed from models.dev xiaomi" },
-    { "id": "mimo-v2.5", "provider": "xiaomi", "label": "MiMo v2.5", "migrateTo": "mimo-v2.6-flash", "reason": "Removed from models.dev xiaomi" },
-    { "id": "mimo-v2-pro", "provider": "xiaomi", "label": "MiMo v2 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Removed from models.dev xiaomi" },
-    { "id": "mimo-v2-omni", "provider": "xiaomi", "label": "MiMo v2 Omni", "migrateTo": "mimo-v2.6-flash", "reason": "Removed from models.dev xiaomi" },
-    { "id": "anthropic/claude-opus-4-7", "provider": "openrouter", "label": "Claude Opus 4.7", "migrateTo": "anthropic/claude-opus-4.7", "reason": "Dashed id absent on OpenRouter; dot id is canonical" },
-    { "id": "anthropic/claude-sonnet-4-6", "provider": "openrouter", "label": "Claude Sonnet 4.6", "migrateTo": "anthropic/claude-sonnet-4.6", "reason": "Dashed id absent on OpenRouter; dot id is canonical" },
-    { "id": "deepseek/deepseek-flash", "provider": "openrouter", "label": "DeepSeek V4.1 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Absent on OpenRouter; v4.1-flash is canonical" },
-    { "id": "deepseek/deepseek-v4-flash", "provider": "openrouter", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Retired upstream alias on OpenRouter" },
-    { "id": "sonar-reasoning", "provider": "perplexity", "label": "Sonar Reasoning", "migrateTo": "sonar-reasoning-pro", "reason": "Absent from models.dev perplexity" },
-    { "id": "doubao-seed-1-6", "provider": "volcengine", "label": "Doubao Seed 1.6", "migrateTo": "doubao-seed-2-1-pro-260915", "reason": "Removed from models.dev volcengine" },
-    { "id": "doubao-seed-1-6-thinking", "provider": "volcengine", "label": "Doubao Seed 1.6 Thinking", "migrateTo": "doubao-seed-2-1-pro-260915", "reason": "Removed from models.dev volcengine" },
-    { "id": "doubao-seed-1-6-flash", "provider": "volcengine", "label": "Doubao Seed 1.6 Flash", "migrateTo": "doubao-seed-2-1-turbo-260628", "reason": "Removed from models.dev volcengine" },
-    { "id": "doubao-seed-1-6-lite", "provider": "volcengine", "label": "Doubao Seed 1.6 Lite", "migrateTo": "doubao-seed-2-1-lite-260915", "reason": "Removed from models.dev volcengine" },
-    { "id": "grok-4-1-fast-reasoning", "provider": "grok", "label": "Grok 4.1 Fast Reasoning", "migrateTo": "grok-4.20-0309-reasoning", "reason": "Removed from models.dev xai" },
-    { "id": "grok-4-1-fast-non-reasoning", "provider": "grok", "label": "Grok 4.1 Fast", "migrateTo": "grok-4.20-0309-non-reasoning", "reason": "Removed from models.dev xai" }
+    { "id": "mimo-v2.5-pro", "provider": "xiaomi", "label": "MiMo v2.5 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models (returns only mimo-v2.6-pro, mimo-v2.6-flash)" },
+    { "id": "mimo-v2.5", "provider": "xiaomi", "label": "MiMo v2.5", "migrateTo": "mimo-v2.6-flash", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "mimo-v2-pro", "provider": "xiaomi", "label": "MiMo v2 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "mimo-v2-omni", "provider": "xiaomi", "label": "MiMo v2 Omni", "migrateTo": "mimo-v2.6-flash", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "anthropic/claude-opus-4-7", "provider": "openrouter", "label": "Claude Opus 4.7", "migrateTo": "anthropic/claude-opus-4.7", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; dot id is canonical" },
+    { "id": "anthropic/claude-sonnet-4-6", "provider": "openrouter", "label": "Claude Sonnet 4.6", "migrateTo": "anthropic/claude-sonnet-4.6", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; dot id is canonical" },
+    { "id": "deepseek/deepseek-flash", "provider": "openrouter", "label": "DeepSeek V4.1 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; v4.1-flash is canonical" },
+    { "id": "deepseek/deepseek-v4-flash", "provider": "openrouter", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; deprecated upstream" },
+    { "id": "sonar-reasoning", "provider": "perplexity", "label": "Sonar Reasoning", "migrateTo": "sonar-reasoning-pro", "reason": "Removed from Perplexity API and absent from both models.dev perplexity and Perplexity Sonar migration table" },
+    { "id": "grok-4-1-fast-reasoning", "provider": "grok", "label": "Grok 4.1 Fast Reasoning", "migrateTo": "grok-4.20-0309-reasoning", "reason": "Officially retired by xAI effective 2026-05-15 and removed from models.dev xai" },
+    { "id": "grok-4-1-fast-non-reasoning", "provider": "grok", "label": "Grok 4.1 Fast", "migrateTo": "grok-4.20-0309-non-reasoning", "reason": "Officially retired by xAI effective 2026-05-15 and removed from models.dev xai" }
   ]
 }

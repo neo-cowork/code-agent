@@ -105,4 +105,105 @@ describe('model catalog updater (models.dev-first, fail-closed)', () => {
     expect(report.deprecatedOrMissing.some((line) => line.includes('moonshot/kimi-k2.5'))).toBe(true);
     expect(Buffer.compare(await readFile(catalogPath), staleCatalog)).toBe(0);
   });
+
+  it('names exact stale provider/model ids for mutated pricing and context window without touching files', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'code-agent-catalog-stale-'));
+    const catalogPath = join(dir, 'model-catalog.json');
+    const tablesPath = join(dir, 'model-catalog-tables.json');
+
+    const config = JSON.parse(await readFile('scripts/catalog/catalog-config.json', 'utf8')) as {
+      providers: Array<{
+        id: string;
+        modelsDevProvider: string | null;
+        pricingModelsDevProvider?: string;
+        models: Array<{ id: string; uncertainReason?: string }>;
+      }>;
+    };
+    const mockModelsDev: Record<string, { models: Record<string, unknown> }> = {};
+    for (const provider of config.providers) {
+      if (!provider.modelsDevProvider) continue;
+      const entries: Record<string, unknown> = {};
+      for (const m of provider.models) {
+        if (m.uncertainReason && m.id === 'glm-4-flash') continue;
+        entries[m.id] = {
+          id: m.id,
+          status: m.uncertainReason ? 'deprecated' : 'active',
+          temperature: true,
+          reasoning: true,
+          tool_call: true,
+          modalities: { input: ['text'] },
+          limit: { context: 1_000_000, output: 131_072 },
+          cost: { input: 1, output: 3 },
+        };
+      }
+      mockModelsDev[provider.modelsDevProvider] = { models: entries };
+      if (provider.pricingModelsDevProvider) {
+        mockModelsDev[provider.pricingModelsDevProvider] = { models: entries };
+      }
+    }
+
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(mockModelsDev),
+    })) as unknown as typeof fetch;
+
+    const silentLogger = { log: () => undefined };
+    await runCatalogUpdate({
+      catalogPath,
+      tablesPath,
+      updatedDate: '2026-12-15',
+      fetchImpl,
+      logger: silentLogger,
+    });
+
+    // Mutate one price (openai/gpt-6.2-sol) and one context window (zhipu/glm-5.3-flash)
+    const mutatedTables = JSON.parse(await readFile(tablesPath, 'utf8')) as {
+      pricingPer1M: Record<string, { input: number; output: number }>;
+      contextWindows: Record<string, number>;
+    };
+    mutatedTables.pricingPer1M['gpt-6.2-sol'] = { input: 99, output: 199 };
+    mutatedTables.contextWindows['glm-5.3-flash'] = 128_000;
+    const mutatedBytes = Buffer.from(`${JSON.stringify(mutatedTables, null, 2)}\n`);
+    await writeFile(tablesPath, mutatedBytes);
+
+    const report = await runCatalogCheck({
+      catalogPath,
+      tablesPath,
+      fetchImpl,
+      logger: silentLogger,
+    });
+
+    expect(report.ok).toBe(false);
+    expect(report.staleRows.some((line) => line.includes('openai/gpt-6.2-sol') && line.includes('pricingPer1M'))).toBe(true);
+    expect(report.staleRows.some((line) => line.includes('zhipu/glm-5.3-flash') && line.includes('contextWindows'))).toBe(true);
+    expect(report.deprecatedKeptDefaults.some((line) => line.includes('perplexity/sonar-pro'))).toBe(true);
+    expect(Buffer.compare(await readFile(tablesPath), mutatedBytes)).toBe(0);
+  });
+
+  it('fails closed when a configured pricingModelsDevProvider is missing from models.dev', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'code-agent-catalog-pricing-prov-'));
+    const catalogPath = join(dir, 'model-catalog.json');
+    const tablesPath = join(dir, 'model-catalog-tables.json');
+    const config = JSON.parse(await readFile('scripts/catalog/catalog-config.json', 'utf8')) as {
+      providers: Array<{ id: string; modelsDevProvider: string | null }>;
+    };
+    const partialModelsDev: Record<string, { models: Record<string, unknown> }> = {};
+    for (const provider of config.providers) {
+      if (provider.modelsDevProvider) {
+        partialModelsDev[provider.modelsDevProvider] = { models: {} };
+      }
+    }
+    // Intentionally omit pricingModelsDevProvider (e.g. zhipuai)
+    await expect(runCatalogUpdate({
+      catalogPath,
+      tablesPath,
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(partialModelsDev),
+      })) as unknown as typeof fetch,
+      logger: { log: () => undefined },
+    })).rejects.toThrow(/\(pricing\)/);
+  });
 });

@@ -172,4 +172,53 @@ describe('retired catalog model migration at settings read', () => {
     expect(settings.models.routing.fast).toEqual({ provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' });
     expect(settings.models.routing.memory).toEqual({ provider: 'custom-relay-gw', model: 'relay-unlisted-model-v9' });
   });
+
+  it('scopes retirement migrations to the owning provider and leaves uncertain legacy models untouched', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'code-agent-provider-scoped-migrate-'));
+    await writeFile(join(dataDir, 'config.json'), JSON.stringify({
+      models: {
+        default: 'qwen',
+        providers: {
+          // Same retired id (`kimi-k2.5`) configured on a DIFFERENT built-in provider (`qwen`) must stay untouched
+          qwen: {
+            enabled: true,
+            model: 'kimi-k2.5',
+            models: {
+              'kimi-k2.5': { enabled: true },
+              'qwen3-max': { enabled: true },
+            },
+          },
+          // Uncertain legacy models without official retirement proof stay untouched
+          volcengine: {
+            enabled: true,
+            model: 'doubao-seed-1-6',
+            models: { 'doubao-seed-1-6': { enabled: true } },
+          },
+          moonshot: {
+            enabled: true,
+            model: 'kimi-k2-thinking',
+          },
+        },
+        routing: {
+          code: { provider: 'openrouter', model: 'kimi-k2.5' },
+          reasoning: { provider: 'qwen', model: 'qwen3-max' },
+          fast: { provider: 'volcengine', model: 'doubao-seed-1-6-flash' },
+        },
+      },
+    }));
+
+    const { ConfigService } = await loadConfigServiceForDataDir(dataDir);
+    const service = new ConfigService();
+    await service.initialize();
+    const settings = service.getSettings();
+
+    expect(settings.models.providers.qwen.model).toBe('kimi-k2.5');
+    expect(settings.models.providers.qwen.models?.['kimi-k2.5']).toEqual({ enabled: true });
+    expect(settings.models.providers.qwen.models?.['qwen3-max']).toEqual({ enabled: true });
+    expect(settings.models.providers.volcengine.model).toBe('doubao-seed-1-6');
+    expect(settings.models.providers.moonshot.model).toBe('kimi-k2-thinking');
+    expect(settings.models.routing.code).toEqual({ provider: 'openrouter', model: 'kimi-k2.5' });
+    expect(settings.models.routing.reasoning).toEqual({ provider: 'qwen', model: 'qwen3-max' });
+    expect(settings.models.routing.fast).toEqual({ provider: 'volcengine', model: 'doubao-seed-1-6-flash' });
+  });
 });

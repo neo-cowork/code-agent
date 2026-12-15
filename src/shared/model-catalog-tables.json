@@ -65,9 +65,15 @@
     "qwen3.8-flash": 1000000,
     "qwen3.8-omni-flash": 1000000,
     "qwen4-35b-a3b": 1000000,
+    "qwen3-max": 262144,
+    "qwen-plus-latest": 1000000,
+    "qwen3-coder": 262144,
+    "qwen-vl-max": 32768,
     "kimi-k3.1-pro": 1048576,
     "kimi-k3.1-pro-highspeed": 1048576,
     "kimi-k3": 1048576,
+    "kimi-k2-turbo-preview": 262144,
+    "kimi-k2-thinking": 262144,
     "MiniMax-M4": 1000000,
     "MiniMax-M4-Highspeed": 1000000,
     "MiniMax-M3": 1000000,
@@ -98,6 +104,10 @@
     "doubao-seed-2-1-turbo-260628": 262144,
     "doubao-seed-2-1-lite-260915": 1048576,
     "doubao-seed-2-0-mini-260428": 262144,
+    "doubao-seed-1-6": 256000,
+    "doubao-seed-1-6-thinking": 256000,
+    "doubao-seed-1-6-flash": 256000,
+    "doubao-seed-1-6-lite": 256000,
     "grok-4.7": 500000,
     "grok-4.6": 500000,
     "grok-4.3": 1000000,
@@ -150,9 +160,15 @@
     "qwen3.8-flash": 131072,
     "qwen3.8-omni-flash": 131072,
     "qwen4-35b-a3b": 262144,
+    "qwen3-max": 32768,
+    "qwen-plus-latest": 32768,
+    "qwen3-coder": 131072,
+    "qwen-vl-max": 8192,
     "kimi-k3.1-pro": 1048576,
     "kimi-k3.1-pro-highspeed": 1048576,
     "kimi-k3": 1048576,
+    "kimi-k2-turbo-preview": 32768,
+    "kimi-k2-thinking": 32768,
     "MiniMax-M4": 262144,
     "MiniMax-M4-Highspeed": 262144,
     "MiniMax-M3": 524288,
@@ -183,6 +199,10 @@
     "doubao-seed-2-1-turbo-260628": 262144,
     "doubao-seed-2-1-lite-260915": 262144,
     "doubao-seed-2-0-mini-260428": 131072,
+    "doubao-seed-1-6": 32768,
+    "doubao-seed-1-6-thinking": 32768,
+    "doubao-seed-1-6-flash": 32768,
+    "doubao-seed-1-6-lite": 32768,
     "grok-4.7": 500000,
     "grok-4.6": 500000,
     "grok-4.3": 30000,
@@ -506,6 +526,24 @@
       "cacheRead": 0.003,
       "cacheWrite": 0.075
     },
+    "qwen3-max": {
+      "input": 1.2,
+      "output": 6,
+      "cacheRead": 0.24
+    },
+    "qwen-plus-latest": {
+      "input": 0.4,
+      "output": 1.2,
+      "cacheRead": 0.08
+    },
+    "qwen3-coder": {
+      "input": 0.22,
+      "output": 0.95
+    },
+    "qwen-vl-max": {
+      "input": 0.43,
+      "output": 1.3
+    },
     "kimi-k3.1-pro": {
       "input": 2,
       "output": 10,
@@ -523,6 +561,14 @@
       "output": 15,
       "cacheRead": 0.3,
       "cacheWrite": 3
+    },
+    "kimi-k2-turbo-preview": {
+      "input": 1.15,
+      "output": 8
+    },
+    "kimi-k2-thinking": {
+      "input": 0.6,
+      "output": 2.5
     },
     "MiniMax-M4": {
       "input": 0.8,
@@ -704,6 +750,22 @@
       "input": 0.02969,
       "output": 0.29687,
       "cacheRead": 0.00594
+    },
+    "doubao-seed-1-6": {
+      "input": 0.12,
+      "output": 1.16
+    },
+    "doubao-seed-1-6-thinking": {
+      "input": 0.12,
+      "output": 1.16
+    },
+    "doubao-seed-1-6-flash": {
+      "input": 0.02,
+      "output": 0.22
+    },
+    "doubao-seed-1-6-lite": {
+      "input": 0.04,
+      "output": 0.28
     },
     "grok-4.7": {
       "input": 2,
@@ -969,6 +1031,20 @@
       "vision",
       "reasoning"
     ],
+    "qwen3-max": [
+      "reasoning",
+      "tool"
+    ],
+    "qwen-plus-latest": [
+      "tool"
+    ],
+    "qwen3-coder": [
+      "tool"
+    ],
+    "qwen-vl-max": [
+      "vision",
+      "tool"
+    ],
     "kimi-k3.1-pro": [
       "tool",
       "vision",
@@ -983,6 +1059,13 @@
       "tool",
       "vision",
       "reasoning"
+    ],
+    "kimi-k2-turbo-preview": [
+      "tool"
+    ],
+    "kimi-k2-thinking": [
+      "reasoning",
+      "tool"
     ],
     "MiniMax-M4": [
       "tool",
@@ -1122,6 +1205,20 @@
       "tool",
       "vision",
       "reasoning"
+    ],
+    "doubao-seed-1-6": [
+      "tool",
+      "vision"
+    ],
+    "doubao-seed-1-6-thinking": [
+      "reasoning",
+      "vision"
+    ],
+    "doubao-seed-1-6-flash": [
+      "tool"
+    ],
+    "doubao-seed-1-6-lite": [
+      "tool"
     ],
     "grok-4.7": [
       "tool",
@@ -1388,6 +1485,18 @@
     "qwen4-35b-a3b": {
       "reasoning": true
     },
+    "qwen3-max": {
+      "reasoning": true
+    },
+    "qwen-plus-latest": {
+      "reasoning": false
+    },
+    "qwen3-coder": {
+      "reasoning": false
+    },
+    "qwen-vl-max": {
+      "reasoning": false
+    },
     "kimi-k3.1-pro": {
       "reasoning": true,
       "scaffoldTier": "strong"
@@ -1396,6 +1505,12 @@
       "reasoning": true
     },
     "kimi-k3": {
+      "reasoning": true
+    },
+    "kimi-k2-turbo-preview": {
+      "reasoning": false
+    },
+    "kimi-k2-thinking": {
       "reasoning": true
     },
     "MiniMax-M4": {
@@ -1504,6 +1619,18 @@
     },
     "doubao-seed-2-0-mini-260428": {
       "reasoning": true
+    },
+    "doubao-seed-1-6": {
+      "reasoning": false
+    },
+    "doubao-seed-1-6-thinking": {
+      "reasoning": true
+    },
+    "doubao-seed-1-6-flash": {
+      "reasoning": false
+    },
+    "doubao-seed-1-6-lite": {
+      "reasoning": false
     },
     "grok-4.7": {
       "reasoning": true,
