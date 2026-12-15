@@ -110,6 +110,8 @@ type SurfaceLanguage = 'zh' | 'en';
 // 只在这里按原句识别、换成本地化文案，所以已落库的旧事件同样生效。
 // Map 而不是对象字面量：模型写的 userSummary 可能恰好是 constructor / toString 这类原型键。
 const STOCK_EVENT_SUMMARIES = new Map<string, (stock: SurfaceStock) => string>([
+  ['Prepared an isolated managed Browser Surface session', (stock) => stock.isolatedBrowserReady],
+  ['Prepared a personal managed Browser Surface session', (stock) => stock.personalBrowserReady],
   ['Surface session ended and control was released', (stock) => stock.sessionEnded],
   ['Ending Surface session and releasing control', (stock) => stock.sessionEnding],
   ['Surface cleanup failed', (stock) => stock.cleanupFailed],

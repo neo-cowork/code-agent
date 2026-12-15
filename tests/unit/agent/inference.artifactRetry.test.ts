@@ -808,8 +808,10 @@ describe('contextAssembly inference artifact retry', () => {
     );
   });
 
-  it('retries an artifact request once with non-streaming when streamed tool arguments end incomplete', async () => {
-    const ctx = buildCtx();
+  it.each(['zh', 'en'] as const)('persists artifact_stream_retry for UI language %s and retries once without streaming', async (language) => {
+    mockGetSettings.mockReturnValue({ ui: { language }, models: { providers: {} } });
+    const persistMessage = vi.fn().mockResolvedValue(undefined);
+    const ctx = buildCtx({ persistMessage });
 
     const result = await inference(ctx);
 
@@ -825,18 +827,22 @@ describe('contextAssembly inference artifact retry', () => {
       { forceNonStreaming: true, disableProviderTransientRetry: true },
     );
     // 乙类落点：不再走零消费者的 notification 事件，改成登记制 system 消息（回看对话可见）。
-    expect(ctx.runtime.messages).toContainEqual(
-      expect.objectContaining({
-        role: 'system',
-        content: '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
-        metadata: expect.objectContaining({
-          agentRecoveryNotice: { kind: 'artifact_stream_retry' },
-        }),
+    const notice = expect.objectContaining({
+      role: 'system',
+      content: language === 'zh'
+        ? '生成文件时模型流中断，正在切换到更稳的非流式方式重试。'
+        : 'The connection dropped while the file was being generated. Retrying a more reliable way.',
+      metadata: expect.objectContaining({
+        agentRecoveryNotice: { kind: 'artifact_stream_retry' },
       }),
-    );
+    });
+    expect(ctx.runtime.messages).toContainEqual(notice);
+    expect(persistMessage).toHaveBeenCalledWith(notice);
     expect(ctx.taskProgress.emitTaskProgress).toHaveBeenCalledWith(
       'generating',
-      '模型连接中断，正在换一种方式重新生成产物…',
+      language === 'zh'
+        ? '模型连接中断，正在换一种方式重新生成产物…'
+        : 'Connection to the model dropped. Regenerating the file another way',
     );
     expect(ctx.inferenceRecovery._artifactNonStreamingRetried).toBe(false);
   });

@@ -14,7 +14,8 @@
 
 import type { Message } from '../../shared/contract';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
-import { LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
+import { LAUNCH_EXPIRY_FEEDBACK_PREFIX, LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
+import { INTERACTION_TIMEOUTS } from '../../shared/constants';
 import { getPlanApprovalGate } from './planApproval';
 import { getSwarmLaunchApprovalGate } from './swarmLaunchApproval';
 import { getDatabase } from '../services/core/databaseService';
@@ -82,7 +83,7 @@ export function hydrateApprovalGatesAtBoot(
   const resolveSessionOriginKind = deps.resolveSessionOriginKind ?? defaultResolveSessionOriginKind();
   const plan = getPlanApprovalGate().attachPersistence(repo, now);
   // 必须先于 launch gate 的 attachPersistence：被作废的行不能再被它当 pending 载回内存。
-  const voidedLaunches = voidUnattendedLaunchApprovals(repo, now, resolveSessionOriginKind);
+  const { voided: voidedLaunches, expiredSessions } = voidUnattendedLaunchApprovals(repo, now, resolveSessionOriginKind);
   const launch = getSwarmLaunchApprovalGate().attachPersistence(repo, now);
   const loadSessionMessages = deps.loadSessionMessages ?? defaultLoadSessionMessages();
   const resolveWorkingDirectory = deps.resolveWorkingDirectory ?? defaultResolveWorkingDirectory();
@@ -110,7 +111,9 @@ export function hydrateApprovalGatesAtBoot(
 
   const survivors: string[] = [];
   const survivingSessions = new Set<string>();
-  const closedSessions = new Map<string, number>(); // sessionId → 被收口审批里最早的 requestedAt
+  // sessionId → 被收口审批里最早的 requestedAt；过期的团队启动审批也在这里收掉它停着的 run，
+  // 否则 durable 恢复每次启动都会把这条 waiting run 当「等确认」再发一遍提醒。
+  const closedSessions = new Map<string, number>(expiredSessions);
   let parked = 0;
   for (const row of repo.listByKindAndStatus('tool_approval', 'pending')) {
     const payload = parseParkedApprovalPayload(row.payloadJson);
@@ -195,7 +198,7 @@ export function hydrateApprovalGatesAtBoot(
   }
   if (plan + launch + parked + voidedLaunches > 0) {
     logger.warn(
-      `Closed approvals from previous process: ${plan} plan(s) + ${launch} launch(es) + ${parked} rejected parked approval(s) + ${voidedLaunches} rejected launch(es) of ended unattended runs`,
+      `Closed approvals from previous process: ${plan} plan(s) + ${launch} launch(es) + ${parked} rejected parked approval(s) + ${voidedLaunches} rejected launch(es) of ended unattended runs or older than 24h`,
     );
   }
   if (survivors.length > 0) {
@@ -210,6 +213,7 @@ export function hydrateApprovalGatesAtBoot(
 /**
  * cron / heartbeat 的运行不跨重启续跑：它留下的团队启动审批再也没有等待者，载回内存只会
  * 在收件箱里变成一张点了也没人接的卡。启动时直接拒掉（与同来源的工具审批同一原因码）；
+ * 任何来源超过 24h 的行同样拒掉，并把会话停着的 run 交给调用方收口（expiredSessions）；
  * 其余来源的 launch 行不动，交给 gate 的 attachPersistence 照旧载回 pending——载回的行
  * 没有等待者，收件箱不列、应答不投递，直到 durable 恢复用同一 id 重新发起。
  */
@@ -217,35 +221,42 @@ function voidUnattendedLaunchApprovals(
   repo: PendingApprovalRepository,
   now: number,
   resolveSessionOriginKind: (sessionId: string) => string | null,
-): number {
+): { voided: number; expiredSessions: Map<string, number> } {
   let voided = 0;
+  const expiredSessions = new Map<string, number>();
   for (const row of repo.listByKindAndStatus('launch', 'pending')) {
     let sessionId: string | null = null;
+    let requestedAt = row.submittedAt;
     try {
-      const payload = JSON.parse(row.payloadJson) as { sessionId?: unknown } | null;
+      const payload = JSON.parse(row.payloadJson) as { sessionId?: unknown; requestedAt?: unknown } | null;
       if (typeof payload?.sessionId === 'string') sessionId = payload.sessionId;
+      if (typeof payload?.requestedAt === 'number') requestedAt = payload.requestedAt;
     } catch {
       // 读不出 payload 的行交给 gate 的 hydrate 按原样处理（它会 warn）。
     }
     const originKind = sessionId ? resolveSessionOriginKind(sessionId) : null;
-    if (originKind !== 'cron' && originKind !== 'heartbeat') continue;
+    const unattended = originKind === 'cron' || originKind === 'heartbeat';
+    // 与停车工具审批同一个 24h 存活窗口：超期的启动审批没人会再批，留着只会每次启动都冒一条「等你确认」。
+    const expired = now - requestedAt >= INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+    if (!unattended && !expired) continue;
+    const reason = unattended ? 'run_ended_after_restart' : 'expired_after_restart_24h';
     const changes = repo.resolve({
       id: row.id,
       status: 'rejected',
-      feedback: LAUNCH_RESTART_FEEDBACK_PREFIX,
+      // 过期行用启动审批超时的同一前缀，故意不带分钟数：会话历史卡显示「已作废」+「等待确认超时，因此没有派出任何
+      // 团队成员。」，不是「已拒绝」+ 原因码，也不出现「44640 分钟内无人确认」这种读不懂的数。
+      feedback: unattended ? LAUNCH_RESTART_FEEDBACK_PREFIX : `${LAUNCH_EXPIRY_FEEDBACK_PREFIX}more than 24 hours.`,
       resolvedAt: now,
     });
     voided += changes;
     if (changes > 0) {
-      logger.warn('Voided team launch approval of unattended run after restart', {
-        requestId: row.id,
-        sessionId,
-        reason: 'run_ended_after_restart',
-        originKind,
-      });
+      if (!unattended && sessionId) {
+        expiredSessions.set(sessionId, Math.min(expiredSessions.get(sessionId) ?? requestedAt, requestedAt));
+      }
+      logger.warn('Voided team launch approval after restart', { requestId: row.id, sessionId, reason, originKind });
     }
   }
-  return voided;
+  return { voided, expiredSessions };
 }
 
 function collapseClosedRestartOriginStacks(repo: PendingApprovalRepository): void {

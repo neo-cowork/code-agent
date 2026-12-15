@@ -207,7 +207,7 @@ describe.each([
 
   it('equivalent to a manual entry but same-named auto file holds different text → that file is refreshed', async () => {
     await createManual();
-    await writeLightMemoryFile({ filename: autoFilename, name: 'Weekly meeting', description: 'Day', type, content: 'The weekly meeting is on Monday.' });
+    await writeLightMemoryFile({ filename: autoFilename, name: 'Weekly meeting', description: 'Day', type, content: 'The weekly meeting is on Monday.', source });
     reply({ label: 'equivalent', filename: manual.filename });
     await write('We meet every Tuesday for the weekly meeting.');
     expect(await readMemoryFile(autoFilename)).toMatchObject({ content: expect.stringContaining('every Tuesday') });

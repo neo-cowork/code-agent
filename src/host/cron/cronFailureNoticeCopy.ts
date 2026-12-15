@@ -1,3 +1,4 @@
+import { cronCloudSetup } from '../../shared/i18n/cronCloudSetup';
 import { cronExpertThreadReceiptCopy } from '../../shared/i18n/cronExpertThreadReceipt';
 import type { CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { cronProjectTrustFailureReason } from '../../shared/i18n/cronProjectTrustFailure';
@@ -11,6 +12,7 @@ type FailureSentenceKind = Exclude<CronFailurePresentationKind, 'cloud_unavailab
 
 const failureSentences = {
   zh: {
+    cloud_not_configured: cronCloudSetup.zh,
     quota: '模型额度/余额用完了。恢复时间以服务商为准',
     rate_limit: '服务商暂时限流，下次运行会自动再试',
     timeout: '这次运行超时被停了',
@@ -21,6 +23,7 @@ const failureSentences = {
     other: '运行失败',
   },
   en: {
+    cloud_not_configured: cronCloudSetup.en,
     quota: 'The model quota or balance is used up. The provider decides when it resets.',
     rate_limit: 'The provider is rate-limiting for now. The next run will try again on its own.',
     timeout: 'This run was stopped because it timed out.',

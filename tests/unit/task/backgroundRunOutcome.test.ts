@@ -115,6 +115,53 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(resolve()).toEqual({ type: 'task_completed', data: { conclusion: 'Worker conclusion' } });
   });
 
+  it('uses the declined command receipt only for a confirmed pre-execution user denial without delivery', () => {
+    const resolve = (executionStarted: boolean, denialSource: string, artifactCount = 0) =>
+      resolveBackgroundRunTerminal({
+        messages: [
+          { id: 'call', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c1', name: 'Bash', arguments: {} }] },
+          { id: 'result', role: 'tool', content: '', timestamp: 2, toolResults: [{
+            toolCallId: 'c1', success: false, metadata: {
+              hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted, denialSource,
+            },
+          }] },
+        ],
+        finalText: `${M}{"status":"failed"}\nNothing was completed.`,
+        workingDirectory: undefined, artifactCount, locale: 'en',
+      });
+    expect(resolve(false, 'user')).toMatchObject({
+      type: 'task_cancelled',
+      data: { conclusion: 'You declined this command. It did not run, so no file was created by this step.' },
+    });
+    expect(resolve(true, 'user').data).toMatchObject({ conclusion: 'Nothing was completed.' });
+    expect(resolve(false, 'policy').data).toMatchObject({ conclusion: 'Nothing was completed.' });
+    expect(resolve(false, 'user', 1).type).not.toBe('task_cancelled');
+  });
+
+  it.each(['before', 'after'])('keeps the worker summary when another command ran and failed %s the denial', (order) => {
+    const denied: Message[] = [
+      { id: 'a1', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c1', name: 'Bash', arguments: {} }] },
+      { id: 't1', role: 'tool', content: '', timestamp: 2, toolResults: [{
+        toolCallId: 'c1', success: false, metadata: {
+          hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
+        },
+      }] },
+    ];
+    const failed: Message[] = [
+      { id: 'a2', role: 'assistant', content: '', timestamp: 3, toolCalls: [
+        { id: 'c2', name: 'Bash', arguments: { command: 'cat missing.txt > report.txt' } },
+      ] },
+      { id: 't2', role: 'tool', content: '', timestamp: 4, toolResults: [{
+        toolCallId: 'c2', success: false, metadata: { code: 'COMMAND_FAILED', executionStarted: true },
+      }] },
+    ];
+    expect(resolveBackgroundRunTerminal({
+      messages: order === 'before' ? [...failed, ...denied] : [...denied, ...failed],
+      finalText: `${M}{"status":"partial"}\nThe report may be incomplete.`,
+      artifactCount: 0, workingDirectory: undefined, locale: 'en',
+    })).toMatchObject({ type: 'task_cancelled', data: { conclusion: 'The report may be incomplete.' } });
+  });
+
   it('forwards marker-stripped conclusion on user_denied and omits it when empty', () => {
     const deniedMessages: Message[] = [
       { id: 'a1', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c1', name: 'Bash', arguments: {} }] },

@@ -9,6 +9,7 @@ import {
   type LightMemoryFile,
 } from './lightMemoryIpc';
 import { classifyAgainstManualEntries, listActiveManualEntries } from './manualMemoryClassifier';
+import type { MemoryEntry, MemoryEntryUpdateRequest } from '../../shared/contract/memory';
 
 const logger = createLogger('ManualMemoryGuard');
 
@@ -18,19 +19,49 @@ export function normalizeForCompare(value: string): string {
 
 type GuardOutcome = 'proceed' | 'skipped-equivalent' | 'diverted-to-candidate' | 'skipped-known';
 
+/** Writers the same-name guard lets refresh a file they wrote themselves. */
+const AUTOMATIC_WRITERS = ['session-judge', 'role-writeback'] as const;
+
 type GuardInput = Pick<LightMemoryFile, 'filename' | 'name' | 'description' | 'type' | 'content'>
-  & { source: 'session-judge' | 'role-writeback' };
+  & { source: typeof AUTOMATIC_WRITERS[number] };
+
+export function isAutomaticWriterSource(source: string | undefined): boolean {
+  return (AUTOMATIC_WRITERS as readonly string[]).includes(source ?? '');
+}
+
+const USER_EDITABLE_FIELDS = ['title', 'summary', 'content', 'kind', 'scope', 'projectPath'] as const;
+
+/**
+ * Source to write back when a memory entry is updated. A user edit of an automatic writer's text (Settings
+ * edit, undo restore, memory_amend correction) makes the file the user's: the writer's source is dropped, so
+ * its next same-name write diverts to a candidate instead of replacing the edit. Status-only updates (archive,
+ * forget, approve, reject, restore) keep the source, so the writer can still refresh its own fact (PR#4787 I1).
+ */
+export function sourceAfterEntryUpdate(
+  source: string | undefined,
+  current: MemoryEntry,
+  request: MemoryEntryUpdateRequest,
+): string | undefined {
+  if (!isAutomaticWriterSource(source)) return source;
+  const text = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const edited = USER_EDITABLE_FIELDS.some((field) => request[field] !== undefined && text(request[field]) !== text(current[field]));
+  return edited ? undefined : source;
+}
 
 export async function reconcileManualMemoryWrite(input: GuardInput): Promise<GuardOutcome> {
   const current = await readMemoryFile(input.filename, { strict: true });
-  if (current?.source === 'manual') {
+  // An automatic writer may only overwrite a file it wrote itself. Manual entries, user-confirmed
+  // rules (granted Write / MemoryWrite, no source) and other writers' files are kept byte-identical.
+  if (current && current.source !== input.source) {
     const target = { filename: current.filename, source: input.source };
     if (normalizeForCompare(input.content) === normalizeForCompare(current.content)) {
       logger.info('skipped-equivalent', target);
       return 'skipped-equivalent';
     }
-    // Manual entries created by Settings use canonical lowercase filenames.
-    return divertToCandidate(input, current.filename.toLowerCase(), current.filename);
+    // Only a manual entry is archived when its candidate is approved, so only it gets a supersedes link;
+    // other files keep no link that would promise a replacement. Manual entries use lowercase filenames.
+    const supersedes = current.source === 'manual' ? current.filename.toLowerCase() : undefined;
+    return divertToCandidate(input, supersedes, current.filename);
   }
 
   const manualEntries = await listActiveManualEntries();

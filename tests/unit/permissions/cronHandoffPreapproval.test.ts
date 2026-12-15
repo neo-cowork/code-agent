@@ -63,7 +63,7 @@ it('recordEvent asks when the completed cron handoff contains a preapproval phra
     beginRunPolicy(run, session, { initiatingText });
     const outcome = resolveUserRuleOutcomeForTool(session, 'Bash', { command: 'npm publish --tag weekly' }, run);
     expect(outcome.kind).toBe('ask');
-    expect(initiatingText).toBeUndefined();
+    expect(initiatingText).toBeNull();
   } finally {
     db.close();
   }

@@ -1,3 +1,4 @@
+import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
 import { backgroundWakeForSession } from '../task/backgroundCompletionWakeScope';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
@@ -19,7 +20,7 @@ type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
-type Child = { detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
+type Child = { stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const backgroundRunInvocation = new AsyncLocalStorage<{
@@ -28,7 +29,18 @@ const backgroundRunInvocation = new AsyncLocalStorage<{
   registered: boolean;
 }>();
 const activePrimaryRunBySession = new Map<string, string>();
-const latestRunBySession = new Map<string, { runId: string; invocationId?: string }>();
+// Wake turns reuse the resident parent. Keep their aggregate until a new primary
+// replaces it, including after the background row has already released its hold.
+type ParallelChildren = {
+  settled: Set<string>;
+  failed: boolean;
+  failureSummary?: string;
+  last?: string;
+  released?: boolean;
+  noticeMark?: number;
+  pendingStatus?: (failed: boolean) => Promise<void>;
+};
+const latestRunBySession = new Map<string, { runId: string; invocationId?: string; parallel?: ParallelChildren }>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
 const foregroundTerminalByRun = new Map<string, SettlementInput>();
@@ -130,6 +142,21 @@ function inFlightChildren(sessionId: string, runId?: string): number {
     if (!child.parentRunId || child.parentRunId === runId) count++;
   }
   return count;
+}
+
+export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeForSession(sessionId)?.taskId) {
+  const group = latestRunBySession.get(sessionId)?.parallel;
+  if (!taskId || !group?.settled.has(taskId)) return undefined;
+  return {
+    failed: group.failed,
+    failureSummary: group.failureSummary,
+    pending: !group.last,
+    noticeMark: group.last === taskId && !group.released ? group.noticeMark : undefined,
+    deferNotice: group.last !== taskId || group.released,
+    setPendingStatus(write?: ParallelChildren['pendingStatus']) {
+      group.pendingStatus = write;
+    },
+  };
 }
 
 function isPrimaryRunActive(sessionId: string): boolean {
@@ -414,7 +441,7 @@ export function backgroundParentOwnsChildNotice(sessionId: string, childId: stri
 
 /** Returns whether the running background row owns this child's success notice. */
 export function backgroundChildSettled(
-  { id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail }: Child,
+  { id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail, stopped, summary }: Child,
   status?: 'completed' | 'failed' | 'cancelled',
 ): boolean {
   const children = childrenBySession.get(sessionId);
@@ -430,6 +457,23 @@ export function backgroundChildSettled(
   if (!runId || (runId !== latest && !heldOutcome)) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest, childId: id });
     return false;
+  }
+  const parent = latestRunBySession.get(sessionId);
+  if (parent?.runId === runId) {
+    const remaining = inFlightChildren(sessionId, runId);
+    if (remaining || parent.parallel) {
+      const group: ParallelChildren = parent.parallel ??= { settled: new Set<string>(), failed: false };
+      group.settled.add(id);
+      if (status === 'failed') {
+        group.failed = true;
+        // The first failure owns the notice text even when another child reports last.
+        group.failureSummary ??= stopped?.content.trim() || summary;
+      }
+      if (leftoverPaths?.length) group.released = true;
+      group.last = remaining ? undefined : id;
+      // The final task can deliver a stop note without ever emitting task_complete.
+      if (!remaining && group.failed) group.noticeMark = taskNoticeMark(sessionId);
+    }
   }
   if (status === 'failed' && !leftoverPaths?.length) {
     failedChildByRun.set(runId, { id, detail, awaitingWake: true });
@@ -467,6 +511,14 @@ function applyChildFailure(outcome: Outcome, detail?: string): void {
 
 /** The command center or foreground dispatcher declined the wake. Only its own hold may close. */
 export function releaseFailedChildWithoutWake(sessionId: string, taskId: string): void {
+  // A delivered stop note, fixed reply or failed wake launch has no agent_complete
+  // to clear the running status written by the earlier sibling's report.
+  const group = latestRunBySession.get(sessionId)?.parallel;
+  if (group?.last === taskId && group.pendingStatus) {
+    const write = group.pendingStatus;
+    group.pendingStatus = undefined;
+    void write(group.failed);
+  }
   for (const [runId, outcome] of holdsBySession.get(sessionId) ?? []) {
     const failure = failedChildByRun.get(runId);
     if (failure?.id !== taskId) continue;
@@ -500,6 +552,8 @@ function releaseHeldRun(sessionId: string, runId: string, outcome: Outcome): voi
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'not_in_background', sessionId, runId });
     return;
   }
+  const parent = latestRunBySession.get(sessionId);
+  if (parent?.runId === runId && parent.parallel) parent.parallel.released = true;
   logger.info('BACKGROUND_SETTLEMENT_RELEASED', {
     sessionId, runId, inFlightChildCount: 0, ...(failure && !failure.awaitingWake ? { reason: 'failed_child_no_wake' } : {}),
   });

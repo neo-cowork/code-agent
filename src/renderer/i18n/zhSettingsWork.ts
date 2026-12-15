@@ -51,6 +51,11 @@ export const zhSettingsWork = {
         defaultOpenTarget: '启动文件夹',
         defaultOpenTargetCaption: '启动时如何选择工作文件夹',
         localBridge: '本地连接状态',
+        connectionStatus: {
+          ok: '已连接',
+          recovering: '正在重新连接',
+          unavailable: '连接异常',
+        },
         localBridgeWebCaption: '网页版与本机服务的连接状态',
         localBridgeIpcCaption: '桌面版与本机服务的连接状态',
         recentCount: '最近目录数',
@@ -62,13 +67,13 @@ export const zhSettingsWork = {
       },
       configScope: {
         title: '配置作用域',
-        description: '当前工作区的设置来自个人、项目、本机和运行时四层。这里只展示每一层里找到了哪些设置。',
+        description: '当前工作区的设置来自用户级、项目级、本机私有和运行态四层。这里只展示每一层里找到了哪些设置。',
         loading: '读取配置作用域…',
         empty: '暂无配置作用域数据',
         presentCountMiddle: ' 命中 / ',
         presentCountSuffix: ' 项',
         noWorkspacePrefix: '未设置工作文件夹时没有',
-        noWorkspaceSuffix: '级配置。',
+        noWorkspaceSuffix: '配置。',
         privateBadge: '私有',
       },
       scopeStatus: {
@@ -78,10 +83,10 @@ export const zhSettingsWork = {
         missing: '未命中',
       },
       scopeLayers: {
-        user: '个人',
-        project: '项目',
-        local: '本机',
-        runtime: '运行时',
+        user: '用户级',
+        project: '项目级',
+        local: '本机私有',
+        runtime: '运行态',
       },
       shareability: {
         teamShareable: '适合团队共享',
@@ -527,7 +532,13 @@ export const zhSettingsWork = {
         db_memory: '应用内记忆',
         unknown: '未知来源',
       },
+      journal: {
+        title: '运行问题记录',
+        description: 'Neo 自动记录反复出现的问题，以便在后续任务中避免重犯。',
+        detail: '系统会在执行类似任务前参考这份记录。原始报错可能包含私人信息，因此不在这里显示。',
+      },
       typeLabels: {
+        systemRecord: '系统记录',
         user: '用户',
         feedback: '反馈',
         project: '项目',

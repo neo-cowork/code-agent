@@ -11,7 +11,11 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-BUNDLE_DIR="$PROJECT_ROOT/src-tauri/target/release/bundle"
+BUNDLE_DIR="$(node "$SCRIPT_DIR/lib/dev-bundle-dir.mjs")"
+if [ -z "$BUNDLE_DIR" ]; then
+  echo "Error: dev-bundle-dir.mjs returned an empty bundle directory" >&2
+  exit 1
+fi
 SLOT_META="$PROJECT_ROOT/src-tauri/.dev-slot.json"
 # 槽名与端口都从 gen-dev-slot-conf 生成的元数据里读，不在 shell 里再实现一遍后缀规则——
 # 两处各算一遍就会在换槽时错开，表现是"打好的包找不到"或"装到了别的槽上"。
@@ -153,6 +157,12 @@ write_build_info() {
   '
 }
 
+SOURCE_APP="$BUNDLE_DIR/macos/$APP_NAME.app"
+if [ ! -d "$SOURCE_APP" ]; then
+  echo "Error: $SOURCE_APP not found (CARGO_TARGET_DIR=${CARGO_TARGET_DIR-(unset)})（先跑 npm run tauri:package:dev）" >&2
+  exit 1
+fi
+
 # 槽在跑就拒装（fail-closed）。任何槽都可能同时被爸或别的会话在用：装包会先杀掉本槽实例再
 # rm -rf 重装，被杀的人只看到「Agent Neo 启动失败 / 找不到 webServer.cjs」（08-26 爸实付）。
 # 只认真实 app 可执行路径或本槽监听端口；命令行里提到 app 路径不算实例。
@@ -162,12 +172,6 @@ if [ "${NEO_INSTALL_FORCE:-0}" = "1" ]; then
   terminate_confirmed_tauri_slot_instances
 fi
 sleep 1
-
-SOURCE_APP="$BUNDLE_DIR/macos/$APP_NAME.app"
-if [ ! -d "$SOURCE_APP" ]; then
-  echo "Error: $SOURCE_APP not found（先跑 npm run tauri:package:dev）"
-  exit 1
-fi
 
 strip_local_secrets "$SOURCE_APP"
 warn_about_existing_install

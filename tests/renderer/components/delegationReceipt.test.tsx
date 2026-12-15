@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
+import { foregroundReports, substantiveTails, weeklyReport } from './weeklyReportFixtures';
 import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
@@ -202,6 +203,99 @@ describe('expanded helper result observations', () => {
   const findings = 'Findings are in docs/summary.md.';
   const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
 
+  function setHelperEvidence(hasFile: boolean) {
+    const node: AgentTreeNode = {
+      id: 'helper-fixture', role: 'coder',
+      task: 'Summarize README.md.',
+      status: 'completed', statusLabel: 'completed', children: [],
+      worktreeState: { status: 'none' },
+      budgetSummary: {},
+      evidenceRefs: hasFile ? [{
+        id: 'summary', kind: 'file',
+        ref: '/repo/docs/summary.md',
+        source: 'helper-fixture',
+        freshness: { capturedAtMs: 4, state: 'fresh' },
+        redactionStatus: 'clean',
+      }] : [],
+      sources: ['spawnGuard'],
+    };
+    mocks.snapshot = {
+      generatedAt: 5, roots: [node], nodes: [node],
+      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+    };
+  }
+
+  it.each(foregroundReports)('weekly report execution narration from recording %#', (output) => {
+    const call = completedSpawnCall();
+    setHelperEvidence(false);
+    call.result = { toolCallId: call.id, success: true, output, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' } };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/一次|1 次|shell|[0-9]+ 字符|Created file|工具返回|未做任何改动|未修改|\*\*|`/);
+    expect(result?.textContent).toMatch(/三条中文摘要[\s\S]*邀请[\s\S]*导入[\s\S]*安全评审/);
+    expect(result?.textContent).toContain('summary.md');
+    if (output.includes('含标题行')) expect(result?.textContent).toContain('summary.md（含标题行「# README 摘要」）');
+    if (output.includes('（新建）')) expect(result?.textContent).toContain('summary.md（新建）');
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    expect(call.result.output).toBe(output);
+  });
+
+  it.each([true, false])('weekly report execution narration with file evidence %s', (hasFile) => {
+    setHelperEvidence(hasFile);
+    const call = completedSpawnCall();
+    call.result = {
+      toolCallId: call.id, success: true, output: weeklyReport, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+    };
+    const original = structuredClone(call.result);
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result && !isInaccessible(result)).toBe(true);
+    expect(result?.textContent).toContain('三条中文摘要（来自 README.md 实际内容）：');
+    const points = weeklyReport.split('Result:')[1].split('\n').filter(line => /^[123]\. /.test(line));
+    expect(points).toHaveLength(3);
+    for (const line of points) expect(result?.textContent).toContain(line);
+    expect(result?.textContent).toContain('summary.md 已写入路径： summary.md');
+    expect(result?.textContent).not.toMatch(/执行说明|Created file|108 chars|Glob\/Grep|\*\*|`/);
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    if (hasFile) {
+      fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
+      expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
+    } else {
+      expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
+    }
+    expect(call.result).toEqual(original);
+  });
+  it.each(substantiveTails)('weekly report execution narration at end: %s', (tail, expected) => {
+    const result = { toolCallId: 'agent', success: true, output: `Report\n${tail}`, metadata: { agentId: 'helper-fixture' } };
+    const original = structuredClone(result);
+    const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result });
+    fireEvent.click(view.getByTestId('tool-call-row-Task'));
+    const text = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre')?.textContent;
+    expect(text).toBe(expected);
+    if (!expected.includes('执行说明')) expect(text).not.toMatch(/执行说明|调用|一次|Read\b|Write|工具返回|Created file|chars|未创建/);
+    expect(result).toEqual(original);
+  });
+  it.each(['AgentSpawn', 'Task', 'Explore', 'wait_agent', 'collect_agent', 'agent_message', 'Read'])(
+    'weekly report execution narration preserves discussion in %s', (name) => {
+      const tail = '执行说明：仅读取一次，只写入一次（Created file，72 chars）。';
+      const body = '1. **Findings** in `docs/summary.md`';
+      const discussion = '执行说明：Glob/Grep can miss ignored files.\n> ' + tail + '\n```js\nx ** 2; `value`\n```';
+      const output = [body, discussion, tail].join('\n');
+      const view = renderCall({ id: 'mixed', name, arguments: {}, result: { toolCallId: 'mixed', success: true, output } });
+      fireEvent.click(view.getByTestId(`tool-call-row-${name}`));
+      const more = view.queryByRole('button', { name: /展开剩余/ });
+      if (more) fireEvent.click(more);
+      const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+      expect(result?.textContent).toBe(name === 'Read' ? output : `1. Findings in docs/summary.md\n${discussion}`);
+    },
+  );
+
   it.each([
     ['opening brace', 'Calling Write({'],
     ['closing parenthesis', 'Calling Write({"file_path":"docs/summary.md","content":"Done"})'],
@@ -295,29 +389,7 @@ Stats:
       output,
       metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
     };
-    const node: AgentTreeNode = {
-      id: 'helper-fixture',
-      role: 'coder',
-      task: 'Summarize README.md.',
-      status: 'completed',
-      statusLabel: 'completed',
-      children: [],
-      worktreeState: { status: 'none' },
-      budgetSummary: {},
-      evidenceRefs: hasFile ? [{
-        id: 'summary',
-        kind: 'file',
-        ref: '/repo/docs/summary.md',
-        source: 'helper-fixture',
-        freshness: { capturedAtMs: 4, state: 'fresh' },
-        redactionStatus: 'clean',
-      }] : [],
-      sources: ['spawnGuard'],
-    };
-    mocks.snapshot = {
-      generatedAt: 5, roots: [node], nodes: [node],
-      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
-    };
+    setHelperEvidence(hasFile);
     const view = renderCall(call);
     const row = view.getByTestId('tool-call-row-spawn_agent');
     const headline = view.getByTestId('delegation-headline');
@@ -800,7 +872,7 @@ describe('delegation receipt — cancelled retry and details', () => {
     if (!presentation) throw new Error('Expected a delegation presentation');
     const view = render(<>
       <DelegationHeader presentation={presentation} />
-      <DelegationReceipt presentation={presentation} superseded />
+      <DelegationReceipt presentation={presentation} />
     </>);
 
     expect(view.getByTestId('delegation-headline').textContent).toBe(`${title} · 已取消`);

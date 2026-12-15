@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..', '..', '..');
+const WEBVIEW2_DEBUG_PORT = 9339;
 const PLACEHOLDER_PUBKEY = 'DISABLED_LOCAL_BUILD_USE_TAURI_RELEASE_BUNDLE';
 const DISABLED_UPDATER_ENDPOINT = 'https://agent-neo-releases.oss-cn-shanghai.aliyuncs.com/dev-disabled/latest.json';
 
@@ -66,6 +67,13 @@ const envPubkey = (process.env.TAURI_UPDATER_PUBKEY ?? '').trim();
 const resolvedPubkey = envPubkey && envPubkey !== PLACEHOLDER_PUBKEY
   ? envPubkey
   : buildUnsignedTestMinisignPubkey();
+
+// Tauri merge patches replace arrays. Preserve every window and wry's default flags.
+const { app: { windows } } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+const mainWindow = windows.find((window) => window.label === 'main');
+if (!mainWindow) throw new Error('Missing main window in tauri.conf.json');
+mainWindow.additionalBrowserArgs = `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=${WEBVIEW2_DEBUG_PORT}`;
+overlay.app = { ...overlay.app, windows };
 
 overlay.bundle = {
   ...overlay.bundle,
