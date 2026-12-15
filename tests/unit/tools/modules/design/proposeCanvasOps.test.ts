@@ -280,6 +280,23 @@ describe('二刀：含付费生成', () => {
     }
   });
 
+  it('出图失败 → 输出失败原因，不说成用户跳过', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const h = await proposeCanvasOpsModule.createHandler();
+    const p = h.execute({ ops: [{ kind: 'generateImage', prompt: 'a' }] }, makeCtx(), allowAll);
+    await new Promise((r) => setTimeout(r, 10));
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    await captured.responseCb!(null, { requestId: reqId, verdict: 'apply', appliedCount: 0, skippedCount: 1, generateFailure: { count: 1, reason: '连接出图服务失败' } });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain('连接出图服务失败');
+      expect(r.output).toContain('画布没有变化');
+      expect(r.output).not.toContain('跳过');
+    }
+  });
+
   it('apply 回灌 costCny → 输出含实际花费', async () => {
     getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
     hasInteractiveRendererMock.mockReturnValue(true);
