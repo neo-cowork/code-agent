@@ -448,6 +448,28 @@ outcome: not_done
       expectedFinding: fileFinding,
     })),
     { scenario: 'mixed tally and finding', summary: `${mixed}\n${fileEnding}`, expectedFinding: mixed },
+    ...(locale === 'zh' ? [
+      {
+        scenario: 'filename and record counts before finding',
+        summary: `bill.csv 共 5 行（含表头，4 条消费记录）。\n单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元；其余三项均未超线。\n${notSaved}`,
+        expectedFinding: '单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元',
+      },
+      {
+        scenario: 'filename and actual record count before finding',
+        summary: `bill.csv 共 5 行（含表头，实际 4 条记录）。\n单笔超过 1000 元的只有 1 项：印刷服务，1280 元。\n${notSaved}`,
+        expectedFinding: '单笔超过 1000 元的只有 1 项：印刷服务，1280 元。',
+      },
+      {
+        scenario: 'header plus expense count before finding',
+        summary: `账单文件共 5 行（1 行表头 + 4 笔费用）。\n单笔超过 1000 元的只有一笔：印刷服务，1280 元。\n${notSaved}`,
+        expectedFinding: '单笔超过 1000 元的只有一笔：印刷服务，1280 元。',
+      },
+      {
+        scenario: 'filename and count with a finding in the same sentence',
+        summary: `明细.csv 共 5 行，其中印刷服务 1280 元。\n${notSaved}`,
+        expectedFinding: '明细.csv 共 5 行，其中印刷服务 1280 元。',
+      },
+    ] : []),
     { scenario: 'row count only', summary: `${rowCount}\n${notSaved}`, expectedFinding: rowCount },
   ])('keeps the result and completed banner after an approved command and declined optional save ($scenario)', async ({
     summary, expectedFinding,
@@ -476,6 +498,53 @@ outcome: not_done
     expect(banner?.title.startsWith(`${doneTitle} - `)).toBe(true);
     expect(banner?.body).toContain(expectedFinding);
     expect(banner?.body.split(/\s+(?:耗时|Duration):/)[0]).toBe(expectedFinding);
+  });
+
+  // Desktop run 3, with the private working directory replaced by a relative path.
+  const countLines = `cd "billing" && wc -l bill.csv && echo "---" && awk 'NF>0' bill.csv | wc -l`;
+  it.each([
+    { scenario: 'approved counts', command: countLines, success: true, approved: true, complete: true },
+    { scenario: 'redirect', command: `${countLines} > total.txt`, success: true, approved: true, complete: false },
+    { scenario: 'write before counts', command: `touch out && ${countLines}`, success: true, approved: true, complete: false },
+    { scenario: 'different awk program', command: countLines.replace('NF>0', '{print > "out"}'), success: true, approved: true, complete: false },
+    { scenario: 'count failure', command: countLines, success: false, approved: true, complete: false },
+    { scenario: 'missing approval', command: countLines, success: true, approved: false, complete: false },
+  ])('settles compound line count and declined save ($scenario)', async ({ command, success, approved, complete }) => {
+    const tally = locale === 'zh' ? 'bill.csv 共 5 行（含表头，实际 4 条记录）。' : rowCount;
+    const detail = locale === 'zh' ? '单笔超过 1000 元的只有 1 项：印刷服务，1280 元。' : separateFinding;
+    const recentBanners = await deliverNextCompletionForReal();
+    const { result } = await triggerWithMessages(name, [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'list', name: 'Bash', arguments: { command: 'ls -la "billing"' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [
+        { toolCallId: 'list', success: true, output: 'bill.csv', metadata: { executionStarted: true, userApproved: true } },
+      ] },
+      ...readMessages(true),
+      { role: 'assistant', content: '', toolCalls: [{ id: 'count', name: 'Bash', arguments: { command } }] },
+      { role: 'tool', content: '', toolResults: [
+        { toolCallId: 'count', success, metadata: { executionStarted: true, userApproved: approved } },
+      ] },
+      ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${tally}
+${detail}
+${notSaved}
+outcome: not_done
+</cron_summary>`);
+    if (complete) {
+      expect(result).toMatchObject({
+        declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+        readFinding: detail,
+      });
+      expect(result.digest).not.toHaveProperty('notDone');
+      expect(recentBanners()[0]?.body).toContain(detail);
+      expect(recentBanners()[0]?.title.startsWith(`${doneTitle} - `)).toBe(true);
+    } else {
+      expect(result).not.toHaveProperty('declinedMemorySave');
+      expect(result.digest).toMatchObject({ notDone: true });
+    }
   });
 
   it.each(['required save', 'second denial'])('keeps incomplete after an approved command with %s', async (scenario) => {

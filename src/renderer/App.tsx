@@ -66,6 +66,7 @@ import { MemoFloater } from './components/features/memo/MemoFloater';
 import { useAppshots } from './hooks/useAppshots';
 import { useSurfaceExecutionPip } from './hooks/useSurfaceExecutionPip';
 import { useSurfaceExecutionEffects } from './hooks/agent/effects/useSurfaceExecutionEffects';
+import { useHaloCountdown } from './hooks/useHaloCountdown';
 import { useAgentHalo } from './hooks/useAgentHalo';
 import { useConnectorRequiredWatcher } from './hooks/useConnectorRequiredWatcher';
 import { useRendererBundleAutoReload } from './hooks/useRendererBundleAutoReload';
@@ -78,6 +79,7 @@ import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlag
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './utils/logger';
 import { applyFontSizeBase } from './utils/fontSize';
+import { useSettingsEvents } from './hooks/useSettingsEvents';
 import ipcService from './services/ipcService';
 import { useSwarmStore } from './stores/swarmStore';
 import { useWorkflowStore } from './stores/workflowStore';
@@ -161,6 +163,7 @@ export const App: React.FC = () => {
   useShellLanguage(shellLanguageReady);
   useAppshots(); // 挂载 Appshots 事件监听（热键截图 → composer）
   useSurfaceExecutionPip(); // 当前会话 Browser / Computer 共享的可信实时 PiP
+  useHaloCountdown();
   useAgentHalo(); // CUA 原生驱动时的系统级光晕跟随（单指针共驾聚光灯）
   useConnectorRequiredWatcher(); // 连接卡 pending 时盯连接状态，连上后追加续跑消息
   useInAppValidationBridge(); // browser-control 共用验证链路，不依赖内部评测包
@@ -293,6 +296,7 @@ export const App: React.FC = () => {
 
   // Theme Hook - 初始化主题系统
   const { setTheme } = useTheme();
+  useSettingsEvents(setTheme);
 
   // Task state 同步：mount 时拉取后端 sessionStates + 30s 兜底轮询
   // 防止 dev server 重启 / 网络断开导致前端 isProcessing 卡住不放

@@ -78,6 +78,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
   gitworktree: '管理独立代码副本',
   githubpr: '处理 GitHub 合并请求',
   imageanalyze: '分析图片',
+  imagegenerate: '生成图片',
   jira: '管理工单',
   killshell: '停止后台命令',
   mcp: '调用外部工具',
@@ -96,6 +97,8 @@ const TOOL_USER_LABELS: Record<string, string> = {
   screenshotpage: '截取网页内容',
   sendinput: '给助手发送指令',
   setroleproactivity: '调整专家主动工作设置',
+  viewsettings: '查看设置',
+  changesetting: '修改设置',
   sleepuntil: '定时恢复工作',
   spacecreate: '创建空间',
   spawnagent: '启动协作助手',
@@ -114,6 +117,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
 };
 
 const TOOL_USER_LABELS_EN: Record<string, string> = {
+  viewsettings: 'View settings', changesetting: 'Change a setting',
   bash: 'Run command', write: 'Write file', writefile: 'Write file', edit: 'Edit file', editfile: 'Edit file',
   append: 'Append to file', multiedit: 'Edit file', notebookedit: 'Edit notebook',
   listdirectory: 'View directory', ls: 'View directory',
@@ -160,6 +164,7 @@ const TOOL_USER_LABELS_EN: Record<string, string> = {
   gitworktree: 'Manage separate copies of the code',
   githubpr: 'Work with GitHub pull requests',
   imageanalyze: 'Analyze an image',
+  imagegenerate: 'Generate an image',
   jira: 'Manage tracked issues',
   killshell: 'Stop a background command',
   mcp: 'Call an external tool',

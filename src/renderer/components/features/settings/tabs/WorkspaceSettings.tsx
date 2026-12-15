@@ -32,6 +32,7 @@ import type {
 } from '@shared/contract/configScope';
 import { Button } from '../../../primitives';
 import { useAppStore } from '../../../../stores/appStore';
+import { useServerConnectionStore } from '../../../../stores/serverConnectionStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useWorkbenchBrowserSession } from '../../../../hooks/useWorkbenchBrowserSession';
 import {
@@ -45,7 +46,7 @@ import {
   normalizeBrowserStatusRowsForDisplay,
   normalizeConfigScopeForDisplay,
 } from '../../../../i18n/workspacePlainCopy';
-import { getDesktopShellLabel, isWebMode } from '../../../../utils/platform';
+import { isWebMode } from '../../../../utils/platform';
 import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import { WebModeBanner } from '../WebModeBanner';
 import { SettingsPage, SettingsSection } from '../SettingsLayout';
@@ -85,6 +86,7 @@ export const WorkspaceSettings: React.FC = () => {
   const { t, language } = useI18n();
   const workspaceText = t.settings.workspace;
   const inspectorLabels = WORKSPACE_INSPECTOR_LABELS[language === 'en' ? 'en' : 'zh'];
+  const connectionStatus = useServerConnectionStore((s) => s.status);
   const browserSessionMode = useComposerStore((s) => s.browserSessionMode);
   const setBrowserSessionMode = useComposerStore((s) => s.setBrowserSessionMode);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -318,7 +320,7 @@ export const WorkspaceSettings: React.FC = () => {
             {[
               { label: workspaceText.summary.currentCwd, value: displayedCurrentDir ? formatPathForDisplay(displayedCurrentDir) : workspaceText.values.notSet, caption: workspaceText.summary.currentCwdCaption, isPath: Boolean(displayedCurrentDir) },
               { label: workspaceText.summary.defaultOpenTarget, value: describeOpenTarget(defaultOpenTarget, workspaceText.openTargets), caption: workspaceText.summary.defaultOpenTargetCaption, isPath: false },
-              { label: workspaceText.summary.localBridge, value: getDesktopShellLabel(workspaceText.shellLabels), caption: isWebMode() ? workspaceText.summary.localBridgeWebCaption : workspaceText.summary.localBridgeIpcCaption, isPath: false },
+              { label: workspaceText.summary.localBridge, value: workspaceText.summary.connectionStatus[connectionStatus], caption: isWebMode() ? workspaceText.summary.localBridgeWebCaption : workspaceText.summary.localBridgeIpcCaption, isPath: false },
               { label: workspaceText.summary.recentCount, value: String(rows.length), caption: workspaceText.summary.recentCountCaption, isPath: false },
             ].map(({ label, value, caption, isPath }) => (
               <div key={label} className="bg-zinc-900/80 px-3 py-3">

@@ -2,6 +2,7 @@ import type { ContentPart, Message } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
 import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
+import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
 const STREAMING_COUNTERPART_MIN_PREFIX = 32;
@@ -313,6 +314,26 @@ function mergeLiveTailMessages(merged: Message[], tail: Message[], live: Message
     return {
       ...message, toolCalls,
       contentParts: contentParts?.length === message.contentParts?.length ? message.contentParts : contentParts,
+    };
+  });
+}
+
+/**
+ * A reload can return a stream snapshot that already holds text this page received but
+ * has not flushed yet. Fold that buffer into the live drafts before the merge, so both
+ * sides are compared whole and the buffer is not appended again after the longer body wins.
+ */
+export function withBufferedStreamDeltas(live: Message[]): Message[] {
+  const accumulator = useStreamingMessageAccumulatorStore.getState();
+  return live.map((message) => {
+    const entry = message.role === 'assistant' && accumulator.entries[message.id]
+      ? accumulator.consumeDelta(message.id)
+      : null;
+    if (!entry) return message;
+    return {
+      ...message,
+      content: (message.content || '') + entry.contentDelta,
+      ...(entry.reasoningDelta ? { reasoning: (message.reasoning || '') + entry.reasoningDelta } : {}),
     };
   });
 }

@@ -131,6 +131,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       PS_HELPERS_REL,
       PS_SCENARIOS_REL,
       'tests/scripts/windowsGuiRealrunHarness.test.ts',
+      'tests/scripts/windowsGuiRealrunOverlay.test.ts',
       'tests/scripts/windowsGuiRealrunFixtureBuilders.ts',
       'tests/scripts/windowsGuiRealrunQuitAttach.test.ts',
     ]) {

@@ -2,6 +2,7 @@
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
 
+import type { SettingsEvent } from '../contract/settingsEvents';
 import type { AgentsChangedEvent } from '../contract/agentRegistry';
 import { COMPANION_MANAGE_CHANNEL } from '../constants/companion';
 import type { CompanionManagementRequest, CompanionManagementResult } from '../contract/companionManagement';
@@ -355,6 +356,7 @@ export interface IpcInvokeHandlers {
   [SKILL_CHANNELS.DRAFT_LIST]: () => Promise<Array<{
     id: string;
     name: string;
+    displayName?: string;
     description: string;
     patternKey: string;
     toolSequence: string[];
@@ -749,6 +751,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.UPDATE_EVENT]: (event: UpdateEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_CLICKED]: (event: NotificationClickedEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
+  [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;
   [IPC_CHANNELS.MCP_EVENT]: (event: MCPEvent) => void;
@@ -778,6 +781,7 @@ export interface IpcEventHandlers {
   /** 审批请求/裁决的跨窗口同步（resolved 且无 decision = 只收卡）。 */
   [IPC_CHANNELS.PERMISSION_SYNC]: (payload: { sessionId: string; request: PermissionRequest }) => void;
   [IPC_CHANNELS.STALL_NOTICE]: (notice: { sessionId?: string; level?: 'hint' | 'escalated'; phase?: 'tool' | 'model'; detail?: string; clear?: boolean }) => void;
+  [IPC_CHANNELS.SETTINGS_EVENT]: (event: SettingsEvent) => void;
   // DAG Visualization events
   [DAG_CHANNELS.EVENT]: (event: DAGVisualizationEvent) => void;
   // Lab training progress events

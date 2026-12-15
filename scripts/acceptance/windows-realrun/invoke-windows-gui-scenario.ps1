@@ -653,6 +653,25 @@ try {
   $failureStage = 'step-execution'
   $scenarioSpec = $spec.scenarios.$Scenario
 
+  # Watch through the delayed startup auth check, then do a read-only final check.
+  $authProbe = @"
+    const titles = ['注册', '登录', 'Sign up', 'Sign in'];
+    const dialog = Array.from(document.querySelectorAll('[role="dialog"]'))
+      .find(el => titles.includes(el.getAttribute('aria-label')));
+    const close = dialog?.querySelector('button[aria-label="关闭"], button[aria-label="Close"]');
+    if (arguments[0] && close) close.click();
+    return { open: Boolean(dialog), clicked: Boolean(arguments[0] && close) };
+"@
+  for ($poll = 0; $poll -lt 16; $poll++) {
+    $auth = Invoke-DomScript -Script $authProbe -Arguments @($true)
+    if ($auth.clicked) { Write-ScenarioLog 'Clicked startup auth dialog close button' }
+    Start-Sleep -Milliseconds 250
+  }
+  if ((Invoke-DomScript -Script $authProbe -Arguments @($false)).open) {
+    $errorCode = 'AUTH_DIALOG_NOT_DISMISSED'
+    throw 'Startup auth dialog still open before Ctrl+P'
+  }
+
   # Step 1: Ctrl+P with expanded sidebar
   $step1Spec = $scenarioSpec.steps[0]
   Focus-AppWindow
@@ -782,6 +801,8 @@ try {
     const chat = document.querySelector('[data-current-session-id]');
     const messages = chat?.querySelector('[data-virtuoso-first-item-index]');
     const findInput = chat?.querySelector('input[placeholder="搜索当前会话…"], input[placeholder="Search this session…"]');
+    const rect = findInput?.getBoundingClientRect();
+    const hit = rect && document.elementFromPoint?.(rect.left + rect.width / 2, rect.top + rect.height / 2);
     const findContainer = findInput ? findInput.parentElement : null;
     const counterSpan = findContainer
       ? Array.from(findContainer.querySelectorAll('span')).find((el) => /\d+\/\d+/.test((el.textContent || '').trim()))
@@ -793,6 +814,8 @@ try {
       activeSessionId: chat?.getAttribute('data-current-session-id') ?? null,
       conversationContainsKnownMessage: Boolean(messages?.innerText.includes(targetPhrase)),
       findBarOpen: Boolean(findInput),
+      findBarCenterHitsInput: Boolean(hit && findInput.contains(hit)),
+      otherDialogCount: document.querySelectorAll('[role="dialog"]').length,
       inputFocused: Boolean(findInput && document.activeElement === findInput),
       searchQuery: findInput ? findInput.value : '',
       matchCount,
@@ -801,7 +824,7 @@ try {
 "@
   Write-ScenarioLog "step=$($step3Spec.id) dom=$($dom3 | ConvertTo-Json -Compress) foreground=$($foreground3 | ConvertTo-Json -Compress) nativePrint=$($native3.printDialogDetected) checkedWindows=$($native3.checkedWindowCount)"
   $shot3 = Save-FullScreenPng -RelativePath $step3Spec.screenshot
-  $step3Passed = ($dom3.activeSessionId -ceq $seedSessionId) -and ($dom3.conversationContainsKnownMessage -eq $true) -and ($dom3.findBarOpen -eq $true) -and ($dom3.inputFocused -eq $true) -and ($dom3.searchQuery -eq $knownPhrase) -and ($dom3.matchCount -ge 1) -and ($native3.printDialogDetected -eq $false)
+  $step3Passed = ($dom3.activeSessionId -ceq $seedSessionId) -and ($dom3.conversationContainsKnownMessage -eq $true) -and ($dom3.findBarOpen -eq $true) -and ($dom3.findBarCenterHitsInput -eq $true) -and ($dom3.otherDialogCount -eq 0) -and ($dom3.inputFocused -eq $true) -and ($dom3.searchQuery -eq $knownPhrase) -and ($dom3.matchCount -ge 1) -and ($native3.printDialogDetected -eq $false)
   $stepResults.Add([ordered]@{
     id                   = $step3Spec.id
     assertedScreen       = $step3Spec.assertedScreen

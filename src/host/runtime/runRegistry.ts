@@ -1,4 +1,5 @@
 import { clearEnvResumeWaiter } from './envResumeWaiter';
+import { carriedEnvResumePending } from './envResumeCheckpoint';
 import { parkEnvBlockedRun, readEnvContinuationPlan, type DurableParkInput } from './envRunParking';
 import {
   createRunContext,
@@ -447,8 +448,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     const workspace = path.resolve(handle.context.workspace);
     const cwd = path.resolve(handle.context.cwd);
     const descriptor: NativeRecoveryDescriptor = {
-      schemaVersion: 1,
-      kind: 'native',
+      schemaVersion: 1, kind: 'native',
       sourceMessageId: input.sourceMessageId,
       provider: input.provider,
       model: input.model,
@@ -458,11 +458,11 @@ export class RunRegistry implements AgentTeamDurableParentHost {
         fingerprint: createHash('sha256').update(workspace).digest('hex'),
         scope: handle.context.workspaceScope,
       },
-      logicalOperationId: input.logicalOperationId,
-      operationId,
+      logicalOperationId: input.logicalOperationId, operationId,
       phase: input.phase,
       checkpointSequence: envelope.cursor.checkpointSeq + 1,
       ...(input.isGoalRun ? { isGoalRun: true } : {}), ...(input.goalState ? { goalState: input.goalState } : {}),
+      ...carriedEnvResumePending(this.durableCheckpointStates.get(input.runId)),
     };
     await this.checkpointDurable(input.runId, {
       now,
@@ -519,6 +519,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       operation,
     ];
     const workspace = path.resolve(handle.context.workspace);
+    // First tool dispatch ends the env-resume window (do not carry envResumePending).
     const descriptor: NativeRecoveryDescriptor = {
       schemaVersion: 1,
       kind: 'native',

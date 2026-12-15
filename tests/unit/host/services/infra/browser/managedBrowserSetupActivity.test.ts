@@ -21,7 +21,8 @@ function deferred() {
 }
 
 type Gate = ReturnType<typeof deferred>;
-const children: ChildProcess[] = [];
+// Register before idle cleanup can send SIGTERM. 'close' follows all 'exit' listeners.
+const children: Array<{ child: ChildProcess; closed: Promise<unknown> }> = [];
 const plans: Array<{ started?: Gate; connect?: Gate; pages?: Gate[] }> = [];
 const pendingGates = new Set<Gate>();
 const cron = vi.hoisted(() => ({ lookup: vi.fn(), transfer: vi.fn() }));
@@ -36,7 +37,7 @@ vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers'
   launchSystemChromeCdpBrowser: async (input: SystemChromeCdpLaunchInput) => {
     const plan = plans.shift() || {};
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    children.push(child);
+    children.push({ child, closed: once(child, 'close') });
     await once(child, 'spawn');
     input.onProcessStart(child);
     child.once('exit', (code, signal) => input.onProcessExit(child, code, signal));
@@ -65,6 +66,8 @@ function gate() {
 const runs: Array<Promise<unknown>> = [];
 function track<T>(promise: Promise<T>): Promise<T> { runs.push(promise); return promise; }
 
+const endRuns: Array<() => Promise<void>> = [];
+
 function harness(releaseBrowser?: (serviceKey: string) => Promise<void>) {
   const registry = new RunRegistry();
   const runtime = new SurfaceExecutionRuntime({ runRegistry: registry });
@@ -76,6 +79,7 @@ function harness(releaseBrowser?: (serviceKey: string) => Promise<void>) {
   const identity = (suffix: string): SurfaceRuntimeIdentityV1 => {
     const value = { conversationId: `conversation-${suffix}`, runId: `run-${suffix}`, agentId: `agent-${suffix}` };
     registry.start({ runId: value.runId, sessionId: value.conversationId, workspace: process.cwd() });
+    endRuns.push(() => runtime.endRun(value));
     const service = browserPool.acquire(managedBrowserServiceKey(value));
     vi.spyOn(service, 'getDomSnapshot').mockImplementation(async () => ({
       snapshotId: `snapshot-${suffix}`, tabId: service.getActiveTab()?.id || 'tab-missing',
@@ -87,7 +91,7 @@ function harness(releaseBrowser?: (serviceKey: string) => Promise<void>) {
     identity: owner, operationId: `prepare-${owner.runId}`, action: 'get_dom_snapshot', params: { action: 'get_dom_snapshot' },
     executeProvider: async (_signal, service) => ({ success: true, metadata: { domSnapshot: await service.getDomSnapshot() } }),
   }));
-  return { runtime, resume, adapter, identity, execute };
+  return { resume, identity, execute };
 }
 
 function expectProtected(keys: string[], boundKeys: string[] = []) {
@@ -99,13 +103,15 @@ function expectProtected(keys: string[], boundKeys: string[] = []) {
       key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'],
     }));
   }
-  for (const child of children) {
+  for (const { child } of children) {
     expect(child.exitCode).toBeNull();
     expect(child.signalCode).toBeNull();
   }
 }
 
 beforeEach(() => {
+  // Awaiting the adapter's profile sweep does not await Vitest's console RPC.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'system-chrome-cdp');
 });
 
@@ -113,12 +119,21 @@ afterEach(async () => {
   for (const value of pendingGates) value.resolve();
   pendingGates.clear();
   await Promise.allSettled(runs.splice(0));
+  try {
+    for (const endRun of endRuns.splice(0)) await endRun();
+  } finally {
+    await cleanupBrowsers();
+  }
+});
+
+async function cleanupBrowsers() {
   vi.restoreAllMocks();
+  // Even an empty pool logs "No browser to close" while Vitest is closing onUserConsoleLog.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.unstubAllEnvs();
-  for (const child of children.splice(0)) {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited;
-    }
+  for (const { child, closed } of children.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
   }
   browserPool.acquire().setLeaseInUse(false);
   await browserPool.acquire().close();
@@ -126,7 +141,7 @@ afterEach(async () => {
   plans.splice(0);
   cron.lookup.mockReset().mockResolvedValue(undefined);
   cron.transfer.mockReset().mockResolvedValue(true);
-});
+}
 
 describe('managed browser setup activity versus production idle cleanup', () => {
   it('protects direct launch before CDP connects, then allows idle cleanup', async () => {
@@ -169,7 +184,6 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     blocked.resolve(); expect((await action).success).toBe(true);
     // Protection transfers to the real binding lease; setup completion must not clear it.
     expectProtected([], [managedBrowserServiceKey(owner)]);
-    await h.runtime.endRun(owner);
   });
 
   it('releases preparation activity when initial session setup rejects', async () => {
@@ -215,7 +229,6 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     const result = closeIdleManagedBrowsers('residency-idle');
     expect(result.closed).toBe(wasRunning ? 1 : 0);
     expect(result.skipped).toContainEqual(expect.objectContaining({ key: managedBrowserServiceKey(owner), reason: 'pool-in-use' }));
-    await h.runtime.endRun(owner);
   });
 
   it('finishes the surface profile sweep before releasing the browser', async () => {
@@ -247,6 +260,5 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     expectProtected(['__default__', managedBrowserServiceKey(b)], [managedBrowserServiceKey(a)]);
     exportB.resolve(); expect((await two).success).toBe(true);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
-    await h.runtime.endRun(a); await h.runtime.endRun(b);
   });
 });

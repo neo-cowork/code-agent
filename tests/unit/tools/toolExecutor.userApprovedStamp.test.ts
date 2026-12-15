@@ -35,8 +35,7 @@ const WRITE_TOOL_DEF = {
   requiresPermission: true,
   permissionLevel: 'write' as const,
 };
-// 家目录目标（resolver 已 mock，不真写盘）：W3 outside_project 强制 ask——/tmp 目标会被
-// 分类器「写入临时目录」自动放行，根本不进审批流，测不到审批来源。
+// 家目录和工作区外的临时目录目标都走 W3 outside_project 审批。
 const EXTERNAL_TARGET = `${os.homedir()}/neo-stamp-probe-${process.pid}.txt`;
 const EXTERNAL_WRITE_PARAMS = { file_path: EXTERNAL_TARGET, content: '# 本周周报\n\n待补充\n' };
 

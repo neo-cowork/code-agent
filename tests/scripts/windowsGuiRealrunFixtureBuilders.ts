@@ -172,7 +172,7 @@ export function tasklistCsv(rows: Array<[string, number, string]>): string {
 }
 
 function probeScriptFor(pid: number): string {
-  return `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`;
+  return `if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $writer = [Console]::Out }; $ProgressPreference='SilentlyContinue'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine) }`;
 }
 
 function makeStepPngAndNative(
@@ -576,4 +576,172 @@ export function writeAttachFixtureEvidenceBundle(
 
   fs.writeFileSync(path.join(bundleDir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8');
   return { testedSha, installerSha256, scenario: ATTACH_SCENARIO, result };
+}
+
+export function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
+  testedSha: string;
+  installerSha256: string;
+  scenario: string;
+} {
+  const testedSha = '921c30b190abcdef1234567890abcdef12345678';
+  const installerSha256 = 'a'.repeat(64);
+  const scenario = SHORTCUT_SCENARIO;
+  const runtimeVer = '131.0.2903.86';
+  const driverVer = '131.0.2903.51';
+
+  fs.mkdirSync(path.join(bundleDir, 'screenshots'), { recursive: true });
+  fs.mkdirSync(path.join(bundleDir, 'diagnostics', 'app-logs', 'host'), { recursive: true });
+
+  const shotSpecs = [
+    {
+      id: 'ctrl-p-expanded-sidebar',
+      assertedScreen: 'session-search-modal-with-expanded-sidebar',
+      rel: 'screenshots/01-ctrl-p-expanded-sidebar.png',
+      tint: 20,
+      dom: {
+        sidebarCollapsed: false,
+        sessionSearchDialogOpen: true,
+        inputFocused: true,
+        activeElementAriaLabel: '搜索会话标题与消息内容',
+        seededConversationListed: true,
+      },
+    },
+    {
+      id: 'ctrl-p-collapsed-sidebar',
+      assertedScreen: 'session-search-modal-with-collapsed-sidebar',
+      rel: 'screenshots/02-ctrl-p-collapsed-sidebar.png',
+      tint: 28,
+      dom: {
+        sidebarCollapsed: true,
+        sessionSearchDialogOpen: true,
+        inputFocused: true,
+        activeElementAriaLabel: '搜索会话标题与消息内容',
+        seededConversationListed: true,
+      },
+    },
+    {
+      id: 'ctrl-f-in-session-find',
+      assertedScreen: 'in-session-find-bar-on-meeting-notes',
+      rel: 'screenshots/03-ctrl-f-in-session-find.png',
+      tint: 36,
+      dom: {
+        activeSessionId: 'win-realrun-meeting-notes-01',
+        conversationContainsKnownMessage: true,
+        findBarOpen: true,
+        findBarCenterHitsInput: true,
+        otherDialogCount: 0,
+        inputFocused: true,
+        searchQuery: 'MNOTE-4821',
+        matchCount: 1,
+        matchSummaryText: '1/1',
+      },
+    },
+  ];
+
+  // Match the launched window in the run 49334996790 overlay regression fixture.
+  const steps = shotSpecs.map((shot) => {
+    const pngBuf = createFullScreenPng(1280, 800, shot.tint);
+    const fullPngPath = path.join(bundleDir, shot.rel);
+    fs.writeFileSync(fullPngPath, pngBuf);
+    const sha256 = crypto.createHash('sha256').update(pngBuf).digest('hex');
+    return {
+      id: shot.id,
+      assertedScreen: shot.assertedScreen,
+      passed: true,
+      screenshot: shot.rel,
+      screenshotSha256: sha256,
+      screenshotDimensions: { width: 1280, height: 800 },
+      dom: shot.dom,
+      foreground: { appProcessId: 9272, appWindowHandle: 262252, foregroundWindowHandle: 262252 },
+      nativeWindow: {
+        label: shot.id,
+        capturedAt: '2026-12-04T10:00:00.000Z',
+        printDialogDetected: false,
+        checkedWindowCount: 1,
+        observedWindows: [
+          {
+            name: 'Agent Neo',
+            className: 'Tauri Window',
+            processId: 9272,
+            handle: 262252,
+            controlType: 'ControlType.Window',
+            isPrint: false,
+          },
+        ],
+      },
+      observedAt: '2026-12-04T10:00:00.000Z',
+    };
+  });
+
+  fs.writeFileSync(
+    path.join(bundleDir, 'diagnostics', 'scenario.log'),
+    [
+      `[2026-12-04T09:59:50.000Z] scenario=${scenario} testedSha=${testedSha} installerSha256=${installerSha256}`,
+      `[2026-12-04T09:59:51.000Z] webview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
+      `[2026-12-04T09:59:59.000Z] liveWebview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
+      '[2026-12-04T10:00:01.000Z] All three Ctrl+P / Ctrl+F Windows GUI assertions passed.',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(bundleDir, 'diagnostics', 'tasklist.txt'),
+    '"Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"\n"Agent Neo.exe","9272","Console","1","92,100 K","Running","runner","0:00:03","Agent Neo"\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(bundleDir, 'diagnostics', 'native-windows.json'),
+    JSON.stringify({
+      capturedAt: '2026-12-04T10:00:01.000Z',
+      printDialogDetected: false,
+      snapshots: steps.map((step) => step.nativeWindow),
+    }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(bundleDir, 'diagnostics', 'app-logs', 'host', 'webserver.log'),
+    '[webServer] listening on http://127.0.0.1:8180\n',
+    'utf8',
+  );
+
+  fs.writeFileSync(
+    path.join(bundleDir, 'result.json'),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      key: `${testedSha}:${installerSha256}:${scenario}`,
+      testedSha,
+      installerSha256,
+      scenario,
+      status: 'passed',
+      failureStage: null,
+      errorCode: null,
+      errorMessage: null,
+      versions: {
+        webview2Runtime: runtimeVer,
+        liveWebview2Runtime: runtimeVer,
+        edgeDriver: driverVer,
+        appVersion: '0.34.2',
+        osVersion: 'Microsoft Windows NT 10.0.20348.0',
+      },
+      seededConversation: {
+        sessionId: 'win-realrun-meeting-notes-01',
+        title: 'Weekly product sync meeting notes',
+        knownPhrase: 'MNOTE-4821',
+      },
+      steps,
+      artifacts: {
+        screenshots: steps.map((step) => step.screenshot),
+        scenarioLog: 'diagnostics/scenario.log',
+        tasklist: 'diagnostics/tasklist.txt',
+        tasklistExitCode: 0,
+        nativeWindows: 'diagnostics/native-windows.json',
+        appLogsDir: 'diagnostics/app-logs',
+        appLogFiles: ['diagnostics/app-logs/host/webserver.log'],
+      },
+      completedAt: '2026-12-04T10:00:02.000Z',
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  return { testedSha, installerSha256, scenario };
 }
