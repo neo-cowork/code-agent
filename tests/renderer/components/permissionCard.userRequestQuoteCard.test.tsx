@@ -73,7 +73,7 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
     state.language = 'zh';
   });
 
-  it.each([['zh', zh], ['en', en]] as const)('%s never repeats the words the user just typed', (language) => {
+  it.each(['zh', 'en'] as const)('%s never repeats the words the user just typed', (language) => {
     state.language = language;
     state.request = connectorRequest();
     render(<PermissionCard />);
