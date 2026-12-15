@@ -252,29 +252,6 @@ export const TURN_TIMELINE_COPY: Record<
   },
 };
 
-export const TOOL_DISCOVERY_COPY: Record<
-  Language,
-  {
-    callable: string;
-    needsAuthorization: string;
-    blocked: string;
-    activatedForTurn: string;
-  }
-> = {
-  zh: {
-    callable: '可调用',
-    needsAuthorization: '需要授权',
-    blocked: '不可调用',
-    activatedForTurn: '本轮临时启用',
-  },
-  en: {
-    callable: 'Available',
-    needsAuthorization: 'Needs permission',
-    blocked: 'Unavailable',
-    activatedForTurn: 'Enabled for this turn',
-  },
-};
-
 export const WORKBENCH_PRESENTATION_COPY: Record<
   Language,
   {
