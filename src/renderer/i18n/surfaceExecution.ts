@@ -10,6 +10,7 @@ type SurfacePhaseV1 = 'prepare' | 'observe' | 'act' | 'verify' | 'human' | 'reco
 type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'ambiguous' | 'cancelled';
 
 export interface SurfaceExecutionTranslationsV1 {
+  countdown: { click: string; step: string; hint: string };
   panel: {
     /** 面板标题按会话所在的面命名：只有电脑 / 只有浏览器 / 两者都有。 */
     label: Record<'computer' | 'browser' | 'mixed', string>;
@@ -183,6 +184,11 @@ export interface SurfaceExecutionTranslationsV1 {
 }
 
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
+  countdown: {
+    click: '{n} 秒后点「{label}」',
+    step: '{n} 秒后继续这一步',
+    hint: '按 Esc 或移动鼠标取消',
+  },
   panel: {
     label: { computer: '电脑操作', browser: '浏览器操作', mixed: '电脑与浏览器操作' },
     sessionCount: { one: '{count} 个执行会话', other: '{count} 个执行会话' },
@@ -415,6 +421,11 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
 };
 
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
+  countdown: {
+    click: 'Clicking “{label}” in {n}s',
+    step: 'Continuing in {n}s',
+    hint: 'Press Esc or move the mouse to cancel',
+  },
   panel: {
     label: { computer: 'Computer use', browser: 'Browser use', mixed: 'Computer and browser use' },
     sessionCount: { one: '{count} execution session', other: '{count} execution sessions' },
