@@ -65,6 +65,7 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
       description: 'Launch an application via cua-driver',
       requiresPermission: true,
       permissionLevel: 'write',
+      outputSchema: { type: 'string' },
       inputSchema: {
         type: 'object',
         properties: { name: { type: 'string' } },
@@ -79,6 +80,7 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
       description: 'Computer use tool',
       requiresPermission: true,
       permissionLevel: 'write',
+      outputSchema: { type: 'string' },
       inputSchema: {
         type: 'object',
         properties: {
@@ -96,6 +98,7 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
       description: 'Browser action tool',
       requiresPermission: true,
       permissionLevel: 'write',
+      outputSchema: { type: 'string' },
       inputSchema: {
         type: 'object',
         properties: {
@@ -113,6 +116,7 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
     description: 'CUA click',
     requiresPermission: true,
     permissionLevel: 'write',
+    outputSchema: { type: 'string' },
     inputSchema: { type: 'object', properties: { pid: { type: 'number' } } },
     execute: execute('mcp__cua-driver__click'),
   };
