@@ -261,7 +261,9 @@ function buildVerdict(params: {
     }
   }
 
-  lines.push(`· 出图模型 ${params.actualModel}（${params.engineLabel}），用时 ${(params.generationTimeMs / 1000).toFixed(1)} 秒`);
+  // 参考图的标签本身就带模型名，不再套一层
+  const modelText = params.engineLabel.startsWith(params.actualModel) ? params.engineLabel : `${params.actualModel}（${params.engineLabel}）`;
+  lines.push(`· 出图模型 ${modelText}，用时 ${(params.generationTimeMs / 1000).toFixed(1)} 秒`);
 
   if (params.imagePath) {
     const size = params.sizeBytes !== undefined ? `，${formatBytes(params.sizeBytes)}` : '';
