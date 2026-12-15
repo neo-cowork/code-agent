@@ -1,3 +1,4 @@
+import { cancelCuaGrace } from '../permissions/cuaIrreversibleGrace';
 import type { IpcMain } from '../platform';
 import {
   IPC_DOMAINS,
@@ -349,6 +350,15 @@ export function registerSurfaceExecutionHandlers(
       | SurfaceTerminalFramesDeleteResultV1
     >> => {
       try {
+        if (request?.action === 'cancelCuaGrace') {
+          const p = request.payload;
+          if (!isRecord(p) || !hasOnlyKeys(p, new Set(['graceId', 'reason']))
+            || typeof p.graceId !== 'string' || (p.reason !== 'escape' && p.reason !== 'pointer_moved')) {
+            return invalid('Expected graceId and cancellation reason.');
+          }
+          cancelCuaGrace({ graceId: p.graceId, reason: p.reason });
+          return { success: true };
+        }
         if (request?.action === 'getSnapshot') {
           const payload = parseSnapshotPayload(request.payload);
           if (!payload) {

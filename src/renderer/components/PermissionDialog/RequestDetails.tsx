@@ -233,9 +233,6 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         </p>
       )}
 
-      {/* N-MEDIA-GEN-PRICE-CARD：付费生成工具（image/video/music_generate）的按次计费参考价 */}
-      <MediaPriceNotice request={request} />
-
       {/* 文件路径 */}
       {filePath && type !== 'directory_access' && kind !== 'local_connector' && (
         <DetailItem
@@ -460,7 +457,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
-function MediaPriceNotice({ request }: { request: PermissionRequest }) {
+export function MediaPriceNotice({ request }: { request: PermissionRequest }) {
   const { t } = useI18n();
   const labels = t.decisionCard.permission;
   const pending = useAppStore((s) => s.pendingPermissionRequest);

@@ -4,15 +4,9 @@
 // ============================================================================
 
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
-import { SHELL_KILL } from '../../../shared/constants/tools';
+import { SHELL_KILL, WINDOWS_SHELL_ENCODING_PRELUDE } from '../../../shared/constants/tools';
 
-/**
- * UTF-8 编码注入（windows-support.md 决策：PowerShell 5.1 为兼容地板）。
- * 中文 Windows 上 PS 5.1 默认用 OEM 代码页（GBK）写 stdout/管道，中文输出乱码；
- * pwsh 7 默认 UTF-8，注入幂等无副作用。
- */
-export const WINDOWS_SHELL_ENCODING_PRELUDE =
-  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8';
+export { WINDOWS_SHELL_ENCODING_PRELUDE };
 
 let cachedWindowsShell: string | null = null;
 

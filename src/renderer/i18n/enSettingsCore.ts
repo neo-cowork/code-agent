@@ -249,7 +249,7 @@ export const enSettingsCore = {
         adminManagedNote: 'Managed by your administrator',
         permissionModes: {
           default: {
-            title: permissionVocabularyEn.ask,
+            title: permissionVocabularyEn.askOutsideFolder,
             description: 'Creates or edits files in the work folder and runs read-only commands without asking. Asks before writing elsewhere, running commands that change things, or network actions. Best for everyday work.',
             operationScope: 'Work-folder edits and read-only commands run without asking; other writes / commands / network ask first',
             riskLabel: 'Low risk',
