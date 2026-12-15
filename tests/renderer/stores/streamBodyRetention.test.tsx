@@ -1,0 +1,737 @@
+// @vitest-environment jsdom
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import React from 'react';
+import { act, cleanup, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentEvent, Message, Session, StreamRecoverySnapshot } from '../../../src/shared/contract';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
+import { getApplicationRunRegistry } from '../../../src/host/app/applicationRunRegistry';
+import { loadStreamSnapshot, saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
+import { createAgentRunSSEBatcher, resetAgentRunSSESequencesForTests } from '../../../src/web/helpers/agentRunSSEBatcher';
+import { createHealthRouter } from '../../../src/web/routes/health';
+import { broadcastSSE } from '../../../src/web/helpers/sse';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { getTurnThinkingSegments } from '../../../src/renderer/components/features/chat/ThinkingDigestBanner';
+import { applyConversationStreamEvent } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
+import { createStreamSnapshotRequiredHandler } from '../../../src/renderer/hooks/agent/streamSnapshotRehydrate';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { ipcService } from '../../../src/renderer/services/ipcService';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
+import { clearAllTurnSequencedDeltaBuffers } from '../../../src/renderer/stores/streamTurnWatermark';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
+import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
+import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
+
+function makeSessionPayload(
+  sessionId: string,
+  user: Message,
+  streamSnapshot: StreamRecoverySnapshot | null,
+): Session & { messages: Message[]; activeRun: boolean } {
+  return {
+    id: sessionId,
+    title: '流式恢复测试会话',
+    modelConfig: {
+      provider: 'xiaomi',
+      model: 'neohorse-1.5-flash-preview',
+      apiKey: '',
+      maxTokens: 8192,
+    },
+    createdAt: 1,
+    updatedAt: 2,
+    status: 'running',
+    activeRun: true,
+    messages: [user],
+    ...(streamSnapshot ? { streamSnapshot } : {}),
+  };
+}
+
+function projectedAssistantText(messages: Message[], sessionId: string): string {
+  const projection = applyStreamingMessageDeltasToProjection(
+    projectTurns(messages, sessionId, true),
+    messages,
+    useStreamingMessageAccumulatorStore.getState().entries,
+  );
+  return projection.turns[0]?.nodes
+    .filter((node) => node.type === 'assistant_text')
+    .map((node) => node.content)
+    .join('') ?? '';
+}
+
+function projectedReasoningText(messages: Message[], sessionId: string): string {
+  const projection = applyStreamingMessageDeltasToProjection(
+    projectTurns(messages, sessionId, true),
+    messages,
+    useStreamingMessageAccumulatorStore.getState().entries,
+  );
+  const turn = projection.turns[0];
+  return turn ? getTurnThinkingSegments(turn).map((segment) => segment.text).join('') : '';
+}
+
+describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap healing', () => {
+  let workspaceDir: string;
+  let dataDir: string;
+  let priorDataDir: string | undefined;
+  const cleanups: Array<() => void> = [];
+
+  beforeEach(() => {
+    workspaceDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'neo-retention-ws-')));
+    dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'neo-retention-data-')));
+    priorDataDir = process.env.CODE_AGENT_DATA_DIR;
+    process.env.CODE_AGENT_DATA_DIR = dataDir;
+    clearAllTurnSequencedDeltaBuffers();
+    useStreamingMessageAccumulatorStore.getState().consumeAll();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useStreamingMessageAccumulatorStore.getState().consumeAll();
+    clearAllTurnSequencedDeltaBuffers();
+    resetAgentRunSSESequencesForTests();
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+    if (priorDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
+    else process.env.CODE_AGENT_DATA_DIR = priorDataDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  });
+
+  it('renders one streamed sentence when an active snapshot races the first content batch via production batching and retains legitimate repeated text at newer sequences', async () => {
+    const sentence = '我先把四个页面依次抓下来，再逐页总结。';
+    const user: Message = { id: 'u', role: 'user', content: '抓四个页面做汇总', timestamp: 1 };
+    let messages = [user];
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const emit = (type: string, data: unknown) => applyConversationStreamEvent(
+      { type, data, sessionId: 's' } as AgentEvent,
+      state,
+      {
+        getMessages: () => messages,
+        setMessages: (next) => { messages = next; },
+        addMessage: (message) => { messages.push(message); },
+        updateMessage: (id, changes) => {
+          messages = messages.map((m) => (m.id === id ? { ...m, ...changes } : m));
+        },
+        queueUpdate: () => { throw new Error('expected accumulator'); },
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+      },
+    );
+
+    // Produce real coalesced batches through production EventBatcher + saveStreamSnapshot/loadStreamSnapshot
+    const registry = getApplicationRunRegistry();
+    const runHandle = registry.start({ sessionId: 's', workspace: workspaceDir });
+    cleanups.push(() => registry.unregister(runHandle.context.runId, runHandle));
+
+    const batchedWireEvents: Array<{ type: string; data: unknown }> = [];
+    const sseBatcher = createAgentRunSSEBatcher((type, data) => {
+      batchedWireEvents.push({ type, data });
+    }, 's');
+    cleanups.push(() => sseBatcher.destroy());
+
+    const baseDelta = { role: 'assistant' as const, path: 'content' as const, op: 'append' as const, messageId: 't', turnId: 't' };
+    sseBatcher.emit({ type: 'message_delta', data: { ...baseDelta, text: '\n\n', deltaSeq: 72 } });
+    sseBatcher.emit({ type: 'message_delta', data: { ...baseDelta, text: '我先把四个页面依次抓下来，', deltaSeq: 73 } });
+    sseBatcher.emit({ type: 'message_delta', data: { ...baseDelta, text: '再', deltaSeq: 74 } });
+
+    // Snapshot captured at seq 74 seals the pending batch at seq 74 so seq 75 cannot straddle it.
+    saveStreamSnapshot({
+      content: '\n\n我先把四个页面依次抓下来，再',
+      reasoning: '',
+      deltaSeq: 74,
+      toolCalls: [],
+      estimatedTokens: 5,
+      timestamp: 2,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId: 's',
+      runId: runHandle.context.runId,
+      turnId: 't',
+    });
+
+    sseBatcher.emit({ type: 'message_delta', data: { ...baseDelta, text: '逐页总结。', deltaSeq: 75 } });
+    sseBatcher.emit({ type: 'message_delta', data: { ...baseDelta, text: '\n\n', deltaSeq: 76 } });
+
+    const sequenceTrace: string[] = [];
+    emit('turn_start', { turnId: 't' });
+    sequenceTrace.push(`before-read:wire=${String(batchedWireEvents.length)}:lastSeq=${String(state.lastDeltaSeqByTurn.get('t'))}`);
+
+    const persistedSnapshot = loadStreamSnapshot({ workingDir: workspaceDir, sessionId: 's' });
+    expect(persistedSnapshot?.deltaSeq).toBe(74);
+    expect(batchedWireEvents).toHaveLength(2);
+    sequenceTrace.push(
+      `on-read:flushed=[${batchedWireEvents.map((e) => String((e.data as { deltaSeq?: number }).deltaSeq)).join(',')}]:snapshotSeq=${String(persistedSnapshot?.deltaSeq)}`,
+    );
+
+    const loaded = mergeStreamSnapshotIntoMessages([user], persistedSnapshot, true);
+    messages = mergeSnapshotWithLiveTail(loaded, messages).messages;
+
+    // Snapshot-ahead race: all batched increments (including seq 74 prefix and seq 75..76 suffix) arrive after hydration.
+    for (const wireEvent of batchedWireEvents) {
+      emit(wireEvent.type, wireEvent.data);
+      sequenceTrace.push(
+        `after-emit:${String((wireEvent.data as { deltaSeq?: number }).deltaSeq)}->lastSeq=${String(state.lastDeltaSeqByTurn.get('t'))}`,
+      );
+    }
+
+    expect(sequenceTrace).toEqual([
+      'before-read:wire=0:lastSeq=undefined',
+      'on-read:flushed=[74,76]:snapshotSeq=74',
+      'after-emit:74->lastSeq=74',
+      'after-emit:76->lastSeq=76',
+    ]);
+
+    const projection = applyStreamingMessageDeltasToProjection(
+      projectTurns(messages, 's', true),
+      messages,
+      useStreamingMessageAccumulatorStore.getState().entries,
+    );
+    await act(async () => {
+      render(<TurnCard turn={projection.turns[0]} sessionId="s" isLastTurn />);
+    });
+    const bodies = document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text');
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0].cloneNode(true) as Element;
+    body.querySelectorAll('.sr-only').forEach((n) => n.remove());
+    expect(body.textContent?.replace(/\s+/g, ' ').trim()).toBe(sentence);
+
+    // Cover a legitimate repeated text chunk at a newer sequence (seq 77 > 76): must NOT be dropped.
+    cleanup();
+    emit('message_delta', { ...baseDelta, text: sentence, deltaSeq: 77 });
+    const repeatedProjection = applyStreamingMessageDeltasToProjection(
+      projectTurns(messages, 's', true),
+      messages,
+      useStreamingMessageAccumulatorStore.getState().entries,
+    );
+    await act(async () => {
+      render(<TurnCard turn={repeatedProjection.turns[0]} sessionId="s" isLastTurn />);
+    });
+    const repeatedBodies = document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text');
+    expect(repeatedBodies).toHaveLength(1);
+    const repeatedBody = repeatedBodies[0].cloneNode(true) as Element;
+    repeatedBody.querySelectorAll('.sr-only').forEach((n) => n.remove());
+    expect(repeatedBody.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${sentence} ${sentence}`);
+  });
+
+  it('fills a missing increment on sequence_gap and appends subsequent live deltas without a hole before final-message replacement', async () => {
+    const sessionId = 'session-seq-gap';
+    const turnId = 'turn-seq-gap';
+    const user: Message = { id: 'u-gap', role: 'user', content: '解释24条工作流', timestamp: 1 };
+
+    saveStreamSnapshot({
+      content: '第一段，缺失的第二段，',
+      reasoning: '思考一，思考二，',
+      deltaSeq: 2,
+      toolCalls: [],
+      estimatedTokens: 10,
+      timestamp: 100,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId,
+      runId: 'run-seq-gap',
+      turnId,
+    });
+
+    const agentEventListeners: Array<(event: unknown) => void> = [];
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        return { success: true, data: makeSessionPayload(sessionId, user, snap) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      codeAgentAPI: {
+        invoke: vi.fn(async () => null),
+        on: vi.fn((channel: string, cb: (event: unknown) => void) => {
+          if (channel === IPC_CHANNELS.AGENT_EVENT) agentEventListeners.push(cb);
+          return () => {};
+        }),
+        off: vi.fn(),
+      },
+    };
+
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const streamState: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const observedGapReasons: string[] = [];
+    let pendingRehydrate: Promise<void> = Promise.resolve();
+    const rehydrateHandler = createStreamSnapshotRequiredHandler({
+      getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
+      reloadSession: (id) => useSessionStore.getState().switchSession(id, { force: true }),
+      now: () => 1_000,
+      schedule: () => {},
+    });
+
+    const unsubEvents = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
+      applyConversationStreamEvent(event, streamState, {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      });
+    });
+    const unsubGap = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (signal) => {
+      observedGapReasons.push(signal.reason);
+      pendingRehydrate = rehydrateHandler(signal);
+    });
+    cleanups.push(() => {
+      unsubEvents?.();
+      unsubGap?.();
+    });
+
+    const emitTransportFrame = (frame: Record<string, unknown>) => {
+      for (const listener of [...agentEventListeners]) listener(frame);
+    };
+    const epoch = 'http:seq-gap-epoch';
+
+    // Transport seq 1: turn_start; seq 2: deltaSeq 1 ("第一段，") + reasoning;
+    // Transport seq 3 (deltaSeq 2: "缺失的第二段，") is DROPPED;
+    // Transport seq 4 (deltaSeq 3: "第三段，") triggers sequence_gap AND delivers synchronously before switchSession resolves!
+    emitTransportFrame({ type: 'turn_start', streamEpoch: epoch, sessionId, seq: 1, data: { turnId } });
+    emitTransportFrame({
+      type: 'message_delta',
+      streamEpoch: epoch,
+      sessionId,
+      seq: 2,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第一段，', turnId, messageId: turnId, deltaSeq: 1 },
+    });
+    emitTransportFrame({
+      type: 'message_delta',
+      streamEpoch: epoch,
+      sessionId,
+      seq: 4,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第三段，', turnId, messageId: turnId, deltaSeq: 3 },
+    });
+
+    expect(observedGapReasons).toEqual(['sequence_gap']);
+    await pendingRehydrate;
+
+    // Subsequent deltaSeq 4 appends seamlessly without a hole, and replayed deltaSeq <= 3 is dropped.
+    emitTransportFrame({
+      type: 'message_delta',
+      streamEpoch: epoch,
+      sessionId,
+      seq: 5,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '缺失的第二段，', turnId, messageId: turnId, deltaSeq: 2 },
+    });
+    emitTransportFrame({
+      type: 'message_delta',
+      streamEpoch: epoch,
+      sessionId,
+      seq: 6,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第四段。', turnId, messageId: turnId, deltaSeq: 4 },
+    });
+
+    // Exact partial text BEFORE any final 'message' commit event:
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId))
+      .toBe('第一段，缺失的第二段，第三段，第四段。');
+    expect(projectedReasoningText(useSessionStore.getState().messages, sessionId))
+      .toBe('思考一，思考二，');
+  });
+
+  it('fills a missing increment on replay_gap via real /api/events SSE reconnect and appends subsequent text without a hole before final-message replacement', async () => {
+    const sessionId = 'session-replay-gap';
+    const turnId = 'turn-replay-gap';
+    const user: Message = { id: 'u-replay', role: 'user', content: '输出两项上线前提', timestamp: 1 };
+
+    const app = express();
+    app.use('/api', createHealthRouter({
+      handlers: new Map(),
+      getBuildInfo: () => null,
+      getPersistenceHealth: () => ({ status: 'ready', mode: 'sqlite' }) as never,
+      getDurableRunReady: () => true,
+    }));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(() => { server.close(); });
+    const port = (server.address() as { port: number }).port;
+
+    const readFirstConnectedFrame = async (query: string): Promise<{ channel: string; args: Record<string, unknown> }> => {
+      const controller = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${String(port)}/api/events${query}`, { signal: controller.signal });
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const dataLine = buffer.split('\n').find((line) => line.startsWith('data: '));
+          if (dataLine) {
+            return JSON.parse(dataLine.slice('data: '.length)) as { channel: string; args: Record<string, unknown> };
+          }
+        }
+      } finally {
+        controller.abort();
+      }
+      throw new Error('missing connected SSE frame');
+    };
+
+    const initialConnected = await readFirstConnectedFrame('');
+    const streamEpoch = String(initialConnected.args.streamEpoch);
+    const staleCursor = Number(initialConnected.args.seq);
+
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        return { success: true, data: makeSessionPayload(sessionId, user, snap) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      electronAPI: { invoke: vi.fn(async () => null), on: vi.fn(() => () => {}), off: vi.fn() },
+    };
+
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const streamState: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const emit = (type: string, data: unknown) => applyConversationStreamEvent(
+      { type, data, sessionId } as AgentEvent,
+      streamState,
+      {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      },
+    );
+
+    emit('turn_start', { turnId });
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '前提一：鉴权灰度和',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 1,
+    });
+
+    // While client SSE is disconnected, host emits deltaSeq 2 & 3, writes snapshot up to deltaSeq 3,
+    // and broadcasts enough global frames to evict staleCursor so reconnect hits real replay_gap.
+    saveStreamSnapshot({
+      content: '前提一：鉴权灰度和回滚预案；前提二：值班巡检',
+      reasoning: '',
+      deltaSeq: 3,
+      toolCalls: [],
+      estimatedTokens: 16,
+      timestamp: 200,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId,
+      runId: 'run-replay-gap',
+      turnId,
+    });
+    for (let i = 0; i < 270; i++) {
+      broadcastSSE('status:tick', { tick: i });
+    }
+
+    const reconnectFrame = await readFirstConnectedFrame(
+      `?lastEventId=${String(staleCursor)}&streamEpoch=${encodeURIComponent(streamEpoch)}`,
+    );
+    expect(reconnectFrame).toMatchObject({
+      channel: 'connected',
+      args: {
+        streamEpoch,
+        sessionId: '__sse__',
+        requiresSnapshot: true,
+        reason: 'replay_gap',
+      },
+    });
+
+    const rehydrate = createStreamSnapshotRequiredHandler({
+      getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
+      reloadSession: (id) => useSessionStore.getState().switchSession(id, { force: true }),
+      now: () => 2_000,
+      schedule: () => {},
+    });
+    await rehydrate({});
+
+    // Replayed deltaSeq 3 is dropped; subsequent live deltaSeq 4 appends seamlessly without a hole.
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '前提二：值班巡检',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 3,
+    });
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '已完成签署。',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 4,
+    });
+
+    // Assert exact partial text BEFORE any final-message replacement:
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId))
+      .toBe('前提一：鉴权灰度和回滚预案；前提二：值班巡检已完成签署。');
+  });
+
+  it('preserves existing longer-body behavior for older snapshots without deltaSeq across both content and reasoning', () => {
+    const user: Message = { id: 'u-legacy', role: 'user', content: '旧快照兼容验证', timestamp: 1 };
+    let messages: Message[] = [user];
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const emit = (type: string, data: unknown) => applyConversationStreamEvent(
+      { type, data, sessionId: 's-legacy' } as AgentEvent,
+      state,
+      {
+        getMessages: () => messages,
+        setMessages: (next) => { messages = next; },
+        addMessage: (message) => { messages.push(message); },
+        updateMessage: (id, changes) => {
+          messages = messages.map((m) => (m.id === id ? { ...m, ...changes } : m));
+        },
+        queueUpdate: () => {},
+        appendStreamingMessageDelta: (messageId, delta) => {
+          messages = messages.map((m) => (m.id === messageId
+            ? {
+                ...m,
+                ...(delta.content ? { content: (m.content || '') + delta.content } : {}),
+                ...(delta.reasoning ? { reasoning: (m.reasoning || '') + delta.reasoning } : {}),
+              }
+            : m));
+        },
+      },
+    );
+
+    emit('turn_start', { turnId: 't-legacy' });
+    // Live draft initially shorter than unnumbered legacy snapshot: longer snapshot wins for both content and reasoning,
+    // and because deltaSeq is absent on the legacy snapshot, incoming deltas are still retained rather than dropped.
+    messages = messages.map((m) => (
+      m.id === 't-legacy'
+        ? { ...m, content: '短正文', reasoning: '短思考' }
+        : m
+    ));
+    const legacySnapshot: StreamRecoverySnapshot = {
+      sessionId: 's-legacy',
+      turnId: 't-legacy',
+      content: '更长的旧快照正文前缀',
+      reasoning: '更长的旧快照思考前缀',
+      toolCalls: [],
+      estimatedTokens: 8,
+      timestamp: 10,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+    };
+    const loadedFromLegacy = mergeStreamSnapshotIntoMessages([user], legacySnapshot, true);
+    messages = mergeSnapshotWithLiveTail(loadedFromLegacy, messages).messages;
+    expect(messages[1].content).toBe('更长的旧快照正文前缀');
+    expect(messages[1].reasoning).toBe('更长的旧快照思考前缀');
+    expect(state.lastDeltaSeqByTurn.get('t-legacy')).toBeUndefined();
+
+    // Unnumbered legacy snapshot favors retaining incoming text/reasoning even if an overlapping prefix repeats:
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '更长的旧快照正文前缀与后续尾巴',
+      turnId: 't-legacy',
+      messageId: 't-legacy',
+      deltaSeq: 5,
+    });
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'reasoning',
+      op: 'append',
+      text: '更长的旧快照思考前缀与思考尾巴',
+      turnId: 't-legacy',
+      messageId: 't-legacy',
+      deltaSeq: 6,
+    });
+    expect(messages[1].content).toBe('更长的旧快照正文前缀更长的旧快照正文前缀与后续尾巴');
+    expect(messages[1].reasoning).toBe('更长的旧快照思考前缀更长的旧快照思考前缀与思考尾巴');
+
+    // Conversely, when live content and reasoning are already longer than an unnumbered legacy snapshot, longer live wins:
+    const shorterLegacy = mergeStreamSnapshotIntoMessages([user], {
+      ...legacySnapshot,
+      content: '较短快照正文',
+      reasoning: '较短快照思考',
+    }, true);
+    const mergedLongerLive = mergeSnapshotWithLiveTail(shorterLegacy, messages).messages;
+    expect(mergedLongerLive[1].content).toBe('更长的旧快照正文前缀更长的旧快照正文前缀与后续尾巴');
+    expect(mergedLongerLive[1].reasoning).toBe('更长的旧快照思考前缀更长的旧快照思考前缀与思考尾巴');
+  });
+
+  it('retains newer buffered live output at hydration and preserves forwards-only per-turn watermark across post-redirect B2 delivery', async () => {
+    const sessionId = 'session-live-ahead';
+    const turnId = 'turn-live-ahead';
+    const user: Message = { id: 'u-live', role: 'user', content: '继续汇总', timestamp: 1 };
+
+    // Snapshot on disk lags at deltaSeq 2 while live renderer has already buffered deltaSeq 1..4 in accumulator!
+    const laggingSnapshot: StreamRecoverySnapshot = {
+      sessionId,
+      turnId,
+      content: 'A段。B段。',
+      reasoning: '想1。',
+      deltaSeq: 2,
+      toolCalls: [],
+      estimatedTokens: 6,
+      timestamp: 50,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+    };
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        return { success: true, data: makeSessionPayload(sessionId, user, laggingSnapshot) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      electronAPI: { invoke: vi.fn(async () => null), on: vi.fn(() => () => {}), off: vi.fn() },
+    };
+
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    let nextSegmentCounter = 0;
+    const emit = (type: string, data: unknown) => applyConversationStreamEvent(
+      { type, data, sessionId } as AgentEvent,
+      state,
+      {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+        generateId: () => `seg-${String(++nextSegmentCounter)}`,
+      },
+    );
+
+    emit('turn_start', { turnId });
+    emit('message_delta', { role: 'assistant', path: 'reasoning', op: 'append', text: '想1。', turnId, messageId: turnId, deltaSeq: 1 });
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: 'A段。B段。', turnId, messageId: turnId, deltaSeq: 2 });
+    emit('message_delta', { role: 'assistant', path: 'reasoning', op: 'append', text: '想2。', turnId, messageId: turnId, deltaSeq: 3 });
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: 'C段。', turnId, messageId: turnId, deltaSeq: 4 });
+
+    // Force-reload hydrates laggingSnapshot (deltaSeq 2) while deltaSeq 3 & 4 sit buffered in accumulatorStore.
+    await useSessionStore.getState().switchSession(sessionId, { force: true });
+    expect(state.lastDeltaSeqByTurn.get(turnId)).toBe(4);
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId)).toBe('A段。B段。C段。');
+    expect(projectedReasoningText(useSessionStore.getState().messages, sessionId)).toBe('想1。想2。');
+
+    // Replay of deltaSeq 4 is dropped (watermark stayed at 4, never regressed to 2); deltaSeq 5 appends.
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: 'C段。', turnId, messageId: turnId, deltaSeq: 4 });
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: 'D段。', turnId, messageId: turnId, deltaSeq: 5 });
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId)).toBe('A段。B段。C段。D段。');
+
+    // Flush accumulator into message content before B2 stream_reconnecting (matching useConversationStreamEffects).
+    const buffered = useStreamingMessageAccumulatorStore.getState().consumeDelta(turnId);
+    if (buffered) {
+      const msg = useSessionStore.getState().messages.find((m) => m.id === turnId);
+      useSessionStore.getState().updateMessage(turnId, {
+        content: (msg?.content || '') + buffered.contentDelta,
+        ...(buffered.reasoningDelta ? { reasoning: (msg?.reasoning || '') + buffered.reasoningDelta } : {}),
+      });
+    }
+
+    // B2 redirect creates seg-1; turn watermark (5) must remain forwards-only per turn across redirect!
+    emit('stream_reconnecting', { turnId, attempt: 1, maxReconnects: 2, segment: 'b2' });
+    expect(state.segmentRedirectByTurn.get(turnId)?.segmentId).toBe('seg-1');
+
+    // Pre-redirect replay (deltaSeq 5) must NOT leak into seg-1; post-redirect deltaSeq 6 lands in seg-1!
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: 'D段。', turnId, messageId: turnId, deltaSeq: 5 });
+    emit('message_delta', { role: 'assistant', path: 'content', op: 'append', text: '续接E段。', turnId, messageId: turnId, deltaSeq: 6 });
+
+    const segDelta = useStreamingMessageAccumulatorStore.getState().entries['seg-1'];
+    expect(segDelta?.contentDelta).toBe('续接E段。');
+    expect(state.lastDeltaSeqByTurn.get(turnId)).toBe(6);
+  });
+});

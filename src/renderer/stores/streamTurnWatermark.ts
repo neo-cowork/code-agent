@@ -135,14 +135,6 @@ export function seedAndAcceptTurnDeltaSeq(
 ): boolean {
   if (typeof deltaSeq !== 'number' || !Number.isFinite(deltaSeq) || !turnKey) return true;
 
-  for (const message of messages) {
-    if (!messageBelongsToTurn(message, turnKey)) continue;
-    const recoverySeq = message.metadata?.streamRecovery?.deltaSeq;
-    if (typeof recoverySeq === 'number' && Number.isFinite(recoverySeq)) {
-      advanceMapForwardsOnly(lastDeltaSeqByTurn, turnKey, recoverySeq);
-    }
-  }
-
   const hydrated = hydratedTurnWatermarks.get(turnKey);
   if (hydrated !== undefined) {
     const turnMessages = messages.filter((message) => messageBelongsToTurn(message, turnKey));
