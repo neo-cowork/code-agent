@@ -35,6 +35,7 @@ import {
 } from '../services/media/imageModelHealth';
 import { assertSafeCustomBaseUrl } from '../security/ssrfGuard';
 import { getUserConfigDir } from '../config/configPaths';
+import { createLogger } from '../services/infra/logger';
 import { REGION_LOCK } from '../../shared/constants/designWorkspace';
 import {
   runRegionLockGate,
@@ -48,6 +49,8 @@ import { deriveBridgedVisualModels } from '../../shared/visualModelBridge';
 import { resolveBridgedEndpoint } from '../services/media/bridgedEndpoint';
 import { designGenerationIdempotency } from '../services/media/generationIdempotency';
 import type { AppSettings } from '../../shared/contract';
+
+const logger = createLogger('WorkspaceDesignMedia');
 
 // 幂等缓存命中校验：缓存产物文件已被删则视为失效重新生成，不返回死路径。
 const artifactExists = (p: string): Promise<boolean> => fsp.access(p).then(() => true, () => false);
@@ -162,11 +165,21 @@ export async function handleGenerateDesignImage(
   // 带默认值（() => null）保证既有调用点零破坏；IPC 注册处传真 settings。
   getSettings: () => AppSettings | null = () => null,
 ): Promise<{ path: string; actualModel: string; costCny: number }> {
-  return designGenerationIdempotency.run(
-    payload?.commandId,
-    () => generateDesignImageOnce(payload, getSettings),
-    (cached) => artifactExists(cached.path),
-  );
+  try {
+    return await designGenerationIdempotency.run(
+      payload?.commandId,
+      () => generateDesignImageOnce(payload, getSettings),
+      (cached) => artifactExists(cached.path),
+    );
+  } catch (err) {
+    // undici 连接类错误的 message 只有 "fetch failed"，真因在 cause.code——翻成能看懂的话，并留日志。
+    const cause = err instanceof Error ? err.cause : undefined;
+    const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn('Design image generation failed', { model: payload?.model, code, error: message });
+    if (message === 'fetch failed') throw new Error(`连接出图服务失败${code ? `（${code}）` : ''}`, { cause: err });
+    throw err;
+  }
 }
 
 async function generateDesignImageOnce(

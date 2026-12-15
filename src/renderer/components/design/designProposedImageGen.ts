@@ -63,17 +63,17 @@ async function ensureRunDir(): Promise<string | null> {
 /**
  * 执行一个 generateImage 提议 op：解析模型 → 文生图 IPC → 落新节点（带实际 costCny）。
  * **不落盘、不清史**（controller 收尾）。失败（无 runDir / IPC 报错 / 读图失败 / 中途切 run）一律返回
- * { ok:false }，由 controller 计 skipped——不抛、不污染画布、不重复付费。落位 nextNodePlacement 自动定（红线③）。
+ * { ok:false, error }，由 controller 计 skipped 并把原因回给 agent——不抛、不污染画布、不重复付费。落位 nextNodePlacement 自动定（红线③）。
  */
 export async function generateProposedImage(
   op: ProposeGenerateImageOp,
   opts?: { parentId?: string },
-): Promise<{ ok: boolean; costCny?: number; nodeId?: string }> {
+): Promise<{ ok: boolean; costCny?: number; nodeId?: string; error?: string }> {
   // 全程包在 try 内（审计 HIGH-2）：ensureRunDir/resolveDesignDir 也可能抛（FS/权限），
   // 任何抛错都收敛成 { ok:false }，绝不让异常冒泡到 controller 把整批拖垮 / 吞掉 respond。
   try {
     const runDir = await ensureRunDir();
-    if (!runDir) return { ok: false };
+    if (!runDir) return { ok: false, error: '画布保存目录不可用' };
 
     const form = useDesignStore.getState();
     const canvasState = useDesignCanvasStore.getState();
@@ -84,7 +84,7 @@ export async function generateProposedImage(
     for (const refNode of refNodes) {
       const dataUrl = await readWorkspaceImageAsDataUrl(`${normalizedRunDir}/${refNode.src}`);
       // 参考图读失败时显式失败、不静默退化成纯文生图（与 useDesignCanvasGeneration 同口径）。
-      if (!dataUrl) return { ok: false };
+      if (!dataUrl) return { ok: false, error: '参考图读取失败' };
       referenceImageDataUrls.push(dataUrl);
     }
     const referenceImageDataUrl = referenceImageDataUrls[0];
@@ -118,11 +118,11 @@ export async function generateProposedImage(
         ...(selectionContext ? { selectionContext } : {}),
       },
     );
-    if (!res?.success) return { ok: false };
+    if (!res?.success) return { ok: false, error: res?.error?.message ?? '出图服务没有响应' };
     // 出图期间用户切到别的 run：丢弃回灌（与表单 generate 一致），不落到错画布。
-    if (useDesignCanvasStore.getState().runDir !== runDir) return { ok: false };
+    if (useDesignCanvasStore.getState().runDir !== runDir) return { ok: false, error: '出图期间切换了画布，图没有放上来' };
     const dataUrl = await readWorkspaceImageAsDataUrl(assetAbs);
-    if (!dataUrl) return { ok: false };
+    if (!dataUrl) return { ok: false, error: '图已生成，但读取失败' };
     const { width, height } = await loadImageDims(dataUrl);
     const { x, y } = nextNodePlacement(useDesignCanvasStore.getState().nodes, DESIGN_WORKSPACE.CANVAS_NODE_GAP);
     const costCny = res.data?.costCny;
@@ -144,7 +144,7 @@ export async function generateProposedImage(
     // addNode 不落盘不清史：controller 在整批生成毕统一 save + 条件 clearEditHistory（混批顺序写死）。
     useDesignCanvasStore.getState().addNode(node, 'agent');
     return { ok: true, nodeId, ...(typeof costCny === 'number' && costCny >= 0 ? { costCny } : {}) };
-  } catch {
-    return { ok: false };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
