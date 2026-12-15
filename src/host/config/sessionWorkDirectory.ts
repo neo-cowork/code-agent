@@ -46,7 +46,7 @@ import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRec
 import { localizeBuiltinRole } from '../../shared/localizeBuiltinRole';
 import { SESSION_WORK_DIRECTORY_TIMEOUTS } from '../../shared/constants/timeouts';
 import { buildHostSessionTitlePrompt } from '../session/sessionTitleHostPrompt';
-import { getDefaultWorkDirectory } from './configPaths';
+import { getDefaultWorkDirectory, getDefaultWorkDirectoryPaths } from './configPaths';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
 import { createLogger } from '../services/infra/logger';
 
@@ -614,7 +614,7 @@ export function isPlannedSessionWorkDirectory(dir: string, env?: NodeJS.ProcessE
 export function isDefaultWorkDirectory(dir: string, env?: NodeJS.ProcessEnv): boolean {
   const trimmed = dir.trim();
   if (!trimmed) return false;
-  return path.resolve(trimmed) === path.resolve(getDefaultWorkDirectory(env));
+  return getDefaultWorkDirectoryPaths(env).includes(path.resolve(trimmed));
 }
 
 /**
