@@ -221,10 +221,11 @@ export function ToolCallDisplay({
   );
 
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
-  // Pending delivery is a receipt snapshot, not live delegated work.
+  // Local queued tasks are live. Cloud delivery receipts only report a dispatch snapshot.
   const state = delegationPresentation?.state;
   const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
-    state === 'queued' || state === 'awaitingStart' ? undefined : state);
+    state === 'queued' && toolCall.name === 'delegate_task' ? 'working'
+      : state === 'queued' || state === 'awaitingStart' ? undefined : state);
   const showRecoveredEdit = toolCall.result?.metadata?.recovered === true
     && toolCall.result.metadata.bounced !== true && !terminal.neverRun && !terminal.handedOff
     && /^(edit|edit_file)$/i.test(toolCall.name);

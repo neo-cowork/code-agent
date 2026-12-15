@@ -306,6 +306,11 @@ describe('delegationDispatchStatus',() => {
       render(<ToolCallDisplay toolCall={delegateCall()} index={0} total={1} />);
       console.log('DISPATCH_ROW_RAW','delegate_task',status,icon('delegate_task'),'|',screen.getByTestId('tool-call-row-delegate_task').textContent);
       expect(icon('delegate_task')).toBe(expected);
+      if (status === 'queued') {
+        const row = screen.getByTestId('delegation-headline').textContent;
+        expect(row).toContain('已排队');
+        expect(row).not.toContain('undefined');
+      }
     });
 
     it.each([
