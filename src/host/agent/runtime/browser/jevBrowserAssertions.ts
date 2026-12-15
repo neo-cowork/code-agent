@@ -359,17 +359,25 @@ interface FormReadback {
 
 // Page innerText represents a description list as alternating label and value
 // lines. Also handle a label and value on one line. Absence is not a conflict.
-function contradictsReceipt(lines: string[], entry: FormReadback): boolean {
+function contradictsReceipt(lines: string[], entry: FormReadback, knownLabels: ReadonlySet<string>): boolean {
   const label = normalize(entry.label.trim());
   if (!label) return false;
-  return lines.some((line, index) => {
+  const echoes: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const prefix = normalize(line.slice(0, label.length));
-    if (prefix !== label) return false;
+    if (prefix !== label) continue;
     const tail = line.slice(label.length).trim();
-    if (tail && !/^[:：]/.test(tail)) return false;
-    const echo = tail.slice(1).trim() || lines[index + 1];
-    return Boolean(echo && echo !== entry.value);
-  });
+    if (tail && !/^[:：]/.test(tail)) continue;
+    const inline = tail.slice(1).trim();
+    if (inline) {
+      echoes.push(inline);
+      continue;
+    }
+    const next = lines[index + 1];
+    if (next && !knownLabels.has(normalize(next))) echoes.push(next);
+  }
+  return echoes.length > 0 && !echoes.includes(entry.value);
 }
 
 /** Pending keys are local to one document. Only successful submissions carry them forward. */
@@ -408,7 +416,7 @@ export class JevFormReadbacks {
   navigate(kind: 'submitted' | 'rejected' | 'other', beforeClick: Record<string, string>) {
     if (kind === 'submitted' && (this.pending.size || this.incomplete)) this.required = true;
     this.rejected = kind === 'rejected';
-    if (kind !== 'submitted' && (this.pending.size || this.hasSubmissions)) this.incomplete = true;
+    if (kind === 'other' && (this.pending.size || this.hasSubmissions)) this.incomplete = true;
     if (kind === 'other') this.submitted.length = 0;
     if (kind === 'submitted') {
       for (const [key, entry] of this.pending) {
@@ -421,7 +429,8 @@ export class JevFormReadbacks {
 
   verify(visibleText: string) {
     const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry));
+    const knownLabels = new Set(this.submitted.map(entry => normalize(entry.label.trim())).filter(Boolean));
+    const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry, knownLabels));
     return {
       required: this.required,
       valid: !conflict && !this.rejected && (!this.required || (
