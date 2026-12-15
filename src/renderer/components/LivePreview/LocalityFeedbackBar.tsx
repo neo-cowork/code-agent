@@ -5,6 +5,8 @@
 
 import React, { useCallback, useState } from 'react';
 import { Send } from 'lucide-react';
+import { localityFeedbackBarCopy } from '../../i18n/localityFeedbackBar';
+import { useI18n } from '../../hooks/useI18n';
 import { useMessageActionStore } from '../../stores/messageActionStore';
 import {
   buildLocatorFeedbackMessage,
@@ -31,6 +33,8 @@ type Props = {
 };
 
 export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, locationLabel, onSubmitted }) => {
+  const { language } = useI18n();
+  const copy = localityFeedbackBarCopy[language];
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const sendPrompt = useMessageActionStore((s) => s.sendPrompt);
@@ -44,19 +48,19 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
       // 坐标，revision 由 host 读源文件现算——这边送什么 revision 上去都不作数。
       const localityAnchor = locator ? localityAnchorFromPresentationLocator(locator) : anchor;
       const message = locator
-        ? buildLocatorFeedbackMessage(locator, feedback)
-        : buildLocalityFeedbackMessage(anchor, feedback);
+        ? buildLocatorFeedbackMessage(locator, feedback, language)
+        : buildLocalityFeedbackMessage(anchor, feedback, language);
       await sendPrompt(message, { localityAnchor });
       setText('');
       onSubmitted?.();
     } finally {
       setSending(false);
     }
-  }, [text, sending, sendPrompt, anchor, locator, onSubmitted]);
+  }, [text, sending, sendPrompt, anchor, locator, onSubmitted, language]);
 
   return (
     <div className="flex items-center gap-2 rounded-lg border border-badge-info/30 bg-cyan-500/[0.06] px-3 py-2">
-      <span className="shrink-0 text-[11px] font-medium text-badge-info">定点反馈 · {locationLabel}</span>
+      <span className="shrink-0 text-[11px] font-medium text-badge-info">{copy.prefix}{locationLabel}</span>
       <input
         type="text"
         value={text}
@@ -67,7 +71,7 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
             void submit();
           }
         }}
-        placeholder="这里改成…（回车发送）"
+        placeholder={copy.placeholder}
         disabled={sending}
         className="flex-1 rounded border border-badge-info/30 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:border-badge-info focus:outline-none disabled:opacity-60"
       />
@@ -75,10 +79,10 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
         onClick={() => void submit()}
         disabled={sending || !text.trim()}
         className="flex items-center gap-1 rounded bg-cyan-500/30 px-2.5 py-1 text-xs text-badge-info hover:bg-cyan-500/40 disabled:cursor-not-allowed disabled:opacity-40"
-        title="把反馈发给 agent，针对选中位置定向修改"
+        title={copy.title}
       >
         <Send className="h-3 w-3" />
-        {sending ? '发送中' : '发送'}
+        {sending ? copy.sending : copy.send}
       </button>
     </div>
   );
