@@ -1,3 +1,4 @@
+import { classifyCronFailure, cronTimeLimitSeconds } from '@shared/utils/cronFailureClassification';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
 import { resolveToolUserLabel } from '@shared/utils/toolUserLabel';
@@ -20,6 +21,10 @@ function readablePrefix(reason: string): string {
 }
 
 export function backgroundFailureReason(raw: string, language: Language, t: Translations, toolName?: string): BackgroundFailureReason {
+  const seconds = cronTimeLimitSeconds(raw);
+  if (seconds && classifyCronFailure(raw).kind === 'timeout') {
+    return { category: 'resource', reason: t.cronCenter.runTimeExceeded.replace('{seconds}', seconds) };
+  }
   const failure = describeBackgroundFailure(raw, language, toolName);
   const { resourceName, serviceStatus, category } = failure;
   const panel = t.backgroundPanel;
