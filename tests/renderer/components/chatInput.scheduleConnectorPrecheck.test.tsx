@@ -320,6 +320,94 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
     expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject({
       kind: 'connector',
       id: 'mail',
+      source: 'schedule-confirm',
     });
+
+    // Opening Capability Hub directly (e.g. from sidebar) still clears any stashed schedule draft.
+    useAppStore.getState().openCapabilityHub('connectors');
+    expect(useScheduleSettingsDraftStore.getState().draft).toBeNull();
+  });
+
+  it('shows Mail only (no Reminders false positive) for "每天早上9点查看邮箱里的新合同邮件，整理摘要并提醒我。"', async () => {
+    mocks.language = 'zh';
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('每天早上9点查看邮箱里的新合同邮件，整理摘要并提醒我。');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const mailRow = await waitFor(() => {
+      const row = container.querySelector('[data-schedule-connector-row="mail"]');
+      expect(row).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(mailRow.getAttribute('data-connector-readiness')).toBe('disconnected');
+    expect(container.querySelector('[data-schedule-connector-row="reminders"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-connector-row="calendar"]')).toBeNull();
+    expect(container.querySelectorAll('[data-schedule-connector-row]').length).toBe(1);
+  });
+
+  it('preserves genuine reminder-management tasks by showing the Reminders row', async () => {
+    mocks.language = 'zh';
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('每天早上9点查看我的提醒事项并整理待办');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const remindersRow = await waitFor(() => {
+      const row = container.querySelector('[data-schedule-connector-row="reminders"]');
+      expect(row).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(remindersRow.getAttribute('data-connector-readiness')).toBe('disconnected');
+    expect(screen.getByText('需要先连接 提醒事项')).toBeTruthy();
+    expect(container.querySelector('[data-schedule-connector-row="mail"]')).toBeNull();
+  });
+
+  it('treats Calendar unchecked status with denied/write-only/undecided detailCode as disconnected with Connect (not Check now)', async () => {
+    for (const detailCode of ['calendar_denied', 'calendar_write_only', 'calendar_undecided'] as const) {
+      stubConnectorIpc({
+        statuses: [
+          {
+            id: 'calendar',
+            label: 'Calendar',
+            connected: false,
+            readiness: 'unchecked',
+            detailCode,
+            ...(detailCode !== 'calendar_undecided' ? { settingsPane: 'calendars' as const } : {}),
+            capabilities: ['list_events'],
+          },
+        ],
+      });
+      const draft = makeDraft('Every weekday at 8 check my calendar and summarize today meetings.');
+      const { container, unmount } = render(
+        <ScheduleConfirmCard
+          draft={draft}
+          confirming={false}
+          onConfirm={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      );
+      await waitFor(() => {
+        const row = container.querySelector('[data-schedule-connector-row="calendar"]');
+        expect(row?.getAttribute('data-connector-readiness')).toBe('disconnected');
+      });
+      expect(container.querySelector('[data-schedule-connector-connect="calendar"]')).not.toBeNull();
+      expect(container.querySelector('[data-schedule-connector-probe="calendar"]')).toBeNull();
+      unmount();
+    }
   });
 });

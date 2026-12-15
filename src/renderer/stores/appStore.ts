@@ -304,7 +304,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     settingsCapabilityFocus: null,
   }),
   openCapabilitySettingsTarget: (focus) => {
+    const preservedScheduleDraft = focus.source === 'schedule-confirm'
+      ? useScheduleSettingsDraftStore.getState().draft
+      : null;
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
+    if (preservedScheduleDraft) {
+      useScheduleSettingsDraftStore.getState().stashDraft(preservedScheduleDraft);
+    }
     set({
       settingsModelFocus: null,
       settingsMemoryFocus: null,
@@ -408,11 +414,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openCapabilityHub: (tab) => {
     const state = get();
     // 关掉设置且不回自动化：返回落点与暂存草稿一并作废（同 setShowSettings(false) 的放弃语义）。
-    // 从对话确认卡直达连接器页时 showSettings 为 false，保留暂存草稿供回到对话后还原。
     discardCronEditorDraft();
-    if (state.showSettings) {
-      useScheduleSettingsDraftStore.getState().clearDraft();
-    }
+    useScheduleSettingsDraftStore.getState().clearDraft();
     set({
       ...SECONDARY_PAGES_CLOSED,
       showCapabilityHub: true,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check } from 'lucide-react';
 import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
 import {
@@ -37,31 +37,37 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
   const [probedStatuses, setProbedStatuses] = useState<ConnectorStatusSummary[] | null>(null);
   const [probingId, setProbingId] = useState<NativeConnectorIntentId | null>(null);
   const [mailbox, setMailbox] = useState<MailboxCardState | null>(null);
+  const mailboxSeqRef = useRef(0);
+  const probeSeqRef = useRef(0);
+  const statusesEpochRef = useRef(0);
 
   const needsMail = matchedIds.includes('mail');
 
   useEffect(() => {
+    statusesEpochRef.current += 1;
     setProbedStatuses(null);
   }, [statuses]);
 
   useEffect(() => {
     if (!needsMail) {
+      mailboxSeqRef.current += 1;
       setMailbox(null);
       return;
     }
     let cancelled = false;
     const syncMailbox = () => {
       if (typeof ipcService?.invokeDomain !== 'function') return;
+      const seq = ++mailboxSeqRef.current;
       void Promise.resolve(
         ipcService.invokeDomain<MailboxCardState>(IPC_DOMAINS.CONNECTOR, 'mailboxGet'),
       )
         .then((remote) => {
-          if (!cancelled && remote && typeof remote === 'object') {
+          if (!cancelled && seq === mailboxSeqRef.current && remote && typeof remote === 'object') {
             setMailbox(remote);
           }
         })
         .catch(() => {
-          if (!cancelled) setMailbox(null);
+          if (!cancelled && seq === mailboxSeqRef.current) setMailbox(null);
         });
     };
     syncMailbox();
@@ -83,9 +89,16 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
     const nativeStatus = effectiveStatuses.find((item) => item.id === id);
     const nativeReady = Boolean(nativeStatus?.connected && nativeStatus.readiness === 'ready');
     const isReady = id === 'mail' ? (nativeReady || mailboxReady) : nativeReady;
+    // Calendar keeps readiness='unchecked' even after probe returns denied/write_only/restricted/undecided;
+    // only offer "Check now" when the connector has genuinely not been checked yet.
+    const isTrulyUnchecked = Boolean(
+      nativeStatus?.readiness === 'unchecked'
+      && !nativeStatus.settingsPane
+      && (!nativeStatus.detailCode || nativeStatus.detailCode === 'unchecked'),
+    );
     const state: RowReadiness = isReady
       ? 'ready'
-      : nativeStatus?.readiness === 'unchecked'
+      : isTrulyUnchecked
         ? 'unchecked'
         : 'disconnected';
     return { id, name: labels[id], state };
@@ -95,11 +108,13 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
 
   const handleConnect = (id: NativeConnectorIntentId) => {
     useScheduleSettingsDraftStore.getState().stashDraft({ ...draft, creationErrorCode: undefined });
-    useAppStore.getState().openCapabilitySettingsTarget({ kind: 'connector', id });
+    useAppStore.getState().openCapabilitySettingsTarget({ kind: 'connector', id, source: 'schedule-confirm' });
   };
 
   const handleProbe = async (id: NativeConnectorIntentId) => {
     if (typeof ipcService?.invokeDomain !== 'function') return;
+    const seq = ++probeSeqRef.current;
+    const epochAtStart = statusesEpochRef.current;
     setProbingId(id);
     try {
       const next = await ipcService.invokeDomain<ConnectorStatusSummary[]>(
@@ -107,13 +122,19 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
         'probe',
         { connectorId: id },
       );
-      if (Array.isArray(next)) {
+      if (
+        Array.isArray(next)
+        && seq === probeSeqRef.current
+        && epochAtStart === statusesEpochRef.current
+      ) {
         setProbedStatuses(next);
       }
     } catch {
       // Leave current state visible; host broadcast updates state on retry.
     } finally {
-      setProbingId((current) => (current === id ? null : current));
+      if (seq === probeSeqRef.current) {
+        setProbingId((current) => (current === id ? null : current));
+      }
     }
   };
 
