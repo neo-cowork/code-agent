@@ -1,7 +1,6 @@
 import type { AgentEvent } from '../../shared/contract';
 import type { ToolExecutionResult } from '../tools/types';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
-import { ToolExecutor } from '../tools/toolExecutor';
 import type { BackgroundTaskRun, TaskManagerEventType } from './taskManagerTypes';
 
 interface BoundedToolBoundaryCheck {
@@ -69,6 +68,7 @@ export async function runBoundedBackgroundTool(
   let emittedToolStart = false;
   let cancelledInDispatch = false;
 
+  const { ToolExecutor } = await import('../tools/toolExecutor');
   const executor = new ToolExecutor({
     requestPermission: (request) => orchestrator.requestInteractiveToolPermission(request),
     workingDirectory: orchestrator.getWorkingDirectory(),

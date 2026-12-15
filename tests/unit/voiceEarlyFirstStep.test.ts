@@ -400,6 +400,7 @@ vi.mock('../../src/host/task', () => ({
   }),
 }));
 
+await import('../../src/host/tools/toolExecutor');
 const { attachVoiceClient, endActiveVoiceSession } = await import('../../src/host/services/voice/voiceSessionService');
 const { dispatchVoiceIntent, noteVoiceSpeechStopped } = await import('../../src/host/services/voice/voiceAgentCoordinator');
 const { assertAllowedBoundedEarlyToolCall } = await import('../../src/host/services/voice/voiceEarlyFirstStepPolicy');
