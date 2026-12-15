@@ -157,9 +157,12 @@ describe('AgentEventSchema', () => {
 
   it('exports stability metadata and the stable type set from the same source', () => {
     const stabilityMetadata = AgentEventSchema.options.map((schema) => schema.meta()?.stability);
-    expect(stabilityMetadata).toHaveLength(81);
+    const countdown = AgentEventSchema.options.filter((schema) => schema.shape.type.value === 'cua_grace_countdown');
+    expect(countdown).toHaveLength(1);
+    expect(countdown[0]?.meta()?.stability).toBe('experimental');
+    expect(stabilityMetadata).toHaveLength(82);
     expect(stabilityMetadata.filter((stability) => stability === 'stable')).toHaveLength(12);
-    expect(stabilityMetadata.filter((stability) => stability === 'experimental')).toHaveLength(69);
+    expect(stabilityMetadata.filter((stability) => stability === 'experimental')).toHaveLength(70);
     const scheduleSchema = AgentEventSchema.options.find((schema) => schema.shape.type.value === 'schedule_draft_requested');
     expect(scheduleSchema?.meta()?.stability).toBe('experimental');
     expect(STABLE_EVENT_TYPES).toEqual(new Set([

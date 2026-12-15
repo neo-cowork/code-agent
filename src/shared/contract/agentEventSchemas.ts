@@ -102,6 +102,8 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'feishuMinutesSearch',
     'feishuMinutesRead',
     'meetingRecords',
+    'viewSettings',
+    'changeSetting',
   ]).optional(),
   targetContext: z.object({
     kind: z.enum(['app', 'browser', 'mcp_server', 'file', 'memory']).optional(),
@@ -475,6 +477,7 @@ const citationSchema = typed<Citation>(z.object({
 
 const stabilityByType = {
   message: 'stable',
+  cua_grace_countdown: 'experimental',
   surface_execution: 'experimental',
   tool_call_start: 'stable',
   tool_call_end: 'stable',
@@ -568,6 +571,10 @@ function event<T extends keyof typeof stabilityByType, S extends z.ZodType>(type
 }
 
 const MessageEventSchema = event('message', messageSchema);
+const CuaGraceCountdownSchema = event('cua_grace_countdown', z.object({
+  phase: z.enum(['start', 'end']), toolCallId: z.string(), graceId: z.string(),
+  durationMs: z.number(), label: z.string(),
+}));
 const SurfaceExecutionEventSchema = event('surface_execution', surfaceExecutionSchema);
 const ToolCallStartEventSchema = event('tool_call_start', typed<ToolCall & { _index?: number; turnId?: string; parentToolUseId?: string; agentId?: string; runId?: string }>(toolCallSchema.and(z.object({ _index: z.number().optional(), turnId: z.string().optional(), parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
 const ToolCallEndEventSchema = event('tool_call_end', typed<ToolResult & { parentToolUseId?: string; agentId?: string; runId?: string }>(toolResultSchema.and(z.object({ parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
@@ -812,7 +819,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ModelSwitchedEventSchema, ToolProgressEventSchema, ToolOutputDeltaEventSchema, ToolTimeoutEventSchema,
   PlanModeEnteredEventSchema, PlanModeExitedEventSchema, TaskStatsEventSchema, ContextCompactingEventSchema,
   ContextCompactedEventSchema, StreamUsageEventSchema, StreamTokenEstimateEventSchema, ToolCallLocalEventSchema,
-  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema,
+  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema,
 ]).meta({
   title: 'AgentEvent',
   description: 'Neo public agent event contract. New events default to experimental; stable event shapes are additive-only.',

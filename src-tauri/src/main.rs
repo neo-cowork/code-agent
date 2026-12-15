@@ -71,6 +71,7 @@ use native_desktop::{
     desktop_update_analyze_text, desktop_write_voice_aec_playback, NativeDesktopState,
 };
 use native_notification::{post_system_notification, retract_system_notification};
+use agent_halo::countdown::{end_halo_countdown, start_halo_countdown};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -646,7 +647,11 @@ fn windows_process_is_alive(pid: u32) -> bool {
 /// 调用，不是批量扫描。pid 不存在/查询失败返回 None。
 #[cfg(target_os = "windows")]
 fn windows_process_command_line(pid: u32) -> Option<String> {
-    let script = format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine");
+    let script = format!(
+        "{}$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; \
+         if ($p.CommandLine) {{ $writer.WriteLine($p.CommandLine) }}",
+        resident_host_windows::WINDOWS_PROBE_PREFIX
+    );
     let output = windows_command_no_window("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
@@ -4748,6 +4753,8 @@ fn main() {
             pip_controls,
             pip_control,
             pip_hide,
+            start_halo_countdown,
+            end_halo_countdown,
             agent_halo_show,
             agent_halo_mode,
             agent_halo_hide,

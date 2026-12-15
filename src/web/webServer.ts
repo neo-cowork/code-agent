@@ -487,6 +487,7 @@ async function initializeServices(): Promise<void> {
   const { initConfigService } = await import('../host/services/core/configService');
   configService = initConfigService();
   await configService.initialize().then(() => logger.info('ConfigService initialized'));
+  (await import('../host/services/settings/applySettingsUpdate')).installSettingsSync(configService);
   configService.startWatchingConfigFile();
   process.once('exit', () => configService.stopWatchingConfigFile());
   (await import('../host/observability/privacyGate')).installPrivacyGate(configService);
