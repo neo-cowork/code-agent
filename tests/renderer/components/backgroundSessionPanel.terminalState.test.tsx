@@ -224,7 +224,7 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
   });
 
   // 形状取自 getMessages 的真实返回：落库原始 Message[]，工具结果在 tool 消息的 toolResults 里（不是 toolCalls[].result）
-  function mockSessionMessages(results: Array<{ success: boolean }>) {
+  function mockSessionMessages(results: Array<{ success: boolean; metadata?: { denialSource: string } }>) {
     const invoke = vi.fn().mockResolvedValue({
       success: true,
       data: [
@@ -247,6 +247,53 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
     (window as { domainAPI?: unknown }).domainAPI = { invoke };
     return invoke;
   }
+
+  it.each([
+    ['zh', [{ success: false }], '执行失败'],
+    ['en', [{ success: false }], 'Execution failed'],
+    ['zh', [{ success: true }, { success: false }], '已完成，有提醒'],
+    ['en', [{ success: true }, { success: false }], 'Completed with warnings'],
+    ['zh', [{ success: false, metadata: { denialSource: 'user' } }], '未获批准'],
+    ['en', [{ success: false, metadata: { denialSource: 'user' } }], 'Not approved'],
+  ] as const)('collapsed outcome %s reflects the last turn %j', async (language, results, label) => {
+    const previous = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      mockSessionMessages([...results]);
+      useSessionStore.setState({ backgroundSessions: [backgroundTask({ status: 'completed' })] });
+      render(<BackgroundSessionPanel />);
+      const summary = screen.getByTestId('background-session-panel-collapsed');
+      await act(async () => {});
+      const total = language === 'zh' ? '1 个已结束后台任务' : '1 finished background task';
+      expect(summary.textContent).toBe(`${total} · ${label} × 1`);
+      fireEvent.click(summary);
+      expect(itemLine()).toBe(label);
+    } finally {
+      useAppStore.setState({ language: previous });
+    }
+  });
+
+  it.each([
+    ['zh', '3 个后台任务 · 1 个失败 · 等待你操作 × 2'],
+    ['en', '3 background tasks · 1 failed · Waiting for you × 2'],
+  ] as const)('collapsed outcome %s keeps waiting tasks separate from failures', (language, expected) => {
+    const previous = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      useSessionStore.setState({ backgroundSessions: [
+        backgroundTask({ status: 'failed' }),
+        ...['s2', 's3'].map(sessionId => backgroundTask({
+          sessionId, status: 'completed', completionMessage: BACKGROUND_TASK_BROWSER_TAKEOVER,
+        })),
+      ] });
+      render(<BackgroundSessionPanel />);
+      const summary = screen.getByTestId('background-session-panel-collapsed');
+      expect(summary.textContent).toBe(expected);
+      expect(summary.querySelector('.animate-spin')).toBeNull();
+    } finally {
+      useAppStore.setState({ language: previous });
+    }
+  });
 
   it.each([false, true])('旧轮失败 + 新轮干净完成（有成功工具=%s）→ 已完成', async (hasSuccessfulTool) => {
     const invoke = mockSessionMessages([{ success: false }]);

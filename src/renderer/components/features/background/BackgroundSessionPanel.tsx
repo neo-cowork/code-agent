@@ -35,7 +35,7 @@ import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
   /** 终态词：统一取 outcomeWords（与任务面板同一词表） */
-  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string; waitingForUser: string };
+  words: { completed: string; failed: string; stopped: string; failedTool: string; denied: string; warnings: string; waitingForUser: string };
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
@@ -83,6 +83,7 @@ function resolveBackgroundTaskStatusLine(
   const words: Partial<Record<typeof terminal, string>> = {
     'failed-unknown': labels.words.failed,
     'failed-tool': labels.words.failedTool,
+    'failed-approval-denied': labels.words.denied,
     'completed-with-warnings': labels.words.warnings,
   };
   return { isRunning: false, line: words[terminal] ?? labels.words.completed };
@@ -137,7 +138,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   const line = status.isRunning ? duration : status.line;
   const waitingForUser = terminal === 'waiting-user-action';
   const cancelled = terminal === 'cancelled-by-user';
-  const failedTool = terminal === 'failed-tool';
+  const failedTool = terminal === 'failed-tool' || terminal === 'failed-approval-denied';
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
   const statusIcon = waitingForUser ? <Hand className="w-4 h-4 text-badge-warning" />
     : cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" />
@@ -271,7 +272,9 @@ export const BackgroundSessionPanel: React.FC = () => {
       toolStepOutcome: stepOutcomes[session.sessionId],
     }),
   }));
-  const running = rows.some(({ terminal }) => terminal === null);
+  const counts = new Map<typeof rows[number]['terminal'], number>();
+  for (const { terminal } of rows) counts.set(terminal, (counts.get(terminal) ?? 0) + 1);
+  const running = counts.has(null);
 
   // running 条目的计时行每秒走一格；全部终态后停表（面板常驻不该空转定时器）。
   React.useEffect(() => {
@@ -284,11 +287,19 @@ export const BackgroundSessionPanel: React.FC = () => {
     return null;
   }
 
-  const failed = rows.filter(({ terminal }) => terminal === 'failed-unknown').length;
+  // 等待接管既不计为结束，也不启动计时。步骤结果单列，避免混入 host 失败数。
+  const finished = !running && !counts.has('waiting-user-action');
+  const failed = counts.get('failed-unknown') ?? 0;
   const copy = t.backgroundPanel;
-  const summary = failed
-    ? interpolatePlural(running ? copy.summaryWithFailures : copy.finishedWithFailures, rows.length, { failed })
-    : interpolatePlural(running ? copy.minimizedLabel : copy.minimizedFinishedLabel, rows.length);
+  const total = failed
+    ? interpolatePlural(finished ? copy.finishedWithFailures : copy.summaryWithFailures, rows.length, { failed })
+    : interpolatePlural(finished ? copy.minimizedFinishedLabel : copy.minimizedLabel, rows.length);
+  const summaryParts = [total];
+  for (const key of ['waiting-user-action', 'failed-tool', 'failed-approval-denied', 'completed-with-warnings'] as const) {
+    const count = counts.get(key);
+    if (count) summaryParts.push(`${t.outcomeWords[key].timeline.label} × ${count}`);
+  }
+  const summary = summaryParts.join(' · ');
   const durationLabels = {
     seconds: t.backgroundPanel.durationSeconds,
     minutes: t.backgroundPanel.durationMinutes,
@@ -303,6 +314,7 @@ export const BackgroundSessionPanel: React.FC = () => {
       failed: t.outcomeWords['failed-unknown'].timeline.label,
       stopped: t.backgroundPanel.stoppedLine,
       failedTool: t.outcomeWords['failed-tool'].timeline.label,
+      denied: t.outcomeWords['failed-approval-denied'].timeline.label,
       warnings: t.outcomeWords['completed-with-warnings'].timeline.label,
       waitingForUser: t.outcomeWords['waiting-user-action'].timeline.label,
     },
@@ -329,7 +341,7 @@ export const BackgroundSessionPanel: React.FC = () => {
             style={{ zIndex: Z_LAYERS.floatingPanel }}
           >
             {running && <Loader2 className="w-4 h-4 animate-spin text-badge-info" />}
-            {summary}
+            <span className="truncate" title={summary}>{summary}</span>
             <ChevronDown className="w-4 h-4" />
           </Button>
         ) : (
