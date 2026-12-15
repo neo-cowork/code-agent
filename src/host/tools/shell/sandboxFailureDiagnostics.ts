@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { resolveSandboxNetworkPolicy } from '../../sandbox/networkPolicy';
 import { detectScreenshotFailureCause } from '../../permissions/envAssist/screenshotFailureCause';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
@@ -198,7 +200,8 @@ export function diagnoseSandboxDenial(input: {
   if (!input.sandboxed || !SANDBOX_DENIAL_PATTERN.test(input.failureText)) return undefined;
 
   const deniedPath = readSandboxDeniedPath(input.failureText);
-  if (/[\\/]?\.env(?:\.[\w-]+)?['"]?(?:$|\s|:)/m.test(deniedPath ?? input.failureText)) {
+  const insideWorkspace = !deniedPath || !path.isAbsolute(deniedPath) || (input.workingDirectory !== undefined && isPathWithinRoot(deniedPath, input.workingDirectory));
+  if (insideWorkspace && /[\\/]?\.env(?:\.[\w-]+)?['"]?(?:$|\s|:)/m.test(deniedPath ?? input.failureText)) {
     return '沙盒拒绝：没有请用户确认过的命令读不了 .env（里面通常是密钥）。下一步：把 .env 的路径直接写进命令里（例如作为脚本参数），会请用户确认。';
   }
   return deniedPath

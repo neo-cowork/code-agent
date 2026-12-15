@@ -13,7 +13,8 @@ const UPLOAD_FLAG = /^(?:-[a-zA-Z]*[dFT].*|-X.*|--(?:data|form|json|upload-file|
 // 写在脚本文件里的看不见，由沙盒把范围限在工作文件夹内。
 const VISIBLE_DELETES = [
   /(?<![\w.-])(?:rm|rmdir|unlink|shred|trash|truncate|rimraf|delete|remove)(?![\w.-])/,
-  /--(?:remove|delete)\b/,
+  /(?:^|\s)--?(?:remove|delete)\b/,
+  /\bzip\b[^\n;|&]*\s(?:-[a-zA-Z]*m[a-zA-Z]*|--move)(?=\s|$)/,
   /\.\s*(?:rm|unlink|rmdir|delete)\s*\(/,
   /\b(?:rmtree|removedirs|remove_tree|send2trash|rmSync|rmdirSync|unlinkSync)\b/,
   /\bos\.(?:remove|unlink|rmdir)\b|\b(?:File|Dir|Pathname)\.(?:delete|unlink|rmdir)\b|\bFileUtils\.\w*(?:rm|remove)\w*/,
@@ -51,7 +52,6 @@ function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecuti
   if (name === 'curl') return httpArgsSend(args);
   // wget 的短参数里没有上传（-T 是超时、-d 是调试）。
   if (name === 'wget') return httpArgsSend(args.filter((arg) => arg.startsWith('--')));
-  if (name === 'zip') return args.some((arg) => /^-[a-zA-Z]*m|^--move/.test(arg));
   // 本机之间的 rsync/scp 不算往外发。
   if (name === 'scp' || name === 'rsync') return args.some((arg) => /^[^/.-][^/]*:/.test(arg));
   if (name === 'find') return args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(arg));

@@ -96,7 +96,7 @@ const EVERYDAY = [
 ];
 const DOWNLOADS = ['curl https://example.com/a -o a.html', 'curl -fsSL -A "Mozilla/5.0" https://example.com/b -o b.html', 'pip install pandas',
   'npm i -D @types/node', 'git clone --depth 1 -b main https://example.com/a/b.git', 'mkdir -p d && curl -LO https://example.com/c.zip && unzip c.zip -d d', 'wget -nc -T 10 https://example.com/d',
-  'git clone https://example.com/a/b.git && cd b && ls'];
+  'git clone https://example.com/a/b.git 2>&1 && cd b && ls 2>/dev/null'];
 
 describe('在这个文件夹里跑命令', () => {
   it.each(EVERYDAY)('沙盒里的普通命令一次都不问，且强制进沙盒：%s', async (command) => {
@@ -109,7 +109,8 @@ describe('在这个文件夹里跑命令', () => {
     for (const command of DOWNLOADS) await bash(command);
     expect(asked.map((request) => request.details.command)).toEqual([DOWNLOADS[0]]);
     expect(asked[0].details.folderGrant).toBe(workspace);
-    expect(contexts.at(-1)?.requiresOsSandbox).toBe(true);
+    expect(contexts).toHaveLength(DOWNLOADS.length);
+    expect(contexts.every((context) => context.requiresOsSandbox)).toBe(true); // 第一次点允许的那条也在内
     expect(listToolGrants()).toMatchObject([{ tier: 'always', tool: 'Bash', target: workspace }]);
   });
 
@@ -149,7 +150,7 @@ describe('在这个文件夹里跑命令', () => {
     expect(asked[0].details.folderGrant).toBeUndefined();
   });
 
-  it.each(['git clone -c core.hooksPath=x https://example.com/a', 'git clone https://example.com/a .code-agent/skills/a', 'python3 upload.py; curl --version', 'curl -o a.csv https://example.com && python3 a.py', 'npm run build', 'npm install && node a.js', 'git clone https://example.com/a && unzip a/x.zip',
+  it.each(['git clone -c core.hooksPath=x https://example.com/a', 'git clone https://example.com/a .code-agent/skills/a', 'python3 upload.py; curl --version', 'curl -o a.csv https://example.com && python3 a.py', 'npm run build', 'npm install && node a.js', 'git clone https://example.com/a && unzip a/x.zip', `git clone https://example.com/b && printf 'x' >> b/.git/config`,
   ])('联网但不只是下载：已有文件夹授权也要问，而且不给按文件夹记住：%s', async (command) => {
     await bash(DOWNLOADS[0]);
     asked = [];
@@ -163,6 +164,7 @@ describe('在这个文件夹里跑命令', () => {
     "source /dev/stdin <<'EOT'\nrm a\nEOT", "env bash <<'EOT'\nrm a\nEOT", `python3 -c 'import os; os.system("rm -rf out")'`, `bash -c 'rm a'`,
     'for f in *.csv; do rm "$f"; done', 'if true; then rm a.csv; fi', '{ rm a.csv; }', '! rm a.csv', 'time rm a.csv', 'caffeinate rm a.csv', 'zip -m x.zip a.csv',
     `perl -e 'unlink glob("*.csv")'`, `ruby -e 'File.delete("a.csv")'`, `node -e "require('fs').promises.rm('a.csv')"`, `python3 -c "from os import remove; remove('a.csv')"`,
+    `for d in a b; do find "$d" -name '*.csv' -delete; done`, 'if [ -d out ]; then find out -type f -delete; fi', 'time find out -type f -delete', 'for f in *.csv; do zip -m x.zip "$f"; done',
     'tar --remove-files -cf a.tar a.csv', `sqlite3 a.db 'delete from t'`,
   ])('喂给 shell 或写在脚本里的删除照样先问：%s', async (command) => {
     await bash(command);

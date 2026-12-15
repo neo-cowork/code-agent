@@ -2675,6 +2675,8 @@ export class ToolExecutor {
       // 沙箱临时路径（open/mv/cp/xxd/tesseract + /var/folders/.../code-agent-eval-*）。
       // 机器批准必须显式自报（见 PermissionApprovalSource），缺省一律不学；
       // 评测账本来源无论自报什么都不学——评测跑动不许改用户的常驻放行策略。
+      // 按文件夹允许的命令从第一次起就进严沙盒；同时弹出、被一起放行的几张也一样。
+      if (approved && folderGrant && isBashToolName(policyToolName)) context.requiresOsSandbox = true;
       const wasRunScopedApproval = isBashToolName(policyToolName) && typeof params.command === 'string'
         ? consumeRunScopedApproval(effectiveSessionId, params.command, options.currentToolCallId)
         : false;

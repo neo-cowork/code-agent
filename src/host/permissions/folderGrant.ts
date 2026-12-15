@@ -52,7 +52,9 @@ const isGit = ({ program }: ShellExecution): boolean => programName(program) ===
 
 /** git 下载加只读的本地步骤：只有它需要写 .git，仓库里自带的 .husky 等目录也要能落盘。 */
 export function isRepositoryDownload(command: string): boolean {
-  const { executions } = parseShellCommand(command);
+  const { executions, segments } = parseShellCommand(command);
+  // 放开 .git 时不许再夹带写文件：改子仓库的 .git/config 就能让以后的 git 命令执行别的程序。
+  if (segments.some((segment) => segment.redirects.some((target) => target.path !== '/dev/null'))) return false;
   return executions.some(isGit) && onlyDownloads(command, executions)
     && executions.every((execution) => isGit(execution)
       || (LOCAL_STEPS.has(programName(execution.program)) && !MOVES_FILES.has(programName(execution.program))));
