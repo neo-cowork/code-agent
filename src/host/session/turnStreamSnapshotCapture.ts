@@ -12,6 +12,7 @@ export interface TurnStreamSnapshotRuntimeSource {
   workingDirectory?: string;
   turn?: {
     currentTurnId?: string;
+    turnStartTime?: number;
     emittedDeltaContent?: string;
     emittedDeltaReasoning?: string;
     messageDeltaSeq?: number;
@@ -32,7 +33,13 @@ export function createTurnStreamSnapshotCapture(
   const workspace = normalizeSnapshotWorkspace(runtime.workingDirectory || process.cwd());
   const sessionId = runtime.sessionId?.trim() ?? '';
   const runId = runtime.runId?.trim() ?? '';
+  const captureCreatedAt = Date.now();
+  const readTurnAnchorTimestamp = (fallbackNow: number): number => {
+    const startedAt = runtime.turn?.turnStartTime;
+    return typeof startedAt === 'number' && startedAt > 0 ? startedAt : fallbackNow;
+  };
   let boundTurnId = runtime.turn?.currentTurnId?.trim() ?? '';
+  let turnAnchorTimestamp = readTurnAnchorTimestamp(captureCreatedAt);
   const buildIdentity = (turnId: string): StreamSnapshotIdentity => ({
     sessionId: runtime.sessionId ?? '',
     runId: runtime.runId ?? '',
@@ -44,6 +51,7 @@ export function createTurnStreamSnapshotCapture(
   let lastEstimatedTokens = 0;
   let lastPersistedTurnId = '';
   let lastPersistedDeltaSeq = -1;
+  let lastPersistedTimestamp = 0;
   let lastPersistedToolCallsJson = '[]';
   let settledFinal = false;
 
@@ -54,13 +62,19 @@ export function createTurnStreamSnapshotCapture(
     deltaSeq: runtime.turn?.messageDeltaSeq ?? 0,
   });
 
+  const syncBoundTurn = (activeTurnId: string): void => {
+    if (activeTurnId && activeTurnId !== boundTurnId) {
+      boundTurnId = activeTurnId;
+      turnAnchorTimestamp = readTurnAnchorTimestamp(Date.now());
+      lastPersistedTimestamp = 0;
+      handler = createSnapshotHandler(buildIdentity(activeTurnId));
+    }
+  };
+
   const persistCurrentVisibleSnapshot = (timestamp: number): void => {
     const visible = getVisibleTurnState();
     const activeTurnId = visible.turnId || boundTurnId;
-    if (activeTurnId && activeTurnId !== boundTurnId) {
-      boundTurnId = activeTurnId;
-      handler = createSnapshotHandler(buildIdentity(activeTurnId));
-    }
+    syncBoundTurn(activeTurnId);
     if (sessionId && runId) {
       sealActiveRunStreamBatches({
         workspace,
@@ -83,6 +97,7 @@ export function createTurnStreamSnapshotCapture(
     });
     lastPersistedTurnId = activeTurnId;
     lastPersistedDeltaSeq = visible.deltaSeq;
+    lastPersistedTimestamp = timestamp;
     lastPersistedToolCallsJson = JSON.stringify(lastRawToolCalls);
   };
 
@@ -98,13 +113,17 @@ export function createTurnStreamSnapshotCapture(
           if (settledFinal) return;
           const visible = getVisibleTurnState();
           const activeTurnId = visible.turnId || boundTurnId;
+          syncBoundTurn(activeTurnId);
           const toolCallsJson = JSON.stringify(lastRawToolCalls);
           const hasProgress = visible.deltaSeq > 0 || lastRawToolCalls.length > 0;
           const changedSincePersist = activeTurnId !== lastPersistedTurnId
             || visible.deltaSeq > lastPersistedDeltaSeq
             || toolCallsJson !== lastPersistedToolCallsJson;
           if (hasProgress && changedSincePersist) {
-            persistCurrentVisibleSnapshot(Date.now());
+            const anchoredTimestamp = lastPersistedTimestamp > 0
+              ? lastPersistedTimestamp
+              : readTurnAnchorTimestamp(turnAnchorTimestamp);
+            persistCurrentVisibleSnapshot(anchoredTimestamp);
           }
         },
       })

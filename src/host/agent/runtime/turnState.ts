@@ -152,6 +152,7 @@ export class TurnState {
   /** iteration 开始：新 turn id + delta 序号归零 + iteration span（原 streamHandler#setupIteration 前段） */
   beginTurn(turnId: string, iterationSpanId: string): void {
     this._currentTurnId = turnId;
+    this._turnStartTime = Date.now();
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._messageDeltaSeq = 0;

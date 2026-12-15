@@ -734,4 +734,178 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     expect(segDelta?.contentDelta).toBe('续接E段。');
     expect(state.lastDeltaSeqByTurn.get(turnId)).toBe(6);
   });
+
+  it('uses numbered snapshots strictly through their watermark when no newer sequence entries exist, retains an identical newer delta once, and preserves diverged live messages', async () => {
+    const sessionId = 'session-numbered-no-prefix-keep';
+    const turnId = 'turn-numbered-no-prefix-keep';
+    const user: Message = { id: 'u-numbered', role: 'user', content: '核对两项上线前提', timestamp: 1 };
+
+    const numberedSnapshot: StreamRecoverySnapshot = {
+      sessionId,
+      turnId,
+      content: '已确认前两项检查通过。',
+      reasoning: '已核对日志与回滚预案。',
+      deltaSeq: 10,
+      toolCalls: [],
+      estimatedTokens: 12,
+      timestamp: 40,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+    };
+
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        return { success: true, data: makeSessionPayload(sessionId, user, numberedSnapshot) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      electronAPI: { invoke: vi.fn(async () => null), on: vi.fn(() => () => {}), off: vi.fn() },
+    };
+
+    // Seed a longer live draft starting with the numbered snapshot text on both content and reasoning,
+    // with NO newer sequence entries in the per-turn delta buffer.
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [
+        user,
+        {
+          id: turnId,
+          role: 'assistant',
+          content: '已确认前两项检查通过。未经序号证明的猜测尾巴。',
+          reasoning: '已核对日志与回滚预案。未经序号证明的思考尾巴。',
+          timestamp: 10,
+          toolCalls: [],
+          metadata: { correlation: { turnId } },
+        },
+      ],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: turnId,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    const emit = (type: string, data: unknown) => applyConversationStreamEvent(
+      { type, data, sessionId } as AgentEvent,
+      state,
+      {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      },
+    );
+
+    await useSessionStore.getState().switchSession(sessionId, { force: true });
+
+    // Both content and reasoning use the snapshot strictly through watermark 10 (dropping unsequenced tails)
+    // BEFORE any final-message replacement:
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId)).toBe('已确认前两项检查通过。');
+    expect(projectedReasoningText(useSessionStore.getState().messages, sessionId)).toBe('已核对日志与回滚预案。');
+
+    // Replayed delta at watermark 10 is dropped; identical newer deltas at 11 and 12 are each retained once:
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '已确认前两项检查通过。',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 10,
+    });
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'content',
+      op: 'append',
+      text: '已确认前两项检查通过。',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 11,
+    });
+    emit('message_delta', {
+      role: 'assistant',
+      path: 'reasoning',
+      op: 'append',
+      text: '已核对日志与回滚预案。',
+      turnId,
+      messageId: turnId,
+      deltaSeq: 12,
+    });
+
+    expect(projectedAssistantText(useSessionStore.getState().messages, sessionId))
+      .toBe('已确认前两项检查通过。已确认前两项检查通过。');
+    expect(projectedReasoningText(useSessionStore.getState().messages, sessionId))
+      .toBe('已核对日志与回滚预案。已核对日志与回滚预案。');
+
+    // Cross-id diverged assistant message (e.g. tool reply vs final reply) is never overwritten or deleted:
+    const divergedSnapshot = mergeStreamSnapshotIntoMessages([user], {
+      ...numberedSnapshot,
+      turnId: 'turn-diverged',
+      content: '早期工具前文快照。',
+      deltaSeq: 3,
+    }, true);
+    const divergedMerged = mergeSnapshotWithLiveTail(divergedSnapshot, [
+      user,
+      {
+        id: 'assistant-final-committed',
+        role: 'assistant',
+        content: '已上屏的终稿正文，与早期快照已分叉。',
+        timestamp: 45,
+        metadata: { correlation: { turnId: 'turn-diverged' } },
+      },
+    ]).messages;
+    expect(divergedMerged.map((m) => m.content)).toContain('已上屏的终稿正文，与早期快照已分叉。');
+
+    // B2 continuation split: pre-break draft (id === turnId) is preserved and post-break snapshot merges into seg-1 once:
+    const b2Snapshot = mergeStreamSnapshotIntoMessages([user], {
+      ...numberedSnapshot,
+      turnId: 'turn-b2-split',
+      content: '续答第一句。',
+      reasoning: '',
+      deltaSeq: 8,
+    }, true);
+    const b2Merged = mergeSnapshotWithLiveTail(b2Snapshot, [
+      user,
+      {
+        id: 'turn-b2-split',
+        role: 'assistant',
+        content: '断点前半截正文。',
+        timestamp: 20,
+        metadata: { correlation: { turnId: 'turn-b2-split' } },
+      },
+      {
+        id: 'seg-b2-1',
+        role: 'assistant',
+        content: '续答第一句。',
+        timestamp: 30,
+        metadata: {
+          correlation: { turnId: 'turn-b2-split' },
+          streamResumeNote: { attempt: 1, maxReconnects: 2 },
+        },
+      },
+    ]).messages;
+    expect(b2Merged.filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual([
+      '断点前半截正文。',
+      '续答第一句。',
+    ]);
+  });
 });

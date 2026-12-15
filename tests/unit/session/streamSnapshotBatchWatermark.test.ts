@@ -13,12 +13,13 @@ import { createNarrationHold } from '../../../src/host/agent/runtime/narrationSu
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getApplicationRunRegistry } from '../../../src/host/app/applicationRunRegistry';
 import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
-import { registerActiveStreamBatchParticipant } from '../../../src/host/session/activeStreamBatchRegistry';
+import { registerActiveStreamBatchParticipant, drainActiveRunStreamBeforeSnapshotRead } from '../../../src/host/session/activeStreamBatchRegistry';
 import {
   loadStreamSnapshot,
   saveStreamSnapshot,
 } from '../../../src/host/session/streamSnapshot';
 import { createTurnStreamSnapshotCapture } from '../../../src/host/session/turnStreamSnapshotCapture';
+import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
 import {
   createAgentRunSSEBatcher,
   resetAgentRunSSESequencesForTests,
@@ -498,5 +499,68 @@ describe('stream snapshot watermark capture and active-run batch draining', () =
       reasoning: '',
       deltaSeq: 3,
     });
+  });
+
+  it('anchors pre-read capture sync timestamps to turn start rather than read-time Date.now() and skips unbound SSE batchers when registry has no matching active run', () => {
+    vi.useFakeTimers();
+    const sessionId = 'session-timestamp-anchor';
+    const registry = getApplicationRunRegistry();
+    const handle = registry.start({ sessionId, workspace: workspaceDir });
+    cleanups.push(() => registry.unregister(handle.context.runId, handle));
+
+    vi.setSystemTime(new Date(1_000));
+    const turn = new TurnState();
+    turn.beginRun('汇总周报');
+    turn.beginTurn('turn-anchor-1', 'span-anchor-1');
+
+    const capture = createTurnStreamSnapshotCapture({
+      sessionId,
+      runId: handle.context.runId,
+      workingDirectory: workspaceDir,
+      turn,
+    });
+    cleanups.push(() => capture.dispose());
+
+    const ctx = makeDeltaCtx(turn, sessionId, () => {});
+    emitAssistantMessageDelta(ctx, 'content', '正在输出前半段回答。');
+
+    // User queues a newer user message at t=2000 while turn-anchor-1 (started at t=1000) is still streaming;
+    // reading the snapshot later at t=3000 must keep snapshot.timestamp anchored at t=1000 (< 2000).
+    vi.setSystemTime(new Date(3_000));
+    const snapshot = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.timestamp).toBe(1_000);
+
+    const hydrated = mergeStreamSnapshotIntoMessages([
+      { id: 'u-1', role: 'user', content: '第一轮问题', timestamp: 900 },
+      { id: 'u-2', role: 'user', content: '流式期间插入的下一条问题', timestamp: 2_000 },
+    ], snapshot, true);
+    expect(hydrated.map((m) => m.id)).toEqual(['u-1', 'turn-anchor-1', 'u-2']);
+
+    // Also verify createAgentRunSSEBatcher does not flush when registry has no active run for its session:
+    const idleSessionId = 'session-no-active-run';
+    const idleFlushed: unknown[] = [];
+    const idleSSEBatcher = createAgentRunSSEBatcher((_type, data) => {
+      idleFlushed.push(data);
+    }, idleSessionId);
+    cleanups.push(() => idleSSEBatcher.destroy());
+    idleSSEBatcher.emit({
+      type: 'message_delta',
+      data: {
+        role: 'assistant',
+        path: 'content',
+        op: 'append',
+        text: '无活跃run时不误冲',
+        turnId: 't-idle',
+        messageId: 't-idle',
+        deltaSeq: 1,
+      },
+    });
+    drainActiveRunStreamBeforeSnapshotRead({
+      workspace: workspaceDir,
+      sessionId: idleSessionId,
+      runId: 'run-nonexistent',
+    });
+    expect(idleFlushed).toHaveLength(0);
   });
 });

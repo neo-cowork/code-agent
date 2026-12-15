@@ -10,6 +10,7 @@ import {
 import {
   advanceTurnWatermarkOnMerge,
   applyBufferedTurnDeltasToRecoveryMessages,
+  getBufferedContentAfterWatermark,
   mergeSequencedSnapshotFields,
 } from './streamTurnWatermark';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
@@ -201,8 +202,7 @@ function resolveMergedTextFields(
       snapshotWatermark: snapshotSeq,
       snapshotContent: snapshotMessage.content,
       snapshotReasoning: snapshotMessage.reasoning,
-      liveContent: liveMessage.content,
-      liveReasoning: liveMessage.reasoning,
+      preserveEmptyReasoning: snapshotMessage.reasoning !== undefined || liveMessage.reasoning !== undefined,
     });
     advanceTurnWatermarkOnMerge(
       recoveryTurnId,
@@ -219,6 +219,23 @@ function resolveMergedTextFields(
     content: pickBody(snapshotMessage.content, liveMessage.content) ?? '',
     reasoning: pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
   };
+}
+
+function canPairRecoveryMessageWithLive(snapshotMessage: Message, liveMessage: Message): boolean {
+  const snapshotBody = snapshotMessage.content ?? '';
+  const liveBody = liveMessage.content ?? '';
+  if (!liveBody) return true;
+  const snapshotSeq = snapshotMessage.metadata?.streamRecovery?.deltaSeq;
+  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim() || snapshotMessage.id;
+  const afterContent = typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)
+    ? getBufferedContentAfterWatermark(recoveryTurnId, snapshotSeq)
+    : '';
+  const liveThroughWatermark = afterContent && liveBody.endsWith(afterContent)
+    ? liveBody.slice(0, liveBody.length - afterContent.length)
+    : liveBody;
+  if (!liveThroughWatermark) return true;
+  if (!snapshotBody) return false;
+  return hasStreamingBodyPrefix(snapshotBody, liveThroughWatermark);
 }
 
 /**
@@ -379,11 +396,53 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
   const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
-  const merged = snapshot.map((message) => {
+  const merged = snapshot.flatMap((message): Message[] => {
+    const recoveryTurnId = isStreamRecoveryMessage(message)
+      ? (message.metadata?.streamRecovery?.turnId?.trim() || message.id)
+      : undefined;
+    const b2ResumeLive = recoveryTurnId
+      ? live.find((item) => (
+          liveById.has(item.id)
+          && !snapshotById.has(item.id)
+          && item.role === 'assistant'
+          && Boolean(item.metadata?.streamResumeNote)
+          && liveMatchesTurnId(item, recoveryTurnId)
+        ))
+      : undefined;
     const sameIdLive = liveById.get(message.id);
+
+    if (b2ResumeLive) {
+      if (!canPairRecoveryMessageWithLive(message, b2ResumeLive)) {
+        return [message];
+      }
+      liveById.delete(b2ResumeLive.id);
+      const mergedContinuation = mergeAssistantPair(message, b2ResumeLive);
+      if (sameIdLive && sameIdLive.id !== b2ResumeLive.id) {
+        liveById.delete(sameIdLive.id);
+        return [sameIdLive, mergedContinuation];
+      }
+      return [mergedContinuation];
+    }
+
+    if (
+      sameIdLive
+      && isStreamRecoveryMessage(message)
+      && typeof message.metadata?.streamRecovery?.deltaSeq === 'number'
+      && !canPairRecoveryMessageWithLive(message, sameIdLive)
+    ) {
+      liveById.delete(sameIdLive.id);
+      let frozenId = `${sameIdLive.id}:pre-recovery`;
+      let suffix = 2;
+      while (snapshotById.has(frozenId) || liveById.has(frozenId)) {
+        frozenId = `${sameIdLive.id}:pre-recovery:${String(suffix)}`;
+        suffix += 1;
+      }
+      return [{ ...sameIdLive, id: frozenId }, message];
+    }
+
     const liveMessage = sameIdLive
       ?? findLiveCounterpart(message, snapshot, live, liveById, snapshotById);
-    if (!liveMessage) return message;
+    if (!liveMessage) return [message];
     // 跨 id 键配对只接前缀相关的正文：同一 turn 可以落多条 assistant（工具回复 A
     // 在先、最终回复 B 在后，messageProcessor :783 vs :956），分叉正文就是「这两条
     // 不是同一条」的信号——合并会让较早落库者覆盖用户已看到的最终回复
@@ -392,22 +451,27 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
       !sameIdLive
       && (correlationTurnId(message) !== undefined || message.metadata?.streamRecovery?.turnId !== undefined)
       && !sharesToolCallId(message, liveMessage)
-      && typeof message.metadata?.streamRecovery?.deltaSeq !== 'number'
     ) {
-      const snapshotBody = message.content ?? '';
-      const liveBody = liveMessage.content ?? '';
-      // 空正文快照（工具消息这类占位落库）不抢非空 live：'' 是任何正文的前缀，
-      // 不挡就会先把 live 终版合并进工具消息，让快照里真正的终版落单再显示一遍
-      // （ai-review #1706 第四轮）。live 为空草稿则照常合并（草稿占位找正文宿主）。
-      if (!snapshotBody && liveBody) {
-        return message;
-      }
-      if (!hasStreamingBodyPrefix(snapshotBody, liveBody)) {
-        return message;
+      if (isStreamRecoveryMessage(message)) {
+        if (!canPairRecoveryMessageWithLive(message, liveMessage)) {
+          return [message];
+        }
+      } else {
+        const snapshotBody = message.content ?? '';
+        const liveBody = liveMessage.content ?? '';
+        // 空正文快照（工具消息这类占位落库）不抢非空 live：'' 是任何正文的前缀，
+        // 不挡就会先把 live 终版合并进工具消息，让快照里真正的终版落单再显示一遍
+        // （ai-review #1706 第四轮）。live 为空草稿则照常合并（草稿占位找正文宿主）。
+        if (!snapshotBody && liveBody) {
+          return [message];
+        }
+        if (!hasStreamingBodyPrefix(snapshotBody, liveBody)) {
+          return [message];
+        }
       }
     }
     liveById.delete(liveMessage.id);
-    return mergeAssistantPair(message, liveMessage);
+    return [mergeAssistantPair(message, liveMessage)];
   });
   return {
     messages: hydrateToolCallResults(mergeLiveTailMessages(merged, [...liveById.values()], live)),

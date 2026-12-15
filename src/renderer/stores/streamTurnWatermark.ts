@@ -198,13 +198,21 @@ function getSequencedDeltasAfter(turnId: string, watermark: number): SequencedTu
   return entries;
 }
 
+export function getBufferedContentAfterWatermark(turnId: string, watermark: number): string {
+  const entries = getSequencedDeltasAfter(turnId, watermark);
+  let content = '';
+  for (const entry of entries) {
+    content += entry.content;
+  }
+  return content;
+}
+
 export function mergeSequencedSnapshotFields(input: {
   turnId: string;
   snapshotWatermark: number;
   snapshotContent: string | undefined;
   snapshotReasoning: string | undefined;
-  liveContent: string | undefined;
-  liveReasoning: string | undefined;
+  preserveEmptyReasoning?: boolean;
 }): {
   content: string;
   reasoning: string | undefined;
@@ -212,45 +220,27 @@ export function mergeSequencedSnapshotFields(input: {
 } {
   const baseContent = input.snapshotContent ?? '';
   const baseReasoning = input.snapshotReasoning ?? '';
-  const hasExplicitReasoningField = input.snapshotReasoning !== undefined || input.liveReasoning !== undefined;
   const afterEntries = getSequencedDeltasAfter(input.turnId, input.snapshotWatermark);
 
-  if (afterEntries.length > 0) {
-    let extraContent = '';
-    let extraReasoning = '';
-    for (const entry of afterEntries) {
-      extraContent += entry.content;
-      extraReasoning += entry.reasoning;
-    }
-    const content = baseContent + extraContent;
-    const combinedReasoning = baseReasoning + extraReasoning;
-    const reasoning = combinedReasoning.length > 0
-      ? combinedReasoning
-      : (hasExplicitReasoningField ? '' : undefined);
-    return {
-      content,
-      reasoning,
-      watermark: afterEntries[afterEntries.length - 1].deltaSeq,
-    };
+  let extraContent = '';
+  let extraReasoning = '';
+  for (const entry of afterEntries) {
+    extraContent += entry.content;
+    extraReasoning += entry.reasoning;
   }
-
-  const liveContent = input.liveContent ?? '';
-  const content = liveContent.length > baseContent.length && liveContent.startsWith(baseContent)
-    ? liveContent
-    : baseContent;
-
-  const liveReasoning = input.liveReasoning ?? '';
-  const bestReasoning = liveReasoning.length > baseReasoning.length && liveReasoning.startsWith(baseReasoning)
-    ? liveReasoning
-    : baseReasoning;
-  const reasoning = bestReasoning.length > 0
-    ? bestReasoning
-    : (hasExplicitReasoningField ? '' : undefined);
+  const content = baseContent + extraContent;
+  const combinedReasoning = baseReasoning + extraReasoning;
+  const reasoning = combinedReasoning.length > 0
+    ? combinedReasoning
+    : (input.preserveEmptyReasoning ? '' : undefined);
+  const watermark = afterEntries.length > 0
+    ? afterEntries[afterEntries.length - 1].deltaSeq
+    : input.snapshotWatermark;
 
   return {
     content,
     reasoning,
-    watermark: input.snapshotWatermark,
+    watermark,
   };
 }
 

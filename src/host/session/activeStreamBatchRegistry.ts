@@ -1,5 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('ActiveStreamBatchRegistry');
 
 export interface ActiveStreamRunTarget {
   workspace?: string;
@@ -60,8 +63,12 @@ export function sealActiveRunStreamBatches(target: ActiveStreamRunTarget): void 
         if (participant.matchesRun(normalized)) {
           participant.seal?.(normalized);
         }
-      } catch {
-        // Best effort: never fail inference or snapshot persistence on a batcher observer error.
+      } catch (error) {
+        logger.warn('Failed to seal active stream batch participant', {
+          sessionId: normalized.sessionId,
+          runId: normalized.runId,
+          error,
+        });
       }
     }
   } finally {
@@ -79,22 +86,35 @@ export function drainActiveRunStreamBeforeSnapshotRead(target: ActiveStreamRunTa
     const active = [...participants].filter((participant) => {
       try {
         return participant.matchesRun(normalized);
-      } catch {
+      } catch (error) {
+        logger.warn('Failed to evaluate active stream batch participant match', {
+          sessionId: normalized.sessionId,
+          runId: normalized.runId,
+          error,
+        });
         return false;
       }
     });
     for (const participant of active) {
       try {
         participant.flush?.(normalized);
-      } catch {
-        // Best effort: continue to snapshot read even if a transport writer already closed.
+      } catch (error) {
+        logger.warn('Failed to flush active stream batch participant before snapshot read', {
+          sessionId: normalized.sessionId,
+          runId: normalized.runId,
+          error,
+        });
       }
     }
     for (const participant of active) {
       try {
         participant.syncCaptureBeforeRead?.(normalized);
-      } catch {
-        // Best effort: fall back to the last persisted periodic snapshot on disk.
+      } catch (error) {
+        logger.warn('Failed to sync snapshot capture before snapshot read', {
+          sessionId: normalized.sessionId,
+          runId: normalized.runId,
+          error,
+        });
       }
     }
   } finally {

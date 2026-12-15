@@ -2,6 +2,7 @@ import type { AgentEvent } from '../../shared/contract';
 import { EventBatcher } from '../../host/agent/eventBatcher';
 import { getApplicationRunRegistry } from '../../host/app/applicationRunRegistry';
 import { registerActiveStreamBatchParticipant } from '../../host/session/activeStreamBatchRegistry';
+import { executingBackgroundPrimaryRunId } from '../../host/session/backgroundSettlementHold';
 import {
   getWebStreamEpoch,
   nextWebAgentEventSeq,
@@ -37,9 +38,13 @@ export function createAgentRunSSEBatcher(
   destroy: () => void;
 } {
   const explicitRunId = runId?.trim() || undefined;
+  const resolveSessionLiveRunId = (): string | undefined => (
+    executingBackgroundPrimaryRunId(sessionId)
+    ?? getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId
+  );
   const initialRegistryRunId = explicitRunId
     ? undefined
-    : getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId;
+    : resolveSessionLiveRunId();
   const batcher = new EventBatcher<AgentEvent>({
     flushInterval: 16,
     maxBatchSize: 50,
@@ -58,11 +63,11 @@ export function createAgentRunSSEBatcher(
     matchesRun(target) {
       if (target.sessionId !== sessionId) return false;
       if (explicitRunId) return explicitRunId === target.runId;
-      const liveRunId = getApplicationRunRegistry().getBySessionId(sessionId)?.context.runId;
+      const liveRunId = resolveSessionLiveRunId();
       if (initialRegistryRunId) {
         return initialRegistryRunId === target.runId && liveRunId === initialRegistryRunId;
       }
-      return liveRunId ? liveRunId === target.runId : true;
+      return Boolean(liveRunId && liveRunId === target.runId);
     },
     seal() {
       batcher.sealMatching();
