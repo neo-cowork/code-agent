@@ -358,8 +358,13 @@ interface FormReadback {
 }
 
 // Page innerText represents a description list as alternating label and value
-// lines. Also handle a label and value on one line. Absence is not a conflict.
-function contradictsReceipt(lines: string[], entry: FormReadback, knownLabels: ReadonlySet<string>): boolean {
+// lines. Also handle a label and value on one line. Absence is not a conflict;
+// any echo that differs is, even when another echo of the same label matches.
+function contradictsReceipt(
+  lines: string[],
+  entry: { label: string; value: string },
+  knownLabels: ReadonlySet<string>,
+): boolean {
   const label = normalize(entry.label.trim());
   if (!label) return false;
   const echoes: string[] = [];
@@ -377,7 +382,7 @@ function contradictsReceipt(lines: string[], entry: FormReadback, knownLabels: R
     const next = lines[index + 1];
     if (next && !knownLabels.has(normalize(next))) echoes.push(next);
   }
-  return echoes.length > 0 && !echoes.includes(entry.value);
+  return echoes.some(echo => echo !== entry.value);
 }
 
 /** Pending keys are local to one document. Only successful submissions carry them forward. */
@@ -429,14 +434,18 @@ export class JevFormReadbacks {
 
   verify(visibleText: string) {
     const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const knownLabels = new Set(this.submitted.map(entry => normalize(entry.label.trim())).filter(Boolean));
-    const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry, knownLabels));
+    // Requested pairs are checked against the page only for submit tasks, like the readback check below.
+    const expected = this.required ? [...this.submitted, ...this.requested] : this.submitted;
+    const knownLabels = new Set(expected.map(entry => normalize(entry.label.trim())).filter(Boolean));
+    const conflict = expected.some(entry => contradictsReceipt(lines, entry, knownLabels));
     return {
       required: this.required,
       valid: !conflict && !this.rejected && (!this.required || (
         this.hasSubmissions && !this.incomplete && this.pending.size === 0
-        && this.requested.every(({ label, value }) =>
-          this.submitted.some(entry => normalize(entry.label) === label && entry.value === value))
+        && this.requested.every(({ label, value }) => {
+          const readbacks = this.submitted.filter(entry => normalize(entry.label) === label);
+          return readbacks.length > 0 && readbacks.every(entry => entry.value === value);
+        })
       )),
       submitted: new Set(this.submitted.flatMap(entry => entry.checks)),
     };

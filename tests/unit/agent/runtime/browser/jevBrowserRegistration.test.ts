@@ -25,12 +25,25 @@ const b2PageChecks = [
   { kind: 'element_text_includes', needle: phrase },
   { kind: 'title_includes', needle: 'Workshop Registration' },
 ];
+const inline = (pairs: string[][]) => pairs.map(([label, value]) => `${label}: ${value}`);
+const [name, email, workshop] = fields;
+const echoCases = [
+  { name: '(a) matching then conflicting email echo', lines: inline([name, email, [email[0], 'changed@example.test'], workshop]), status: 'fallback' },
+  { name: '(b) conflicting then matching email echo', lines: inline([name, [email[0], 'changed@example.test'], email, workshop]), status: 'fallback' },
+  { name: '(c) repeated identical email echo', lines: inline([name, email, email, workshop]), status: 'done_verified' },
+  { name: '(d) conflicting second name echo', lines: inline([name, [name[0], 'Sam Lee'], email, workshop]), status: 'fallback' },
+  { name: '(e) conflicting second stacked email echo', lines: [...name, ...email, email[0], 'changed@example.test', ...workshop], status: 'fallback' },
+  { name: 'conflicting second workshop preference echo', lines: inline([name, email, workshop, [workshop[0], 'Data Science']]), status: 'fallback' },
+  { name: 'repeated identical stacked echoes', lines: [...name, ...email, ...email, ...workshop, ...workshop], status: 'done_verified' },
+];
 
-async function register(fault = '', checks?: Record<string, string>[], goalTask = pageTask) {
-  const pages = fields.map(([label], index) => {
+async function register(
+  fault = '', checks?: Record<string, string>[], goalTask = pageTask, finalLines?: string[], steps = fields,
+) {
+  const pages = steps.map(([label], index) => {
     const input = { ...button('tref_entry', label), tag: 'input', text: '', ariaLabel: null };
     const page = snapshot('Workshop Registration', [
-      input, button('tref_go', index === 2 ? 'Complete registration' : 'Next', 60),
+      input, button('tref_go', index === steps.length - 1 ? 'Complete registration' : 'Next', 60),
     ]);
     page.extras[0].inputName = 'value';
     return page;
@@ -56,7 +69,7 @@ async function register(fault = '', checks?: Record<string, string>[], goalTask 
     host.pages.shift();
     host.formValues = {};
     if (host.pages[0] === final) {
-      host.visibleText = [final.snapshot.headings[1].text, ...fields.flat()].join('\n');
+      host.visibleText = [final.snapshot.headings[1].text, ...(finalLines ?? fields.flat())].join('\n');
       if (fault === 'no navigation') return;
       if (fault === 'wrong type') host.visibleText = host.visibleText.replace(fields[1][1], 'incorrect@example.test');
       if (fault === 'echo') host.visibleText = host.visibleText.replace(fields[1][1], 'changed@example.test');
@@ -71,18 +84,18 @@ async function register(fault = '', checks?: Record<string, string>[], goalTask 
     : answers());
   const ctx = { ...context(), logger };
   const result = await runLoop(host, model, checks ? { task: goalTask, assertions: checks } : { task, assertions }, ctx, {
-    quickType: async () => fault === 'wrong type' && host.types.length === 1 ? 'incorrect@example.test' : fields[host.types.length][1],
+    quickType: async () => fault === 'wrong type' && host.types.length === 1 ? 'incorrect@example.test' : steps[host.types.length][1],
   });
   expect(wait).toHaveBeenCalledTimes(1);
   expect(logger.warn).toHaveBeenCalledWith('browser jev empty first capture', {
     readyState: 'loading', url: host.url, interactiveCount: 0,
   });
   if (Number(fault)) return { host, result };
-  const expected = fields.map(field => field[1]);
+  const expected = steps.map(field => field[1]);
   if (fault === 'wrong type') expected[1] = 'incorrect@example.test';
   if (fault === 'skipped') expected.pop();
   expect(host.types.map(type => type.text)).toEqual(expected);
-  expect(host.clicks).toEqual(['Next', 'Next', 'Complete registration']);
+  expect(host.clicks).toEqual([...steps.slice(1).map(() => 'Next'), 'Complete registration']);
   return { host, result };
 }
 
@@ -138,6 +151,7 @@ describe('Browser goal registration on one URL', () => {
     { label: 'r2-retry B2 type-into with page-only title/text overrides', checks: b2PageChecks, goalTask: typeIntoTask },
     { label: 'r2-retry B2 type-into with all overrides rejected', checks: invalidChecks, goalTask: typeIntoTask },
     { label: 'unquoted enter-into with page-only title/text overrides', checks: b2PageChecks, goalTask: enterUnquotedTask },
+    { label: 'fill-with with page-only title/text overrides', checks: b2PageChecks, goalTask: pageTask },
   ])('$label', ({ checks, goalTask }) => {
     it.each(['wrong type', 'skipped', 'echo'])('fails closed on %s even when completion page echoes it', async fault => {
       const { result } = await register(fault, checks, goalTask);
@@ -146,6 +160,19 @@ describe('Browser goal registration on one URL', () => {
 
     it('confirms done_verified when all three requested values match', async () => {
       expect((await register('', checks, goalTask)).result.status).toBe('done_verified');
+    });
+
+    it.each(echoCases)('requires every completion echo to match: $name', async ({ lines, status }) => {
+      expect((await register('', checks, goalTask, lines)).result.status).toBe(status);
+    });
+
+    it.each([
+      { value: 'Sam Lee', status: 'fallback' },
+      { value: name[1], status: 'done_verified' },
+    ])('requires every submitted readback of a requested label to match: second name $value', async ({ value, status }) => {
+      const steps = [name, [name[0], value], email, workshop];
+      const lines = [...email, ...workshop];
+      expect((await register('', checks, goalTask, lines, steps)).result.status).toBe(status);
     });
   });
 
