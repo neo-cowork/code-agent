@@ -380,7 +380,7 @@ export const chatInputZh = {
     unnamedAutomation: '未命名自动化',
     resumeAfterWakeTitle: '唤醒后继续',
     scheduleCreatedToastPrefix: '已创建定时任务「',
-    scheduleCreatedToastSuffix: '」，可在「定时任务」面板查看',
+    scheduleCreatedToastSuffix: '」，可在「自动化 → 自动化任务」查看',
     unnamedSchedule: '未命名',
     scheduleCreateFailedPrefix: '创建定时任务失败：',
     scheduleDraftInvalid: 'AI 返回的定时任务草案格式异常，请重试',
@@ -414,6 +414,8 @@ export const chatInputZh = {
     retry: '重试',
     delete: '删除',
     editing: '编辑中',
+    editGone: '这条排队消息已经发出，你的修改还留在输入框里，再按发送会作为新消息发出。',
+    editFailed: '没改成，请再试一次。',
   },
   voiceInputButton: {
     errorTitlePrefix: '错误: ',
@@ -453,7 +455,7 @@ export const chatInputZh = {
     skillZipInstallFailedPrefix: 'Skill ZIP 安装失败：',
     skillZipInstallConfirm: '把「{name}」安装为 Skill 并启用到当前会话？取消则作为普通附件发送。',
     connectFirstPrefix: '请先连接 ',
-    connectMcpFirstPrefix: '请先连接 MCP：',
+    connectMcpFirstPrefix: '请先连接：',
   },
   goalContract: {
     defaultReviewPrefix: '结果满足目标描述中的全部要求，且没有明显未完成项：',
@@ -856,7 +858,7 @@ export const chatInputEn: typeof chatInputZh = {
     unnamedAutomation: 'Unnamed automation',
     resumeAfterWakeTitle: 'Continue after wake-up',
     scheduleCreatedToastPrefix: 'Created scheduled task "',
-    scheduleCreatedToastSuffix: '" — check it in the Scheduled Tasks panel',
+    scheduleCreatedToastSuffix: '" — check it under Automations → Automation tasks',
     unnamedSchedule: 'Unnamed',
     scheduleCreateFailedPrefix: 'Failed to create the scheduled task: ',
     scheduleDraftInvalid: 'The AI returned an invalid scheduled-task draft. Please retry',
@@ -890,6 +892,8 @@ export const chatInputEn: typeof chatInputZh = {
     retry: 'Retry',
     delete: 'Delete',
     editing: 'Editing',
+    editGone: 'That queued message already went out. Your edit is still in the box; send it to post it as a new message.',
+    editFailed: "Couldn't save the edit. Please try again.",
   },
   voiceInputButton: {
     errorTitlePrefix: 'Error: ',
@@ -929,7 +933,7 @@ export const chatInputEn: typeof chatInputZh = {
     skillZipInstallFailedPrefix: 'Skill ZIP install failed: ',
     skillZipInstallConfirm: 'Install “{name}” as a Skill and enable it for this session? Cancel to attach it as a normal file.',
     connectFirstPrefix: 'Connect ',
-    connectMcpFirstPrefix: 'Connect the MCP server first: ',
+    connectMcpFirstPrefix: 'Connect this service first: ',
   },
   goalContract: {
     defaultReviewPrefix: 'The result meets every requirement in the goal description with no obvious gaps: ',

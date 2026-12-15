@@ -3,8 +3,7 @@ export const BACKGROUND_HANDOFF_SENTENCE = '我把这件事交给后台任务去
 export const BACKGROUND_HANDOFF_SENTENCE_EN = 'I handed this to a background task and will tell you the result when it finishes.';
 export const BACKGROUND_STILL_RUNNING_SENTENCE = '这件事还在做，这次没有再开一份。完成后告诉你结果。';
 export const BACKGROUND_STILL_RUNNING_SENTENCE_EN = 'This is still in progress, so I did not start another copy. I will tell you the result when it finishes.';
-export const BACKGROUND_HANDOFF_REPLY = 'After acceptance reply only: '
-  + `“${BACKGROUND_HANDOFF_SENTENCE}” Use the user’s language.`;
+export const BACKGROUND_HANDOFF_REPLY = 'After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.';
 
 // Shown to the user by the runtime when a turn ends with the request still undone.
 // The first is an offer, not a claim: nothing has been handed off at that point.

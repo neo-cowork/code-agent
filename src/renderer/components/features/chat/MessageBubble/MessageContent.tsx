@@ -44,6 +44,7 @@ import {
   MarkdownMediaImage,
   MarkdownRenderer,
   filterSystemTags,
+  normalizeLocalPngImages,
   sanitizePlainTextFallback,
   stripRawHtmlOutsideCode,
 } from './messageContentParts';
@@ -181,7 +182,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withFileActions = normalizeFileActionLinks(noRawHtml);
+    const withFileActions = normalizeFileActionLinks(normalizeLocalPngImages(noRawHtml));
     const withAutoLinks = autoLinkAroundFileActions(
       withFileActions,
       (text) => wrapFilePathsInBackticks(wrapTicketsAsLinks(text)),

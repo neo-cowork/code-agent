@@ -1,3 +1,4 @@
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRunContext } from '../../../../src/host/runtime/runContext';
@@ -129,6 +130,28 @@ describe('delegate_task workspace authority', () => {
 
   // 爸 2026-09-16 真机：「未分类」会话派后台任务必然 WORKSPACE_REQUIRED——默认工作目录原来是 <dataDir>/work，
   // 恰好落在上面这条按设计拒绝的数据目录里。默认目录挪到主目录下（~/Neo、测试槽 ~/Neo-dev）后必须能当写边界。
+  it('accepts a task under a symlinked home while rejecting either home’s data slots', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'delegate-home-'));
+    try {
+      const home = path.join(base, 'alias');
+      const other = path.join(base, 'other');
+      const target = path.join(base, 'real');
+      await mkdir(path.join(target, '.code-agent'), { recursive: true });
+      await symlink(target, home, 'junction');
+      const dataDirectory = await realpath(path.join(home, '.code-agent'));
+      const root = getDefaultWorkDirectory({ CODE_AGENT_HOME: home, CODE_AGENT_DATA_DIR: dataDirectory });
+      const resolve = (workspace: string) => resolveBackgroundWorkspaceAuthority(
+        { workspace, workspaceScope: workspaceScope(workspace) },
+        { homeDirectories: [home, other], dataDirectory },
+      );
+      expect(resolve(path.join(root, 'Task_1011_fetch'))).toBeDefined();
+      expect(resolve(path.join(home, '.code-agent-dev'))).toBeUndefined();
+      expect(resolve(path.join(other, '.code-agent'))).toBeUndefined();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('the default work directory for project-less sessions is an acceptable background write boundary', () => {
     const home = '/tmp/test-home';
     for (const dataName of ['.code-agent', '.code-agent-dev']) {

@@ -312,6 +312,72 @@ describe('ipcService.on', () => {
       expect(callback).toHaveBeenLastCalledWith(first);
       expect(snapshotRequired).not.toHaveBeenCalled();
     });
+
+    it('delivers unsequenced background_task_ledger_changed without touching the sequence ledger', () => {
+      const { fire, callback, snapshotRequired } = subscribe();
+      const ledgerChanged = {
+        type: 'background_task_ledger_changed',
+        data: { taskId: 'bg-task-1', sessionId: 'session-ts-5' },
+      };
+      fire(ledgerChanged);
+      // Malformed unsequenced copies without taskId stay dropped.
+      fire({ type: 'background_task_ledger_changed', data: {} });
+
+      const firstSequenced = {
+        type: 'turn_start',
+        streamEpoch: 'http:epoch-ts',
+        sessionId: 'session-ts-5',
+        seq: 1,
+        data: { turnId: 't1' },
+      };
+      fire(firstSequenced);
+
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(callback).toHaveBeenNthCalledWith(1, ledgerChanged);
+      expect(callback).toHaveBeenNthCalledWith(2, firstSequenced);
+      expect(snapshotRequired).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('out-of-order lifecycle terminal events (/api/events overtaking /api/run)', () => {
+    function subscribe() {
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      mockOn.mockImplementation((channel: string, cb: (...args: unknown[]) => void) => {
+        listeners.set(channel, cb);
+        return () => {};
+      });
+      const callback = vi.fn();
+      ipcService.on(IPC_CHANNELS.AGENT_EVENT, callback);
+      return { fire: listeners.get(IPC_CHANNELS.AGENT_EVENT)!, callback };
+    }
+
+    it('delivers agent_complete and turn_end once when /api/events background traffic overtakes /api/run, and drops exact duplicates', () => {
+      const { fire, callback } = subscribe();
+      fire({ type: 'turn_start', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 1, data: { turnId: 'turn-1' } });
+      // Detached background lane event arrives on /api/events first (seq=132).
+      fire({ type: 'stream_chunk', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 132, data: { content: 'bg', turnId: 'bg-1' } });
+      // Foreground turn end events arrive 20ms later on /api/run (seq=130, 131).
+      const turnEnd = { type: 'turn_end', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 130, data: { turnId: 'turn-1' } };
+      const agentComplete = { type: 'agent_complete', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 131, data: null };
+      fire(turnEnd);
+      fire(agentComplete);
+      // Echoed duplicate of seq=131 from /api/events must be dropped, and watermark must stay at 132.
+      fire(agentComplete);
+      fire({ type: 'stream_chunk', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 132, data: { content: 'dup-bg', turnId: 'bg-1' } });
+
+      expect(callback).toHaveBeenCalledTimes(4);
+      expect(callback).toHaveBeenNthCalledWith(3, turnEnd);
+      expect(callback).toHaveBeenNthCalledWith(4, agentComplete);
+    });
+
+    it('drops stale terminal events whose seq predates an already-delivered newer turn_start', () => {
+      const { fire, callback } = subscribe();
+      fire({ type: 'turn_start', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 1, data: { turnId: 'turn-1' } });
+      fire({ type: 'turn_start', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 200, data: { turnId: 'turn-2' } });
+      fire({ type: 'agent_complete', streamEpoch: 'http:epoch-1', sessionId: 'session-f06', seq: 131, data: null });
+
+      expect(callback).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('background_task_ledger_changed without epoch/seq', () => {

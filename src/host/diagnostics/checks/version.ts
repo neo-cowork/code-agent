@@ -12,6 +12,7 @@ import {
 } from '../../services/cloud/updateService';
 import { DOCTOR_FIX_CODES } from '../../../shared/constants/doctor';
 import type { DoctorItem } from '../types';
+import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 import { doctorCopy } from '../i18n/doctorCopy';
 
 export async function checkAppVersion(): Promise<DoctorItem> {
@@ -47,12 +48,16 @@ export async function checkAppVersion(): Promise<DoctorItem> {
       message: doctorCopy().version.upToDate(currentVersion),
     };
   } catch (err) {
+    const language = readUiLanguage();
+    const copy = doctorCopy(language);
+    const cause = err instanceof Error ? err.message : String(err);
     return {
       category: 'version',
-      name: doctorCopy().names.appVersion,
+      name: copy.names.appVersion,
       status: 'warn',
-      message: doctorCopy().version.checkFailed(err instanceof Error ? err.message : String(err)),
-      suggestion: doctorCopy().version.checkFailedSuggestion(currentVersion),
+      message: copy.version.checkFailed(cause),
+      ...(language === 'zh' && { details: cause, includeDetailsInText: true }),
+      suggestion: copy.version.checkFailedSuggestion(currentVersion),
       fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
     };
   }

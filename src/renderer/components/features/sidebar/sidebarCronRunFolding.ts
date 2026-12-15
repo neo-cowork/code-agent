@@ -1,4 +1,4 @@
-import { MAILBOX_FORWARD } from '@shared/constants';
+import { MAILBOX_FORWARD, ROLE_PROACTIVITY } from '@shared/constants';
 import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionType } from '@shared/contract/session';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
@@ -12,6 +12,7 @@ interface SidebarCronRunSession {
   id: string;
   origin?: {
     kind?: string;
+    name?: string;
     id?: string;
     metadata?: Record<string, unknown>;
   };
@@ -40,6 +41,10 @@ export function getSidebarCronTaskId(session: SidebarCronRunSession): string | u
   return taskId || undefined;
 }
 
+export function usesCronCenterHistory(session: SidebarCronRunSession): boolean {
+  return session.origin?.kind === 'cron' && session.origin.name !== ROLE_PROACTIVITY.CADENCE_JOB_TAG;
+}
+
 function getSidebarCronRunFoldingDecision({
   session,
   aggregate,
@@ -54,9 +59,9 @@ function getSidebarCronRunFoldingDecision({
   return {
     ...(taskId ? { taskId } : {}),
     isLatest,
-    // 展开时旧运行从原时间位置拿掉，改挂到该任务最新一行下面。
-    // 收起时当前正在看的那次旧运行仍留在原位，避免把打开的会话藏掉。
-    shouldHide: Boolean(canFold && (expanded || currentSessionId !== session.id)),
+    // 定时任务历史已迁至「自动化」，侧栏一个定时任务只占一行、只代表最近一次运行：
+    // 从「自动化」打开旧会话时也不再弹出第二行。心跳/节奏仍走本地折叠，收起时保留已打开旧运行。
+    shouldHide: Boolean(canFold && (usesCronCenterHistory(session) || expanded || currentSessionId !== session.id)),
   };
 }
 
@@ -82,44 +87,48 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
 }): Array<SidebarCronVisibleRow<T>> {
   const isRunningCron = (session: T) => Boolean(getSidebarCronTaskId(session) && args.runningSessionIds?.has(session.id));
   const flat: T[] = [];
+  const activeTaskAnchors = new Set<string>();
   for (const session of args.sessions) {
     const taskId = getSidebarCronTaskId(session);
     const aggregate = taskId ? args.aggregatesByTaskId?.[taskId] : undefined;
+    // Recovery sorting can put the active run above the cap and its latest sibling below it.
+    if (aggregate && usesCronCenterHistory(session) && isRunningCron(session)) {
+      activeTaskAnchors.add(aggregate.latestSessionId);
+    }
     const decision = getSidebarCronRunFoldingDecision({
       session,
       aggregate,
       currentSessionId: args.currentSessionId,
       hasSearchFilters: args.hasSearchFilters,
-      expanded: Boolean(taskId && args.expandedTaskIds.has(taskId)),
+      expanded: Boolean(!usesCronCenterHistory(session) && taskId && args.expandedTaskIds.has(taskId)),
       isRunning: isRunningCron(session),
     });
     if (!decision.shouldHide) flat.push(session);
   }
   const currentIndex = flat.findIndex((session) => session.id === args.currentSessionId);
-  // 当前会话是展开任务的旧运行时已不在 flat 里（缩进挂到该任务最新行下），
-  // cap 的保护点改落在那条最新行上；否则回落 rowCap 会把最新行连同
-  // 缩进旧行（含当前会话）和 xN 开关一起截掉。
+  // 当前会话是展开任务或已迁至「自动化」历史的旧运行时已不在 flat 里，
+  // cap 的保护点改落在那条最新行上；否则回落 rowCap 会把最新行截掉。
   let anchorIndex = currentIndex;
   if (anchorIndex === -1 && args.currentSessionId) {
     const currentSession = args.sessions.find((session) => session.id === args.currentSessionId);
     const currentTaskId = currentSession ? getSidebarCronTaskId(currentSession) : undefined;
-    const latestSessionId = currentTaskId && args.expandedTaskIds.has(currentTaskId)
+    const latestSessionId = currentSession && currentTaskId && (usesCronCenterHistory(currentSession) || args.expandedTaskIds.has(currentTaskId))
       ? args.aggregatesByTaskId?.[currentTaskId]?.latestSessionId
       : undefined;
     if (latestSessionId) anchorIndex = flat.findIndex((session) => session.id === latestSessionId);
   }
   const cap = args.hasSearchFilters || args.showAllRows
     ? flat.length
-    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex(isRunningCron) + 1);
+    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex((session) => isRunningCron(session) || activeTaskAnchors.has(session.id)) + 1);
   const rows: Array<SidebarCronVisibleRow<T>> = [];
   for (const session of flat.slice(0, cap)) {
     rows.push({ session, indented: false });
     const taskId = getSidebarCronTaskId(session);
-    if (!taskId || args.hasSearchFilters || !args.expandedTaskIds.has(taskId)) continue;
+    if (usesCronCenterHistory(session) || !taskId || args.hasSearchFilters || !args.expandedTaskIds.has(taskId)) continue;
     const aggregate = args.aggregatesByTaskId?.[taskId];
     if (aggregate?.latestSessionId !== session.id) continue;
     const older = args.sessions
-      .filter((candidate) => candidate.id !== session.id && getSidebarCronTaskId(candidate) === taskId && !isRunningCron(candidate))
+      .filter((candidate) => !usesCronCenterHistory(candidate) && candidate.id !== session.id && getSidebarCronTaskId(candidate) === taskId && !isRunningCron(candidate))
       .slice()
       .sort((a, b) => b.updatedAt - a.updatedAt || 0);
     for (const run of older) rows.push({ session: run, indented: true });

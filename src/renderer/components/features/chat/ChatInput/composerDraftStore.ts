@@ -283,7 +283,7 @@ function otherDraftsBytes(storage: ComposerDraftEnumerableStorage, ownKey: strin
 }
 
 /** Empty draft (no text, no attachments, no carried-over dropped names) is ignored. */
-function writeComposerDraft(
+export function writeComposerDraft(
   key: string | null,
   text: string,
   attachments: readonly MessageAttachment[] = [],

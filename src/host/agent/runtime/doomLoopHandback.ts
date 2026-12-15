@@ -89,7 +89,7 @@ function abortGoalIfPending(ctx: RuntimeContext, iterations: number): void {
   });
 }
 
-/** retry = 注入 nudge 续跑；stop = 调用方把 run 标 aborted。goal 模式的中止卡只在 stop 时发。 */
+/** keep-watching 仅表示用户主动继续观察；retry = 普通续跑；stop = 调用方把 run 标 aborted。goal 模式的中止卡只在 stop 时发。 */
 export async function settleDoomLoopHandback(
   ctx: RuntimeContext,
   guard: DoomLoopGuard,
@@ -97,7 +97,7 @@ export async function settleDoomLoopHandback(
   injectNudge: (text: string) => void,
   timeoutMs: number = INTERACTION_TIMEOUTS.USER_QUESTION,
   reason?: 'observation_stall',
-): Promise<'retry' | 'stop'> {
+): Promise<'retry' | 'keep-watching' | 'stop'> {
   const interactive = !ctx.unattendedTurn && hasInteractiveUi();
   if (interactive) {
     ctx.onEvent({ type: 'doom_loop_handback', data: { sessionId: ctx.sessionId, ...(reason && { reason }) } });
@@ -110,7 +110,7 @@ export async function settleDoomLoopHandback(
       if (choice === 'retry') injectNudge(reason
         ? 'The user wants you to keep watching. Wait first using an explicit wait. Do not repeat the same look immediately.'
         : DOOM_LOOP_HANDBACK_RETRY_NUDGE);
-      return 'retry';
+      return reason && choice === 'retry' ? 'keep-watching' : 'retry';
     }
   }
   if (reason === 'observation_stall') {

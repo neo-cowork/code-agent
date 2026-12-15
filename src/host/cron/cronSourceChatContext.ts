@@ -1,5 +1,6 @@
 import { CRON_SOURCE_CHAT_CONTEXT, MAILBOX_FORWARD } from '../../shared/constants';
-import type { CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
+import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
+import type { AgentAction, CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { cronSourceChatContextCopy } from '../../shared/i18n/cronSourceChatContext';
@@ -169,10 +170,16 @@ function prependNoticePreservingUrgency(
     : `${notice}${separator}${trimmed}`;
 }
 
-export function withCronSourceChatUnavailablePushNotice(text: string, prompt: string): string {
+export function withCronSourceChatUnavailablePushNotice(
+  text: string,
+  { prompt, allowedPersonalSkillIds }: Pick<AgentAction, 'prompt' | 'allowedPersonalSkillIds'>,
+): string {
   const notice = sourceChatUnavailableNoticeFor(prompt);
-  const body = sanitizePushBody(text);
-  return prependNoticePreservingUrgency(body, notice, prompt, '\n\n');
+  const personalSkillPush = Boolean(normalizePersonalSkillIds(allowedPersonalSkillIds)?.length);
+  const body = sanitizePushBody(text, personalSkillPush);
+  if (body === null) return text;
+  const warnedBody = prependNoticePreservingUrgency(body, notice, prompt, '\n\n');
+  return personalSkillPush ? `<cron_summary>\n${warnedBody}\n</cron_summary>` : warnedBody;
 }
 
 export function applyCronSourceChatUnavailableGate<T extends CronAgentActionResult>(

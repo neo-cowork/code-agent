@@ -892,3 +892,8 @@ export function isSurfaceConversationSnapshotV1(
  * physical browser window with an agent run — agent↔agent runs stay isolated.
  */
 export const SURFACE_USER_BROWSER_AGENT_ID = 'user-browser-link';
+
+export interface CuaGraceCancel {
+  graceId: string;
+  reason: 'escape' | 'pointer_moved';
+}

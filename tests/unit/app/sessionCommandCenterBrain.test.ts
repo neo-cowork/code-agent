@@ -1,4 +1,5 @@
-// ============================================================================
+// =====================================================================  });
+
 // T3b: 会话指挥台前台 brain 的设计声明 + allowlist 组装
 //
 // 依据 2026-08-07-T3-工具坍缩排查报告 §7.4-2：SESSION_COMMAND_CENTER_BRAIN_CONTEXT
@@ -9,7 +10,8 @@
 // brain 上下文清单：getSessionCommandCenterBrainContextForPrompt（桌面经
 // withSessionCommandCenterBrain 拼进 turnSystemContext，web 展开进 config.systemPrompt），
 // 改这一处即两路生效。
-// ============================================================================
+// =====================================================================  });
+
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -396,12 +398,14 @@ describe('晨报回复「存草稿 N」才打开 mail_draft', () => {
   });
 });
 
-// ============================================================================
+// =====================================================================  });
+
 // 单轮 Office 文件交付的前台面扩展（N-HOME-STARTER-CARDS-FILES r2）
 // 首屏卡点击的周报/表格轮必须把原生生成工具送进模型可见面，同时委派入口出局——
 // 否则前台没有 Bash，模型只剩「写脚本 + delegate_task 派后台」，后台 terminal_write
 // 撞审批卡死，整轮「运行失败」（r1 真机实录）。
-// ============================================================================
+// =====================================================================  });
+
 
 describe('getTextForegroundToolNamesForPrompt — 文件交付扩展', () => {
   // 用首屏卡的完整正文，而不是截短样本。中文周报卡的示例素材含「供应商接口」，
@@ -516,6 +520,20 @@ describe('文件交付轮的模型可见工具面（组装末端形状）', () =
     expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('call delegate_task first');
   });
 
+  it.each([[true, true], [false, false], [undefined, false]])('设计画布开着=%s：画布工具最终送到模型=%s', async (active, visible) => {
+    const { DESIGN_CANVAS_TOOL_NAMES, getCoreToolDefinitions, withDesignCanvasTools } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { filterToolsByRunPolicyObserved } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const prompt = '画一只在月球上喝咖啡的猫';
+    // 桌面与 web 两条装配路必须给出同一份白名单
+    const desktop = withSessionCommandCenterBrain({ executionIntent: { designCanvasActive: active } }, prompt).allowedToolNames;
+    expect(desktop).toEqual(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, undefined, active));
+    const surface = filterToolsByRunPolicyObserved(withDesignCanvasTools(getCoreToolDefinitions({}), active), {
+      allowedToolNames: desktop, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof filterToolsByRunPolicyObserved>[1]).map((tool) => tool.name);
+    for (const name of DESIGN_CANVAS_TOOL_NAMES) expect(surface.includes(name), name).toBe(visible);
+    expect(surface).not.toContain('Bash');
+  });
+
   it.each(['把 note.md 转成 .xlsx', '生成一份 budget.xlsx'])('保留单轮表格交付：%s', (prompt) => {
     expect(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
   });
@@ -584,13 +602,15 @@ function sheetPromptForSurface(): string {
   return chatTranscriptZh.chat.suggestions.sheetAnalysis.prompt;
 }
 
-// ============================================================================
+// =====================================================================  });
+
 // 连接器工具 per-turn 进面（N-FG-CONNECTOR-TOOLS，ADR-059 修订）
 // 「发邮件/建日程/设提醒」命中意图 × 设置启用 × registry 就绪时，连接器读写工具
 // 进文字前台 allowlist；无意图轮零新增（前缀缓存守卫）；权限与审批链路不动。
 // registry 是真实单例：darwin 上 configure 才注册（Linux CI 整组跳过，
 // 见 memory darwin-only 连接器注册表测试桥）。
-// ============================================================================
+// =====================================================================  });
+
 const darwinForConnectors = process.platform === 'darwin';
 const CONNECTOR_ALL = ['reminders', 'mail', 'calendar'];
 

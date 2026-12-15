@@ -97,8 +97,21 @@ describe('AgentRunController 广播镜像', () => {
     });
   });
 
+  it('shares a sequenced warning between the initiating chat and its mirror', () => {
+    createController(false, false, 'origin').emitSSE('tool_warning', { code: 'tool_failure_streak' });
+    const [, event, data] = sendSSE.mock.calls[0];
+    expect(event).toBe('tool_warning');
+    expect(data).toMatchObject({
+      sessionId: 'session-1', code: 'tool_failure_streak', streamEpoch: expect.stringMatching(/^http:/),
+    });
+    expect(data.seq).toBeGreaterThan(0);
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', {
+      type: event, data, sessionId: data.sessionId, seq: data.seq, streamEpoch: data.streamEpoch,
+    }, { excludeClientInstanceId: 'origin' });
+  });
+
   it('data 里没带 sessionId 时用本轮 sessionId 兜底，别让事件算到别的会话头上', () => {
-    // task_start / tool_warning / tool_call_local 不过 batcher，data 里没有 sessionId
+    // task_start / tool_call_local 不过 batcher，data 里没有 sessionId
     createController(true).emitSSE('task_start', { title: '写一篇散文' });
 
     const [channel, payload] = broadcastSSE.mock.calls[0];

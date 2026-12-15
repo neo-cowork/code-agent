@@ -3,12 +3,15 @@ import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
 import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
-import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import failureClick from '../../../src-tauri/src/notification_click_fixtures/failure-click.json';
+import ipcService from '../../../src/renderer/services/ipcService';
+import { sessionAutomationClient } from '../../../src/renderer/services/sessionAutomationClient';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import { CRON_FAILURE_CODE } from '../../../src/shared/utils/cronFailureClassification';
 
 const h = vi.hoisted(() => ({
   show: null as null | ((e: unknown) => void),
-  click: null as null | ((e: { payload: { id: string; sessionId?: string } }) => void),
+  click: null as null | ((e: { payload: { id: string; sessionId?: string; jobId?: string; failure?: boolean } }) => void),
   unlisten: vi.fn(),
   action: null as null | (() => void),
   parked: [] as Array<{ sessionId: string; status: string; startedByFirstWake?: boolean }>,
@@ -24,7 +27,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
-  listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string } }) => void) => {
+  listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string; jobId?: string; failure?: boolean } }) => void) => {
     h.click = cb;
     return h.unlisten;
   }),
@@ -68,6 +71,8 @@ const click = async (id: string) => { h.click!({ payload: { id } }); await flush
 beforeEach(() => {
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   h.parked = [];
+  vi.mocked(ipcService.invokeDomain).mockClear();
+  vi.mocked(sessionAutomationClient.listParkedApprovals).mockClear();
   h.click = null;
   h.unlisten.mockClear();
   vi.mocked(postOsNotification).mockClear();
@@ -310,6 +315,107 @@ describe('notification-clicked 路由', () => {
     expect(h.unlisten).not.toHaveBeenCalled();
     view.unmount();
     expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('failure banner keeps the session and job for a cold click after restart', async () => {
+    await mount();
+    h.show!({ id: 'fail-1', title: 't', body: 'b', sessionId: 'sess-f', jobId: 'job-f', urgent: true, failure: true });
+    expect(postOsNotification).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ id: 'fail-1', sessionId: 'sess-f', jobId: 'job-f', failure: true }),
+    );
+  });
+
+  it('cold failure click opens the session instead of the pending-approval runs page', async () => {
+    h.parked = [{ sessionId: 'cold-session', status: 'pending' }];
+    await mount();
+    h.click!({ payload: { id: 'cold-fail', sessionId: 'cold-session', jobId: 'job-f', failure: true } });
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith('cold-session');
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
+  it('cold failure click with only a job opens that automation', async () => {
+    await mount();
+    h.click!({ payload: { id: 'cold-job', jobId: 'job-9', failure: true } });
+    await flush();
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe('job-9');
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+  });
+
+  it('cold failure fixture opens the run chat even with a pending approval', async () => {
+    const { sessionId } = failureClick.payload;
+    h.parked = [{ sessionId, status: 'pending' }];
+    await mount();
+    vi.mocked(ipcService.invokeDomain).mockResolvedValueOnce({ id: sessionId });
+    h.click!(failureClick);
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(ipcService.invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'load', { sessionId });
+    expect(sessionAutomationClient.listParkedApprovals).not.toHaveBeenCalled();
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
+  it.each([failureClick.payload.sessionId, undefined, ''])('cold failure lands on job for deleted or absent session %s', async (sessionId) => {
+    await mount();
+    const selectJob = vi.spyOn(useCronStore.getState(), 'selectJob');
+    if (sessionId) vi.mocked(ipcService.invokeDomain).mockResolvedValueOnce(null);
+    h.click!({ payload: { ...failureClick.payload, sessionId } });
+    await flush();
+    expect(ipcService.invokeDomain).toHaveBeenCalledTimes(sessionId ? 1 : 0);
+    expect(selectJob).toHaveBeenCalledWith(failureClick.payload.jobId);
+    expect(useCronStore.getState().selectedJobId).toBe(failureClick.payload.jobId);
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('cold failure lands on the job when desktop load reports the requested session missing', async () => {
+    await mount();
+    const { sessionId, jobId } = failureClick.payload;
+    vi.mocked(ipcService.invokeDomain).mockRejectedValueOnce(new Error(`Session ${sessionId} not found`));
+    h.click!(failureClick);
+    await flush();
+    expect(ipcService.invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'load', { sessionId });
+    expect(useCronStore.getState().selectedJobId).toBe(jobId);
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'Session another-run not found'])('cold failure still opens the session if load throws %s', async (message) => {
+    await mount();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = new Error(message);
+    vi.mocked(ipcService.invokeDomain).mockRejectedValueOnce(error);
+    h.click!(failureClick);
+    await flush();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('session load failed'), error);
+    expect(open).toHaveBeenCalledExactlyOnceWith(failureClick.payload.sessionId);
+  });
+
+  it('cold failure with no usable destination only warns', async () => {
+    await mount();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(ipcService.invokeDomain).mockResolvedValueOnce(null);
+    h.click!({ payload: { ...failureClick.payload, jobId: undefined } });
+    await flush();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no session or job'), failureClick.payload.id);
+    expect(open).not.toHaveBeenCalled();
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
+  it('hot failure click uses the remembered event without loading the session', async () => {
+    await mount();
+    h.show!({ ...done, ...failureClick.payload, sessionId: 'remembered', urgent: true });
+    h.click!(failureClick);
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith('remembered');
+    expect(ipcService.invokeDomain).not.toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'load', expect.anything());
+    expect(sessionAutomationClient.listParkedApprovals).not.toHaveBeenCalled();
   });
 
   it('cold notification-clicked unknown id with sessionId and pending approval → Automation Run records', async () => {

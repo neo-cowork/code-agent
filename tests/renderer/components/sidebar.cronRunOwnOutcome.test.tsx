@@ -201,7 +201,7 @@ describe('scheduled run rows read their own persisted execution after a restart'
     render(<Sidebar />);
     await act(async () => { await useSessionStore.getState().loadSessions(); });
 
-    // 最新一次运行：它自己的执行成功，行下方状态行是绿色「完成」，带 x2 运行历史开关。
+    // 最新一次运行：它自己的执行成功，行下方状态行是绿色「完成」。
     await waitFor(() => {
       const latestRow = screen.getByTestId(`sidebar-session-${latestRun.id}`);
       expect(latestRow.querySelector('[data-testid="sidebar-cron-run-completed"]')?.textContent)
@@ -212,10 +212,14 @@ describe('scheduled run rows read their own persisted execution after a restart'
     expect(useCronStore.getState().recentExecutions).toEqual([]);
     expect(useCronStore.getState().executionsByJobId[JOB_ID]).toBeUndefined();
 
-    fireEvent.click(screen.getByTestId('sidebar-cron-run-toggle'));
+    expect(screen.queryByTestId('sidebar-cron-run-toggle')).toBeNull();
+    // 打开旧运行也不在侧栏弹出第二行；改由搜索露出旧运行行，校验它仍按自己那次执行显终态。
+    act(() => useSessionStore.setState({ currentSessionId: earlierRun.id }));
+    expect(screen.queryByTestId(`sidebar-session-${earlierRun.id}`)).toBeNull();
+    act(() => useSessionUIStore.setState({ searchQuery: '周会' }));
     await waitFor(() => {
       const earlierRow = screen.getByTestId(`sidebar-session-${earlierRun.id}`);
-      expect(earlierRow.closest('[data-testid="sidebar-cron-older-run"]')).toBeTruthy();
+      expect(earlierRow.closest('[data-testid="sidebar-cron-older-run"]')).toBeNull();
       expect(earlierRow.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
       expect(earlierRow.innerHTML).not.toContain('text-badge-success');
       if (outcome === 'denied') {
@@ -228,6 +232,7 @@ describe('scheduled run rows read their own persisted execution after a restart'
     const latestRow = screen.getByTestId(`sidebar-session-${latestRun.id}`);
     expect(latestRow.querySelector('[data-testid="sidebar-cron-run-completed"]')?.textContent)
       .toBe(copy.cronCenter.status.completed);
+    act(() => useSessionUIStore.setState({ searchQuery: '' }));
 
     // 项目抽屉：同一份逐会话结果。
     fireEvent.click(screen.getByRole('button', { name: copy.sidebarProject.moreActions.replace('{name}', FOLDER) }));

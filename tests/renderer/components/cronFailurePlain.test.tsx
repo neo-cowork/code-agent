@@ -10,6 +10,7 @@ import {
   CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
 } from '../../../src/shared/utils/cronCloudUnavailable';
 import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
 import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
 import {
   cronFailureCloudDownJobId,
@@ -492,5 +493,41 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
       failureKind: 'project_trust',
     }, cronCenterZh.cronCenter, 'zh');
     expect(zh.body).toBe('项目文件夹需要重新确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。');
+  });
+});
+
+describe('cloud run history after reload', () => {
+  it.each(['zh', 'en'] as const)('%s shares setup guidance across list, detail and translated notification', language => {
+    useAppStore.setState({ language });
+    const copy = (language === 'zh' ? cronCenterZh : cronCenterEn).cronCenter;
+    const record = execution('CRON_CLOUD_NOT_CONFIGURED', 'cloud');
+    const notice = translateCronOsNotification({
+      title: 'Project issues', body: record.error!, code: 'CRON_FAILURE',
+      failureKind: classifyCronFailure(record.error).kind,
+    }, copy, language);
+    render(<>
+      <CronExecutionList executions={[record]} selectedExecutionId={null} onSelectExecution={vi.fn()} />
+      <CronExecutionDetail execution={record} runsOn="cloud" />
+    </>);
+    for (const label of [copy.cloudSettings.title, copy.cloudSettings.baseUrlLabel, copy.cloudSettings.tokenLabel]) {
+      expect(notice.body).toContain(label);
+    }
+    expect(screen.getByTestId('cron-execution-failure-reason').textContent).toBe(notice.body);
+    expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(notice.body);
+    expect(screen.getByTestId('cron-failure-action').textContent).toBe(copy.cloudCreate.settings);
+    expect(document.body.textContent).not.toContain(record.error);
+  });
+
+  it('keeps historical outage rows localized even with a missing-config cause', () => {
+    useAppStore.setState({ language: 'en' });
+    const record = execution(CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH + '\nCloud cron API is not configured.', 'cloud');
+    render(<>
+      <CronExecutionList executions={[record]} selectedExecutionId={null} onSelectExecution={vi.fn()} />
+      <CronExecutionDetail execution={record} runsOn="cloud" />
+    </>);
+    const sentence = cronCenterEn.cronCenter.failureCloudUnavailable;
+    expect(screen.getByTestId('cron-execution-failure-reason').textContent).toBe(sentence);
+    expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(sentence);
+    expect(document.body.textContent).not.toContain('Cloud cron API');
   });
 });
