@@ -117,6 +117,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
+    const now = this.clock();
     const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
@@ -127,9 +128,9 @@ export class CloudRunLedger {
       clientMessageId: input.clientMessageId?.trim() || undefined,
       channelDeliveryId,
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
-      now: this.clock(),
+      now,
     });
-    const position = this.repository.getQueuePosition(record);
+    const position = this.repository.getQueuePosition(record, now, CLOUD_RUN_MAX_IN_FLIGHT);
     if (reclaimTransition) {
       logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
         runId: record.runId,
@@ -148,14 +149,16 @@ export class CloudRunLedger {
     const accountId = this.resolveAccountId();
     if (!accountId) return null;
     const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
-    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
+    return record
+      ? { record, position: this.repository.getQueuePosition(record, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) }
+      : null;
   }
 
   readRun(runId: string) {
     const accountId = this.requireAccountId();
     const record = this.repository.getRunForAccount(runId, accountId);
     if (!record) return null;
-    return { record, position: this.repository.getQueuePosition(record) };
+    return { record, position: this.repository.getQueuePosition(record, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) };
   }
 
   /**
@@ -287,7 +290,7 @@ export class CloudRunLedger {
 
   queuedSnapshot() {
     const accountId = this.resolveAccountId();
-    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+    return accountId ? this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT) : [];
   }
 
   private notifyQueue(): void {

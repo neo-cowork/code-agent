@@ -316,13 +316,17 @@ function sendAccountRequired(res: Response): void {
   res.status(401).json({ success: false, error: { code: 'CLOUD_RUN_ACCOUNT_REQUIRED' } });
 }
 
-function queuePayload(record: CloudRunRecord, position: { queuePosition: number; ahead: number } | null) {
+function queuePayload(
+  record: CloudRunRecord,
+  position: { queuePosition: number; ahead: number; estimatedStartAt?: number } | null,
+) {
   return {
     runId: record.runId,
     sessionId: record.sessionId,
     status: record.state,
     queuePosition: position?.queuePosition ?? null,
     ahead: position?.ahead ?? null,
+    ...(position?.estimatedStartAt !== undefined ? { estimatedStartAt: position.estimatedStartAt } : {}),
   };
 }
 
@@ -467,6 +471,7 @@ export function registerCloudRunRoutes(
         state: read.record.state,
         queuePosition: read.position?.queuePosition ?? null,
         ahead: read.position?.ahead ?? null,
+        ...(read.position?.estimatedStartAt !== undefined ? { estimatedStartAt: read.position.estimatedStartAt } : {}),
       });
     } catch (error) {
       if (error instanceof CloudRunAccountRequiredError) {
