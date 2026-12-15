@@ -172,12 +172,14 @@ export async function handleGenerateDesignImage(
       (cached) => artifactExists(cached.path),
     );
   } catch (err) {
-    // undici 连接类错误的 message 只有 "fetch failed"，真因在 cause.code——翻成能看懂的话，并留日志。
+    // undici 连接类错误的 message 只有 "fetch failed"（真因在 cause.code），超时则是 "This operation was aborted"
+    // （本链路不传外部取消信号，AbortError 只可能来自超时）——翻成说得清的原因，并留日志。
     const cause = err instanceof Error ? err.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined;
     const message = err instanceof Error ? err.message : String(err);
     logger.warn('Design image generation failed', { model: payload?.model, code, error: message });
-    if (message === 'fetch failed') throw new Error(`连接出图服务失败${code ? `（${code}）` : ''}`, { cause: err });
+    if (message === 'fetch failed') throw new Error(`Cannot connect to the image service${code ? ` (${code})` : ''}`, { cause: err });
+    if (err instanceof Error && err.name === 'AbortError') throw new Error('The image service timed out', { cause: err });
     throw err;
   }
 }

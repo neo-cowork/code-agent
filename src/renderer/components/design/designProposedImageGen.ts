@@ -73,7 +73,7 @@ export async function generateProposedImage(
   // 任何抛错都收敛成 { ok:false }，绝不让异常冒泡到 controller 把整批拖垮 / 吞掉 respond。
   try {
     const runDir = await ensureRunDir();
-    if (!runDir) return { ok: false, error: '画布保存目录不可用' };
+    if (!runDir) return { ok: false, error: 'canvas save folder is unavailable' };
 
     const form = useDesignStore.getState();
     const canvasState = useDesignCanvasStore.getState();
@@ -84,7 +84,7 @@ export async function generateProposedImage(
     for (const refNode of refNodes) {
       const dataUrl = await readWorkspaceImageAsDataUrl(`${normalizedRunDir}/${refNode.src}`);
       // 参考图读失败时显式失败、不静默退化成纯文生图（与 useDesignCanvasGeneration 同口径）。
-      if (!dataUrl) return { ok: false, error: '参考图读取失败' };
+      if (!dataUrl) return { ok: false, error: 'could not read the reference image' };
       referenceImageDataUrls.push(dataUrl);
     }
     const referenceImageDataUrl = referenceImageDataUrls[0];
@@ -118,11 +118,11 @@ export async function generateProposedImage(
         ...(selectionContext ? { selectionContext } : {}),
       },
     );
-    if (!res?.success) return { ok: false, error: res?.error?.message ?? '出图服务没有响应' };
+    if (!res?.success) return { ok: false, error: res?.error?.message ?? 'no response from the image service' };
     // 出图期间用户切到别的 run：丢弃回灌（与表单 generate 一致），不落到错画布。
-    if (useDesignCanvasStore.getState().runDir !== runDir) return { ok: false, error: '出图期间切换了画布，图没有放上来' };
+    if (useDesignCanvasStore.getState().runDir !== runDir) return { ok: false, error: 'the canvas was switched during generation, so the image was not placed' };
     const dataUrl = await readWorkspaceImageAsDataUrl(assetAbs);
-    if (!dataUrl) return { ok: false, error: '图已生成，但读取失败' };
+    if (!dataUrl) return { ok: false, error: 'the image was generated but could not be read back' };
     const { width, height } = await loadImageDims(dataUrl);
     const { x, y } = nextNodePlacement(useDesignCanvasStore.getState().nodes, DESIGN_WORKSPACE.CANVAS_NODE_GAP);
     const costCny = res.data?.costCny;
