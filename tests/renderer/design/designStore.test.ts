@@ -1,54 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { useDesignStore } from '../../../src/renderer/components/design/designStore';
 
-describe('designStore imageModel', () => {
-  it('默认 imageModel = wanx-t2i 且可 set', () => {
-    expect(useDesignStore.getState().imageModel).toBe('wanx-t2i');
-    useDesignStore.getState().setImageModel('cogview-4');
-    expect(useDesignStore.getState().imageModel).toBe('cogview-4');
-    useDesignStore.getState().setImageModel('wanx-t2i'); // 复位避免污染其它测试
-  });
-});
-
 describe('designStore applyDefaultModels（设置页默认 · ADR-027）', () => {
-  it('未显式选过时套用设置默认；显式选过后默认不再覆盖', () => {
-    // 复位到初始（未选状态）
-    useDesignStore.setState({
-      imageModel: 'wanx-t2i',
-      videoModel: 'wan2.7-t2v',
-      imageModelUserPicked: false,
-      videoModelUserPicked: false,
-    });
-
-    // 未选 → 套用设置默认
+  it('设置页选了就用，清空后回到内置默认', () => {
+    expect(useDesignStore.getState()).toMatchObject({ imageModel: 'wanx-t2i', videoModel: 'wan2.7-t2v' });
     useDesignStore.getState().applyDefaultModels({ image: 'cogview-4', video: 'wanx2.1-i2v-turbo' });
-    expect(useDesignStore.getState().imageModel).toBe('cogview-4');
-    expect(useDesignStore.getState().videoModel).toBe('wanx2.1-i2v-turbo');
-    // applyDefaultModels 不应把 userPicked 置真（它不是用户显式选）
-    expect(useDesignStore.getState().imageModelUserPicked).toBe(false);
-
-    // 用户在画布显式选 → 置 userPicked
-    useDesignStore.getState().setImageModel('flux-2');
-    expect(useDesignStore.getState().imageModelUserPicked).toBe(true);
-
-    // 再套用设置默认 → 图像被显式选过，不覆盖；视频未显式选，仍可被覆盖
-    useDesignStore.getState().applyDefaultModels({ image: 'wanx-t2i', video: 'wan2.7-t2v' });
-    expect(useDesignStore.getState().imageModel).toBe('flux-2'); // 保持用户选择
-    expect(useDesignStore.getState().videoModel).toBe('wan2.7-t2v'); // 视频未锁，被覆盖
-
-    // 复位避免污染其它测试
-    useDesignStore.setState({
-      imageModel: 'wanx-t2i',
-      videoModel: 'wan2.7-t2v',
-      imageModelUserPicked: false,
-      videoModelUserPicked: false,
-    });
-  });
-
-  it('undefined 默认值为 no-op（设置页未配置时零行为变更）', () => {
-    useDesignStore.setState({ imageModel: 'wanx-t2i', imageModelUserPicked: false });
+    expect(useDesignStore.getState()).toMatchObject({ imageModel: 'cogview-4', videoModel: 'wanx2.1-i2v-turbo' });
     useDesignStore.getState().applyDefaultModels({});
-    expect(useDesignStore.getState().imageModel).toBe('wanx-t2i');
+    expect(useDesignStore.getState()).toMatchObject({ imageModel: 'wanx-t2i', videoModel: 'wan2.7-t2v' });
   });
 });
 

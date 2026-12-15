@@ -17,7 +17,6 @@ import {
 } from '../../../src/renderer/i18n/permissionVocabulary';
 
 const PAIRS = [
-  ['default', 'strict', 'ask'],
   ['acceptEdits', 'development', 'autoApprove'],
   ['bypassPermissions', 'ci', 'fullAccess'],
 ] as const;
@@ -29,6 +28,14 @@ describe('权限档词汇', () => {
       const roleLabel = bundle.expert.roleSecurity.presets[rolePreset].label;
       expect(sessionTitle).toBe(vocab[vocabKey]);
       expect(roleLabel).toBe(vocab[vocabKey]);
+    }
+  });
+
+  it('会话默认档只在文件夹外问，专家 strict 每步都问：两个档位各叫各的名字', () => {
+    for (const [bundle, vocab] of [[zh, permissionVocabularyZh], [en, permissionVocabularyEn]] as const) {
+      expect(bundle.settings.general.permissions.permissionModes.default.title).toBe(vocab.askOutsideFolder);
+      expect(bundle.expert.roleSecurity.presets.strict.label).toBe(vocab.ask);
+      expect(vocab.askOutsideFolder).not.toBe(vocab.ask);
     }
   });
 

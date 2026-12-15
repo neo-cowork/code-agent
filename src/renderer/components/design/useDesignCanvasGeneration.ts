@@ -25,8 +25,7 @@ import { saveCanvasDoc } from './designCanvasPersistence';
 import { groupKey } from './variantSpine';
 import {
   IMAGE_MULTI_REF,
-  videoModelById,
-  videoModelsWithCap,
+  pickVideoModel,
   clampVideoDuration,
 } from '@shared/constants/visualModels';
 import { estimateVideoCostCny } from '@shared/media/videoCost';
@@ -701,9 +700,8 @@ export function useDesignCanvasGeneration(): {
     const baseNode = args?.baseNode ?? (form.videoMode === 'i2v' ? selectedImageNode : undefined);
     const mode: DesignVideoMode = baseNode ? 'i2v' : form.videoMode;
 
-    // 选模型：优先 composer 选中的，cap 不匹配则回退该模式下首个可用模型。
-    let model = videoModelById(form.videoModel);
-    if (!model?.caps.includes(mode)) model = videoModelsWithCap(mode)[0];
+    // 选模型：优先设置页的默认，不支持该模式则用该模式下首个内置模型。
+    const model = pickVideoModel(mode, form.videoModel);
     if (!model) {
       useDesignCanvasStore.getState().setError(t.design.errDispatch);
       return;
