@@ -68,6 +68,7 @@ export async function buildFeishuListenChannelMessage(
   const senderName = await resolveFeishuSenderName({
     client: input.client,
     openId: input.sender.sender_id.open_id,
+    userId: input.sender.sender_id.user_id,
     chatId: input.msg.chat_id,
     chatType: input.msg.chat_type,
   });

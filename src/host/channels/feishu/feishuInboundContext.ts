@@ -367,7 +367,7 @@ function unreadableForwardLine(errorCode?: string): string {
 
 const NAME_UNAVAILABLE_NOTICE = '（未获授权或暂时无法读取姓名，部分发言人以成员A/成员B代称）';
 // name 为 undefined 是负缓存：没有通讯录权限是多数应用的默认，别每条消息都重打一遍必败的接口。
-const contactNames = new WeakMap<object, Map<string, { name: string | undefined; expiresAt: number }>>();
+const contactNames = new WeakMap<object, Map<string, { candidates: readonly string[]; expiresAt: number }>>();
 
 interface ContactGet {
   (payload: { path: { user_id: string }; params: { user_id_type: 'open_id' } }): Promise<unknown>;
@@ -377,7 +377,27 @@ function isContactGet(value: unknown): value is ContactGet {
   return typeof value === 'function';
 }
 
-export async function resolveContactName(client: unknown, openId: string): Promise<string | undefined> {
+function collectReadableContactNames(info: Record<string, unknown>): readonly string[] {
+  const candidates: string[] = [];
+  for (const field of ['name', 'nickname', 'en_name'] as const) {
+    const value = readString(info, field)?.trim();
+    if (value && !value.startsWith('ou_') && !value.startsWith('on_') && !candidates.includes(value)) {
+      candidates.push(value);
+    }
+  }
+  return candidates;
+}
+
+function pickCandidate(candidates: readonly string[], rejectedUserId?: string): string | undefined {
+  const rejected = rejectedUserId?.trim();
+  return candidates.find((candidate) => !rejected || candidate !== rejected);
+}
+
+export async function resolveContactName(
+  client: unknown,
+  openId: string,
+  rejectedUserId?: string,
+): Promise<string | undefined> {
   if (!isRecord(client)) return undefined;
   let cache = contactNames.get(client);
   if (!cache) {
@@ -389,10 +409,13 @@ export async function resolveContactName(client: unknown, openId: string): Promi
     if (entry.expiresAt <= now) cache.delete(id);
   }
   const cached = cache.get(openId);
-  if (cached) return cached.name;
-  const remember = (name: string | undefined) => {
-    cache.set(openId, { name, expiresAt: Date.now() + (name ? FEISHU_CONTACT_CACHE_TTL_MS : FEISHU_CONTACT_MISS_TTL_MS) });
-    return name;
+  if (cached) return pickCandidate(cached.candidates, rejectedUserId);
+  const remember = (candidates: readonly string[]) => {
+    cache.set(openId, {
+      candidates,
+      expiresAt: Date.now() + (candidates.length > 0 ? FEISHU_CONTACT_CACHE_TTL_MS : FEISHU_CONTACT_MISS_TTL_MS),
+    });
+    return pickCandidate(candidates, rejectedUserId);
   };
 
   if (!isRecord(client.contact) || !isRecord(client.contact.v3)
@@ -410,16 +433,13 @@ export async function resolveContactName(client: unknown, openId: string): Promi
     ]);
     // Permission-denied responses and all other API errors use the same visible fallback.
     if (!isRecord(response) || (response.code !== undefined && response.code !== 0 && response.code !== '0')) {
-      return remember(undefined);
+      return remember([]);
     }
     const data = isRecord(response.data) ? response.data : undefined;
     const info = data && isRecord(data.user) ? data.user : undefined;
-    const name = info
-      ? (readString(info, 'name')?.trim() || readString(info, 'nickname')?.trim() || readString(info, 'en_name')?.trim())
-      : undefined;
-    return remember(name && !name.startsWith('ou_') && !name.startsWith('on_') ? name : undefined);
+    return remember(info ? collectReadableContactNames(info) : []);
   } catch {
-    return remember(undefined);
+    return remember([]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }

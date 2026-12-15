@@ -162,18 +162,26 @@ async function resolveFromChatMembers(
 export async function resolveFeishuSenderName(input: {
   client: unknown;
   openId: string;
+  userId?: string;
   chatId: string;
   chatType: 'p2p' | 'group';
 }): Promise<string> {
   if (input.chatType !== 'group') return '';
   const openId = input.openId.trim();
   if (!openId) return '';
+  const rejectedUserId = input.userId?.trim();
+  const acceptName = (value: unknown): string | undefined => {
+    const readable = sanitizeReadableSenderName(value);
+    if (!readable) return undefined;
+    if (rejectedUserId && readable === rejectedUserId) return undefined;
+    return readable;
+  };
 
   try {
-    const contactName = sanitizeReadableSenderName(await resolveContactName(input.client, openId));
+    const contactName = acceptName(await resolveContactName(input.client, openId, rejectedUserId));
     if (contactName) return contactName;
 
-    const memberName = await resolveFromChatMembers(input.client, input.chatId, openId);
+    const memberName = acceptName(await resolveFromChatMembers(input.client, input.chatId, openId));
     return memberName ?? '';
   } catch {
     return '';

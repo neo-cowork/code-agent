@@ -29,6 +29,7 @@ async function withWebhookHarness(
   run: (ctx: {
     messages: ChannelMessage[];
     listenMessages: ChannelMessage[];
+    create: ReturnType<typeof vi.fn>;
     post: (event: unknown, eventId: string) => Promise<void>;
   }) => Promise<void>,
 ) {
@@ -44,11 +45,22 @@ async function withWebhookHarness(
     appSecret: 'secret',
     webhookHost: '127.0.0.1',
     webhookPort: 0,
-    inboundAllowlist: ['ou_contact', 'ou_member', 'ou_only_open', 'ou_with_uid', 'ou_bad_name', 'ou_p2p', 'ou_listen'],
+    inboundAllowlist: [
+      'ou_contact',
+      'ou_member',
+      'ou_only_open',
+      'ou_with_uid',
+      'ou_bad_name',
+      'ou_nick',
+      'ou_uid_match',
+      'ou_p2p',
+      'ou_listen',
+    ],
     groupAccessMode: 'allowlist',
     ...options.config,
   });
 
+  const create = vi.fn(async () => ({ code: 0, data: { message_id: 'om_reply' } }));
   const harness = channel as unknown as {
     botOpenId: string | null;
     client: unknown;
@@ -58,7 +70,7 @@ async function withWebhookHarness(
   harness.client = {
     im: {
       message: {
-        create: vi.fn(async () => ({ code: 0, data: { message_id: 'om_reply' } })),
+        create,
       },
       chatMembers: options.chatMembersGet ? { get: options.chatMembersGet } : {},
     },
@@ -83,7 +95,7 @@ async function withWebhookHarness(
       });
       expect(response.status).toBe(200);
     };
-    await run({ messages, listenMessages, post });
+    await run({ messages, listenMessages, create, post });
   } finally {
     await channel.disconnect();
   }
@@ -399,6 +411,156 @@ describe('Feishu sender display name resolution via webhook entry', () => {
       expect(messages[3].sender.name).toBe('Recovered Name');
       expect(chatMembersGet).toHaveBeenCalledTimes(3);
     });
+  });
+
+  it('preserves readable contact nickname when contact name is an ou_ id or equals sender user_id', async () => {
+    const contactGet = vi.fn(async ({ path: reqPath }: { path: { user_id: string } }) => ({
+      code: 0,
+      data: {
+        user: reqPath.user_id === 'ou_nick'
+          ? { name: 'ou_nick_raw', nickname: 'Readable Nick' }
+          : { name: 'u_nick_same', nickname: 'Fallback Nick' },
+      },
+    }));
+    const chatMembersGet = vi.fn(async () => ({ code: 0, data: { items: [], has_more: false } }));
+
+    await withWebhookHarness({ contactGet, chatMembersGet }, async ({ messages, post }) => {
+      await post(makeInboundEvent({
+        messageId: 'om_nick_1',
+        chatType: 'group',
+        openId: 'ou_nick',
+        userId: 'u_nick_1',
+        mentioned: true,
+      }), 'evt_nick_1');
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0].sender.name).toBe('Readable Nick');
+      const reply1 = withSenderAttribution(messages[0], 'Done.');
+      expect(reply1).toBe('[Readable Nick] Done.');
+      expect(reply1).not.toContain('ou_');
+
+      await post(makeInboundEvent({
+        messageId: 'om_nick_2',
+        chatType: 'group',
+        openId: 'ou_contact',
+        userId: 'u_nick_same',
+        mentioned: true,
+      }), 'evt_nick_2');
+
+      expect(messages).toHaveLength(2);
+      expect(messages[1].sender.name).toBe('Fallback Nick');
+      const reply2 = withSenderAttribution(messages[1], 'Done.');
+      expect(reply2).toBe('[Fallback Nick] Done.');
+      expect(reply2).not.toContain('u_nick_same');
+      expect(chatMembersGet).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects contact and member names that equal sender user_id, including cached lookups and listen events', async () => {
+    const contactGet = vi.fn(async () => ({
+      code: 0,
+      data: { user: { name: 'u_exact_match' } },
+    }));
+    const chatMembersGet = vi.fn(async () => ({
+      code: 0,
+      data: {
+        items: [{ member_id: 'ou_uid_match', name: 'u_exact_match' }],
+        has_more: false,
+      },
+    }));
+
+    const chatId = 'oc_uid_match_group';
+    setChannelListenResolver((accountId, incomingChatId) => accountId === ACCOUNT_ID && incomingChatId === chatId);
+    try {
+      await withWebhookHarness({ contactGet, chatMembersGet }, async ({ messages, listenMessages, post }) => {
+        // First message populates both contact and member caches.
+        await post(makeInboundEvent({
+          messageId: 'om_uid_match_1',
+          chatId,
+          chatType: 'group',
+          openId: 'ou_uid_match',
+          userId: 'u_exact_match',
+          mentioned: true,
+        }), 'evt_uid_match_1');
+        expect(messages[0].sender.name).toBe('');
+        const firstReply = withSenderAttribution(messages[0], 'No id prefix.');
+        expect(firstReply).toBe('No id prefix.');
+        expect(firstReply).not.toContain('u_exact_match');
+        expect(firstReply).not.toContain('ou_');
+
+        // Second message hits cached results and still rejects sender user_id.
+        await post(makeInboundEvent({
+          messageId: 'om_uid_match_2',
+          chatId,
+          chatType: 'group',
+          openId: 'ou_uid_match',
+          userId: 'u_exact_match',
+          mentioned: true,
+        }), 'evt_uid_match_2');
+        expect(messages[1].sender.name).toBe('');
+        expect(contactGet).toHaveBeenCalledTimes(1);
+        expect(chatMembersGet).toHaveBeenCalledTimes(1);
+
+        // Listen event hits cached results and also rejects sender user_id.
+        await post(makeInboundEvent({
+          messageId: 'om_uid_match_listen',
+          chatId,
+          chatType: 'group',
+          openId: 'ou_uid_match',
+          userId: 'u_exact_match',
+          mentioned: false,
+        }), 'evt_uid_match_listen');
+        expect(listenMessages).toHaveLength(1);
+        expect(listenMessages[0].sender.name).toBe('');
+      });
+    } finally {
+      setChannelListenResolver(undefined);
+    }
+  });
+
+  it('rejects a webhook payload containing only user_id without open_id and leaves nameless group replies unprefixed', async () => {
+    const contactGet = vi.fn();
+    const chatMembersGet = vi.fn();
+
+    await withWebhookHarness({ contactGet, chatMembersGet }, async ({ messages, listenMessages, create, post }) => {
+      await post({
+        message: {
+          message_id: 'om_only_uid_no_open',
+          create_time: String(Date.UTC(2026, 10, 1, 9, 0)),
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 hello' }),
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: 'Neo' }],
+        },
+        sender: {
+          sender_id: {
+            user_id: 'u_only_without_open_id',
+          },
+          sender_type: 'user',
+        },
+      }, 'evt_only_uid_no_open');
+
+      expect(messages).toHaveLength(0);
+      expect(listenMessages).toHaveLength(0);
+      expect(create).not.toHaveBeenCalled();
+      expect(contactGet).not.toHaveBeenCalled();
+      expect(chatMembersGet).not.toHaveBeenCalled();
+    });
+
+    const namelessGroupMessage: ChannelMessage = {
+      id: 'om_nameless_group',
+      channelId: ACCOUNT_ID,
+      sender: { id: 'u_only_without_open_id', name: '' },
+      context: { chatId: 'oc_group_1', chatType: 'group' },
+      content: 'hello',
+      timestamp: Date.UTC(2026, 10, 1, 9, 0),
+    };
+    const formatted = withSenderAttribution(namelessGroupMessage, 'Plain reply.');
+    expect(formatted).toBe('Plain reply.');
+    expect(formatted).not.toContain('u_only_without_open_id');
+    expect(formatted).not.toContain('ou_');
+    expect(formatted).not.toContain('on_');
   });
 
   it('resolves to empty string on chatMembers.get timeout without dangling timers', async () => {

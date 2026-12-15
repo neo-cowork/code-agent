@@ -977,6 +977,7 @@ export class FeishuChannel extends BaseChannelPlugin {
       const senderName = await resolveFeishuSenderName({
         client: this.client,
         openId: sender.sender_id.open_id,
+        userId: sender.sender_id.user_id,
         chatId: msg.chat_id,
         chatType: msg.chat_type,
       });
