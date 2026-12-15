@@ -274,8 +274,12 @@ export function evaluateJevAssertions(
     met: matchAssertion(assertion, observed),
   }));
   const goal = results.filter((result) => !result.precondition);
+  const completion = !receipt?.required || (
+    goal.some(check => check.kind !== 'form_value_equals' && check.kind !== 'url_not_includes')
+    && assertions.every(check => check.kind !== 'form_value_equals' || receipt.submitted.has(check))
+  );
   return {
-    allMet: receipt?.valid !== false && goal.length > 0 && goal.every((result) => result.met),
+    allMet: completion && receipt?.valid !== false && goal.length > 0 && goal.every((result) => result.met),
     results,
   };
 }
@@ -311,12 +315,30 @@ export class JevFormReadbacks {
   private readonly pending = new Map<string, FormReadback>();
   private readonly submitted: FormReadback[] = [];
   private rejected = false;
+  private incomplete = false;
+  private required: boolean;
+  private readonly requested: Array<{ label: string; value: string }>;
+
+  constructor(task: string) {
+    // Keep the action requirement independent of the model's choice of page checks.
+    const intent = task.replace(/https?:\/\/\S+/gi, '').replace(QUOTE_RE, '');
+    this.required = /\b(?:submit|register|sign up)\b|\bcomplete (?:the |this )?(?:[\w-]+ ){0,3}(?:registration|form)\b|提交|报名|注册/i.test(intent)
+      || (/\b(?:fill|type|enter|input)\b|填|输入/i.test(intent)
+        && /\b(?:form|registration|click|next)\b|表单|点击|下一步/i.test(intent));
+    // Explicit "fill <label> with <value>" instructions also catch a skipped step
+    // or a wrong value faithfully echoed by both the input and the receipt.
+    const assignments = /\bfill\s+(?:the\s+)?["“]?([^"”=,;\n]{1,80}?)["”]?(?:\s+field)?(?:\s+with\s+|\s*=\s*)["“]?(.{1,160}?)(?=["”,;\n]|\.(?:\s|$)|\s+(?:and|then)\s+|$)/gi;
+    this.requested = Array.from(task.matchAll(assignments), match => ({
+      label: normalize(match[1].trim()), value: match[2].trim(),
+    }));
+  }
 
   readBack(field: JevCandidate, typed: string, values: Record<string, string>, assertions: JevPageAssertion[]) {
     const key = field.formKey;
-    if (!key) return;
-    this.pending.delete(key);
-    if (values[key] !== typed) return;
+    if (!key || values[key] !== typed) {
+      this.incomplete = true;
+      return;
+    }
     this.pending.set(key, {
       label: field.name, value: typed,
       checks: assertions.filter(a =>
@@ -325,11 +347,14 @@ export class JevFormReadbacks {
   }
 
   navigate(kind: 'submitted' | 'rejected' | 'other', beforeClick: Record<string, string>) {
+    if (kind === 'submitted' && (this.pending.size || this.incomplete)) this.required = true;
     this.rejected = kind === 'rejected';
+    if (kind !== 'submitted' && (this.pending.size || this.hasSubmissions)) this.incomplete = true;
     if (kind === 'other') this.submitted.length = 0;
     if (kind === 'submitted') {
       for (const [key, entry] of this.pending) {
         if (beforeClick[key] === entry.value) this.submitted.push(entry);
+        else this.incomplete = true;
       }
     }
     this.pending.clear();
@@ -339,7 +364,12 @@ export class JevFormReadbacks {
     const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry));
     return {
-      valid: !conflict && !this.rejected,
+      required: this.required,
+      valid: !conflict && !this.rejected && (!this.required || (
+        this.hasSubmissions && !this.incomplete && this.pending.size === 0
+        && this.requested.every(({ label, value }) =>
+          this.submitted.some(entry => normalize(entry.label) === label && entry.value === value))
+      )),
       submitted: new Set(this.submitted.flatMap(entry => entry.checks)),
     };
   }

@@ -240,11 +240,13 @@ describe('browser Jev step production quick type', () => {
       host.types.push({ id: ref.refId, text });
       host.formValues = { attendee_name: text };
     };
-    host.clickTargetRef = async (ref) => {
+    host.clickTargetRef = async (ref, onNavigation) => {
       host.clicks.push(ref.refId);
       if (ref.refId === 'tref_next') {
         host.pages = [donePage];
         host.url = 'http://127.0.0.1/register/done';
+        onNavigation?.('submitted');
+        return 'navigated';
       }
     };
 

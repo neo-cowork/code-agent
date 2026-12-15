@@ -13,7 +13,14 @@ const assertions = [
   { kind: 'element_text_includes', needle: phrase },
 ];
 
-async function register(fault = '') {
+const pageTask = 'On this Workshop Registration page (do not navigate away), complete the multi-step registration form in this exact order: 1) Fill the "Attendee name" field with Alex Chen, then click the "Next" button. 2) On the next step, fill the "Email address" field with alex.chen@example.test, then click the "Next" button. 3) On the next step, fill the "Workshop preference" field with Design Systems, then click the "Complete registration" button. 4) Confirm the page now shows "Registration complete". Use only these three values and do not change any other field or click anything outside this registration flow.';
+const pageChecks = [
+  { kind: 'element_text_includes', needle: phrase },
+  { kind: 'url_not_includes', needle: 'login' },
+];
+const invalidChecks = [{ type: 'text_visible', text: phrase }];
+
+async function register(fault = '', checks?: Record<string, string>[]) {
   const pages = fields.map(([label], index) => {
     const input = { ...button('tref_entry', label), tag: 'input', text: '', ariaLabel: null };
     const page = snapshot('Workshop Registration', [
@@ -45,6 +52,7 @@ async function register(fault = '') {
     if (host.pages[0] === final) {
       host.visibleText = [final.snapshot.headings[1].text, ...fields.flat()].join('\n');
       if (fault === 'no navigation') return;
+      if (fault === 'wrong type') host.visibleText = host.visibleText.replace(fields[1][1], 'incorrect@example.test');
       if (fault === 'echo') host.visibleText = host.visibleText.replace(fields[1][1], 'changed@example.test');
     }
     onNavigation?.(host.pages[0] === final && fault === 'help' ? 'other' : 'submitted');
@@ -52,19 +60,22 @@ async function register(fault = '') {
   };
   const model = stubSystemOne(() => host.clicks.length === parseInt(fault, 10)
     ? answers({ opConf: 0.1 })
-    : host.types.length === host.clicks.length
+    : host.types.length === host.clicks.length && !(fault === 'skipped' && host.clicks.length === 2)
     ? answers({ operation: 'type', target: 'tref_entry' })
     : answers());
   const ctx = { ...context(), logger };
-  const result = await runLoop(host, model, { task, assertions }, ctx, {
-    quickType: async () => fields[host.types.length][1],
+  const result = await runLoop(host, model, checks ? { task: pageTask, assertions: checks } : { task, assertions }, ctx, {
+    quickType: async () => fault === 'wrong type' && host.types.length === 1 ? 'incorrect@example.test' : fields[host.types.length][1],
   });
   expect(wait).toHaveBeenCalledTimes(1);
   expect(logger.warn).toHaveBeenCalledWith('browser jev empty first capture', {
     readyState: 'loading', url: host.url, interactiveCount: 0,
   });
   if (Number(fault)) return { host, result };
-  expect(host.types.map(type => type.text)).toEqual(fields.map(field => field[1]));
+  const expected = fields.map(field => field[1]);
+  if (fault === 'wrong type') expected[1] = 'incorrect@example.test';
+  if (fault === 'skipped') expected.pop();
+  expect(host.types.map(type => type.text)).toEqual(expected);
   expect(host.clicks).toEqual(['Next', 'Next', 'Complete registration']);
   return { host, result };
 }
@@ -101,6 +112,29 @@ describe('Browser goal registration on one URL', () => {
     expect(result.output).not.toMatch(/low_confidence|fallback|Jev/);
   });
 
+  describe.each([
+    { label: 'page-only overrides', checks: pageChecks },
+    { label: 'all overrides rejected', checks: invalidChecks },
+  ])('$label', ({ checks }) => {
+    it.each(['unread', 'wrong', 'wrong type', 'skipped', 'no navigation', 'help', 'unfinished'])(
+      'requires actual submission and exact readbacks: %s', async fault => {
+        const { result } = await register(fault, checks);
+        expect(result.status).toBe('fallback');
+      },
+    );
+
+    it('confirms the complete three-step run', async () => {
+      expect((await register('', checks)).result.status).toBe('done_verified');
+    });
+  });
+
+  it('does not certify a form task after just a Go click', async () => {
+    const host = new FakeHost([snapshot('Start', [button('tref_go', 'Go')]), snapshot(phrase, [])]);
+    host.clickTargetRef = async () => { host.pages.shift(); return 'navigated'; };
+    const result = await runLoop(host, stubSystemOne(() => answers()), { task, assertions: invalidChecks });
+    expect(result.status).toBe('fallback');
+  });
+
   it('extracts task checks after all overrides drop and matches title copy', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -109,7 +143,7 @@ describe('Browser goal registration on one URL', () => {
       const host = new FakeHost([snapshot('Start', [button('tref_go', 'Go')]), final]);
       host.clickTargetRef = async () => { host.pages.shift(); return 'navigated'; };
       const result = await runLoop(host, stubSystemOne(() => answers()), {
-        task, assertions: [{ type: 'text_visible', text: phrase }],
+        task: 'Click Go until the title shows "Registration complete"', assertions: invalidChecks,
       });
       expect(result.status).toBe('done_verified');
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped all 1 assertions'));
