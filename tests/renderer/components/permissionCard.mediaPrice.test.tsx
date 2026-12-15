@@ -105,6 +105,18 @@ describe('PermissionCard 付费生成工具参考价行（N-MEDIA-GEN-PRICE-CARD
     );
   });
 
+  it('不点开「更多选项与详情」就看得到张数和总价，展开后也只出一行', () => {
+    storeState.request = baseRequest({
+      details: { prompt: ['同一句', '同一句'], reference_images: ['a.png', 'b.png'] } as ContractPermissionRequest['details'],
+    });
+    cleanup();
+    mount(React.createElement(PermissionCard));
+    const toggle = screen.getByRole('button', { name: /更多选项与详情/ });
+    expect(screen.getByTestId('permission-media-price').textContent).toBe('按次计费 · 参考价 2 张 × ¥0.50 ≈ ¥1.00');
+    fireEvent.click(toggle);
+    expect(screen.getAllByTestId('permission-media-price')).toHaveLength(1);
+  });
+
   it('image_generate 单条 prompt：出「参考价 ¥x / 张」，zh/en 都在', () => {
     const request = baseRequest({ details: { prompt: '一只猫的插画' } as ContractPermissionRequest['details'] });
     const zh = renderInLanguage(request, 'zh');
