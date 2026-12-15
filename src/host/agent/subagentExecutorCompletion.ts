@@ -263,6 +263,7 @@ export function finalizeSubagentSuccess(
       taskPrompt: prompt,
       finalOutput,
       artifacts: instanceArtifacts,
+      sessionId,
     }).catch(silence(logger, 'runRoleWriteBack', 'warn'));
 
     // 角色参与记录：主 run 结束后据此触发 event 醒来（内部文档 §2.2）
