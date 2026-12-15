@@ -42,9 +42,10 @@ export function recordArtifactConfirmation(job: CronJobDefinition, kind: Kind) {
 export async function saveArtifactRefresh(service: Service, payload: unknown) {
   const { filePath, jobId, instruction, cadence, language } = setup.parse(payload);
   const current = findStandingRefreshJob(service.listJobs(), filePath);
-  if (current?.job.id !== jobId || (!current && !cadence)) throw new Error('ARTIFACT_REFRESH_CHANGED');
+  const effectiveCadence = cadence ?? current?.refresh.cadence;
+  if (current?.job.id !== jobId || !effectiveCadence) throw new Error('ARTIFACT_REFRESH_CHANGED');
   const input = buildStandingRefreshJobInput({
-    path: filePath, instruction, cadence: cadence ?? current!.refresh.cadence,
+    path: filePath, instruction, cadence: effectiveCadence,
   }, dirname(filePath), language);
   const { schedule: _schedule, scheduleType: _type, ...withoutSchedule } = input;
   const job = jobId

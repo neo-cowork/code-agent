@@ -9,6 +9,8 @@
 // ============================================================================
 
 import type { ArtifactAction, DeliverablePublishInfo } from '@shared/contract/deliverable';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { getLatestExecutionStatus } from './features/cron/types';
 import { formatDateTime } from '../utils/formatDateTime';
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertTriangle, CalendarClock } from 'lucide-react';
@@ -282,10 +284,9 @@ function ArtifactButtons({ filePath, actions, onSettled }: {
       const result = current ? await cronClient.triggerJob(jobId, { filePath, kind, revision, updatedAt }) : null;
       if (result?.jobId !== jobId) {
         setReceipt({ name, status: pv.artifactChanged });
-      } else if (result.status !== 'completed') {
-        setReceipt({ name, status: pv.artifactFailed });
-      } else if (kind === 'task') {
-        setReceipt({ name, status: `${pv.artifactCompleted} · ${formatDateTime(result.completedAt ?? result.scheduledAt, language)}` });
+      } else if (kind === 'task' || result.status !== 'completed' || isIncompleteCronResult(result.result)) {
+        const { label: outcome } = getLatestExecutionStatus(result, t.cronCenter, t.cronWakeCadence);
+        setReceipt({ name, status: `${outcome} · ${formatDateTime(result.completedAt ?? result.scheduledAt, language)}` });
       }
     } catch {
       setReceipt({ name, status: pv.artifactFailed });
