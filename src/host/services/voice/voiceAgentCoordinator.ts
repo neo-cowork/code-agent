@@ -547,13 +547,16 @@ function onAgentStreamEvent(
 ): void {
   if (ledger !== state) return;
   if (sessionId !== state.neoSessionId) return;
+  // Foreground events share the session but have no taskId. Never infer clock ownership.
+  if (taskId && (event.type === 'tool_call_start' || event.type === 'tool_call_end')) {
+    const clock = state.firstStepClocks.get(taskId);
+    const dispatchedAt = state.pendingStartedAtById.get(taskId);
+    if (clock && dispatchedAt !== undefined && clock.record(taskId, dispatchedAt, event)) {
+      state.firstStepClocks.delete(taskId);
+    }
+  }
   taskId ??= state.legacyEventFallbackId ?? undefined;
   if (!taskId) return;
-  const clock = state.firstStepClocks.get(taskId);
-  const dispatchedAt = state.pendingStartedAtById.get(taskId);
-  if (clock && dispatchedAt !== undefined && clock.record(taskId, dispatchedAt, event)) {
-    state.firstStepClocks.delete(taskId);
-  }
   if (event.type === 'tool_call_end') {
     state.runToolResults.set(taskId, [...(state.runToolResults.get(taskId) ?? []), event.data]);
   }

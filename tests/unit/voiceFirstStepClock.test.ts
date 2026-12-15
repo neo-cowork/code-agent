@@ -2,7 +2,7 @@ import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AgentEvent } from '../../src/shared/contract/agent';
 
 type FakeEvent = { type: string; sessionId: string; data: { taskId: string } };
-type Observer = (session: string, event: AgentEvent, taskId: string) => void;
+type Observer = (session: string, event: AgentEvent, taskId?: string) => void;
 const runtime = vi.hoisted(() => ({
   listeners: new Set<(event: FakeEvent) => void>(),
   observers: new Set<Observer>(),
@@ -81,13 +81,13 @@ const prefix = 'mcp__cua-driver__';
 const actions = () => spans.filter(s => s.attributes['voice_work.phase'] === 'first_cua_action');
 const dispatch = () => dispatchVoiceIntent({ kind: 'delegate_task', title, prompt, laneKey: 'desk' });
 
-function emit(taskId: string, event: AgentEvent) {
+function emit(taskId: string | undefined, event: AgentEvent) {
   for (const observer of runtime.observers) observer('session-1', event, taskId);
 }
-function start(taskId: string, id: string, name: string) {
+function start(taskId: string | undefined, id: string, name: string) {
   emit(taskId, { type: 'tool_call_start', data: { id, name, arguments: { text: prompt } } });
 }
-function end(taskId: string, toolCallId: string) {
+function end(taskId: string | undefined, toolCallId: string) {
   emit(taskId, { type: 'tool_call_end', data: { toolCallId, success: true, output: title } });
 }
 function settle(taskId: string) {
@@ -207,4 +207,29 @@ it('keeps the original speech epoch across same-lane queueing and later speech',
     'voice_work.speech_to_dispatch_ms': 80,
     'voice_work.observe_ms': 11,
   });
+});
+
+it('ignores same-session foreground calls without a taskId and preserves the voice clock', async () => {
+  noteVoiceSpeechStopped();
+  await dispatch();
+  const [[id]] = runtime.startBackgroundTask.mock.calls;
+  start(undefined, 'foreground', prefix + 'type');
+  vi.advanceTimersByTime(10);
+  end(undefined, 'foreground');
+  expect(actions()).toHaveLength(0);
+
+  start(id, 'voice', prefix + 'click');
+  vi.advanceTimersByTime(3);
+  end(undefined, 'voice');
+  expect(actions()).toHaveLength(0);
+  vi.advanceTimersByTime(4);
+  end(id, 'voice');
+  expect(actions()).toHaveLength(1);
+  expect(actions()[0].attributes).toMatchObject({
+    'voice_work.work_item_id': id,
+    'voice_work.first_cua_at': epoch + 10,
+    'voice_work.first_action': 'click',
+    'voice_work.act_ms': 7,
+  });
+  settle(id);
 });
