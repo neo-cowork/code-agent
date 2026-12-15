@@ -175,6 +175,24 @@ describe('默认生图/生视频模型', () => {
   });
 });
 
+describe('撤销回到名单外的旧值', () => {
+  it.each([
+    ['design.defaultImageModelId', 'cogview-4', { design: { defaultImageModelId: 'custom-agnes:agnes-image' } }, 'custom-agnes:agnes-image'],
+    ['design.defaultVideoModelId', 'wanx2.1-i2v-turbo', { design: { defaultVideoModelId: 'custom:my-video' } }, 'custom:my-video'],
+    ['ui.fontSize', 13, { ui: { fontSize: 15 } }, 15],
+    ['models.default', 'deepseek/ds-a', { models: { default: 'openai', defaultProvider: 'openai', providers: {
+      openai: { enabled: false, model: 'gone' }, deepseek: { enabled: true, apiKey: 'k', model: 'ds-a', models: { 'ds-a': { enabled: true } } },
+    } } }, 'openai/gone'],
+  ])('%s', async (key, value, initial, before) => {
+    for (const name of ['ZHIPU_OFFICIAL_API_KEY', 'DASHSCOPE_API_KEY']) vi.stubEnv(name, 'test-key');
+    await mods.config.getConfigService().updateSettings(initial as never);
+    expect(await change({ key, value })).toMatchObject({ ok: true, meta: { before, after: value } });
+    // 名单外的值只能靠撤销回去，不能直接指定
+    expect(await change({ key, value: before })).toMatchObject({ ok: false, code: 'INVALID_VALUE' });
+    expect(await change({ undo: true })).toMatchObject({ ok: true, meta: { after: before } });
+  });
+});
+
 describe('view_settings', () => {
   it('列出的每一项都能用当前值原样写回，且不含密钥或名单外内容', async () => {
     const { output } = await view() as { output: string };

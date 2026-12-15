@@ -91,7 +91,7 @@ export {
   handleGenerateDesignVideo,
   handleGenerateDesignMusic,
 } from './workspaceDesignMedia.ipc';
-// 列出视频模型 + 可用性（D6/D7：复用 providerKeyConfigured；P2 全 dashscope）。
+// 列出视频模型 + 可用性（D6/D7：复用 visualProviderConfigured；P2 全 dashscope）。
 export async function handleListVisualVideoModels(
   getSettings: () => AppSettings | null = () => null,
   isProviderKeyConfigured: (provider: string) => boolean = () => false,
