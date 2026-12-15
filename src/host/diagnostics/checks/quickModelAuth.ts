@@ -39,7 +39,7 @@ export function checkQuickModelAuth(): DoctorItem[] {
   const statusLabel = modelFailure.status ? copy.quickModel.statusLabel(modelFailure.status) : '';
   const reasonLabel = modelFailure.failureReason === 'invalid_response'
     ? copy.quickModel.invalidResponse
-    : copy.quickModel.callFailed(String(modelFailure.failureReason));
+    : copy.quickModel.callFailed(modelFailure.failureReason);
   return [{
     category: 'provider_health',
     name: copy.names.quickModelHealth,

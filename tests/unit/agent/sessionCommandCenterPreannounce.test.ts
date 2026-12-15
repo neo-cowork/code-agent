@@ -513,6 +513,9 @@ describe('short command requests and safe titles', () => {
   it.each([
     { language: 'zh', request: '请后台执行 npm test 并做报告网页', command: 'npm test' },
     { language: 'zh', request: '请后台执行 npm test', command: 'npm test' },
+    { language: 'en', request: 'Please make all', command: 'make all' },
+    { language: 'en', request: 'Can you make clean?', command: 'make clean' },
+    { language: 'en', request: 'Please make test then report', command: 'make test' },
     { language: 'en', request: 'Please vitest run', command: 'vitest run' },
     { language: 'en', request: 'Please npm test', command: 'npm test' },
     { language: 'en', request: 'Can you pytest the api folder', command: 'pytest' },
@@ -568,6 +571,9 @@ describe('short command requests and safe titles', () => {
     'Explain Git branching to me',
     'Explain Python syntax',
     'Please compare digits',
+    'Please make a list',
+    'Please make all titles bold',
+    'Please make test data',
     '对比 Apple Notes、Notion、Obsidian',
   ])('keeps the complete safe title %j in the named sentence', async (request) => {
     for (const locale of ['zh', 'en'] as const) {

@@ -3,9 +3,23 @@
 // 报告在宿主侧生成，所以文案也在宿主侧按界面语言选（readUiLanguage，读不到按中文）——
 // 做法同 tools/modules/design/generationCostConfirm.ts（FB-1285）。
 // 各检查只拿 doctorCopy() 的结果拼报告，自己不写任何语言的字面量（FB-1291）。
-// zh 一栏与改动前逐字相同。
 // ============================================================================
+import type { QuickModelFailureReason } from '../../model/quickModel';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+
+type CallFailure = Exclude<QuickModelFailureReason, 'invalid_response'>;
+
+const zhCallFailures: Record<CallFailure, string> = {
+  not_configured: '未配置快模型',
+  limiter_unavailable: '请求限流服务不可用',
+  rate_limited: '请求过于频繁',
+  server_error: '服务器出错',
+  http_error: 'HTTP 请求失败',
+  auth_failed: '鉴权失败',
+  empty_response: '响应为空',
+  truncated_response: '响应不完整',
+  transport_error: '网络传输失败',
+};
 
 interface DoctorCopy {
   runner: {
@@ -27,6 +41,8 @@ interface DoctorCopy {
   network: {
     noApiKey: string;
     connectFailed: string;
+    summary: (code: string, message: string) => string;
+    suggestion: (code: string, suggestion: string) => string;
     internalError: (message: string) => string;
     checkException: string;
   };
@@ -45,6 +61,10 @@ interface DoctorCopy {
     checkFailedSuggestion: (current: string) => string;
   };
   mcp: {
+    listName: string;
+    toolCount: (n: number) => string;
+    resourceCount: (n: number) => string;
+    errorDetail: (msg: string) => string;
     connected: string;
     lazy: string;
     connecting: string;
@@ -71,7 +91,7 @@ interface DoctorCopy {
     modelLabel: (provider: string, model: string) => string;
     statusLabel: (status: number | string) => string;
     invalidResponse: string;
-    callFailed: (reason: string) => string;
+    callFailed: (reason: CallFailure) => string;
     degraded: (modelLabel: string, reasonLabel: string, statusLabel: string) => string;
     degradedSuggestion: string;
   };
@@ -92,9 +112,9 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       overallTimeout: (seconds) => `整体检查超时（${seconds}s）`,
       checkTimeout: (seconds) => `检查超时（${seconds}s）`,
       timeoutSuggestion: '可能是网络或外部进程响应慢；可重试',
-      skippedNetwork: '已跳过（skipNetwork=true）',
+      skippedNetwork: '本次未检查网络',
       checkThrew: '检查抛错',
-      checkThrewSuggestion: '查看 details 排查；如非可恢复错误，提 issue',
+      checkThrewSuggestion: '查看详情排查；若无法恢复，请反馈问题',
     },
     names: {
       quickModelAuth: '快模型鉴权',
@@ -108,17 +128,35 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     network: {
       noApiKey: '未配置 API Key',
       connectFailed: '连接失败',
-      internalError: (message) => `内部错误: ${message}`,
+      // 这些连接测试消息内含响应正文、服务标识或异常原文，诊断页将原文留在详情。
+      summary: (code, message) => {
+        switch (code) {
+          case 'API_ERROR': return '接口请求失败';
+          case 'UNSUPPORTED_PROVIDER': return '该模型服务不支持连接测试';
+          case 'NETWORK_ERROR': return '网络连接出错';
+          case 'UNKNOWN_ERROR': return '连接失败';
+          default: return message;
+        }
+      },
+      suggestion: (code, suggestion) => {
+        switch (code) {
+          case 'API_ERROR': return '请检查接口地址和密钥配置';
+          case 'NETWORK_ERROR': return '请检查网络连接和代理设置，或确认接口地址正确';
+          case 'TIMEOUT': return '请检查网络连接，访问海外服务可能需要代理';
+          default: return suggestion;
+        }
+      },
+      internalError: () => '内部错误',
       checkException: '检查异常',
     },
     providerHealth: {
       noRuntimeData: '当前后端进程尚无运行时数据（启动/重启后未发起过 API 请求）',
       degradedSuggestion: '错误率偏高，可观察是否需要切换 provider',
-      recoveringSuggestion: '正在恢复中，连续成功 3 次后会回到 healthy',
+      recoveringSuggestion: '正在恢复中，连续成功 3 次后恢复正常',
       unavailableSuggestion: '错误率超过 70%，建议临时切换到其他 provider',
     },
     version: {
-      updateServiceMissing: 'UpdateService 未初始化（CLI 模式）',
+      updateServiceMissing: '更新服务未初始化（命令行模式）',
       updateAvailable: (current, latest) => `有新版可更新：${current} → ${latest}`,
       updateSuggestion: '在设置面板点"检查更新"或直接下载新版',
       upToDate: (current) => `已是最新版本 v${current}`,
@@ -126,15 +164,19 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkFailedSuggestion: (current) => `可能是网络问题，可忽略；当前版本 v${current}`,
     },
     mcp: {
+      listName: 'MCP 服务器',
+      toolCount: (n) => `${n} 工具`,
+      resourceCount: (n) => `${n} 资源`,
+      errorDetail: (msg) => `错误：${msg}`,
       connected: '已连接',
       lazy: '懒加载（尚未触发首次调用）',
       connecting: '连接中',
-      connectingSuggestion: '如果长时间停在此状态，检查 server 是否真的在启动',
+      connectingSuggestion: '如果长时间停在此状态，检查服务器是否真的在启动',
       disconnected: '未连接',
       disconnectedSuggestion: '若希望立即可用，可在 MCP 面板手动连接',
       error: '连接错误',
-      errorSuggestion: '检查 server 命令、网络、依赖；详细错误见 details',
-      noServers: '尚未配置任何 MCP server',
+      errorSuggestion: '检查服务器命令、网络、依赖；详细错误见详情',
+      noServers: '尚未配置任何 MCP 服务器',
     },
     hooks: {
       notConfigured: '未配置（不存在）',
@@ -153,10 +195,10 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       modelLabel: (provider, model) => `（${provider} / ${model}）`,
       statusLabel: (status) => `，HTTP ${status}`,
       invalidResponse: '响应格式异常',
-      callFailed: (reason) => `调用失败：${reason}`,
+      callFailed: (reason) => `调用失败：${zhCallFailures[reason]}`,
       degraded: (modelLabel, reasonLabel, statusLabel) =>
         `快模型${modelLabel}${reasonLabel}${statusLabel}，记忆判定或写回可能已降级`,
-      degradedSuggestion: '请检查模型 Provider 的 endpoint、模型兼容性与服务状态后重试',
+      degradedSuggestion: '请检查模型 Provider 的接口地址、模型兼容性与服务状态后重试',
     },
     environment: {
       upgradeNode: '请升级 Node.js 到 18 或以上版本',
@@ -188,6 +230,8 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     network: {
       noApiKey: 'No API key configured',
       connectFailed: 'Connection failed',
+      summary: (_, message) => message,
+      suggestion: (_, suggestion) => suggestion,
       internalError: (message) => `Internal error: ${message}`,
       checkException: 'Check failed unexpectedly',
     },
@@ -206,6 +250,10 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkFailedSuggestion: (current) => `Probably a network issue; safe to ignore. Current version v${current}`,
     },
     mcp: {
+      listName: 'MCP servers',
+      toolCount: (n) => `${n} tools`,
+      resourceCount: (n) => `${n} resources`,
+      errorDetail: (msg) => `error: ${msg}`,
       connected: 'Connected',
       lazy: 'Loads on first use (not called yet)',
       connecting: 'Connecting',

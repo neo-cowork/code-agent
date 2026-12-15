@@ -30,6 +30,7 @@ interface DelegationReceiptOutput {
 export interface DelegationPresentation {
   state: DelegationReceiptState;
   cloudQueuePosition?: number;
+  queuedAhead?: number;
   outcomeKey?: OutcomeKey;
   leftoverPaths?: readonly string[];
   title: string;
@@ -334,6 +335,7 @@ function derivePresentation(
     return {
       state: delegationReceipt.cloudQueuePosition ? 'queued' : delegationReceipt.awaitingStart ? 'awaitingStart' : 'completed',
       cloudQueuePosition: delegationReceipt.cloudQueuePosition,
+      queuedAhead: delegationReceipt.queuedAhead,
       title: humanizeToolStep(toolCall.name, toolCall.arguments, t, undefined, 'completed', undefined, { delegationReceipt }),
       outputs: [],
       activityIds: [],
