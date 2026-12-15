@@ -160,3 +160,22 @@ it('only retracts the trailing handoff for a matching cancelled dispatch', async
   await act(async () => stopped([user], snapshot('Bash', fact + handoff), false));
   expect(document.body.textContent).toContain(fact + handoff);
 });
+
+it('shows the live direct dispatch cancelled before snapshot reload and retracts only its promise', async () => {
+  const promise = 'I’ll work on this task in the background and bring the result back here when it’s done.';
+  const correlation = { turnId: 'draft' };
+  const messages: Message[] = [user, {
+    id: 'draft', role: 'assistant', content: promise + '\n\n', timestamp: 2, metadata: { correlation },
+    toolCalls: [{ id: 'live', name: 'delegate_task', arguments: {}, _streaming: true }],
+  }, {
+    id: 'stop', role: 'assistant', content: '[cancelled]', timestamp: 3, metadata: { correlation },
+  }];
+  await act(async () => { render(<TurnCard turn={projectTurns(messages, 's', false).turns[0]} isLastTurn />); });
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).not.toContain(promise);
+  const unrelated = projectTurns([...messages.slice(0, 2), {
+    ...messages[2], metadata: { correlation: { turnId: 'other' } },
+  }], 's', false).turns[0];
+  expect(unrelated.nodes.some(n => n.content.trim() === promise)).toBe(true);
+  expect(unrelated.nodes.find(n => n.toolCall?.id === 'live')?.metadata?.streamInterruptionReason).toBeUndefined();
+});
