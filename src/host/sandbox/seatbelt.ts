@@ -61,7 +61,7 @@ export interface SeatbeltConfig {
    * 也不许改 Git / Neo 等会在沙盒外生效的设置。
    */
   confined?: boolean;
-  /** confined 下唯一的例外：整条命令只有 git clone / fetch / pull，要写 .git 和仓库自带的目录。 */
+  /** confined 下唯一的例外：git clone / fetch / pull（可搭配 ls、cat 等只读步骤），要写 .git 和仓库自带的目录。 */
   confinedRepositoryDownload?: boolean;
   /** Timeout in milliseconds */
   timeout?: number;
