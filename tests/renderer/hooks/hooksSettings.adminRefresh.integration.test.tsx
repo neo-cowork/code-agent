@@ -45,7 +45,6 @@ vi.mock('../../../src/host/services/infra/logger', () => {
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return { logger, createLogger: () => logger };
 });
-vi.mock('../../../src/host/platform', () => ({ shell: { openPath: vi.fn(), showItemInFolder: vi.fn() } }));
 
 type Handler = (event: null, request: IPCRequest) => Promise<IPCResponse<{ enabled: unknown[] }>>;
 
