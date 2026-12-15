@@ -15,8 +15,6 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
-import { en } from '../../../src/renderer/i18n/en';
-import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const ipc = vi.hoisted(() => ({
@@ -225,7 +223,7 @@ describe('⑤b 编辑器门', () => {
     expect(failure.textContent).toContain('HTTP 502');
     expect(screen.queryByTestId('cron-webhook-url')).toBeNull();
     expect(screen.getByTestId('cron-webhook-retry')).toBeTruthy();
-    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(zh.common.close);
+    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(wc.cardClose);
   });
 });
 
@@ -267,14 +265,19 @@ describe('⑤d 详情块', () => {
     const text = (await screen.findByTestId('cron-webhook-failure')).textContent ?? '';
     expect(text).toContain(wc.regenerateFailed);
     expect(text).toContain('HTTP 404');
-    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(zh.common.close);
+    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(wc.cardClose);
   });
 });
 
 describe('CronWebhookLinkCard 主按钮文案（成功 / 失败无重试 / 失败可重试）', () => {
+  it('cronCenter zh/en 对称定义 webhook.cardClose 中性关闭文案', () => {
+    expect(cronCenterZh.cronCenter.webhook.cardClose).toBe('关闭');
+    expect(cronCenterEn.cronCenter.webhook.cardClose).toBe('Close');
+  });
+
   const locales = [
-    { lang: 'zh' as const, closeLabel: zh.common.close, doneLabel: cronCenterZh.cronCenter.webhook.cardDone },
-    { lang: 'en' as const, closeLabel: en.common.close, doneLabel: cronCenterEn.cronCenter.webhook.cardDone },
+    { lang: 'zh' as const, closeLabel: cronCenterZh.cronCenter.webhook.cardClose, doneLabel: cronCenterZh.cronCenter.webhook.cardDone },
+    { lang: 'en' as const, closeLabel: cronCenterEn.cronCenter.webhook.cardClose, doneLabel: cronCenterEn.cronCenter.webhook.cardDone },
   ];
 
   for (const { lang, closeLabel, doneLabel } of locales) {
