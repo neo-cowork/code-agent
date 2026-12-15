@@ -194,6 +194,21 @@ function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boole
 }
 
 /**
+ * 模型轮抛错后没有可接受的最终回复。只保留仍活着的浏览器接管；
+ * 没有接管时调用方继续按这次抛错收成失败，不能把空回合当成完成。
+ */
+export function resolveParkedBrowserTakeoverOnRunError(input: {
+  messages: readonly Message[];
+  artifactCount: number;
+  sessionId?: string;
+  workingDirectory: string | undefined;
+  locale: SessionTaskResultStatusWordLocale;
+}): Extract<BackgroundRunTerminal, { type: 'task_waiting_for_user' }> | undefined {
+  const terminal = resolveBackgroundRunTerminal({ ...input, finalText: undefined });
+  return terminal.type === 'task_waiting_for_user' ? terminal : undefined;
+}
+
+/**
  * 后台助手跑完后的终态事件。error / conclusion 是折叠面的那一句；命令行、报错原文、助手自己的说明
  * 放 rawDetail，只在展开详情里出现。宿主已有更具体的判决（等不到批准 / 工具连续出错）时，那句是折叠句，
  * 判决码随 verdict 一起下发：各界面据它取同一句，不被助手自报的通用句盖掉。

@@ -66,8 +66,10 @@ export async function settleBackgroundOnTaskComplete(
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    const browserTakeoverServiceKey = error ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
-    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error', errorMessage: group?.failureSummary } : { status: 'completed', browserTakeoverServiceKey };
+    const browserTakeoverServiceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    const outcome: BackgroundRunSettlementInput = browserTakeoverServiceKey
+      ? { status: 'completed', browserTakeoverServiceKey }
+      : wakeFailed ? { status: 'error', errorMessage: group?.failureSummary } : { status: 'completed', browserTakeoverServiceKey };
     await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
   }
@@ -188,6 +190,9 @@ export async function closeBackgroundRunAtTerminal(
   errors.delete(sessionId);
   const backgroundManager = getBackgroundTaskManager();
   const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
+  // take(check=false) still deletes the record. Snapshot before that so an error
+  // path cannot turn an approved-rm exit into a browser handoff.
+  const approvedRmOnError = Boolean(runError) && hasApprovedRmSettlementTargets(sessionId, runId);
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
   const conclusion = eventType === 'agent_complete' && !runError
@@ -201,7 +206,11 @@ export async function closeBackgroundRunAtTerminal(
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
       : conclusionError ?? { status: 'completed' as const, ...leftovers });
-  if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !runError && !settlementInput.leftoverPaths?.length) {
+  const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
+    || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+    || approvedRmOnError
+    || Boolean(settlementInput.leftoverPaths?.length);
+  if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !blocksBrowserTakeover) {
     const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
     if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
   }

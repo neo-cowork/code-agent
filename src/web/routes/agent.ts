@@ -80,7 +80,7 @@ import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { getTaskManager } from '../../host/task/TaskManager';
 import { beginSteerSupersede, clearSteerSupersede } from '../../host/agent/steerSupersedeRegistry';
-import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
+import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
@@ -1040,6 +1040,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // catch 里调用：引擎失败在 finalize 后会再抛，try 的 commitTurn 被跳过，
     // 不补 commit 失败就只活在内存事件里，刷新后「无回复也无失败提示」。
     let commitFailedTurn: ((fallbackMessage: string) => Promise<void>) | null = null;
+    // runEventCollector 是 try 块内 const，catch 读不到。取消事件在这里留一笔，抛错收线时不把取消改成接管。
+    let backgroundRunCancelled = false;
     let finishOpeningUserMessage: ((ready: boolean) => void) | undefined;
 
     try {
@@ -1622,6 +1624,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         if (event.type === 'agent_complete' || (event.type === 'task_progress' && event.data.phase === 'failed')) return;
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
+        if (runEventCollector.runCancelled) backgroundRunCancelled = true;
         if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);
         // 终态（完成/取消/失败）只由本路由收尾处发一次：引擎失败时 runFinalizer 先发 error 再抛出，
         // 这里再转一遍手机就收到两条 error ⇒ 两条「任务失败」推送（FB-193，爸 build 51 真机）。
@@ -1853,7 +1856,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
-      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !runController.hadTerminalError
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled
         && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
         ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
         : undefined;
@@ -1950,12 +1953,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         disconnected: false,
         message,
       });
-      // try 路径没走到终态收线就抛出（引擎/落库异常）：后台条目同样要收线，否则
-      // spinner 永挂。markFailed 自带 running-guard，与 try 路径的收线互为幂等。
-      await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId, {
-        status: 'error',
-        errorMessage: message,
-      });
+      // try 路径没走到终态收线就抛出（引擎在 finalize 后把模型错误再抛出来）：后台条目同样要收线。
+      // 浏览器已交给用户时按接管收线，否则仍按失败收线。撞顶 / 取消 / 已批删除不改口。
+      const takeoverBlocked = backgroundRunCancelled
+        || runController.lastTerminalErrorData?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+        || hasApprovedRmSettlementTargets(sessionId, runContext?.runId);
+      const thrownTakeoverKey = takeoverBlocked ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
+      await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId, thrownTakeoverKey
+        ? { status: 'completed', browserTakeoverServiceKey: thrownTakeoverKey }
+        : { status: 'error', errorMessage: message });
       // 引擎发过终态 error 时它的 failure 优先：那条带着这一轮真正跑的模型（provider/model），
       // 抛出的原始错误上通常没有——这里是手机唯一收到的那条 error，丢了「换走失败模型收起卡片」就失效。
       const failure = getProjectSourceTrustFailureMarker(error) ?? runController.lastTerminalFailure ?? getModelAuthFailureMarker(error) ?? getModelUsageLimitFailureMarker(error);
