@@ -1,4 +1,4 @@
-// npx vitest run --config scripts/acceptance/handoff.config.ts
+// npx vitest run --config scripts/acceptance/handoff.config.mjs
 // Paired 4-arm evaluation on the supplied read-only 15-session corpus.
 // Reuses production compactionService, handoffOriginalRecall delivery projection,
 // ToolSearchService, and EpisodicRecall over isolated per-session SQLite copies.
@@ -17,7 +17,7 @@ import {
 } from '../../src/host/context/compactionService';
 import { applyAutoHandoffOriginalRecall } from '../../src/host/agent/runtime/contextAssembly/handoffOriginalRecall';
 import { SessionFtsRepository } from '../../src/host/services/core/repositories/SessionFtsRepository';
-import { rowToMessage, type RawMessageRow } from '../../src/host/services/core/repositories/sessionRepositoryParsers';
+import { rowToMessage } from '../../src/host/services/core/repositories/sessionRepositoryParsers';
 import { applySchema } from '../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../src/host/services/core/database/migrations';
 import { createLogger } from '../../src/host/services/infra/logger';
@@ -66,7 +66,7 @@ logger.debug = () => {};
 interface CorpusSession {
   index: number;
   id: string;
-  rows: RawMessageRow[];
+  rows: Parameters<typeof rowToMessage>[0][];
 }
 
 interface FixedQuestion {
@@ -113,7 +113,7 @@ function loadReadOnlyCorpus(): CorpusSession[] {
     const sessions: CorpusSession[] = sessionRows.map(({ id }, index) => ({
       index,
       id,
-      rows: selectMessages.all(id) as unknown as RawMessageRow[],
+      rows: selectMessages.all(id) as unknown as Parameters<typeof rowToMessage>[0][],
     }));
     const totalMessages = sessions.reduce((sum, s) => sum + s.rows.length, 0);
     if (sessions.length !== 15 || sessions.some((s) => s.rows.length === 0) || totalMessages !== 1186) {

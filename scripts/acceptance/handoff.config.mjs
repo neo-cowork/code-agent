@@ -1,4 +1,4 @@
-import base from '../../vitest.config';
+import base from '../../vitest.config.ts';
 
 export default {
   ...base,
@@ -6,7 +6,7 @@ export default {
     ...base.test,
     include: ['scripts/acceptance/handoff.eval.ts'],
     // Keep private inputs out of diagnostic logs, including provider and FTS traces.
-    onConsoleLog: (line: string) => line.startsWith('[HandoffEval]') ? undefined : false,
+    onConsoleLog: (line) => line.startsWith('[HandoffEval]') ? undefined : false,
     testTimeout: 24 * 60 * 60 * 1000,
   },
 };
