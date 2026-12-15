@@ -18,6 +18,22 @@ const ADDRESSED_ACTION = new RegExp(`(?<negated>${CHINESE_NEGATION})?${RECIPIENT
 const QUESTION_NOUN = new RegExp(`^${ZH_QUESTION_MODIFIER}(?:问题|提问)`, 'u');
 const WAIT_FOR_ANSWER = /(?<!不|不用|无需|不要|不必|别)(?:等待?|(?<!等)待|收到)\s*(?:用户|我)的?\s*(?:回答|回复|答复|回应|选择|确认)/;
 const NEXT_ANSWER = new RegExp(`^[。；;]\\s*${WAIT_FOR_ANSWER.source}`);
+const SENTENCE_END = /[。！!；;\n]/;
+const CLOSING_QUOTE: Record<string, string> = { '「': '」', '『': '』', '“': '”', '"': '"' };
+const QUOTED_QUESTION_CUE = /[？?]|是否|能否|可否|能不能|要不要|吗(?=$|[\s，,。；;！!])|呢(?=$|[\s，,])/;
+
+/** The content of a quotation that opens the addressed content, so a full stop inside it does not end the message. */
+function openingQuotation(rest: string): { content: string; after: string } | undefined {
+  const opening = /^[:：]?\s*([「『“"])/.exec(rest);
+  if (!opening) return undefined;
+  const end = rest.indexOf(CLOSING_QUOTE[opening[1]], opening[0].length);
+  return end < 0 ? undefined : { content: rest.slice(opening[0].length, end), after: rest.slice(end + 1) };
+}
+
+function waitsForAnswer(text: string): boolean {
+  const sentence = text.split(SENTENCE_END, 1)[0];
+  return WAIT_FOR_ANSWER.test(sentence) || NEXT_ANSWER.test(text.slice(sentence.length));
+}
 
 function asksRecipient(text: string): boolean {
   for (const match of text.matchAll(ADDRESSED_ACTION)) {
@@ -30,11 +46,18 @@ function asksRecipient(text: string): boolean {
     if (/^(?:的|(?:以下|如下|一个)?建议)/.test(rest)) continue;
 
     if (action === '问' && /^[:：]/.test(rest)) return true;
-    const sentence = rest.split(/[。！!；;\n]/, 1)[0];
+    // A quoted message is checked as a whole; a question after its closing quote is not part of it.
+    const quotation = openingQuotation(rest);
+    if (quotation) {
+      if (QUOTED_QUESTION_CUE.test(quotation.content)
+        || (!action.startsWith('发') && quotation.content.includes('还是'))
+        || waitsForAnswer(quotation.after)) return true;
+      continue;
+    }
+    const sentence = rest.split(SENTENCE_END, 1)[0];
     if (/[？?]|是否|能否|可否|要不要|吗(?:$|[，,」”"])/.test(sentence)
       || (!action.startsWith('发') && sentence.includes('还是'))
-      || WAIT_FOR_ANSWER.test(sentence)
-      || NEXT_ANSWER.test(rest.slice(sentence.length))) return true;
+      || waitsForAnswer(rest)) return true;
   }
   return false;
 }

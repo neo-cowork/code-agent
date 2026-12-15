@@ -216,6 +216,22 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     expect(harness.executorExecute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+    '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+  ])('refuses a wait-for-completion helper whose quoted message asks a question after a full stop: %s', async (task) => {
+    const result = await executeSpawnAgent({ task, waitForCompletion: true }, makeContext(new AbortController().signal));
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
+    expect(harness.guardAcquireSlot).not.toHaveBeenCalled();
+    expect(harness.guardRegister).not.toHaveBeenCalled();
+    expect(harness.executorExecute).not.toHaveBeenCalled();
+  });
+
   it('refuses the whole foreground team before launching any member', async () => {
     const result = await executeSpawnAgent(
       {
@@ -262,6 +278,8 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     { label: 'asks the user the following question in Chinese', member: { task: '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。' } },
     { label: 'asks an unquoted question via 问', member: { task: '请向用户问一下通知要正式还是随意？等用户回答后再写。' } },
     { label: 'asks an unquoted question via 发', member: { task: '请给用户发：通知要正式还是随意？等用户回答后再写。' } },
+    { label: 'sends a quoted question after a full stop', member: { task: '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
+    { label: 'confirms a quoted question after a full stop', member: { task: '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
     { label: 'lists the question tool', member: { task: 'Draft the notice.', customTools: ['AskUserQuestion'] } },
     { label: 'has a custom prompt asking the question', member: { task: 'Draft the notice.', customPrompt: 'You MUST use the AskUserQuestion tool before drafting.' } },
   ])('refuses a foreground team when a member $label', async ({ member }) => {
@@ -306,6 +324,7 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     '无需向我提出任何问题，直接写。',
     '给用户发一条通知：部署完成。',
     '不要向用户问一下通知要正式还是随意？',
+    '给用户发：「部署完成。」需要归档吗？',
     '别给用户发：通知要正式还是随意？',
     '向用户提出一个建议。',
     '不要向用户提出以下问题，直接写通知。',

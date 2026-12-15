@@ -5,6 +5,11 @@ import { asksHelperToQuestionUser } from '../../../src/host/agent/helperQuestion
 describe('asksHelperToQuestionUser', () => {
   it.each([
     '向用户问下列问题，等用户回复。',
+    '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+    '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+    '跟用户确认『明天团队聚餐。几点到呢』',
+    '请向用户问一下通知要正式还是随意？等用户回答后再写。',
+    '请给用户发：通知要正式还是随意？等用户回答后再写。',
     '向用户问午餐通知用哪种语气？',
     '给用户发送午餐时间合适吗？',
     '跟我确认午餐时间，等我回复再发通知。',
@@ -51,6 +56,11 @@ describe('asksHelperToQuestionUser', () => {
     'Do not use the AskUserQuestion tool. Pick the tone yourself.',
     "Don't pose any question to the user; pick the tone yourself.",
     '向用户确认：部署完成。',
+    '给用户发：「部署完成。」需要归档吗？',
+    '跟用户确认：「部署完成。」需要归档吗？',
+    '给用户发：「部署还是失败了。」',
+    '不要给用户发：「明天团队聚餐。你能参加吗？」直接统计人数。',
+    '别跟用户确认：「明天团队聚餐。你能参加吗？」',
     '给用户发：午餐还是十二点，不用等待用户回复。',
     '向用户问好。通知要正式还是随意？',
     '给用户发：部署完成。需要归档吗？',
