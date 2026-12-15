@@ -314,6 +314,54 @@ export function getBufferedContentAfterWatermark(turnId: string, watermark: numb
   return content;
 }
 
+function sequencedContentEntries(turnId: string): SequencedTurnDeltaEntry[] {
+  const perTurn = turnSequencedDeltas.get(turnId);
+  if (!perTurn || perTurn.size === 0) return [];
+  const entries: SequencedTurnDeltaEntry[] = [];
+  for (const entry of perTurn.values()) {
+    if (entry.content || entry.unsequencedContentTail) entries.push(entry);
+  }
+  entries.sort((a, b) => a.deltaSeq - b.deltaSeq);
+  return entries;
+}
+
+function chunksAppearInOrder(snapshotBody: string, chunks: readonly string[]): boolean {
+  let cursor = 0;
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    const at = snapshotBody.indexOf(chunk, cursor);
+    if (at < 0) return false;
+    cursor = at + chunk.length;
+  }
+  return true;
+}
+
+/**
+ * Same numbered draft: received content deltas at or below the snapshot watermark
+ * are a (possibly gapped) subset of that cumulative body. A different segment,
+ * such as a B2 pre-break beside a reset continuation, does not appear in order.
+ */
+export function liveDraftCoveredBySnapshotSequence(input: {
+  turnId: string;
+  watermark: number;
+  liveContent: string;
+  snapshotContent: string;
+}): boolean {
+  if (!input.snapshotContent) return false;
+  const entries = sequencedContentEntries(input.turnId);
+  if (entries.length === 0) return false;
+  const reconstructed = entries
+    .map((entry) => entry.content + (entry.unsequencedContentTail ?? ''))
+    .join('');
+  const covered = entries.filter((entry) => entry.deltaSeq <= input.watermark && entry.content);
+  if (covered.length === 0) return false;
+  const coveredText = covered
+    .map((entry) => entry.content + (entry.unsequencedContentTail ?? ''))
+    .join('');
+  if (input.liveContent !== reconstructed && input.liveContent !== coveredText) return false;
+  return chunksAppearInOrder(input.snapshotContent, covered.map((entry) => entry.content));
+}
+
 export function mergeSequencedSnapshotFields(input: {
   turnId: string;
   snapshotWatermark: number;

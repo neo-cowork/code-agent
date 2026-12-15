@@ -11,6 +11,7 @@ import {
   advanceTurnWatermarkOnMerge,
   applyBufferedTurnDeltasToRecoveryMessages,
   getBufferedContentAfterWatermark,
+  liveDraftCoveredBySnapshotSequence,
   mergeSequencedSnapshotFields,
 } from './streamTurnWatermark';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
@@ -227,6 +228,18 @@ function canPairRecoveryMessageWithLive(snapshotMessage: Message, liveMessage: M
   if (!liveBody) return true;
   const snapshotSeq = snapshotMessage.metadata?.streamRecovery?.deltaSeq;
   const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim() || snapshotMessage.id;
+  if (
+    typeof snapshotSeq === 'number'
+    && Number.isFinite(snapshotSeq)
+    && liveDraftCoveredBySnapshotSequence({
+      turnId: recoveryTurnId,
+      watermark: snapshotSeq,
+      liveContent: liveBody,
+      snapshotContent: snapshotBody,
+    })
+  ) {
+    return true;
+  }
   const afterContent = typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)
     ? getBufferedContentAfterWatermark(recoveryTurnId, snapshotSeq)
     : '';

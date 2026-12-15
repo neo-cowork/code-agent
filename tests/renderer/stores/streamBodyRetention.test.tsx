@@ -25,7 +25,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
-import { clearAllTurnSequencedDeltaBuffers } from '../../../src/renderer/stores/streamTurnWatermark';
+import { clearAllTurnSequencedDeltaBuffers, recordTurnSequencedDelta } from '../../../src/renderer/stores/streamTurnWatermark';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
@@ -365,6 +365,173 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       .toBe('第一段，缺失的第二段，第三段，第四段。');
     expect(projectedReasoningText(useSessionStore.getState().messages, sessionId))
       .toBe('思考一，思考二，');
+  });
+
+  it('does not keep a second pre-recovery draft when deltas 1 and 3 arrive, 2 is lost, and the snapshot already covers 3', async () => {
+    const sessionId = 'session-seq-gap-through-3';
+    const turnId = 'turn-seq-gap-through-3';
+    const user: Message = { id: 'u-gap-3', role: 'user', content: '解释24条工作流', timestamp: 1 };
+    const covered = '第一段，缺失的第二段，第三段，';
+
+    saveStreamSnapshot({
+      content: covered,
+      reasoning: '思考一，思考二，思考三，',
+      deltaSeq: 3,
+      toolCalls: [],
+      estimatedTokens: 12,
+      timestamp: 100,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId,
+      runId: 'run-seq-gap-through-3',
+      turnId,
+    });
+
+    const agentEventListeners: Array<(event: unknown) => void> = [];
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        return { success: true, data: makeSessionPayload(sessionId, user, snap) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: { invoke: mockDomainInvoke },
+      codeAgentAPI: {
+        invoke: vi.fn(async () => null),
+        on: vi.fn((channel: string, cb: (event: unknown) => void) => {
+          if (channel === IPC_CHANNELS.AGENT_EVENT) agentEventListeners.push(cb);
+          return () => {};
+        }),
+        off: vi.fn(),
+      },
+    };
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const streamState: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    let pendingRehydrate: Promise<void> = Promise.resolve();
+    const rehydrateHandler = createStreamSnapshotRequiredHandler({
+      getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
+      reloadSession: (id) => useSessionStore.getState().switchSession(id, { force: true }),
+      now: () => 1_000,
+      schedule: () => {},
+    });
+    const unsubEvents = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
+      applyConversationStreamEvent(event, streamState, {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      });
+    });
+    const unsubGap = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (signal) => {
+      pendingRehydrate = rehydrateHandler(signal);
+    });
+    cleanups.push(() => {
+      unsubEvents?.();
+      unsubGap?.();
+    });
+    const emitTransportFrame = (frame: Record<string, unknown>) => {
+      for (const listener of [...agentEventListeners]) listener(frame);
+    };
+    const epoch = 'http:seq-gap-through-3';
+
+    emitTransportFrame({ type: 'turn_start', streamEpoch: epoch, sessionId, seq: 1, data: { turnId } });
+    emitTransportFrame({
+      type: 'message_delta', streamEpoch: epoch, sessionId, seq: 2,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第一段，', turnId, messageId: turnId, deltaSeq: 1 },
+    });
+    emitTransportFrame({
+      type: 'message_delta', streamEpoch: epoch, sessionId, seq: 4,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第三段，', turnId, messageId: turnId, deltaSeq: 3 },
+    });
+    await pendingRehydrate;
+    emitTransportFrame({
+      type: 'message_delta', streamEpoch: epoch, sessionId, seq: 5,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第三段，', turnId, messageId: turnId, deltaSeq: 3 },
+    });
+    emitTransportFrame({
+      type: 'message_delta', streamEpoch: epoch, sessionId, seq: 6,
+      data: { role: 'assistant', path: 'content', op: 'append', text: '第四段。', turnId, messageId: turnId, deltaSeq: 4 },
+    });
+
+    const messages = useSessionStore.getState().messages;
+    const assistants = messages.filter((message) => message.role === 'assistant');
+    expect(assistants.map((message) => message.id)).toEqual([turnId]);
+    expect(assistants.some((message) => message.id.includes('pre-recovery'))).toBe(false);
+    expect(projectedAssistantText(messages, sessionId)).toBe(`${covered}第四段。`);
+    expect(projectedReasoningText(messages, sessionId)).toBe('思考一，思考二，思考三，');
+
+    const projection = applyStreamingMessageDeltasToProjection(
+      projectTurns(messages, sessionId, true),
+      messages,
+      useStreamingMessageAccumulatorStore.getState().entries,
+    );
+    await act(async () => {
+      render(<TurnCard turn={projection.turns[0]} sessionId={sessionId} isLastTurn />);
+    });
+    const bodies = document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text');
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0].cloneNode(true) as Element;
+    body.querySelectorAll('.sr-only').forEach((node) => node.remove());
+    expect(body.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${covered}第四段。`);
+  });
+
+  it('keeps a B2 pre-break when its sequenced text is not inside the numbered continuation snapshot', () => {
+    const turnId = 'turn-b2-buffer';
+    const user: Message = { id: 'u-b2-buffer', role: 'user', content: '续写', timestamp: 1 };
+    recordTurnSequencedDelta(turnId, 1, { content: '断点前半截正文。' });
+    const snapshot = mergeStreamSnapshotIntoMessages([user], {
+      sessionId: 'session-b2-buffer',
+      turnId,
+      content: '续答第一句。',
+      reasoning: '',
+      deltaSeq: 8,
+      toolCalls: [],
+      estimatedTokens: 4,
+      timestamp: 30,
+      isFinal: false,
+      streamStatus: 'incomplete',
+      stableForExecution: false,
+      incompleteToolCallIds: [],
+    }, true);
+    const merged = mergeSnapshotWithLiveTail(snapshot, [
+      user,
+      {
+        id: turnId,
+        role: 'assistant',
+        content: '断点前半截正文。',
+        timestamp: 20,
+        metadata: { correlation: { turnId } },
+      },
+    ]).messages;
+    expect(merged.filter((message) => message.role === 'assistant').map((message) => message.content)).toEqual([
+      '断点前半截正文。',
+      '续答第一句。',
+    ]);
   });
 
   it('fills a missing increment on replay_gap via real /api/events SSE reconnect and appends subsequent text without a hole before final-message replacement', async () => {
