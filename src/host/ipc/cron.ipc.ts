@@ -1,3 +1,4 @@
+import { recordArtifactConfirmation, saveArtifactRefresh, triggerArtifactAction } from '../cron/artifactActions';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 // ============================================================================
 // Cron IPC Handlers
@@ -338,6 +339,9 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const { preview, alreadyReviewed } = getCronPreapprovalReview(prompt, previous);
     return { success: true, data: alreadyReviewed ? null : preview } satisfies IPCResponse;
   },
+  saveArtifactRefresh: async (_ctx, payload) => ({
+    success: true, data: await saveArtifactRefresh(getCronService(), payload),
+  }),
   createJob: async (_ctx, payload) => {
     const input = getCreateCronJobPayload(payload);
     const confirmation = getPreapprovalConfirmation(payload);
@@ -358,6 +362,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
         const session = await getSessionManager().getSession(sessionId, 1);
         job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
         if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } };
+        recordArtifactConfirmation(job, 'task');
       } else {
         job = await createJob();
       }
@@ -448,7 +453,9 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const cronService = getCronService();
     const jobId = getStringField(payload, 'jobId');
     if (!jobId) throw new Error('Invalid cron job id');
-    const execution = await cronService.triggerJob(jobId);
+    const execution = isRecord(payload) && 'artifactConfirmation' in payload
+      ? await triggerArtifactAction(cronService, jobId, payload.artifactConfirmation)
+      : await cronService.triggerJob(jobId);
     return { success: true, data: execution } satisfies IPCResponse;
   },
   getExecutions: async (_ctx, payload) => {

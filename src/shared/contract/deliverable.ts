@@ -97,7 +97,16 @@ export type DeliverablePublishState =
   | { kind: 'published'; version: number; publishedAt: number }
   | { kind: 'published-dirty'; version: number; publishedAt: number };
 
+export interface ArtifactAction {
+  kind: 'refresh' | 'task';
+  jobId: string;
+  name: string;
+  revision: string;
+  updatedAt: number;
+}
+
 export interface DeliverablePublishInfo {
+  artifactActions?: ArtifactAction[];
   publishState: DeliverablePublishState;
   publishedVersions: PublishedDeliverableVersion[];
   /**
