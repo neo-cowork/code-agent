@@ -2,6 +2,7 @@ import { getDisplaySessionTitle } from '../../utils/sessionPresentation';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { formatDisplayPath } from '../../utils/displayPath';
 import { resolveRunCancellationOutcomeKey } from '../../i18n/outcomeWords';
+import { DeleteIncompleteActions } from '../features/background/DeleteIncompleteActions';
 import { HumanizedText } from '../HumanizedText';
 import type React from 'react';
 import { useState } from 'react';
@@ -475,6 +476,15 @@ const TaskRecordRow = ({
             () => task.failureNextStep ?? t.backgroundPanel.failureNextStep[task.failureCategory ?? 'unknown'],
           )}
         </div>
+      )}
+      {rail.mode !== 'checklist' && task.outcomeKey === 'delete-incomplete' && task.sourceThreadId && task.ledgerTaskId && (
+        <DeleteIncompleteActions
+          key={task.completedAt}
+          sessionId={task.sourceThreadId}
+          attemptId={task.ledgerTaskId}
+          endedAt={task.completedAt}
+          leftoverPaths={task.leftoverPaths}
+        />
       )}
       {rail.mode !== 'checklist' && task.failureDetail && (
         <>

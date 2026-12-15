@@ -18,7 +18,7 @@ export interface ProposalControllerDeps {
    * 二刀 Layer2：生成一张提议图（含付费），renderer 注入真实出图（出图 IPC + addNode，**不落盘不清史**，
    * 由本控制器统一收尾）。返回是否成功 + 实际花费（¥）。缺省（非交互/降级）则生成 op 全计 skipped。
    */
-  generate?: (op: ProposeGenerateImageOp) => Promise<{ ok: boolean; costCny?: number }>;
+  generate?: (op: ProposeGenerateImageOp) => Promise<{ ok: boolean; costCny?: number; error?: string }>;
   /** 二刀：≥1 张生成真落地后清 Layer1 编辑栈（#274 跨生成边界不变量）；全失败不清，保 Layer1 单次 undo。 */
   clearHistory?: () => void;
   /**
@@ -76,19 +76,21 @@ export async function applyProposal(
   let genApplied = 0;
   let genSkipped = 0;
   let genCostCny = 0;
+  let generateFailure: CanvasProposalDecision['generateFailure'];
   if (genOps.length > 0) deps.setBusy?.(true); // MED-1：付费期间锁画布，禁手动编辑
   try {
     for (const op of genOps) {
       if (!deps.generate) { genSkipped++; continue; } // 非交互/降级：无出图能力，计 skipped 不崩
-      let r: { ok: boolean; costCny?: number };
+      let r: { ok: boolean; costCny?: number; error?: string };
       // HIGH-2：单张抛错（如 resolveDesignDir 失败）只计本张 skipped，不拖垮整批、不吞 respond。
-      try { r = await deps.generate(op); } catch { r = { ok: false }; }
+      try { r = await deps.generate(op); } catch (err) { r = { ok: false, error: err instanceof Error ? err.message : String(err) }; }
       if (r.ok) {
         genApplied++;
         if (typeof r.costCny === 'number' && r.costCny >= 0) genCostCny += r.costCny;
         await safeSave(); // HIGH-1：每张付费产物立即落盘，崩溃/关窗不丢已付费的图
       } else {
         genSkipped++;
+        if (r.error) generateFailure = { count: (generateFailure?.count ?? 0) + 1, reason: generateFailure?.reason ?? r.error };
       }
     }
   } finally {
@@ -112,6 +114,7 @@ export async function applyProposal(
     appliedCount,
     skippedCount,
     ...(genCostCny > 0 ? { costCny: genCostCny } : {}),
+    ...(generateFailure ? { generateFailure } : {}),
   });
   return { appliedCount, skippedCount, layer1 };
   } catch (err) {

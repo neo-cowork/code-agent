@@ -1419,7 +1419,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           getTextForegroundToolNamesForPrompt(prompt, config.toolScope?.allowedConnectorIds, {
             attachments: body.attachments,
             model: config.modelConfig,
-          }, config.originKind === 'headless' ? undefined : cachedHistory),
+          }, config.originKind === 'headless' ? undefined : cachedHistory, config.executionIntent?.designCanvasActive),
           config.agentOverride?.tools, config.agentOverride?.id, true,
         );
         config.foregroundToolFace = true;
