@@ -486,11 +486,13 @@ export const BrowserAgentWindow: React.FC = () => {
         screenshotDataUrl: stamped,
         pageUrl: activeUrl,
         pageTitle: activeTitle,
+        language,
       });
       const messageText = buildBrowserAnnotationMessageText({
         pins: pinsToSend,
         pageUrl: activeUrl,
         pageTitle: activeTitle,
+        language,
       });
       useAppshotsStore.getState().setPending(capture, currentSessionId);
       // 注入 composer 文本并触发提交（ChatInput 监听 browser-annotation:submit，走 appshot 主路径）。
@@ -511,6 +513,7 @@ export const BrowserAgentWindow: React.FC = () => {
     copy.navigationFailedGeneric,
     currentSessionId,
     exitAnnotateMode,
+    language,
     liveStream.frame?.dataUrl,
     pinDraft,
     pins,

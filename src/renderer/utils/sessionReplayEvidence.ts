@@ -1,6 +1,7 @@
 import type { Task, TaskOutputRef } from '@shared/contract/backgroundTask';
 import type { ScriptRunSnapshot } from '@shared/contract/scriptRun';
-import type { Translations } from '../i18n';
+import { languages, type Language, type Translations } from '../i18n';
+import { WORKFLOW_REPLAY_STATUS_LABELS } from '../i18n/sidebarUtilsCopy';
 import { backgroundTaskLabels } from './agentRoleLabel';
 
 type SessionReplayEvidenceType = 'replay' | 'trace';
@@ -57,19 +58,9 @@ function normalizePathOrUrl(ref: TaskOutputRef): { pathOrUrl?: string; actionKin
   return { pathOrUrl: uri, actionKind: 'copy' };
 }
 
-function workflowStatusLabel(status: ScriptRunSnapshot['status']): string {
-  switch (status) {
-    case 'running':
-      return '执行中';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '失败';
-    case 'cancelled':
-      return '已取消';
-    default:
-      return '待开始';
-  }
+function workflowStatusLabel(status: ScriptRunSnapshot['status'], language: Language): string {
+  const labels = WORKFLOW_REPLAY_STATUS_LABELS[language];
+  return labels[status] ?? labels.pending;
 }
 
 function pushEvidence(
@@ -87,13 +78,13 @@ function pushEvidence(
   map.set(evidence.sessionId, list);
 }
 
-function buildWorkflowReplayEvidence(snapshot: ScriptRunSnapshot): SessionReplayEvidence | null {
+function buildWorkflowReplayEvidence(snapshot: ScriptRunSnapshot, language: Language): SessionReplayEvidence | null {
   if (!snapshot.sessionId) {
     return null;
   }
 
   const goal = snapshot.goal?.trim();
-  const status = workflowStatusLabel(snapshot.status);
+  const status = workflowStatusLabel(snapshot.status, language);
   return {
     id: `workflow:${snapshot.runId}:replay`,
     sessionId: snapshot.sessionId,
@@ -140,11 +131,12 @@ export function buildSessionReplayEvidenceMap(
   workflowRuns: Record<string, ScriptRunSnapshot>,
   tasks: Task[],
   t: Translations,
+  language: Language = t === languages.en ? 'en' : 'zh',
 ): Map<string, SessionReplayEvidence[]> {
   const map = new Map<string, SessionReplayEvidence[]>();
 
   for (const snapshot of Object.values(workflowRuns)) {
-    const evidence = buildWorkflowReplayEvidence(snapshot);
+    const evidence = buildWorkflowReplayEvidence(snapshot, language);
     if (evidence) {
       pushEvidence(map, evidence);
     }
