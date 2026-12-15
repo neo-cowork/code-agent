@@ -61,6 +61,8 @@ export interface SeatbeltConfig {
    * 也不许改 Git / Neo 等会在沙盒外生效的设置。
    */
   confined?: boolean;
+  /** confined 下唯一的例外：整条命令只有 git clone / fetch / pull，要写 .git 和仓库自带的目录。 */
+  confinedRepositoryDownload?: boolean;
   /** Timeout in milliseconds */
   timeout?: number;
   /** Custom Seatbelt profile (overrides generated profile) */
@@ -206,7 +208,8 @@ export function generateProfile(config: SeatbeltConfig): string {
   }
 
   const writeRoots = new Set<string>();
-  writeRoots.add(realPath(process.env.TMPDIR || os.tmpdir() || '/tmp'));
+  const tempRoot = realPath(process.env.TMPDIR || os.tmpdir() || '/tmp');
+  writeRoots.add(tempRoot);
   if (config.workingDirectory && config.allowWorkingDirectoryWrite !== false) {
     writeRoots.add(realPath(config.workingDirectory));
   }
@@ -227,10 +230,13 @@ export function generateProfile(config: SeatbeltConfig): string {
     const form = entry.kind === 'directory' ? 'subpath' : 'literal';
     lines.push(`(deny file-write* (${form} "${escapeProfileString(resolved)}"))`);
   }
-  // 联网命令由用户点过允许，git clone / init 要写 .git；没问过的命令一律不许写。
-  if (config.confined && !config.allowNetwork) {
+  // 依赖包里自带的同名目录不会被当成项目设置执行，放过，否则装依赖会中途失败。
+  if (config.confined && !config.confinedRepositoryDownload) {
     for (const root of writeRoots) {
-      lines.push(`(deny file-write* (regex #"^${escapeProfileRegex(root)}/(.*/)?${CONFINED_READ_ONLY_NAMES}(/|$)"))`);
+      // 装 git 依赖会先克隆到临时目录；联网时临时目录不套这份名单，工作文件夹照套。
+      if (config.allowNetwork && root === tempRoot) continue;
+      const prefix = `^${escapeProfileRegex(root)}/`;
+      lines.push(`(deny file-write* (require-all (regex #"${prefix}(.*/)?${CONFINED_READ_ONLY_NAMES}(/|$)") (require-not (regex #"${prefix}(.*/)?(node_modules|site-packages)/"))))`);
     }
   }
   lines.push('');

@@ -352,6 +352,26 @@ suite('seatbelt wrapCommand 真实隔离', () => {
     expect(work.stdout).toContain('ok');
   }, 60_000);
 
+  it('confined + 联网：仍写不了会在沙盒外生效的位置；只有 git 下载能写 .git，依赖包里的同名目录不拦', async () => {
+    const dir = fs.mkdtempSync(path.join(projectDir, 'confined-net-'));
+    const go = async (command: string, confinedRepositoryDownload = false) => {
+      const wrapped = wrapCommandForSandbox(command, { workingDirectory: dir, readWriteRoots: [dir], allowNetwork: true, confined: true, confinedRepositoryDownload });
+      const result = await run(wrapped.command, dir);
+      wrapped.cleanup();
+      return result;
+    };
+    for (const command of ['mkdir .git', 'mkdir .husky', 'mkdir .code-agent', 'echo x > .npmrc']) expect((await go(command)).code, command).not.toBe(0);
+    expect((await go('mkdir -p node_modules/a/.husky')).code).toBe(0);
+    // 仓库里自带 .husky 也要能克隆下来
+    const source = fs.mkdtempSync(path.join(projectDir, 'confined-src-'));
+    const made = await run('git init -q && mkdir .husky && echo x > .husky/pre-commit && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm x', source);
+    expect(made.code, made.stderr).toBe(0);
+    const cloned = await go(`git clone -q '${source}' repo`, true);
+    expect(cloned.code, cloned.stderr).toBe(0);
+    expect(fs.existsSync(path.join(dir, 'repo/.husky/pre-commit'))).toBe(true);
+    expect(fs.readdirSync(dir).sort()).toEqual(['node_modules', 'repo']);
+  }, 60_000);
+
   it('省略 allowNetwork 时默认断网（锁死 fail-closed 默认，防回退 ?? true）', () => {
     const { command, cleanup } = wrapCommandForSandbox('echo default-net', {
       workingDirectory: projectDir,

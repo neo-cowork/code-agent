@@ -5,12 +5,21 @@ import { parseShellCommand, type ShellExecution } from './commandParse';
 
 const DELETES = new Set(['rm', 'rmdir', 'unlink', 'shred', 'trash', 'truncate', 'rimraf']);
 const SENDS = new Set(['sftp', 'ftp', 'nc', 'ncat', 'netcat', 'telnet', 'mail', 'sendmail']);
+// 从标准输入读脚本的 shell：管道或 heredoc 喂进来的就是命令，不是数据。
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'source', '.']);
 const ELEVATES = new Set(['sudo', 'su', 'doas', 'eval', 'exec', 'launchctl', 'crontab']);
 const UPLOAD_FLAG = /^(?:-[a-zA-Z]*[dFT].*|-X.*|--(?:data|form|json|upload-file|post-data|post-file|body-data|body-file|request|method).*)$/;
 // 内联脚本里看得见的删除；写在脚本文件里的看不见，由沙盒把范围限在工作文件夹内。
-const INLINE_DELETE = /\b(?:rmtree|os\.(?:remove|unlink|rmdir)|rmSync|rmdirSync|unlinkSync|fs\.(?:rm|unlink|rmdir)|send2trash)\b|\.unlink\(/;
+const INLINE_DELETE = /\b(?:rmtree|os\.(?:remove|unlink|rmdir)|rmSync|rmdirSync|unlinkSync|fs\.(?:rm|unlink|rmdir)|send2trash)\b|\.unlink\(|\b(?:system|popen|run|call|check_call|check_output|Popen|exec|execSync|spawn|spawnSync|execFile|execFileSync)\(\s*\[?\s*["'`](?:rm|rmdir|unlink)\b/;
 // 定界符带引号的 heredoc 正文是纯数据，shell 不展开：去掉正文再看命令本身。
-const QUOTED_HEREDOC = /^([^\n]*?)<<-?\s*(['"])(\w+)\2([^\n]*)\n[\s\S]*?\n\3[ \t]*(?=\n|$)/;
+const QUOTED_HEREDOC = /^([^\n]*?)<<-?\s*(['"])([\w.-]+)\2([^\n]*)\n[\s\S]*?\n\3[ \t]*(?=\n|$)/;
+
+// 会把本机文件或登录凭据带出去的 curl 参数：@文件、配置文件、cookie、证书、账号。
+const CURL_LOCAL_DATA = /^@|^-{1,2}[\w-]+=?@|^-[a-zA-Z]*[KnubE]|^--(?:config|netrc\S*|user|cookie|cert|key|url-query|unix-socket|abstract-unix-socket)(?:=|$)/;
+
+export function curlSendsLocalData(args: readonly string[]): boolean {
+  return args.some((arg) => CURL_LOCAL_DATA.test(arg));
+}
 
 /** curl / wget 的参数里有没有上传、提交或改请求方法（含 -sT、-XPOST 这类连写）。 */
 export function httpArgsSend(args: readonly string[]): boolean {
@@ -29,6 +38,8 @@ function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecuti
   const name = programName(program);
   if ([program, originalProgram, ...wrappers].map(programName)
     .some((word) => DELETES.has(word) || SENDS.has(word) || ELEVATES.has(word))) return true;
+  if (SHELLS.has(name) && (!args.some((arg) => !arg.startsWith('-')) || args.some((arg) => arg === '-s' || arg.startsWith('/dev/')))) return true;
+  if (name === 'curl' && curlSendsLocalData(args)) return true;
   if (name === 'curl' || name === 'wget') return httpArgsSend(args);
   // 本机之间的 rsync/scp 不算往外发。
   if (name === 'scp' || name === 'rsync') return args.some((arg) => /^[^/.-][^/]*:/.test(arg));
@@ -37,7 +48,7 @@ function onlyThisOnce({ program, originalProgram, args, wrappers }: ShellExecuti
     return args.some((arg) => ['push', 'clean', 'reset', 'restore', 'rm'].includes(arg))
       || (args.includes('checkout') && args.some((arg) => arg === '--' || arg === '.' || arg === '-f'));
   }
-  return args.includes('publish');
+  return args.some((arg) => /^(?:publish|deploy|upload)(?::|$)/.test(arg));
 }
 
 /** 拆不出执行段的命令也只管这一次。 */

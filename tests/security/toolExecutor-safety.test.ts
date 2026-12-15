@@ -157,7 +157,7 @@ describe('ToolExecutor safety integration', () => {
       });
       userExecutor.setAuditEnabled(false);
 
-      await userExecutor.execute('bash', { command: 'npm install lodash' }, execOptions);
+      await userExecutor.execute('bash', { command: 'docker build .' }, execOptions);
 
       expect(learnFromApproval).toHaveBeenCalledOnce();
     });
@@ -213,12 +213,12 @@ describe('ToolExecutor safety integration', () => {
 
     it('sandbox-only python3 script runs without asking', async () => {
       await executor.execute('bash', { command: 'python3 process_data.py' }, execOptions);
-      expect(permissionRequested).toBe(!isOsWriteFenceAvailable());
+      expect(permissionRequested).toBe(!(process.platform === 'darwin' && isOsWriteFenceAvailable()));
     });
 
     it('sandbox-only mkdir runs without asking', async () => {
       await executor.execute('bash', { command: 'mkdir -p new_dir' }, execOptions);
-      expect(permissionRequested).toBe(!isOsWriteFenceAvailable());
+      expect(permissionRequested).toBe(!(process.platform === 'darwin' && isOsWriteFenceAvailable()));
     });
   });
 

@@ -58,7 +58,7 @@ interface UnsandboxableException {
 // Heredoc bodies and quoted text are data: `python3 -c '… (open("a.csv"))'` is not the `open` command.
 // ponytail: a command hidden in quotes (`"$(docker ps)"`) is missed — it stays in the jail and fails there,
 // which is the strict side; move to commandParse if this ever bites.
-const HEREDOC_BODY = /<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
+const HEREDOC_BODY = /<<-?\s*(['"]?)([\w.-]+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
 const QUOTED_TEXT = /'[^']*'|"(?:\\.|[^"\\])*"/g;
 const COMMAND_TOKEN = (names: string[]): RegExp => new RegExp(
   `(?:^|[;&|(\\n])\\s*(?:sudo\\s+|command\\s+|env\\s+)?(?:${names

@@ -2377,7 +2377,11 @@ export class ToolExecutor {
       // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
       const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
         : isBashToolName(policyToolName)
-          ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation ? commandFolder(params.command, {
+          // 用户自己写的「先问我」（执行规则或文件规则）优先于任何免问。
+          ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation
+            && !hasRestrictiveFileRule(effectiveSessionId, effectiveRunId)
+            && !(typeof params.command === 'string' && matchEffectiveExecPolicy(params.command, effectiveSessionId, effectiveRunId) === 'prompt')
+            ? commandFolder(params.command, {
             workingDirectory: bashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionMode: sessionPermissionMode,
           }) : undefined
           : savesOutsideFolder ? saveFolder(params.file_path, this.executionCwd) : undefined;
@@ -2394,8 +2398,7 @@ export class ToolExecutor {
         browserSessionTarget: browserSessionGrant?.target,
         computerApp, folderGrant,
         sandboxOnlyCommand: isBashToolName(policyToolName) && typeof params.command === 'string'
-          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command })
-          && !hasRestrictiveFileRule(effectiveSessionId, effectiveRunId),
+          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command }),
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
@@ -2681,6 +2684,7 @@ export class ToolExecutor {
         && !wasRunScopedApproval
         && this.ledgerOrigin !== 'eval'
         && isBashToolName(policyToolName)
+        && !folderGrant // 已按文件夹记住，不再另学一条不限文件夹的前缀
         && params.command
       ) {
         try {

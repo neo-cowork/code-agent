@@ -26,7 +26,7 @@ import {
   type ParsedShellCommand,
   type SegmentTerminator,
 } from './commandParse';
-import { httpArgsSend } from './commandReach';
+import { curlSendsLocalData, httpArgsSend } from './commandReach';
 import {
   rmIsContainedInWorkspace,
   type RecursiveRmPathContext,
@@ -209,7 +209,7 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
   base64: (args) => !args.some(a => a === '-o' || a.startsWith('--output')),
 
   // curl: 只有 GET 到 stdout 是安全的；上传、提交、改请求方法、落盘（含连写）都不算
-  curl: (args) => !httpArgsSend(args)
+  curl: (args) => !httpArgsSend(args) && !curlSendsLocalData(args)
     && !args.some((a) => /^(?:-[a-zA-Z]*[oO].*|--(?:output|remote-name).*)$/.test(a)),
 
   // wget: 版本查询，或 -q -O - 管道模式安全

@@ -746,7 +746,7 @@ describe('approved rm production approval boundary', () => {
         const crossBatchCmd = `for p in ${files[0]} ~/${name}; do test -e "$p"; done`;
         await executor.execute('Bash', { command: crossBatchCmd }, { sessionId: batchSession });
         const reasons = getDecisionHistory().getAll().map((entry) => entry.reason);
-        expect(requestPermission).toHaveBeenCalledTimes(isOsWriteFenceAvailable() ? 0 : 1);
+        expect(requestPermission).toHaveBeenCalledTimes(process.platform === 'darwin' && isOsWriteFenceAvailable() ? 0 : 1);
         expect(reasons).not.toContain('approved-rm-verify-probe');
       } finally {
         getDefSpy.mockRestore();

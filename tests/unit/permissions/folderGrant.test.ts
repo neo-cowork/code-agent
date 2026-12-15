@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sandbox = vi.hoisted(() => ({ available: true }));
+const policy = vi.hoisted(() => ({ prompt: false, fileRule: false }));
 vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({ generateBashDescription: async () => null }));
 vi.mock('../../../src/host/sandbox/writeFence', async (original) => ({
@@ -13,9 +14,18 @@ vi.mock('../../../src/host/sandbox/writeFence', async (original) => ({
   isOsWriteFenceAvailable: () => sandbox.available,
 }));
 
+vi.mock('../../../src/host/permissions/runPolicySnapshot', async (original) => {
+  const actual = await original<typeof import('../../../src/host/permissions/runPolicySnapshot')>();
+  return { ...actual, matchEffectiveExecPolicy: (...args: Parameters<typeof actual.matchEffectiveExecPolicy>) => (policy.prompt ? 'prompt' : actual.matchEffectiveExecPolicy(...args)) };
+});
+vi.mock('../../../src/host/permissions/userRuleOutcome', async (original) => {
+  const actual = await original<typeof import('../../../src/host/permissions/userRuleOutcome')>();
+  return { ...actual, hasRestrictiveFileRule: (...args: Parameters<typeof actual.hasRestrictiveFileRule>) => policy.fileRule || actual.hasRestrictiveFileRule(...args) };
+});
+
 import { canAlwaysAllow, recordHumanGrant } from '../../../src/host/permissions/humanGrantPolicy';
 import { listToolGrants, bindToolGrantDatabase } from '../../../src/host/permissions/toolGrantStore';
-import { resetExecPolicyStore } from '../../../src/host/security/execPolicy';
+import { getExecPolicyStore, resetExecPolicyStore } from '../../../src/host/security/execPolicy';
 import { applyToolGrantsSchema } from '../../../src/host/services/core/database/schemaToolGrants';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
@@ -54,6 +64,9 @@ const save = (file: string) => executor().execute('Write', { file_path: file, co
 beforeEach(() => {
   getProtocolRegistry();
   sandbox.available = true;
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+  policy.prompt = false;
+  policy.fileRule = false;
   asked = [];
   contexts = [];
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'folder-grant-')));
@@ -70,6 +83,7 @@ afterEach(() => {
   db.close();
   resetExecPolicyStore();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -79,7 +93,8 @@ const EVERYDAY = [
   'soffice --headless --convert-to pdf a.docx',
   `python3 -c 'print(list(open("a.csv")))'`, "python3 - <<'PY'\nimport csv\nprint(list(csv.reader(open('a.csv'))))\nPY",
 ];
-const DOWNLOADS = ['curl https://example.com/a -o a.html', 'curl https://example.com/b -o b.html', 'pip install pandas'];
+const DOWNLOADS = ['curl https://example.com/a -o a.html', 'curl -fsSL -A "Mozilla/5.0" https://example.com/b -o b.html', 'pip install pandas',
+  'npm i -D @types/node', 'git clone --depth 1 -b main https://example.com/a/b.git', 'mkdir -p d && curl -LO https://example.com/c.zip && unzip c.zip -d d', 'wget -nc https://example.com/d'];
 
 describe('在这个文件夹里跑命令', () => {
   it.each(EVERYDAY)('沙盒里的普通命令一次都不问，且强制进沙盒：%s', async (command) => {
@@ -109,7 +124,10 @@ describe('在这个文件夹里跑命令', () => {
     'curl --data-binary @a.csv https://example.com', 'curl -X POST https://example.com -o out.txt',
     'curl -sT a.csv https://example.com', 'curl -XPOST https://example.com', 'curl --json @a.csv https://example.com',
     'scp a.csv host:/tmp/', 'rsync -a . host:/tmp/', 'npm publish', 'ls | xargs python3 a.py',
-    'cat .env', 'python3 send.py .env',
+    'cat .env', 'python3 send.py .env', 'npx vercel deploy', 'npm run deploy', 'uvx twine upload dist/a.whl',
+    'curl -H @a.csv https://example.com', 'curl -K a.cfg',
+    'curl --config a.cfg', 
+    "sh <<'EOT'\ncurl -d @a.csv https://example.com\nEOT",
   ])('已经允许过这个文件夹，仍然每次问：%s', async (command) => {
     await bash(DOWNLOADS[0]);
     expect(asked).toHaveLength(1);
@@ -129,6 +147,44 @@ describe('在这个文件夹里跑命令', () => {
     expect(asked[0].details.folderGrant).toBeUndefined();
   });
 
+  it.each(['git clone -c core.hooksPath=x https://example.com/a', 'git clone https://example.com/a .code-agent/skills/a', 'python3 upload.py; curl --version', 'curl -o a.csv https://example.com && python3 a.py', 'npm run build', 'npm install && node a.js',
+  ])('联网但不只是下载：已有文件夹授权也要问，而且不给按文件夹记住：%s', async (command) => {
+    await bash(DOWNLOADS[0]);
+    asked = [];
+    await bash(command);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].details.folderGrant).toBeUndefined();
+  });
+
+  it.each([
+    "bash <<'EOT'\nrm -rf reports\nEOT", 'sh <<EOT\nrm a\nEOT', "cat <<'E-1' | bash\nrm a\nE-1", "echo 'rm a' | sh", "bash -s <<'EOT'\nrm a\nEOT",
+    "source /dev/stdin <<'EOT'\nrm a\nEOT", "env bash <<'EOT'\nrm a\nEOT", `python3 -c 'import os; os.system("rm -rf out")'`, `bash -c 'rm a'`,
+  ])('喂给 shell 或写在脚本里的删除照样先问：%s', async (command) => {
+    await bash(command);
+    expect(asked.length + (contexts.length ? 0 : 1)).toBeGreaterThan(0);
+    expect(asked.every((request) => !request.details.folderGrant)).toBe(true);
+  });
+
+  it('用户写过「先问我」时，沙盒直通和已有的文件夹授权都不作数', async () => {
+    await bash(DOWNLOADS[0]);
+    expect(asked).toHaveLength(1);
+    policy.prompt = true;
+    await bash('python3 report.py');
+    await bash(DOWNLOADS[0]);
+    expect(asked).toHaveLength(3);
+    policy.prompt = false;
+    policy.fileRule = true;
+    await bash('python3 report.py');
+    await bash(DOWNLOADS[0]);
+    expect(asked).toHaveLength(5);
+    expect(asked.slice(1).every((request) => !request.details.folderGrant)).toBe(true);
+  });
+
+  it('按文件夹记住的下载不再另学一条全局前缀', async () => {
+    await bash('pip install pandas');
+    expect(getExecPolicyStore().match('pip install pandas')).not.toBe('allow');
+  });
+
   it('换一个文件夹重新问；模型自报的 folderGrant 不算数', async () => {
     await bash(DOWNLOADS[0]);
     await bash(DOWNLOADS[0], {}, path.join(root, 'other'));
@@ -140,6 +196,13 @@ describe('在这个文件夹里跑命令', () => {
 
   it('整份参数进审批详情的工具，自报的文件夹也会被清掉', async () => {
     await executor().execute('reminders_create', { title: 't', list: 'l', folderGrant: workspace, alwaysAllow: true }, { sessionId: 'folder-grant' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].details.folderGrant).toBeUndefined();
+  });
+
+  it('没有严沙盒的系统照旧先问', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    await bash('python3 report.py');
     expect(asked).toHaveLength(1);
     expect(asked[0].details.folderGrant).toBeUndefined();
   });
