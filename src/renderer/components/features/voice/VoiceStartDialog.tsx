@@ -21,7 +21,7 @@ import { BUTTON_PRIMARY_CLASS } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import ipcService from '../../../services/ipcService';
 import { createLogger } from '../../../utils/logger';
-import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from './voiceSettingsDerivation';
+import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '@shared/voiceSettingsDerivation';
 
 const logger = createLogger('VoiceStartDialog');
 

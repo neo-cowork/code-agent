@@ -14,7 +14,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceNode } from '../../../src/shared/contract/trace';
-import { RAW_TOOL_CALL_START, type RawToolCallStartEvent } from '../../fixtures/cuaRunningAppEvents';
+import { NOTES_TYPE_TEXT, RAW_TOOL_CALL_START, RAW_TYPE_TEXT_START, type RawToolCallStartEvent } from '../../fixtures/cuaRunningAppEvents';
 import { applyConversationStreamEvent } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import type { ConversationStreamEventActions } from '../../../src/renderer/hooks/agent/effects/streamEventTypes';
 import {
@@ -47,7 +47,7 @@ function liveCall(event: RawToolCallStartEvent): LiveCall {
  * 直播链路原样回放：新一轮开始 → host 落库的 assistant 消息（带这条调用）→ 引擎的
  * tool_call_start → 回复一直没到。返回投影出的那一步，与直播时喂给 ToolStepGroup 的同形。
  */
-function replay(event: RawToolCallStartEvent): { node: TraceNode; nodes: TraceNode[] } {
+function replay(event: RawToolCallStartEvent, success?: boolean): { node: TraceNode; nodes: TraceNode[] } {
   const call = liveCall(event);
   let current: Message[] = [USER_MESSAGE];
   const getMessages = () => current;
@@ -112,6 +112,14 @@ function replay(event: RawToolCallStartEvent): { node: TraceNode; nodes: TraceNo
   }, state, actions);
   applyToolExecutionEvent({ ...event, sessionId: SESSION }, deps);
 
+  if (success !== undefined) {
+    applyToolExecutionEvent({
+      type: 'tool_call_end',
+      sessionId: SESSION,
+      data: { toolCallId: call.id, success, output: success ? 'ok' : 'failed' },
+    }, deps);
+  }
+
   const { turns } = projectTurns(current, SESSION, true);
   const nodes = turns.flatMap((turn) => turn.nodes);
   const node = nodes.find((candidate) => candidate.toolCall?.id === call.id);
@@ -142,6 +150,48 @@ describe('cua-driver 运行行回放 host 原始 tool_call_start', () => {
     ['zh', '正在操作：备忘录', '运行中 · ', '正在操作电脑'],
     ['en', 'Operating: Notes', 'In progress · ', 'Controlling the computer'],
   ] as const)('界面语言 %s', (language, named, runningPrefix, generic) => {
+    it('type_text 运行时折叠组头和展开行都显示目标应用', () => {
+      const { node } = replay(RAW_TYPE_TEXT_START[language]);
+      const view = render(<ToolStepGroup nodes={[node]} {...goLive(language)} />);
+      expect(headText()).toBe(`${runningPrefix}${named}`);
+      view.unmount();
+
+      render(<ToolStepGroup nodes={[node]} {...goLive(language)} defaultExpanded />);
+      const text = rowText(NOTES_TYPE_TEXT.name);
+      expect(text).toContain(named);
+      process.stdout.write(`CUA_LIVE_ROW ${language} type_text ${text}\n`);
+    });
+
+    it('type_text ToolHeader pending 显示目标应用', () => {
+      goLive(language);
+      const { container } = render(<ToolHeader toolCall={liveCall(RAW_TYPE_TEXT_START[language])} status="pending" />);
+      expect(container.textContent).toContain(named);
+    });
+
+    it('type_text ToolHeader awaitingApproval 不显示运行句', () => {
+      goLive(language);
+      const { container } = render(<ToolHeader toolCall={liveCall(RAW_TYPE_TEXT_START[language])} status="pending" awaitingApproval />);
+      expect(container.textContent).not.toContain(named);
+    });
+
+    it.each([
+      ['completed', '操作了电脑', 'Controlled the computer'],
+      ['failed', '操作电脑未成功', 'Could not control the computer'],
+    ] as const)('type_text %s 使用通用结果文案，不显示运行句', (status, zh, en) => {
+      const event = RAW_TYPE_TEXT_START[language];
+      const success = status === 'completed';
+      const { node } = replay(event, success);
+      const expected = language === 'zh' ? zh : en;
+      render(<ToolStepGroup nodes={[node]} {...goLive(language)} defaultExpanded />);
+      const text = rowText(NOTES_TYPE_TEXT.name);
+      expect(text).toContain(expected);
+      expect(text).not.toContain(named);
+
+      const header = render(<ToolHeader toolCall={liveCall(event)} status={success ? 'success' : 'error'} />);
+      expect(header.container.textContent).toContain(expected);
+      expect(header.container.textContent).not.toContain(named);
+    });
+
     it('折叠行说出应用；展开后的步骤行、直播中间档同一句', () => {
       const { node } = replay(RAW_TOOL_CALL_START[language]);
       // 原始事件的调用 id 与投影出的那一步一一对应。
