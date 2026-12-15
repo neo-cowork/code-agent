@@ -1,0 +1,1021 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'events';
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import type { WebSocket as WsSocket } from 'ws';
+import { applyAppGrantsSchema } from '../../src/host/services/core/database/schemaAppGrants';
+import type { AgentEvent } from '../../src/shared/contract/agent';
+import type { VoiceEvent, VoiceTransport } from '../../src/shared/contract/voice';
+import type { JevAnswers, JevQuestionSpec } from '../../src/shared/constants/jevQuestions';
+import type { ToolDefinition } from '../../src/shared/contract';
+import type { ToolExecutionResult } from '../../src/host/tools/types';
+import type { BoundedBackgroundToolInput } from '../../src/host/task/boundedBackgroundTool';
+import type { RequestPermissionResult } from '../../src/host/tools/toolExecutor';
+import { runBoundedBackgroundTool, abortBoundedBackgroundTool } from '../../src/host/task/boundedBackgroundTool';
+
+type FakeTaskEvent = { type: string; sessionId: string; data: Record<string, unknown> };
+type Observer = (session: string, event: AgentEvent, taskId?: string) => void;
+
+const harness = vi.hoisted(() => ({
+  listeners: new Set<(event: FakeTaskEvent) => void>(),
+  observers: new Set<Observer>(),
+  spans: [] as Array<{ name: string; attributes: Record<string, unknown> }>,
+  logs: [] as Array<{ level: string; msg: string; data?: Record<string, unknown> }>,
+  toolCalls: [] as Array<{ toolName: string; params: Record<string, unknown>; startedAt: number; endedAt: number }>,
+  permissionRequests: [] as Array<{ tool: string; details?: Record<string, unknown>; requestId: string }>,
+  permissionBehavior: 'deny' as 'allow' | 'deny' | 'pending',
+  pendingPermissionResolvers: [] as Array<(result: RequestPermissionResult) => void>,
+  toolExecutionDelayMs: 80,
+  cuaLaunchRegistered: true,
+  legacyComputerRegistered: true,
+  browserActionRegistered: true,
+  jevRouteAvailable: true,
+  jevCalls: [] as Array<{ state: Record<string, unknown>; questions: Record<string, JevQuestionSpec> }>,
+  jevResponder: null as null | ((state: Record<string, unknown>, questions: Record<string, JevQuestionSpec>) => Promise<JevAnswers>),
+  speakerVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
+  startBackgroundTask: vi.fn(async (_id: string) => undefined),
+  backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<RequestPermissionResult>; getWorkingDirectory: () => string } }>(),
+  lastOnEvent: null as null | ((event: VoiceEvent) => void),
+  lastOnToolCall: null as null | Parameters<VoiceTransport['connect']>[0]['onToolCall'],
+  upstreamRespond: vi.fn(),
+  upstreamInjectItem: vi.fn(),
+  upstreamInjectWithAck: vi.fn(async (_text: string) => undefined),
+  upstreamInterrupt: vi.fn(() => null as string | null),
+  upstreamResponding: false,
+  permissionRequestSeq: 0,
+}));
+
+function makeToolDefinitions(): Record<string, ToolDefinition> {
+  const execute = (toolName: string) => async (params: Record<string, unknown>): Promise<ToolExecutionResult> => {
+    const startedAt = Date.now();
+    if (harness.toolExecutionDelayMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, harness.toolExecutionDelayMs));
+    }
+    const endedAt = Date.now();
+    harness.toolCalls.push({ toolName, params: { ...params }, startedAt, endedAt });
+    return { success: true, output: `Executed ${toolName}` };
+  };
+  const defs: Record<string, ToolDefinition> = {};
+  if (harness.cuaLaunchRegistered) {
+    defs['mcp__cua-driver__launch_app'] = {
+      name: 'mcp__cua-driver__launch_app',
+      description: 'Launch an application via cua-driver',
+      requiresPermission: true,
+      permissionLevel: 'write',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+      },
+      execute: execute('mcp__cua-driver__launch_app'),
+    };
+  }
+  if (harness.legacyComputerRegistered) {
+    defs['computer_use'] = {
+      name: 'computer_use',
+      description: 'Computer use tool',
+      requiresPermission: true,
+      permissionLevel: 'write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['open_application', 'click', 'type'] },
+          targetApp: { type: 'string' },
+        },
+        required: ['action'],
+      },
+      execute: execute('computer_use'),
+    };
+  }
+  if (harness.browserActionRegistered) {
+    defs['browser_action'] = {
+      name: 'browser_action',
+      description: 'Browser action tool',
+      requiresPermission: true,
+      permissionLevel: 'write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['navigate', 'click', 'type', 'fill_form'] },
+          url: { type: 'string' },
+          engine: { type: 'string' },
+        },
+        required: ['action'],
+      },
+      execute: execute('browser_action'),
+    };
+  }
+  defs['mcp__cua-driver__click'] = {
+    name: 'mcp__cua-driver__click',
+    description: 'CUA click',
+    requiresPermission: true,
+    permissionLevel: 'write',
+    inputSchema: { type: 'object', properties: { pid: { type: 'number' } } },
+    execute: execute('mcp__cua-driver__click'),
+  };
+  return defs;
+}
+
+vi.mock('../../src/host/tools/dispatch/toolResolver', () => ({
+  getToolResolver: () => ({
+    getDefinition: (name: string) => makeToolDefinitions()[name],
+    execute: async (name: string, params: Record<string, unknown>, context: unknown) => {
+      const def = makeToolDefinitions()[name];
+      if (!def) return { success: false, error: `Unknown tool: ${name}` };
+      return def.execute(params, context as never);
+    },
+  }),
+}));
+
+vi.mock('../../src/host/model/providers/typesafeProvider', () => ({
+  resolveJevRoute: () => (harness.jevRouteAvailable
+    ? { kind: 'official', endpoint: 'https://jev.test/decisions', model: 'jev-1.13.0', apiKey: 'test-key' }
+    : null),
+  probeJevKeySource: () => (harness.jevRouteAvailable ? 'official' : 'none'),
+  probeJevHostedEligible: () => false,
+  systemOne: async (state: Record<string, unknown>, questions: Record<string, JevQuestionSpec>) => {
+    if ('risk' in questions) {
+      return {
+        risk: { choice: 'reversible_write', confidence: 0.9 },
+        needs_human: { noul: 0.9 },
+        touches_secrets: { noul: 0.05 },
+        config_or_credential_access: { noul: 0.05 },
+      };
+    }
+    harness.jevCalls.push({ state, questions });
+    if (harness.jevResponder) return harness.jevResponder(state, questions);
+    if ('speech_kind' in questions) {
+      return { speech_kind: { choice: 'to_assistant', confidence: 0.95 } };
+    }
+    const candidates = (state.candidates ?? {}) as Record<string, { kind: string; label: string }>;
+    const entries = Object.entries(candidates);
+    if (entries.length !== 1) {
+      return {
+        early_first_step_kind: { choice: 'defer', confidence: 0.9 },
+        early_first_step_target: { choice: 'none', confidence: 0.9 },
+        early_first_step_confident: { noul: 0.1 },
+      };
+    }
+    const [key, candidate] = entries[0];
+    return {
+      early_first_step_kind: {
+        choice: candidate.kind === 'open_application' ? 'open_app' : 'navigate_url',
+        confidence: 0.94,
+      },
+      early_first_step_target: { choice: key, confidence: 0.95 },
+      early_first_step_confident: { noul: 0.93 },
+    };
+  },
+}));
+
+vi.mock('../../src/host/telemetry/telemetryService', () => ({
+  getTelemetryService: () => ({
+    startSpan: (name: string, _kind: string, attributes: Record<string, unknown>) => {
+      harness.spans.push({ name, attributes });
+      return { spanId: `span-${harness.spans.length}` };
+    },
+    endSpan: () => undefined,
+  }),
+}));
+
+vi.mock('../../src/host/services/infra/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => ({
+    info: (msg: string, data?: Record<string, unknown>) => { harness.logs.push({ level: 'info', msg, data }); },
+    warn: (msg: string, data?: Record<string, unknown>) => { harness.logs.push({ level: 'warn', msg, data }); },
+    error: (msg: string, data?: Record<string, unknown>) => { harness.logs.push({ level: 'error', msg, data }); },
+    debug: vi.fn(),
+  }),
+}));
+
+vi.mock('../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getApiKey: () => 'fake-dashscope-key',
+    getSettings: () => ({
+      voice: { live: {} },
+      permissions: { mode: 'default' },
+      browserWorkbench: { allowedHosts: [], blockedHosts: [] },
+    }),
+  }),
+}));
+
+vi.mock('../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({
+    getSession: async () => ({ workingDirectory: '/tmp/voice-early-test', messages: [] }),
+    getSessionMetadata: () => undefined,
+    addMessageToSession: vi.fn(async () => undefined),
+    patchSessionMetadata: vi.fn(async () => true),
+  }),
+}));
+
+vi.mock('../../src/host/services/roleAssets/roleAssetService', () => ({
+  buildRoleContextBlock: vi.fn(async () => '<role/>'),
+}));
+
+vi.mock('../../src/host/services/planning/taskStore', () => ({
+  getIncompleteTasks: () => [],
+}));
+
+vi.mock('../../src/host/session/completionSummaryService', () => ({
+  readLatestCompletionSummaryRecord: vi.fn(async () => null),
+}));
+
+vi.mock('../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyVoiceWorkSettled: vi.fn() },
+}));
+
+vi.mock('../../src/host/agent/agentRegistry', () => ({
+  resolveAgent: () => undefined,
+}));
+
+vi.mock('../../src/host/connectors', () => ({
+  getConnectorRegistry: () => ({ get: () => undefined }),
+}));
+
+vi.mock('../../src/host/services/voice/qwenOmniTransport', () => ({
+  qwenOmniTransport: {
+    connect: async (input: Parameters<VoiceTransport['connect']>[0]) => {
+      harness.lastOnEvent = input.onEvent;
+      harness.lastOnToolCall = input.onToolCall;
+      return {
+        kind: 'relay' as const,
+        provider: 'qwen-omni' as const,
+        sendAudio: vi.fn(),
+        commit: vi.fn(),
+        respond: harness.upstreamRespond,
+        interrupt: harness.upstreamInterrupt,
+        updateInstructions: vi.fn(),
+        injectItem: harness.upstreamInjectItem,
+        injectItemWithAck: harness.upstreamInjectWithAck,
+        isResponding: () => harness.upstreamResponding,
+        close: vi.fn(async () => undefined),
+      };
+    },
+  },
+}));
+
+vi.mock('../../src/host/services/voice/voiceprintService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceprintService')>();
+  return {
+    ...actual,
+    prepareVoiceprintForCall: () => ({
+      withholdContinuity: false,
+      activate: () => undefined,
+      initialState: () => ({
+        tracker: {
+          feedAudio: vi.fn(),
+          onSpeechStarted: vi.fn(),
+          onSpeechStopped: vi.fn(async () => undefined),
+          admitCandidate: vi.fn(),
+          verdictFor: (candidateId: string) => harness.speakerVerdicts.get(candidateId) ?? 'match',
+        },
+        ownerConfirmed: true,
+        heldContinuity: null,
+      }),
+    }),
+  };
+});
+
+vi.mock('../../src/host/services/voice/voiceCallHooks', () => ({
+  emitVoiceCallHook: vi.fn(),
+  markSessionHadLiveVoice: vi.fn(),
+}));
+
+vi.mock('../../src/host/services/voice/voiceUsageLedger', () => ({
+  addTokenUsage: (a: unknown) => a,
+  recordVoiceCall: vi.fn(async () => undefined),
+}));
+
+vi.mock('../../src/host/services/voice/voiceContextAssembler', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceContextAssembler')>();
+  return {
+    ...actual,
+    loadVoiceContinuity: vi.fn(async () => null),
+  };
+});
+
+vi.mock('../../src/host/services/voice/voiceMemoryContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceMemoryContext')>();
+  return {
+    ...actual,
+    loadVoiceMemoryContext: vi.fn(async () => null),
+  };
+});
+
+vi.mock('../../src/host/services/voice/voiceUserProfile', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceUserProfile')>();
+  return {
+    ...actual,
+    loadVoiceUserProfile: vi.fn(async () => ''),
+  };
+});
+
+vi.mock('../../src/host/services/voice/voiceVocabulary', () => ({
+  buildVocabularyBlock: () => '',
+}));
+
+function emitAgent(sessionId: string, event: AgentEvent, taskId?: string) {
+  for (const observer of harness.observers) observer(sessionId, event, taskId);
+}
+
+function emitTask(type: string, sessionId: string, data?: unknown) {
+  for (const listener of harness.listeners) {
+    listener({ type, sessionId, data: (data ?? {}) as Record<string, unknown> });
+  }
+}
+
+vi.mock('../../src/host/task', () => ({
+  getTaskManager: () => ({
+    on: (_event: string, listener: (event: FakeTaskEvent) => void) => harness.listeners.add(listener),
+    off: (_event: string, listener: (event: FakeTaskEvent) => void) => harness.listeners.delete(listener),
+    observeAgentEvents: (observer: Observer) => {
+      harness.observers.add(observer);
+      return () => harness.observers.delete(observer);
+    },
+    getSessionState: () => ({ status: 'idle' }),
+    startBackgroundTask: harness.startBackgroundTask,
+    cancelBackgroundTask: async (taskId: string) => {
+      const run = harness.backgroundRuns.get(taskId);
+      if (!run) return false;
+      abortBoundedBackgroundTool(taskId);
+      run.status = 'cancelling';
+      await run.orchestrator.cancel();
+      return true;
+    },
+    executeBoundedBackgroundTool: (input: BoundedBackgroundToolInput) =>
+      runBoundedBackgroundTool({
+        backgroundRuns: harness.backgroundRuns as never,
+        createOrchestrator: (sessionId, eventKey) => {
+          const pendingForRun: Array<(result: RequestPermissionResult) => void> = [];
+          return {
+            getWorkingDirectory: () => '/tmp/voice-early-test',
+            cancel: async () => {
+              while (pendingForRun.length > 0) {
+                const resolve = pendingForRun.shift();
+                resolve?.({ approved: false, denialSource: 'cancelled' });
+              }
+            },
+            requestInteractiveToolPermission: async (req: { tool: string; details?: Record<string, unknown> }) => {
+              const requestId = `perm-${++harness.permissionRequestSeq}`;
+              harness.permissionRequests.push({ tool: req.tool, details: req.details, requestId });
+              emitAgent(sessionId, {
+                type: 'permission_request',
+                data: {
+                  id: requestId,
+                  type: 'tool',
+                  tool: req.tool,
+                  description: req.tool,
+                  details: req.details ?? {},
+                } as never,
+              }, eventKey);
+              if (harness.permissionBehavior === 'allow') {
+                return { approved: true, approvalSource: 'user' };
+              }
+              if (harness.permissionBehavior === 'deny') {
+                return { approved: false, denialSource: 'user' };
+              }
+              return new Promise<RequestPermissionResult>((resolve) => {
+                pendingForRun.push(resolve);
+                harness.pendingPermissionResolvers.push(resolve);
+              });
+            },
+          } as never;
+        },
+        emitEvent: (type, sessionId, data) => emitTask(type, sessionId, data),
+        emitAgentEvent: async (sessionId, event, eventKey) => {
+          emitAgent(sessionId, event, eventKey);
+        },
+        release: (taskId) => {
+          harness.backgroundRuns.delete(taskId);
+        },
+      }, input),
+  }),
+}));
+
+const { attachVoiceClient, endActiveVoiceSession } = await import('../../src/host/services/voice/voiceSessionService');
+const { dispatchVoiceIntent, noteVoiceSpeechStopped } = await import('../../src/host/services/voice/voiceAgentCoordinator');
+const { assertAllowedBoundedEarlyToolCall } = await import('../../src/host/services/voice/voiceEarlyFirstStepPolicy');
+const { voiceEarlyFirstStepJudgeReady } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
+const { judgeVoiceInterruptWithJev, voiceInterruptJudgeReady } = await import('../../src/host/services/voice/voiceInterruptJev');
+const { bindAppGrantDatabase, mintAppGrantSession, mintAppGrantStanding, revokeAppSessionGrant, revokeAppGrant } = await import('../../src/host/permissions/appGrantStore');
+const { revokeTool24hGrant } = await import('../../src/host/permissions/toolGrantStore');
+
+const grantDb = new Database(':memory:');
+applyAppGrantsSchema(grantDb, { info: () => undefined, warn: () => undefined, debug: () => undefined, error: () => undefined } as never);
+bindAppGrantDatabase(grantDb, true);
+
+class FakeWs extends EventEmitter {
+  readyState = 1;
+  OPEN = 1;
+  sent: VoiceEvent[] = [];
+  send(data: string | Buffer) {
+    if (typeof data === 'string') {
+      this.sent.push(JSON.parse(data) as VoiceEvent);
+    }
+  }
+  close() {
+    this.readyState = 3;
+    this.emit('close');
+  }
+}
+
+const EPOCH = 1_800_000_000_000;
+const SESSION_ID = 'session-early-1';
+
+function firstActionSpans() {
+  return harness.spans.filter((s) => s.attributes['voice_work.phase'] === 'first_cua_action');
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe('Voice early first-step open (production path)', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(EPOCH);
+    delete process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP;
+    delete process.env.CODE_AGENT_JEV_VOICE_INTERRUPT;
+    harness.spans.length = 0;
+    harness.logs.length = 0;
+    harness.toolCalls.length = 0;
+    harness.permissionRequests.length = 0;
+    harness.pendingPermissionResolvers.length = 0;
+    harness.jevCalls.length = 0;
+    harness.jevResponder = null;
+    harness.jevRouteAvailable = true;
+    harness.permissionBehavior = 'deny';
+    harness.toolExecutionDelayMs = 80;
+    harness.cuaLaunchRegistered = true;
+    harness.legacyComputerRegistered = true;
+    harness.browserActionRegistered = true;
+    harness.speakerVerdicts.clear();
+    harness.backgroundRuns.clear();
+    harness.startBackgroundTask.mockClear();
+    harness.upstreamRespond.mockClear();
+    harness.upstreamInjectItem.mockClear();
+    harness.upstreamInjectWithAck.mockClear();
+    harness.upstreamInterrupt.mockClear();
+    harness.upstreamResponding = false;
+    harness.permissionRequestSeq = 0;
+    revokeAppSessionGrant(SESSION_ID, 'name:calculator');
+    revokeAppSessionGrant(SESSION_ID, 'name:notes');
+    revokeAppSessionGrant(SESSION_ID, 'name:calendar');
+    revokeAppGrant('name:calculator');
+    revokeAppGrant('name:notes');
+    revokeAppGrant('name:calendar');
+    revokeTool24hGrant('browser_action', null);
+  });
+
+  afterEach(async () => {
+    const ending = endActiveVoiceSession();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await ending;
+    revokeAppSessionGrant(SESSION_ID, 'name:calculator');
+    revokeAppSessionGrant(SESSION_ID, 'name:notes');
+    revokeAppSessionGrant(SESSION_ID, 'name:calendar');
+    revokeAppGrant('name:calculator');
+    revokeAppGrant('name:notes');
+    revokeAppGrant('name:calendar');
+    revokeTool24hGrant('browser_action', null);
+    delete process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP;
+    delete process.env.CODE_AGENT_JEV_VOICE_INTERRUPT;
+    vi.useRealTimers();
+  });
+
+  async function startCall() {
+    const ws = new FakeWs();
+    await attachVoiceClient(ws as unknown as WsSocket, SESSION_ID);
+    expect(harness.lastOnEvent).not.toBeNull();
+    return { ws, onEvent: harness.lastOnEvent!, onToolCall: harness.lastOnToolCall! };
+  }
+
+  it('opens a named app before speech end, buffers timing until matching speech stop, and emits negative latency once', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-app-1' });
+    vi.advanceTimersByTime(400);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-app-1', itemId: 'turn-app-1' });
+    await flushMicrotasks();
+
+    // Advance past the 80ms simulated launch duration while user is STILL speaking.
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(harness.toolCalls[0]).toMatchObject({
+      toolName: 'mcp__cua-driver__launch_app',
+      params: { name: 'Calculator' },
+    });
+    const stepStart = harness.toolCalls[0].startedAt;
+    const stepEnd = harness.toolCalls[0].endedAt;
+
+    // Separate Jev question used (NOT speech_kind).
+    expect(harness.jevCalls).toHaveLength(1);
+    expect(Object.keys(harness.jevCalls[0].questions).sort()).toEqual([
+      'early_first_step_confident',
+      'early_first_step_kind',
+      'early_first_step_target',
+    ]);
+
+    // Buffered before speech end: zero first_cua_action spans yet.
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // Speech ends AFTER open completed.
+    vi.advanceTimersByTime(720);
+    const speechStoppedAt = Date.now();
+    expect(stepStart).toBeLessThan(speechStoppedAt);
+    expect(stepEnd).toBeLessThan(speechStoppedAt);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-app-1', durationMs: 1200 });
+    await flushMicrotasks();
+
+    // Duplicate late speech stop must NOT emit a second record.
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-app-1', durationMs: 1200 });
+
+    const timed = firstActionSpans();
+    expect(timed).toHaveLength(1);
+    const attrs = timed[0].attributes;
+    expect(attrs['voice_work.turn_id']).toBe('turn-app-1');
+    expect(attrs['voice_work.speech_stopped_at']).toBe(speechStoppedAt);
+    expect(attrs['voice_work.first_cua_at']).toBe(stepStart);
+    expect(Number(attrs['voice_work.speech_to_first_action_ms'])).toBe(stepStart - speechStoppedAt);
+    expect(Number(attrs['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+    expect(Number(attrs['voice_work.speech_to_dispatch_ms'])).toBeLessThan(0);
+    expect(attrs['voice_work.act_ms']).toBe(stepEnd - stepStart);
+    expect(attrs['voice_work.first_action']).toBe('launch_app');
+
+    // Privacy: target app name never leaks into telemetry.
+    expect(JSON.stringify(attrs)).not.toContain('Calculator');
+    if (process.env.VOICE_EARLY_TRACE === '1') {
+      process.stdout.write(`TRACE_EARLY_APP=${JSON.stringify({ workItemId: attrs['voice_work.work_item_id'], turnId: attrs['voice_work.turn_id'], utteranceId: 'utt-app-1', toolName: harness.toolCalls[0].toolName, stepStart, stepEnd, speechStoppedAt, telemetry: attrs })}\n`);
+    }
+  });
+
+  it('opens an explicit web destination before speech end when completion finishes after speech end', async () => {
+    harness.permissionBehavior = 'allow';
+    harness.toolExecutionDelayMs = 600;
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-web-1' });
+    vi.advanceTimersByTime(300);
+    onEvent({
+      type: 'user.transcript',
+      text: 'Open https://docs.example.com/pricing and show me the plans',
+      done: false,
+      candidateId: 'utt-web-1',
+      itemId: 'turn-web-1',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    // Navigation started at EPOCH + 300; speech stops at EPOCH + 650 BEFORE navigation finishes (EPOCH + 900).
+    await vi.advanceTimersByTimeAsync(350);
+    const speechStoppedAt = Date.now();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-web-1', durationMs: 650 });
+    await flushMicrotasks();
+
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // Navigation completes at EPOCH + 900 (250ms after speech end).
+    await vi.advanceTimersByTimeAsync(250);
+    await flushMicrotasks();
+
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(harness.toolCalls[0]).toMatchObject({
+      toolName: 'browser_action',
+      params: { action: 'navigate', url: 'https://docs.example.com/pricing', engine: 'managed' },
+    });
+    const timed = firstActionSpans();
+    expect(timed).toHaveLength(1);
+    const attrs = timed[0].attributes;
+    expect(attrs['voice_work.turn_id']).toBe('turn-web-1');
+    expect(attrs['voice_work.first_action']).toBe('navigate');
+    expect(Number(attrs['voice_work.speech_to_first_action_ms'])).toBe(harness.toolCalls[0].startedAt - speechStoppedAt);
+    expect(Number(attrs['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+    expect(attrs['voice_work.act_ms']).toBe(600);
+    expect(JSON.stringify(attrs)).not.toContain('example.com');
+    if (process.env.VOICE_EARLY_TRACE === '1') {
+      process.stdout.write(`TRACE_EARLY_WEB=${JSON.stringify({ workItemId: attrs['voice_work.work_item_id'], turnId: attrs['voice_work.turn_id'], utteranceId: 'utt-web-1', toolName: harness.toolCalls[0].toolName, stepStart: harness.toolCalls[0].startedAt, stepEnd: harness.toolCalls[0].endedAt, speechStoppedAt, telemetry: attrs })}\n`);
+    }
+  });
+
+  it('preserves ordinary post-speech timing and never borrows speech end from another utterance', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    // Utterance A starts & completes early open, buffered waiting for utt-A's own speech stop.
+    onEvent({ type: 'speech.started', candidateId: 'utt-A' });
+    vi.advanceTimersByTime(200);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-A', itemId: 'turn-A' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // Utterance B stops speaking — MUST NOT flush utt-A's buffered clock!
+    vi.advanceTimersByTime(300);
+    const bSpeechStop = Date.now();
+    noteVoiceSpeechStopped(bSpeechStop, 'utt-B');
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // Now utt-A's own speech stop arrives -> flushes utt-A with utt-A's timestamp (NOT utt-B's).
+    vi.advanceTimersByTime(400);
+    const aSpeechStop = Date.now();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-A', durationMs: 980 });
+    await flushMicrotasks();
+    expect(firstActionSpans()).toHaveLength(1);
+    expect(firstActionSpans()[0].attributes['voice_work.speech_stopped_at']).toBe(aSpeechStop);
+    expect(Number(firstActionSpans()[0].attributes['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+
+    // Ordinary post-speech dispatch still records positive latency and observation timing.
+    vi.advanceTimersByTime(100);
+    const postSpeechStop = Date.now();
+    noteVoiceSpeechStopped(postSpeechStop, 'utt-post');
+    vi.advanceTimersByTime(25);
+    await dispatchVoiceIntent({ kind: 'delegate_task', title: 'Ordinary task', prompt: 'Do ordinary work', laneKey: 'desk', utteranceId: 'utt-post' });
+    const [[postWorkId]] = harness.startBackgroundTask.mock.calls;
+    vi.advanceTimersByTime(50);
+    emitAgent(SESSION_ID, { type: 'tool_call_start', data: { id: 'obs-1', name: 'mcp__cua-driver__screenshot', arguments: {} } }, postWorkId);
+    vi.advanceTimersByTime(40);
+    emitAgent(SESSION_ID, { type: 'tool_call_end', data: { toolCallId: 'obs-1', success: true, output: 'ok' } }, postWorkId);
+    vi.advanceTimersByTime(30);
+    emitAgent(SESSION_ID, { type: 'tool_call_start', data: { id: 'act-1', name: 'mcp__cua-driver__click', arguments: {} } }, postWorkId);
+    vi.advanceTimersByTime(12);
+    emitAgent(SESSION_ID, { type: 'tool_call_end', data: { toolCallId: 'act-1', success: true, output: 'ok' } }, postWorkId);
+
+    const postSpans = firstActionSpans().filter((s) => s.attributes['voice_work.work_item_id'] === postWorkId);
+    expect(postSpans).toHaveLength(1);
+    expect(postSpans[0].attributes).toMatchObject({
+      'voice_work.speech_stopped_at': postSpeechStop,
+      'voice_work.speech_to_dispatch_ms': 25,
+      'voice_work.speech_to_first_action_ms': 145,
+      'voice_work.observe_ms': 40,
+      'voice_work.think_ms': 105,
+      'voice_work.act_ms': 12,
+      'voice_work.first_action': 'click',
+    });
+    if (process.env.VOICE_EARLY_TRACE === '1') {
+      process.stdout.write(`TRACE_POST_SPEECH=${JSON.stringify({ workItemId: postWorkId, speechStoppedAt: postSpeechStop, telemetry: postSpans[0].attributes })}\n`);
+    }
+  });
+
+  it('executes zero early actions for ambiguous, unrelated, wrong-speaker, denied-app, bad-scheme, judge-unavailable/weak/malformed/timeout, and non-open requests', async () => {
+    harness.permissionBehavior = 'allow';
+    const { onEvent } = await startCall();
+
+    const cases: Array<{ id: string; text: string; setup?: () => void }> = [
+      { id: 'u-ambig', text: 'Open something for my notes' },
+      { id: 'u-multi', text: 'Open Calculator or Notes' },
+      { id: 'u-unrel', text: 'What is the weather in Tokyo today?' },
+      { id: 'u-nonopen', text: 'Click the submit button and type hello' },
+      {
+        id: 'u-speaker',
+        text: 'Open Calculator',
+        setup: () => { harness.speakerVerdicts.set('u-speaker', 'mismatch'); },
+      },
+      { id: 'u-denied-app', text: 'Open Terminal' },
+      { id: 'u-bad-scheme-js', text: 'Open javascript:alert(1)' },
+      { id: 'u-bad-scheme-file', text: 'Open file:///etc/passwd' },
+      {
+        id: 'u-no-judge',
+        text: 'Open Calculator',
+        setup: () => { harness.jevRouteAvailable = false; },
+      },
+      {
+        id: 'u-timeout',
+        text: 'Open Calculator',
+        setup: () => {
+          harness.jevRouteAvailable = true;
+          harness.jevResponder = async () => {
+            const err = new Error('timeout') as Error & { code: string };
+            err.code = 'TYPESAFE_TIMEOUT';
+            throw err;
+          };
+        },
+      },
+      {
+        id: 'u-malformed',
+        text: 'Open Calculator',
+        setup: () => {
+          harness.jevResponder = async () => ({ early_first_step_kind: { choice: 'open_app', confidence: Number.NaN } });
+        },
+      },
+      {
+        id: 'u-weak',
+        text: 'Open Calculator',
+        setup: () => {
+          harness.jevResponder = async () => ({
+            early_first_step_kind: { choice: 'open_app', confidence: 0.4 },
+            early_first_step_target: { choice: 'app_1', confidence: 0.9 },
+            early_first_step_confident: { noul: 0.5 },
+          });
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      harness.jevRouteAvailable = true;
+      harness.jevResponder = null;
+      testCase.setup?.();
+      onEvent({ type: 'speech.started', candidateId: testCase.id });
+      onEvent({ type: 'user.transcript', text: testCase.text, done: false, candidateId: testCase.id });
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushMicrotasks();
+    }
+
+    expect(harness.toolCalls).toHaveLength(0);
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // Executor-level action boundary rejects click, type, fill_form, and shell tools.
+    expect(assertAllowedBoundedEarlyToolCall('mcp__cua-driver__click', { pid: 123 }).ok).toBe(false);
+    expect(assertAllowedBoundedEarlyToolCall('mcp__cua-driver__type_text', { pid: 123, text: 'hi' }).ok).toBe(false);
+    expect(assertAllowedBoundedEarlyToolCall('computer_use', { action: 'click', targetApp: 'Calculator' }).ok).toBe(false);
+    expect(assertAllowedBoundedEarlyToolCall('browser_action', { action: 'fill_form', selector: '#f' }).ok).toBe(false);
+    expect(assertAllowedBoundedEarlyToolCall('browser_action', { action: 'click', selector: '#submit' }).ok).toBe(false);
+    expect(assertAllowedBoundedEarlyToolCall('Bash', { command: 'open -a Calculator' }).ok).toBe(false);
+  });
+
+  it('enforces real permission grants at the ToolExecutor boundary: denial/stale execute zero actions, pending approval is never treated as completed', async () => {
+    const { onEvent } = await startCall();
+
+    // 1. Denied approval: no grant, permission handler denies -> 0 tool executions, 0 timed spans.
+    harness.permissionBehavior = 'deny';
+    onEvent({ type: 'speech.started', candidateId: 'utt-deny' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-deny' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(1);
+    expect(harness.permissionRequests[0].tool).toBe('mcp__cua-driver__launch_app');
+    expect(harness.toolCalls).toHaveLength(0);
+    expect(firstActionSpans()).toHaveLength(0);
+
+    // 2. Stale/expired standing grant -> NOT honored, asks permission again, denies -> 0 tool executions.
+    mintAppGrantStanding({ name: 'Notes' }, EPOCH - 10_000, EPOCH - 1_000);
+    onEvent({ type: 'speech.started', candidateId: 'utt-stale-grant' });
+    onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId: 'utt-stale-grant' });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(2);
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // 3. Pending approval -> NOT interpreted as completed; final delegate sees waiting-for-approval.
+    harness.permissionBehavior = 'pending';
+    onEvent({ type: 'speech.started', candidateId: 'utt-pending' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-pending' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(3);
+    expect(harness.toolCalls).toHaveLength(0);
+
+    const delegateReply = await dispatchVoiceIntent({
+      kind: 'delegate_task',
+      title: 'Open Calendar',
+      prompt: 'Open Calendar',
+      utteranceId: 'utt-pending',
+    });
+    expect(delegateReply.toLowerCase()).toContain('waiting for approval');
+    expect(delegateReply.toLowerCase()).not.toContain('already open');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+
+    // Retracting while approval is pending cancels it and stays cancelled even if resolved later.
+    onEvent({ type: 'user.transcript', text: 'Open Calendar, actually, stop', done: false, candidateId: 'utt-pending' });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(0);
+  });
+
+  it('deduplicates repeated partials, retries, and matching final delegate so the open executes once', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent, onToolCall } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-dedup' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-dedup', itemId: 'turn-dedup' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+
+    // Repeated partial delta for same utterance
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, I want to check these figures', done: false, candidateId: 'utt-dedup', itemId: 'turn-dedup' });
+    await flushMicrotasks();
+
+    // Direct retry of same early intent
+    const retryResult = await dispatchVoiceIntent({
+      kind: 'early_first_step',
+      utteranceId: 'utt-dedup',
+      turnId: 'turn-dedup',
+      action: { kind: 'open_application', targetApp: 'Calculator' },
+      transcript: 'Open Calculator',
+    });
+    expect(retryResult).toBe('EARLY_FIRST_STEP_ALREADY_COMPLETED');
+
+    // Speech ends and matching final delegate_task arrives
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-dedup', durationMs: 500 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, I want to check these figures.', done: true, candidateId: 'utt-dedup', itemId: 'turn-dedup' });
+    const delegateOutput = await onToolCall({
+      callId: 'call-1',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Open Calculator',
+        short_name: '打开计算',
+        lane_key: 'calc',
+        submission_key: 'sub-1',
+        prompt: 'Open Calculator so the user can check these figures',
+      }),
+      origin: 'function_call',
+    });
+
+    expect(delegateOutput).toContain('Calculator is already open.');
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('leaves a completed open alone on retraction, acknowledges once in plain language, and takes no further move in that turn', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-retract' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-retract', itemId: 'turn-retract' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+
+    // User retracts mid-sentence: "Actually, stop"
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop', done: false, candidateId: 'utt-retract', itemId: 'turn-retract' });
+    await flushMicrotasks();
+
+    // Speech stops and final transcript arrives with the retraction.
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-retract', durationMs: 900 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop.', done: true, candidateId: 'utt-retract', itemId: 'turn-retract' });
+    await flushMicrotasks();
+
+    // Window left open (no close call, no second open).
+    expect(harness.toolCalls).toHaveLength(1);
+    // Spoken acknowledgment emitted ONCE with "I stopped there."
+    const stopInjections = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'));
+    expect(stopInjections).toHaveLength(1);
+    // No follow-on response or delegate in that turn.
+    expect(harness.upstreamRespond).not.toHaveBeenCalled();
+    const blockedDelegate = await dispatchVoiceIntent({
+      kind: 'delegate_task',
+      title: 'Follow-on work',
+      prompt: 'Check figures in Calculator',
+      utteranceId: 'utt-retract',
+    });
+    expect(blockedDelegate).toBe('I stopped there.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('ignores late judge completions after speech end and allows a second independent utterance to open the same target', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    // Late judge completion: Jev resolves AFTER speech.stopped for utt-late.
+    let resolveLateJudge!: (answers: JevAnswers) => void;
+    harness.jevResponder = () => new Promise<JevAnswers>((resolve) => { resolveLateJudge = resolve; });
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-late' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-late', itemId: 'turn-late' });
+    await flushMicrotasks();
+    expect(harness.jevCalls).toHaveLength(1);
+
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-late', durationMs: 500 });
+    resolveLateJudge({
+      early_first_step_kind: { choice: 'open_app', confidence: 0.96 },
+      early_first_step_target: { choice: 'app_1', confidence: 0.96 },
+      early_first_step_confident: { noul: 0.95 },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+
+    // Late judge result MUST be ignored (zero opens).
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // Second independent utterance opens Calculator cleanly!
+    harness.jevResponder = null;
+    onEvent({ type: 'speech.started', candidateId: 'utt-indep-1' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-indep-1', itemId: 'turn-indep-1' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-indep-1', durationMs: 600 });
+
+    // Third independent utterance can ALSO open Calculator again (not suppressed by utt-indep-1!).
+    onEvent({ type: 'speech.started', candidateId: 'utt-indep-2' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-indep-2', itemId: 'turn-indep-2' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-indep-2', durationMs: 600 });
+
+    expect(harness.toolCalls).toHaveLength(2);
+    expect(firstActionSpans()).toHaveLength(2);
+  });
+
+  it('toggles early first-step off independently via CODE_AGENT_VOICE_EARLY_FIRST_STEP=0 while keeping interruption judge active in both arms', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    // OFF arm: early first-step disabled, interruption judge stays ready and functional.
+    process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP = '0';
+    expect(voiceEarlyFirstStepJudgeReady()).toBe(false);
+    expect(voiceInterruptJudgeReady()).toBe(true);
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-off' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-off' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // Interruption judge still works identically with unchanged speech_kind question.
+    const interruptVerdictOff = await judgeVoiceInterruptWithJev({ text: 'Wait, stop', assistantSaying: 'Let me explain...' });
+    expect(interruptVerdictOff).toBe('to_assistant');
+    expect(Object.keys(harness.jevCalls.at(-1)!.questions)).toEqual(['speech_kind']);
+
+    // ON arm: early first-step enabled, interruption judge still active.
+    process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP = '1';
+    expect(voiceEarlyFirstStepJudgeReady()).toBe(true);
+    expect(voiceInterruptJudgeReady()).toBe(true);
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-on' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-on' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(harness.toolCalls).toHaveLength(1);
+    const interruptVerdictOn = await judgeVoiceInterruptWithJev({ text: 'Wait, stop', assistantSaying: 'Let me explain...' });
+    expect(interruptVerdictOn).toBe('to_assistant');
+  });
+
+  it('supports computer_use open_application fallback, follow-up retraction, and rejects non-open actions inside the bounded executor', async () => {
+    harness.cuaLaunchRegistered = false;
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-cu-1' });
+    vi.advanceTimersByTime(250);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-cu-1', itemId: 'turn-cu-1' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(470);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-cu-1', durationMs: 800 });
+    await flushMicrotasks();
+
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(harness.toolCalls[0]).toMatchObject({
+      toolName: 'computer_use',
+      params: { action: 'open_application', targetApp: 'Calculator' },
+    });
+    const timed = firstActionSpans();
+    expect(timed).toHaveLength(1);
+    expect(timed[0].attributes['voice_work.first_action']).toBe('open_application');
+    expect(Number(timed[0].attributes['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+
+    // Structured host log carries workItemId, turnId, actionStartedAt, actionEndedAt, speechStoppedAt, and negative latency.
+    const timedLog = harness.logs.find((entry) => entry.msg === 'voice first step timed');
+    expect(timedLog?.data).toMatchObject({
+      workItemId: timed[0].attributes['voice_work.work_item_id'],
+      utteranceId: 'utt-cu-1',
+      turnId: 'turn-cu-1',
+      firstAction: 'open_application',
+      actionStartedAt: harness.toolCalls[0].startedAt,
+      actionEndedAt: harness.toolCalls[0].endedAt,
+      speechStoppedAt: timed[0].attributes['voice_work.speech_stopped_at'],
+      speechToFirstActionMs: timed[0].attributes['voice_work.speech_to_first_action_ms'],
+    });
+
+    // Follow-up utterance "Actually, stop" leaves Calculator open and speaks "I stopped there." once.
+    onEvent({ type: 'speech.started', candidateId: 'utt-cu-stop' });
+    onEvent({ type: 'user.transcript', text: 'Actually, stop', done: true, candidateId: 'utt-cu-stop' });
+    await flushMicrotasks();
+    const stops = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'));
+    expect(stops).toHaveLength(1);
+
+    // Direct bounded executor boundary rejects click/type actions with zero tool executions.
+    const rejectedClick = await runBoundedBackgroundTool({
+      backgroundRuns: harness.backgroundRuns as never,
+      createOrchestrator: () => { throw new Error('must not reach orchestrator'); },
+      emitEvent: vi.fn(),
+      emitAgentEvent: vi.fn(async () => undefined),
+      release: vi.fn(),
+    }, {
+      taskId: 'bounded-reject-1',
+      sessionId: SESSION_ID,
+      toolName: 'mcp__cua-driver__click',
+      params: { pid: 1 },
+      validateToolCall: (t, p) => assertAllowedBoundedEarlyToolCall(t, p),
+    });
+    expect(rejectedClick.success).toBe(false);
+    expect(rejectedClick.metadata?.code).toBe('EARLY_FIRST_STEP_ACTION_NOT_PERMITTED');
+    expect(rejectedClick.metadata?.executionStarted).toBe(false);
+    expect(harness.toolCalls).toHaveLength(1);
+  });
+});
