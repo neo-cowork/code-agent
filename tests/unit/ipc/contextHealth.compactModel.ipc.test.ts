@@ -1,3 +1,8 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConfigService } from '../../../src/host/services/core/configService';
+import { app } from '../../../src/host/platform';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '../../../src/shared/contract';
 import type { ContextCompressionChannelState } from '../../../src/shared/contract/contextHealth';
@@ -11,12 +16,7 @@ const ipcMocks = vi.hoisted(() => {
   };
   const configService = {
     getSettings: vi.fn(() => state.settings),
-    updateSettings: vi.fn(async (updates: Partial<AppSettings>) => {
-      state.settings = {
-        ...state.settings,
-        ...updates,
-      };
-    }),
+    updateSettings: vi.fn<(updates: Partial<AppSettings>) => Promise<void>>(),
     getApiKey: vi.fn((provider: string) => state.apiKeys[provider]),
   };
   return {
@@ -71,6 +71,10 @@ vi.mock('../../../src/host/platform', () => ({
     setPath: vi.fn(),
     whenReady: vi.fn(() => Promise.resolve()),
   },
+}));
+
+vi.mock('../../../src/host/services/core/secureStorage', () => ({
+  getSecureStorage: () => ({ saveSettingsToKeychain: vi.fn() }),
 }));
 
 vi.mock('../../../src/host/services', () => ({
@@ -157,7 +161,18 @@ describe('contextHealth IPC live compact model state', () => {
     });
   });
 
-  it('reports same-provider fast, explicit choices, cleared choices, and unavailable state through IPC', async () => {
+  it('reports same-provider fast, explicit choices, cleared choices, and unavailable state through IPC', async ({ onTestFinished }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'compact-ipc-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    vi.mocked(app.getPath).mockReturnValueOnce(dir);
+    const service = new ConfigService();
+    // Resolve against the actual merged file, retaining isolated provider fixtures.
+    ipcMocks.configService.updateSettings.mockImplementation(async (updates) => {
+      await service.updateSettings(updates);
+      const saved = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')) as AppSettings;
+      ipcMocks.state.settings.contextCompression = saved.contextCompression;
+    });
+
     const get = ipcMocks.handlers.get('context:compression-config:get')!;
     const set = ipcMocks.handlers.get('context:compression-config:set')!;
 
@@ -184,6 +199,9 @@ describe('contextHealth IPC live compact model state', () => {
       configured: true,
     });
 
+    const unrelated = await set({}, { preserveRecentCount: 12 }) as ContextCompressionChannelState;
+    expect(unrelated.compactModel).toEqual(explicit.compactModel);
+
     // Clearing compactProvider/compactModel returns undefined config fields and resumes automatic resolution.
     const cleared = await set({}, { compactProvider: ' ', compactModel: '' }) as ContextCompressionChannelState;
     expect(cleared.config.compactProvider).toBeUndefined();
@@ -193,6 +211,11 @@ describe('contextHealth IPC live compact model state', () => {
       model: 'mimo-v2-flash',
       configured: true,
     });
+
+    const reread = await get({}) as ContextCompressionChannelState;
+    expect(reread.config).toEqual(cleared.config);
+    expect(reread.config.preserveRecentCount).toBe(12);
+    expect(reread.compactModel).toEqual(cleared.compactModel);
 
     // Without keys, compactModel is unavailable with no moonshot/kimi fallback fields.
     ipcMocks.state.apiKeys = {};

@@ -108,7 +108,12 @@ function getPersistedCompressionConfig(): ContextCompressionConfig {
   }
 }
 
-function toAppSettingsPatch(config: ContextCompressionConfig): Partial<AppSettings> {
+function toAppSettingsPatch(input: ContextCompressionConfigPatch): Partial<AppSettings> {
+  const config = normalizeCompressionConfig(input);
+  // ConfigService skips undefined during deep merge. Persist explicit blanks
+  // as empty strings, which both the reader and resolver treat as unset.
+  if (typeof input.compactProvider === 'string' && !config.compactProvider) config.compactProvider = '';
+  if (typeof input.compactModel === 'string' && !config.compactModel) config.compactModel = '';
   return { contextCompression: config };
 }
 
@@ -157,9 +162,8 @@ async function updateCompressionConfig(patch: ContextCompressionConfigPatch): Pr
   if (Object.prototype.hasOwnProperty.call(patch, 'triggerTokens') && patch.triggerTokensExplicit === undefined) {
     nextInput.triggerTokensExplicit = true;
   }
-  const nextConfig = normalizeCompressionConfig(nextInput);
-  await getConfigService().updateSettings(toAppSettingsPatch(nextConfig));
-  return getCompressionChannelState(nextConfig);
+  await getConfigService().updateSettings(toAppSettingsPatch(nextInput));
+  return getCompressionChannelState();
 }
 
 function emptyCompactResult(): CompactResult {
