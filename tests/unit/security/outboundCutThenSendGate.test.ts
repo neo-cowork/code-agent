@@ -85,13 +85,62 @@ function returnsCut(declaration: ts.Declaration): boolean {
   }
   if (!fn.body) return false;
 
+  // A cut stored in a local (or parameter) and then returned is still a cut.
+  // Nested functions stay invisible, matching the direct-return walk.
+  type Binding = { name: string; cut: boolean };
+  const scopes: Binding[][] = [[]];
+  for (const param of fn.parameters) {
+    if (ts.isIdentifier(param.name)) scopes[0].push({ name: param.name.text, cut: false });
+  }
+  const lookup = (name: string): Binding | undefined => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const scope = scopes[i];
+      for (let j = scope.length - 1; j >= 0; j--) {
+        if (scope[j].name === name) return scope[j];
+      }
+    }
+    return undefined;
+  };
   const containsCut = (node: ts.Node): boolean =>
     (ts.isCallExpression(node) && node.arguments.length === 2 && isSliceFromZero(node)) ||
-    (!ts.isFunctionLike(node) && !!ts.forEachChild(node, containsCut));
-  const hasCutReturn = (node: ts.Node): boolean => ts.isReturnStatement(node)
-    ? !!node.expression && containsCut(node.expression)
-    : !ts.isFunctionLike(node) && !!ts.forEachChild(node, hasCutReturn);
-  return ts.isBlock(fn.body) ? hasCutReturn(fn.body) : containsCut(fn.body);
+    (ts.isIdentifier(node) && lookup(node.text)?.cut === true) ||
+    (!ts.isFunctionLike(node) && ts.forEachChild(node, containsCut) === true);
+  if (!ts.isBlock(fn.body)) return containsCut(fn.body);
+
+  let found = false;
+  const walk = (node: ts.Node): void => {
+    if (found || ts.isFunctionLike(node)) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      scopes[scopes.length - 1].push({
+        name: node.name.text,
+        cut: !!node.initializer && containsCut(node.initializer),
+      });
+      return;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(node.left)) {
+      const binding = lookup(node.left.text);
+      if (binding && containsCut(node.right)) binding.cut = true;
+      walk(node.right);
+      return;
+    }
+    if (ts.isReturnStatement(node)) {
+      found = !!node.expression && containsCut(node.expression);
+      return;
+    }
+    const opensScope = node !== fn.body && (ts.isBlock(node) || ts.isForStatement(node)
+      || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isCatchClause(node)
+      || ts.isSwitchStatement(node));
+    if (opensScope) {
+      scopes.push([]);
+      ts.forEachChild(node, walk);
+      scopes.pop();
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(fn.body, walk);
+  return found;
 }
 
 function exportedCuts(file: string, text: string): Set<string> {
@@ -201,6 +250,73 @@ function hitsInFile(
     writes.set(symbol, previous);
   }
 
+  // A property path is the identifier root plus each `.name` / `["name"]` / `[0]` step.
+  // const aliases fold into that root, so a write through `view` is visible on
+  // `request` and a write to `state.inner.prompt` matches the same read.
+  // `.content` on an identifier stays in `writes`: a chat request can already
+  // hold the message when its content changes. Other fields match only the path read.
+  const literalElementName = (node: ts.ElementAccessExpression): string | undefined => {
+    const argument = node.argumentExpression;
+    return ts.isStringLiteral(argument) || ts.isNumericLiteral(argument) ? argument.text : undefined;
+  };
+  const propertyChain = (expr: ts.Expression): { root: ts.Expression; names: string[] } | undefined => {
+    const names: string[] = [];
+    let current = expr;
+    while (true) {
+      if (ts.isPropertyAccessExpression(current)) {
+        names.unshift(current.name.text);
+        current = current.expression;
+        continue;
+      }
+      if (ts.isElementAccessExpression(current)) {
+        const name = literalElementName(current);
+        if (name === undefined) break;
+        names.unshift(name);
+        current = current.expression;
+        continue;
+      }
+      break;
+    }
+    return names.length > 0 ? { root: current, names } : undefined;
+  };
+  const sameChain = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((name, index) => name === right[index]);
+  const resolveBinding = (
+    expr: ts.Expression,
+    names: string[],
+    seen = new Set<ts.Symbol>(),
+  ): { symbol: ts.Symbol; names: string[] } | undefined => {
+    if (!ts.isIdentifier(expr)) return undefined;
+    const symbol = checker.getSymbolAtLocation(expr);
+    if (!symbol || seen.has(symbol)) return undefined;
+    seen.add(symbol);
+    const declaration = symbol.valueDeclaration;
+    const initializer = declaration && ts.isVariableDeclaration(declaration)
+      && ts.isVariableDeclarationList(declaration.parent)
+      && (declaration.parent.flags & ts.NodeFlags.Const)
+      ? declaration.initializer : undefined;
+    if (initializer && ts.isIdentifier(initializer)) return resolveBinding(initializer, names, seen);
+    if (initializer) {
+      const chained = propertyChain(initializer);
+      if (chained) {
+        const resolved = resolveBinding(chained.root, [...chained.names, ...names], seen);
+        if (resolved) return resolved;
+      }
+    }
+    return { symbol, names };
+  };
+  const pathWrites = new Map<ts.Symbol, { names: string[]; assignment: ts.BinaryExpression }[]>();
+  for (const assignment of assignments) {
+    if (!ts.isPropertyAccessExpression(assignment.left) && !ts.isElementAccessExpression(assignment.left)) continue;
+    const chain = propertyChain(assignment.left);
+    if (!chain) continue;
+    const resolved = resolveBinding(chain.root, chain.names);
+    if (!resolved) continue;
+    const list = pathWrites.get(resolved.symbol) ?? [];
+    list.push({ names: resolved.names, assignment });
+    pathWrites.set(resolved.symbol, list);
+  }
+
   const cuts = new Map<ts.CallExpression, CutHit['kind']>();
   // Preserve the existing interpolation check, including prompt builders elsewhere in this file.
   const collectInterpolation = (node: ts.Node) => {
@@ -211,15 +327,35 @@ function hitsInFile(
 
   for (const call of outboundCalls) {
     const sendPosition = call.getStart(sourceFile);
-    const visited = new Set<ts.Node>();
-    const traceArgument = (node: ts.Node) => {
-      if (visited.has(node) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
-      visited.add(node);
+    const walked = new Set<ts.Node>();
+    const matched = new Set<ts.Node>();
+    const traceArgument = (node: ts.Node, matchPathWrites = true) => {
+      if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
+      if (matchPathWrites && !matched.has(node)
+        && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
+        matched.add(node);
+        const chain = propertyChain(node);
+        const resolved = chain && resolveBinding(chain.root, chain.names);
+        if (resolved) {
+          for (const write of pathWrites.get(resolved.symbol) ?? []) {
+            if (sameChain(write.names, resolved.names) && write.assignment.end <= node.pos) {
+              traceArgument(write.assignment.right);
+            }
+          }
+        }
+      }
+      if (walked.has(node)) return;
+      walked.add(node);
       if (ts.isCallExpression(node) && isCut(node) && !cuts.has(node)) {
         cuts.set(node, 'outboundArguments');
       }
-      if (ts.isPropertyAccessExpression(node)) {
-        traceArgument(node.expression);
+      const chainAccess = ts.isPropertyAccessExpression(node)
+        || (ts.isElementAccessExpression(node) && literalElementName(node) !== undefined);
+      if (chainAccess) {
+        // A method consumes its receiver (e.g. request.prompt.trim()).
+        // Ordinary field reads still match only the full property path.
+        const isMethod = ts.isCallExpression(node.parent) && node.parent.expression === node;
+        traceArgument(node.expression, isMethod);
         return;
       }
       const symbol = ts.isShorthandPropertyAssignment(node)
@@ -236,9 +372,9 @@ function hitsInFile(
           if (write.end <= cutoff) traceArgument(write.right);
         }
       }
-      ts.forEachChild(node, traceArgument);
+      ts.forEachChild(node, (child) => traceArgument(child));
     };
-    call.arguments.forEach(traceArgument);
+    call.arguments.forEach((argument) => traceArgument(argument));
   }
 
   const relative = path.relative(repoRoot, file).split(path.sep).join('/');
@@ -378,6 +514,113 @@ describe('outbound cut-then-send gate', () => {
     ]);
     expect(hitsInFile(file, sources.get(file)!, tasks, importResolver(name => sources.get(name)))).toEqual([
       { file: 'src/host/helperFixture.ts', line: 2, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('reports a helper that returns a cut stored in a local', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'function pass(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return text;',
+      '}',
+      'function assigned(text: string) {',
+      '  let cut = text;',
+      '  cut = text.substring(0, 15);',
+      '  return cut;',
+      '}',
+      'quickTask(clip(input));',
+      'quickTask(pass(input));',
+      'memoryTask(assigned(input));',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 14, kind: 'outboundArguments' },
+      { file: 'src/host/helperFixture.ts', line: 16, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a cut written to a property other than content', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const request = { prompt: "" };',
+      'request.prompt = clip(input);',
+      'const view = request;',
+      'quickTask(view.prompt);',
+      'const bag = { note: "" };',
+      'bag["note"] = input.substring(0, 12);',
+      'memoryTask(bag["note"]);',
+      'const early = request.title;',
+      'request.title = input.slice(0, 8);',
+      'quickTask(early);',
+      'request.note = clip(input);',
+      'quickTask(request.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 3, kind: 'outboundArguments' },
+      { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a cut through the receiver of a method call', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const request = { prompt: "", note: "" };',
+      'request.note = clip(input);',
+      'request.prompt = clip(input);',
+      'quickTask(request.prompt.trim());',
+      'request.prompt = clip(input);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 4, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('matches numeric property steps without mixing indices, fields or later writes', () => {
+    const source = [
+      'function clip(text: string) { return text.slice(0, 20); }',
+      'const items = [{ prompt: "", note: "" }, { prompt: "" }];',
+      'items[1].prompt = clip(input);',
+      'items[0].note = clip(input);',
+      'items[0].prompt = clip(input);',
+      'quickTask(items[0].prompt);',
+      'items[0].prompt = clip(input);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 5, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a nested property write of a local cut helper', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'const state = { inner: { prompt: "" } };',
+      'state.inner.prompt = clip(input);',
+      'quickTask(state.inner.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 6, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('traces a const-alias property write back to the original object', () => {
+    const source = [
+      'function clip(text: string) {',
+      '  const cut = text.slice(0, 20);',
+      '  return cut;',
+      '}',
+      'const request = { prompt: "" };',
+      'const view = request;',
+      'view.prompt = clip(input);',
+      'quickTask(request.prompt);',
+    ].join('\n');
+    expect(hitsInFile(file, source, tasks)).toEqual([
+      { file: 'src/host/helperFixture.ts', line: 7, kind: 'outboundArguments' },
     ]);
   });
 
