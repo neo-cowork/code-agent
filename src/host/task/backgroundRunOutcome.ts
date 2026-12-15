@@ -171,23 +171,26 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
-function hasDeclinedCommandBeforeExecution(messages: readonly Message[]): boolean {
-  const commands = new Set<string>();
+function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
+  const pending = new Set<string>();
+  let declined = false;
   for (const message of messages) {
     if (message.role === 'assistant') {
       for (const call of message.toolCalls ?? []) {
-        if (isBashToolName(call.name)) commands.add(call.id);
+        if (isBashToolName(call.name)) pending.add(call.id);
       }
     }
     for (const result of message.toolResults ?? []) {
+      if (!pending.delete(result.toolCallId)) continue;
       const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
-      if (commands.has(result.toolCallId) && !result.success && result.metadata?.executionStarted === false
-        && result.metadata.denialSource === 'user' && reason?.code === HostReasonCode.PermissionDeniedByUser) {
-        return true;
+      if (result.success || result.metadata?.executionStarted !== false
+        || result.metadata.denialSource !== 'user' || reason?.code !== HostReasonCode.PermissionDeniedByUser) {
+        return false;
       }
+      declined = true;
     }
   }
-  return false;
+  return declined && pending.size === 0;
 }
 
 /**
@@ -236,9 +239,8 @@ export function resolveBackgroundRunTerminal(input: {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
-    // The delivery verdict has already ruled out artifacts and successful writes.
-    // Scope this receipt to the command that never ran, regardless of the model's summary.
-    if (!sensitiveStepReport && hasDeclinedCommandBeforeExecution(messages)) {
+    // Even a failed command can create a file by redirection without producing an artifact.
+    if (!sensitiveStepReport && allCommandsDeclinedBeforeExecution(messages)) {
       return {
         type: 'task_cancelled',
         data: { detail: formatSessionTaskUserDenied(locale), conclusion: DECLINED_COMMAND_RECEIPT[locale] },
