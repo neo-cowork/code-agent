@@ -365,12 +365,19 @@ describe('live model catalog cache via handleDiscoverModels', () => {
         data: [
           { id: 'mimo-v2-tts' },
           { id: 'qwen-image' },
+          { id: 'qwen-image-max' },
+          { id: 'cogview-3-flash' },
+          { id: 'cogvideox-flash' },
+          { id: 'qwen3-asr-flash-realtime' },
           { id: 'text-embedding-v4' },
+          { id: 'bge-m3' },
+          { id: 'BAAI/bge-m3' },
           { id: 'whisper-1' },
           { id: 'bge-reranker-v2' },
           { id: 'speech-02' },
           { id: 'gpt-4o-audio-preview' },
           { id: 'mimo-v2.6-flash' },
+          { id: 'hy4' },
           { id: 'hy4-vl-unknown' },
         ],
       }),
@@ -390,12 +397,18 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     const ids = result.models.map((m) => m.id);
     expect(ids).not.toContain('mimo-v2-tts');
     expect(ids).not.toContain('qwen-image');
+    expect(ids).not.toContain('qwen-image-max');
+    expect(ids).not.toContain('cogview-3-flash');
+    expect(ids).not.toContain('cogvideox-flash');
+    expect(ids).not.toContain('qwen3-asr-flash-realtime');
     expect(ids).not.toContain('text-embedding-v4');
+    expect(ids).not.toContain('bge-m3');
+    expect(ids).not.toContain('BAAI/bge-m3');
     expect(ids).not.toContain('whisper-1');
     expect(ids).not.toContain('bge-reranker-v2');
     expect(ids).not.toContain('speech-02');
     expect(ids).not.toContain('gpt-4o-audio-preview');
-    expect(ids).toEqual(['mimo-v2.6-flash', 'hy4-vl-unknown']);
+    expect(ids).toEqual(['mimo-v2.6-flash', 'hy4', 'hy4-vl-unknown']);
 
     const catalogModel = result.models.find((m) => m.id === 'mimo-v2.6-flash');
     expect(catalogModel).toMatchObject({
@@ -407,6 +420,15 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(catalogModel?.label).not.toBe('mimo-v2.6-flash');
     expect(catalogModel?.capabilities).toEqual(expect.arrayContaining(['general', 'code', 'vision']));
 
+    const hy4Model = result.models.find((m) => m.id === 'hy4');
+    expect(hy4Model).toMatchObject({
+      id: 'hy4',
+      label: 'hy4',
+      capabilities: ['general'],
+      supportsVision: false,
+      pricing: null,
+    });
+
     const unknownModel = result.models.find((m) => m.id === 'hy4-vl-unknown');
     expect(unknownModel).toMatchObject({
       id: 'hy4-vl-unknown',
@@ -415,6 +437,96 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       supportsVision: false,
       pricing: null,
     });
+  });
+
+  it('isolates includeAllModels cache entries and trims whitespace baseUrl consistently', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({
+        data: [{ id: 'mimo-v2.6-flash' }, { id: 'hy4' }],
+      }),
+    );
+
+    const filtered = await handleDiscoverModels({
+      provider: 'xiaomi',
+      baseUrl: '  https://trim-scope.test/v1  ',
+      apiKey: 'sk-scope-key',
+      liveCatalog: true,
+    });
+    expect(filtered.source).toBe('live');
+    expect(filtered.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Same trimmed baseUrl hits cache
+    const filteredCached = await handleDiscoverModels({
+      provider: 'xiaomi',
+      baseUrl: 'https://trim-scope.test/v1',
+      apiKey: 'sk-scope-key',
+      liveCatalog: true,
+    });
+    expect(filteredCached.source).toBe('cache');
+    expect(filteredCached.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // includeAllModels: true must not reuse or overwrite the default filtered cache
+    const allModels = await handleDiscoverModels({
+      provider: 'xiaomi',
+      baseUrl: 'https://trim-scope.test/v1',
+      apiKey: 'sk-scope-key',
+      includeAllModels: true,
+      liveCatalog: true,
+    });
+    expect(allModels.source).toBe('live');
+    expect(allModels.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash', 'hy4']);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Default filtered cache stays intact
+    const filteredAgain = await handleDiscoverModels({
+      provider: 'xiaomi',
+      baseUrl: 'https://trim-scope.test/v1',
+      apiKey: 'sk-scope-key',
+      liveCatalog: true,
+    });
+    expect(filteredAgain.source).toBe('cache');
+    expect(filteredAgain.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an older overlapping failure from overwriting a newer successful list', async () => {
+    let resolveSlowFail!: (value: Response) => void;
+    const slowFailPromise = new Promise<Response>((resolve) => {
+      resolveSlowFail = resolve;
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => slowFailPromise)
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'mimo-v2.6-flash' }] }));
+
+    const basePayload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://overlap.test/v1',
+      apiKey: 'sk-overlap-key',
+      liveCatalog: true,
+    };
+
+    const slowReq = handleDiscoverModels(basePayload);
+    const fastSuccess = await handleDiscoverModels({ ...basePayload, forceRefresh: true });
+    expect(fastSuccess.success).toBe(true);
+    expect(fastSuccess.source).toBe('live');
+    expect(fastSuccess.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+
+    resolveSlowFail(new Response('bad gateway', { status: 502 }));
+    const slowResult = await slowReq;
+    expect(slowResult.success).toBe(true);
+    expect(slowResult.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+
+    // Next normal read must still hit the fresh cached success with no backoff hold
+    const after = await handleDiscoverModels(basePayload);
+    expect(after.success).toBe(true);
+    expect(after.source).toBe('cache');
+    expect(after.stale).toBeUndefined();
+    expect(after.models.map((m) => m.id)).toEqual(['mimo-v2.6-flash']);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('returns built-in catalog with zero fetches when no apiKey is resolvable', async () => {

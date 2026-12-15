@@ -132,7 +132,7 @@ function getDiscoveryUrl(
 ): { url: string; headers: Record<string, string> } | null {
   const normalizedProvider = normalizeProviderId(provider) ?? provider;
   const providerProtocol = protocol ?? (normalizedProvider === 'claude' ? 'claude' : 'openai');
-  const endpoint = baseUrl || getProviderEndpointForProtocol(provider, providerProtocol);
+  const endpoint = baseUrl?.trim() || getProviderEndpointForProtocol(provider, providerProtocol);
   if (!endpoint) return null;
 
   if (providerProtocol === 'claude') {

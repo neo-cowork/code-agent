@@ -21,14 +21,20 @@ import type {
   DiscoverModelsResult,
   DiscoveredProviderModel,
 } from '../ipc/provider.ipc';
+import { createLogger } from '../services/infra/logger';
 import { trimTrailingSlash, type TestConnectionResult } from './providerConnectionTest';
 import { PROVIDER_REGISTRY } from './providerRegistry';
+
+const logger = createLogger('LiveModelCatalog');
 
 const CACHE_FILE_NAME = 'live-model-catalog.json';
 const CACHE_SCHEMA_VERSION = 1;
 const MAX_BACKOFF_EXPONENT = 10;
 
-const NON_CHAT_MODEL_ID_PATTERN = /embed|embedding|rerank|tts|audio|whisper|speech/i;
+const NON_CHAT_MODEL_ID_PATTERN =
+  /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|(?:^|[/\s_-])(bge|asr|transcribe|transcription)(?:[/\s_.-]|$)/i;
+
+const inFlightRequests = new Map<string, Promise<DiscoverModelsResult>>();
 
 interface LiveCatalogCacheEntry {
   stamp: string;
@@ -77,13 +83,22 @@ function isValidCacheEntry(value: unknown): value is LiveCatalogCacheEntry {
   );
 }
 
-function readDiskStore(): LiveCatalogDiskStore {
+function isEnoent(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && (error as NodeJS.ErrnoException).code === 'ENOENT',
+  );
+}
+
+function readDiskStore(): { store: LiveCatalogDiskStore; ok: boolean } {
   const filePath = getCacheFilePath();
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { version: CACHE_SCHEMA_VERSION, entries: {} };
+      logger.warn('Ignoring malformed live model catalog cache file');
+      return { store: { version: CACHE_SCHEMA_VERSION, entries: {} }, ok: false };
     }
     const record = parsed as Record<string, unknown>;
     if (
@@ -92,7 +107,8 @@ function readDiskStore(): LiveCatalogDiskStore {
       || typeof record.entries !== 'object'
       || Array.isArray(record.entries)
     ) {
-      return { version: CACHE_SCHEMA_VERSION, entries: {} };
+      logger.warn('Ignoring unsupported live model catalog cache schema');
+      return { store: { version: CACHE_SCHEMA_VERSION, entries: {} }, ok: false };
     }
     const entries: Record<string, LiveCatalogCacheEntry> = {};
     for (const [key, value] of Object.entries(record.entries as Record<string, unknown>)) {
@@ -100,9 +116,15 @@ function readDiskStore(): LiveCatalogDiskStore {
         entries[key] = value;
       }
     }
-    return { version: CACHE_SCHEMA_VERSION, entries };
-  } catch {
-    return { version: CACHE_SCHEMA_VERSION, entries: {} };
+    return { store: { version: CACHE_SCHEMA_VERSION, entries }, ok: true };
+  } catch (error) {
+    if (!isEnoent(error)) {
+      logger.warn('Failed to read live model catalog cache', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { store: { version: CACHE_SCHEMA_VERSION, entries: {} }, ok: false };
+    }
+    return { store: { version: CACHE_SCHEMA_VERSION, entries: {} }, ok: true };
   }
 }
 
@@ -114,7 +136,10 @@ function writeDiskStore(store: LiveCatalogDiskStore): void {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, filePath);
-  } catch {
+  } catch (error) {
+    logger.warn('Failed to write live model catalog cache', {
+      error: error instanceof Error ? error.message : String(error),
+    });
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
@@ -123,21 +148,17 @@ function writeDiskStore(store: LiveCatalogDiskStore): void {
   }
 }
 
-function saveEntry(cacheKey: string, entry: LiveCatalogCacheEntry): void {
-  const latest = readDiskStore();
-  latest.entries[cacheKey] = entry;
-  writeDiskStore(latest);
-}
-
 function computeStamp(
   provider: string,
   baseUrl: string,
   protocol: ModelProviderProtocol,
   apiKey: string,
+  includeAllModels: boolean,
 ): string {
+  const scopeSuffix = includeAllModels ? '|all' : '';
   return crypto
     .createHash('sha256')
-    .update(`${provider}|${baseUrl}|${protocol}|${apiKey}`)
+    .update(`${provider}|${baseUrl}|${protocol}|${apiKey}${scopeSuffix}`)
     .digest('hex');
 }
 
@@ -170,11 +191,14 @@ function sanitizeError(
   };
 }
 
-function isNonChatModel(modelId: string, capabilities: ModelCapability[]): boolean {
+function isNonChatModel(modelId: string, capabilities?: ModelCapability[]): boolean {
   if (NON_CHAT_MODEL_ID_PATTERN.test(modelId)) {
     return true;
   }
-  return isPureGenerationModel(capabilities);
+  if (capabilities && isPureGenerationModel(capabilities)) {
+    return true;
+  }
+  return isPureGenerationModel(inferModelCapabilities(modelId));
 }
 
 function findCatalogModel(provider: string, modelId: string): ModelInfo | undefined {
@@ -198,8 +222,7 @@ function filterAndEnrichLiveModels(
 
   for (const model of models) {
     const catalogModel = findCatalogModel(provider, model.id);
-    const probeCapabilities = catalogModel ? catalogModel.capabilities : inferModelCapabilities(model.id);
-    if (isNonChatModel(model.id, probeCapabilities)) {
+    if (isNonChatModel(model.id, catalogModel?.capabilities)) {
       continue;
     }
 
@@ -288,6 +311,120 @@ function mergeModelUnion(
   return merged;
 }
 
+async function fetchAndUpdateLiveCatalog(
+  payload: DiscoverModelsPayload,
+  apiKey: string,
+  cacheKey: string,
+  stamp: string,
+  fetchOnce: () => Promise<DiscoverModelsResult>,
+): Promise<DiscoverModelsResult> {
+  const requestStartedAt = Date.now();
+  const liveResult = await fetchOnce();
+  const afterFetchNow = Date.now();
+
+  const { store: latestStore } = readDiskStore();
+  const rawLatest = latestStore.entries[cacheKey];
+  const latestEntry = rawLatest?.stamp === stamp ? rawLatest : undefined;
+
+  if (!liveResult.success) {
+    // Do not let a slower failing request clobber a newer successful list for this stamp
+    if (
+      latestEntry
+      && latestEntry.fetchedAt >= requestStartedAt
+      && latestEntry.models.length > 0
+    ) {
+      return {
+        success: true,
+        models: latestEntry.models,
+        latencyMs: liveResult.latencyMs,
+        source: 'cache',
+      };
+    }
+
+    const nextFailureCount = (latestEntry?.failureCount ?? 0) + 1;
+    const holdUntil = afterFetchNow + computeBackoffHoldMs(nextFailureCount);
+    const sanitizedError = sanitizeError(liveResult.error, apiKey);
+    const previousEntry = latestEntry && latestEntry.fetchedAt > 0 && latestEntry.models.length > 0
+      ? latestEntry
+      : undefined;
+
+    latestStore.entries[cacheKey] = {
+      stamp,
+      models: previousEntry ? previousEntry.models : [],
+      fetchedAt: previousEntry ? previousEntry.fetchedAt : 0,
+      failureCount: nextFailureCount,
+      holdUntil,
+      recheckAt: previousEntry ? previousEntry.recheckAt : 0,
+      ...(sanitizedError ? { lastError: sanitizedError } : {}),
+    };
+    writeDiskStore(latestStore);
+
+    if (previousEntry) {
+      return {
+        success: true,
+        models: previousEntry.models,
+        latencyMs: liveResult.latencyMs,
+        source: 'cache',
+        stale: true,
+        ...(sanitizedError ? { error: sanitizedError } : {}),
+      };
+    }
+
+    return {
+      success: false,
+      models: [],
+      latencyMs: liveResult.latencyMs,
+      source: 'live',
+      ...(sanitizedError ? { error: sanitizedError } : {}),
+    };
+  }
+
+  if (
+    latestEntry
+    && latestEntry.fetchedAt > afterFetchNow
+    && latestEntry.models.length > 0
+  ) {
+    return {
+      success: true,
+      models: latestEntry.models,
+      latencyMs: liveResult.latencyMs,
+      source: 'cache',
+    };
+  }
+
+  const liveModels = filterAndEnrichLiveModels(payload.provider, liveResult.models);
+  const existingModels = latestEntry && latestEntry.models.length > 0 ? latestEntry.models : undefined;
+  const isShorterListing =
+    existingModels !== undefined
+    && (liveModels.length === 0 || liveModels.length < existingModels.length);
+  const isAtOrAfterRecheck = Boolean(
+    latestEntry && latestEntry.recheckAt > 0 && afterFetchNow >= latestEntry.recheckAt,
+  );
+
+  const shouldHoldUnion = isShorterListing && !isAtOrAfterRecheck && existingModels !== undefined;
+  const finalModels = shouldHoldUnion ? mergeModelUnion(existingModels, liveModels) : liveModels;
+  const nextRecheckAt = shouldHoldUnion
+    ? afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS
+    : 0;
+
+  latestStore.entries[cacheKey] = {
+    stamp,
+    models: finalModels,
+    fetchedAt: afterFetchNow,
+    failureCount: 0,
+    holdUntil: 0,
+    recheckAt: nextRecheckAt,
+  };
+  writeDiskStore(latestStore);
+
+  return {
+    success: true,
+    models: finalModels,
+    latencyMs: liveResult.latencyMs,
+    source: 'live',
+  };
+}
+
 export async function discoverLiveModelCatalog(
   payload: DiscoverModelsPayload,
   apiKey: string,
@@ -312,11 +449,18 @@ export async function discoverLiveModelCatalog(
   }
 
   const effectiveBaseUrl = trimTrailingSlash(rawEndpoint);
-  const stamp = computeStamp(normalizedProvider, effectiveBaseUrl, effectiveProtocol, apiKey);
-  const cacheKey = normalizedProvider;
+  const includeAllModels = payload.includeAllModels === true;
+  const stamp = computeStamp(
+    normalizedProvider,
+    effectiveBaseUrl,
+    effectiveProtocol,
+    apiKey,
+    includeAllModels,
+  );
+  const cacheKey = includeAllModels ? `${normalizedProvider}:all` : normalizedProvider;
   const now = Date.now();
 
-  const store = readDiskStore();
+  const { store } = readDiskStore();
   const rawEntry = store.entries[cacheKey];
   const entry = rawEntry?.stamp === stamp ? rawEntry : undefined;
 
@@ -364,75 +508,29 @@ export async function discoverLiveModelCatalog(
     }
   }
 
-  const liveResult = await fetchOnce();
-  const afterFetchNow = Date.now();
-
-  if (!liveResult.success) {
-    const nextFailureCount = (entry?.failureCount ?? 0) + 1;
-    const holdUntil = afterFetchNow + computeBackoffHoldMs(nextFailureCount);
-    const sanitizedError = sanitizeError(liveResult.error, apiKey);
-    const previousEntry = entry && entry.fetchedAt > 0 && entry.models.length > 0
-      ? entry
-      : undefined;
-
-    saveEntry(cacheKey, {
-      stamp,
-      models: previousEntry ? previousEntry.models : [],
-      fetchedAt: previousEntry ? previousEntry.fetchedAt : 0,
-      failureCount: nextFailureCount,
-      holdUntil,
-      recheckAt: previousEntry ? previousEntry.recheckAt : 0,
-      ...(sanitizedError ? { lastError: sanitizedError } : {}),
-    });
-
-    if (previousEntry) {
-      return {
-        success: true,
-        models: previousEntry.models,
-        latencyMs: liveResult.latencyMs,
-        source: 'cache',
-        stale: true,
-        ...(sanitizedError ? { error: sanitizedError } : {}),
-      };
+  const flightKey = `${getCacheFilePath()}|${cacheKey}|${stamp}`;
+  if (!payload.forceRefresh) {
+    const existingFlight = inFlightRequests.get(flightKey);
+    if (existingFlight) {
+      return existingFlight;
     }
-
-    return {
-      success: false,
-      models: [],
-      latencyMs: liveResult.latencyMs,
-      source: 'live',
-      ...(sanitizedError ? { error: sanitizedError } : {}),
-    };
   }
 
-  const liveModels = filterAndEnrichLiveModels(payload.provider, liveResult.models);
-  const existingModels = entry && entry.models.length > 0 ? entry.models : undefined;
-  const isShorterListing =
-    existingModels !== undefined
-    && (liveModels.length === 0 || liveModels.length < existingModels.length);
-  const isAtOrAfterRecheck = Boolean(
-    entry && entry.recheckAt > 0 && afterFetchNow >= entry.recheckAt,
-  );
-
-  const shouldHoldUnion = isShorterListing && !isAtOrAfterRecheck && existingModels !== undefined;
-  const finalModels = shouldHoldUnion ? mergeModelUnion(existingModels, liveModels) : liveModels;
-  const nextRecheckAt = shouldHoldUnion
-    ? afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS
-    : 0;
-
-  saveEntry(cacheKey, {
+  const requestPromise = fetchAndUpdateLiveCatalog(
+    payload,
+    apiKey,
+    cacheKey,
     stamp,
-    models: finalModels,
-    fetchedAt: afterFetchNow,
-    failureCount: 0,
-    holdUntil: 0,
-    recheckAt: nextRecheckAt,
+    fetchOnce,
+  ).finally(() => {
+    if (inFlightRequests.get(flightKey) === requestPromise) {
+      inFlightRequests.delete(flightKey);
+    }
   });
 
-  return {
-    success: true,
-    models: finalModels,
-    latencyMs: liveResult.latencyMs,
-    source: 'live',
-  };
+  if (!payload.forceRefresh) {
+    inFlightRequests.set(flightKey, requestPromise);
+  }
+
+  return requestPromise;
 }
