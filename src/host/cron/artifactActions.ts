@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
@@ -7,6 +7,7 @@ import {
 } from '../../shared/artifactStandingRefresh';
 import type { ArtifactAction } from '../../shared/contract/deliverable';
 import type { CronJobDefinition } from '../../shared/contract/cron';
+import { portabilityDigest } from '../services/sessionFork/portability/canonical';
 import { getDatabase } from '../services/core/databaseService';
 import type { CronService } from './cronService';
 
@@ -24,10 +25,10 @@ const setup = z.object({
 // Bind proof to executable content, not volatile run counters or next-fire timestamps.
 function fingerprint(job: CronJobDefinition) {
   const refresh = getArtifactRefreshMetadata(job.metadata);
-  return createHash('sha256').update(JSON.stringify([
+  return portabilityDigest([
     job.id, job.createdAt, job.name, job.action, job.schedule, job.runsOn, job.resultChannel,
     job.actionMode, refresh?.path, refresh?.instruction, job.metadata?.handoffPrompt, job.metadata?.nextStage,
-  ])).digest('hex');
+  ]);
 }
 
 export function recordArtifactConfirmation(job: CronJobDefinition, kind: Kind) {
@@ -44,8 +45,7 @@ export async function saveArtifactRefresh(service: Service, payload: unknown) {
   if (current?.job.id !== jobId || (!current && !cadence)) throw new Error('ARTIFACT_REFRESH_CHANGED');
   const input = buildStandingRefreshJobInput({
     path: filePath, instruction, cadence: cadence ?? current!.refresh.cadence,
-  }, dirname(filePath));
-  if (language === 'zh') input.name = input.name.replace(/^Refresh /, '更新 ');
+  }, dirname(filePath), language);
   const { schedule: _schedule, scheduleType: _type, ...withoutSchedule } = input;
   const job = jobId
     ? await service.updateJob(jobId, cadence ? input : withoutSchedule)

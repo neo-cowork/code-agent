@@ -113,10 +113,11 @@ function buildStandingRefreshPrompt(ref: StandingRefreshRef, workingDirectory: s
 export function buildStandingRefreshJobInput(
   ref: StandingRefreshRef,
   workingDirectory: string,
+  language: 'zh' | 'en' = 'en',
 ): CreateCronJobDefinition {
   const preset = CADENCE_PRESETS[ref.cadence];
   return {
-    name: `Refresh ${fileNameOf(ref.path)}`,
+    name: language === 'zh' ? `更新 ${fileNameOf(ref.path)}` : `Refresh ${fileNameOf(ref.path)}`,
     scheduleType: preset.scheduleType,
     schedule: preset.schedule,
     action: {
