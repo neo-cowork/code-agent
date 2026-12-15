@@ -266,14 +266,16 @@ export function extractJevAssertions(
 export function evaluateJevAssertions(
   assertions: JevPageAssertion[],
   evidence: JevAssertionEvidence,
+  receipt?: ReturnType<JevFormReadbacks['verify']>,
 ): { allMet: boolean; results: Array<JevPageAssertion & { met: boolean }> } {
+  const observed = receipt ? { ...evidence, submitted: receipt.submitted } : evidence;
   const results = assertions.map((assertion) => ({
     ...assertion,
-    met: matchAssertion(assertion, evidence),
+    met: matchAssertion(assertion, observed),
   }));
   const goal = results.filter((result) => !result.precondition);
   return {
-    allMet: goal.length > 0 && goal.every((result) => result.met),
+    allMet: receipt?.valid !== false && goal.length > 0 && goal.every((result) => result.met),
     results,
   };
 }
@@ -333,14 +335,13 @@ export class JevFormReadbacks {
     this.pending.clear();
   }
 
-  evaluate(assertions: JevPageAssertion[], evidence: JevAssertionEvidence, visibleText: string) {
+  verify(visibleText: string) {
     const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const conflict = this.submitted.some(entry => contradictsReceipt(lines, entry));
-    const result = evaluateJevAssertions(assertions, {
-      ...evidence,
+    return {
+      valid: !conflict && !this.rejected,
       submitted: new Set(this.submitted.flatMap(entry => entry.checks)),
-    });
-    return { ...result, allMet: result.allMet && !conflict && !this.rejected };
+    };
   }
 
   get hasSubmissions(): boolean {
