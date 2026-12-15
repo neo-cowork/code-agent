@@ -69,10 +69,16 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       const bound = estimate(cell.ear, cell.seconds, cell.video, cell.executor);
       const before = ledger.totals.combined;
       const dir = join(out, ledger.reserve(cell.id, cell.seconds));
-      mkdirSync(dir, { mode: 0o700 });
       const log = (event: object) => appendFileSync(join(dir, 'events.jsonl'), encode({ at: Date.now(), ...event }) + '\n');
-      const pcm = cell.audio(dir);
-      if (!pcm.length || pcm.length % 2 || pcm.length / 32 >= cell.seconds * 1000) throw Error('invalid prompt PCM');
+      let pcm: Buffer;
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+        pcm = cell.audio(dir);
+        if (!pcm.length || pcm.length % 2 || pcm.length / 32 >= cell.seconds * 1000) throw Error('invalid prompt PCM');
+      } catch {
+        ledger.release();
+        throw Error('prompt preparation failed');
+      }
       const stop = new AbortController();
       const signal = stop.signal;
       const started = Date.now();
@@ -91,7 +97,8 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
           playedMs: cell.playedMs, probe: !!cell.probe, frame, ledger, bound: bound.realtime, log,
           execute: async (goal, captured, ready) => {
             log({ goal, captured, ready });
-            if (cell.executor) await execute({
+            if (cell.executor && frame) await execute({
+              latestFrame: frame, switchWindow: cell.id.split(':')[2] === 'switch',
               targetApp: cell.targetApp, keys, signal: AbortSignal.any([signal, work.signal]), ledger, steps: recorder.steps, port: deps.port, now: deps.now,
               permit: approval(policy, cell.targetApp, log), neo: o['neo-url'], ark: o['ark-url'], judge: o['judge-url'],
             }, cell.executor, goal, captured, ready);

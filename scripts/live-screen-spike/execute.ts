@@ -1,11 +1,13 @@
 import type { CuaDriverPort } from '../../src/host/mcp/cuaStateAdapter';
 import type { ComputerUseMutationV1, ComputerUseStateViewV1 } from '../../src/shared/contract/desktop';
 import { ark, type Ledger, type Executor } from './ledger';
-import type { Command } from './ear';
+import type { Command, Frame } from './ear';
 import type { Step } from './record';
 import { neo } from './neo';
 
 export interface Context {
+  latestFrame: () => Frame;
+  switchWindow: boolean;
   targetApp: string; signal: AbortSignal; ledger: Ledger; steps: Step[];
   keys: { judge?: string; ark?: string; neo?: string };
   neo?: string; judge?: string; ark?: string;

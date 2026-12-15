@@ -20,7 +20,20 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
   let failed = false;
   let acted = false;
   let elements: unknown[] = [];
-  let observationAt: number | undefined;
+  // Product SSE may omit AX elements. Collect read-only snapshots through
+  // a separate local Surface session, never blocking the permission stream.
+  let observer: Awaited<ReturnType<typeof import('./desktop').desktop>> | undefined;
+  let sampling = Promise.resolve();
+  function collect(target: unknown[]) {
+    sampling = sampling.then(async () => {
+      const { desktop } = await import('./desktop');
+      ctx.signal.throwIfAborted();
+      observer ??= await desktop(ctx, ctx.port, ctx.now);
+      const observation = await observer.observe();
+      if (!observation) throw Error('target not open');
+      target.push(...observation.state.elements);
+    }).catch(() => { failed = true; });
+  }
   let buffer = '';
   try {
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -49,8 +62,10 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
         } else if (event === 'tool_call_start' && data.name === 'computer_use') {
           const args = data.arguments ?? data.input ?? {};
           if (args.operation !== 'observe' && args.operation !== 'list_roots') {
+            if (!elements.length) collect(elements);
             calls.set(data.id, { start: at, action: args.mutation?.kind ?? goal.action,
-              target: args.mutation?.elementRef ?? args.mutation?.point ?? goal.target_description, elements, at: acted ? (observationAt ?? captured) : captured });
+              target: args.mutation?.elementRef ?? args.mutation?.point ?? goal.target_description, elements, at: acted ? ctx.latestFrame().at : captured });
+            elements = [];
           }
         } else if (event === 'tool_call_end') {
           const call = calls.get(data.toolCallId);
@@ -62,15 +77,18 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
             acted = true;
           }
           const state = data.metadata?.computerUseStateV1;
-          if (state?.elements) { elements = state.elements; observationAt = at; }
+          if (Array.isArray(state?.elements)) elements = state.elements;
         } else if (event === 'agent_complete') complete = true;
         else if (event === 'error' || event === 'agent_cancelled') failed = true;
       }
     }
+    await sampling;
     if (!complete || !acted || calls.size || failed) throw Error('Neo incomplete');
   } finally {
     if (!complete && sessionId && runId) {
       await post('/api/cancel', { runId, sessionId }, AbortSignal.timeout(2000)).catch(() => undefined);
     }
+    await sampling;
+    await observer?.close();
   }
 }

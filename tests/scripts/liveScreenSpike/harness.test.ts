@@ -25,7 +25,7 @@ const port: CuaDriverPort = {
   async call(name, args) {
     if (name === 'list_windows') return { success: true, structured: { windows: [{
       pid: 42, window_id: 7, app_name: 'Notes', title: 'Test', is_on_screen: true, on_current_space: true,
-    }] } };
+    }, { pid: 42, window_id: 8, app_name: 'Notes', title: 'Other window', is_on_screen: true, on_current_space: true }] } };
     if (name === 'get_window_state') return {
       success: true, structured: {
         snapshot_id: 'snapshot', screenshot_width: 200, screenshot_height: 100,
@@ -40,6 +40,7 @@ const port: CuaDriverPort = {
 let action = 'click';
 let target = 'Submit';
 let probability = 0.9;
+let compact = false;
 let stall = false;
 let coordinateOnly = false;
 let gui = 0;
@@ -56,13 +57,22 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     const emit = (type: string, data: object) => res.write('event: ' + type + '\r\ndata: ' + JSON.stringify({ sessionId: 's', ...data }) + '\r\n\r\n');
     emit('task_start', { runId: 'r' });
-    emit('tool_call_end', { metadata: { computerUseStateV1: { elements: [{ label: 'Submit' }] } } });
+    if (!compact) emit('tool_call_end', { metadata: { computerUseStateV1: { elements: [{ label: 'Submit' }] } } });
     emit('tool_call_start', { id: 't', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'click', elementRef: 'e1' } } });
     emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: { name: app } } });
     setTimeout(() => {
       emit('tool_call_end', { toolCallId: 't', success: true });
-      emit('agent_complete', {});
-      res.end();
+      if (!compact) {
+        emit('agent_complete', {});
+        res.end();
+        return;
+      }
+      setTimeout(() => {
+        emit('tool_call_start', { id: 't2', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'click', elementRef: 'e1' } } });
+        emit('tool_call_end', { toolCallId: 't2', success: true });
+        emit('agent_complete', {});
+        res.end();
+      }, 500);
     }, 35);
   } else if (req.url === '/api/agent/permission-response') {
     approvals.push(body);
@@ -154,6 +164,7 @@ beforeEach(() => {
   action = 'click';
   target = 'Submit';
   probability = 0.9;
+  compact = false;
   stall = false;
   coordinateOnly = false;
   app = 'Notes';
@@ -344,7 +355,7 @@ it('rejects embedded coordinates in both strings before executor requests', asyn
     expect(requests).toEqual([]);
     expect(events().match(/coordinate-bearing/g)).toHaveLength(5);
   }
-  target = 'Invoice 120 dated May 3';
+  target = 'Invoice 120 dated May 3 for $1,234';
   expect((await run([...one('qwen:neo:open:1'), ...allow]))[0].success).toBe(true);
 });
 
@@ -375,3 +386,31 @@ it('rejects edited call cost before a 0.801 CNY resume even with init', async ()
   expect(sessions.length).toBe(1);
   console.log('intact ledger 0.801 refused, funded resume connections', sessions.length);
 }, 90000);
+
+it('releases a reservation on PCM preparation failure before dialing', async () => {
+  const invalid = join(out, 'bad.json');
+  const rows = JSON.parse(readFileSync(tasks, 'utf8'));
+  rows[0].pcm = 'missing.pcm';
+  writeFileSync(invalid, JSON.stringify(rows));
+  const cell = ['--cell', 'seed:neo:open:1', '--init-ledger', '--cap-cny', '0.8', ...allow];
+  await expect(run([...cell, '--tasks', invalid])).rejects.toThrow();
+  expect(sessions).toHaveLength(0);
+  expect(journal().at(-1).kind).toBe('release');
+  expect((await run(cell))[0].success).toBe(true);
+});
+
+it('samples local AX and a fresh frame for a second action on compact Neo SSE', async () => {
+  compact = true;
+  const [result] = await run([...one('qwen:neo:open:1'), ...allow]);
+  console.log('compact SSE', JSON.stringify(result.steps));
+  expect(result.steps).toHaveLength(2);
+  for (const step of result.steps) expect(step.elements).toMatchObject([{ label: 'Submit' }]);
+  expect(result.steps[1].frameCapturedAt).toBeGreaterThan(result.steps[0].execEndAt);
+  expect(clicks).toHaveLength(0);
+}, 90000);
+
+it('targets the other window of the listed app for the switch task', async () => {
+  const [result] = await run([...one('qwen:seed-gui:switch:1'), ...allow]);
+  expect(result.success).toBe(true);
+  expect(clicks).toMatchObject([{ window_id: 8 }]);
+});

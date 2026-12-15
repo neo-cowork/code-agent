@@ -44,10 +44,15 @@ export async function desktop(ctx: Context, port?: CuaDriverPort, now?: () => nu
     }
     return { body: JSON.parse(result.output), image: result.meta?.imageBase64 };
   }
+  let alternateWindow: number | undefined;
   return {
     async observe() {
       const { body } = await invoke({ operation: 'list_roots', onScreenOnly: true });
-      const target = (body.roots as ComputerUseRootRefV1[]).find(r => r.appName === targetApp);
+      const windows = (body.roots as ComputerUseRootRefV1[]).filter(r => r.appName === targetApp);
+      // The switch task starts with two windows ordered front to back.
+      // Keep the chosen ID when input changes the stacking order.
+      if (ctx.switchWindow) alternateWindow ??= windows[1]?.windowId;
+      const target = ctx.switchWindow ? windows.find(r => r.windowId === alternateWindow) : windows[0];
       if (!target) return;
       const result = await invoke({ operation: 'observe', target, includeScreenshot: true });
       return { state: result.body.state as ComputerUseStateViewV1, image: result.image, at: Date.now() };

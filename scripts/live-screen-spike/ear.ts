@@ -21,7 +21,8 @@ function descriptive(value: unknown) {
   const axis = /(?:^|[^a-z])[xy](?:\s*[:=]|\s*[-+]?\d)/;
   const pair = /\d(?:\.\d+)?\s*(?:[,;×]|\s+x\s+)\s*[-+]?\d/;
   const point = /<point>|(?:\b(?:at|click|point|coordinates?|pixels?)\b|坐标|点击|[([]|^)\s*[:=]?\s*[-+]?\d+(?:\.\d+)?\s+[-+]?\d/;
-  return !axis.test(text) && !pair.test(text) && !point.test(text);
+  const withoutAmounts = text.replace(/[$€¥£]\s*\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g, 'amount');
+  return !axis.test(text) && !pair.test(withoutAmounts) && !point.test(text);
 }
 
 function dispatch(raw: string): Command | undefined {

@@ -17,9 +17,15 @@ function speech(task: Task, path: string, dir: string) {
   const file = resolve(dir, 'prompt.wav');
   execFileSync('/usr/bin/say', ['-o', file, '--file-format=WAVE', '--data-format=LEI16@16000', '--', task.text]);
   const wav = readFileSync(file);
-  const offset = wav.indexOf('data');
-  if (offset < 0) throw Error('invalid prompt');
-  return wav.subarray(offset + 8, offset + 8 + wav.readUInt32LE(offset + 4));
+  if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') throw Error('invalid prompt');
+  for (let offset = 12; offset + 8 <= wav.length;) {
+    const size = wav.readUInt32LE(offset + 4);
+    const end = offset + 8 + size;
+    if (end > wav.length) break;
+    if (wav.toString('ascii', offset, offset + 4) === 'data') return wav.subarray(offset + 8, end);
+    offset = end + size % 2;
+  }
+  throw Error('missing audio data');
 }
 
 export function plan(o: {
