@@ -124,6 +124,19 @@ describe('scheduled task confirmation', () => {
     mocks.createJob.mockResolvedValue(createdJob);
   });
 
+  it('passes the tracking choice through the confirmed agent action', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('每天查看邮件'); });
+    const pending = result.current.pendingScheduleDraft!;
+    render(<ScheduleConfirmCard draft={pending} confirming={false} onConfirm={vi.fn()}
+      onDismiss={vi.fn()} onDraftChange={result.current.storePendingScheduleDraft} />);
+    const toggle = screen.getByRole('switch', { name: /记住上次看到哪|Remember what I saw last time/ });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    expect(mocks.createJob.mock.calls[0][0].action.context).toEqual({ sourceSessionId: 'session-1', trackChanges: true });
+  });
+
   it('does not create a job until the confirmation action is called', async () => {
     const { result } = renderHook(() => useScheduleSubmitHarness());
 
