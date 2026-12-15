@@ -137,8 +137,16 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           }
         };
         const onResponse = (response: Response) => {
-          if (response.status() >= 400 && response.request().isNavigationRequest()
-            && response.frame() === page?.mainFrame()) navigationStatus = response.status();
+          if (response.status() >= 400 && response.request().isNavigationRequest()) {
+            let isMainFrame: boolean;
+            try {
+              isMainFrame = response.frame() === page?.mainFrame();
+            } catch {
+              // Fail closed when Playwright cannot attribute an error navigation response to a frame.
+              isMainFrame = true;
+            }
+            if (isMainFrame) navigationStatus = response.status();
+          }
           if (!submission) return;
           const disposition = response.headers()['content-disposition'] ?? '';
           if (![204, 205].includes(response.status()) && !/^attachment\b/i.test(disposition)) return;

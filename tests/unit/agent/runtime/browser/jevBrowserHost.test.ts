@@ -146,6 +146,33 @@ describe('createManagedJevBrowserHost', () => {
     expect(listeners.size).toBe(0);
   });
 
+  it('fails closed when a 500 navigation response throws from response.frame()', async () => {
+    const frame = {};
+    const listeners = new Map<string, (event: unknown) => void>();
+    const page = {
+      url: () => 'http://127.0.0.1/page',
+      mainFrame: () => frame,
+      on: (name: string, callback: (event: unknown) => void) => listeners.set(name, callback),
+      off: (name: string) => listeners.delete(name),
+      waitForLoadState: vi.fn(),
+    };
+    const service = makeTracedService({
+      clickTargetRef: async () => {
+        listeners.get('response')?.({
+          status: () => 500,
+          frame: () => { throw new Error('Target closed'); },
+          request: () => ({ isNavigationRequest: () => true }),
+        });
+        listeners.get('framenavigated')?.(frame);
+        return targetRef();
+      },
+    });
+    service.getActiveTab = vi.fn(() => ({ id: 'tab', url: page.url(), title: 'Thanks!', page }));
+    const host = createManagedJevBrowserHost(service as unknown as BrowserService);
+    await expect(host.clickTargetRef(targetRef())).rejects.toThrow('navigation_http_error');
+    expect(listeners.size).toBe(0);
+  });
+
   it('clickTargetRef awaits domcontentloaded when mainFrame navigates and fails closed on load timeout', async () => {
     const mainFrame = { id: 'main' };
     const listeners = new Set<(frame: unknown) => void>();
