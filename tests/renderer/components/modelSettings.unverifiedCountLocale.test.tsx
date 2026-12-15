@@ -54,29 +54,29 @@ describe('ModelSettings unverified model count follows the language pack', () =>
     const { list, details, summary } = await expandDeepSeekUnverifiedGroup('en');
 
     // 原文比对：括号来自 en 语言包模板，不是组件里拼的
-    expect(summary.textContent).toBe('Advanced: unverified models (2)');
-    expect(summary.textContent).toBe(interpolate(en.settings.model.models.unverifiedGroup, { count: 2 }));
+    expect(summary.textContent).toBe('Advanced: unverified models (1)');
+    expect(summary.textContent).toBe(interpolate(en.settings.model.models.unverifiedGroup, { count: 1 }));
     expect(summary.textContent).not.toMatch(/[（）]/);
 
-    // 分区走真数据：DeepSeek 5 个内置模型 = 3 个已验证 + 2 个未验证
+    // 分区走真数据：DeepSeek 2 个内置模型 = 1 个已验证 + 1 个未验证
     const switchName = en.settings.model.models.selectableAriaLabel;
     const inGroup = within(details).getAllByRole('switch', { name: switchName });
     const inList = within(list).getAllByRole('switch', { name: switchName });
-    expect(inGroup).toHaveLength(2);
-    expect(inList.length - inGroup.length).toBe(3);
+    expect(inGroup).toHaveLength(1);
+    expect(inList.length - inGroup.length).toBe(1);
   });
 
   it('keeps fullwidth parentheses for the Chinese unverified model count', async () => {
     const { list, details, summary } = await expandDeepSeekUnverifiedGroup('zh');
 
     // 原有文案与全角括号逐字保留
-    expect(summary.textContent).toBe('高级：未验证的模型（2）');
-    expect(summary.textContent).toBe(interpolate(zh.settings.model.models.unverifiedGroup, { count: 2 }));
+    expect(summary.textContent).toBe('高级：未验证的模型（1）');
+    expect(summary.textContent).toBe(interpolate(zh.settings.model.models.unverifiedGroup, { count: 1 }));
 
     const switchName = zh.settings.model.models.selectableAriaLabel;
     const inGroup = within(details).getAllByRole('switch', { name: switchName });
     const inList = within(list).getAllByRole('switch', { name: switchName });
-    expect(inGroup).toHaveLength(2);
-    expect(inList.length - inGroup.length).toBe(3);
+    expect(inGroup).toHaveLength(1);
+    expect(inList.length - inGroup.length).toBe(1);
   });
 });
