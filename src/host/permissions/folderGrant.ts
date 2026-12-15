@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { resolveOsSandboxDecision, type OsSandboxPermissionMode } from '../sandbox/osSandboxPolicy';
 import { isForbiddenWriteNameUnderRoot } from '../sandbox/sensitivePaths';
-import { containWriteFenceWorkspaceRoot, isOsWriteFenceAvailable } from '../sandbox/writeFence';
+import { containWriteFenceWorkspaceRoot, isGuardedProjectWrite, isOsWriteFenceAvailable } from '../sandbox/writeFence';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
 import { parseShellCommand } from '../security/commandParse';
@@ -12,7 +12,7 @@ import { allowOnlyOnce, programName, withoutHeredocBody } from '../security/comm
 import { classifyCommand, splitCompoundCommand, validateCommand } from '../security/commandSafety';
 
 // 用登录凭据操作远端的命令行：沙盒管不到远端后果，不并进文件夹授权（仍可按命令前缀记住）。
-const REMOTE_CLIS = new Set(['ssh', 'gh', 'glab', 'aws', 'gcloud', 'az', 'kubectl', 'vercel', 'wrangler', 'netlify', 'kill', 'killall', 'pkill']);
+const REMOTE_CLIS = new Set(['ssh', 'lark-cli', 'tmeet', 'gh', 'glab', 'aws', 'gcloud', 'az', 'kubectl', 'vercel', 'wrangler', 'netlify', 'kill', 'killall', 'pkill']);
 
 /** 这条命令的影响出不了工作文件夹（删除、外发、高危、进不了沙盒的除外）时，返回文件夹；否则 undefined（照常逐次问）。 */
 export function commandFolder(command: unknown, input: {
@@ -30,7 +30,9 @@ export function commandFolder(command: unknown, input: {
   const shell = withoutHeredocBody(command);
   const segments = splitCompoundCommand(shell);
   if (!segments?.length) return undefined;
-  if (parseShellCommand(shell).executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
+  const parsed = parseShellCommand(shell);
+  if (parsed.writeTargets.some((target) => isGuardedProjectWrite(target.path, input.workingDirectory, root))) return undefined;
+  if (parsed.executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
     || (programName(program) === 'git' && (args.includes('remote') || args.includes('config'))))) return undefined;
   if (segments.some((segment) => classifyCommand(segment) === 'delegated')) return undefined;
   return ['high', 'critical'].includes(validateCommand(shell).riskLevel) ? undefined : root;

@@ -1,3 +1,4 @@
+import { resolveSandboxNetworkPolicy } from '../../sandbox/networkPolicy';
 import { detectScreenshotFailureCause } from '../../permissions/envAssist/screenshotFailureCause';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
 import { containsAppleScriptCommand } from '../../permissions/shellDesktopAutomation';
@@ -202,6 +203,9 @@ export function diagnoseSandboxDenial(input: {
     : '沙盒拒绝了工作目录外的写入';
 }
 
+const NETWORK_DENIAL_PATTERN = /\bURLError\b|\bgetaddrinfo\b|\bENOTFOUND\b|\bconnect EPERM\b|NameResolutionError|NewConnectionError|\bConnectError\b|nodename nor servname/;
+const NETWORK_DENIAL_HINT = '沙盒拒绝：脚本里不能直接联网。下一步：先用 curl -o 把内容下载到工作目录（会请用户确认），再让脚本处理本地文件；只是读网页就用网页读取工具。';
+
 export interface BashFailureDiagnosticsInput {
   command: string;
   message?: string;
@@ -277,7 +281,10 @@ export function diagnoseBashFailure(input: BashFailureDiagnosticsInput): string[
   const nodeTool = input.command.match(NODE_TOOL_PATTERN)?.[1];
   const failureText = [input.message, input.stdout, input.stderr].filter(Boolean).join('\n');
 
-  const sandboxDenial = diagnoseSandboxDenial({
+  // 命令里没有 curl / pip 这类联网程序时沙盒断网：脚本里的请求会失败，别把它说成写到了文件夹外。
+  const networkDenied = input.sandboxed && NETWORK_DENIAL_PATTERN.test(failureText)
+    && !resolveSandboxNetworkPolicy({ command: input.command });
+  const sandboxDenial = networkDenied ? NETWORK_DENIAL_HINT : diagnoseSandboxDenial({
     failureText,
     sandboxed: input.sandboxed,
     workingDirectory: input.workingDirectory,

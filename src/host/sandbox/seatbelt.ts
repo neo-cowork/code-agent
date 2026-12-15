@@ -239,7 +239,7 @@ export function generateProfile(config: SeatbeltConfig): string {
 }
 
 // 写一次、之后在沙盒外替用户执行或改变权限的位置。同类做法：Codex 把 .git/.agents/.codex 设为只读。
-const CONFINED_READ_ONLY_NAMES = '([.][gG][iI][tT]|[.][cC][oO][dD][eE]-[aA][gG][eE][nN][tT]|[.][aA][gG][eE][nN][tT][sS]|[.][cC][oO][dD][eE][xX]|[.][cC][lL][aA][uU][dD][eE]|[.][nN][pP][mM][rR][cC]|[.][gG][iI][tT][cC][oO][nN][fF][iI][gG]|code-agent-policy[.]toml)';
+const CONFINED_READ_ONLY_NAMES = '([.][gG][iI][tT]|[.][hH][uU][sS][kK][yY]|[.][cC][oO][dD][eE]-[aA][gG][eE][nN][tT]|[.][aA][gG][eE][nN][tT][sS]|[.][cC][oO][dD][eE][xX]|[.][cC][lL][aA][uU][dD][eE]|[.][nN][pP][mM][rR][cC]|[.][gG][iI][tT][cC][oO][nN][fF][iI][gG]|code-agent-policy[.]toml)';
 
 // mach 服务默认全拒，只放行下面这些；名单以 Codex 的 seatbelt 基础策略为底，加上字体和 LibreOffice 要用的。
 const CONFINED_MACH_SERVICES = [

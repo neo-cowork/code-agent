@@ -407,7 +407,7 @@ describe('computePolicyHash 覆盖 run 有效视图', () => {
     const workspace = path.join(tempRoot, 'executor-e2e');
     fs.mkdirSync(workspace, { recursive: true });
     fs.writeFileSync(path.join(workspace, 'note.txt'), 'x\n', 'utf8');
-    const command = 'mv note.txt note-moved.txt';
+    const command = 'docker build .'; // 进不了沙盒，一定出卡
     beginRunPolicy('run-exec', SESSION);
     const executor = new ToolExecutor({
       workingDirectory: workspace,

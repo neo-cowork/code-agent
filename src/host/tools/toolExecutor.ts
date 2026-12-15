@@ -135,7 +135,7 @@ import { decorateApprovalRequest } from './approvalRequestDetails';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
-import { resolveUserRuleOutcomeForTool, handbackDoneModelText } from '../permissions/userRuleOutcome';
+import { hasRestrictiveFileRule, resolveUserRuleOutcomeForTool, handbackDoneModelText } from '../permissions/userRuleOutcome';
 import { builtInRulesDeny, denyByExecPolicy, nlPreapprovalExecPolicy } from './nlPreapproveBuiltInDeny';
 import { askInsteadOfApprove, readOnlyLookupMustAsk } from './readOnlyLookupAsk';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
@@ -2377,7 +2377,7 @@ export class ToolExecutor {
       // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
       const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
         : isBashToolName(policyToolName)
-          ? !escalations.boundaryAskForcesConfirmation ? commandFolder(params.command, {
+          ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation ? commandFolder(params.command, {
             workingDirectory: bashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionMode: sessionPermissionMode,
           }) : undefined
           : savesOutsideFolder ? saveFolder(params.file_path, this.executionCwd) : undefined;
@@ -2393,7 +2393,9 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp, folderGrant,
-        sandboxOnlyCommand: !escalations.subagentForcesConfirmation && isBashToolName(policyToolName) && typeof params.command === 'string' && !resolveSandboxNetworkPolicy({ command: params.command }),
+        sandboxOnlyCommand: isBashToolName(policyToolName) && typeof params.command === 'string'
+          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command })
+          && !hasRestrictiveFileRule(effectiveSessionId, effectiveRunId),
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);

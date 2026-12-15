@@ -61,6 +61,10 @@ suite('按文件夹授权的命令关在真沙盒里', () => {
       );
       await run(join(folder, 'inside.txt'));
       await run(join(outside, 'outside.txt'));
+      // 严沙盒：没单独问过的脚本连当前文件夹里的 .git 也写不了
+      mkdirSync(join(folder, '.git'));
+      await run(join(folder, '.git', 'config'));
+      expect(existsSync(join(folder, '.git', 'config'))).toBe(false);
       expect(existsSync(join(folder, 'inside.txt'))).toBe(true);
       expect(existsSync(join(outside, 'outside.txt'))).toBe(false);
     } finally {

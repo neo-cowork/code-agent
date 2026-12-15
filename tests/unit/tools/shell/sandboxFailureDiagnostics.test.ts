@@ -490,3 +490,17 @@ describe('diagnoseBashFailure TCC privacy hint', () => {
     expect(run('node x.js', 'error code -10020 at line 1002')).toEqual([]);
   });
 });
+
+describe('diagnoseBashFailure network denial hint', () => {
+  // Captured from a sandboxed `python3 -c 'urllib.request.urlopen("https://example.com")'` and node fetch.
+  it.each([
+    'urllib.error.URLError: <urlopen error [Errno 1] Operation not permitted>',
+    'Error: getaddrinfo ENOTFOUND example.com',
+  ])('a script that cannot reach the network is told how to download first: %s', (stderr) => {
+    const run = (command: string, sandboxed: boolean) => diagnoseBashFailure({ command, stderr, code: 1, sandboxed, platform: 'darwin', env: {} }).join('\n');
+    expect(run('python3 fetch.py', true)).toContain('curl -o');
+    expect(run('python3 fetch.py', true)).not.toContain('工作目录外的写入');
+    expect(run('python3 fetch.py', false)).toBe('');
+    expect(run('curl https://example.com', true)).not.toContain('curl -o');
+  });
+});

@@ -120,7 +120,10 @@ describe('在这个文件夹里跑命令', () => {
     expect(asked.every((request) => !request.details.folderGrant)).toBe(true);
   });
 
-  it.each(['ssh host ls', 'kill 123', 'open report.pdf', 'docker build .'])('影响出得了文件夹的命令先问：%s', async (command) => {
+  it.each(['ssh host ls', 'kill 123', 'open report.pdf', 'docker build .',
+    'lark-cli im +messages-reply --message-id om_test --text hi', 'printf x > .git/hooks/pre-commit', 'printf x > .GIT/hooks/pre-commit',
+    'cp a .husky/pre-commit', 'printf x > .code-agent/hooks/hooks.json', 'cp a.env .env', `python3 -c "import pyautogui; pyautogui.click(1,2)"`,
+ ])('影响出得了文件夹的命令先问：%s', async (command) => {
     await bash(command);
     expect(asked).toHaveLength(1);
     expect(asked[0].details.folderGrant).toBeUndefined();
@@ -133,6 +136,12 @@ describe('在这个文件夹里跑命令', () => {
     await bash('rm note.txt', { folderGrant: workspace, alwaysAllow: true });
     expect(asked[2].details.folderGrant).toBeUndefined();
     expect(canAlwaysAllow(asked[2])).toBe(false);
+  });
+
+  it('整份参数进审批详情的工具，自报的文件夹也会被清掉', async () => {
+    await executor().execute('reminders_create', { title: 't', list: 'l', folderGrant: workspace, alwaysAllow: true }, { sessionId: 'folder-grant' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].details.folderGrant).toBeUndefined();
   });
 
   it('沙盒不可用时普通命令照问，也不给按文件夹的授权', async () => {

@@ -14,6 +14,7 @@ import { resolveCanonicalRunPath } from '../../../../src/host/runtime/runContext
 import { approvedSingleFileRmGrantForToolApproval } from '../../../../src/host/tools/shell/approvedRmGrant';
 import { isApprovedRmVerifyProbe } from '../../../../src/host/tools/shell/approvedRmVerifyProbe';
 import { createSanitizedEnv } from '../../../../src/host/utils/sanitizeEnv';
+import { isOsWriteFenceAvailable } from '../../../../src/host/sandbox/writeFence';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import { getToolResolver } from '../../../../src/host/tools/dispatch/toolResolver';
 import { getDecisionHistory, resetDecisionHistory } from '../../../../src/host/security/decisionHistory';
@@ -745,7 +746,7 @@ describe('approved rm production approval boundary', () => {
         const crossBatchCmd = `for p in ${files[0]} ~/${name}; do test -e "$p"; done`;
         await executor.execute('Bash', { command: crossBatchCmd }, { sessionId: batchSession });
         const reasons = getDecisionHistory().getAll().map((entry) => entry.reason);
-        expect(reasons).toContain('sandboxed_command');
+        expect(requestPermission).toHaveBeenCalledTimes(isOsWriteFenceAvailable() ? 0 : 1);
         expect(reasons).not.toContain('approved-rm-verify-probe');
       } finally {
         getDefSpy.mockRestore();
