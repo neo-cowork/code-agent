@@ -81,8 +81,9 @@ export function isExternalSideEffectTool(toolName: string): boolean {
 // ============================================================================
 // acceptEdits 档下仍必须询问的写档工具（N-ACCEPTEDITS-EXTERNAL-ASK）
 // ============================================================================
-// acceptEdits 的承诺是「文件编辑免确认、命令和外部访问仍确认」，但 permissionLevel:'write'
-// 同时盖住了出站 / 不可逆 / 拉起本地进程的工具——这些不能搭写档免确认的便车。刻意不并入
+// acceptEdits 的承诺是「仅文件编辑免确认，命令和外部访问仍确认」——凡是写入其他应用
+// （Reminders / Calendar / Mail / Tencent Meeting 等连接器写工具）、出站 / 不可逆 /
+// 拉起本地进程的工具都在 acceptEdits 下仍必须询问，不得搭写档免确认的便车。刻意不并入
 // EXTERNAL_SIDE_EFFECT_TOOLS：那套判据还喂 roleProactivity / rolePersonalization /
 // cron / replay 安全与无人值守停车标签，扩大它会把工具悄悄从那些消费面里剥掉，这里单列。
 // ExcelAutomate is action-graded by the classifier; xlwings_execute still asks.
@@ -93,7 +94,10 @@ const ACCEPT_EDITS_MUST_ASK_TOOLS = new Set<string>([
   'calendar_create_event',
   'calendar_update_event',
   'calendar_delete_event',
+  'reminders_create',
+  'reminders_update',
   'reminders_delete',
+  'mail_draft',
   'tmeetMeetingCreate',
   'mcp_add_server',
   'xlwings_execute',
