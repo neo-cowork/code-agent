@@ -59,10 +59,14 @@ export function envParkedSpans(turn: TraceTurn, messages: readonly Message[]): P
       ? node.timestamp
       : parkedCallIssuedAt(callId, node, index, turn, messages);
     const start = Math.max(turn.startTime, parkedAt);
-    const resumedMessage = messages.find(message => message.timestamp > node.timestamp
+    const resumedToolMessage = messages.find(message => message.timestamp > node.timestamp
       && (endLimit === undefined || message.timestamp <= endLimit)
-      && (message.role === 'assistant'
-        || (message.role === 'tool' && message.toolResults?.some(result => result.toolCallId === callId)))
+      && message.role === 'tool'
+      && message.toolResults?.some(result => result.toolCallId === callId)
+      && !message.metadata?.envAssist);
+    const resumedAssistantMessage = messages.find(message => message.timestamp > node.timestamp
+      && (endLimit === undefined || message.timestamp <= endLimit)
+      && message.role === 'assistant'
       && !message.metadata?.envAssist);
     // A trace supplied without its raw history can still bound the wait by its first resumed node.
     const resumedNode = turn.nodes.slice(index + 1).find(candidate => candidate.timestamp > node.timestamp
@@ -73,7 +77,18 @@ export function envParkedSpans(turn: TraceTurn, messages: readonly Message[]): P
       && notice.updatedAt > node.timestamp
       ? notice.updatedAt
       : undefined;
-    const rawEnd = resumedMessage?.timestamp ?? resumedNode?.timestamp ?? resolvedAt ?? (endLimit ?? Number.POSITIVE_INFINITY);
+    // A later reply after a resolved Calendar park must not stretch the wait past the known resolution time,
+    // while earlier resume evidence and unknown resolution times keep their existing bounds.
+    const resumedFallback = resumedAssistantMessage?.timestamp ?? resumedNode?.timestamp;
+    const boundedFallback = notice.class === 'perm_calendars' && resolvedAt !== undefined
+      ? (resumedFallback !== undefined ? Math.min(resumedFallback, resolvedAt) : resolvedAt)
+      : (resumedFallback ?? resolvedAt);
+    const resumedAt = resumedToolMessage && resumedAssistantMessage
+      ? (resumedToolMessage.timestamp <= resumedAssistantMessage.timestamp
+        ? resumedToolMessage.timestamp
+        : boundedFallback)
+      : (resumedToolMessage?.timestamp ?? boundedFallback);
+    const rawEnd = resumedAt ?? (endLimit ?? Number.POSITIVE_INFINITY);
     const clampedEnd = endLimit === undefined ? rawEnd : Math.min(endLimit, rawEnd);
     return clampedEnd > start ? [[start, clampedEnd] as const] : [];
   }).sort((a, b) => a[0] - b[0]);

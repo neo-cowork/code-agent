@@ -155,11 +155,26 @@ describe('calendar 157s perm_calendars park excludes parked wait from ThinkingDi
     const completedThinkingText = thinkingLabel();
     const workedForText = screen.queryByRole('button', { name: /用时/ })?.textContent ?? null;
     process.stdout.write(`CALENDAR_THINKING_COMPLETED ${JSON.stringify({ completedThinkingText, workedForText, replyVisible: screen.getByText(FINAL_REPLY).textContent })}\n`);
-    // Wait bounded by first resumed assistant message a2-final (COMPLETED_AT) when tool row carries a new callId:
-    // (165_000 - 2_000) - (165_000 - 5_000) = 3_000ms -> 3s
-    expect(completedThinkingText).toBe('思考 3s · 1 段');
+    // Wait ended at GRANT_AT (T0+162_000, 157s park); later reply at COMPLETED_AT (T0+165_000) must not extend the park:
+    // (165_000 - 2_000) - (162_000 - 5_000) = 163_000 - 157_000 = 6_000ms -> 6s (monotonically up from 4s at +163s)
+    expect(completedThinkingText).toBe('思考 6s · 1 段');
     expect(completedThinkingText).not.toMatch(/15[0-9]s|16[0-9]s/);
     expect(screen.getByText(FINAL_REPLY)).toBeTruthy();
+
+    // Delayed reply check (fresh session where completion arrives at +170s, 8s after +162s grant):
+    // the 157s park stays bounded at GRANT_AT (+162s) instead of stretching to +170s.
+    cleanup();
+    const DELAYED_COMPLETED_AT = GRANT_AT + 8_000; // T0 + 170_000
+    vi.setSystemTime(DELAYED_COMPLETED_AT);
+    const delayedMessages: Message[] = [
+      ...resumedMessages,
+      { id: 'a2-final', role: 'assistant', content: FINAL_REPLY, timestamp: DELAYED_COMPLETED_AT },
+    ];
+    renderTurn(delayedMessages, false);
+    const delayedThinkingText = thinkingLabel();
+    process.stdout.write(`CALENDAR_THINKING_DELAYED ${JSON.stringify({ delayedThinkingText, waitMs: WAIT_MS })}\n`);
+    // (170_000 - 2_000) - (162_000 - 5_000) = 168_000 - 157_000 = 11_000ms -> 11s
+    expect(delayedThinkingText).toBe('思考 11s · 1 段');
   });
 
   it('preserves active post-resume thinking and excludes only the 157s park on a live mounted banner (observedEndedAt path)', () => {
@@ -288,5 +303,34 @@ describe('calendar 157s perm_calendars park excludes parked wait from ThinkingDi
     ];
     renderTurn(messages, false);
     expect(thinkingLabel()).toBe('思考 163s · 1 段');
+  });
+
+  it('preserves earlier resume evidence before resolvedAt and falls back to resumed reply when resolution time is unknown', () => {
+    // 1. Earlier assistant resume at GRANT_AT - 2_000 (155s wait) wins over a later resolvedAt timestamp.
+    const earlyResumeAt = GRANT_AT - 2_000; // T0 + 160_000
+    vi.setSystemTime(COMPLETED_AT);
+    const resolvedNotice = makeNotice({ phase: 'resolved', doneKey: 'env.done.calendar', updatedAt: GRANT_AT, action: undefined });
+    const earlierResumeMessages: Message[] = [
+      { id: 'u1', role: 'user', content: '明天日历上有什么安排', timestamp: T0 + 1_000 },
+      { id: 'a1', role: 'assistant', content: '', timestamp: T0 + 2_000, thinking: '先查看明天的日历安排。' },
+      { id: 'env-notice', role: 'assistant', content: '', timestamp: PARK_AT, metadata: { envAssist: resolvedNotice } },
+      { id: 'a2-early', role: 'assistant', content: FINAL_REPLY, timestamp: earlyResumeAt },
+    ];
+    renderTurn(earlierResumeMessages, false);
+    // (160_000 - 2_000) - (160_000 - 5_000) = 3_000ms -> 3s (bounded by earlier resume at +160s, not +162s)
+    expect(thinkingLabel()).toBe('思考 3s · 1 段');
+    cleanup();
+
+    // 2. Unknown resolution time (phase: 'needs_user', updatedAt === PARK_AT) falls back to resumed assistant timestamp.
+    const unresolvedNotice = makeNotice({ phase: 'needs_user', updatedAt: PARK_AT });
+    const unknownResolutionMessages: Message[] = [
+      { id: 'u1', role: 'user', content: '明天日历上有什么安排', timestamp: T0 + 1_000 },
+      { id: 'a1', role: 'assistant', content: '', timestamp: T0 + 2_000, thinking: '先查看明天的日历安排。' },
+      { id: 'env-notice', role: 'assistant', content: '', timestamp: PARK_AT, metadata: { envAssist: unresolvedNotice } },
+      { id: 'a2-final', role: 'assistant', content: FINAL_REPLY, timestamp: COMPLETED_AT },
+    ];
+    renderTurn(unknownResolutionMessages, false);
+    // Wait falls back to [PARK_AT, COMPLETED_AT]: (165_000 - 2_000) - (165_000 - 5_000) = 3_000ms -> 3s
+    expect(thinkingLabel()).toBe('思考 3s · 1 段');
   });
 });
