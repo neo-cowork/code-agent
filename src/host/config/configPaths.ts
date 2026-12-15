@@ -7,6 +7,7 @@
 
 import * as path from 'path';
 import * as os from 'os';
+import { realpathSync } from 'node:fs';
 import * as fs from 'fs/promises';
 import { CONFIG_DIR_NEW, CONFIG_DIR_LEGACY } from '../../shared/constants/configDir';
 
@@ -84,6 +85,14 @@ export function isLegacyDefaultWorkDirectory(dir: string, env: NodeJS.ProcessEnv
   return path.resolve(dir) === getLegacyDefaultWorkDirectory(resolveHomeAndDataDir(env).dataDir);
 }
 
+function realpathOrResolve(dir: string): string {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
 /**
  * 没有项目目录的会话（「未分类」、快速对话）默认工作目录。所有兜底点共用这一个函数。
  *
@@ -95,9 +104,18 @@ export function isLegacyDefaultWorkDirectory(dir: string, env: NodeJS.ProcessEnv
  */
 export function getDefaultWorkDirectory(env: NodeJS.ProcessEnv = process.env): string {
   const { home, dataDir } = resolveHomeAndDataDir(env);
-  if (path.dirname(dataDir) !== home) return `${dataDir}-work`;
+  if (realpathOrResolve(path.dirname(dataDir)) !== realpathOrResolve(home)) return `${dataDir}-work`;
   const slot = path.basename(dataDir).replace(/^\.+/, '').replace(/^code-agent-?/, '');
   return path.join(home, slot ? `Neo-${slot}` : 'Neo');
+}
+
+/** Match both HOME spellings even before Neo exists. Never follow links inside HOME. */
+export function getDefaultWorkDirectoryPaths(env: NodeJS.ProcessEnv = process.env): string[] {
+  const root = getDefaultWorkDirectory(env);
+  const { home } = resolveHomeAndDataDir(env);
+  if (path.dirname(root) !== home) return [root];
+  const physicalHome = realpathOrResolve(home);
+  return physicalHome === home ? [root] : [root, path.join(physicalHome, path.basename(root))];
 }
 
 /**
