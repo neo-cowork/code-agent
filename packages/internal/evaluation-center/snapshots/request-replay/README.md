@@ -229,3 +229,5 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-15 / PR #4844 (agent settings tools) / Self-verified 8 sessions and 17 turns with `npm run acceptance:snapshot-replay`: byte-identical, no corpus changes. The two settings tools are preloaded only when the user talks about Neo settings and no corpus session does; that path is covered by deferredToolPreload.test.ts and an isolated web run with a real model.
 - 2026-12-15 / design canvas default models / Self-verified 8 sessions and 17 turns with `npm run acceptance:snapshot-replay`: byte-identical, no corpus changes. Only the view_settings description changed, and no corpus session loads that tool.
 - 2026-12-15 / PR #4867 (canvas proposal reference images) / Self-verified 8 sessions and 17 turns with `npm run acceptance:snapshot-replay`: byte-identical, no corpus changes. Only the ProposeCanvasOps description changed, and no corpus session loads that tool.
+
+- N-ROUTINE-LIST-IN-CHAT 合入 cf847370b7 后重录 8 条会话 17 轮，已有用例字节无漂移。清单工具仅在清单意图轮预载，不进入默认摘要。
