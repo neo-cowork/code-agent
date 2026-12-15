@@ -22,12 +22,14 @@ const SENTENCE_END = /[。！!；;\n]/;
 const CLOSING_QUOTE: Record<string, string> = { '「': '」', '『': '』', '“': '”', '"': '"' };
 const QUOTED_QUESTION_CUE = /[？?]|是否|能否|可否|能不能|要不要|吗(?=$|[\s，,。；;！!])|呢(?=$|[\s，,])/;
 
-/** The content of a quotation that opens the addressed content, so a full stop inside it does not end the message. */
+/** The content of a quotation that opens the addressed content, so a full stop inside it does not end the message. An unclosed quotation runs to the end of its line. */
 function openingQuotation(rest: string): { content: string; after: string } | undefined {
   const opening = /^[:：]?\s*([「『“"])/.exec(rest);
   if (!opening) return undefined;
-  const end = rest.indexOf(CLOSING_QUOTE[opening[1]], opening[0].length);
-  return end < 0 ? undefined : { content: rest.slice(opening[0].length, end), after: rest.slice(end + 1) };
+  const start = opening[0].length;
+  let end = rest.indexOf(CLOSING_QUOTE[opening[1]], start);
+  if (end < 0) end = rest.includes('\n', start) ? rest.indexOf('\n', start) : rest.length;
+  return { content: rest.slice(start, end), after: rest.slice(end + 1) };
 }
 
 function waitsForAnswer(text: string): boolean {
