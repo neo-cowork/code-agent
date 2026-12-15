@@ -1,5 +1,18 @@
 import type { BuiltInModelProvider, ModelProviderAlias } from '../contract';
+import catalog from '../model-catalog.json';
 import { DEFAULT_MODELS } from './models';
+
+const CATALOG_DEFAULT_MODELS: Record<string, string> = Object.fromEntries(
+  catalog.providers.map((provider) => [provider.id, provider.default]),
+);
+
+function getCatalogDefaultModel(providerId: BuiltInModelProvider): string {
+  const catalogDefault = CATALOG_DEFAULT_MODELS[providerId];
+  if (!catalogDefault) {
+    throw new Error(`Missing catalog default model for provider "${providerId}"`);
+  }
+  return catalogDefault;
+}
 
 function readProcessEnv(name: string, fallback: string): string {
   return typeof process !== 'undefined' ? process.env?.[name] ?? fallback : fallback;
@@ -187,25 +200,25 @@ export interface CanonicalProviderInfo {
 export const PROVIDER_REGISTRY: Record<BuiltInModelProvider, CanonicalProviderInfo> = {
   deepseek: {
     aliases: ['deepseek'],
-    defaultModel: 'deepseek-flash',
+    defaultModel: getCatalogDefaultModel('deepseek'),
     endpoint: MODEL_API_ENDPOINTS.deepseek,
     displayName: 'DeepSeek',
   },
   claude: {
     aliases: ['claude', 'anthropic'],
-    defaultModel: 'claude-opus-4-7',
+    defaultModel: getCatalogDefaultModel('claude'),
     endpoint: MODEL_API_ENDPOINTS.claude,
     displayName: 'Anthropic Claude',
   },
   openai: {
     aliases: ['openai'],
-    defaultModel: 'gpt-5.5',
+    defaultModel: getCatalogDefaultModel('openai'),
     endpoint: MODEL_API_ENDPOINTS.openai,
     displayName: 'OpenAI',
   },
   gemini: {
     aliases: ['gemini'],
-    defaultModel: 'gemini-3.1-pro-preview',
+    defaultModel: getCatalogDefaultModel('gemini'),
     endpoint: MODEL_API_ENDPOINTS.gemini,
     displayName: 'Google Gemini',
   },
@@ -217,73 +230,73 @@ export const PROVIDER_REGISTRY: Record<BuiltInModelProvider, CanonicalProviderIn
   },
   local: {
     aliases: ['local'],
-    defaultModel: 'qwen2.5-coder:7b',
+    defaultModel: getCatalogDefaultModel('local'),
     endpoint: MODEL_API_ENDPOINTS.ollama,
     displayName: 'Local (Ollama)',
   },
   zhipu: {
     aliases: ['zhipu'],
-    defaultModel: 'glm-5',
+    defaultModel: getCatalogDefaultModel('zhipu'),
     endpoint: MODEL_API_ENDPOINTS.zhipu,
     displayName: 'Zhipu GLM',
   },
   qwen: {
     aliases: ['qwen'],
-    defaultModel: 'qwen3-max',
+    defaultModel: getCatalogDefaultModel('qwen'),
     endpoint: MODEL_API_ENDPOINTS.qwen,
     displayName: 'Qwen',
   },
   moonshot: {
     aliases: ['moonshot'],
-    defaultModel: 'kimi-k2.5',
+    defaultModel: getCatalogDefaultModel('moonshot'),
     endpoint: MODEL_API_ENDPOINTS.moonshot,
     displayName: 'Kimi',
   },
   minimax: {
     aliases: ['minimax'],
-    defaultModel: 'MiniMax-M2.7',
+    defaultModel: getCatalogDefaultModel('minimax'),
     endpoint: MODEL_API_ENDPOINTS.minimax,
     displayName: 'MiniMax',
   },
   perplexity: {
     aliases: ['perplexity'],
-    defaultModel: 'sonar-pro',
+    defaultModel: getCatalogDefaultModel('perplexity'),
     endpoint: MODEL_API_ENDPOINTS.perplexity,
     displayName: 'Perplexity',
   },
   grok: {
     aliases: ['grok'],
-    defaultModel: 'grok-4-1-fast-non-reasoning',
+    defaultModel: getCatalogDefaultModel('grok'),
     endpoint: MODEL_API_ENDPOINTS.grok,
     displayName: 'Grok',
   },
   openrouter: {
     aliases: ['openrouter'],
-    defaultModel: 'google/gemini-3-flash-preview',
+    defaultModel: getCatalogDefaultModel('openrouter'),
     endpoint: MODEL_API_ENDPOINTS.openrouter,
     displayName: 'OpenRouter',
   },
   volcengine: {
     aliases: ['volcengine'],
-    defaultModel: 'doubao-1.5-pro-256k',
+    defaultModel: getCatalogDefaultModel('volcengine'),
     endpoint: MODEL_API_ENDPOINTS.volcengine,
     displayName: 'Volcengine (Doubao)',
   },
   longcat: {
     aliases: ['longcat'],
-    defaultModel: 'LongCat-2.0',
+    defaultModel: getCatalogDefaultModel('longcat'),
     endpoint: MODEL_API_ENDPOINTS.longcat,
     displayName: 'LongCat',
   },
   xiaomi: {
     aliases: ['xiaomi'],
-    defaultModel: 'mimo-v2.5-pro',
+    defaultModel: getCatalogDefaultModel('xiaomi'),
     endpoint: MODEL_API_ENDPOINTS.xiaomi,
     displayName: 'Xiaomi MiMo',
   },
   custom: {
     aliases: ['custom'],
-    defaultModel: 'custom-model',
+    defaultModel: getCatalogDefaultModel('custom'),
     endpoint: MODEL_API_ENDPOINTS.custom,
     displayName: 'Custom Provider',
   },

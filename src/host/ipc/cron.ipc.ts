@@ -234,6 +234,7 @@ const CRON_GENERATION_SYSTEM_PROMPT = `你是一个定时任务配置助手。�
 }
 
 注意：
+- Only for recurring agent tasks explicitly asking to compare against the previous check and report changes or new items, add "context": {"trackChanges": true} inside action. Omit for reminders, one-time tasks, routine summaries, opt-outs and ambiguous requests. Never invent a previous snapshot.
 - 动作类型判断：用户描述「让 AI 做某事」（调研/分析/写作/总结/巡检/汇报/监控并通知等需智能体执行的任务）→ 用 agent，把要执行的任务原样填进 prompt，agentType 填 "default"；只有明确是 shell 命令或脚本（如「运行 backup.sh」「执行 git pull」）才用 shell。多数自然语言任务应该用 agent。
 - cron 的 timezone 默认使用当前时间锚点中的 IANA 时区；只有用户明确指定其他时区（如北京时间、纽约时间）时，才使用该时区对应的 IANA 名称。
 - 尽量从描述中推断合理的调度方式和参数

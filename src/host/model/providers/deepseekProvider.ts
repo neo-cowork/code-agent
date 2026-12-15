@@ -11,6 +11,7 @@ import { resolveModelMaxOutputTokens } from '../modelLimits';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 import { createLogger } from '../../services/infra/logger';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 
 const logger = createLogger('DeepSeekProvider');
 
@@ -41,12 +42,14 @@ export class DeepSeekProvider extends BaseOpenAIProvider {
     const openaiTools = convertToolsToOpenAI(tools, true);
     const recommendedMaxTokens = modelInfo?.maxTokens || resolveModelMaxOutputTokens(config.model || DEFAULT_MODELS.chat, config.provider);
 
+    const model = config.model || DEFAULT_MODELS.chat;
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || DEFAULT_MODELS.chat,
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages, { thinkingMode: this.isThinkingMode(config) })
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
+      ...(temperature !== undefined ? { temperature } : {}),
       max_tokens: config.maxTokens ?? recommendedMaxTokens,
       stream: true,
       stream_options: { include_usage: true },

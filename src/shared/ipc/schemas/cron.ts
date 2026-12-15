@@ -74,7 +74,7 @@ export const ScheduleDraftAckSchema = z.discriminatedUnion('status', [
 
 export type ScheduleDraftRef = z.infer<typeof ScheduleDraftRefSchema>;
 export type ScheduleDraftAck = z.infer<typeof ScheduleDraftAckSchema>;
-export type ScheduleDraftRequest = ScheduleDraftRef & { description: string } & (
+export type ScheduleDraftRequest = ScheduleDraftRef & { description: string; trackChanges?: boolean } & (
   | { state: 'requested' }
   | { state: 'prepared' | 'shown'; draft: Record<string, unknown> }
 );

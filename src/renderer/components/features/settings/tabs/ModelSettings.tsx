@@ -103,7 +103,10 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const { t, language } = useI18n();
   const modelText = t.settings.model;
   const webNote = isWebMode() ? t.settings.webModeBanner.modelManageDesktopOnly : undefined;
-  const temperatureControl = useMemo(() => getModelTemperatureControl(config.model), [config.model]);
+  const temperatureControl = useMemo(
+    () => getModelTemperatureControl(config.model, config.provider),
+    [config.model, config.provider],
+  );
   const [isSaving, setIsSaving] = useState(false);
   // staged-dirty：Provider 表单有未保存修改（定义见文件头「保存语义契约」）
   const [providerFormDirty, setProviderFormDirty] = useState(false);
@@ -1004,7 +1007,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                   capacityAutoSwitch={currentProviderConfig?.capacityAutoSwitch === true}
                   onCapacityAutoSwitchChange={handleCapacityAutoSwitchChange}
                   temperature={temperatureControl.temperature ?? config.temperature ?? MODEL.DEFAULT_TEMPERATURE}
-                  temperatureLocked={temperatureControl.locked}
+                  temperatureReason={temperatureControl.reason}
                   onMaxConcurrentChange={handleMaxConcurrentChange}
                   onProxyModeChange={handleProxyModeChange}
                   onTemperatureChange={(temperature) => {
