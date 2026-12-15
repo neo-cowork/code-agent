@@ -291,7 +291,7 @@ export const pluginsCommand: CommandDefinition = {
   category: 'tools',
   surfaces: ['cli', 'gui'],
   args: [
-    { name: 'subcommand', description: commandCopy.plugins.zh.arg, required: false },
+    { name: 'subcommand', description: 'list | install <spec> | uninstall <id> | enable <id> | disable <id> | reload [id] | validate <id>', required: false },
   ],
   handler: async (ctx, args) => {
     try {

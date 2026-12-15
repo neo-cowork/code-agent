@@ -86,8 +86,8 @@ export const commandCopy = {
     en: { name: 'Status', description: 'View the current session status' },
   },
   plugins: {
-    zh: { name: '插件', description: '列出并管理已安装扩展（插件 + 技能）', arg: 'list | install <spec> | uninstall <id> | enable <id> | disable <id> | reload [id] | validate <id>' },
-    en: { name: 'Plugins', description: 'List and manage installed plugins and skills', arg: 'list | install <spec> | uninstall <id> | enable <id> | disable <id> | reload [id] | validate <id>' },
+    zh: { name: '插件', description: '列出并管理已安装扩展（插件 + 技能）' },
+    en: { name: 'Plugins', description: 'List and manage installed plugins and skills' },
   },
   hooks: {
     zh: { name: 'Hooks', description: '查看 Hook 配置和最近触发历史' },
