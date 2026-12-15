@@ -2,11 +2,11 @@ import type { ServiceApiKey } from '../../../shared/contract/configService';
 import type { AppSettings } from '../../../shared/contract';
 import {
   DEFAULT_MODELS,
-  PROVIDER_MODELS,
   getProviderEndpoint,
   normalizeProviderId,
   resolveRetiredModelMigration,
 } from '../../../shared/constants';
+import modelCatalog from '../../../shared/model-catalog.json';
 
 const CLOUD_MANAGED_SERVICE_KEY_PREFIX = 'cloud-service-key:';
 const CLOUD_MANAGED_SERVICE_BASE_URL_PREFIX = 'serviceBaseUrl.cloud.';
@@ -104,8 +104,8 @@ function resolveManagedBuiltinProvider(providerId: string | undefined): string |
     : undefined;
 }
 
-const CATALOG_API_URL_BY_PROVIDER = new Map(
-  PROVIDER_MODELS.map((provider) => [provider.id, normalizeBaseUrl(provider.apiUrl)]),
+const CATALOG_API_URL_BY_PROVIDER = new Map<string, string | undefined>(
+  modelCatalog.providers.map((provider) => [provider.id, normalizeBaseUrl(provider.apiUrl)]),
 );
 
 function hasCustomRelayBaseUrl(canonicalProvider: string, baseUrl: string | undefined): boolean {
