@@ -427,9 +427,9 @@ function Wait-StoppedTaskRequest {
 
 function Invoke-ProductionCimProbe {
   param([int]$TargetPid, [string]$NonAsciiMarker, [string]$Capture = 'cim-probe')
-  $probeScript = '$p = Get-CimInstance Win32_Process -Filter "ProcessId=' + $TargetPid + '"; if ($p) { $p.CreationDate.ToUniversalTime().ToString(''o'') + '' '' + $p.CommandLine }'
+  $probeScript = 'if ([Console]::IsOutputRedirected) { $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true } else { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $writer = [Console]::Out }; $ProgressPreference=''SilentlyContinue''; $p = Get-CimInstance Win32_Process -Filter "ProcessId=' + $TargetPid + '"; if ($p) { $writer.WriteLine($p.CreationDate.ToUniversalTime().ToString(''o'') + '' '' + $p.CommandLine) }'
   # Windows PowerShell 5.1 runs on .NET Framework. EncodedCommand transports the
-  # exact production script as one argument, with the default stdout encoding.
+  # exact production script as one argument, and the script sets stdout to UTF-8.
   $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($probeScript))
   $psi = [System.Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -NonInteractive -EncodedCommand $encoded")
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
