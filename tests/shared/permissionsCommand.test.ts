@@ -104,7 +104,7 @@ describe('/permissions 诊断块跟随界面语言', () => {
 
   it('档位词与底栏 permissionVocabulary 同步', () => {
     const modes: Array<[string, keyof typeof permissionVocabularyZh]> = [
-      ['default', 'ask'], ['readOnly', 'readOnly'], ['acceptEdits', 'autoApprove'], ['bypassPermissions', 'fullAccess'],
+      ['default', 'askOutsideFolder'], ['readOnly', 'readOnly'], ['acceptEdits', 'autoApprove'], ['bypassPermissions', 'fullAccess'],
     ];
     for (const [mode, key] of modes) {
       expect(formatPermissionsBlock('zh', { mode, rules: null, decisions: null })[1]).toContain(permissionVocabularyZh[key]);
