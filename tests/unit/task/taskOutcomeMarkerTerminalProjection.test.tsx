@@ -628,7 +628,7 @@ describe('delegated empty final file receipt', () => {
   it('projects both requested CSVs, excluding the source and unrelated output', async () => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-multiple-'));
     const timestamp = Date.now() - 100;
-    const content = 'Export notes.csv to actions.csv and owners.csv';
+    const content = `Export notes.csv to actions.csv and owners.csv. Output file: ${join(host.workspace, 'actions.csv')}`;
     host.toolMessages = [{ id: 'request', role: 'user', content, timestamp }];
     for (const name of ['actions.csv', 'draft.csv', 'owners.csv']) {
       const path = join(host.workspace, name);

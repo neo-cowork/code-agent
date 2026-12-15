@@ -201,7 +201,7 @@ function outputNames(text: string, format: string): string[] {
     targets.push(match[1]);
     previousEnd = match.index + match[0].length;
   }
-  return [...new Set(targets)];
+  return targets;
 }
 
 // Only successful producer paths count here. A reply link, a matching basename in
@@ -213,20 +213,21 @@ export function verifyRequestedWrites(
   const explicit = outputNames(request, format);
   const targets = explicit.length || !plan ? explicit : outputNames(plan, format);
   const written = new Set(paths.map((path) => resolve(root, path).normalize('NFC')));
-  const verified: { path: string; sizeBytes: number }[] = [];
+  const verified = new Map<string, number>();
   for (const target of targets) {
     // A plan may supply an omitted name, but cannot promote a source in the request.
     if (!explicit.length && request.includes(target)) return [];
     const path = resolve(root, target).normalize('NFC');
+    if (verified.has(path)) continue;
     if (!written.has(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') return [];
     try {
       if (!realpathSync(path).startsWith(realpathSync(root) + sep)) return [];
       const info = statSync(path);
       if (!info.isFile() || !info.size || info.mtimeMs < since) return [];
-      verified.push({ path, sizeBytes: info.size });
+      verified.set(path, info.size);
     } catch {
       return [];
     }
   }
-  return verified;
+  return Array.from(verified, ([path, sizeBytes]) => ({ path, sizeBytes }));
 }
