@@ -404,6 +404,21 @@ export const TaskWorkspaceOverview: React.FC = () => {
   const setViewingMemberId = useMemberViewStore((state) => state.setViewingMemberId);
   const statusRail = useStatusRailModel();
   const runWorkbench = useRunWorkbenchModel();
+  const ledger = useBackgroundTaskStore((state) => state.tasks);
+  // The planning model groups live tasks together. Keep queued work pending in
+  // the overview without changing the planning record or its execution state.
+  const overviewTasks = useMemo(() => {
+    const queued = new Set(ledger?.filter((task) => task.sessionId === currentSessionId && task.status === 'queued')
+      .map((task) => `background:${task.id}`));
+    return runWorkbench.tasks.map((task) => {
+      if (task.source !== 'session_command_center' || task.status !== 'in_progress' || !queued.has(task.id)) return task;
+      return {
+        ...task,
+        status: 'pending' as const,
+        displayTitle: `${t.sessionReplay.dialog.taskQueued} · ${task.displayTitle ?? task.title}`,
+      };
+    });
+  }, [ledger, currentSessionId, runWorkbench.tasks, t]);
   const {
     items: workspacePreviewItems,
     materialItems: workspaceMaterialItems,
@@ -531,7 +546,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
               {(runWorkbench.tasks.length > 0 || memberRows.length === 0) && (
                 <div className={memberRows.length > 0 ? 'mt-1.5' : undefined}>
                   <TaskDashboardSummary
-                    tasks={runWorkbench.tasks}
+                    tasks={overviewTasks}
                     run={runWorkbench.run}
                     showOutputRefs={false}
                   />
