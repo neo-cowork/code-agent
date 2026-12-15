@@ -50,6 +50,7 @@ import {
 } from './messageContentParts';
 import { CronRunMessageFrame, useIsCronRunSession } from './CronRunMessageFrame';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
+import { readableHtmlLocalityFeedback } from '@shared/i18n/localityFeedbackMessages';
 
 /**
  * 把"本地 HTML 文件"的 href 解析成可预览的路径；非本地 HTML 返回 null。
@@ -591,7 +592,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     // （模型必须收到完整 prompt，存储不动）；气泡只显示任务本身。老记录同样带尾段，
     // 在渲染层切割即可新旧同治，fork 出的续聊子会话复制的前缀也一并干净。
     // /create-role、/create-team 的确定性种子前缀只给 host 触发 skill，气泡只显示用户自己的那句话（存储不动）。
-    const displayContent = stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, '');
+    const displayContent = readableHtmlLocalityFeedback(
+      stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, ''),
+    );
     // 核心功能触发词（@neo / /goal / /workflow）上色，正文逐字符不变
     const trigger = parseLeadingTriggerToken(displayContent);
     return (

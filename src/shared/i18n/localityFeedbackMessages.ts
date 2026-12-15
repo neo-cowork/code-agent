@@ -144,6 +144,36 @@ export function formatHtmlLocalityFeedback(
   );
 }
 
+const HTML_LOCALITY_BUBBLE_HEADER = '[Local feedback] In the static HTML preview you selected an element in "';
+
+/**
+ * 英文网页定点反馈的气泡只显示选区摘要和用户诉求。
+ * 绝对路径、选择器、数据分隔符和编辑指令仍留在原消息里给模型读。
+ * 中文模板和其他消息原样返回。
+ */
+export function readableHtmlLocalityFeedback(source: string): string {
+  if (!source.startsWith(HTML_LOCALITY_BUBBLE_HEADER)) return source;
+  const nameEnd = source.indexOf('" (file: ', HTML_LOCALITY_BUBBLE_HEADER.length);
+  if (nameEnd < 0) return source;
+  const name = source.slice(HTML_LOCALITY_BUBBLE_HEADER.length, nameEnd);
+  const visibleMark = '\nVisible text: ';
+  const visibleAt = source.indexOf(visibleMark);
+  const dataEnd = source.indexOf('\n</user-data>');
+  if (visibleAt < 0 || dataEnd <= visibleAt) return source;
+  const excerpt = source.slice(visibleAt + visibleMark.length, dataEnd);
+  const requestMark = '\nRequest for this element: ';
+  const requestAt = source.indexOf(requestMark, dataEnd);
+  const instructionAt = requestAt < 0 ? -1 : source.indexOf('\nEdit the HTML file above.', requestAt);
+  if (requestAt < 0 || instructionAt < 0) return source;
+  let request = source.slice(requestAt + requestMark.length, instructionAt);
+  if (request.endsWith('.')) request = request.slice(0, -1);
+  if (!name || !request) return source;
+  const summary = excerpt === '(no visible text)'
+    ? `Selected element in ${name}`
+    : `Selected "${excerpt}" in ${name}`;
+  return `${summary}\n${request}`;
+}
+
 export interface DiffHunkFeedbackParts {
   filePath: string;
   startLine: number;
