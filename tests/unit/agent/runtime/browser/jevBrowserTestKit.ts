@@ -111,6 +111,7 @@ export class FakeHost implements JevBrowserHost {
     this.launched = false;
   }
   currentUrl() { return this.url; }
+  async waitForLoad() { return 'complete'; }
   async capture() {
     this.captureCount += 1;
     const current = this.pages[0] || snapshot('Empty', []);
@@ -118,7 +119,7 @@ export class FakeHost implements JevBrowserHost {
     this.lastCaptured = shot;
     return shot;
   }
-  async clickTargetRef(ref: BrowserTargetRef) {
+  async clickTargetRef(ref: BrowserTargetRef): Promise<void | 'navigated'> {
     this.clicks.push(ref.refId);
     if (ref.refId === 'captcha' || /captcha|not a robot/i.test(ref.name || '')) {
       this.captchaClicked = true;

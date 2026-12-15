@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { JEV_ASSERTION_KINDS } from '../../../../shared/constants/jevQuestions';
+import type { JevCandidate } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { extractTaskUrls } from './taskUrlText';
 
 type JevAssertionKind = typeof JEV_ASSERTION_KINDS[number];
@@ -30,6 +31,8 @@ export interface JevAssertionEvidence {
     selectorHint?: string;
   }>;
   formValues: Record<string, string>;
+  fields?: readonly JevCandidate[];
+  submitted?: ReadonlySet<JevPageAssertion>;
   downloads: Array<{ name: string; sha256: string }>;
 }
 
@@ -153,7 +156,7 @@ function sanitizeOverrideAssertion(raw: unknown, index: number): JevPageAssertio
   return assertion;
 }
 
-function stripUrlQuerySecrets(raw: string): string {
+export function stripUrlQuerySecrets(raw: string): string {
   try {
     const url = new URL(raw);
     url.hash = '';
@@ -274,6 +277,35 @@ export function evaluateJevAssertions(
   };
 }
 
+function matchesField(assertion: JevPageAssertion, field: JevCandidate): boolean {
+  return (!assertion.selectorHint || field.targetRef.selector === assertion.selectorHint)
+    && (!assertion.name || [field.name, field.formKey].some(name => normalize(name) === normalize(assertion.name)));
+}
+
+/** Keep assertion identities only. A new document can reuse every form key. */
+export class JevFormReadbacks {
+  private readonly pending = new Map<string, JevPageAssertion[]>();
+  readonly submitted = new Set<JevPageAssertion>();
+
+  readBack(field: JevCandidate, typed: string, values: Record<string, string>, assertions: JevPageAssertion[]) {
+    const key = field.formKey;
+    if (!key) return;
+    this.pending.delete(key);
+    if (values[key] !== typed) return;
+    this.pending.set(key, assertions.filter(a =>
+      a.kind === 'form_value_equals' && a.needle === typed && matchesField(a, field)));
+  }
+
+  commitNavigation(beforeClick: Record<string, string>) {
+    for (const [key, checks] of this.pending) {
+      for (const check of checks) {
+        if (beforeClick[key] === check.needle) this.submitted.add(check);
+      }
+    }
+    this.pending.clear();
+  }
+}
+
 function matchAssertion(assertion: JevPageAssertion, evidence: JevAssertionEvidence): boolean {
   switch (assertion.kind) {
     case 'url_includes':
@@ -289,13 +321,16 @@ function matchAssertion(assertion: JevPageAssertion, evidence: JevAssertionEvide
     case 'element_text_includes':
       // name is the targeting accessible name (label-for text, submit value). It is
       // not page copy: a field labeled 「姓名」 must not satisfy 「直到新页面出现「姓名」」.
-      return evidence.elements.some((element) => (
-        includesInsensitive(element.text || '', assertion.needle)
-        || includesInsensitive(element.ariaLabel || '', assertion.needle)
-        || includesInsensitive(element.placeholder || '', assertion.needle)
-      ));
+      return includesInsensitive(evidence.title, assertion.needle)
+        || evidence.headings.some(heading => includesInsensitive(heading.text, assertion.needle))
+        || evidence.elements.some(element => includesInsensitive(element.text, assertion.needle));
     case 'form_value_equals':
-      return Object.values(evidence.formValues).some((value) => normalize(value) === normalize(assertion.needle));
+      if (evidence.submitted?.has(assertion)) return true;
+      if (evidence.fields && (assertion.name || assertion.selectorHint)) {
+        return evidence.fields.some(field => field.formKey && matchesField(assertion, field)
+          && evidence.formValues[field.formKey] === assertion.needle);
+      }
+      return Object.values(evidence.formValues).includes(assertion.needle);
     case 'element_exists':
       // 只按 name（文本/aria-label）匹配：element.role 是页面显式 role= 属性，
       // 原生 button/input 恒为 null，role 相等条件生产恒不成立，已砍。
