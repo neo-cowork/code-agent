@@ -4,6 +4,7 @@
 import type { Message, StreamInterruptionReason } from '@shared/contract';
 import type { TraceNode } from '@shared/contract/trace';
 import { resolveToolCallTerminalState } from './toolCallTerminalState';
+import { isDiffOwnedTool } from './toolStepGrouping';
 import { isStreamRecoveryMessage } from './streamRecoveryMessage';
 import { isStoppedPartialSuperseded, PROTOCOL_MARKERS } from './stoppedPartialYield';
 
@@ -35,8 +36,10 @@ function hasStreamRecoveryInSameTurn(
   return all.slice(turnStart, turnEnd).some((message) => {
     const recoveryTurnId = message.metadata?.streamRecovery?.turnId;
     if (!isStreamRecoveryMessage(message)) return false;
-    // 刷新时可能同时读到同一次 Stop 的落库正文和纯文本快照。没有工具行时，正文用落库版本。
-    if (stoppedTurnId && recoveryTurnId === stoppedTurnId && !message.toolCalls?.length) return false;
+    // 同轮普通步骤的快照只负责工具行，正文由落库行承载。独立变更卡仍由快照接管。
+    if (stoppedTurnId && recoveryTurnId === stoppedTurnId) {
+      return Boolean(message.toolCalls?.length && message.toolCalls.every(call => isDiffOwnedTool(call.name)));
+    }
     return reason !== 'stream-break' || Boolean(message.content?.trim() || message.toolCalls?.length);
   });
 }

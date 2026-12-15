@@ -5,6 +5,7 @@ import type { ToolResult } from '../../../shared/contract';
 import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkItem, VoiceWorkItemStatus, VoiceWorkNarration } from '../../../shared/contract/voice';
 import type { AppshotCapture } from '../../../shared/contract/appshot';
 import type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
+import type { VoiceFirstStepClock } from './voiceFirstStepClock';
 import type { VoiceSpawnRequest } from './voiceSpawnRequest';
 import type { VoiceTaskSlotLedger } from './voiceTaskSlotLedger';
 import type { getVoiceTaskManager } from './voiceTaskManagerBridge';
@@ -110,6 +111,8 @@ export interface LedgerState {
   items: Map<string, VoiceWorkItem>;
   slots: VoiceTaskSlotLedger;
   runRequests: Map<string, VoiceSpawnRequest>;
+  speechStoppedAt?: number;
+  firstStepClocks: Map<string, VoiceFirstStepClock>;
   pendingStartedAtById: Map<string, number>;
   runConclusions: Map<string, { content: string; messageId: string }>;
   runToolResults: Map<string, ToolResult[]>;

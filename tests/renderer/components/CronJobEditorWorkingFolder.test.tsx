@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // N-FIX-CRON-NO-SOURCE-SESSION-NO-WORKDIR：编辑器「工作文件夹」行 + 任务卡/详情/运行详情的状态展示。
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, isInaccessible, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -29,6 +29,7 @@ import { CronJobWorkingFolderStatus, CronRunWorkingFolderStatus } from '../../..
 import { CronWorkingFolderRow } from '../../../src/renderer/components/features/cron/CronWorkingFolderRow';
 import { buildSimpleDraft } from '../../../src/renderer/components/features/cron/CronSimpleCreate';
 import { buildCronJobInput } from '../../../src/renderer/components/features/cron/types';
+import { formatPathForDisplay } from '../../../src/renderer/utils/formatPathForDisplay';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -48,9 +49,15 @@ function makeJob(overrides: Partial<CronJobDefinition> = {}): CronJobDefinition 
   };
 }
 
+async function confirmSave() {
+  const button = await screen.findByTestId('cron-pending-routine-confirm') as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
+
 async function saveEdit(): Promise<Record<string, unknown>> {
   fireEvent.click(screen.getByText('保存修改'));
-  fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+  await confirmSave();
   const updateJob = useCronStore.getState().updateJob as Mock;
   await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
   return updateJob.mock.calls[0][1];
@@ -69,6 +76,104 @@ beforeEach(() => {
 });
 
 afterEach(() => cleanup());
+
+describe('桌面定时任务与聊天工作区隔离', () => {
+  const chatFolder = '/Users/me/chat-project';
+
+  const domainInvoke = vi.fn(async (domain: string, action: string, _payload?: unknown) => {
+    if (domain === 'domain:cron' && action === 'getSchedulePreapproval') {
+      return { success: true, data: null };
+    }
+    return { success: false };
+  });
+
+  beforeEach(() => {
+    domainInvoke.mockClear();
+    ipc.invokeDomain.mockReset().mockImplementation(async (domain, action) =>
+      domain === 'domain:project' && action === 'list' ? [] : undefined);
+    // ChatView 也可直接通过 window.domainAPI 写入会话。
+    vi.stubGlobal('domainAPI', { invoke: domainInvoke });
+    useAppStore.setState({ workingDirectory: chatFolder });
+    useSessionStore.setState({
+      currentSessionId: 'chat',
+      sessions: [{
+        id: 'chat', title: 'Chat', workingDirectory: chatFolder,
+        modelConfig: useAppStore.getState().modelConfig,
+        createdAt: 1, updatedAt: 1, messageCount: 1, turnCount: 1,
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    ipc.invokeDomain.mockReset();
+    useAppStore.setState({ workingDirectory: null });
+    useSessionStore.setState({ currentSessionId: null, sessions: [] });
+  });
+
+  function expectChatUnchanged() {
+    expect(useAppStore.getState().workingDirectory).toBe(chatFolder);
+    const { currentSessionId, sessions } = useSessionStore.getState();
+    expect(currentSessionId).toBe('chat');
+    expect(sessions.find(session => session.id === currentSessionId)?.workingDirectory).toBe(chatFolder);
+    const calls = [...ipc.invokeDomain.mock.calls, ...domainInvoke.mock.calls];
+    const workspaceActions = calls.filter(([domain]) => domain === 'domain:workspace').map(([, action]) => action);
+    expect(workspaceActions).not.toContain('setCurrent');
+    expect(workspaceActions).not.toContain('selectDirectory');
+    for (const [domain, action, payload] of calls) {
+      if (domain === 'domain:session' && action === 'update') {
+        expect(payload).not.toHaveProperty('updates.workingDirectory');
+        expect(payload).not.toHaveProperty('workingDirectory');
+      }
+    }
+  }
+
+  it.each([
+    { mode: '新建', name: 'Exhibit Notes', title: '~/Documents/Exhibit Notes' },
+    { mode: '编辑替换', name: 'Archive Notes', title: '~/Documents/Archive Notes' },
+  ])('$mode：只显示 $name，悬停显示 $title，选择和保存均不切换聊天工作区', async ({ mode, name, title }) => {
+    const picked = '/Users/me/Documents/' + name;
+    picker.pickNativeDirectory.mockResolvedValue(picked);
+    const job = mode === '新建' ? null : makeJob({ metadata: { workingDirectory: '/Users/me/Old Notes' } });
+    const { createJob, updateJob } = useCronStore.getState();
+    vi.mocked(createJob).mockResolvedValue(makeJob());
+    vi.mocked(updateJob).mockResolvedValue(makeJob());
+    const onClose = vi.fn();
+    render(<CronJobEditor isOpen job={job} onClose={onClose} />);
+    if (job) {
+      fireEvent.click(await screen.findByText('执行动作'));
+      expect(screen.getByTestId('cron-working-folder-name').textContent).toBe('Old Notes');
+    } else {
+      fireEvent.change(await screen.findByPlaceholderText(/读一遍我关注的竞品动态/), {
+        target: { value: '汇总展陈笔记' },
+      });
+    }
+
+    fireEvent.click(screen.getByTestId('cron-working-folder-pick'));
+    await waitFor(() => expect(screen.getByTestId('cron-working-folder-name').textContent).toBe(name));
+    const label = screen.getByTestId('cron-working-folder-name');
+    expect(picker.pickNativeDirectory).toHaveBeenCalledTimes(1);
+    expect(isInaccessible(label)).toBe(false);
+    expect(label.title).toBe(title);
+    expect(label.title).toBe(formatPathForDisplay(picked));
+    expect(label.title).toContain('Documents');
+    expect(label.title).toContain(name);
+    expect(label.title).not.toContain('/Users/');
+    expectChatUnchanged();
+
+    if (job) {
+      const input = await saveEdit();
+      expect(input.metadata).toMatchObject({ workingDirectory: picked });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '创建自动化' }));
+      await confirmSave();
+      await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(createJob).mock.calls[0][0].metadata).toMatchObject({ workingDirectory: picked });
+    }
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expectChatUnchanged();
+  });
+});
 
 describe('编辑器工作文件夹行（桌面壳）', () => {
   it('默认「未选择」；选择后显示文件夹名（完整路径在 tooltip），保存带进 metadata.workingDirectory 且保留其它 metadata', async () => {
