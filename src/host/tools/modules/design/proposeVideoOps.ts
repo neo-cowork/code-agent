@@ -19,9 +19,10 @@ import type {
 import type { CanvasVideoRequest, CanvasVideoDecision } from '../../../../shared/contract';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
 import { AppWindow, ipcHost } from '../../../platform';
+import { getConfigService } from '../../../services/core/configService';
 import { createLogger } from '../../../services/infra/logger';
 import { INTERACTION_TIMEOUTS } from '../../../../shared/constants';
-import { videoModelById, videoModelsWithCap, clampVideoDuration } from '../../../../shared/constants/visualModels';
+import { clampVideoDuration, pickVideoModel } from '../../../../shared/constants/visualModels';
 import { estimateVideoCostCny } from '../../../../shared/media/videoCost';
 import { confirmGenerationCost } from './generationCostConfirm';
 import type { UserQuestionAnswer } from '../../../../shared/contract/askUserQuestion';
@@ -81,9 +82,12 @@ export async function executeProposeVideoOps(
   }
 
   // 解析视频模型（红线：agent 不得引入非法模型）：指定 model 仅当它存在且支持该 mode 才用；
-  // 否则回退该 mode 下首个内置模型。无可用模型 → 报错（不静默走错模型）。
-  const requested = typeof args.model === 'string' ? videoModelById(args.model) : undefined;
-  const resolved = requested?.caps.includes(mode) ? requested : videoModelsWithCap(mode)[0];
+  // 否则用设置页的默认，再退到该 mode 下首个内置模型。无可用模型 → 报错（不静默走错模型）。
+  const resolved = pickVideoModel(
+    mode,
+    typeof args.model === 'string' ? args.model : undefined,
+    getConfigService().getSettings().design?.defaultVideoModelId,
+  );
   if (!resolved) {
     return { ok: false, error: `no available video model for mode ${mode}`, code: 'DOMAIN_ERROR' };
   }

@@ -334,6 +334,8 @@ export const IPC_CHANNELS = {
   // In-App HTML validation
   IN_APP_VALIDATION_REQUEST: 'in-app-validation:request',
   STALL_NOTICE: 'agent:stall-notice',
+  // 设置变化 / 外部编辑 config.json 有问题（host → renderer）
+  SETTINGS_EVENT: 'settings:event',
   // 同会话其他窗口的审批同步：不进 agent:event 的会话序号账（见 agentRunController.emitSSE）
   PERMISSION_SYNC: 'agent:permission-sync',
   IN_APP_VALIDATION_RESULT: 'in-app-validation:result',

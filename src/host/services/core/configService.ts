@@ -24,6 +24,8 @@ import type { SharedProviderConfig, SharedProviderKeyConfig, SharedServiceKeyCon
 import { isDynamicCustomProviderId } from '../../../shared/modelRuntime';
 import { MODEL_API_ENDPOINTS, DEFAULT_MODELS } from '../../../shared/constants';
 import { DEFAULT_SETTINGS } from './configDefaults';
+import { checkConfigFile } from './configFileCheck';
+import type { ConfigFileProblem } from '../../../shared/contract/settingsEvents';
 import {
   getCloudManagedServiceKeyId,
   getCloudManagedServiceBaseUrlId,
@@ -116,6 +118,7 @@ export class ConfigService implements IReadConfigService {
   private lastSelfWriteAt = 0;
   private lastSelfWriteContent = '';
   private settingsUpdatedListeners: Array<(settings: AppSettings) => void> = [];
+  private externalEditListener?: (applied: boolean, problems: ConfigFileProblem[]) => void;
 
   constructor() {
     const userDataPath = app?.getPath?.('userData') || process.cwd();
@@ -213,6 +216,11 @@ export class ConfigService implements IReadConfigService {
     this.settingsUpdatedListeners.push(listener);
   }
 
+  /** 外部编辑 config.json 的读入结果；applied=false 表示这份没采用，仍在用上一份正确配置。 */
+  onExternalEdit(listener: (applied: boolean, problems: ConfigFileProblem[]) => void): void {
+    this.externalEditListener = listener;
+  }
+
   private notifySettingsUpdated(): void {
     for (const listener of this.settingsUpdatedListeners) {
       try {
@@ -239,7 +247,18 @@ export class ConfigService implements IReadConfigService {
       const loaded = parseJsonValue(data);
       if (!isRecord(loaded)) {
         logger.warn('Config reload skipped: file is not a JSON object');
+        this.externalEditListener?.(false, [{ kind: 'syntax', path: '' }]);
         return false;
+      }
+      const problems = checkConfigFile(loaded);
+      if (problems.length > 0) {
+        // 类型错的整份不收（半份生效更难排查），未知字段只提示。内存保持上一份正确配置。
+        const rejected = problems.some((problem) => problem.kind === 'type');
+        logger.warn(rejected ? 'Config reload rejected: wrong field types' : 'Config reload: unknown fields ignored', { problems });
+        if (rejected) {
+          this.externalEditListener?.(false, problems);
+          return false;
+        }
       }
       this.settings = this.mergeAppSettings(DEFAULT_SETTINGS, loaded as Partial<AppSettings>, true);
       // 与 initialize 末尾保持一致:重新注入需要全局状态的配置
@@ -247,6 +266,7 @@ export class ConfigService implements IReadConfigService {
       this.applyProviderConcurrencyOverrides();
       this.applyProviderProxyOverrides();
       this.notifySettingsUpdated();
+      this.externalEditListener?.(true, problems);
       logger.info('Config hot-reloaded from disk');
       return true;
     } catch (error) {
