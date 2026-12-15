@@ -119,7 +119,10 @@ export class FakeHost implements JevBrowserHost {
     this.lastCaptured = shot;
     return shot;
   }
-  async clickTargetRef(ref: BrowserTargetRef): Promise<void | 'navigated'> {
+  async clickTargetRef(
+    ref: BrowserTargetRef,
+    _onNavigation?: Parameters<JevBrowserHost['clickTargetRef']>[1],
+  ): Promise<void | 'navigated'> {
     this.clicks.push(ref.refId);
     if (ref.refId === 'captcha' || /captcha|not a robot/i.test(ref.name || '')) {
       this.captchaClicked = true;

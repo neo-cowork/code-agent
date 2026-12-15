@@ -38,17 +38,21 @@ async function register(fault = '') {
       if (fault === 'unread') host.formValues = { other: text };
     }
   };
-  host.clickTargetRef = async ref => {
+  host.clickTargetRef = async (ref, onNavigation) => {
     host.clicks.push(ref.name ?? '');
     host.pages.shift();
     host.formValues = {};
     if (host.pages[0] === final) {
       host.visibleText = [final.snapshot.headings[1].text, ...fields.flat()].join('\n');
       if (fault === 'no navigation') return;
+      if (fault === 'echo') host.visibleText = host.visibleText.replace(fields[1][1], 'changed@example.test');
     }
+    onNavigation?.(host.pages[0] === final && fault === 'help' ? 'other' : 'submitted');
     return 'navigated';
   };
-  const model = stubSystemOne(() => host.types.length === host.clicks.length
+  const model = stubSystemOne(() => host.clicks.length === parseInt(fault, 10)
+    ? answers({ opConf: 0.1 })
+    : host.types.length === host.clicks.length
     ? answers({ operation: 'type', target: 'tref_entry' })
     : answers());
   const ctx = { ...context(), logger };
@@ -59,6 +63,7 @@ async function register(fault = '') {
   expect(logger.warn).toHaveBeenCalledWith('browser jev empty first capture', {
     readyState: 'loading', url: host.url, interactiveCount: 0,
   });
+  if (Number(fault)) return { host, result };
   expect(host.types.map(type => type.text)).toEqual(fields.map(field => field[1]));
   expect(host.clicks).toEqual(['Next', 'Next', 'Complete registration']);
   return { host, result };
@@ -70,6 +75,7 @@ describe('Browser goal registration on one URL', () => {
   it('recaptures before scrolling and verifies three submitted readbacks plus a static heading', async () => {
     const { host, result } = await register();
     expect(result.status).toBe('done_verified');
+    expect(result.output).toContain('Do not submit again');
     expect(host.scrolls).toEqual([]);
     expect(result.metadata?.steps).toBe(6);
   });
@@ -78,6 +84,21 @@ describe('Browser goal registration on one URL', () => {
     const { result } = await register(fault);
     expect(result.status).toBe('fallback');
     expect(result.reason).toBe('no_candidates');
+  });
+
+  it.each(['echo', 'help'])('rejects conflicting receipt or unrelated navigation: %s', async fault => {
+    const { result } = await register(fault);
+    expect(result.status).toBe('fallback');
+    expect(result.reason).toBe('no_candidates');
+  });
+
+  it.each([1, 2])('reports observed progress after %i submits without claiming completion', async count => {
+    const { result, host } = await register(String(count));
+    expect(host.clicks).toHaveLength(count);
+    expect(result.reason).toBe('low_confidence');
+    expect(result.output).toContain(`${count} field`);
+    expect(result.output).toContain('Do not repeat');
+    expect(result.output).not.toMatch(/low_confidence|fallback|Jev/);
   });
 
   it('extracts task checks after all overrides drop and matches title copy', async () => {
