@@ -102,6 +102,7 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'feishuMinutesSearch',
     'feishuMinutesRead',
     'meetingRecords',
+    'listScheduledTasks',
     'viewSettings',
     'changeSetting',
   ]).optional(),

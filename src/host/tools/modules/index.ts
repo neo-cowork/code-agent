@@ -8,6 +8,7 @@
 // ============================================================================
 
 import type { ToolRegistry } from '../registry';
+import { listScheduledTasksSchema } from './cron/listScheduledTasks.schema';
 import { scheduleTaskSchema } from './cron/scheduleTask.schema';
 import { installBrowserJevRouteProbe } from './network/browserJevAvailability';
 
@@ -849,6 +850,7 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./lightMemory/history')).historyModule,
   );
 
+  registry.register(listScheduledTasksSchema, async () => (await import('./cron/listScheduledTasks')).listScheduledTasksModule);
   registry.register(scheduleTaskSchema, async () => (await import('./cron/scheduleTask')).scheduleTaskModule);
 
   // roleAuthoring (3): propose_role —— 对话式建角色起草 / exit_role_flow —— 退出严格流程

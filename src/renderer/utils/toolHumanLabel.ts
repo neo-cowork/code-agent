@@ -30,6 +30,7 @@ const READ_OBJECT_KEYS: Record<string, keyof HumanToolLabels['readObjects']> = {
   memoryread: 'memory',
   episodicrecall: 'pastConversations',
   history: 'pastConversations',
+  listscheduledtasks: 'scheduledTasks',
   viewsettings: 'appSettings',
 };
 

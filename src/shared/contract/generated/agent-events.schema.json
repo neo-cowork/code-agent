@@ -632,6 +632,7 @@
             "feishuMinutesSearch",
             "feishuMinutesRead",
             "meetingRecords",
+            "listScheduledTasks",
             "viewSettings",
             "changeSetting"
           ]
