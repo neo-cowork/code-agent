@@ -20,5 +20,5 @@
   label.style.top = labelTop + 'px';
   arrow.style.left = (x + w / 2 - 10) + 'px';
   arrow.style.top = (labelTop < y ? labelTop + labelHeight : labelTop - 16) + 'px';
-  if (labelTop > y) arrow.style.transform = 'rotate(180deg)';
+  if (labelTop < y) arrow.style.transform = 'rotate(180deg)';
 }

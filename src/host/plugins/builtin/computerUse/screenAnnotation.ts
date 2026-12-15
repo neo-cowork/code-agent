@@ -68,6 +68,7 @@ class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, st
       runId: ctx.runId,
       agentId: ctx.agentId,
       toolCallId: ctx.currentToolCallId ?? 'point_on_screen',
+      abortSignal: ctx.abortSignal,
     };
     const target: AnnotationTarget = await this.adapter.readAnnotationTarget(context, stateId, args.elementIndex);
     if (!target.ok) return fail(COPY[target.reason], 'SCREEN_ANNOTATION_UNAVAILABLE');

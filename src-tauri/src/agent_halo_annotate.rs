@@ -255,6 +255,40 @@ fn hide_mark(window: &mut Option<WebviewWindow>) {
     }
 }
 
+enum Readiness {
+    Ready,
+    TimedOut,
+}
+
+/// The page-load callback only reports readiness. Placement, drawing and show
+/// happen afterwards, for the request that is current at that moment. A timeout
+/// retires the window so a late load cannot draw the caption it captured.
+fn finish_first_window<W>(
+    window: &mut Option<W>,
+    readiness: Readiness,
+    retire: impl FnOnce(W),
+    present: impl FnOnce(&mut W) -> Result<(), String>,
+) -> Result<(), String> {
+    match readiness {
+        Readiness::TimedOut => {
+            if let Some(window) = window.take() {
+                retire(window);
+            }
+            Err("screen annotation unavailable".into())
+        }
+        Readiness::Ready => match window.as_mut() {
+            Some(window) => present(window),
+            None => Err("screen annotation unavailable".into()),
+        },
+    }
+}
+
+fn retire_native(window: WebviewWindow) {
+    let _ = window.eval("document.body.replaceChildren()");
+    let _ = window.hide();
+    let _ = window.destroy();
+}
+
 fn draw_mark(window: &WebviewWindow, placed: &PlacedAxRect, caption: &str) -> Result<(), String> {
     let draw = include_str!("agent_halo_annotate.js");
     let args = serde_json::json!([placed.local_x, placed.local_y, placed.local_w, placed.local_h, caption]);
@@ -279,6 +313,12 @@ fn place_window(window: &WebviewWindow, placed: &PlacedAxRect) -> Result<(), Str
     Ok(())
 }
 
+fn present_mark(window: &WebviewWindow, placed: &PlacedAxRect, caption: &str) -> Result<(), String> {
+    place_window(window, placed)?;
+    draw_mark(window, placed, caption)?;
+    window.show().map_err(|_| "screen annotation unavailable".to_string())
+}
+
 fn show_mark(
     app: &AppHandle,
     slot: &mut Option<WebviewWindow>,
@@ -287,14 +327,9 @@ fn show_mark(
 ) -> Result<(), String> {
     eprintln!("screen-annotation display={}", placed.display_id);
     if let Some(window) = slot.as_ref() {
-        place_window(window, placed)?;
-        draw_mark(window, placed, caption)?;
-        window.show().map_err(|_| "screen annotation unavailable".to_string())?;
-        return Ok(());
+        return present_mark(window, placed, caption);
     }
     let (tx, rx) = mpsc::channel();
-    let placed = *placed;
-    let caption = caption.to_string();
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let data_url = format!("data:text/html;base64,{}", STANDARD.encode(ANNOTATION_HTML.as_bytes()));
     let url: tauri::Url = data_url.parse().map_err(|_| "screen annotation unavailable".to_string())?;
@@ -310,32 +345,20 @@ fn show_mark(
         .closable(false)
         .minimizable(false)
         .visible(false)
-        .on_page_load(move |window, payload| {
-            if payload.event() != PageLoadEvent::Finished {
-                return;
+        .on_page_load(move |_window, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                let _ = tx.send(());
             }
-            let result = (|| {
-                place_window(&window, &placed)?;
-                let _ = window.show();
-                draw_mark(&window, &placed, &caption)
-            })();
-            let _ = tx.send(result);
         })
         .build()
         .map_err(|_| "screen annotation unavailable".to_string())?;
     let _ = window.set_ignore_cursor_events(true);
     *slot = Some(window);
-    match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => {
-            hide_mark(slot);
-            Err(err)
-        }
-        Err(_) => {
-            hide_mark(slot);
-            Err("screen annotation unavailable".into())
-        }
-    }
+    let readiness = match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(()) => Readiness::Ready,
+        Err(_) => Readiness::TimedOut,
+    };
+    finish_first_window(slot, readiness, retire_native, |window| present_mark(window, placed, caption))
 }
 
 #[tauri::command]
@@ -549,6 +572,47 @@ mod tests {
         assert_eq!(fx.shows, 0);
         assert_eq!(fx.unregisters, 0);
         assert!(mark.active.is_none());
+    }
+
+    #[test]
+    fn first_show_failure_is_returned() {
+        let mut slot = Some(());
+        let err = finish_first_window(
+            &mut slot,
+            Readiness::Ready,
+            |_| {},
+            |_| Err("screen annotation unavailable".into()),
+        ).expect_err("show failure must surface");
+        assert_eq!(err, "screen annotation unavailable");
+        assert!(slot.is_some());
+    }
+
+    #[test]
+    fn delayed_ready_after_timeout_does_not_draw() {
+        let mut draws = 0;
+        let mut slot = Some(());
+        let err = finish_first_window(
+            &mut slot,
+            Readiness::TimedOut,
+            |_| {},
+            |_| {
+                draws += 1;
+                Ok(())
+            },
+        ).expect_err("timeout retires the first window");
+        assert_eq!(err, "screen annotation unavailable");
+        assert!(slot.is_none());
+        let late = finish_first_window(
+            &mut slot,
+            Readiness::Ready,
+            |_| {},
+            |_| {
+                draws += 1;
+                Ok(())
+            },
+        ).expect_err("a late load must not draw");
+        assert_eq!(late, "screen annotation unavailable");
+        assert_eq!(draws, 0);
     }
 
     #[test]
