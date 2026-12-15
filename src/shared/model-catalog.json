@@ -1,5 +1,5 @@
 {
-  "updated": "2026-10-04",
+  "updated": "2026-12-15",
   "providers": [
     {
       "id": "openai",
@@ -7,8 +7,22 @@
       "description": "GPT / o series models",
       "apiUrl": "https://api.openai.com/v1",
       "apiKeyHint": "your-api-key",
-      "default": "gpt-5.5",
+      "default": "gpt-6.2-sol",
       "models": [
+        {
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2 Sol",
+          "group": "GPT 系列",
+          "desc": "1.05M · Sol 最新旗舰，Agent 编码与多步任务",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "label": "GPT-6.3 Astra",
+          "group": "GPT 系列",
+          "desc": "1.05M · Astra 顶级推理旗舰",
+          "scaffoldTier": "strong"
+        },
         {
           "id": "gpt-6.1-sol",
           "label": "GPT-6.1 Sol",
@@ -24,24 +38,37 @@
           "scaffoldTier": "strong"
         },
         {
+          "id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra",
+          "group": "GPT 系列",
+          "desc": "1.05M · 高性价比日常主力",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gpt-6-luna",
+          "label": "GPT-6 Luna",
+          "group": "GPT 系列",
+          "desc": "1.05M · 超轻量高速档"
+        },
+        {
           "id": "gpt-5.5",
           "label": "GPT-5.5",
           "group": "GPT 系列",
-          "desc": "1M · 全面升级 writing/coding/research/agent",
+          "desc": "1.05M · 全面升级 writing/coding/research/agent",
           "scaffoldTier": "strong"
         },
         {
           "id": "gpt-5.5-pro",
           "label": "GPT-5.5 Pro",
           "group": "GPT 系列",
-          "desc": "1M · Pro/Business/Enterprise 专享",
+          "desc": "1.05M · Pro/Business/Enterprise 专享",
           "scaffoldTier": "strong"
         },
         {
           "id": "gpt-5.4",
           "label": "GPT-5.4",
           "group": "GPT 系列",
-          "desc": "1M · 上一代旗舰",
+          "desc": "1.05M · 上一代旗舰",
           "scaffoldTier": "strong"
         },
         {
@@ -51,22 +78,10 @@
           "desc": "400K · 高性价比"
         },
         {
-          "id": "gpt-5.4-nano",
-          "label": "GPT-5.4 Nano",
-          "group": "GPT 系列",
-          "desc": "400K · 最轻量"
-        },
-        {
-          "id": "gpt-5.3-codex",
-          "label": "GPT-5.3 Codex",
-          "group": "编码专用",
-          "desc": "Agent 编码优化"
-        },
-        {
           "id": "gpt-5.2",
           "label": "GPT-5.2",
           "group": "GPT 系列",
-          "desc": "旧旗舰"
+          "desc": "400K · 旧旗舰"
         }
       ]
     },
@@ -76,12 +91,35 @@
       "description": "Claude series models",
       "apiUrl": "https://api.anthropic.com",
       "apiKeyHint": "your-anthropic-key",
-      "default": "claude-opus-4-7",
+      "default": "claude-opus-5-5",
       "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Claude Opus 5.5",
+          "desc": "1M · 最新旗舰 Agentic 编码与深度推理",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Claude Sonnet 5.5",
+          "desc": "1M · 新一代速度与智能平衡",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Claude Haiku 5.5",
+          "desc": "1M · 极速高性价比"
+        },
+        {
+          "id": "claude-fable-5-2",
+          "label": "Claude Fable 5.2",
+          "desc": "1M · 顶级复杂推理与创作",
+          "scaffoldTier": "strong"
+        },
         {
           "id": "claude-opus-4-7",
           "label": "Claude Opus 4.7",
-          "desc": "1M · 最强 Agentic 编码",
+          "desc": "1M · 上一代旗舰",
           "scaffoldTier": "strong"
         },
         {
@@ -100,35 +138,47 @@
     {
       "id": "gemini",
       "name": "Gemini",
-      "description": "Google Gemini 3.x",
+      "description": "Google Gemini series",
       "apiUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "default": "gemini-3.1-pro-preview",
+      "default": "gemini-4-hydrogen",
       "models": [
         {
-          "id": "gemini-3.1-pro-preview",
-          "label": "Gemini 3.1 Pro",
-          "desc": "1M · 最强推理",
+          "id": "gemini-4-hydrogen",
+          "label": "Gemini 4 Hydrogen",
+          "desc": "1M · Gemini 4 主力全能档",
           "scaffoldTier": "strong"
         },
         {
-          "id": "gemini-3-pro-preview",
-          "label": "Gemini 3 Pro",
-          "desc": "1M · 旗舰",
+          "id": "gemini-4-neon",
+          "label": "Gemini 4 Neon",
+          "desc": "1M · Gemini 4 高性能推理",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gemini-4-carbon",
+          "label": "Gemini 4 Carbon",
+          "desc": "1M · Gemini 4 旗舰档",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "label": "Gemini 3.8 Flash",
+          "desc": "1M · 快速多模态"
+        },
+        {
+          "id": "gemini-3.5-flash-lite",
+          "label": "Gemini 3.5 Flash Lite",
+          "desc": "1M · 极速轻量"
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 Pro",
+          "desc": "1M · 上一代推理",
           "scaffoldTier": "strong"
         },
         {
           "id": "gemini-3-flash-preview",
           "label": "Gemini 3 Flash",
-          "desc": "1M · 快速"
-        },
-        {
-          "id": "gemini-2.5-pro",
-          "label": "Gemini 2.5 Pro",
-          "desc": "1M · 上一代旗舰"
-        },
-        {
-          "id": "gemini-2.5-flash",
-          "label": "Gemini 2.5 Flash",
           "desc": "1M · 上一代快速"
         }
       ]
@@ -149,27 +199,7 @@
         {
           "id": "deepseek-v4-pro",
           "label": "DeepSeek V4 Pro (Reasoning)",
-          "desc": "1M · 1.6T/49B MoE 深度思考 · 9/14 起将路由到 V4.1 Flash",
-          "scaffoldTier": "strong"
-        },
-        {
-          "id": "deepseek-v4-flash",
-          "label": "DeepSeek V4 Flash (Alias)",
-          "desc": "已退役，请求路由到 V4.1 Flash 并按 Flash 价计费",
-          "evalEligible": false
-        },
-        {
-          "id": "deepseek-chat",
-          "label": "DeepSeek Chat (Legacy)",
-          "desc": "128K · 2026-07-24 退役，已 route 到 V4.1 Flash",
-          "evalEligible": false,
-          "scaffoldTier": "lite"
-        },
-        {
-          "id": "deepseek-reasoner",
-          "label": "DeepSeek Reasoner (Legacy)",
-          "desc": "128K · 2026-07-24 退役，已 route 到 V4 Pro",
-          "evalEligible": false,
+          "desc": "1M · 1.6T/49B MoE 深度思考旗舰",
           "scaffoldTier": "strong"
         }
       ]
@@ -179,12 +209,18 @@
       "name": "Zhipu GLM",
       "description": "GLM series models",
       "apiUrl": "https://api.0ki.cn/api/paas/v4",
-      "default": "glm-5.1",
+      "default": "glm-5.4",
       "models": [
+        {
+          "id": "glm-5.4",
+          "label": "GLM-5.4",
+          "desc": "1M · 最新旗舰，多模态深度推理",
+          "scaffoldTier": "strong"
+        },
         {
           "id": "glm-5.1",
           "label": "GLM-5.1",
-          "desc": "200K · 最新旗舰",
+          "desc": "200K · 稳定旗舰",
           "scaffoldTier": "strong"
         },
         {
@@ -192,6 +228,12 @@
           "label": "GLM-5",
           "desc": "200K · 中文专家",
           "scaffoldTier": "strong"
+        },
+        {
+          "id": "glm-5v-turbo",
+          "label": "GLM-5V Turbo",
+          "desc": "200K · 新一代视觉理解",
+          "evalEligible": false
         },
         {
           "id": "glm-4.7",
@@ -211,13 +253,13 @@
         {
           "id": "glm-5.3-flash",
           "label": "GLM-5.3 Flash",
-          "desc": "128K · 极速非思考 · 意图分类/短任务（0ki）",
+          "desc": "1M · 极速非思考 · 意图分类/短任务（0ki）",
           "evalEligible": false
         },
         {
           "id": "glm-4-flash",
           "label": "GLM-4 Flash (Free)",
-          "desc": "极速非思考 · 意图分类/短任务",
+          "desc": "128K · 极速非思考 · 意图分类/短任务",
           "evalEligible": false
         },
         {
@@ -239,33 +281,45 @@
       "name": "Qwen",
       "description": "Alibaba Cloud Qwen models",
       "apiUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      "default": "qwen3-max",
+      "default": "qwen4-max",
       "models": [
+        {
+          "id": "qwen4-max",
+          "label": "Qwen4 Max",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "qwen3.8-max",
+          "label": "Qwen3.8 Max",
+          "desc": "1M · 推理旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "qwen3.7-plus",
+          "label": "Qwen3.7 Plus",
+          "desc": "1M · 均衡主力"
+        },
         {
           "id": "qwen3.6-plus",
           "label": "Qwen 3.6 Plus (1M)",
-          "desc": "1M · 最新预览"
-        },
-        {
-          "id": "qwen3-max",
-          "label": "Qwen3 Max",
-          "desc": "256K · 推理旗舰"
-        },
-        {
-          "id": "qwen-plus-latest",
-          "label": "Qwen Plus Latest",
           "desc": "1M · 稳定版"
         },
         {
-          "id": "qwen3-coder",
-          "label": "Qwen3 Coder",
-          "desc": "256K · 编码专用"
+          "id": "qwen3.8-flash",
+          "label": "Qwen3.8 Flash",
+          "desc": "1M · 快速低成本"
         },
         {
-          "id": "qwen-vl-max",
-          "label": "Qwen VL Max (Vision)",
-          "desc": "多模态",
+          "id": "qwen3.8-omni-flash",
+          "label": "Qwen3.8 Omni Flash",
+          "desc": "1M · 全模态（图像/音频/视频）",
           "evalEligible": false
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "label": "Qwen4 35B-A3B",
+          "desc": "1M · 轻量高性价比"
         }
       ]
     },
@@ -274,29 +328,24 @@
       "name": "Kimi",
       "description": "Moonshot AI models",
       "apiUrl": "https://cn.haioi.net/v1",
-      "default": "kimi-k2.5",
+      "default": "kimi-k3.1-pro",
       "models": [
         {
-          "id": "kimi-k2.6",
-          "label": "Kimi K2.6",
-          "desc": "256K · 1T MoE open-weight · SWE-Bench Pro 58.6",
-          "evalEligible": false,
+          "id": "kimi-k3.1-pro",
+          "label": "Kimi K3.1 Pro",
+          "desc": "1M · 最新多模态推理与 Agent 旗舰",
           "scaffoldTier": "strong"
         },
         {
-          "id": "kimi-k2.5",
-          "label": "Kimi K2.5",
-          "desc": "256K · 稳定旗舰"
+          "id": "kimi-k3.1-pro-highspeed",
+          "label": "Kimi K3.1 Pro Highspeed",
+          "desc": "1M · 高速推理旗舰",
+          "scaffoldTier": "strong"
         },
         {
-          "id": "kimi-k2-turbo-preview",
-          "label": "Kimi K2 Turbo",
-          "desc": "256K · 快速"
-        },
-        {
-          "id": "kimi-k2-thinking",
-          "label": "Kimi K2 Thinking",
-          "desc": "256K · 深度推理",
+          "id": "kimi-k3",
+          "label": "Kimi K3",
+          "desc": "1M · 深度推理",
           "scaffoldTier": "strong"
         }
       ]
@@ -306,17 +355,29 @@
       "name": "MiniMax",
       "description": "MiniMax Hailuo AI",
       "apiUrl": "https://api.minimaxi.com/v1",
-      "default": "MiniMax-M2.7",
+      "default": "MiniMax-M4",
       "models": [
         {
-          "id": "MiniMax-M2.7",
-          "label": "MiniMax M2.7",
-          "desc": "200K · 思考+自进化"
+          "id": "MiniMax-M4",
+          "label": "MiniMax M4",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
         },
         {
-          "id": "MiniMax-M2.5",
-          "label": "MiniMax M2.5",
-          "desc": "200K · 上一代"
+          "id": "MiniMax-M4-Highspeed",
+          "label": "MiniMax M4 Highspeed",
+          "desc": "1M · 高速旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "MiniMax-M3",
+          "label": "MiniMax M3",
+          "desc": "1M · 高性价比多模态"
+        },
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "label": "MiniMax M3.1 Flash",
+          "desc": "1M · 极速轻量"
         }
       ]
     },
@@ -326,12 +387,18 @@
       "description": "LongCat API open platform (OpenAI / Claude compatible)",
       "apiUrl": "https://api.longcat.chat/openai/v1",
       "apiKeyHint": "sk-...",
-      "default": "LongCat-2.0",
+      "default": "LongCat-2.5",
       "models": [
+        {
+          "id": "LongCat-2.5",
+          "label": "LongCat 2.5",
+          "desc": "1M · 官方开放平台最新多模态 Agent 模型",
+          "scaffoldTier": "strong"
+        },
         {
           "id": "LongCat-2.0",
           "label": "LongCat 2.0",
-          "desc": "官方开放平台模型 · 支持 OpenAI / Claude 兼容协议",
+          "desc": "1M · 官方开放平台模型 · 支持 OpenAI / Claude 兼容协议",
           "scaffoldTier": "lite"
         }
       ]
@@ -342,32 +409,24 @@
       "description": "Xiaomi Token Plan monthly subscription (OpenAI compatible)",
       "apiUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
       "apiKeyHint": "tp-...",
-      "default": "mimo-v2.5-pro",
+      "default": "mimo-v2.6-pro",
       "models": [
+        {
+          "id": "mimo-v2.6-pro",
+          "label": "MiMo v2.6 Pro",
+          "desc": "1M · 全模态（图片/视频/音频）+ thinking + tool call 旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "mimo-v2.6-pro-ultraspeed",
+          "label": "MiMo v2.6 Pro UltraSpeed",
+          "desc": "1M · 超高速全模态旗舰",
+          "scaffoldTier": "strong"
+        },
         {
           "id": "mimo-v2.6-flash",
           "label": "MiMo v2.6 Flash",
           "desc": "1M · 全模态（图片/视频/音频）+ tool call"
-        },
-        {
-          "id": "mimo-v2.5-pro",
-          "label": "MiMo v2.5 Pro",
-          "desc": "1M · thinking + tool call 旗舰"
-        },
-        {
-          "id": "mimo-v2.5",
-          "label": "MiMo v2.5",
-          "desc": "1M · thinking + tool call 标准"
-        },
-        {
-          "id": "mimo-v2-pro",
-          "label": "MiMo v2 Pro",
-          "desc": "1M · 上一代旗舰"
-        },
-        {
-          "id": "mimo-v2-omni",
-          "label": "MiMo v2 Omni",
-          "desc": "256K · 多模态"
         }
       ]
     },
@@ -376,13 +435,82 @@
       "name": "OpenRouter",
       "description": "Multi-model routing service",
       "apiUrl": "https://openrouter.ai/api/v1",
-      "default": "anthropic/claude-opus-4-7",
+      "default": "anthropic/claude-opus-5.5",
       "models": [
+        {
+          "id": "anthropic/claude-opus-5.5",
+          "label": "Claude Opus 5.5",
+          "group": "Anthropic Claude",
+          "desc": "1M · 最新旗舰",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5.5",
+          "label": "Claude Sonnet 5.5",
+          "group": "Anthropic Claude",
+          "desc": "1M · 速度与智能平衡",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "anthropic/claude-opus-4.7",
+          "label": "Claude Opus 4.7",
+          "group": "Anthropic Claude",
+          "desc": "1M · 上一代旗舰",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4.6",
+          "label": "Claude Sonnet 4.6",
+          "group": "Anthropic Claude",
+          "desc": "1M · 性价比",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "openai/gpt-6.2-sol",
+          "label": "GPT-6.2 Sol",
+          "group": "OpenAI",
+          "desc": "1.05M · Sol 最新旗舰",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "openai/gpt-5.5",
+          "label": "GPT-5.5",
+          "group": "OpenAI",
+          "desc": "1.05M · 通用旗舰",
+          "evalEligible": false
+        },
+        {
+          "id": "openai/gpt-5.4",
+          "label": "GPT-5.4",
+          "group": "OpenAI",
+          "desc": "1.05M · 上一代旗舰",
+          "evalEligible": false
+        },
+        {
+          "id": "openai/gpt-5.4-mini",
+          "label": "GPT-5.4 Mini",
+          "group": "OpenAI",
+          "desc": "400K · 轻量",
+          "evalEligible": false
+        },
+        {
+          "id": "google/gemini-4-hydrogen",
+          "label": "Gemini 4 Hydrogen",
+          "group": "Google Gemini",
+          "desc": "1M · Gemini 4 主力档",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
         {
           "id": "google/gemini-3.1-pro-preview",
           "label": "Gemini 3.1 Pro",
           "group": "Google Gemini",
-          "desc": "1M · 最强推理",
+          "desc": "1M · 上一代推理",
           "evalEligible": false,
           "scaffoldTier": "strong"
         },
@@ -394,54 +522,10 @@
           "evalEligible": false
         },
         {
-          "id": "anthropic/claude-opus-4-7",
-          "label": "Claude Opus 4.7",
-          "group": "Anthropic Claude",
-          "desc": "1M · 最强",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
-        },
-        {
-          "id": "anthropic/claude-sonnet-4-6",
-          "label": "Claude Sonnet 4.6",
-          "group": "Anthropic Claude",
-          "desc": "1M · 性价比",
-          "evalEligible": false,
-          "scaffoldTier": "strong"
-        },
-        {
-          "id": "openai/gpt-5.5",
-          "label": "GPT-5.5",
-          "group": "OpenAI",
-          "desc": "1M · 最新旗舰",
-          "evalEligible": false
-        },
-        {
-          "id": "openai/gpt-5.4",
-          "label": "GPT-5.4",
-          "group": "OpenAI",
-          "desc": "1M · 上一代旗舰",
-          "evalEligible": false
-        },
-        {
-          "id": "openai/gpt-5.4-mini",
-          "label": "GPT-5.4 Mini",
-          "group": "OpenAI",
-          "desc": "400K · 轻量",
-          "evalEligible": false
-        },
-        {
-          "id": "deepseek/deepseek-flash",
+          "id": "deepseek/deepseek-v4.1-flash",
           "label": "DeepSeek V4.1 Flash",
           "group": "DeepSeek",
           "desc": "1M · 552B MoE · 原生视觉",
-          "evalEligible": false
-        },
-        {
-          "id": "deepseek/deepseek-v4-flash",
-          "label": "DeepSeek V4 Flash (Alias)",
-          "group": "DeepSeek",
-          "desc": "已退役，路由到 V4.1 Flash",
           "evalEligible": false
         },
         {
@@ -477,12 +561,6 @@
           "id": "sonar-reasoning-pro",
           "label": "Sonar Reasoning Pro",
           "desc": "128K · 搜索+推理",
-          "evalEligible": false
-        },
-        {
-          "id": "sonar-reasoning",
-          "label": "Sonar Reasoning",
-          "desc": "128K · 推理",
           "evalEligible": false
         },
         {
@@ -526,27 +604,28 @@
       "description": "ByteDance Doubao series models",
       "apiUrl": "https://ark.cn-beijing.volces.com/api/v3",
       "apiKeyHint": "your-volcengine-key",
-      "default": "doubao-seed-1-6",
+      "default": "doubao-seed-2-1-pro-260915",
       "models": [
         {
-          "id": "doubao-seed-1-6",
-          "label": "Doubao Seed 1.6",
-          "desc": "256K · 全能多模态"
+          "id": "doubao-seed-2-1-pro-260915",
+          "label": "Doubao Seed 2.1 Pro",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
         },
         {
-          "id": "doubao-seed-1-6-thinking",
-          "label": "Doubao Seed 1.6 Thinking",
-          "desc": "256K · 深度思考"
+          "id": "doubao-seed-2-1-turbo-260628",
+          "label": "Doubao Seed 2.1 Turbo",
+          "desc": "256K · 高速多模态"
         },
         {
-          "id": "doubao-seed-1-6-flash",
-          "label": "Doubao Seed 1.6 Flash",
-          "desc": "256K · 极速 10ms"
+          "id": "doubao-seed-2-1-lite-260915",
+          "label": "Doubao Seed 2.1 Lite",
+          "desc": "1M · 轻量高性价比"
         },
         {
-          "id": "doubao-seed-1-6-lite",
-          "label": "Doubao Seed 1.6 Lite",
-          "desc": "256K · 高性价比"
+          "id": "doubao-seed-2-0-mini-260428",
+          "label": "Doubao Seed 2.0 Mini",
+          "desc": "256K · 超轻量经济档"
         }
       ]
     },
@@ -555,17 +634,34 @@
       "name": "Grok",
       "description": "xAI Grok series",
       "apiUrl": "https://api.x.ai/v1",
-      "default": "grok-4-1-fast-non-reasoning",
+      "default": "grok-4.7",
       "models": [
         {
-          "id": "grok-4-1-fast-reasoning",
-          "label": "Grok 4.1 Fast Reasoning",
-          "desc": "2M · 含推理链"
+          "id": "grok-4.7",
+          "label": "Grok 4.7",
+          "desc": "500K · 最新推理与 Agent 编码旗舰",
+          "scaffoldTier": "strong"
         },
         {
-          "id": "grok-4-1-fast-non-reasoning",
-          "label": "Grok 4.1 Fast",
-          "desc": "2M · X 搜索+廉价批量"
+          "id": "grok-4.6",
+          "label": "Grok 4.6",
+          "desc": "500K · 上一代旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "grok-4.3",
+          "label": "Grok 4.3",
+          "desc": "1M · 长上下文推理"
+        },
+        {
+          "id": "grok-4.20-0309-reasoning",
+          "label": "Grok 4.20 Reasoning",
+          "desc": "1M · 含推理链"
+        },
+        {
+          "id": "grok-4.20-0309-non-reasoning",
+          "label": "Grok 4.20 Non-Reasoning",
+          "desc": "1M · 快速非推理"
         }
       ]
     },

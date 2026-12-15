@@ -1,5 +1,6 @@
 import type { ModelProvider } from '../contract';
 import catalog from '../model-catalog.json';
+import catalogTables from '../model-catalog-tables.json';
 import { getContextWindow, normalizeModelId } from './defaults';
 
 /** 模型配置 */
@@ -20,10 +21,8 @@ export const DEFAULT_MODELS = {
   chat: 'LongCat-2.0',
   /** 推理模型 - DeepSeek V4 Pro (按需付费，替代 R1) */
   reasoning: 'deepseek-v4-pro',
-  /** 视觉理解模型 - 小米 MiMo Omni 包月（多模态，与 chat 同 provider，免费额度内）。
-   *  原默认 glm-4.6v 与 ZHIPU_VISION_MODEL('glm-4.1v-thinking-flash') 不一致，且很多
-   *  智谱套餐不含 glm-4.6v 导致截图分析 403；改用 xiaomi omni 与默认 provider 对齐。 */
-  vision: 'mimo-v2-omni',
+  /** 视觉理解模型 - 小米 MiMo v2.6 Flash 包月全模态（替代已退役的 mimo-v2-omni）。 */
+  vision: 'mimo-v2.6-flash',
   /** 视觉快速模型（不支持 base64） */
   visionFast: 'glm-4.6v-flash',
   /** 代码模型 - LongCat 2.0（thinking + tool call，与 DEFAULT_PROVIDER 配对） */
@@ -218,6 +217,40 @@ const RUNTIME_ONLY_MODEL_LABELS: Record<string, string> = {
   'moonshot-v1-8k': 'Moonshot V1 8K',
   'moonshot-v1-32k': 'Moonshot V1 32K',
   'moonshot-v1-128k': 'Moonshot V1 128K',
+  // Retired catalog models (kept out of picker, labels preserved for historic sessions)
+  'gpt-5.4-nano': 'GPT-5.4 Nano',
+  'gpt-5.3-codex': 'GPT-5.3 Codex',
+  'gemini-3-pro-preview': 'Gemini 3 Pro',
+  'gemini-2.5-pro': 'Gemini 2.5 Pro',
+  'gemini-2.5-flash': 'Gemini 2.5 Flash',
+  'deepseek-v4-flash': 'DeepSeek V4 Flash',
+  'deepseek-chat': 'DeepSeek Chat',
+  'deepseek-reasoner': 'DeepSeek Reasoner',
+  'qwen3-max': 'Qwen3 Max',
+  'qwen-plus-latest': 'Qwen Plus Latest',
+  'qwen3-coder': 'Qwen3 Coder',
+  'qwen-vl-max': 'Qwen VL Max (Vision)',
+  'kimi-k2.6': 'Kimi K2.6',
+  'kimi-k2.5': 'Kimi K2.5',
+  'kimi-k2-turbo-preview': 'Kimi K2 Turbo',
+  'kimi-k2-thinking': 'Kimi K2 Thinking',
+  'MiniMax-M2.7': 'MiniMax M2.7',
+  'MiniMax-M2.5': 'MiniMax M2.5',
+  'mimo-v2.5-pro': 'MiMo v2.5 Pro',
+  'mimo-v2.5': 'MiMo v2.5',
+  'mimo-v2-pro': 'MiMo v2 Pro',
+  'mimo-v2-omni': 'MiMo v2 Omni',
+  'anthropic/claude-opus-4-7': 'Claude Opus 4.7',
+  'anthropic/claude-sonnet-4-6': 'Claude Sonnet 4.6',
+  'deepseek/deepseek-flash': 'DeepSeek V4.1 Flash',
+  'deepseek/deepseek-v4-flash': 'DeepSeek V4 Flash',
+  'sonar-reasoning': 'Sonar Reasoning',
+  'doubao-seed-1-6': 'Doubao Seed 1.6',
+  'doubao-seed-1-6-thinking': 'Doubao Seed 1.6 Thinking',
+  'doubao-seed-1-6-flash': 'Doubao Seed 1.6 Flash',
+  'doubao-seed-1-6-lite': 'Doubao Seed 1.6 Lite',
+  'grok-4-1-fast-reasoning': 'Grok 4.1 Fast Reasoning',
+  'grok-4-1-fast-non-reasoning': 'Grok 4.1 Fast',
 };
 
 const MODEL_LABELS: Record<string, string> = {
@@ -332,51 +365,25 @@ export const VISION_MODEL_CAPABILITIES: Record<string, {
  * 2026-04-28 audit 前散落于 ModelSwitcher.tsx，已迁移至此。
  */
 export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]> = {
-  // moonshot
+  ...(catalogTables.features as Record<string, ('tool' | 'vision' | 'reasoning')[]>),
+  // runtime-only / legacy & local models
   'kimi-k2.5': ['tool', 'reasoning'],
   'kimi-k2.6': ['tool', 'vision', 'reasoning'],
   'moonshot-v1-8k': ['tool'],
   'moonshot-v1-32k': ['tool'],
   'moonshot-v1-128k': ['tool'],
-  // deepseek
-  'deepseek-flash': ['tool', 'reasoning'],
   'deepseek-v4-flash': ['tool', 'reasoning'],
-  'deepseek-v4-pro': ['tool', 'reasoning'],
   'deepseek-chat': ['tool'],
   'deepseek-coder': ['tool'],
   'deepseek-reasoner': ['reasoning'],
-  // zhipu
-  'glm-5': ['tool', 'reasoning'],
-  'glm-5.1': ['tool', 'reasoning'],
-  'glm-4.7': ['tool', 'reasoning'],
-  'glm-4.7-flash': ['tool'],
-  'glm-4.7-flashx': ['tool'],
-  'glm-4-flash': ['tool'],
-  'glm-5.3-flash': ['tool'],
-  'glm-4.6v': ['vision', 'reasoning'],
-  'glm-4.6v-flash': ['vision'],
   'codegeex-4': ['tool'],
-  // openai
   'gpt-4o': ['tool', 'vision'],
   'gpt-4o-mini': ['tool', 'vision'],
-  // claude
-  'claude-opus-4-7': ['tool', 'vision', 'reasoning'],
-  'claude-sonnet-4-6': ['tool', 'vision', 'reasoning'],
-  'claude-haiku-4-5-20251001': ['tool', 'vision'],
-  // volcengine
-  'doubao-seed-1-6': ['tool', 'vision'],
-  'doubao-seed-1-6-thinking': ['reasoning', 'vision'],
-  'doubao-seed-1-6-flash': ['tool'],
-  'doubao-seed-1-6-lite': ['tool'],
-  // xiaomi MiMo（thinking-mode + tool calling）
   'neohorse-1.5-flash-preview': ['tool', 'vision'],
-  'mimo-v2.6-flash': ['tool', 'vision', 'reasoning'],
   'mimo-v2.5-pro': ['tool', 'reasoning'],
   'mimo-v2.5': ['tool', 'reasoning'],
   'mimo-v2-pro': ['tool', 'reasoning'],
   'mimo-v2-omni': ['tool', 'vision', 'reasoning'],
-  // LongCat
-  'LongCat-2.0': ['tool', 'reasoning'],
   // local
   'qwen2.5-coder:7b': ['tool'],
   'qwen3:8b': ['tool'],
@@ -428,8 +435,12 @@ export const DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['g
  */
 export const MODEL_ABBREV: Record<string, string> = {
   // openai
+  'gpt-6.2-sol': '6.2-sol',
+  'gpt-6.3-astra': '6.3-astra',
   'gpt-6.1-sol': '6.1-sol',
   'gpt-6-sol': 'gpt-6-sol',
+  'gpt-6.1-terra': '6.1-terra',
+  'gpt-6-luna': '6-luna',
   'gpt-5.5': 'gpt-5.5',
   'gpt-5.5-pro': '5.5-pro',
   'gpt-5.4': 'gpt-5.4',
@@ -438,6 +449,10 @@ export const MODEL_ABBREV: Record<string, string> = {
   'gpt-4o': 'gpt-4o',
   'gpt-4o-mini': '4o-mini',
   // claude (current)
+  'claude-opus-5-5': 'opus-5.5',
+  'claude-sonnet-5-5': 'sonnet-5.5',
+  'claude-haiku-5-5': 'haiku-5.5',
+  'claude-fable-5-2': 'fable-5.2',
   'claude-opus-4-7': 'opus-4.7',
   'claude-sonnet-4-6': 'sonnet-4.6',
   'claude-haiku-4-5-20251001': 'haiku-4.5',
@@ -448,14 +463,37 @@ export const MODEL_ABBREV: Record<string, string> = {
   'deepseek-chat': 'deepseek',
   'deepseek-reasoner': 'reasoner',
   // gemini
+  'gemini-4-hydrogen': 'gemini-4h',
+  'gemini-4-neon': 'gemini-4n',
+  'gemini-4-carbon': 'gemini-4c',
+  'gemini-3.8-flash': 'gemini-3.8f',
   'gemini-3.1-pro-preview': 'gemini-3.1',
   'gemini-3-flash-preview': 'gemini-3f',
   // moonshot
+  'kimi-k3.1-pro': 'k3.1-pro',
+  'kimi-k3.1-pro-highspeed': 'k3.1-fast',
+  'kimi-k3': 'kimi-k3',
   'kimi-k2.5': 'kimi-2.5',
   'kimi-k2.6': 'kimi-2.6',
+  // minimax
+  'MiniMax-M4': 'M4',
+  'MiniMax-M4-Highspeed': 'M4-fast',
+  'MiniMax-M3': 'M3',
   // LongCat
+  'LongCat-2.5': 'LongCat-2.5',
   'LongCat-2.0': 'LongCat',
+  // xiaomi
+  'mimo-v2.6-pro': 'mimo-2.6p',
+  'mimo-v2.6-flash': 'mimo-2.6f',
+  // qwen
+  'qwen4-max': 'qwen4-max',
+  'qwen3.8-max': 'qwen3.8',
+  // volcengine
+  'doubao-seed-2-1-pro-260915': 'seed-2.1p',
+  // grok
+  'grok-4.7': 'grok-4.7',
   // zhipu
+  'glm-5.4': 'glm-5.4',
   'glm-5.1': 'glm-5.1',
   'glm-4.7': 'glm-4.7',
   'glm-4.7-flash': 'glm-flash',
