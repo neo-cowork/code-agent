@@ -16,18 +16,20 @@ describe.each(['zh', 'en'] as const)('skill trace %s', (language) => {
   const t = languages[language];
   beforeEach(() => { useAppStore.setState({ language, cloudUIStrings: null }); });
 
-  describe.each([...BUILTIN_CAPABILITY_IDS, 'builtin.newThing', 'my-notes'] as const)('%s', (id) => {
+  const unknownIds = ['builtin.newThing', 'acme.browser', 'org.acme-tools.page_reader'] as const;
+  describe.each([...BUILTIN_CAPABILITY_IDS, ...unknownIds, 'my-notes'] as const)('%s', (id) => {
     const activity = {
       summary: id,
       items: [{ skillId: id, label: id, action: 'triggered' as const, timestamp: 1 }],
     };
-    const name = id === 'my-notes' ? id : id === 'builtin.newThing' ? undefined
-      : t.capabilityPackages.builtinPlugins[id]?.name;
+    const builtin = BUILTIN_CAPABILITY_IDS.find((key) => key === id);
+    const name = builtin ? t.capabilityPackages.builtinPlugins[builtin]?.name : id === 'my-notes' ? id : undefined;
     const sentence = name ? t.toolStepHumanize.skill.replace('{skill}', name) : t.toolStepHumanize.skillFallback;
 
     function check(actual: string | null, expected: string) {
-      if (id !== 'builtin.newThing') expect(name, `Missing display name for ${id}`).toBeTruthy();
+      if (builtin) expect(name, `Missing display name for ${id}`).toBeTruthy();
       expect(actual).not.toContain('builtin.');
+      if (!name) expect(actual).not.toContain(id);
       expect(actual).toBe(expected);
     }
 
