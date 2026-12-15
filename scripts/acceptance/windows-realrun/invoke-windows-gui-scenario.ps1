@@ -481,8 +481,6 @@ try {
     throw "Unable to parse EdgeDriver version from '$($driverInfo.Raw)'"
   }
   $resolvedDriverVerStr = $driverInfo.Version.Full
-
-  # Log versions before launching the window.
   Write-ScenarioLog "installedExe=$exePath appVersion=$appVersionStr webview2Runtime=$resolvedRuntimeVerStr edgeDriver=$resolvedDriverVerStr edgeDriverPath=$($driverInfo.Path)"
 
   if ($parsedRuntime.Build -ne $driverInfo.Version.Build) {
