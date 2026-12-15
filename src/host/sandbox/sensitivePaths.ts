@@ -186,6 +186,8 @@ interface ProtectedWritePathOptions {
 // As-built user-level files under getUserConfigDir() / candidate data dirs.
 // Project-level counterparts live on projectRoot (see isProtectedWritePath).
 const PROTECTED_DATA_DIR_FILES = [
+  // ConfigService 的设置真源：含权限档与放行规则，外部改动会热重载生效。
+  'config.json',
   'policy.toml',
   'session-permission-modes.json',
   TASK_OUTPUT_RECORD_FILE,
