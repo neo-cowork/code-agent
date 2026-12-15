@@ -21,6 +21,7 @@ import type { Message } from '../../shared/contract/message';
 import { isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
 import { redactCommandSecrets } from '../security/secretRedaction';
+import { memoryWriteSchema } from '../tools/modules/lightMemory/memoryWrite.schema';
 import { READ_ONLY_TOOLS } from '../tools/permissionClassifier';
 
 /** 摘要上限：与 toolExecutor 拒绝登记（denialRegistry.summary）同一档。 */
@@ -28,6 +29,11 @@ const SUMMARY_MAX_CHARS = 80;
 
 /** 扫描只需这三个字段；调用方传 orchestrator.getMessages() 的只读切片即可。 */
 export type CronPermissionScanMessage = Pick<Message, 'role' | 'toolCalls' | 'toolResults'>;
+
+export function isDeclinedMemoryConfirmation(toolName: string | undefined, metadata?: Record<string, unknown>): boolean {
+  return toolName === memoryWriteSchema.name && metadata?.code === 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED'
+    && metadata.directiveMemorySaveDeclined === true;
+}
 
 /** reason 归并：其余 hostReason 码（fail-closed / no-approval-ui / scripted …）都归 other。 */
 export function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
@@ -88,8 +94,9 @@ export function deriveCronPermissionDenied(
     for (const result of message.toolResults ?? []) {
       const call = callsById.get(result.toolCallId);
       const metadata = result.metadata;
-      if (metadata?.failureCode === AgentFailureCode.PermissionDenied) {
-        const hostReason = metadata.hostReason as { code?: unknown; modelText?: unknown } | null | undefined;
+      const declinedSave = !result.success && isDeclinedMemoryConfirmation(call?.name, metadata);
+      if (declinedSave || metadata?.failureCode === AgentFailureCode.PermissionDenied) {
+        const hostReason = metadata?.hostReason as { code?: unknown; modelText?: unknown } | null | undefined;
         if (hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) continue;
         // The run already produced a draft. Its pending Send is tracked separately in the inbox.
         if (call?.name === 'mail_send' && hostReason?.code === HostReasonCode.PermissionDeniedTimeout
@@ -101,7 +108,7 @@ export function deriveCronPermissionDenied(
         steps.push({
           tool: call?.name ?? '',
           summary: buildStepSummary(call?.name ?? '', call?.args),
-          reason: reasonFromHostReasonCode(hostReason?.code),
+          reason: declinedSave ? 'user' : reasonFromHostReasonCode(hostReason?.code),
         });
         continue;
       }

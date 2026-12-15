@@ -164,6 +164,8 @@ export interface SkillDraftPendingData {
   drafts: Array<{
     id: string;
     name: string;
+    /** 给用户看的标题（描述首分句）；name 是 kebab id */
+    displayName?: string;
     description: string;
     toolSequence: string[];
     occurrences: number;

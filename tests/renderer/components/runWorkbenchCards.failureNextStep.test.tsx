@@ -5,11 +5,13 @@
 // 全程经 TaskDashboardSummary 渲染，行数据由 buildLedgerTaskRecords 产出。
 // ============================================================================
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaskDashboardSummary } from '../../../src/renderer/components/TaskPanel/RunWorkbenchCards';
 import { buildLedgerTaskRecords } from '../../../src/renderer/hooks/useRunWorkbenchModel';
 import { languages, type Language } from '../../../src/renderer/i18n';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { TaskBlockedCategory } from '../../../src/shared/contract/planning';
@@ -98,7 +100,11 @@ describe('failed background row: category reason + matching next step', () => {
       const row = renderRow(failedTask(raw, language), language);
       expect(screen.getByTestId('task-record-next-step').textContent)
         .toBe(t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[category]));
-      if (!(language === 'zh' && raw === FB_2930)) {
+      if (category === 'resource') {
+        expect(row.textContent).toContain(t.backgroundPanel.missingResource.replace('{name}', 'quote-b.xlsx'));
+      } else if (category === 'tool') {
+        expect(row.textContent).toContain(language === 'zh' ? '文件转换失败' : 'File conversion failed');
+      } else if (!(language === 'zh' && raw === FB_2930)) {
         expect(row.textContent).toContain(t.taskPanel.taskBlockedReason[category]);
       }
       cleanup();
@@ -171,7 +177,7 @@ describe('failed background row: collapsed state hides the raw error, the toggle
   it('a short reason that already is the whole message has no toggle', () => {
     renderRow(failedTask('文件读不出来', 'zh'), 'zh');
     expect(screen.getByTestId('task-record-next-step').textContent)
-      .toBe('下一步：处理好上面说的问题后，可以让我再试一次');
+      .toBe('下一步：可以让我换个方式继续，或补充任务要求');
     expect(screen.queryByTestId('task-record-raw-error-toggle')).toBeNull();
   });
 });
@@ -213,6 +219,71 @@ describe('rows outside the failure-message branch', () => {
       expect(screen.queryByTestId('task-record-next-step')).toBeNull();
       expect(screen.queryByTestId('task-record-raw-error-toggle')).toBeNull();
       cleanup();
+    }
+  });
+});
+
+it.each(['cancelled', 'failed'] as const)('labels a %s TaskRecord with reason', status => {
+  const row = renderRow(failedTask('文件读不出来', 'zh', { status }), 'zh', record => {
+    if (status === 'cancelled') record.resumeHint = '你停止了这次运行';
+    else expect(record.failed).toBe(true);
+  });
+  expect(row.textContent).toContain(status === 'cancelled' ? '原因：你停止了这次运行' : '原因：文件读不出来');
+  expect(row.textContent).not.toContain('当前动作：');
+});
+
+describe('incomplete delete retry in the task panel', () => {
+  const task = failedTask('Files remain', 'en', {
+    failure: { message: 'Files remain', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    leftoverPaths: ['/tmp/a.csv', '/tmp/b.csv'],
+    completedAt: 200,
+  });
+  const prefix = 'delete-incomplete-retry-agent:quotes-';
+
+  beforeEach(() => {
+    const { currentSessionId, messages } = useSessionStore.getState();
+    useSessionStore.setState({ currentSessionId: 'session-1', messages: [] });
+    return () => useSessionStore.setState({ currentSessionId, messages });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(LANGUAGES)('shows both buttons in %s', (language) => {
+    const row = within(renderRow(task, language));
+    const copy = languages[language].delegationFailedActions;
+    for (const name of [copy.retry, copy.tryAnotherWay]) {
+      expect(row.getByRole('button', { name }).hasAttribute('disabled')).toBe(false);
+    }
+  });
+
+  it.each(['completed', 'failed'] as const)('omits both actions for an ordinary %s row', (status) => {
+    const row = within(renderRow(failedTask(TYPE_ERROR, 'en', {
+      status, failure: status === 'failed' ? { message: TYPE_ERROR } : undefined,
+    }), 'en'));
+    expect(row.queryByTestId('delete-incomplete-actions')).toBeNull();
+  });
+
+  it('sends one draft with the remaining names and ledger id', () => {
+    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    const retry = within(renderRow(task, 'en')).getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      languages.en.delegationFailedActions.deleteRetryDraft.replace('{files}', 'a.csv, b.csv'),
+      { clientMessageId: expect.stringMatching(/^delete-incomplete-retry-agent:quotes-.+/) },
+    );
+  });
+
+  it('disables both buttons when the session contains a retry after completion', () => {
+    useSessionStore.setState({ messages: [
+      { role: 'user', id: prefix + 'previous', timestamp: 201, content: 'Retry' },
+    ] });
+    const row = within(renderRow(task, 'en'));
+    for (const name of ['Retry', 'Try another way']) {
+      expect(row.getByRole('button', { name }).hasAttribute('disabled')).toBe(true);
     }
   });
 });

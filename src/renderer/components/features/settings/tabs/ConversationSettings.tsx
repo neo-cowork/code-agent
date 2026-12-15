@@ -17,12 +17,13 @@ import type {
   ContextCompressionChannelState,
   ContextCompressionConfigPatch,
 } from '@shared/contract/contextHealth';
-import { PROVIDER_MODELS } from '@shared/constants/models';
+import { getModelDisplayLabel, PROVIDER_MODELS } from '@shared/constants/models';
 import { useAppStore } from '../../../../stores/appStore';
 import ipcService from '../../../../services/ipcService';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
+import { resolveProviderLabel } from '../../../../i18n/providerDisplay';
 import { SettingsDetails, SettingsPage, SettingsSection } from '../SettingsLayout';
 import { zh } from '../../../../i18n/zh';
 
@@ -33,8 +34,6 @@ const DEFAULT_COMPRESSION_STATE: ContextCompressionChannelState = {
     enabled: true,
     warningThreshold: 0.75,
     preserveRecentCount: 10,
-    compactProvider: 'moonshot',
-    compactModel: 'kimi-k2.5',
     auditEnabled: true,
   },
   runtime: {
@@ -43,8 +42,6 @@ const DEFAULT_COMPRESSION_STATE: ContextCompressionChannelState = {
     recentStrategies: [],
   },
   compactModel: {
-    provider: 'moonshot',
-    model: 'kimi-k2.5',
     configured: false,
   },
   features: {
@@ -81,21 +78,20 @@ export const ConversationSettings: React.FC = () => {
   const { t, language } = useI18n();
   const conversationText = t.settings.conversation;
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const providerDisplayNames = useAppStore((s) => s.providerDisplayNames);
   const [compressionState, setCompressionState] = useState<ContextCompressionChannelState>(DEFAULT_COMPRESSION_STATE);
   const [compressionLoading, setCompressionLoading] = useState(true);
   const [savingCompression, setSavingCompression] = useState(false);
 
-  const providerOptions = useMemo(() => PROVIDER_MODELS, []);
-  const selectedProvider = providerOptions.find(
-    (provider) => provider.id === compressionState.config.compactProvider,
-  ) ?? providerOptions.find((provider) => provider.id === 'moonshot') ?? providerOptions[0];
+  const { provider, model } = compressionState.compactModel;
   const selectedModelLabel = useMemo(() => {
-    const modelId = compressionState.compactModel.model || compressionState.config.compactModel;
-    const found = selectedProvider?.models.find((m) => m.id === modelId);
-    const raw = found?.label || modelId || conversationText.notSet;
-    if (!found?.label || !modelId) return raw;
-    return localizeModelLabel(modelId, found.label, language);
-  }, [compressionState.compactModel.model, compressionState.config.compactModel, conversationText.notSet, language, selectedProvider]);
+    if (!provider || !model) return conversationText.notSet;
+    const providerLabel = resolveProviderLabel(provider, providerDisplayNames?.[provider], language);
+    const selectedProvider = PROVIDER_MODELS.find((entry) => entry.id === provider);
+    const found = selectedProvider?.models.find((entry) => entry.id === model);
+    const modelLabel = localizeModelLabel(model, found?.label ?? getModelDisplayLabel(model), language);
+    return `${providerLabel} / ${modelLabel}`;
+  }, [provider, model, providerDisplayNames, conversationText.notSet, language]);
 
   useEffect(() => {
     let cancelled = false;
@@ -181,8 +177,6 @@ export const ConversationSettings: React.FC = () => {
                 <div className="min-w-0">
                   <div className="text-[11px] uppercase tracking-[0.08em] text-zinc-500">{conversationText.model.label}</div>
                   <div className="mt-1 text-sm text-zinc-200">
-                    {compressionState.compactModel.provider || compressionState.config.compactProvider}
-                    {' / '}
                     {selectedModelLabel}
                   </div>
                   <div className="mt-1 text-[11px] text-zinc-500">

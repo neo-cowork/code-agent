@@ -36,7 +36,7 @@ import {
 } from './voiceAudioPipeline';
 import { computeRevealedSubtitle, resolvePartialRelease } from '../utils/voicePartialOverlay';
 import { selectVoiceFocusContext } from './voiceFocusContext';
-import { normalizeInterruptMode } from '../components/features/voice/voiceSettingsDerivation';
+import { normalizeInterruptMode } from '@shared/voiceSettingsDerivation';
 import { toast } from '../hooks/useToast';
 import { QWEN_OMNI_REALTIME_MODEL } from '@shared/constants/voice';
 import { estimateRealtimeVoiceCost } from '@shared/pricing/estimateRealtimeVoiceCost';

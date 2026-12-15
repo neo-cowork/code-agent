@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { SessionStatus } from '@shared/contract/session';
+import { IPC_CHANNELS } from '@shared/ipc';
+import ipcService from '../../../services/ipcService';
 import { useCronStore } from '../../../stores/cronStore';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 
@@ -36,11 +38,13 @@ export function useSidebarCronRunOutcomes(
   const loadSessionExecutions = useCronStore((state) => state.loadSessionExecutions);
   const requestedKeys = useRef(new Map<string, string>());
   useEffect(() => {
+    const eligible = new Set<string>();
     const ids: string[] = [];
     const present = new Set<string>();
     for (const session of [...sessions, ...remoteSessions]) {
       present.add(session.id);
       if (!needsOwnRunOutcome(session)) continue;
+      eligible.add(session.id);
       const key = `${session.status ?? ''}|${session.updatedAt}`;
       if (requestedKeys.current.get(session.id) === key) continue;
       requestedKeys.current.set(session.id, key);
@@ -50,6 +54,11 @@ export function useSidebarCronRunOutcomes(
     for (const id of requestedKeys.current.keys()) {
       if (!present.has(id)) requestedKeys.current.delete(id);
     }
+    // Delivery can outlast the bounded rechecks without changing the session key.
+    const unsubscribe = ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, ({ sessionId }) => {
+      if (eligible.has(sessionId)) void loadSessionExecutions([sessionId]);
+    });
     if (ids.length > 0) void loadSessionExecutions(ids);
+    return unsubscribe;
   }, [loadSessionExecutions, remoteSessions, sessions]);
 }

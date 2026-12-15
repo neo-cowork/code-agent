@@ -212,12 +212,75 @@ export class FeishuChannel extends BaseChannelPlugin {
     }
 
     try {
+      // 构建消息内容
+      const serializedContent = JSON.stringify(this.buildMessageContent(options.content));
+      const replyToMessageId = options.replyToMessageId?.trim();
+      const threadId = options.threadId?.trim();
+
+      if (replyToMessageId && threadId) {
+        logger.info(`Sending to ${this.meta.name} API`, {
+          route: 'thread-reply',
+          chatId: options.chatId,
+          replyToMessageId,
+          threadId,
+        });
+        try {
+          const replyResponse = await this.client.im.message.reply({
+            path: {
+              message_id: replyToMessageId,
+            },
+            data: {
+              msg_type: 'text',
+              content: serializedContent,
+            },
+          });
+
+          logger.info(`${this.meta.name} API response`, {
+            route: 'thread-reply',
+            code: replyResponse.code,
+            msg: replyResponse.msg,
+            messageId: replyResponse.data?.message_id,
+          });
+
+          if (replyResponse.code === 0 && replyResponse.data?.message_id) {
+            const messageId = replyResponse.data.message_id;
+            this.messageIdMap.set(options.chatId + '_last', messageId);
+            return { success: true, messageId };
+          }
+
+          logger.warn(`${this.meta.name} thread reply failed, falling back to create`, {
+            chatId: options.chatId,
+            replyToMessageId,
+            threadId,
+            code: replyResponse.code,
+            msg: replyResponse.msg,
+          });
+        } catch (replyError) {
+          const errObj = replyError as {
+            code?: unknown;
+            msg?: unknown;
+            response?: { data?: { code?: unknown; msg?: unknown } };
+          } | null;
+          const code = errObj?.response?.data?.code ?? errObj?.code;
+          const msg = errObj?.response?.data?.msg ?? errObj?.msg
+            ?? (replyError instanceof Error ? replyError.message : String(replyError));
+          logger.warn(`${this.meta.name} thread reply failed, falling back to create`, {
+            chatId: options.chatId,
+            replyToMessageId,
+            threadId,
+            code,
+            msg,
+          });
+        }
+      }
+
       // 确定接收方类型
       const receiveIdType = this.getReceiveIdType(options.chatId);
-      logger.info(`Sending to ${this.meta.name} API`, { receiveIdType, chatId: options.chatId });
-
-      // 构建消息内容
-      const content = this.buildMessageContent(options.content);
+      logger.info(`Sending to ${this.meta.name} API`, {
+        route: 'create',
+        receiveIdType,
+        chatId: options.chatId,
+      });
 
       // 发送消息
       const response = await this.client.im.message.create({
@@ -227,11 +290,16 @@ export class FeishuChannel extends BaseChannelPlugin {
         data: {
           receive_id: options.chatId,
           msg_type: 'text',
-          content: JSON.stringify(content),
+          content: serializedContent,
         },
       });
 
-      logger.info(`${this.meta.name} API response`, { code: response.code, msg: response.msg, messageId: response.data?.message_id });
+      logger.info(`${this.meta.name} API response`, {
+        route: 'create',
+        code: response.code,
+        msg: response.msg,
+        messageId: response.data?.message_id,
+      });
 
       if (response.code === 0 && response.data?.message_id) {
         const messageId = response.data.message_id;
@@ -414,7 +482,7 @@ export class FeishuChannel extends BaseChannelPlugin {
   /**
    * 获取响应回调对象
    */
-  getResponseCallback(chatId: string, replyToMessageId?: string): ChannelResponseCallback {
+  getResponseCallback(chatId: string, replyToMessageId?: string, threadId?: string): ChannelResponseCallback {
     return {
       startTyping: async () => {
         if (!replyToMessageId) return;
@@ -426,6 +494,7 @@ export class FeishuChannel extends BaseChannelPlugin {
           chatId,
           content,
           replyToMessageId,
+          threadId,
         });
       },
       editMessage: async (messageId: string, content: string) => {
