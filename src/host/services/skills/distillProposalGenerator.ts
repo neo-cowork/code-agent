@@ -113,10 +113,11 @@ export function parseDistillProposals(content: string): DistillProposal[] {
  */
 export const llmDistillProposalGenerator: DistillProposalGenerator = async (candidates, context) => {
   if (candidates.length === 0) return [];
+  const controller = new AbortController();
   try {
     const prompt = buildDistillProposalPrompt(candidates, context);
     const result = await withTimeout(
-      quickTask(prompt, PROPOSAL_MAX_TOKENS),
+      quickTask(prompt, PROPOSAL_MAX_TOKENS, controller.signal),
       SKILL_REVIEW.TIMEOUT_MS,
       'Distill proposal generation timed out',
     );
@@ -130,5 +131,7 @@ export const llmDistillProposalGenerator: DistillProposalGenerator = async (cand
   } catch (error) {
     logger.warn('Distill proposal generation failed; zero proposals this run', { error: String(error) });
     return [];
+  } finally {
+    controller.abort();
   }
 };

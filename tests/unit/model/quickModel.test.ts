@@ -429,6 +429,42 @@ describe('thinking 模型回落时自动关闭思考', () => {
       vi.useRealTimers();
     }
   });
+
+  it('classifies default timeout while queued in limiter.acquire as transport_error instead of limiter_unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const heldControllers = Array.from({ length: 3 }, () => new AbortController());
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const blockers = heldControllers.map((c, idx) => quickTask(`blocker-${idx}`, 32, c.signal));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      const queued = quickTask('queued-without-signal');
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+
+      const res = await queued;
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain(`timed out after ${INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS}ms`);
+
+      for (const c of heldControllers) c.abort();
+      await Promise.allSettled(blockers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('quick 车道低推理档（glm-5.3 不能关思考）', () => {

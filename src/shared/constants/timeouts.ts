@@ -17,9 +17,9 @@ export const INFERENCE_TIMEOUTS = {
   FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
   /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
   FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
-  /** 快模型旁路（建议/标题/分类等未显式传 signal 的 quickTask）单次请求超时，防挂满 undici 300s 占住并发槽 */
-  QUICK_MODEL_REQUEST_MS: 30_000,
-  /** 记忆模型旁路（会话归档判断/整理/复盘等未显式传 signal 的 memoryTask）单次请求超时 */
+  /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
+  QUICK_MODEL_REQUEST_MS: 90_000,
+  /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */
   MEMORY_MODEL_REQUEST_MS: 90_000,
 } as const;
 

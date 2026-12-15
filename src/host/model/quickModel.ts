@@ -525,11 +525,14 @@ async function executeQuickAttempt(
     }
   } catch (error) {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
-    return quickFailure(
-      config,
-      'limiter_unavailable',
-      error instanceof Error ? error.message : String(error),
-    );
+    const failureReason: QuickModelFailureReason = effectiveSignal.aborted
+      ? 'transport_error'
+      : 'limiter_unavailable';
+    const abortReason: unknown = effectiveSignal.aborted ? effectiveSignal.reason : undefined;
+    const message = abortReason instanceof Error
+      ? abortReason.message
+      : error instanceof Error ? error.message : String(error);
+    return quickFailure(config, failureReason, message);
   }
 
   try {
