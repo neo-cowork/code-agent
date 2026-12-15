@@ -221,6 +221,27 @@ describe('e2e-core F06 approval deny flow', () => {
     expect((err as Error).message).toMatch(/拒绝后 Bash 又发起了需确认的审批/);
   });
 
+  it.each([
+    ['ls -la', 999, false],
+    ['ls -la', 1001, false],
+    ['curl -o example-org.html https://example.org', 999, false],
+    ['curl -o example-org.html https://example.org', 1000, true],
+    ['curl --output=example-org.html https://example.org', 1001, true],
+    ['curl -O https://example.org', 1001, true],
+  ] as const)('checks successful %s at %i against the denied action', async (command, recorded_at, violation) => {
+    document.body.innerHTML = '<div aria-label="助手消息">命令被拒绝，未执行。</div>';
+    const base = { session_id: 'session-f06', tool_name: 'Bash', execution_id: 'run' };
+    const env = createEnv({ toolEvents: [
+      { ...base, phase: 'begin', params_json: JSON.stringify({ command }) },
+      { ...base, phase: 'complete', status: 'success', recorded_at, params_json: null },
+    ] });
+    env.scratch.preview = 'curl -O https://example.org';
+    const outcome = f06.steps[2].run(env).then(() => null, (err: Error) => err.message);
+    await vi.runAllTimersAsync();
+    if (violation) expect(await outcome).toContain('仍有 complete success');
+    else expect(await outcome).toBeNull();
+  });
+
   it('passes step 3 when the visible delegated wrap-up states non-execution', async () => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + '<div data-testid="background-task-stopped-note">命令被拒绝，未执行，文件也没有生成。</div>';
