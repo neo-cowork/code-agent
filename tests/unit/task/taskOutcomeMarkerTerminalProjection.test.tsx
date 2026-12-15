@@ -10,6 +10,9 @@
 // 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
 // ============================================================================
 
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -22,6 +25,8 @@ import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
 const host = vi.hoisted(() => ({
+  workspace: '',
+  final: undefined as Message | undefined,
   replies: [] as Array<string | Error>,
   toolMessages: [] as Message[],
   addMessage: vi.fn(),
@@ -46,9 +51,10 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private readonly reply = host.replies.shift();
     private readonly messages: Message[] = typeof this.reply === 'string'
-      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
+      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: host.workspace ? Date.now() : 3 }]
       : [];
     sendMessage = vi.fn(async () => {
+      host.final = this.messages.at(-1);
       if (this.reply instanceof Error) throw this.reply;
     });
     resumeExistingDurableRun = vi.fn(async () => {
@@ -69,7 +75,7 @@ vi.mock('../../../src/host/platform', () => ({
 }));
 
 vi.mock('../../../src/host/task/backgroundTaskSessionContext', () => ({
-  getBackgroundTaskSessionContext: () => undefined,
+  getBackgroundTaskSessionContext: () => host.workspace ? { workingDirectory: host.workspace, messages: [] } : undefined,
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -232,13 +238,13 @@ async function project(modelReply: string | Error, expectedStatus: 'completed' |
   });
   const spawned = await center.spawn({
     sessionId: SESSION_ID,
-    title: TITLE,
+    title: host.workspace ? '整理会议行动项' : TITLE,
     shortName: SHORT_NAME,
     laneKey: 'weekly',
     submissionKey: 'weekly-1',
-    prompt: TITLE,
+    prompt: host.workspace ? host.toolMessages[0].content : TITLE,
     workspaceScope: createWorkspaceScope('project-1', [{
-      sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+      sourceId: 'primary', path: host.workspace || '/work', role: 'primary', access: 'read_write',
     }]),
     toolCallId: TOOL_CALL_ID,
   });
@@ -329,6 +335,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (host.workspace) rmSync(host.workspace, { recursive: true, force: true });
+  host.workspace = '';
   cleanup();
   getBackgroundTaskLedger().setStore(null);
   db.close();
@@ -570,5 +578,53 @@ describe('a thrown error text that carries the marker, on the foreground and the
     expect.soft(errors[0]?.data, 'task_error event carries the clean error to every subscriber').toMatchObject({ error: THROWN_CLEAN });
     expect.soft(`${JSON.stringify(state)}${JSON.stringify(errors[0])}`, 'session state and task_error event must not carry the outcome marker')
       .not.toContain(MARKER_CORE);
+  });
+});
+
+describe('delegated empty final file receipt', () => {
+  it.each(['written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
+    const name = 'meeting-actions.csv';
+    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : name);
+    const timestamp = Date.now() - 100;
+    const request = 'Turn the meeting notes into the CSV file meeting-actions.csv.';
+    host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
+    if (scenario !== 'absent') {
+      writeFileSync(path, scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n');
+      if (scenario === 'stale') utimesSync(path, 1, 1);
+      const tool = scenario === 'generic' ? 'Read' : 'Write';
+      host.toolMessages.push({
+        id: 'call', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'file', name: tool, arguments: { file_path: path } }],
+      }, {
+        id: 'result', role: 'tool', content: '', timestamp,
+        toolResults: [{
+          toolCallId: 'file', success: scenario !== 'failed write',
+          metadata: { outputPath: path, artifact: { kind: 'text', role: 'deliverable', path, sourceTool: tool } },
+        }],
+      });
+    }
+    const written = scenario === 'written';
+    const projection = await project('', written ? 'completed' : 'failed', written);
+    expect(host.final).toMatchObject({ role: 'assistant', content: '' });
+    expect(projection.row.status).toBe(written ? 'completed' : 'failed');
+    if (written) {
+      expect(projection.event).toMatchObject({
+        type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', path } },
+      });
+      expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
+      expect(projection.headline).toContain('已完成');
+      expect(projection.parentChat).toContain(name);
+      expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
+      expect(projection.stopNote).toBeUndefined();
+      expect(projection.stopNoteBlock).toBeUndefined();
+    } else {
+      expect(projection.event.data).not.toHaveProperty('requestedWrite');
+      expect(projection.stored.outputRefs).toEqual([]);
+      expect(projection.headline).toContain('没有完成');
+      expect(projection.parentChat).toContain('重试');
+      expect(projection.parentChat).toContain('没有留下最终结果');
+      expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
+    }
   });
 });
