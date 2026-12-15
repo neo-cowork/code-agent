@@ -5,7 +5,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
 import { useBundledCapabilityStore } from '../../../src/renderer/stores/bundledCapabilityStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
-import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import ipcService from '../../../src/renderer/services/ipcService';
+import { routeEnvelopeToQuestionCard } from '../../../src/renderer/components/features/chat/ChatInput/questionCardAnswer';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { UseVoiceInputOptions } from '../../../src/renderer/hooks/useVoiceInput';
 
 let voice: UseVoiceInputOptions;
@@ -49,4 +51,22 @@ it.each(cases)('dictation final through the composer: $content (open=$open)', as
   expect(onSend).not.toHaveBeenCalled();
   expect(onSteer).not.toHaveBeenCalled();
   expect(useSessionStore.getState().getPendingUserQuestions(sessionId).map(q => q.id)).toEqual(['helper']);
+});
+
+it('keeps an exact replacement option on the original question route', async () => {
+  const sessionId = 'replacement';
+  useSessionStore.getState().addPendingUserQuestion({
+    id: 'full', backgroundTaskOverflow: true, sessionId, timestamp: 1,
+    questions: [{ header: 'Full', question: 'Queue?', options: [{ label: 'Replace review', description: '' }] }],
+  });
+  const invoke = vi.spyOn(ipcService, 'invoke').mockResolvedValue(undefined);
+  try {
+    expect(routeEnvelopeToQuestionCard(sessionId, { content: 'Replace review and summarize' }, '')).toBeUndefined();
+    expect(await routeEnvelopeToQuestionCard(sessionId, { content: 'Replace review' }, '')).toBe(true);
+    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.USER_QUESTION_RESPONSE, {
+      requestId: 'full', answers: { Full: 'Replace review' },
+    });
+  } finally {
+    invoke.mockRestore();
+  }
 });

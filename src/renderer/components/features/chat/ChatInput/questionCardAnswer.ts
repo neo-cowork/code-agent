@@ -34,7 +34,7 @@ export function routeEnvelopeToQuestionCard(
 ): Promise<boolean> | undefined {
   if (!sessionId) return undefined;
   const request = useSessionStore.getState().pendingUserQuestionsBySessionId.get(sessionId)?.[0];
-  if (!request || request.backgroundTaskOverflow) return undefined;
+  if (!request) return undefined;
 
   const text = envelope.content.trim();
   const plainText =
@@ -43,6 +43,11 @@ export function routeEnvelopeToQuestionCard(
     !(envelope.context?.sessionReferences?.length) &&
     !(envelope.context?.artifactReferences?.length);
   const [question] = request.questions;
+  // Queue and decline use answerOverflow. An exact remaining option still
+  // belongs to the card. Free text continues through normal intake.
+  if (request.backgroundTaskOverflow && (!plainText || !question?.options.some(({ label }) => label === text))) {
+    return undefined;
+  }
   if (!plainText || request.questions.length !== 1 || !question) {
     toast.warning(hint);
     return Promise.resolve(false);
