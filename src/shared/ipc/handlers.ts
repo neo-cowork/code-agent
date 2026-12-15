@@ -2,6 +2,7 @@
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
 
+import type { SettingsEvent } from '../contract/settingsEvents';
 import type { AgentsChangedEvent } from '../contract/agentRegistry';
 import { COMPANION_MANAGE_CHANNEL } from '../constants/companion';
 import type { CompanionManagementRequest, CompanionManagementResult } from '../contract/companionManagement';
@@ -780,6 +781,7 @@ export interface IpcEventHandlers {
   /** 审批请求/裁决的跨窗口同步（resolved 且无 decision = 只收卡）。 */
   [IPC_CHANNELS.PERMISSION_SYNC]: (payload: { sessionId: string; request: PermissionRequest }) => void;
   [IPC_CHANNELS.STALL_NOTICE]: (notice: { sessionId?: string; level?: 'hint' | 'escalated'; phase?: 'tool' | 'model'; detail?: string; clear?: boolean }) => void;
+  [IPC_CHANNELS.SETTINGS_EVENT]: (event: SettingsEvent) => void;
   // DAG Visualization events
   [DAG_CHANNELS.EVENT]: (event: DAGVisualizationEvent) => void;
   // Lab training progress events
