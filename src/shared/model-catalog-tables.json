@@ -665,9 +665,9 @@
       "cacheRead": 0.018
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.728456,
-      "output": 1.5777,
-      "cacheRead": 0.29
+      "input": 0.613616,
+      "output": 1.5075,
+      "cacheRead": 0.22
     },
     "sonar-pro": {
       "input": 3,
