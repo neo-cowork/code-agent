@@ -303,6 +303,9 @@ jobs:
         # 排除 i18n/ 与测试）和 shared/contract（任意字符串/模板）中的新增中文硬编码；只降不升。
         run: node scripts/renderer-cjk-literal-ratchet.mjs
 
+      - name: Renderer CJK expanded ratchet
+        run: node scripts/ci/renderer-cjk-expanded-ratchet.mjs
+
       - name: Internal text leak gate
         # N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE：拦截 renderer 用户可见表面的 9 类内部格式泄漏
         # （UUID、session_id、call_id/toolu_、ou_/oc_、内部工具名、裸英文状态词、sandbox-exec、

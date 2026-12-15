@@ -421,7 +421,9 @@ function classifyTarget(
   // Symlink that looks in-workspace but resolves outside is a boundary escape;
   // check before the /tmp allowlist so a link into /tmp cannot become implicit approval.
   if (isPathInside(candidate, workspaceBoundary)) return outsideProjectWriteAsk(toolName, resolved, startTime, context);
-  if (toolName === 'ExcelAutomate') return outsideProjectWriteAsk(toolName, resolved, startTime, context);
+  if (context.permissionMode !== 'bypassPermissions' || toolName === 'ExcelAutomate') {
+    return outsideProjectWriteAsk(toolName, resolved, startTime, context);
+  }
   const tmpRoot = resolveCanonicalRunPath(os.tmpdir());
   if (
     isPathWithinRoot(resolved, tmpRoot)

@@ -165,7 +165,7 @@ function delegateTaskReceipt(
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
       modelGuidance: result.task.options?.confirmBeforeRun
-        ? '只按回执说明审批安排，用户在聊天中的确认不算批准。'
+        ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
         + '不要让用户去等或确认一张还没出现的审批卡。',
     },
@@ -180,6 +180,8 @@ interface DelegateTaskOptions {
    * 只有宿主代码能传——模型路径的 handler 拿不到这个参数，schema 和调用参数里也没有它。
    */
   handoffQueueWhenFull?: boolean;
+  /** Outcome check only. Never read this from model arguments or use it for permission. */
+  pendingDraftPath?: string;
 }
 
 export async function executeDelegateTask(
@@ -276,6 +278,7 @@ export async function executeDelegateTask(
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull,
+    ...(options.pendingDraftPath ? { pendingDraftPath: options.pendingDraftPath } : {}),
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',

@@ -8,6 +8,7 @@ import type { ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 import { MODEL_API_ENDPOINTS, MODEL_MAX_TOKENS, DEFAULT_MODEL } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { getHttpsAgent, convertToolsToOpenAI, convertToOpenAIMessages } from './shared';
 
 // 专用 HTTPS Agent: 禁用 keepAlive 避免 SSE 流结束后连接复用导致 "socket hang up"。
@@ -52,11 +53,12 @@ export class MoonshotProvider extends BaseOpenAIProvider {
     config: ModelConfig,
   ): Record<string, unknown> {
     const openAITools = convertToolsToOpenAI(tools);
+    const model = config.model || DEFAULT_MODEL;
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 1.0, config.provider ?? 'moonshot');
     const body: Record<string, unknown> = {
-      model: config.model || DEFAULT_MODEL,
+      model,
       messages: convertToOpenAIMessages(messages, { thinkingMode: this.isThinkingMode(config) }),
-      temperature: config.temperature ?? 1.0,
-      top_p: 0.95,
+      ...(temperature !== undefined ? { temperature, top_p: 0.95 } : {}),
       max_tokens: config.maxTokens ?? MODEL_MAX_TOKENS.DEFAULT,
       stream: true,
       stream_options: { include_usage: true },

@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  variant: 'step_cap' as 'step_cap' | 'step_cap_partial' | 'error' | 'no_conclusion' | 'completed' | 'markup_only' | 'hang' | 'denied',
+  variant: 'step_cap' as 'step_cap' | 'step_cap_partial' | 'error' | 'no_conclusion' | 'completed' | 'markup_only' | 'hang' | 'denied' | 'denied_fetch',
   events: [] as AgentEvent[],
   pageOutput: '',
   conclusion: '',
@@ -46,6 +46,17 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     async cancel() { h.release?.(); }
     getMessages() {
       if (h.variant === 'no_conclusion') return [];
+      if (h.variant === 'denied_fetch') return [
+        { id: 'fetch', role: 'assistant', content: '', timestamp: 1, toolCalls: [{
+          id: 'c1', name: 'Bash', arguments: { command: 'curl -o example-org.html https://example.org' },
+        }] },
+        { id: 'result', role: 'tool', content: '', timestamp: 2, toolResults: [{
+          toolCallId: 'c1', success: false, metadata: {
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser }, denialSource: 'user', executionStarted: false,
+          },
+        }] },
+        { id: 'a-final', role: 'assistant', content: h.deniedReply, timestamp: 3 },
+      ];
       if (h.variant === 'denied') return [
         { id: 'a-tools', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'w1', name: 'Write', arguments: {} }] },
         { id: 't-res', role: 'tool', content: '', timestamp: 2, toolResults: [{
@@ -59,7 +70,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     }
     async sendMessage() {
       if (h.variant === 'hang') await new Promise<void>((resolve) => { h.release = resolve; });
-      if (h.variant === 'hang' || h.variant === 'denied') return;
+      if (h.variant === 'hang' || h.variant === 'denied' || h.variant === 'denied_fetch') return;
       await this.options.onEvent({ type: 'tool_call_start', data: {
         id: 'browser-1', name: 'Browser', arguments: { action: 'navigate', url: 'https://baike.baidu.com/item/%E9%B9%88%E9%B9%95' },
       } } as AgentEvent);
@@ -284,6 +295,17 @@ describe('background stop delivery through SessionCommandCenter + TaskManager pe
     expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
     expect(messages.find((m) => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult).toMatchObject({ status: 'cancelled' });
     console.log(`declined: ${JSON.stringify(notes[0])}`);
+  });
+
+  it('reports both outcomes for a declined fetch despite the generic F06 wrap-up', async () => {
+    h.deniedReply = '__NEO_TASK_OUTCOME__{"status":"failed","reason":"用户拒绝"}\n抓取网页的操作没有被执行（该动作被取消并跳过），本次没有完成任何事项。';
+    const messages = await stop('denied_fetch', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：你拒绝了这条命令。它未执行，也未创建文件。');
+    expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
+    expect(messages.find((m) => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult)
+      .toMatchObject({ status: 'cancelled' });
   });
 
   it('a user-declined task carries its wrap-up reply in the cancelled stop note', async () => {

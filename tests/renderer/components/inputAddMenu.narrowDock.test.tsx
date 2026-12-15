@@ -75,6 +75,16 @@ describe('InputAddMenu narrow dock', () => {
     expect(expanded('experts')).toBe('true');
   });
 
+  it('keeps the dock open while crossing Upload after leaving the category rows', () => {
+    fireEvent.click(button('skills'));
+    const upload = screen.getByRole('button', { name: '上传图片或文件' });
+    fireEvent.mouseLeave(row('skills'), { relatedTarget: upload });
+    fireEvent.mouseEnter(upload);
+    advance(250);
+    expect(expanded('skills')).toBe('true');
+    expect(screen.getByRole('textbox')).toBeTruthy();
+  });
+
   it('cancels on leaving a band or closing the menu', () => {
     fireEvent.mouseEnter(row('teams'));
     fireEvent.mouseLeave(row('teams'));

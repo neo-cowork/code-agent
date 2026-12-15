@@ -7,6 +7,7 @@ import { collectToolArtifactsFromMetadata } from '../../../../../src/shared/cont
 
 const service = vi.hoisted(() => ({
   determineImageEngine: vi.fn(() => 'cogview' as const),
+  imageEngineIfConfigured: vi.fn((): 'cogview' | 'flux' | undefined => 'cogview'),
   generateImage: vi.fn(),
   generateImageFromReference: vi.fn(),
   generateImageFromReferences: vi.fn(),
@@ -61,6 +62,7 @@ describe('image_generate contract', () => {
   beforeEach(() => {
     workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'image-generate-contract-'));
     service.determineImageEngine.mockReturnValue('cogview');
+    service.imageEngineIfConfigured.mockReturnValue('cogview');
     service.generateImage.mockReset();
     service.generateImageFromReference.mockReset();
     service.generateImageFromReferences.mockReset();
@@ -262,6 +264,35 @@ describe('image_generate contract', () => {
       ['a.png', 'b.png', 'c.png'].map((n) => `data:image/png;base64,${Buffer.from(`ref-${n}`).toString('base64')}`),
     );
     if (result.ok) expect(result.output).toContain('references used: 3 of 3');
+  });
+
+  // 12-15 真跑：只配了百炼 key 时，参考图出图在批准之后报「请配置智谱或 OpenRouter」。
+  it.each([
+    { refs: ['a.png'], label: '万相描述编辑', call: service.generateImageFromReference },
+    { refs: ['a.png', 'b.png', 'c.png'], label: '百炼多图编辑', call: service.generateImageFromReferences },
+  ])('没有智谱和 OpenRouter key 时，$refs.length 张参考图仍能出图，复述的是真实模型', async ({ refs, label, call }) => {
+    service.imageEngineIfConfigured.mockReturnValue(undefined);
+    service.determineImageEngine.mockImplementation(() => { throw new Error('图片生成需要本地 API Key'); });
+    // 1536×672 的 PNG 头：尺寸和默认 1:1 不同，才测得出比例误报
+    const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000600000002a00806000000', 'hex');
+    call.mockResolvedValue({ imageData: `data:image/png;base64,${png.toString('base64')}`, actualModel: 'ref-model' });
+    for (const name of refs) fs.writeFileSync(path.join(workspace, name), 'png');
+    const emit = vi.fn();
+    const context = { ...ctx(workspace, new AbortController(), emit), currentToolCallId: 'call-ref' } as ToolContext;
+    const result = await executeImageGenerate(
+      { prompt: ['合成一张'], reference_images: refs, expand_prompt: true }, context, allow,
+    );
+    expect(result.ok).toBe(true);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls[0][0].prompt).toBe('合成一张');
+    const said = JSON.stringify(emit.mock.calls);
+    expect(said).toContain(label);
+    expect(said).not.toContain('CogView');
+    // 没有文本模型就不预告扩写；比例跟随参考图，不误报「没按比例出，需要重来」
+    expect(said).not.toContain('扩写成出图提示词');
+    expect(said).not.toContain('没按比例出');
+    expect(said).toContain('比例跟随');
+    expect(said).toContain('1536×672');
   });
 
   it('does not write to disk when the reference request resolves after an abort', async () => {

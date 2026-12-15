@@ -30,7 +30,7 @@ function findPanelCard(): HTMLElement {
 }
 
 function renderPanelWithModal() {
-  return render(
+  const view = render(
     <>
       <BackgroundSessionPanel />
       <Modal isOpen onClose={() => {}} title="确认更新">
@@ -38,6 +38,8 @@ function renderPanelWithModal() {
       </Modal>
     </>,
   );
+  fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
+  return view;
 }
 
 describe('BackgroundSessionPanel 层级', () => {

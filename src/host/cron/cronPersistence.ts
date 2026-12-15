@@ -1,4 +1,6 @@
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
+import { IPC_CHANNELS } from '../../shared/ipc';
+import { broadcastToRenderer } from '../platform/windowBridge';
 import { getDatabase } from '../services/core/databaseService';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { minimumIntervalSecondsForLocation } from './cronExecutionPolicy';
@@ -209,6 +211,15 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
     }
   } catch (error) {
     console.error('[CronService] Failed to save execution to database:', error);
+    return;
+  }
+
+  const { sessionId, id: executionId, status } = execution;
+  if (!sessionId || status === 'running' || status === 'pending') return;
+  try {
+    broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, { sessionId, executionId, status });
+  } catch (error) {
+    console.warn('[CronService] Failed to notify renderer of settled execution:', error);
   }
 }
 

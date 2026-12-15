@@ -15,7 +15,8 @@ import { createLogger } from '../services/infra/logger';
 const logger = createLogger('CronResultDelivery');
 import { guardOutboundText } from '../security/sensitiveDataGuard';
 import { saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
-import { truncateUtf8Snapshot } from './cronAgentPrompt';
+import { resolveCronReplyLanguage, truncateUtf8Snapshot } from './cronAgentPrompt';
+import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText, stripCronOutcomeLine } from '../../shared/cronRunDigest';
 import { CRON_EVENT_DECISION_BLOCK_PATTERN } from './cronEventDecisions';
 import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode';
@@ -71,6 +72,10 @@ function parseTarget(raw: string): { account: string; chatId?: string } {
   };
 }
 
+function stripBlockquoteLines(text: string): string {
+  return text.split(/\r?\n/).filter((line) => !/^\s*>\s+/.test(line)).join('\n').trim();
+}
+
 /**
  * 推送正文清洗（PR#2060 ai-review Important 第二轮）：内置飞书监听模板让模型把对比状态
  * 包进 <cron_snapshot>、新发现包进 <cron_alert>，原文照推会把内部状态和标签壳怼到群里。
@@ -79,18 +84,25 @@ function parseTarget(raw: string): { account: string; chatId?: string } {
  * 剥完为空才回退成去掉标签的摘要正文。剥完仍为空 = 没东西要发，按安静处理不推。
  * alert 分支走 shared/cronRunDigest.extractCronAlertText（与完成系统通知共用同一提取，
  * N-CRON-RESTATE-HUMAN-WHEN-FU1）；快照正则复用 shared/constants 的 pattern source。
+ * 个人技能任务只允许 alert 或摘要，剥掉引用行。非空输入缺少可推正文时返回 null，
+ * 由通道出口生成打开应用的提示。
  */
-export function sanitizePushBody(rawWithDecisions: string): string {
+export function sanitizePushBody(rawWithDecisions: string, personalSkillPush = false): string | null {
   // 逐事件决策标签（N-TRIGGER-OBSERVE-MODE）是台账数据，不进通道。
   const raw = stripCronOutcomeLine(rawWithDecisions.replace(CRON_EVENT_DECISION_BLOCK_PATTERN, ''));
   const alerts = extractCronAlertText(raw);
-  if (alerts) return alerts;
+  const alertBody = personalSkillPush ? stripBlockquoteLines(alerts) : alerts;
+  if (alertBody) return alertBody;
   const snapshotBlocks = new RegExp(CRON_AGENT_SNAPSHOT.TAG_PATTERN.source, 'gi');
   const withoutSnapshots = raw.replace(snapshotBlocks, '');
   const summaryBlocks = new RegExp(CRON_SUMMARY_TAG_PATTERN.source, 'gi');
   const summaries = [...withoutSnapshots.matchAll(summaryBlocks)]
     .map((match) => stripCronOutcomeLine(match[1]).replace(/^[^\S\r\n]*urgency[^\S\r\n]*:[^\r\n]*(?:\r?\n|$)/gim, '').trim())
     .filter(Boolean);
+  if (personalSkillPush) {
+    const digest = stripBlockquoteLines(summaries.join('\n'));
+    return digest || (withoutSnapshots.trim() ? null : '');
+  }
   const plainBody = withoutSnapshots.replace(summaryBlocks, '').trim();
   return plainBody || summaries.join('\n');
 }
@@ -462,7 +474,12 @@ async function pushCronResult(
   if (!targetChannel) return { delivered: false };
   if (!result) return { delivered: false, note: 'empty-result' };
 
-  const body = sanitizePushBody(extractPushText(result));
+  const { action } = definition;
+  const personalSkillPush = action.type === 'agent' && Boolean(normalizePersonalSkillIds(action.allowedPersonalSkillIds)?.length);
+  const digest = sanitizePushBody(extractPushText(result), personalSkillPush);
+  const body = digest ?? (action.type === 'agent' && resolveCronReplyLanguage(action.prompt) === 'zh'
+    ? '任务已结束。请打开 Agent Neo 查看事项摘要。'
+    : 'The task has finished. Open Agent Neo to view the item summary.');
   if (!body) return { delivered: false, note: 'empty-body' };
   // 字面去重（免费路径，不受任何开关限制；借鉴 OWB scheduler.js:293「跟上次真推出去的比」）：
   // 正文与上次真推成功的一字不差就不推。判错最坏是少推一条重复内容，不是永远不知道。

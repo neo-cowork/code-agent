@@ -1,5 +1,6 @@
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
+import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
@@ -1033,12 +1034,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, 'artifact 非流式重发');
       logger.warn('[AgentLoop] Artifact tool stream ended incomplete; retrying once with non-streaming inference');
       logCollector.agent('WARN', 'Artifact tool stream incomplete; retrying non-streaming');
-      await writeAgentRecoveryNotice(
-        ctx,
-        'artifact_stream_retry',
-        '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
-      );
-      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).modelConnectionDropped);
+      const locale = getHostUiLocale();
+      await writeAgentRecoveryNotice(ctx, 'artifact_stream_retry', hostRecoveryNotice[locale].artifactStreamRetry);
+      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(locale).modelConnectionDropped);
       try {
         const retryResult = await runEngineInference(
           ctx,

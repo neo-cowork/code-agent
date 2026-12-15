@@ -13,6 +13,7 @@
 //   - 多实例并发写回同一角色 → 串行队列（MVP 阶段）
 // ============================================================================
 
+import { truncateForOutbound } from '../../security/outboundSecretMask';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { quickTask } from '../../model/quickModel';
@@ -168,8 +169,8 @@ interface WriteBackJudgment {
 
 function buildJudgePrompt(input: WriteBackInput, existingIndex: string): string {
   const transcript = [
-    `任务：${truncate(input.taskPrompt, 2000)}`,
-    `最终输出：${truncate(input.finalOutput, ROLE_ASSETS.WRITE_BACK_TRANSCRIPT_MAX_CHARS)}`,
+    `任务：${truncateForPrompt(input.taskPrompt, 2000)}`,
+    `最终输出：${truncateForPrompt(input.finalOutput, ROLE_ASSETS.WRITE_BACK_TRANSCRIPT_MAX_CHARS)}`,
   ].join('\n\n');
 
   return `你是角色记忆写回判断器。持久化角色"${input.roleId}"刚完成一次任务，请判断有哪些"下次还有用"的知识值得写入它的长期记忆。
@@ -376,6 +377,7 @@ async function writeGlobalMemory(entry: RoleMemoryEntry): Promise<boolean> {
 name: ${safeName}
 description: ${safeDescription}
 type: reference
+source: role-writeback
 ---
 
 ${safeContent}
@@ -401,6 +403,11 @@ ${safeContent}
 // ----------------------------------------------------------------------------
 // helpers
 // ----------------------------------------------------------------------------
+
+function truncateForPrompt(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? truncateForOutbound(trimmed, max).trim() + '...' : trimmed;
+}
 
 function truncate(text: string, max: number): string {
   const trimmed = text.trim();

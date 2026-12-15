@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GoalModeController } from '../../../src/host/agent/goalModeController';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
-import { answerDoomLoopHandback } from '../../../src/host/agent/runtime/doomLoopHandback';
+import { answerDoomLoopHandback, releaseDoomLoopHandbackForSteer } from '../../../src/host/agent/runtime/doomLoopHandback';
 import { runToolStepGuardRails } from '../../../src/host/agent/runtime/toolStepGuardRails';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { setBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
@@ -13,12 +14,12 @@ const list = { name: 'mcp__cua-driver__list_windows', arguments: {}, output: '[{
 const state = { name: 'mcp__cua-driver__get_window_state', arguments: { pid: 17 }, output: 'AXStaticText Pending', success: true };
 type Look = { name: string; arguments: Record<string, unknown>; output: string; success: boolean };
 
-function run(interactive = false, unattendedTurn = false) {
+function run(interactive = false, unattendedTurn = false, goalMode?: GoalModeController) {
   setBrowserWindowInteractionProbe(() => interactive);
   const control = new ControlState();
   const onEvent = vi.fn();
   const messages: unknown[] = [];
-  const ctx = { sessionId: 'watch', messages, onEvent, control, turnTrace: {}, unattendedTurn,
+  const ctx = { goalMode, stats: { totalInputTokens: 12, totalOutputTokens: 3 }, sessionId: 'watch', messages, onEvent, control, turnTrace: {}, unattendedTurn,
     antiPatternDetector: { isReadOnlyShellCommand: (s: string) => s === 'cat a' },
   } as unknown as RuntimeContext;
   const inject = vi.fn();
@@ -30,6 +31,7 @@ function run(interactive = false, unattendedTurn = false) {
     warden: { reviewToolStep: async () => ({ kind: 'none' }) } as never,
     toolCalls: calls,
     runTools: async () => {
+      if (control.forceFinalResponseReason) return 'break';
       executed();
       const toolCalls = calls.map(({ name, arguments: args }, i) => ({ name, arguments: args, id: messages.length + '-' + i }));
       messages.push({ role: 'assistant', toolCalls });
@@ -107,18 +109,142 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
   });
 
-  it('retry resets both guards and asks to wait first', async () => {
-    const r = run(true);
-    await r.sequence(read, read, read);
-    const pending = r.step(read);
+  async function keepWatching(look: Look = read, goalMode?: GoalModeController) {
+    const r = run(true, false, goalMode);
+    await r.sequence(look, look, look);
+    const pending = r.step(look);
+    expect(r.onEvent).toHaveBeenCalledWith({ type: 'doom_loop_handback', data: { sessionId: 'watch', reason: 'observation_stall' } });
     r.control.recentToolFingerprints.push('same', 'same', 'same');
     expect(answerDoomLoopHandback('watch', 'retry')).toBe(true);
     expect((await pending).outcome).toBe('retry');
     expect(r.control.recentToolFingerprints).toEqual([]);
     expect(r.inject).toHaveBeenCalledWith(expect.stringContaining('Wait first'), 'stagnation-guard');
-    await r.sequence(read, read);
+    return r;
+  }
+
+  it('retry resets both guards and asks to wait first, blocking the same Browser look', async () => {
+    const r = await keepWatching();
+    const before = r.inject.mock.calls.length;
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+    expect(r.inject.mock.calls.slice(before)).toContainEqual([expect.stringMatching(/sleep_until.*Browser wait/), 'stagnation-guard']);
     expect(r.seals()).toHaveLength(1);
     expect(r.control.forceFinalResponseReason).toBeUndefined();
+  });
+
+  it('blocks fixed pid cua get_window_state after retry', async () => {
+    const r = await keepWatching(state);
+    expect((await r.step(state)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+  });
+
+  const sleep = { name: 'sleep_until', arguments: { until: 'PT2M', reason: 'Check the board' }, output: 'Parked', success: true };
+  const discover = { name: 'ToolSearch', arguments: { query: 'select:sleep_until' }, output: 'sleep_until', success: true };
+
+  it('ToolSearch after retry cannot send identical get_window_state to runTools', async () => {
+    const ledgerLook = { ...state, arguments: { include_screenshot: false, max_elements: 3, pid: 47455, window_id: 11362 } };
+    const r = await keepWatching(ledgerLook);
+    await r.sequence(discover);
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    const attempt = await r.step(ledgerLook);
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(attempt.outcome).toBe('retry');
+    expect(r.onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('ToolSearch leaves screenshots blocked and preserves the first warning across discovery', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover);
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect(r.control.forceFinalResponseReason).toBeUndefined();
+    await r.sequence({ ...discover, name: 'tool_search' });
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(5);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('ToolSearch followed by a blocked screenshot still allows sleep_until to park', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover);
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(r.executed).toHaveBeenCalledTimes(5);
+  });
+
+  it('Browser wait after ToolSearch releases the next look', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover, browser('wait'), read);
+    expect(r.executed).toHaveBeenCalledTimes(6);
+  });
+
+  it('blocks a different screenshot even alongside a wait', async () => {
+    const r = await keepWatching();
+    expect((await r.step(browser('wait'), browser('screenshot'))).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['wait', 'click'])('Browser %s after retry allows the following look', async action => {
+    const r = await keepWatching();
+    await r.sequence(browser(action), read);
+    expect(r.executed).toHaveBeenCalledTimes(5);
+    expect(r.seals()).toHaveLength(1);
+  });
+
+  it('yields the foreground run when keep-watching successfully parks sleep_until', async () => {
+    const r = await keepWatching();
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(r.control.forceFinalResponseReason).toBeUndefined();
+    const next = run(true);
+    await next.sequence(read);
+    expect(next.executed).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a pending foreground goal when a separate wake takes over', async () => {
+    const goal = new GoalModeController({ goal: 'watch', verifyCommand: 'true', tokenBudget: 100000, maxTurns: 20 });
+    const r = await keepWatching(read, goal);
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(goal.getStatus()).toBe('parked');
+    expect(goal.getAbortReason()).toBeUndefined();
+    expect(goal.isPending()).toBe(false);
+    expect(goal.markAborted('late abort')).toBe(false);
+    expect(goal.markMet()).toBe(false);
+    expect(GoalModeController.fromRecoverySnapshot(goal.snapshot(15)).getStatus()).toBe('parked');
+    expect(r.onEvent).toHaveBeenCalledTimes(2);
+    expect(r.onEvent).toHaveBeenLastCalledWith({
+      type: 'goal_iteration',
+      data: expect.objectContaining({ goalStatus: 'parked', tokensUsed: 15, turn: 4, maxTurns: 20, tokenBudget: 100000 }),
+    });
+  });
+
+  it('does not report a rejected wake as parked', async () => {
+    const r = await keepWatching();
+    await r.sequence({ name: 'sleep_until', arguments: { until: 'PT2M' }, output: 'Rejected', success: false });
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(4);
+  });
+
+  it('two blocked looks force a plain last-state reply without another card', async () => {
+    const r = await keepWatching();
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect(r.onEvent).toHaveBeenCalledTimes(1);
+    expect(r.executed).toHaveBeenCalledTimes(3);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+    expect(r.control.forceFinalResponsePrompt).toContain('last known state in one plain sentence');
+    // A tool_use despite the forced final must reach MessageProcessor's seal.
+    expect(await r.step(read)).toEqual({ outcome: 'proceed', toolAction: 'break' });
+    expect(r.executed).toHaveBeenCalledTimes(3);
+  });
+
+  it('steering at handback allows an immediate look', async () => {
+    const r = run(true);
+    await r.sequence(read, read, read);
+    const pending = r.step(read);
+    expect(releaseDoomLoopHandbackForSteer('watch')).toBe(true);
+    expect((await pending).outcome).toBe('retry');
+    await r.sequence(read);
+    expect(r.executed).toHaveBeenCalledTimes(4);
   });
 
   it('stop forces final without abort', async () => {

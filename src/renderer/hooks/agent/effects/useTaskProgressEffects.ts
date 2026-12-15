@@ -61,6 +61,10 @@ export function applyTaskProgressEvent(
   };
 
   switch (event.type) {
+    case 'turn_start':
+      if (eventSessionId) deps.setSessionTaskProgress(eventSessionId, null);
+      break;
+
     case 'agent_complete':
     case 'agent_cancelled':
     case 'error':
