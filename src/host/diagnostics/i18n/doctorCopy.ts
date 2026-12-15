@@ -160,7 +160,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       updateAvailable: (current, latest) => `有新版可更新：${current} → ${latest}`,
       updateSuggestion: '在设置面板点"检查更新"或直接下载新版',
       upToDate: (current) => `已是最新版本 v${current}`,
-      checkFailed: (message) => `更新检查失败：${message}`,
+      checkFailed: () => '更新检查失败',
       checkFailedSuggestion: (current) => `可能是网络问题，可忽略；当前版本 v${current}`,
     },
     mcp: {
@@ -299,6 +299,6 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
 };
 
 /** 当前界面语言下的诊断文案。每次生成报告时取一次，语言切换后下一份报告即生效。 */
-export function doctorCopy(): DoctorCopy {
-  return DOCTOR_COPY[readUiLanguage()];
+export function doctorCopy(language = readUiLanguage()): DoctorCopy {
+  return DOCTOR_COPY[language];
 }

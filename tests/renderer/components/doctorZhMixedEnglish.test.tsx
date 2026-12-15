@@ -2,6 +2,14 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { checkBrowserRelay } from '../../../src/host/diagnostics/checks/browserRelay';
+import { checkConfigDir, checkDatabase, checkDiskUsage, checkNodeVersion } from '../../../src/host/diagnostics/checks/environment';
+import { checkOsSandbox } from '../../../src/host/diagnostics/checks/sandbox';
+import { checkHooksConfig } from '../../../src/host/diagnostics/checks/hooks';
+import { checkProviderHealth } from '../../../src/host/diagnostics/checks/providerHealth';
+import * as connection from '../../../src/host/model/providerConnectionTest';
+import { formatDoctorMessage } from '../../../src/shared/commands/formatDoctorMessage';
+import { checkAppVersion } from '../../../src/host/diagnostics/checks/version';
 import { checkProviderConnectivity } from '../../../src/host/diagnostics/checks/network';
 import { PROVIDER_REGISTRY } from '../../../src/shared/constants';
 import { checkQuickModelAuth } from '../../../src/host/diagnostics/checks/quickModelAuth';
@@ -10,12 +18,13 @@ import { checkMcpServers } from '../../../src/host/diagnostics/checks/mcp';
 import { doctorCopy } from '../../../src/host/diagnostics/i18n/doctorCopy';
 import type { DoctorItem } from '../../../src/host/diagnostics/types';
 import { SettingsModal } from '../../../src/renderer/components/features/settings/SettingsModal';
+import { localizeDoctorItemName } from '../../../src/renderer/i18n/providerDisplay';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { localizeSettingsTerms } from '../../../src/renderer/i18n/settingsVocabulary';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useDoctorStore } from '../../../src/renderer/stores/doctorStore';
 
-vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => 'zh' }));
+vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => updates.language() }));
 const probe = vi.hoisted(() => ({
   baseUrl: vi.fn(), health: vi.fn(), key: vi.fn(),
 }));
@@ -31,7 +40,7 @@ vi.mock('../../../src/host/model/providers/providerResolution', () => ({
   trimTrailingSlash: (url: string) => url.replace(/\/+$/, ''),
 }));
 vi.mock('../../../src/host/model/providerHealthMonitor', () => ({
-  getProviderHealthMonitor: () => ({ getHealth: probe.health }),
+  getProviderHealthMonitor: () => ({ getHealth: probe.health, getHealthMap: system.healthMap }),
 }));
 const quick = vi.hoisted(() => ({ getQuickModelAuthFailure: vi.fn(), getQuickModelFailure: vi.fn() }));
 vi.mock('../../../src/host/model/quickModel', () => quick);
@@ -42,12 +51,159 @@ vi.mock('../../../src/renderer/services/ipcService', () => {
   return { invokeDomain, default: { invokeDomain, invoke: vi.fn(async () => null), on: () => () => {}, isAvailable: () => true } };
 });
 
+const system = vi.hoisted(() => ({
+  exists: vi.fn(), stat: vi.fn(), db: vi.fn(), readonly: vi.fn(), integrity: vi.fn(),
+  sandbox: vi.fn(), healthMap: vi.fn(), paths: vi.fn(), parse: vi.fn(), read: vi.fn(),
+}));
+vi.mock('fs', async (original) => {
+  const fs = await original<typeof import('fs')>();
+  return { ...fs, existsSync: system.exists, promises: { ...fs.promises, access: vi.fn(), readFile: system.read } };
+});
+vi.mock('fs/promises', () => ({ stat: system.stat }));
+vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => 'diagnostic-data' }));
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: system.db, isDegradedMode: system.readonly }),
+}));
+vi.mock('../../../src/host/services/core/database/integrityGate', () => ({ describeIntegrityCheckStatus: system.integrity }));
+vi.mock('../../../src/host/services/core/database/ledgerCorruptionMonitor', () => ({ getLedgerCorruptionStreak: () => 0 }));
+vi.mock('../../../src/host/services/infra/dbBackup', () => ({ describeBackupStatus: () => 'ok' }));
+vi.mock('../../../src/host/sandbox/probe', () => ({ probeOsSandbox: system.sandbox }));
+vi.mock('../../../src/host/hooks/configParser', () => ({
+  getHooksConfigPaths: system.paths, parseHooksConfig: system.parse,
+}));
+
+async function hookChecks() {
+  const items = [];
+  for (const [scenario, status] of [
+    ['missing', 'skip'], ['syntax', 'warn'], ['loaded', 'pass'], ['empty', 'skip'], ['exception', 'warn'],
+  ]) {
+    const absent = scenario === 'missing';
+    const paths = (path: string) => absent ? [] : [{ path, type: 'hooks-json', priority: 1 }];
+    system.paths.mockReturnValue({ global: paths('global.json'), project: paths('project.json') });
+    system.read.mockResolvedValue(scenario === 'syntax' ? '{' : '{}');
+    if (scenario === 'exception') system.parse.mockRejectedValue(new Error('invalid hook'));
+    else system.parse.mockResolvedValue(status === 'pass' ? [{}] : []);
+    const pair = await checkHooksConfig('.');
+    expect(pair.map(item => item.status)).toEqual([status, status]);
+    items.push(...pair);
+  }
+  return items;
+}
+
+async function environmentChecks() {
+  const environment = [checkNodeVersion()];
+  const version = Object.getOwnPropertyDescriptor(process, 'version')!;
+  try {
+    Object.defineProperty(process, 'version', { value: 'v16.0.0' });
+    environment.push(checkNodeVersion());
+  } finally {
+    Object.defineProperty(process, 'version', version);
+  }
+  for (const state of [
+    { enabled: true, available: true, technology: 'sandbox', version: '1', rolloutModes: ['strict'] },
+    { enabled: false }, { enabled: true, error: 'probe failed' }, { enabled: true },
+  ]) {
+    system.sandbox.mockReturnValue({ platform: 'linux', installHint: 'Install sandbox', ...state });
+    environment.push(checkOsSandbox());
+  }
+  expect(environment.map(item => item.status)).toEqual(['pass', 'fail', 'pass', 'warn', 'warn', 'warn']);
+
+  system.exists.mockReturnValue(false);
+  const config = [checkConfigDir()];
+  const disk = [await checkDiskUsage()];
+  const database = [await checkDatabase()];
+  system.exists.mockReturnValue(true);
+  system.stat.mockResolvedValue({ size: 1024 });
+  config.push(checkConfigDir());
+  disk.push(await checkDiskUsage());
+  database.push(await checkDatabase());
+  const columns = ['id', 'title', 'is_deleted', 'is_archived'].map(name => ({ name }));
+  const all = vi.fn().mockReturnValueOnce([]).mockReturnValue(columns);
+  system.db.mockReturnValue({ prepare: () => ({ all }) });
+  system.integrity.mockReturnValue('ok');
+  database.push(await checkDatabase(), await checkDatabase());
+  system.readonly.mockReturnValueOnce(true);
+  database.push(await checkDatabase());
+  system.integrity.mockReturnValue('failed');
+  database.push(await checkDatabase());
+  system.stat.mockRejectedValue(new Error('access denied'));
+  disk.push(await checkDiskUsage());
+  database.push(await checkDatabase());
+  expect(config.map(item => item.status)).toEqual(['warn', 'pass']);
+  expect(disk.map(item => item.status)).toEqual(['pass', 'pass', 'warn']);
+  expect(database.map(item => item.status)).toEqual(['warn', 'warn', 'fail', 'pass', 'warn', 'warn', 'fail']);
+  return { environment, config, disk, database };
+}
+
+function healthChecks() {
+  system.healthMap.mockReturnValueOnce(new Map());
+  const items = checkProviderHealth();
+  const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown'];
+  system.healthMap.mockReturnValue(new Map(statuses.map(status => [status, {
+    status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
+  }])));
+  items.push(...checkProviderHealth());
+  expect(items.map(item => item.status)).toEqual(['skip', 'pass', 'warn', 'warn', 'fail', 'warn']);
+  for (const status of ['connected', 'listening', 'stopped', 'error', 'unsupported'] as const) {
+    for (const installed of [true, false]) {
+      items.push(...checkBrowserRelay({
+        enabled: true, requiresExplicitAuthorization: true, status, extensionPath: 'extension', lastError: 'relay error',
+      }, () => installed));
+    }
+  }
+  expect(items).toHaveLength(16);
+  return items;
+}
+
+const updates = vi.hoisted(() => ({
+  initialized: vi.fn(() => true),
+  checkForUpdates: vi.fn(),
+  language: vi.fn(() => 'zh'),
+}));
+vi.mock('../../../src/host/services/cloud/updateService', () => ({
+  isUpdateServiceInitialized: updates.initialized,
+  getUpdateService: () => ({ getCurrentVersion: () => '1.2.3', checkForUpdates: updates.checkForUpdates }),
+}));
+
+async function versionChecks() {
+  updates.initialized.mockReturnValueOnce(false);
+  updates.checkForUpdates
+    .mockResolvedValueOnce({ hasUpdate: false })
+    .mockResolvedValueOnce({ hasUpdate: true, latestVersion: '1.3.0', releaseNotes: 'Release notes' })
+    .mockResolvedValueOnce({ hasUpdate: true })
+    .mockRejectedValueOnce(new Error('fetch failed'))
+    .mockRejectedValueOnce('connection reset');
+  const items = [];
+  for (const status of ['skip', 'pass', 'warn', 'warn', 'warn', 'warn']) {
+    const item = await checkAppVersion();
+    expect(item.status).toBe(status);
+    items.push(item);
+  }
+  return items;
+}
+
+it('keeps the English version failure inline without duplicating the cause', async () => {
+  updates.language.mockReturnValue('en');
+  try {
+    updates.checkForUpdates.mockRejectedValueOnce(new Error('fetch failed'));
+    const item = await checkAppVersion();
+    expect(item.message).toBe('Update check failed: fetch failed');
+    expect(item.suggestion).toBe('Probably a network issue; safe to ignore. Current version v1.2.3');
+    expect(item.details).toBeUndefined();
+    expect(item.includeDetailsInText).toBeUndefined();
+  } finally {
+    updates.language.mockReturnValue('zh');
+  }
+});
+
 afterEach(cleanup);
 
 const sentinel = '987654';
 const rawError = 'Connection refused';
 const exemptions = [
   /\b(?:MCP|Node\.js|SQLite|Browser Relay|JSON|HTTP|API(?= 请求))\b/g,
+  /^小米 MiMo$/g, // registered product name
+  /(?<=（)deepseek \/ deepseek-chat(?=）)/g, // configured provider and model identifiers
   /\bv\d+(?:\.\d+)*\b/g, // versions
   /(?<=\d)\s*(?:ms|MB|s|%)(?![a-z])/gi, // measured values
 ];
@@ -106,7 +262,18 @@ async function networkChecks() {
     'warn', 'fail', 'fail', 'warn', 'pass', 'warn', 'warn', 'warn', 'warn', 'warn',
     'warn', 'warn', 'warn', 'skip',
   ]);
-  return rows;
+  const unconfigured = await checkProviderConnectivity();
+  expect(unconfigured).toHaveLength(Object.keys(PROVIDER_REGISTRY).length);
+  // The result contract also permits failure without an error object.
+  probe.key.mockImplementation(({ provider }) => provider === 'deepseek' ? sentinel : undefined);
+  const missingError = vi.spyOn(connection, 'handleTestConnection').mockResolvedValue({ success: false, latencyMs: 0 });
+  try {
+    await collect();
+    expect(rows.at(-1)?.message).toBe('连接失败');
+  } finally {
+    missingError.mockRestore();
+  }
+  return [...rows, ...unconfigured];
 }
 
 it('renders every Chinese doctor field without ordinary English words', async () => {
@@ -118,6 +285,11 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   ]).mockReturnValueOnce([]);
 
   const items = [...checkMcpServers(), ...checkMcpServers()];
+  getServerStates.mockReturnValueOnce(['lazy', 'connecting', 'disconnected'].map(status => ({
+    config: { name: 'git' }, status, toolCount: 0, resourceCount: 0,
+  })));
+  items.push(...checkMcpServers());
+  expect(items.map(item => item.status)).toEqual(['pass', 'fail', 'skip', 'skip', 'warn', 'warn']);
   const copy = doctorCopy();
   for (const group of Object.values(copy)) {
     for (const leaf of Object.values(group)) {
@@ -138,8 +310,16 @@ it('renders every Chinese doctor field without ordinary English words', async ()
     quickItems.push(...checkQuickModelAuth());
   }
   expect(quickItems).toHaveLength(Object.keys(reasons).length + 2);
+  quick.getQuickModelFailure.mockReturnValueOnce({
+    provider: 'deepseek', model: 'deepseek-chat', failureReason: 'server_error', status: 503,
+  });
+  quickItems.push(...checkQuickModelAuth());
+  quick.getQuickModelAuthFailure.mockReturnValueOnce({ provider: 'deepseek', model: 'deepseek-chat', status: 403 });
+  quickItems.push(...checkQuickModelAuth(), ...healthChecks());
   const networkItems = await networkChecks();
-  const reportItems = [...items, ...quickItems, ...networkItems];
+  const versions = await versionChecks();
+  const other = { hooks: await hookChecks(), ...await environmentChecks() };
+  const reportItems = [...items, ...quickItems, ...networkItems, ...versions, ...Object.values(other).flat()];
   const summary = { pass: 0, fail: 0, skip: 0, warn: 0 };
   for (const item of reportItems) summary[item.status]++;
   useDoctorStore.setState({
@@ -158,15 +338,32 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       const button = row.querySelector('button')!;
       if ((item.suggestion || item.details) && item.status !== 'fail') fireEvent.click(button);
       const [name, message] = Array.from(button.children[1].children, el => el.textContent ?? '');
-      checkField(name, item.name, category === 'mcp' && index < 2 ? item.name : undefined);
+      checkField(name, localizeDoctorItemName(item, 'zh'), category === 'mcp' && index < 2 ? item.name : undefined);
       const mismatch = item.probeHttpStatus
         ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
         : undefined;
       checkField(message, mismatch ?? item.message, category === 'mcp' ? item.details : undefined);
-      if (item.suggestion) checkField(row.children[1].querySelector('div')!.textContent ?? '', item.suggestion);
+      if (item.suggestion) {
+        // The UI prefix is separate from the host field, including for English-only suggestions.
+        const suggestion = row.children[1].querySelector('div')!.textContent ?? '';
+        const prefix = zh.settings.providerDoctor.suggestionPrefix;
+        expect(suggestion.startsWith(prefix)).toBe(true);
+        checkField(suggestion.slice(prefix.length), item.suggestion);
+      }
       if (item.details) expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? item.details);
     });
     return rows;
+  }
+  for (const [category, entries] of Object.entries(other)) checkRows(category, entries);
+  const versionRows = checkRows('version', versions);
+  for (const [index, cause] of ['fetch failed', 'connection reset'].entries()) {
+    const row = versionRows[index + 4];
+    expect(row.querySelector('button')?.textContent).toContain('更新检查失败');
+    expect(row.querySelector('pre')?.textContent).toBe(cause);
+    const failure = versions[index + 4];
+    expect(failure.message).toBe('更新检查失败');
+    expect(failure.includeDetailsInText).toBe(true);
+    expect(formatDoctorMessage(failure)).toContain(cause);
   }
   const networkRows = checkRows('network', networkItems);
   expect(networkRows[0].querySelector('button')?.textContent).toContain('接口请求失败');
