@@ -15,12 +15,16 @@ export function useScreenAnnotation(): void {
       }
       void invokeNativeCommandAction('startScreenAnnotation', { x, y, width, height, caption, durationMs })
         .then(() => settleScreenAnnotation({ id, shown: true }))
-        .catch(() => settleScreenAnnotation({ id, shown: false }));
+        .catch((error) => {
+          console.warn('Screen annotation failed', error);
+          return settleScreenAnnotation({ id, shown: false });
+        });
     });
     return () => {
       off?.();
       if (isNativeCommandRuntimeAvailable()) {
-        void invokeNativeCommandAction('endScreenAnnotation').catch(() => undefined);
+        void invokeNativeCommandAction('endScreenAnnotation')
+          .catch((error) => console.warn('Screen annotation cleanup failed', error));
       }
     };
   }, []);
