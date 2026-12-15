@@ -81,7 +81,7 @@ export const CronWebhookLinkCard: React.FC<CronWebhookLinkCardProps> = ({
           </Button>
         )}
         <Button size="sm" onClick={onDone} data-testid="cron-webhook-done">
-          {!url && failure ? wc.cardClose : wc.cardDone}
+          {!url && failure ? t.common.close : wc.cardDone}
         </Button>
       </div>
     </div>
