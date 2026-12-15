@@ -47,7 +47,7 @@ export const DEFAULT_PROVIDER = 'longcat' as const;
 /** 默认模型（主力对话）— 必须与 DEFAULT_PROVIDER 匹配，否则 UI ModelSwitcher 显示
  *  会与 webServer 实际生效模型脱钩（曾经的 bug：DEFAULT_PROVIDER='xiaomi' 但
  *  DEFAULT_MODEL='claude-opus-4-7'，UI 显示 "Claude Opus 4.7" 但实际跑 Xiaomi/mimo）。 */
-export const DEFAULT_MODEL = 'LongCat-2.0' as const;
+export const DEFAULT_MODEL = 'LongCat-2.5' as const;
 
 /** 模型 maxTokens 分层默认值（对标 Claude Code / Aider 行业标准） */
 export const MODEL_MAX_TOKENS = {

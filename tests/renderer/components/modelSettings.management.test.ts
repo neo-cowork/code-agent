@@ -75,7 +75,13 @@ describe('ModelSettings management helpers', () => {
     };
     const rows = buildProviderManagementRows({
       language: 'zh',
-      providers: [openaiProvider, moonshotProvider],
+      providers: [
+        openaiProvider,
+        {
+          ...moonshotProvider,
+          models: [{ id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro' }, ...moonshotProvider.models],
+        },
+      ],
       config,
       providerConfigs,
     });
@@ -87,13 +93,13 @@ describe('ModelSettings management helpers', () => {
       modelCount: 2,
       enabledModelCount: 1,
       evalEligibleCount: 1,
-      defaultModel: 'gpt-5.5',
+      defaultModel: 'gpt-6.2-sol',
       selectedModelLabel: 'GPT-5.4 Mini',
     });
     expect(rows[1]).toMatchObject({
       id: 'moonshot',
       selected: false,
-      selectedModelLabel: 'Kimi K2.5',
+      selectedModelLabel: 'Kimi K3.1 Pro',
     });
   });
 

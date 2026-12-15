@@ -17,8 +17,8 @@ export const MODEL = {
 
 /** 默认模型配置 */
 export const DEFAULT_MODELS = {
-  /** 主要对话模型 - LongCat 2.0（开放平台免费额度；2026-07-13 起替代 mimo：Token Plan key 失效） */
-  chat: 'LongCat-2.0',
+  /** 主要对话模型 - LongCat 2.5（与 DEFAULT_PROVIDER='longcat' 目录默认对齐） */
+  chat: 'LongCat-2.5',
   /** 推理模型 - DeepSeek V4 Pro (按需付费，替代 R1) */
   reasoning: 'deepseek-v4-pro',
   /** 视觉理解模型 - 小米 MiMo v2.6 Flash 包月全模态（替代已退役的 mimo-v2-omni）。 */
