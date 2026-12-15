@@ -84,7 +84,8 @@ describe('outboundSecretMask brace-capable rules across existing placeholders', 
 
     expect(unknownResult.masked).toMatch(/^https:\/\/api\.host\/v1\?token=\{\{SECRET_URL_QUERY_TOKEN_[0-9a-f]{8}\}\}$/);
     expect(unknownResult.masked).not.toContain('=ab');
-    expect(unknownResult.masked).not.toContain('cd');
+    // The random hex digest can itself contain "cd". Check all text outside the placeholder.
+    expect(unknownResult.masked.replace(unknownResult.placeholder, '')).toBe('https://api.host/v1?token=');
     expect(unknownResult.masked).not.toContain('deadbeef');
     assertNoNestedPlaceholder(unknownResult.masked);
     expect(unknownResult.restoreText(unknownResult.masked)).toBe(unknownInput);
@@ -117,7 +118,7 @@ describe('outboundSecretMask brace-capable rules across existing placeholders', 
     const cookieAssign = maskSingle('session_cookie=ab{{SECRET_COOKIE_deadbeef}}cd');
     expect(cookieAssign.masked).toMatch(/^session_cookie=\{\{SECRET_COOKIE_[0-9a-f]{8}\}\}$/);
     expect(cookieAssign.masked).not.toContain('=ab');
-    expect(cookieAssign.masked).not.toContain('cd');
+    expect(cookieAssign.masked.replace(cookieAssign.placeholder, '')).toBe('session_cookie=');
     assertNoNestedPlaceholder(cookieAssign.masked);
     expect(cookieAssign.restoreText(cookieAssign.masked)).toBe('session_cookie=ab{{SECRET_COOKIE_deadbeef}}cd');
 
