@@ -576,6 +576,33 @@ describe('leading question subheads and Markdown body leads', () => {
     expect(sent).toContain('已完成迁移。');
   });
 
+  it('carries the body after single-newline question headings', async () => {
+    await checkReply(`${title}\n**本周完成了什么？**\n\n${point}${tail}`, `${title}\n\n${point}`);
+    const mixed = `${title}\n**支付接口**已完成迁移。`;
+    await checkReply(`${mixed}\n\n${tail}`, mixed);
+  });
+
+  it.each(['***', '__'])('keeps the full %s closing delimiter after a sentence', async (marker) => {
+    const sentence = `${marker}${point}${marker}`;
+    await checkReply(`${longTitle}\n\n${sentence}${tail}`, `${halfTitle}\n\n${sentence}`);
+  });
+
+  it('keeps literal glob and identifier characters alongside emphasis', () => {
+    const sentence = '检查 src/**/*.ts 和 config__prod 的 **支付接口**。';
+    expect(softLimitChannelReply(`${title}\n\n${sentence}${tail}`, 150)).toBe(`${title}\n\n${sentence}\n\n${note}`);
+  });
+
+  it('preserves numbers and skips a standalone list marker before a long body', () => {
+    const intro = '测'.repeat(148);
+    expect(softLimitChannelReply(`${intro}\n42\n${tail}`, 150)).toBe(`${intro}\n42\n\n${note}`);
+    expect(softLimitChannelReply(`${longTitle}\n\n1.\n${tail}`, 150)).toBe(`${halfTitle}\n\n${'数据'.repeat(37)}\n\n${note}`);
+  });
+
+  it('balances an inline span cut on the last line of a single paragraph', () => {
+    const intro = '测'.repeat(147);
+    expect(softLimitChannelReply(`${intro}\n**支付接口**${tail}`, 150)).toBe(`${intro}\n支\n\n${note}`);
+  });
+
   it('skips an empty marker paragraph before the body', async () => {
     await checkReply(`${title}\n\n***\n\n${point}${tail}`, `${title}\n\n${point}`);
   });
