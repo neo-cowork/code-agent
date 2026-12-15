@@ -26,6 +26,9 @@ import { AUTH_TIMEOUTS } from '../../../shared/constants';
 
 const logger = createLogger('AuthService');
 const AUTH_BACKEND_UNAVAILABLE_ERROR = 'AUTH_BACKEND_UNAVAILABLE';
+const AUTH_RESET_CODE_INVALID_ERROR = 'AUTH_RESET_CODE_INVALID';
+const AUTH_RESET_RATE_LIMITED_ERROR = 'AUTH_RESET_RATE_LIMITED';
+const RESET_NETWORK_ERROR_RE = /fetch failed|failed to fetch|networkerror|network request failed|timeout|timed out|aborted|econn|enotfound|eai_again|epipe|socket hang up|proxy|tls handshake|service unavailable/i;
 const EXPLICIT_SIGN_OUT_EVENT_WINDOW_MS = 10_000;
 
 export type SessionValidationOutcome = 'verified' | 'expired' | 'deferred' | 'no-session';
@@ -823,11 +826,46 @@ class AuthService {
 
     if (error) {
       logger.error('Failed to send password reset email:', error);
+      const code = readStringProperty(error, 'code');
+      const status = isUnknownRecord(error) && typeof error.status === 'number' ? error.status : undefined;
+      if (code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' || status === 429) {
+        return { success: false, error: AUTH_RESET_RATE_LIMITED_ERROR };
+      }
       return { success: false, error: error.message };
     }
 
     logger.info('Password reset email sent to:', email);
     return { success: true };
+  }
+
+  /**
+   * 校验邮件中的重置验证码并建立 recovery session
+   */
+  async verifyResetCode(email: string, code: string): Promise<AuthResult> {
+    if (!this.ensureSupabaseReady('verifyResetCode')) {
+      return this.authBackendUnavailable();
+    }
+    const token = code.replace(/\s+/g, '');
+    if (!token) {
+      return { success: false, error: AUTH_RESET_CODE_INVALID_ERROR };
+    }
+    const supabase = getSupabase();
+    const { data, error } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: 'recovery' });
+    if (error) {
+      logger.error('Failed to verify password reset code:', error);
+      const errCode = readStringProperty(error, 'code');
+      const hasNetworkCause = errCode !== 'otp_expired'
+        && (isAuthRetryableFetchError(error) || RESET_NETWORK_ERROR_RE.test(error.message || ''));
+      return { success: false, error: hasNetworkCause ? (error.message || 'AUTH_REQUEST_FAILED') : AUTH_RESET_CODE_INVALID_ERROR };
+    }
+    if (data?.user) {
+      this.currentUser = await this.fetchUserProfile(data.user);
+      this.sessionTrustState = 'verified';
+      this.cacheUser(this.currentUser);
+      logger.info('Password reset code verified');
+      return { success: true, user: this.currentUser };
+    }
+    return { success: false, error: AUTH_RESET_CODE_INVALID_ERROR };
   }
 
   /**
