@@ -39,6 +39,7 @@ import { MemoryDiagnosticsSection } from './MemoryDiagnosticsSections';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localeForLanguage } from '../../../../utils/i18nTime';
 import { zh } from '../../../../i18n/zh';
+import { interpolate, interpolatePlural } from '../../../../i18n/interpolate';
 
 // ============================================================================
 // Types
@@ -571,7 +572,7 @@ export const MemoryTab: React.FC = () => {
       setImportPreview(result.data);
       setMessage({
         type: 'success',
-        text: `${memoryText.import.dryRunSuccessPrefix}${result.data.added}${memoryText.import.dryRunSuccessAddedMiddle}${result.data.updated}${memoryText.import.dryRunSuccessUpdatedMiddle}${result.data.conflicted}${memoryText.import.dryRunSuccessConflictSuffix}`,
+        text: interpolate(memoryText.import.dryRunSuccess, { added: result.data.added, updated: result.data.updated, conflicted: result.data.conflicted }),
       });
     } catch (error) {
       setImportError(error instanceof Error ? error.message : String(error));
@@ -601,7 +602,7 @@ export const MemoryTab: React.FC = () => {
       setImportResult(result.data);
       setMessage({
         type: 'success',
-        text: `${memoryText.import.applySuccessPrefix}${result.data.applied}${memoryText.import.applySuccessMiddle}${result.data.writtenFiles.length}${memoryText.import.applySuccessSuffix}`,
+        text: interpolate(memoryText.import.applySuccess, { applied: result.data.applied, files: result.data.writtenFiles.length }),
       });
       setEntriesRefreshKey((key) => key + 1);
       await loadData();
@@ -664,7 +665,12 @@ export const MemoryTab: React.FC = () => {
               </div>
               <div className="mt-1 text-xs text-zinc-500">
                 {importPreview
-                  ? `${memoryText.import.previewCountPrefix}${importPreview.incomingCount}${memoryText.import.previewCountMiddle}${importPreview.existingCount}${memoryText.import.previewCountSuffix}`
+                  ? <>
+                      {memoryText.import.previewCountPrefix}
+                      {interpolatePlural(memoryText.import.previewCount, importPreview.incomingCount)}
+                      {memoryText.import.previewCountMiddle}
+                      {interpolatePlural(memoryText.import.previewCount, importPreview.existingCount)}
+                    </>
                   : memoryText.import.help}
               </div>
             </div>
@@ -748,11 +754,10 @@ export const MemoryTab: React.FC = () => {
                 </label>
                 <div className="flex items-center gap-1.5">
                   <ShieldAlert className="h-3.5 w-3.5 text-zinc-500" />
-                  {memoryText.import.applyPlanPrefix}
-                  {importApplyCount}
-                  {memoryText.import.applyPlanMiddle}
-                  {importPreview.skipped + (allowImportConflicts ? 0 : importPreview.conflicted)}
-                  {memoryText.import.applyPlanSuffix}
+                  {interpolate(memoryText.import.applyPlan, {
+                    applied: importApplyCount,
+                    skipped: importPreview.skipped + (allowImportConflicts ? 0 : importPreview.conflicted),
+                  })}
                 </div>
               </div>
 
@@ -761,13 +766,20 @@ export const MemoryTab: React.FC = () => {
                   <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.status}</th>
-                      <th className="px-3 py-2 font-medium">Entry</th>
+                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.entry}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.source}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.reason}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800">
-                {importVisibleItems.map((item) => {
+                    {importVisibleItems.map((item) => {
+                      const title = [item.incomingTitle, item.existingTitle]
+                        .map(value => typeof value === 'string' ? value.trim() : '')
+                        .find(value => value && value !== item.entryId);
+                      const { reasons, unknownReason } = memoryText.import;
+                      const reason = Object.hasOwn(reasons, item.reason)
+                        ? reasons[item.reason as keyof typeof reasons]
+                        : unknownReason;
                       const statusConfig = getMemoryImportStatusConfig(item.status, memoryText.importStatusLabels);
                       return (
                         <tr key={item.entryId} className="bg-zinc-900/30">
@@ -778,15 +790,14 @@ export const MemoryTab: React.FC = () => {
                           </td>
                           <td className="px-3 py-2 align-top">
                             <div className="font-medium text-zinc-200">
-                              {item.incomingTitle || item.existingTitle || item.entryId}
+                              {title || memoryText.import.untitled}
                             </div>
-                            <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{item.entryId}</div>
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
                             {getMemorySourceOfTruthLabel(item.sourceOfTruth, memoryText.sourceLabels)}
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
-                            {item.reason}
+                            {reason}
                           </td>
                         </tr>
                       );
