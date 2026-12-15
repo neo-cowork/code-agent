@@ -1,4 +1,6 @@
-export const FONT_SIZE_PX = { small: 13, medium: 14, large: 16 } as const;
+import { FONT_SIZE_PX } from '@shared/constants';
+
+export { FONT_SIZE_PX };
 
 type FontSizeName = keyof typeof FONT_SIZE_PX;
 

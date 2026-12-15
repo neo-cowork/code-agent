@@ -78,6 +78,7 @@ import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlag
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './utils/logger';
 import { applyFontSizeBase } from './utils/fontSize';
+import { useSettingsEvents } from './hooks/useSettingsEvents';
 import ipcService from './services/ipcService';
 import { useSwarmStore } from './stores/swarmStore';
 import { useWorkflowStore } from './stores/workflowStore';
@@ -293,6 +294,7 @@ export const App: React.FC = () => {
 
   // Theme Hook - 初始化主题系统
   const { setTheme } = useTheme();
+  useSettingsEvents(setTheme);
 
   // Task state 同步：mount 时拉取后端 sessionStates + 30s 兜底轮询
   // 防止 dev server 重启 / 网络断开导致前端 isProcessing 卡住不放

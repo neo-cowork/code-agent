@@ -60,6 +60,14 @@ export const BASH = {
   RTK_REWRITE_TIMEOUT: 500,
 } as const;
 
+/**
+ * UTF-8 编码注入（windows-support.md 决策：PowerShell 5.1 为兼容地板）。
+ * 中文 Windows 上 PS 5.1 默认用 OEM 代码页（GBK）写 stdout/管道，中文输出乱码；
+ * pwsh 7 默认 UTF-8，注入幂等无副作用。
+ */
+export const WINDOWS_SHELL_ENCODING_PRELUDE =
+  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8';
+
 /** 进程树终止：信号升级与整树退出确认（killProcessTree） */
 export const SHELL_KILL = {
   /** SIGTERM 后宽限此时长，整树仍未退出则升级 SIGKILL */
