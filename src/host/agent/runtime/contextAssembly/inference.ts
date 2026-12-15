@@ -23,6 +23,7 @@ import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchT
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
+import { reconcileHandoffTools } from './handoffOriginalRecall';
 import { filterToolsByRunPolicyObserved } from '../toolRunPolicy';
 import {
   stripImageAnalyzeHintFromLastUserMessage,
@@ -671,6 +672,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
     logger.debug('[AgentLoop] Calling modelRouter.inference()...');
     logger.debug('[AgentLoop] Effective model:', effectiveConfig.model);
+    reconcileHandoffTools(modelMessages, effectiveTools, Boolean(ctx.runtime.enableToolDeferredLoading));
     logger.debug('[AgentLoop] Effective tools count:', effectiveTools.length);
 
     const artifactValidationPassed = Boolean(ctx.runtime.artifact.validationPassedTargetFile);
