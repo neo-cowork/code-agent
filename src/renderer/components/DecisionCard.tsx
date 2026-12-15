@@ -20,6 +20,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from './primitives/Button';
+import { useScrollEdgeFade } from '../hooks/useScrollEdgeFade';
 
 export interface DecisionOption {
   /** 稳定 id，选中态与回调都以它为准 */
@@ -154,6 +155,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   testId = 'decision-card',
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
+  // 详情超出卡高时底边渐隐，提示下面还有内容（授权范围选项就在详情末尾）。
+  const setDetailsFade = useScrollEdgeFade();
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const directPrimaryRef = useRef<HTMLButtonElement | null>(null);
   const directActionButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -309,7 +312,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         tabIndex={-1}
         className={`w-full max-w-3xl mx-auto bg-zinc-900 rounded-lg shadow-md dark:shadow-2xl border-2 outline-hidden ${
           settled ? 'border-zinc-700' : danger ? 'border-red-500' : amber ? 'border-badge-warning/60' : 'border-badge-info/60'
-        } ${compact ? 'overflow-hidden' : pinActions ? 'flex max-h-[40vh] flex-col overflow-hidden' : ''}`}
+        } ${compact ? 'overflow-hidden' : pinActions ? 'flex max-h-[60vh] flex-col overflow-hidden' : ''}`}
         data-view-mode={viewMode}
       >
         {quietFace ? (
@@ -335,7 +338,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 {compact ? expandLabel : collapseLabel}
               </Button>
             )}
-            {!compact && <div id={`${testId}-details`} className="min-h-0 space-y-3 overflow-y-auto px-4 pb-3" data-testid={`${testId}-details-scroll`}>{details}</div>}
+            {!compact && <div ref={setDetailsFade} id={`${testId}-details`} className="chat-scroll-fade min-h-0 space-y-3 overflow-y-auto px-4 pb-3" data-testid={`${testId}-details-scroll`}>{details}</div>}
           </>
         ) : compact ? (
           <div className="flex h-10 items-center gap-2 px-3" data-testid={`${testId}-compact-row`}>
@@ -391,7 +394,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         {pinActions ? (
           <>
             <div
-              className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
+              ref={setDetailsFade}
+              className="chat-scroll-fade min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
               data-testid={`${testId}-details-scroll`}
             >
               <p className="text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
