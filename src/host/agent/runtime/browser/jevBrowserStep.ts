@@ -364,7 +364,7 @@ async function runJevBrowserStepLoop(
   let falseDoneCount = 0;
   let steps = 0;
   let retriedFirstCapture = false;
-  const readbacks = new JevFormReadbacks();
+  const readbacks = new JevFormReadbacks(typeof input.task === 'string' ? input.task : '');
   let consecutiveNoProgress = 0;
   let lastFingerprint = '';
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
@@ -721,8 +721,8 @@ async function runJevBrowserStepLoop(
     const afterPrepared = prepareJevBrowserSnapshot(after, task, {
       formValues: afterEvidence.formValues,
     });
-    if (target && typed !== undefined && after.snapshot.tabId === target.targetRef.tabId) {
-      readbacks.readBack(target, typed, afterEvidence.formValues, assertions);
+    if (target && typed !== undefined) {
+      readbacks.readBack(target, typed, after.snapshot.tabId === target.targetRef.tabId ? afterEvidence.formValues : {}, assertions);
     }
     if (navigatedTab && navigatedTab === after.snapshot.tabId) {
       readbacks.navigate(navigation, evidence.formValues);
