@@ -4748,6 +4748,8 @@ fn main() {
             pip_controls,
             pip_control,
             pip_hide,
+            agent_halo::countdown::start_halo_countdown,
+            agent_halo::countdown::end_halo_countdown,
             agent_halo_show,
             agent_halo_mode,
             agent_halo_hide,
