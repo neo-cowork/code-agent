@@ -673,6 +673,7 @@ export class MessageProcessor {
     wasForceExecuted: boolean,
     iterations: number,
     langfuse: LangfuseSpanFacade,
+    keepWatching = false,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -840,6 +841,10 @@ export class MessageProcessor {
 
     toolResults.forEach((r: ToolResult, i: number) => {
       const matchedToolCall = toolCalls.find((tc: ToolCall) => tc.id === r.toolCallId);
+      // The wake card is the visible conclusion even when the watch had no assistant text.
+      if (keepWatching && matchedToolCall?.name === 'sleep_until' && r.success && r.metadata?.wakeId) {
+        r.metadata = { ...r.metadata, endRunWithoutAssistant: true };
+      }
       const phase = matchedToolCall ? classifyExecutionPhase(matchedToolCall.name) : undefined;
       const safeResult = sanitizeToolResultForObservation(matchedToolCall, r);
       logger.debug(`   Result ${i + 1}: success=${r.success}, phase=${phase || 'unknown'}, error=${safeResult.error || 'none'}`);

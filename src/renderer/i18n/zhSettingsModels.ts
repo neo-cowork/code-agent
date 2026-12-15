@@ -191,6 +191,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         temperature: '温度',
         temperaturePrecise: '精确',
         temperatureCreative: '创意',
+        temperatureUnsupportedHint: '此模型不支持设置温度。',
         temperatureDefaultOnlyHint: '当前模型只支持默认温度 1，运行时会自动使用该值。',
       },
       toast: {
@@ -233,7 +234,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       bridgedFromBadge: '来自 {name}',
       builtinTitle: '内置模型',
       defaultBadge: '默认',
-      defaultHint: '点选一个作为默认；设计画布出图时使用，画布里手动切换过的不受影响。',
+      defaultHint: '点选一个作为默认；在设计画布里生成时使用。',
       defaultSaved: '默认生成模型已保存',
       configureButton: '去配置',
       loadDefaultsFailed: '加载生成默认值失败',

@@ -13,14 +13,14 @@ import { PermissionRequestReason } from '../../../src/shared/contract/permission
 describe.each(['foreground', 'background'])('%s Write approval', (route) => {
   let root: string;
   let cwd: string;
-  const requestPermission = vi.fn().mockResolvedValue(false);
+  const requestPermission = vi.fn();
 
   beforeEach(() => {
     getProtocolRegistry();
     root = mkdtempSync(join(tmpdir(), 'write-approval-'));
     cwd = join(root, 'workspace');
     mkdirSync(cwd);
-    requestPermission.mockClear();
+    requestPermission.mockReset().mockResolvedValue(false);
   });
 
   afterEach(() => {
@@ -58,14 +58,23 @@ describe.each(['foreground', 'background'])('%s Write approval', (route) => {
     const name = randomUUID() + '.js';
     const target = resolve(cwd, base === '~' ? homedir() : base, name);
     const execute = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, result: 'unexpected' });
+    let existedAtRequest: boolean | undefined;
+    requestPermission.mockImplementationOnce(async () => {
+      existedAtRequest = existsSync(target);
+      return false;
+    });
     const result = await write(join(base, name));
     expect(requestPermission).toHaveBeenCalledOnce();
+    expect(existedAtRequest).toBe(false);
     expect(requestPermission).toHaveBeenCalledWith(expect.objectContaining({
       tool: 'Write', forceConfirm: true,
       decisionTrace: expect.objectContaining({
         steps: expect.arrayContaining([expect.objectContaining({ rule: 'W3: outside_project', result: 'ask' })]),
       }),
     }));
+    expect(requestPermission.mock.calls[0][0].decisionTrace.steps).not.toContainEqual(
+      expect.objectContaining({ rule: 'temp_dir_write' }),
+    );
     expect(result.success).toBe(false);
     expect(execute).not.toHaveBeenCalled();
     expect(existsSync(target)).toBe(false);

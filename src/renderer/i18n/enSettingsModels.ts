@@ -191,6 +191,7 @@ export const enSettingsModels = {
         temperature: 'Temperature',
         temperaturePrecise: 'Precise',
         temperatureCreative: 'Creative',
+        temperatureUnsupportedHint: 'This model does not support setting the temperature.',
         temperatureDefaultOnlyHint: 'This model only supports the default temperature 1. Runtime requests will use that value automatically.',
       },
       toast: {
@@ -233,7 +234,7 @@ export const enSettingsModels = {
       bridgedFromBadge: 'from {name}',
       builtinTitle: 'Built-in models',
       defaultBadge: 'Default',
-      defaultHint: 'Click one to set as default; used when the design canvas generates, unless you switch manually in the canvas.',
+      defaultHint: 'Click one to set as default; used when generating on the design canvas.',
       defaultSaved: 'Default generation model saved',
       configureButton: 'Configure',
       loadDefaultsFailed: 'Failed to load generation defaults',

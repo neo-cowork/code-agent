@@ -48,6 +48,7 @@ describe('BackgroundSessionPanel 放置（不压 composer）', () => {
 
   it('展开态 root 不用 fixed/absolute 浮层定位（列内文档流块）', () => {
     render(<BackgroundSessionPanel />);
+    fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
     const root = screen.getByTestId('background-session-panel');
     expect(root.classList.contains('fixed')).toBe(false);
     expect(root.classList.contains('absolute')).toBe(false);
@@ -57,6 +58,7 @@ describe('BackgroundSessionPanel 放置（不压 composer）', () => {
 
   it('收起态胶囊同样不用 fixed/absolute 浮层定位', () => {
     render(<BackgroundSessionPanel />);
+    fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
     fireEvent.click(screen.getByRole('button', { name: '收起后台任务面板' }));
     const capsule = screen.getByTestId('background-session-panel-collapsed');
     expect(capsule.classList.contains('fixed')).toBe(false);

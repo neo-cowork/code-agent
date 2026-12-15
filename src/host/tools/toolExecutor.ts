@@ -25,7 +25,8 @@ import {
 } from '../../shared/contract/permission';
 import { getToolCache } from '../services/infra/toolCache';
 import { extractComputerTargetApp } from '../permissions/computerAppTarget';
-import { cuaToolNeedsAppGrant, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
+import { waitForCuaGrace } from '../permissions/cuaIrreversibleGrace';
+import { cuaToolNeedsAppGrant, parseCuaToolName, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
 import {
   classifyCuaSensitiveStep,
   decorateSensitiveStepRequest,
@@ -44,7 +45,7 @@ import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
-import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
+import { evaluateBashMemoryWrites, evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
 import { createFileCheckpointIfNeeded } from './middleware/fileCheckpointMiddleware';
 import { getFileCheckpointService } from '../services/checkpoint';
 import { getConfirmationGate } from '../agent/confirmationGate';
@@ -154,7 +155,7 @@ import {
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { memoryWriteSchema } from './modules/lightMemory/memoryWrite.schema';
 import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
-import { resolveToolWriteTargets } from './writeTargets';
+import { resolveBashWorkingDirectory, resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
 // N-PERM-POLICYVERSION E2/E4/E5/E6：run 有效视图（外部放宽冻结、收紧与 UI 放宽即时）
@@ -859,10 +860,7 @@ export class ToolExecutor {
     ) {
       // 相对写目标锚 bash 的真实执行基准（working_directory），不是会话 cwd——
       // bindRunScopedParams 已把它约束进 scope 并规范化成绝对路径。
-      const bashWorkingDirectory = typeof params.working_directory === 'string'
-        && params.working_directory.trim()
-        ? nodePath.resolve(this.executionCwd, params.working_directory)
-        : this.executionCwd;
+      const bashWorkingDirectory = resolveBashWorkingDirectory(this.executionCwd, params.working_directory);
       const bashTargets = resolveToolWriteTargets({
         definition: toolDef, params, workingDirectory: bashWorkingDirectory,
       });
@@ -989,9 +987,7 @@ export class ToolExecutor {
     // runContext 下 bindRunScopedParams 已把它约束并规范化到 workspace 内；基座 executor
     // 仍允许显式 cwd，因此不能继续拿会话 cwd 代替实际 cwd 做 rm/凭据路径分类。
     const bashWorkingDirectory = isBashToolName(normalizedRequestedToolName)
-      && typeof params.working_directory === 'string'
-      && params.working_directory.trim()
-      ? nodePath.resolve(this.executionCwd, params.working_directory)
+      ? resolveBashWorkingDirectory(this.executionCwd, params.working_directory)
       : this.executionCwd;
 
     const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
@@ -1006,15 +1002,14 @@ export class ToolExecutor {
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
-    // Bash 不进这道守卫：从命令行推断会读哪些路径，枚举漏一个就等于放行，shell
-    // 语义的形状枚举不完（ADR-065；推断线已于 ai-review 第 8 轮摘掉）。
-    // Bash 的跨槽读拦截待下沉 seatbelt 沙箱，另行开单。
+    // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
-      ? { allowed: true }
+      ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
       : evaluateToolSlotDataDirAccess(
         executionToolName,
         params,
         this.executionCwd,
+        { writing: toolDef.permissionLevel === 'write' },
       );
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
@@ -1153,7 +1148,7 @@ export class ToolExecutor {
     const directiveMemoryAssessment = assessDirectiveMemoryWrite({
       definition: toolDef,
       params,
-      workingDirectory: this.executionCwd,
+      workingDirectory: bashWorkingDirectory,
       agentRole: options.agentRole,
       // 门跑在 dispatch 前，bash 子进程的 sanitized env 尚未组装；传它的基准
       // process.env 供 uncertain 写目标里的 $VAR 展开核验（PR #1790）。
@@ -2844,6 +2839,11 @@ export class ToolExecutor {
           args: params,
           ...(context.approvedToolCall?.sandboxWriteFile ? { sandboxWriteFile: context.approvedToolCall.sandboxWriteFile } : {}),
         };
+      }
+      const cuaTool = !userApproved && parseCuaToolName(executionToolName);
+      if (cuaTool) {
+        const stopped = await waitForCuaGrace(cuaTool, params, options.currentToolCallId ?? executionId, options);
+        if (stopped) return stopped;
       }
       logger.debug('Dispatching to protocol resolver', { toolName: executionToolName, requestedToolName });
       executionLedger.begin();

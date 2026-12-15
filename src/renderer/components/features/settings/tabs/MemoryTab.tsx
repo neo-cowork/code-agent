@@ -1,8 +1,4 @@
-// ============================================================================
-// MemoryTab - Light Memory File Browser
-// Displays memory files from ~/.code-agent/memory/ with session stats
-// ============================================================================
-
+import { isJournalFile } from '../../../../utils/memoryJournal';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
@@ -43,6 +39,7 @@ import { MemoryDiagnosticsSection } from './MemoryDiagnosticsSections';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localeForLanguage } from '../../../../utils/i18nTime';
 import { zh } from '../../../../i18n/zh';
+import { interpolate, interpolatePlural } from '../../../../i18n/interpolate';
 
 // ============================================================================
 // Types
@@ -379,11 +376,15 @@ export const MemoryTab: React.FC = () => {
   const settingsMemoryFocus = useAppStore((state) => state.settingsMemoryFocus);
   const clearSettingsMemoryFocus = useAppStore((state) => state.clearSettingsMemoryFocus);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [files, setFiles] = useState<LightMemoryFile[]>([]);
+  const [rawFiles, setFiles] = useState<LightMemoryFile[]>([]);
+  const files = useMemo(() => rawFiles.map((file) => isJournalFile(file.filename) ? {
+    ...file, name: memoryText.journal.title, type: 'systemRecord', description: memoryText.journal.description,
+  } : file), [rawFiles, memoryText]);
   const [stats, setStats] = useState<LightMemoryStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedFile, setSelectedFile] = useState<LightMemoryFile | null>(null);
+  const [selectedFilename, setSelectedFilename] = useState<string | null>(null);
+  const selectedFile = files.find((file) => file.filename === selectedFilename);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [archiveMessage, setArchiveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -413,7 +414,7 @@ export const MemoryTab: React.FC = () => {
       if (filesResult?.success && filesResult.data) {
         const visibleFiles = filesResult.data.filter((file) => file.status !== 'archived');
         setFiles(visibleFiles);
-        setSelectedFile((prev) => (prev ? visibleFiles.find((file) => file.filename === prev.filename) ?? null : null));
+        setSelectedFilename((prev) => visibleFiles.some((file) => file.filename === prev) ? prev : null);
       }
       if (statsResult?.success && statsResult.data) {
         setStats(statsResult.data);
@@ -435,10 +436,10 @@ export const MemoryTab: React.FC = () => {
     if (searchText) setSearchQuery(searchText);
 
     if (file) {
-      setSelectedFile(file);
+      setSelectedFilename(file.filename);
       setMessage({ type: 'success', text: `${memoryText.files.focusFoundPrefix}${file.name}` });
     } else if (searchText) {
-      setSelectedFile(null);
+      setSelectedFilename(null);
       setMessage({ type: 'error', text: `${memoryText.files.focusMissingPrefix}${searchText}` });
     }
 
@@ -518,7 +519,7 @@ export const MemoryTab: React.FC = () => {
       });
       if (result?.success && result.data !== false) {
         setArchiveMessage({ type: 'success', text: deletedName ? `${memoryText.files.deleteSuccessPrefix}${deletedName}` : memoryText.files.deleteSuccessPrefix.trim() });
-        if (selectedFile?.filename === filename) setSelectedFile(null);
+        if (selectedFile?.filename === filename) setSelectedFilename(null);
         setEntriesRefreshKey((key) => key + 1);
         await loadData();
       } else {
@@ -571,7 +572,7 @@ export const MemoryTab: React.FC = () => {
       setImportPreview(result.data);
       setMessage({
         type: 'success',
-        text: `${memoryText.import.dryRunSuccessPrefix}${result.data.added}${memoryText.import.dryRunSuccessAddedMiddle}${result.data.updated}${memoryText.import.dryRunSuccessUpdatedMiddle}${result.data.conflicted}${memoryText.import.dryRunSuccessConflictSuffix}`,
+        text: interpolate(memoryText.import.dryRunSuccess, { added: result.data.added, updated: result.data.updated, conflicted: result.data.conflicted }),
       });
     } catch (error) {
       setImportError(error instanceof Error ? error.message : String(error));
@@ -601,7 +602,7 @@ export const MemoryTab: React.FC = () => {
       setImportResult(result.data);
       setMessage({
         type: 'success',
-        text: `${memoryText.import.applySuccessPrefix}${result.data.applied}${memoryText.import.applySuccessMiddle}${result.data.writtenFiles.length}${memoryText.import.applySuccessSuffix}`,
+        text: interpolate(memoryText.import.applySuccess, { applied: result.data.applied, files: result.data.writtenFiles.length }),
       });
       setEntriesRefreshKey((key) => key + 1);
       await loadData();
@@ -664,7 +665,12 @@ export const MemoryTab: React.FC = () => {
               </div>
               <div className="mt-1 text-xs text-zinc-500">
                 {importPreview
-                  ? `${memoryText.import.previewCountPrefix}${importPreview.incomingCount}${memoryText.import.previewCountMiddle}${importPreview.existingCount}${memoryText.import.previewCountSuffix}`
+                  ? <>
+                      {memoryText.import.previewCountPrefix}
+                      {interpolatePlural(memoryText.import.previewCount, importPreview.incomingCount)}
+                      {memoryText.import.previewCountMiddle}
+                      {interpolatePlural(memoryText.import.previewCount, importPreview.existingCount)}
+                    </>
                   : memoryText.import.help}
               </div>
             </div>
@@ -748,11 +754,10 @@ export const MemoryTab: React.FC = () => {
                 </label>
                 <div className="flex items-center gap-1.5">
                   <ShieldAlert className="h-3.5 w-3.5 text-zinc-500" />
-                  {memoryText.import.applyPlanPrefix}
-                  {importApplyCount}
-                  {memoryText.import.applyPlanMiddle}
-                  {importPreview.skipped + (allowImportConflicts ? 0 : importPreview.conflicted)}
-                  {memoryText.import.applyPlanSuffix}
+                  {interpolate(memoryText.import.applyPlan, {
+                    applied: importApplyCount,
+                    skipped: importPreview.skipped + (allowImportConflicts ? 0 : importPreview.conflicted),
+                  })}
                 </div>
               </div>
 
@@ -761,13 +766,20 @@ export const MemoryTab: React.FC = () => {
                   <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.status}</th>
-                      <th className="px-3 py-2 font-medium">Entry</th>
+                      <th className="px-3 py-2 font-medium">{memoryText.import.table.title}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.source}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.reason}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800">
-                {importVisibleItems.map((item) => {
+                    {importVisibleItems.map((item) => {
+                      const title = [item.incomingTitle, item.existingTitle]
+                        .map(value => typeof value === 'string' ? value.trim() : '')
+                        .find(value => value && value !== item.entryId);
+                      const { reasons, unknownReason } = memoryText.import;
+                      const reason = Object.hasOwn(reasons, item.reason)
+                        ? reasons[item.reason as keyof typeof reasons]
+                        : unknownReason;
                       const statusConfig = getMemoryImportStatusConfig(item.status, memoryText.importStatusLabels);
                       return (
                         <tr key={item.entryId} className="bg-zinc-900/30">
@@ -778,15 +790,14 @@ export const MemoryTab: React.FC = () => {
                           </td>
                           <td className="px-3 py-2 align-top">
                             <div className="font-medium text-zinc-200">
-                              {item.incomingTitle || item.existingTitle || item.entryId}
+                              {title || memoryText.import.untitled}
                             </div>
-                            <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{item.entryId}</div>
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
                             {getMemorySourceOfTruthLabel(item.sourceOfTruth, memoryText.sourceLabels)}
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
-                            {item.reason}
+                            {reason}
                           </td>
                         </tr>
                       );
@@ -836,7 +847,7 @@ export const MemoryTab: React.FC = () => {
           <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
             {[
               [memoryText.files.stats.memoryFiles, String(memorySummary.totalFiles), `${memorySummary.matchedFiles}${memoryText.files.stats.matchSuffix}`],
-              [memoryText.files.stats.types, String(memorySummary.typeCount), `${memoryText.typeLabels.user} / ${memoryText.typeLabels.feedback} / ${memoryText.typeLabels.project} / ${memoryText.typeLabels.people} / ${memoryText.typeLabels.reference}`],
+              [memoryText.files.stats.types, String(memorySummary.typeCount), [...new Set(files.map((file) => getMemoryTypeConfig(file.type, memoryText.typeLabels).label))].join(' / ')],
               [memoryText.files.stats.totalSessions, String(memorySummary.totalSessions), `${memoryText.files.stats.averageDepthPrefix}${memorySummary.averageDepth}`],
               [memoryText.files.stats.active7Days, String(memorySummary.activeDays7), `${memorySummary.recentConversationCount}${memoryText.files.stats.recentSessionsSuffix}`],
             ].map(([label, value, caption]) => (
@@ -888,14 +899,12 @@ export const MemoryTab: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-zinc-800/80">
                 {memoryRows.map((row) => {
-                  const file = filteredFiles.find((item) => item.filename === row.filename);
-                  if (!file) return null;
                   return (
                     <tr
                       key={row.filename}
                       data-testid="memory-file-row"
                       data-memory-filename={row.filename}
-                      onClick={() => setSelectedFile(row.selected ? null : file)}
+                      onClick={() => setSelectedFilename(row.selected ? null : row.filename)}
                       className={`cursor-pointer ${row.selected ? 'bg-indigo-500/10' : 'bg-zinc-900/40 hover:bg-zinc-800/60'}`}
                     >
                       <td className="px-3 py-3 align-top">
@@ -963,7 +972,7 @@ export const MemoryTab: React.FC = () => {
               data-testid="memory-file-detail"
               className="max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs leading-relaxed text-zinc-300"
             >
-              {selectedFile.content || memoryText.files.emptyContent}
+              {isJournalFile(selectedFile.filename) ? memoryText.journal.detail : selectedFile.content || memoryText.files.emptyContent}
             </pre>
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
               <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">

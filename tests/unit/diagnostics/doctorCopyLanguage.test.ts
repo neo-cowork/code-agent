@@ -75,16 +75,16 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
     expect(zh.invalidResponse).toEqual([
       '快模型健康',
       '快模型（p / m）响应格式异常，HTTP 200，记忆判定或写回可能已降级',
-      '请检查模型 Provider 的 endpoint、模型兼容性与服务状态后重试',
+      '请检查模型 Provider 的接口地址、模型兼容性与服务状态后重试',
     ]);
-    expect(zh.callFailed[1]).toBe('快模型调用失败：not_configured，记忆判定或写回可能已降级');
-    expect(zh.noServers).toEqual(['MCP servers', '尚未配置任何 MCP server']);
+    expect(zh.callFailed[1]).toBe('快模型调用失败：未配置快模型，记忆判定或写回可能已降级');
+    expect(zh.noServers).toEqual(['MCP 服务器', '尚未配置任何 MCP 服务器']);
     expect(zh.mcp).toEqual([
-      'server-0', '已连接 · 3 tools',
+      'server-0', '已连接 · 3 工具',
       'server-1', '懒加载（尚未触发首次调用）',
-      'server-2', '连接中', '如果长时间停在此状态，检查 server 是否真的在启动',
+      'server-2', '连接中', '如果长时间停在此状态，检查服务器是否真的在启动',
       'server-3', '未连接', '若希望立即可用，可在 MCP 面板手动连接',
-      'server-4', '连接错误', '检查 server 命令、网络、依赖；详细错误见 details',
+      'server-4', '连接错误', '检查服务器命令、网络、依赖；详细错误见详情',
     ]);
     expect(zh.hooks).toEqual(['项目钩子配置', '未配置（不存在）']);
   });

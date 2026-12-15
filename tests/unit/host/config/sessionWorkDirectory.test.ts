@@ -14,7 +14,7 @@
 // 磁盘检查返回后同步占名，后到的规划拿到 -2；纯问答仍然一个目录都不建。
 // fs/promises 的 stat 包一层钩子，只给重叠用例把两次磁盘检查挡在返回之前。
 // ============================================================================
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, symlink, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -73,6 +73,32 @@ describe('planSessionWorkDirectory (lazy planning)', () => {
 
   afterEach(async () => {
     await rm(tempHome, { recursive: true, force: true });
+  });
+
+  it('uses the given symlinked home for the default task root', async () => {
+    const home = path.join(tempHome, 'alias');
+    const target = path.join(tempHome, 'real');
+    await mkdir(path.join(target, '.code-agent'), { recursive: true });
+    await symlink(target, home, 'junction');
+    const data = await realpath(path.join(home, '.code-agent'));
+    const linked = { CODE_AGENT_HOME: home, CODE_AGENT_DATA_DIR: data };
+    expect(getDefaultWorkDirectory(linked)).toBe(path.join(home, 'Neo'));
+    expect(getDefaultWorkDirectory({ ...linked, CODE_AGENT_DATA_DIR: data + '-dev' }))
+      .toBe(path.join(home, 'Neo-dev'));
+    const task = await planSessionWorkDirectory({ env: linked, sessionTitle: 'fetch', now: fixedNow, language: 'en' });
+    expect(task).toBe(path.join(home, 'Neo', 'Task_1011_fetch'));
+    expect(isPlannedSessionWorkDirectory(path.join(await realpath(home), 'Neo', path.basename(task)), linked)).toBe(true);
+    for (const dir of [data + '-dev', path.join(tempHome, 'other', '.code-agent')]) {
+      expect(isDefaultWorkDirectory(dir, linked)).toBe(false);
+      expect(isPlannedSessionWorkDirectory(dir, linked)).toBe(false);
+    }
+  });
+
+  it('recognises the physical default root before mkdir under a symlinked home', async () => {
+    const home = path.join(tempHome, 'alias');
+    await symlink(tempHome, home, 'junction');
+    const linked = { CODE_AGENT_HOME: home };
+    expect(isDefaultWorkDirectory(path.join(await realpath(tempHome), 'Neo'), linked)).toBe(true);
   });
 
   it('plans 任务_MMDD_<title> under the flat default work directory without touching disk (zh UI)', async () => {

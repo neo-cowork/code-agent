@@ -10,6 +10,7 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
     startGroupListenCheck: vi.fn(),
     listJobs: vi.fn().mockResolvedValue([]),
     getStats: vi.fn().mockResolvedValue(null),
+    triggerJob: vi.fn(),
     getExecutions: vi.fn().mockResolvedValue([]),
     grantWriteScope: vi.fn(),
     revokeWriteScope: vi.fn(),
@@ -20,6 +21,7 @@ import { CronJobDetail } from '../../../src/renderer/components/features/cron/Cr
 import { getBuiltinJobDisplay } from '../../../src/renderer/components/features/cron/builtinJobDisplay';
 import { formatActionSummary } from '../../../src/renderer/components/features/cron/types';
 import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN } from '../../../src/shared/utils/cronCloudUnavailable';
 import { MEMORY_CONSOLIDATION } from '../../../src/shared/constants/memory';
 import { CronGroupListenChecks } from '../../../src/host/cron/cronGroupListenCheck';
 import { CronGroupListenCheck } from '../../../src/renderer/components/features/cron/CronGroupListenCheck';
@@ -52,6 +54,24 @@ afterEach(() => {
 });
 
 describe('CronJobDetail', () => {
+  it('selects the new failed cloud run after saving settings and triggering again', async () => {
+    const job = makeJob({ runsOn: 'cloud' });
+    const previous = {
+      id: 'before', jobId: job.id, status: 'failed' as const, scheduledAt: 1,
+      startedAt: 1, retryAttempt: 0, error: 'CRON_CLOUD_NOT_CONFIGURED',
+    };
+    const latest = { ...previous, id: 'after', startedAt: 2, error: CRON_CLOUD_UNAVAILABLE_MESSAGE_EN };
+    vi.mocked(cronClient.getExecutions).mockResolvedValueOnce([previous]);
+    render(<CronJobDetail job={job} />);
+    expect((await screen.findByTestId('cron-failure-sentence')).textContent).toContain('服务地址');
+    vi.mocked(cronClient.getExecutions).mockResolvedValueOnce([previous]).mockResolvedValueOnce([latest, previous]);
+    vi.mocked(cronClient.triggerJob).mockResolvedValueOnce(latest);
+    fireEvent.click(screen.getByRole('button', { name: '手动触发' }));
+    await waitFor(() => expect(screen.getByTestId('cron-failure-sentence').textContent)
+      .toBe('云端定时服务暂时连不上，这次任务没有执行。'));
+    expect(screen.getAllByTestId('cron-execution-failure-reason')).toHaveLength(2);
+  });
+
   it('shows the lost Mail state and opens Automation settings with visible errors', async () => {
     const openSettings = vi.spyOn(ipcService, 'invokeDomain')
       .mockRejectedValueOnce(new Error('System Settings did not respond'))

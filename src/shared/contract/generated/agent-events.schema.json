@@ -5,7 +5,7 @@
       "$ref": "#/$defs/__schema0"
     },
     {
-      "$ref": "#/$defs/__schema254"
+      "$ref": "#/$defs/__schema257"
     }
   ],
   "title": "AgentEventEnvelope",
@@ -255,6 +255,9 @@
         },
         {
           "$ref": "#/$defs/__schema251"
+        },
+        {
+          "$ref": "#/$defs/__schema254"
         }
       ],
       "title": "AgentEvent",
@@ -628,7 +631,9 @@
             "tmeetRecordRead",
             "feishuMinutesSearch",
             "feishuMinutesRead",
-            "meetingRecords"
+            "meetingRecords",
+            "viewSettings",
+            "changeSetting"
           ]
         },
         "targetContext": {
@@ -3236,6 +3241,7 @@
           "type": "string",
           "enum": [
             "pending",
+            "parked",
             "paused",
             "met",
             "aborted"
@@ -4778,6 +4784,9 @@
               "name": {
                 "type": "string"
               },
+              "displayName": {
+                "type": "string"
+              },
               "description": {
                 "type": "string"
               },
@@ -4847,6 +4856,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "trackChanges": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -6594,6 +6606,60 @@
       "additionalProperties": false
     },
     "__schema254": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/__schema255"
+        },
+        "data": {
+          "$ref": "#/$defs/__schema256"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "additionalProperties": false,
+      "stability": "experimental",
+      "description": "Experimental event. Its shape may change or be removed."
+    },
+    "__schema255": {
+      "type": "string",
+      "const": "cua_grace_countdown"
+    },
+    "__schema256": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": [
+            "start",
+            "end"
+          ]
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "graceId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "toolCallId",
+        "graceId",
+        "durationMs",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "__schema257": {
       "type": "object",
       "properties": {
         "streamEpoch": {
