@@ -80,11 +80,6 @@ const feishuGrantRow: PermissionGrantEntry = {
   expiresAt: Date.now() + TOOL_GRANT_TIERS.TIER_24H_MS,
 };
 
-function expandCardDetails(): void {
-  const expander = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (expander) fireEvent.click(expander);
-}
-
 describe('PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -100,16 +95,14 @@ describe('PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1)', () =
     localStorage.clear();
   });
 
-  it('① zh read card: connectorRead question, automation-title origin row, connectorReadScope on the 24h option', () => {
+  it('① zh read card: connectorRead question, automation-title origin row', () => {
     render(<PermissionCard />);
-    expandCardDetails();
     expect(screen.getByText('连接外部服务')).toBeTruthy();
     expect(screen.getByText('允许读取 飞书？')).toBeTruthy();
     // 生产定时任务来源会话的卡：自动化标题由来源行承载（由定时任务「…」启动）；
     // 「用途：」行因 purpose === scheduledTaskName 被藏（PermissionCard.tsx:719-725）。
     expect(screen.getByTestId('scheduled-task-origin').textContent).toBe(`由定时任务「${AUTOMATION_TITLE}」启动`);
     expect(screen.queryByTestId('connector-purpose')).toBeNull();
-    expect(screen.getByText(/飞书的所有只读工具 · 24 小时内同类操作不再询问/)).toBeTruthy();
     // ④ the read card never shows write wording
     expect(screen.queryByText(/允许写入/)).toBeNull();
     expect(screen.queryByText(/仅这个写入操作/)).toBeNull();
@@ -127,12 +120,11 @@ describe('PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1)', () =
     expect(invokeDomain).toHaveBeenCalledWith('domain:settings', 'listPermissionGrants');
   });
 
-  it('④ answering allow_24h on the read card sends exactly allow_24h', async () => {
+  it('④ allowing the read card sends allow_run for this task', async () => {
     render(<PermissionCard />);
-    expandCardDetails();
-    fireEvent.click(screen.getByRole('button', { name: /24 小时内允许/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(
-      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, feishuReadRequest.id, 'allow_24h', feishuReadRequest.sessionId,
+      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, feishuReadRequest.id, 'allow_run', feishuReadRequest.sessionId,
     ));
   });
 });

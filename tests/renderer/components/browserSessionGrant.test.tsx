@@ -70,21 +70,23 @@ describe('browser session card', () => {
     expect(container.textContent).not.toContain('Browser');
     expect(screen.queryByRole('button', { name: /始终允许|Always allow|24 小时内允许|Allow for 24 hours/ })).toBeNull();
     expect(memory.check).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /本次对话允许|Allow for this session/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^(允许|Allow)$/ }));
     expect(memory.save).not.toHaveBeenCalled();
     expect(ipcInvoke).toHaveBeenCalledWith('agent:permission-response', `browser-${language}`, 'allow_run', undefined);
   });
-  it.each(['zh', 'en'] as const)('%s offers only allow once and deny for dialog, clipboard and unresolved sites', (language) => {
+  it.each(['zh', 'en'] as const)('%s answers once for dialog, clipboard and unresolved sites, and per site for open and download', (language) => {
     storeState.language = language;
     for (const action of ['handle_dialog', 'read_clipboard', 'write_clipboard', 'wait_for_download', 'open']) {
       for (const target of [`${action}@https://reports.example`, null]) {
-        storeState.request = { id: `${action}-${target}`, tool: 'Browser', type: 'command', timestamp: 1,
+        storeState.request = { id: `${language}-${action}-${target}`, tool: 'Browser', type: 'command', timestamp: 1,
           details: { action, browserSessionGrant: { target, previousOrigins: [] } } };
         render(<PermissionCard />);
-        expect(screen.getByRole('button', { name: /允许一次|Allow once/ })).toBeTruthy();
-        expect(screen.getByRole('button', { name: /拒绝|Deny/ })).toBeTruthy();
-        const remember = screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ });
-        expect(Boolean(remember)).toBe(Boolean(target && ['wait_for_download', 'open'].includes(action)));
+        expect(screen.getByRole('button', { name: /^(允许|Allow)$/ })).toBeTruthy();
+        expect(screen.getByRole('button', { name: /^(不允许|Don't allow)$/ })).toBeTruthy();
+        expect(screen.getAllByRole('button')).toHaveLength(2);
+        fireEvent.click(screen.getByRole('button', { name: /^(允许|Allow)$/ }));
+        const sameSite = Boolean(target && ['wait_for_download', 'open'].includes(action));
+        expect(ipcInvoke).toHaveBeenLastCalledWith('agent:permission-response', `${language}-${action}-${target}`, sameSite ? 'allow_run' : 'allow', undefined);
         cleanup();
       }
     }
@@ -130,8 +132,8 @@ describe('browser session card', () => {
     expect(reason.textContent).not.toContain('无法确认当前网站');
     expect(reason.textContent).not.toContain('could not be confirmed');
     expect(container.textContent).not.toContain('browser_action.click');
-    expect(screen.getByRole('button', { name: /允许一次|Allow once/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /拒绝|Deny/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^(允许|Allow)$/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^(不允许|Don't allow)$/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
   });
 
@@ -154,8 +156,6 @@ describe('browser session card', () => {
       ? 'The destination site could not be confirmed. Allow submitting this form?'
       : '无法确认接收网站。允许提交此表单吗？';
     expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
-    const expand = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-    if (expand) fireEvent.click(expand);
     const target = screen.getByText(language === 'en' ? 'Target' : '目标元素', { exact: true }).parentElement;
     expect(target?.textContent).toContain(language === 'en' ? 'Submit button' : '提交按钮');
     expect(container.textContent).not.toMatch(/tref_legacy|form#rsvp|password|private|query=yes|browser_action\.click/u);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -73,32 +73,12 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
     state.language = 'zh';
   });
 
-  it.each([['zh', zh], ['en', en]] as const)('%s shows the host quote with ellipsis', (language, messages) => {
+  it.each([['zh', zh], ['en', en]] as const)('%s never repeats the words the user just typed', (language) => {
     state.language = language;
     state.request = connectorRequest();
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    expect(screen.getByTestId('user-request-quote').textContent)
-      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'add Weekly sync tomorrow…'));
-  });
-
-  it.each([['zh', zh], ['en', en]] as const)('%s omits the last chat quote on a connector-view approval', (language, messages) => {
-    state.language = language;
-    const request: PermissionRequest = {
-      ...connectorRequest(),
-      tool: 'mcp__clock__get-time',
-      type: 'network',
-      details: { userRequest: { text: 'previous chat message', truncated: false } },
-    };
-    state.request = { ...request, outsideAgentTurn: true };
-    const view = render(<PermissionCard />);
     expect(screen.getByTestId('permission-card')).toBeTruthy();
     expect(screen.queryByTestId('user-request-quote')).toBeNull();
-
-    state.request = { ...request, id: 'model-turn-approval' };
-    view.rerender(<PermissionCard />);
-    expect(screen.getByTestId('user-request-quote').textContent)
-      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'previous chat message'));
   });
 
   it.each([
@@ -108,13 +88,11 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
     state.language = language;
     state.request = { ...connectorRequest(), details: { startedByAutomation: true, scheduledTaskName: '每日飞书日历周会' } as PermissionRequest['details'] };
     const view = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('scheduled-task-origin').textContent).toBe(named);
     expect(screen.queryByTestId('user-request-quote')).toBeNull();
     view.unmount();
     state.request = { ...connectorRequest(), details: { startedByAutomation: true } as PermissionRequest['details'] };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('scheduled-task-origin').textContent).toBe(generic);
   });
 
@@ -133,7 +111,6 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
       } as PermissionRequest['details'],
     };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('scheduled-task-origin').textContent)
       .toBe(messages.decisionCard.permission.startedByScheduledTask.replace('{name}', taskName));
     expect(screen.queryByTestId('connector-purpose')).toBeNull();
@@ -150,11 +127,9 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
       } as PermissionRequest['details'],
     };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('connector-purpose').textContent)
       .toBe(messages.decisionCard.permission.connectorPurpose.replace('{purpose}', '每周日程汇总'));
-    expect(screen.getByTestId('user-request-quote').textContent)
-      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', '同步下周会议到日历'));
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
     expect(screen.queryByTestId('scheduled-task-origin')).toBeNull();
   });
 
@@ -170,11 +145,9 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
       } as PermissionRequest['details'],
     };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('connector-purpose').textContent)
       .toBe(messages.decisionCard.permission.connectorPurpose.replace('{purpose}', '每日简报'));
-    expect(screen.getByTestId('user-request-quote').textContent)
-      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', '把简报发到项目群'));
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
     expect(screen.queryByTestId('scheduled-task-origin')).toBeNull();
   });
 
@@ -190,7 +163,6 @@ describe('PermissionCard user request quote (whole card, normalizePermissionRequ
       } as PermissionRequest['details'],
     };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('scheduled-task-origin').textContent)
       .toBe(messages.decisionCard.permission.startedByScheduledTask.replace('{name}', '每日简报'));
     expect(screen.getByTestId('connector-purpose').textContent)

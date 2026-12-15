@@ -53,23 +53,42 @@ describe('PermissionCard grant tiers', () => {
     localStorage.clear();
   });
 
+  const read = { tool: 'Read', type: 'file_read', details: { path: '/tmp/weekly-report/summary.md' } };
   it.each([
-    ['zh', '本次任务内允许', '24 小时内允许', '本会话允许', '始终允许'],
-    ['en', 'Allow for this task', 'Allow for 24 hours', 'Allow for session', 'Always allow'],
-  ] as const)('shows both expiring tiers and removes generic legacy labels (%s)', (language, run, day, session, always) => {
-    state.language = language;
-    render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    expect(screen.getByRole('button', { name: new RegExp(run) })).toBeTruthy();
-    expect(screen.getByRole('button', { name: new RegExp(day) })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: new RegExp(session) })).toBeNull();
-    expect(screen.queryByRole('button', { name: new RegExp(always) })).toBeNull();
+    ['file read', read, 'allow_run'],
+    ['web search', { tool: 'WebSearch', type: 'network', details: { query: 'weather' } }, 'allow_run'],
+    ['calendar read', { tool: 'calendar', type: 'network', details: { action: 'list_events' } }, 'allow_run'],
+    ['connector read', { tool: 'mcp__lark__list', type: 'mcp', details: { connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'read' } } }, 'allow_run'],
+    ['connector write', { tool: 'mcp__lark__send', type: 'mcp', details: { connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'write' } } }, 'allow'],
+    ['file write', {}, 'allow'],
+    ['command', { tool: 'Bash', type: 'command', details: { command: 'npm install lodash' } }, 'allow'],
+    ['single-file delete', { tool: 'Bash', type: 'command', details: { command: 'rm a.txt' } }, 'allow'],
+    ['raw web request', { tool: 'WebFetch', type: 'network', details: { url: 'https://example.com', method: 'POST' } }, 'allow'],
+    ['calendar delete', { tool: 'calendar_delete_event', type: 'network', details: {} }, 'allow'],
+    ['unknown tool', { tool: 'mystery_tool', type: 'command', details: {} }, 'allow'],
+    ['forced confirm read', { ...read, forceConfirm: true }, 'allow'],
+  ] as const)('two buttons only; 允许 on %s answers the expected scope by click and by y', async (_name, overrides, wire) => {
+    for (const act of [
+      () => fireEvent.click(screen.getByRole('button', { name: /^允许$|^创建|^删除/ })),
+      () => fireEvent.keyDown(window, { key: 'y' }),
+    ]) {
+      invoke.mockClear();
+      state.request = { ...request, ...overrides } as PermissionRequest;
+      render(<PermissionCard />);
+      expect(screen.getAllByRole('button').length).toBeLessThanOrEqual(3);
+      expect(screen.queryByRole('button', { name: /本次任务|24 小时|始终|更多选项/ })).toBeNull();
+      act();
+      await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, wire, request.sessionId));
+      expect(saveMemory).not.toHaveBeenCalled();
+      cleanup();
+      releaseApprovalResponse(request.id);
+    }
   });
 
   it.each([
-    ['zh', '24 小时内，只在输入完全相同时免确认', '对象：'],
-    ['en', 'Only this exact input skips approval for the next 24 hours', 'Target: '],
-  ] as const)('shows the exact terminal command scope on the %s card and grant row', async (language, scope, targetLabel) => {
+    ['zh', '对象：'],
+    ['en', 'Target: '],
+  ] as const)('shows the exact terminal command on the %s grant row', async (language, targetLabel) => {
     const command = "echo '$& : 你好 🌿'";
     state.language = language;
     state.request = { ...request, tool: 'terminal_write', type: 'command', details: {
@@ -79,44 +98,27 @@ describe('PermissionCard grant tiers', () => {
       id: 'terminal-grant', kind: 'tool-timed', label: 'terminal_write', source: '24h',
       detail: command, grantedAt: Date.now(), expiresAt: Date.now() + 86_400_000,
     }]);
-    render(<><PermissionCard /><PermissionGrantList /></>);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    expect(screen.getByText(scope)).toBeTruthy();
+    render(<PermissionGrantList />);
     const row = await screen.findByTestId('permission-grant-row');
     expect(row.textContent).toContain(targetLabel + command);
   });
 
   it.each([
-    ['zh', '此次批准仅生效一次'],
-    ['en', 'This approval applies once'],
-  ] as const)('explains the one-time response for a redacted scope in %s', (language, scope) => {
-    state.language = language;
-    state.request = { ...request, tool: 'terminal_write', type: 'command', details: { commandGrantTarget: null } };
-    render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    expect(screen.getByText(scope)).toBeTruthy();
-  });
-
-  it.each([
-    ['zh', 'run', '本次任务内允许', '本次任务', '限时放行'],
-    ['zh', '24h', '24 小时内允许', '24 小时内', '限时放行'],
-    ['en', 'run', 'Allow for this task', 'This task', 'Temporary allow'],
-    ['en', '24h', 'Allow for 24 hours', '24 hours', 'Temporary allow'],
-  ] as const)('card/list scope and row prefix agree (%s, %s)', async (language, source, button, scope, prefix) => {
+    ['zh', 'run', '本次任务', '限时放行'],
+    ['zh', '24h', '24 小时内', '限时放行'],
+    ['en', 'run', 'This task', 'Temporary allow'],
+    ['en', '24h', '24 hours', 'Temporary allow'],
+  ] as const)('grant row names its scope and prefix (%s, %s)', async (language, source, scope, prefix) => {
     state.language = language;
     invokeDomain.mockResolvedValue([{
       id: `grant-${source}`, kind: 'tool-timed', label: 'Write', source,
       grantedAt: Date.now(), expiresAt: source === 'run' ? null : Date.now() + 86_400_000,
     }]);
-    render(<><PermissionCard /><PermissionGrantList /></>);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    const cardButton = screen.getByRole('button', { name: new RegExp(button) });
+    render(<PermissionGrantList />);
     const row = await screen.findByTestId('permission-grant-row');
     const metadata = row.querySelector('.text-zinc-500')?.textContent;
     expect(metadata).toBeTruthy();
     expect(metadata).toContain(scope);
-    // The button adds an action verb; the list keeps the shared scope noun phrase.
-    expect(cardButton.textContent?.toLocaleLowerCase(language)).toContain(scope.toLocaleLowerCase(language));
     expect(metadata).toMatch(new RegExp(`^${source === 'run' ? scope : `${prefix} · ${scope}`} · `));
     if (source === 'run') {
       expect(row.textContent).not.toMatch(/限时放行|Temporary allow|Time-boxed allow/);
@@ -127,37 +129,14 @@ describe('PermissionCard grant tiers', () => {
   });
 
   it.each([
-    ['s', 'allow_run'], ['a', 'allow_24h'],
-  ] as const)('shortcut %s sends exactly %s without renderer memory', async (key, response) => {
-    render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    const storage = vi.spyOn(Storage.prototype, 'setItem');
-    fireEvent.keyDown(window, { key });
-    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, response, request.sessionId));
-    expect(saveMemory).not.toHaveBeenCalled();
-    expect(storage).not.toHaveBeenCalled();
-    storage.mockRestore();
-  });
-
-  it.each([
-    ['allow_run', '本次任务内允许'], ['allow_24h', '24 小时内允许'],
-  ] as const)('click sends %s directly without renderer memory', async (response, label) => {
-    render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, response, request.sessionId));
-    expect(saveMemory).not.toHaveBeenCalled();
-  });
-
-  it.each([
+    ['plain write', {}],
     ['forceConfirm', { forceConfirm: true }],
     ['danger', { type: 'dangerous_command', dangerLevel: 'danger' }],
     ['editable', { tool: 'mail_send', details: { to: ['team@example.test'], subject: 'Weekly report', body: 'Ready for review' } }],
     ['sandbox-escalation', { details: { action: 'sandbox_escalate_once', deniedPath: '/tmp/report.md' } }],
-  ] as const)('hides both tiers and ignores their shortcuts for %s', (_name, overrides) => {
+  ] as const)('the removed s/a shortcuts do nothing for %s', (_name, overrides) => {
     state.request = { ...request, ...overrides } as PermissionRequest;
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.queryByRole('button', { name: /本次任务内允许|24 小时内允许/ })).toBeNull();
     fireEvent.keyDown(window, { key: 's' });
     fireEvent.keyDown(window, { key: 'a' });
@@ -173,26 +152,23 @@ describe('PermissionCard grant tiers', () => {
       await usePermissionStore.persist.rehydrate();
     }
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, level === 'session' ? 'allow_session' : 'allow', request.sessionId));
   });
 
   it.each([
-    ['zh', 'read', '允许读取 飞书？', '飞书的所有只读工具', '用途：每周日程汇总'],
-    ['zh', 'write', '允许写入 飞书？', '仅这个写入操作', '用途：每周日程汇总'],
-    ['en', 'read', 'Allow reading Feishu?', 'All read-only tools in Feishu', 'Purpose: 每周日程汇总'],
-    ['en', 'write', 'Allow writing to Feishu?', 'Only this write operation', 'Purpose: 每周日程汇总'],
-  ] as const)('connector card names access, tier scope and host purpose (%s/%s)', (language, access, title, scope, purpose) => {
+    ['zh', 'read', '允许读取 飞书？', '用途：每周日程汇总'],
+    ['zh', 'write', '允许写入 飞书？', '用途：每周日程汇总'],
+    ['en', 'read', 'Allow reading Feishu?', 'Purpose: 每周日程汇总'],
+    ['en', 'write', 'Allow writing to Feishu?', 'Purpose: 每周日程汇总'],
+  ] as const)('connector card names access and host purpose (%s/%s)', (language, access, title, purpose) => {
     state.language = language;
     state.request = { ...request, type: 'mcp', tool: 'mcp__lark__calendar_v4_calendar_primary', details: {
       connectorAccess: { connectorId: 'lark', connectorName: '飞书', access }, purpose: '每周日程汇总',
       preview: { type: 'generic', summary: '执行工具 mcp__lark__calendar_v4_calendar_primary' },
     } };
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getAllByText(title)).toHaveLength(1);
     expect(screen.getByText(language === 'zh' ? '连接外部服务' : 'Connect to an external service')).toBeTruthy();
-    expect(screen.getAllByText(new RegExp(scope))).toHaveLength(2);
     expect(screen.getByTestId('connector-purpose').textContent).toBe(purpose);
     expect(screen.queryByText('执行工具 mcp__lark__calendar_v4_calendar_primary')).toBeNull();
   });
@@ -204,7 +180,6 @@ describe('PermissionCard grant tiers', () => {
     } };
     usePermissionStore.setState({ memory: { session: new Map([['mcp:lark/calendar_v4_calendar_primary', 'allow']]), persistent: {} } });
     render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.queryByTestId('connector-purpose')).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
   });

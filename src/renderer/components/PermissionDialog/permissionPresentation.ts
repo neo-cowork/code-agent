@@ -1,7 +1,6 @@
 import type { Translations } from '../../hooks/useI18n';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import type { Language } from '../../i18n';
-import type { DecisionCardViewMode } from '../DecisionCard';
 import type { PermissionRequest } from './types';
 import { formatFilePath, isDangerousCommand, type ApprovalPathContext } from './utils';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -11,6 +10,7 @@ import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import type { RmCommandTargets } from '@shared/rmCommandTargets';
 import { isDeleteShellCommand, parseRmTargets } from '@shared/rmCommandTargets';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
+import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
 
 function fileTarget(request: PermissionRequest): string | undefined {
@@ -69,7 +69,6 @@ const DELETE_SEGMENT = new RegExp(
   + String.raw`(?:[ \t]*${QUIET_REDIRECT})*[ \t]*(?<separator>&&|;|$)`,
   'gyu',
 );
-const PLAIN_SINGLE_FILE_RM = new RegExp(String.raw`^[ \t]*rm[ \t]+(?:--[ \t]+)?(?:${DELETE_WORD})[ \t]*$`, 'u');
 const GLOB_PATTERN = /[*?]|\[[^\]]+\]/u;
 
 function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
@@ -190,26 +189,18 @@ function isGenericCommandRequest(request: PermissionRequest): boolean {
     && !request.details.command;
 }
 
-export function defaultPermissionViewMode(request: PermissionRequest): DecisionCardViewMode {
-  const command = request.details.command ?? '';
-  const deleteName = singleFileDeleteName(request);
-  if (request.details.browserSessionGrant || request.rawArgs || request.details.targetApp?.name
-    || isSandboxEscalation(request)
-    || request.reasonCode === PermissionRequestReason.SensitiveStepHandback
-    || request.details.sensitiveStep
-    || isHighRiskCommandRequest(request)
-    // 通用卡靠详情披露操作。单文件旗标与命令不一致时，展开详情显示完整命令。
-    || isGenericCommandRequest(request)
-    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !deleteName)) return 'expanded';
-  // The summary describes the targets. Show additional commands, flags, and
-  // directory-dependent commands before approval.
-  if (request.type === 'command' && command && !PLAIN_SINGLE_FILE_RM.test(command)) {
-    const parsed = parseRmTargets(command);
-    const display = displayableDeleteTargets(command, parsed);
-    if (display && (display.hasAmbiguousDirectory
-      || (parsed.exact && !parsed.recursive && parsed.targets.length === 1))) return 'expanded';
-  }
-  return 'compact';
+// 只收确定只读的工具；WebFetch 能发 POST、命令和写入类都不在内，认不出的也不在内。
+const TASK_SCOPED_READ_TOOLS = new Set([
+  'read', 'readfile', 'readdocument', 'readpdf', 'readdocx', 'readxlsx', 'glob', 'grep', 'listdirectory', 'websearch',
+]);
+
+/** 点一次「允许」在本次任务内都有效的读取 / 查询。 */
+export function isTaskScopedRead(request: PermissionRequest, t: Translations): boolean {
+  const { connectorAccess, localConnector } = request.details;
+  if (connectorAccess) return connectorAccess.access === 'read';
+  if (localConnector) return localConnector.action === 'read';
+  return TASK_SCOPED_READ_TOOLS.has(request.tool.trim().toLowerCase().replace(/[-_\s]/gu, ''))
+    || resolveReadObjectLabel({ toolName: request.tool, labels: t.receiptPresentation.humanToolLabels }) !== undefined;
 }
 
 const MAX_OBJECT_PREVIEW_CHARS = 60;

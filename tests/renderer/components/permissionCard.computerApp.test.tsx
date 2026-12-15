@@ -68,17 +68,10 @@ describe('PermissionCard computer app grant', () => {
     releaseApprovalResponse('permission-forced');
   });
 
-  it('names the app and offers always, this conversation, and deny', () => {
+  it('names the app and offers exactly allow and deny', () => {
     render(<PermissionCard />);
     expect(screen.getByText('允许 Neo 操作 Notes？')).toBeTruthy();
-    const labels = screen.getAllByRole('button').map((button) => button.textContent ?? '');
-    const choices = labels.filter((label) => /始终允许|本次对话允许|拒绝/.test(label));
-    expect(choices.map((label) => label.replace(/\s+/g, ''))).toEqual([
-      '始终允许a',
-      '本次对话允许s',
-      '拒绝n',
-    ]);
-    expect(screen.queryByRole('button', { name: /^允许$/ })).toBeNull();
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['不允许', '允许']);
     expect(checkMemory).not.toHaveBeenCalled();
     expect(saveMemory).not.toHaveBeenCalled();
   });
@@ -150,34 +143,21 @@ describe('PermissionCard computer app grant', () => {
     expect(container.textContent).toContain('允许执行这条命令');
   });
 
-  it('maps the three buttons to standing, session, and deny without touching permission memory', () => {
+  it('allow covers this conversation, deny denies, and permission memory stays untouched', () => {
     const { rerender } = render(<PermissionCard />);
-    fireEvent.click(screen.getByRole('button', { name: /始终允许/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
     expect(invoke).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
       'permission-app',
-      'allow_standing',
-      'session-current',
-    );
-    expect(saveMemory).not.toHaveBeenCalled();
-
-    invoke.mockClear();
-    releaseApprovalResponse('permission-app');
-    state.request = { ...computerRequest(), id: 'permission-app-2' };
-    rerender(<PermissionCard />);
-    fireEvent.click(screen.getByRole('button', { name: /本次对话允许/ }));
-    expect(invoke).toHaveBeenCalledWith(
-      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
-      'permission-app-2',
       'allow_session',
       'session-current',
     );
 
     invoke.mockClear();
-    releaseApprovalResponse('permission-app-2');
+    releaseApprovalResponse('permission-app');
     state.request = { ...computerRequest(), id: 'permission-app-3' };
     rerender(<PermissionCard />);
-    fireEvent.click(screen.getByRole('button', { name: /拒绝/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^不允许$/ }));
     expect(invoke).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
       'permission-app-3',
@@ -192,8 +172,7 @@ describe('PermissionCard computer app grant', () => {
     render(<PermissionCard />);
     expect(screen.queryByText('允许 Neo 操作 Notes？')).toBeNull();
     expect(screen.getByRole('button', { name: /^允许$/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /本次对话允许/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /始终允许/ })).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
     expect(invoke).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,

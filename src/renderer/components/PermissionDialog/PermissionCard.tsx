@@ -3,8 +3,8 @@
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
 //
 // 2026-07-29 拍板：视觉骨架统一迁移到 DecisionCard（与 AskUserQuestion 提问卡
-// 同形）——审批级别变成选项行，底部 ghost 取消 + primary 确认（选中后才可点）。
-// 数据流/store/IPC 不变；y/n/s/a 字母快捷键保留直发（点了就执行，不经确认键），
+// 同形）。2026-12-15 拍板：卡上只有问句、具体内容和「允许 / 不允许」，没有折叠区和授权档位；
+// 「允许」管多久由 allowLevel 决定。y/n 字母快捷键直发（点了就执行，不经确认键），
 // Shift+N=永不允许 作为隐藏直发保留；授权记忆命中仍 100ms 自动执行、不弹卡。
 // ============================================================================
 
@@ -14,8 +14,7 @@ import { CalendarPlus, ListTodo, Mail } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePermissionStore, type PermissionRequestForMemory } from '../../stores/permissionStore';
-import { DecisionCard, isEditableTarget, type DecisionCardViewMode, type DecisionOption } from '../DecisionCard';
-import { Button } from '../primitives/Button';
+import { DecisionCard, isEditableTarget, type DecisionOption } from '../DecisionCard';
 import { MediaPriceNotice, RequestDetails } from './RequestDetails';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
@@ -37,7 +36,7 @@ import {
   validateWritebackDraft,
   type WritebackDraft,
 } from './WritebackFields';
-import { defaultPermissionViewMode, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
+import { isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, isTaskScopedRead, permissionSummary, singleFileDeleteName } from './permissionPresentation';
 import { isSandboxEscalation, sandboxEscalationDeniedPath, sandboxEscalationQuestion } from './sandboxEscalationPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -107,7 +106,6 @@ export function PermissionCard({
   const [selectedLevel, setSelectedLevel] = useState<ApprovalLevel | 'user_did_it' | null>('once');
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
-  const [viewState, setViewState] = useState<{ requestId: string; mode: DecisionCardViewMode } | null>(null);
   const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
   const isActivationClick = useActivationClickGuard();
 
@@ -138,7 +136,6 @@ export function PermissionCard({
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
-  const dangerActionId = safeDefaultDeny ? 'once' : undefined;
   // N-PERM-NL-RULES-K2：handback（交回我亲手做）卡——两键（我做完了 / 让 Neo 做这一次），
   // 不出会话/始终常驻授权，不走记忆直发（host 侧已 forceConfirm）。
   const handback = request !== null && request.handback === true && !settled;
@@ -181,6 +178,15 @@ export function PermissionCard({
   const browserOnceOnly = Boolean(request?.details.browserSessionGrant
     && (!request.details.browserSessionGrant.target || !['open', 'wait_for_download'].includes(String(request.details.action))));
   const hideStandingGrants = isDangerous || editable || request?.forceConfirm === true || sandboxEscalation || browserOnceOnly;
+  // 「允许」管多久，卡上不问：操作应用 = 本次对话；读取、查询和浏览器已按站点限定的操作 = 本次任务；
+  // 其余（命令、写入、删除、外发、认不出的工具）只管这一次。
+  const allowLevel: ApprovalLevel = appGrantCard && !isDangerous
+    ? 'session'
+    : request !== null && !hideStandingGrants && !safeDefaultDeny && !handback
+      && (Boolean(request.details.browserSessionGrant) || isTaskScopedRead(request, t))
+      ? 'run'
+      : 'once';
+  const dangerActionId = safeDefaultDeny ? allowLevel : undefined;
 
   const memoryRequest = request ? toMemoryRequest(request) : null;
   const isNewRequest = request !== null && !settled && processedRequestRef.current !== request.id;
@@ -350,7 +356,7 @@ export function PermissionCard({
         case 'y':
           e.preventDefault();
           e.stopPropagation();
-          handleApproval(handback ? 'user_did_it' : appGrantCard && !isDangerous ? 'session' : 'once');
+          handleApproval(handback ? 'user_did_it' : allowLevel);
           break;
         case 'n':
           e.preventDefault();
@@ -361,26 +367,12 @@ export function PermissionCard({
             handleApproval('deny');
           }
           break;
-        case 's':
-          if (!hideStandingGrants) {
-            e.preventDefault();
-            e.stopPropagation();
-            handleApproval(appGrantCard ? 'session' : 'run');
-          }
-          break;
-        case 'a':
-          if (!hideStandingGrants) {
-            e.preventDefault();
-            e.stopPropagation();
-            handleApproval(appGrantCard ? 'always' : '24h');
-          }
-          break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [request, settled, handleApproval, hideStandingGrants, draft, editable, appGrantCard, isDangerous, handback, sensitiveHandback]);
+  }, [request, settled, handleApproval, allowLevel, draft, editable, handback, sensitiveHandback]);
 
   // 如果没有当前会话可见的待处理权限请求，不渲染
   if (!request) return null;
@@ -421,17 +413,14 @@ export function PermissionCard({
   const connectorQuestion = connector
     ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
     : undefined;
-  const connectorScope = connector
-    ? (connector.access === 'read' ? p.connectorReadScope : p.connectorWriteScope).replace('{connector}', connectorName)
-    : undefined;
   const pendingHeaderEnd = remainingCount > 0
     ? <span className="text-xs text-zinc-500">{p.remainingCount.replace('{count}', String(remainingCount))}</span>
     : undefined;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-  const options: DecisionOption[] = editable && isNativeDelete ? [
+  const writebackOptions: DecisionOption[] = isNativeDelete ? [
     { id: 'once', label: w.optionDelete, description: w.optionDeleteDesc, shortcut: 'y' },
     { id: 'deny', label: w.optionDenyDelete, description: w.optionDenyDeleteDesc, shortcut: 'n' },
-  ] : editable ? [
+  ] : [
     {
       id: 'once',
       label: isMeetingCreate ? w.optionCreate : isNativeCreate ? w.optionCreateItem : isNativeUpdate ? w.optionUpdate : w.optionSend,
@@ -450,21 +439,9 @@ export function PermissionCard({
       description: isMeetingCreate ? w.optionDenyMeetingDesc : isNativeCreate ? w.optionDenyCreateDesc : isNativeUpdate ? w.optionDenyUpdateDesc : w.optionDenyDesc,
       shortcut: 'n',
     },
-  ] : [
-    { id: 'once', label: p.optionOnce, description: p.optionOnceDesc, shortcut: 'y' },
-    ...(!hideStandingGrants
-      ? [
-          { id: 'run', label: request.details.browserSessionGrant ? browserCopy.session : p.optionRun, description: request.details.browserSessionGrant ? browserCopy.sessionDesc : [connectorScope, p.optionRunDesc].filter(Boolean).join(' · '), shortcut: 's' },
-          ...(!request.details.browserSessionGrant ? [{ id: '24h', label: p.option24h, description: [connectorScope, sourceRequest?.details.commandGrantTarget === null ? p.option24hUnavailableDesc : sourceRequest?.details.commandGrantTarget ? p.option24hExactCommandDesc : p.option24hDesc].filter(Boolean).join(' · '), shortcut: 'a' }] : []),
-        ]
-      : []),
-    { id: 'deny', label: p.optionDeny, description: p.optionDenyDesc, shortcut: 'n' },
   ];
-  const appOptions: DecisionOption[] = [
-    { id: 'always', label: p.computerApp.always, description: p.computerApp.alwaysDesc, shortcut: 'a' },
-    { id: 'session', label: p.computerApp.session, description: p.computerApp.sessionDesc, shortcut: 's' },
-    { id: 'deny', label: p.computerApp.deny, description: p.computerApp.denyDesc, shortcut: 'n' },
-  ];
+  const allowOption: DecisionOption = { id: allowLevel, label: p.allow };
+  const denyOption: DecisionOption = { id: 'deny', label: p.notNow, hint: p.denyHint };
 
 
   // 可编辑写回工具的专属呈现：标题 / 图标 / 问句点题（不再是「创建文件」+「允许这次操作？」）
@@ -537,10 +514,7 @@ export function PermissionCard({
     : editable
     ? (firstRecipient ? w.mailSendQuestion.replace('{target}', firstRecipient) : w.mailSendQuestionFallback)
     : described.question);
-  const viewMode = viewState?.requestId === request.id
-    ? viewState.mode
-    : defaultPermissionViewMode(request);
-  // handback 卡保持原来的两键卡面：不进精简卡面，详情里也就不会出现「本次任务 / 24 小时」这类常驻授权。
+  // handback 卡保持原来的两键卡面，不进精简卡面。
   const quietFace = !handback && !editable && !appGrantCard && !sandboxEscalation && !request.details.browserSessionGrant;
   // 卡面只留一行真有后果的话，而且只用这类卡自己的那句（describeApproval 给的），不跨类套用：
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
@@ -568,14 +542,12 @@ export function PermissionCard({
         { id: 'once', label: p.sandboxEscalationAllowOnce, shortcut: 'y' },
         { id: 'deny', label: p.optionDeny, shortcut: 'n' },
       ]
-    : quietFace
-    ? [{ id: 'once', label: p.allow }, { id: 'deny', label: p.notNow, hint: p.denyHint }]
-    : isDangerous
-    ? [{ id: 'once', label: p.allow, shortcut: 'y' }, { id: 'deny', label: p.notNow, hint: p.denyHint, shortcut: 'n' }]
-    : appGrantCard
-      ? appOptions
-      : options;
-  const secondaryOptions = quietFace ? options.filter((option) => option.id === 'run' || option.id === '24h') : [];
+    : editable
+    ? writebackOptions
+    // 主按钮靠右：常规卡是「允许」，危险卡是「不允许」。
+    : safeDefaultDeny
+    ? [allowOption, denyOption]
+    : [denyOption, allowOption];
 
   // 已决请求不再由 PermissionCard 渲染；结果归属到对应工具步骤旁的一行存证。
   if (settled) return null;
@@ -601,7 +573,6 @@ export function PermissionCard({
         testId="permission-card"
         className="w-full animate-slideUp"
         pinActions
-        viewMode="expanded"
         tone="amber"
         icon={icon}
         title={title}
@@ -652,8 +623,9 @@ export function PermissionCard({
       question={question}
       quietFace={quietFace}
       faceContent={<>
-        <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
-        {/* 价格放卡面：折叠时也要看得到张数和总价，再决定批不批 */}
+        {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
+        {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
@@ -677,10 +649,9 @@ export function PermissionCard({
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
-          {request.argsPreview && !hasDetailFields && (
+          {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
-              <span className="text-[11px] text-zinc-500">{p.argsPreviewLabel}</span>
-              <p className="mt-0.5 break-all text-xs leading-5 text-zinc-300">{request.argsPreview}</p>
+              <p className="break-all text-xs leading-5 text-zinc-300">{request.argsPreview}</p>
             </div>
           )}
           {connector
@@ -692,18 +663,6 @@ export function PermissionCard({
           ) : null}
           {(request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write') && <p className="text-xs text-zinc-400">{p.workspaceOutside}</p>}
           <RequestDetails request={displayRequest} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
-          {secondaryOptions.length > 0 && <div className="space-y-2" data-testid="permission-secondary-choices">
-            {secondaryOptions.map((option) => (
-              <Button key={option.id} size="sm" variant="ghost"
-                className="h-auto w-full items-start justify-start gap-3 whitespace-normal rounded-lg border border-zinc-700 p-2.5 text-left hover:border-zinc-600"
-                onClick={() => { void handleApproval(option.id as ApprovalLevel); }}>
-                <span className="min-w-0 flex-1 whitespace-normal break-words text-left">
-                  <span className="block text-sm font-medium text-zinc-200">{option.label}</span>
-                  <span className="mt-0.5 block text-xs font-normal text-zinc-400">{option.description}</span>
-                </span>
-              </Button>
-            ))}
-          </div>}
         </>
       }
       options={visibleOptions}
@@ -720,13 +679,8 @@ export function PermissionCard({
       }}
       onCollapse={onCollapse}
       enterDisabled={isDangerous || editable}
-      viewMode={viewMode}
-      onViewModeChange={(mode) => setViewState({ requestId: request.id, mode })}
-      expandLabel={p.moreOptionsDetails}
-      collapseLabel={t.decisionCard.collapse}
       directActions
-      showActionDescriptions={!quietFace && Boolean(connector || (!handback && sourceRequest?.details.commandGrantTarget !== undefined))}
-      primaryActionId={handback ? 'user_did_it' : appGrantCard && !isDangerous ? 'session' : (safeDefaultDeny ? 'deny' : 'once')}
+      primaryActionId={handback ? 'user_did_it' : safeDefaultDeny ? 'deny' : allowLevel}
       dangerActionId={dangerActionId}
       onDirectAction={(id, event) => {
         if (id === 'edit') {
