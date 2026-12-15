@@ -43,7 +43,7 @@ vi.mock('../../../../src/host/permissions/envAssist/settingsPane', () => ({
   openEnvSettings: vi.fn(async () => true),
 }));
 vi.mock('../../../../src/host/permissions/envAssist/shellBridge/client', () => ({
-  canRequestEnvGrant: async () => false,
+  canRequestEnvGrant: async () => true,
   resolveShellBridgeClientFromEnv: () => null,
 }));
 vi.mock('../../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({
@@ -73,6 +73,9 @@ import { registerAgentContinueRoute } from '../../../../src/web/routes/registerA
 import { continueParkedDurableRun } from '../../../../src/host/app/durableRunContinuation';
 import { clearEnvResumeWaiter, registerEnvResumeContinuer } from '../../../../src/host/runtime/envResumeWaiter';
 import { ENV_RESUME_POLL_INTERVAL_MS, PARKED_CALL_APPROVAL_TTL_MS } from '../../../../src/shared/constants/envResume';
+import { registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ipc';
+import { ipcHost, type HandlerFn } from '../../../../src/host/platform';
+import type { PassiveBridge, PromptingBridge } from '../../../../src/host/permissions/envAssist/probes/types';
 import { createLogger } from '../../../../src/host/services/infra/logger';
 import { makeEngine } from './envResumeContext';
 
@@ -325,12 +328,18 @@ async function setupCalendarAsk(opts: CalendarAskSetupOptions = {}) {
     toolCallId,
     repository,
     messages,
+    emitted,
     permissionRequests,
     decisions,
     connectorCalls: () => connectorCalls,
     resumes: () => resumes,
     resumedHistory: () => resumedHistory,
     followUpResult: () => followUpResult,
+    setGranted: (next: boolean) => { granted = next; },
+    awaitResumed: async () => {
+      await vi.waitFor(() => expect(resumes).toBe(1), { timeout: 5_000 });
+      await resumeInflight;
+    },
     grantAndResume: async (advanceBeforeGrantMs = 0) => {
       if (advanceBeforeGrantMs > 0) await vi.advanceTimersByTimeAsync(advanceBeforeGrantMs);
       granted = true;
@@ -363,6 +372,9 @@ describe('calendar perm_calendars park reuses the user approval once on continue
     expect(f.permissionRequests[0].tool).toBe('calendar');
     expect(f.connectorCalls()).toBe(1);
 
+    // Hold the probe red across several poll ticks before granting; auto-resume fires ~1s after grant.
+    await vi.advanceTimersByTimeAsync(3 * ENV_RESUME_POLL_INTERVAL_MS);
+    expect(f.resumes()).toBe(0);
     await f.grantAndResume();
 
     const replayed = f.replayedToolResult();
@@ -381,6 +393,83 @@ describe('calendar perm_calendars park reuses the user approval once on continue
     expect(f.decisions.filter((d) => d.toolName === 'calendar').map((d) => d.reason)).toContain('parked_call_approval');
     expect(store.events.some((e) => e.type === 'env_assist_notice' && (e.data as { sentenceKey?: string }).sentenceKey === 'env.reused.mail')).toBe(false);
     expect(store.messages.some((m) => m.id.includes('|parked_reuse|'))).toBe(false);
+  });
+
+  it('delayed grant after 157s (> 120s waiter window, within 600s TTL): production grant handler re-arms auto-resume ~1s later with 1 total approval', async () => {
+    vi.useFakeTimers();
+    const f = await setupCalendarAsk({ mode: 'real' });
+    const parkedAt = Date.now();
+    const card = f.emitted.find((e) => e.type === 'env_assist_notice')?.data as { id: string } | undefined;
+    expect(card?.id).toBeTruthy();
+    expect(f.permissionRequests).toHaveLength(1);
+    expect(f.connectorCalls()).toBe(1);
+
+    // Hold the probe red for 157 seconds (past the 120s ENV_RESUME_TIMEOUT_MS window, inside the 600s credential TTL).
+    await vi.advanceTimersByTimeAsync(157_000);
+    expect(f.resumes()).toBe(0);
+    expect(f.connectorCalls()).toBe(1);
+
+    const tcc = { status: 0 as 0 | 2 | 3 };
+    const noAppleEvents = async (): Promise<never> => { throw new Error('calendar must not touch Apple events'); };
+    const passive: PassiveBridge = {
+      AXIsProcessTrusted: async () => false,
+      CGPreflightScreenCaptureAccess: async () => false,
+      IOHIDCheckAccess: async () => 1,
+      AEDeterminePermissionToAutomateTarget: noAppleEvents,
+      EKAuthorizationStatusForEvents: async () => tcc.status,
+    };
+    const grant: PromptingBridge = {
+      requestAccessibility: async () => undefined,
+      CGRequestScreenCaptureAccess: async () => undefined,
+      IOHIDRequestAccess: async () => undefined,
+      AEDeterminePermissionToAutomateTarget: noAppleEvents,
+      requestFullAccessToEvents: async () => {
+        tcc.status = 3;
+        f.setGranted(true);
+      },
+    };
+    let handler: HandlerFn | undefined;
+    vi.spyOn(ipcHost, 'handle').mockImplementation((_c, fn) => { handler = fn; });
+    registerEnvAssistHandlers({
+      available: () => true,
+      open: vi.fn(async () => true),
+      passiveBridge: passive,
+      grantBridge: grant,
+      calendarGranted: async () => undefined,
+      sleep: async () => undefined,
+      findNotice: async (id) => store.messages.find((m) => m.id === `env-assist:${id}`)?.metadata?.envAssist,
+    });
+
+    const actRes = await handler!({} as never, {
+      action: 'act',
+      payload: { noticeId: card!.id, actionKind: 'request_grant', payload: { pane: 'calendars' } },
+    });
+    expect(actRes).toMatchObject({ data: { status: 'checked', outcome: { status: 'granted' } } });
+
+    // No direct Continue call: envResumeWaiter re-armed by envAssist.ipc polls ~1s later and auto-resumes via continueEnvBlockedRun.
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await f.awaitResumed();
+
+    const elapsedMs = Date.now() - parkedAt;
+    const replayed = f.replayedToolResult();
+    process.stdout.write(`CALENDAR_ASK_157S ${JSON.stringify({
+      elapsedMs,
+      permissionRequestCount: f.permissionRequests.length,
+      connectorCalls: f.connectorCalls(),
+      resumes: f.resumes(),
+      replayedToolResult: { toolCallId: replayed?.toolCallId, success: replayed?.success, output: replayed?.output },
+      calendarDecisions: f.decisions.filter((d) => d.toolName === 'calendar').map((d) => d.reason),
+    })}\n`);
+
+    expect(elapsedMs).toBeGreaterThanOrEqual(157_000);
+    expect(f.permissionRequests).toHaveLength(1);
+    expect(f.connectorCalls()).toBe(2);
+    expect(f.resumes()).toBe(1);
+    expect(replayed).toMatchObject({ toolCallId: f.toolCallId, success: true });
+    expect(replayed?.output).toContain(TOMORROW_EVENT.title);
+    expect(f.decisions.filter((d) => d.toolName === 'calendar').map((d) => d.reason)).toContain('parked_call_approval');
+    expect(store.messages.find((m) => m.id === `env-assist:${card!.id}`)?.metadata?.envAssist).toMatchObject({ phase: 'resolved' });
   });
 
   it('outer-gate case (requiresPermission: true): approve once -> park -> grant -> replay succeeds with 1 total permission request', async () => {
