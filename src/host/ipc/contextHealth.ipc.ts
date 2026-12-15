@@ -32,7 +32,7 @@ import { createLogger } from '../services/infra/logger';
 import { getConfigService, getSessionManager } from '../services';
 import { getDatabase } from '../services/core/databaseService';
 import { getSessionSkillService } from '../services/skills/sessionSkillService';
-import { DEFAULT_MODEL, DEFAULT_MODELS, DEFAULT_PROVIDER } from '../../shared/constants';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../shared/constants';
 import { storedTriggerTokens } from '../context/triggerTokens';
 import type { ContextHealthState } from '../../shared/contract/contextHealth';
 import type { Message } from '../../shared/contract';
@@ -57,8 +57,6 @@ const DEFAULT_CONTEXT_COMPRESSION_CONFIG: ContextCompressionConfig = {
   enabled: true,
   warningThreshold: 0.75,
   preserveRecentCount: 10,
-  compactProvider: 'moonshot',
-  compactModel: DEFAULT_MODELS.compact,
   auditEnabled: true,
 };
 
@@ -94,10 +92,10 @@ function normalizeCompressionConfig(config?: Partial<ContextCompressionConfig>):
     ...(triggerTokens ? { triggerTokens } : {}),
     compactProvider: typeof merged.compactProvider === 'string' && merged.compactProvider.trim()
       ? merged.compactProvider.trim()
-      : DEFAULT_CONTEXT_COMPRESSION_CONFIG.compactProvider,
+      : undefined,
     compactModel: typeof merged.compactModel === 'string' && merged.compactModel.trim()
       ? merged.compactModel.trim()
-      : DEFAULT_CONTEXT_COMPRESSION_CONFIG.compactModel,
+      : undefined,
     auditEnabled: merged.auditEnabled !== false,
   };
 }
@@ -139,8 +137,8 @@ function getCompressionChannelState(config = getPersistedCompressionConfig()): C
       recentStrategies: stats.recentStrategies,
     },
     compactModel: {
-      provider: compactModel?.provider ?? config.compactProvider,
-      model: compactModel?.model ?? config.compactModel,
+      provider: compactModel?.provider,
+      model: compactModel?.model,
       configured: Boolean(compactModel),
     },
     features: {
