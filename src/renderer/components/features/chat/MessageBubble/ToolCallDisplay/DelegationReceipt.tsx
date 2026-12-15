@@ -30,7 +30,9 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
     && hasPendingActivityApproval(presentation.activityIds, presentation.sessionId, state));
   const { cloudQueuePosition, queuedAhead } = presentation;
   // Older receipts may pair a cloud position with a local queue count.
-  const template = presentation.state === 'queued' && queuedAhead !== undefined && cloudQueuePosition === queuedAhead + 1
+  const template = presentation.state === 'queued' && cloudQueuePosition === undefined
+    ? t.sessionTaskPresentation.queued
+    : presentation.state === 'queued' && queuedAhead !== undefined && cloudQueuePosition === queuedAhead + 1
     ? interpolatePlural(t.chat.delegationReceipt.queuedWithAhead, queuedAhead)
     : waitingApproval
       ? t.chat.delegationReceipt.headlines.waitingApproval

@@ -2,11 +2,26 @@
 // 单问题 + 纯文本 → 当作该卡片的回答；多问题 / 带附件或引用 → 提示后拦下，永不入队。
 import { useMemo } from 'react';
 import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
-import { IPC_CHANNELS } from '@shared/ipc';
+import { backgroundTaskReply } from '@shared/backgroundTaskReply';
+import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { useI18n } from '../../../../hooks/useI18n';
 import { toast } from '../../../../hooks/useToast';
 import ipcService from '../../../../services/ipcService';
 import { useSessionStore } from '../../../../stores/sessionStore';
+
+export function routeOverflowReply(sessionId: string | null, envelope: ConversationEnvelope) {
+  if (!sessionId || (envelope.sessionId && envelope.sessionId !== sessionId) || !backgroundTaskReply(envelope)) return;
+  const requests = useSessionStore.getState().pendingUserQuestionsBySessionId.get(sessionId);
+  const cards = requests?.filter((request) => request.backgroundTaskOverflow) ?? [];
+  if (cards.length > 1 || (requests?.length && !cards.length && !requests[0].requesterTaskId)) return;
+  const cardId = cards[0]?.id;
+  return ipcService.invokeDomain<boolean>(IPC_DOMAINS.AGENT, 'answerOverflow', { ...envelope, sessionId, cardId })
+    .then((handled) => {
+      // A racing click may already have closed this specific card. Never send its answer to another turn.
+      if (cardId) useSessionStore.getState().clearPendingUserQuestion({ id: cardId, sessionId });
+      return Boolean(cardId) || handled === true;
+    });
+}
 
 /**
  * 返回 undefined = 没有待答卡片，调用方继续走原有路径（同步返回，不多引入一个 await 微任务）；
@@ -19,7 +34,7 @@ export function routeEnvelopeToQuestionCard(
 ): Promise<boolean> | undefined {
   if (!sessionId) return undefined;
   const request = useSessionStore.getState().pendingUserQuestionsBySessionId.get(sessionId)?.[0];
-  if (!request) return undefined;
+  if (!request || request.backgroundTaskOverflow) return undefined;
 
   const text = envelope.content.trim();
   const plainText =

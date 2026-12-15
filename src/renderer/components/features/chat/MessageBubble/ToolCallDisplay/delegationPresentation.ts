@@ -1,6 +1,6 @@
 import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { reconcileAgentNodeLifecycle } from '../../../../../utils/agentNodeLifecycle';
-import { agentNodeLabel, backgroundTaskLabel } from '../../../../../utils/agentRoleLabel';
+import { agentNodeLabel, backgroundTaskLabel, backgroundTaskLabels } from '../../../../../utils/agentRoleLabel';
 import { humanizeToolStep, parseDelegateSessionReceipt } from '../../../../../utils/humanizeToolStep';
 import { AgentFailureCode } from '@shared/contract/agentFailure';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
@@ -219,6 +219,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
   const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
   const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
   const terminal = isTaskTerminalStatus(task.status);
+  const queuedTitle = task.status === 'queued' ? backgroundTaskLabels([task], t).get(task.id) : undefined;
   const state: DelegationReceiptState = takeover || !terminal
     ? 'working'
     : task.status === 'completed'
@@ -227,11 +228,11 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
         ? 'cancelled'
         : 'failed';
   return {
-    state,
+    state: task.status === 'queued' ? 'queued' : state,
     outcomeKey: takeover ? 'waiting-user-action' : incomplete ? 'delete-incomplete' : undefined,
     leftoverPaths: incomplete ? task.leftoverPaths : undefined,
     title: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
-      ?? displayPaths(backgroundTaskLabel(task, t)),
+      ?? displayPaths(queuedTitle ?? backgroundTaskLabel(task, t)),
     lastToolStep: task.progress?.lastToolStep,
     guiDisclosures: task.progress?.guiDisclosures,
     activityIds: taskActivityIds(task),
