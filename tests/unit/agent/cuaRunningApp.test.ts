@@ -19,7 +19,9 @@ import {
   NOTES_LIST_WINDOWS,
   NOTES_PLISTS,
   NOTES_PID,
+  NOTES_TYPE_TEXT,
   RAW_TOOL_CALL_START,
+  RAW_TYPE_TEXT_START,
 } from '../../fixtures/cuaRunningAppEvents';
 
 const driver = vi.hoisted(() => ({ callTool: vi.fn(), getToolDefinitions: vi.fn() }));
@@ -279,6 +281,11 @@ describe('cua-driver 步骤行应用名（生产链路）', () => {
   });
 
   describe.each(['zh', 'en'] as const)('host 界面语言 %s', (language) => {
+    it('type_text 的 tool_call_start 带上 host 解析的本地化应用名', async () => {
+      const { events } = await run(language, [{ ...NOTES_TYPE_TEXT, arguments: { ...NOTES_TYPE_TEXT.arguments } }]);
+      expect(startEvents(events)).toEqual([RAW_TYPE_TEXT_START[language]]);
+    });
+
     it('tool_call_start 带上 host 解析出的应用，与落库消息、授权卡、派发参数各归各位', async () => {
       const { events, persisted, requestPermission } = await run(language, [{ ...NOTES_CLICK }]);
       const [start, ...extraStarts] = startEvents(events);
