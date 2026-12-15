@@ -15,7 +15,13 @@ function canonicalSamplingId(model?: string | null): string {
   return base;
 }
 
-const UNSUPPORTED_TEMPERATURE_MODELS: ReadonlySet<string> = new Set(
+const UNSUPPORTED_EXACT_MODELS: ReadonlySet<string> = new Set(
+  (catalogTables.temperatureUnsupported as readonly string[])
+    .filter((id) => id.includes('/'))
+    .map((id) => id.trim().toLowerCase()),
+);
+
+const UNSUPPORTED_UNPREFIXED_MODELS: ReadonlySet<string> = new Set(
   (catalogTables.temperatureUnsupported as readonly string[])
     .filter((id) => !id.includes('/'))
     .flatMap((id) => {
@@ -44,10 +50,28 @@ export function normalizeSamplingModelId(model?: string | null): string {
   return pathParts[pathParts.length - 1] ?? normalized;
 }
 
-export function getModelTemperatureConstraint(model?: string | null): ModelTemperatureConstraint {
+export function getModelTemperatureConstraint(
+  model?: string | null,
+  provider?: string | null,
+): ModelTemperatureConstraint {
+  const raw = model?.trim().toLowerCase() ?? '';
   const modelId = normalizeSamplingModelId(model);
   const canonical = canonicalSamplingId(model);
-  if (UNSUPPORTED_TEMPERATURE_MODELS.has(modelId) || UNSUPPORTED_TEMPERATURE_MODELS.has(canonical)) {
+  const normalizedProvider = provider?.trim().toLowerCase();
+
+  // Check exact provider-prefixed catalog IDs (e.g. OpenRouter `openai/gpt-5.4`,
+  // `openai/gpt-5.4-mini`, `openai/gpt-5.5`) BEFORE stripping the prefix, while
+  // keeping direct-provider behavior intact (direct OpenAI `gpt-5.4`/`gpt-5.4-mini`
+  // accept custom temperature and direct `openai` `gpt-5.5` stays default-only 1).
+  if (raw && UNSUPPORTED_EXACT_MODELS.has(raw)) {
+    const preserveDirectOpenAi =
+      normalizedProvider === 'openai'
+      || (DEFAULT_ONLY_TEMPERATURE_MODELS.has(modelId) && normalizedProvider !== 'openrouter');
+    if (!preserveDirectOpenAi) {
+      return { kind: 'unsupported' };
+    }
+  }
+  if (UNSUPPORTED_UNPREFIXED_MODELS.has(modelId) || UNSUPPORTED_UNPREFIXED_MODELS.has(canonical)) {
     return { kind: 'unsupported' };
   }
   if (DEFAULT_ONLY_TEMPERATURE_MODELS.has(modelId)) {
@@ -56,12 +80,16 @@ export function getModelTemperatureConstraint(model?: string | null): ModelTempe
   return { kind: 'custom' };
 }
 
-export function requiresDefaultOnlyTemperature(model?: string | null): boolean {
-  return getModelTemperatureConstraint(model).kind === 'default_only';
+export function requiresDefaultOnlyTemperature(model?: string | null, provider?: string | null): boolean {
+  return getModelTemperatureConstraint(model, provider).kind === 'default_only';
 }
 
-export function resolveModelRequestTemperature(model: string | undefined, temperature: number | undefined): number | undefined {
-  const constraint = getModelTemperatureConstraint(model);
+export function resolveModelRequestTemperature(
+  model: string | undefined,
+  temperature: number | undefined,
+  provider?: string | null,
+): number | undefined {
+  const constraint = getModelTemperatureConstraint(model, provider);
   if (constraint.kind === 'unsupported') {
     return undefined;
   }
@@ -71,8 +99,8 @@ export function resolveModelRequestTemperature(model: string | undefined, temper
   return typeof temperature === 'number' && Number.isFinite(temperature) ? temperature : undefined;
 }
 
-export function getModelTemperatureControl(model?: string | null): ModelTemperatureControl {
-  const constraint = getModelTemperatureConstraint(model);
+export function getModelTemperatureControl(model?: string | null, provider?: string | null): ModelTemperatureControl {
+  const constraint = getModelTemperatureConstraint(model, provider);
   if (constraint.kind === 'unsupported') {
     return {
       locked: true,

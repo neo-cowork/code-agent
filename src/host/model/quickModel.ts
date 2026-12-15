@@ -187,7 +187,24 @@ async function parseQuickModelResponse(response: Response): Promise<QuickModelRe
   return content ? { kind: 'content', content, finishReason } : { kind: 'empty', finishReason };
 }
 
-function isThinkingModel(model: string): boolean {
+/**
+ * Providers whose `/chat/completions` endpoints accept `thinking: { type: 'disabled' }`.
+ * OpenAI, Grok, Qwen, OpenRouter, Gemini, etc. reject an unknown top-level `thinking` field
+ * with HTTP 400 even for models tagged `'reasoning'` in MODEL_FEATURES.
+ */
+const THINKING_DISABLED_PARAM_PROVIDERS = new Set([
+  'zhipu',
+  'xiaomi',
+  'moonshot',
+  'deepseek',
+  'volcengine',
+  'longcat',
+]);
+
+function isThinkingModel(provider: string, model: string): boolean {
+  if (!THINKING_DISABLED_PARAM_PROVIDERS.has(provider)) {
+    return false;
+  }
   return (MODEL_FEATURES[model] ?? []).includes('reasoning') || QUICK_LANE_THINKING_OFF_MODELS.includes(model);
 }
 
@@ -261,7 +278,7 @@ function resolveRole(
     baseUrl,
     model,
     provider,
-    disableThinking: reasoningEffort === undefined && isThinkingModel(model),
+    disableThinking: reasoningEffort === undefined && isThinkingModel(provider, model),
     reasoningEffort,
     routeSource,
   };
@@ -285,7 +302,7 @@ function resolveMemoryOverride(override: MemoryModelOverride): QuickModelConfig 
     baseUrl,
     model: override.model,
     provider: override.provider,
-    disableThinking: reasoningEffort === undefined && isThinkingModel(override.model),
+    disableThinking: reasoningEffort === undefined && isThinkingModel(override.provider, override.model),
     reasoningEffort,
     routeSource: 'memory',
   };
@@ -494,7 +511,7 @@ async function executeQuickAttempt(
       undefined,
       { provider: config.provider, model: config.model },
     );
-    const temperature = resolveModelRequestTemperature(config.model, config.temperature ?? 0.1);
+    const temperature = resolveModelRequestTemperature(config.model, config.temperature ?? 0.1, config.provider);
     const body: Record<string, unknown> = {
       model: config.model,
       messages: outboundMask?.messages ?? [{ role: 'user', content: prompt }],

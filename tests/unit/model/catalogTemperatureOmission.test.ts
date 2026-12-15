@@ -19,14 +19,21 @@ vi.mock('../../../src/host/model/adapters/aiSdkFetch', async (importOriginal) =>
 });
 
 import { OpenAIProvider } from '../../../src/host/model/providers/openaiProvider';
+import { OpenRouterProvider } from '../../../src/host/model/providers/openrouterProvider';
 import { MoonshotProvider } from '../../../src/host/model/providers/moonshotProvider';
 import { LongCatProvider } from '../../../src/host/model/providers/longcatProvider';
 import { ZhipuProvider } from '../../../src/host/model/providers/zhipuProvider';
 import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
-import { buildVendorCompatSettings } from '../../../src/host/model/adapters/aiSdkVendorCompat';
+import { buildVendorCompatSettings, resolveAiSdkRequestTemperature } from '../../../src/host/model/adapters/aiSdkVendorCompat';
 
 class InspectableOpenAIProvider extends OpenAIProvider {
+  inspect(messages: ModelMessage[], tools: ToolDefinition[], config: ModelConfig): Record<string, unknown> {
+    return this.buildRequestBody(messages, tools, config);
+  }
+}
+
+class InspectableOpenRouterProvider extends OpenRouterProvider {
   inspect(messages: ModelMessage[], tools: ToolDefinition[], config: ModelConfig): Record<string, unknown> {
     return this.buildRequestBody(messages, tools, config);
   }
@@ -95,6 +102,7 @@ describe('catalog-driven temperature omission through provider request builders'
     const compat = buildVendorCompatSettings({ provider: 'moonshot', model: 'kimi-k3.1-pro', apiKey: 'test-key' } as ModelConfig);
     const transformed = compat.transformRequestBody!({ model: 'kimi-k3.1-pro', messages: [], temperature: 0.8 });
     expect(transformed).not.toHaveProperty('temperature');
+    expect(transformed).not.toHaveProperty('top_p');
   });
 
   it('omits temperature for LongCat-2.5 via LongCatProvider (BaseOpenAIProvider) request builder', () => {
@@ -153,5 +161,45 @@ describe('catalog-driven temperature omission through provider request builders'
     );
     const claudeSent = JSON.parse(aiSdkFetchMock.mock.calls[0][1].body as string) as Record<string, unknown>;
     expect(claudeSent.temperature).toBe(0.6);
+  });
+
+  it('omits temperature on OpenRouter for openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.5 while preserving direct OpenAI controls', () => {
+    const openRouter = new InspectableOpenRouterProvider();
+    for (const model of ['openai/gpt-5.4', 'openai/gpt-5.4-mini', 'openai/gpt-5.5', 'anthropic/claude-opus-5.5']) {
+      const body = openRouter.inspect(
+        sampleMessages,
+        [],
+        { provider: 'openrouter', model, apiKey: 'test-key', temperature: 0.7 } as ModelConfig,
+      );
+      expect(body.model).toBe(model);
+      expect(body).not.toHaveProperty('temperature');
+      expect(
+        resolveAiSdkRequestTemperature({ provider: 'openrouter', model, apiKey: 'test-key', temperature: 0.7 } as ModelConfig),
+      ).toBeUndefined();
+    }
+
+    // Direct OpenAI controls remain intact
+    const directOpenAi = new InspectableOpenAIProvider();
+    expect(
+      directOpenAi.inspect(
+        sampleMessages,
+        [],
+        { provider: 'openai', model: 'gpt-5.4', apiKey: 'test-key', temperature: 0.4 } as ModelConfig,
+      ).temperature,
+    ).toBe(0.4);
+    expect(
+      directOpenAi.inspect(
+        sampleMessages,
+        [],
+        { provider: 'openai', model: 'gpt-5.4-mini', apiKey: 'test-key', temperature: 0.3 } as ModelConfig,
+      ).temperature,
+    ).toBe(0.3);
+    expect(
+      directOpenAi.inspect(
+        sampleMessages,
+        [],
+        { provider: 'openai', model: 'gpt-5.5', apiKey: 'test-key', temperature: 0.7 } as ModelConfig,
+      ).temperature,
+    ).toBe(1);
   });
 });

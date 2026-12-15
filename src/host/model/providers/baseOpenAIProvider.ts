@@ -97,7 +97,7 @@ export abstract class BaseOpenAIProvider implements Provider {
     const openAITools = convertToolsToOpenAI(tools);
 
     const model = config.model || DEFAULT_MODEL;
-    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7, config.provider);
     const body: Record<string, unknown> = {
       model,
       messages: convertToOpenAIMessages(messages, { thinkingMode: this.isThinkingMode(config) }),

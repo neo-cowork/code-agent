@@ -51,7 +51,7 @@ export class OpenRouterProvider extends BaseOpenAIProvider {
     }));
 
     const model = config.model || 'google/gemini-3-flash-preview';
-    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7, config.provider ?? 'openrouter');
     const body: Record<string, unknown> = {
       model,
       messages: useToolCalling

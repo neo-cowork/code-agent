@@ -138,18 +138,17 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
         includeUsage: true,
         headers: { 'User-Agent': 'claude-code/1.0' },
         transformRequestBody: (b) => {
-          const out: Record<string, unknown> = {
-            ...b,
-            top_p: b.top_p ?? 0.95,
-          };
+          const out: Record<string, unknown> = { ...b };
           const resolvedTemp = resolveModelRequestTemperature(
             config.model,
             typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
           );
           if (resolvedTemp === undefined) {
             delete out.temperature;
           } else {
             out.temperature = resolvedTemp;
+            out.top_p = b.top_p ?? 0.95;
           }
           return out;
         },
@@ -185,6 +184,7 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
           const resolvedTemp = resolveModelRequestTemperature(
             config.model,
             typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
           );
           if (resolvedTemp === undefined) {
             delete out.temperature;
@@ -251,7 +251,7 @@ export function resolveAiSdkRequestTemperature(
   if (isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config)) {
     return undefined;
   }
-  return resolveModelRequestTemperature(config.model, config.temperature);
+  return resolveModelRequestTemperature(config.model, config.temperature, config.provider);
 }
 
 export function isAnthropicCompactionMetadata(providerMetadata: unknown): boolean {

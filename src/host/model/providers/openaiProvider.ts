@@ -33,7 +33,7 @@ export class OpenAIProvider extends BaseOpenAIProvider {
     const openaiTools = convertToolsToOpenAI(tools);
 
     const model = config.model || 'gpt-4o';
-    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7, config.provider ?? 'openai');
     const body: Record<string, unknown> = {
       model,
       // custom-* 在 legacy 回退路径也必须按 (provider, model) 矩阵判定，不能因同名
