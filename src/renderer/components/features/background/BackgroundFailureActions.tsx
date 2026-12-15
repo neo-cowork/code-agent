@@ -22,7 +22,7 @@ export function BackgroundFailureActions({ session, category, modelRateLimit, ta
   const retry = useDelegationRetry(session.sessionId, prefix, undefined, true);
   if (category === 'handback') {
     return (
-      <div className="text-xs text-zinc-300" data-testid="background-session-next-step">
+      <div className="text-sm leading-5 text-zinc-300" data-testid="background-session-next-step">
         {panel.failureNextStepLine.replace('{step}', panel.failureNextStep.handback)}
       </div>
     );
@@ -33,7 +33,7 @@ export function BackgroundFailureActions({ session, category, modelRateLimit, ta
     void retry.send(draft.replace(/\{(task|reason)\}/g, (_, key) => key === 'task' ? task : reason));
   };
   return (
-    <div className="flex flex-wrap items-center gap-1.5" data-testid="background-session-next-step">
+    <div className="flex flex-wrap items-center gap-1.5 text-sm leading-5" data-testid="background-session-next-step">
       <Button variant="ghost" size="sm" disabled={retry.disabled}
         title={retry.showBusyHint ? copy.retryBusy : undefined} onClick={() => send(copy.retryDraft)}>
         {copy.retry}
