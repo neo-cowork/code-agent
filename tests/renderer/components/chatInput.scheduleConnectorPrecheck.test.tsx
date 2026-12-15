@@ -1,0 +1,325 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorEvent, type ConnectorStatusSummary } from '@shared/ipc';
+import type { PendingScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useScheduleSettingsDraftStore } from '../../../src/renderer/stores/scheduleSettingsDraftStore';
+
+const mocks = vi.hoisted(() => ({
+  language: 'en' as 'zh' | 'en',
+  invokeDomain: vi.fn(),
+  connectorListeners: new Set<(event: ConnectorEvent) => void>(),
+}));
+
+vi.mock('../../../src/renderer/hooks/useI18n', async () => {
+  const { zh } = await import('../../../src/renderer/i18n/zh');
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => ({ t: mocks.language === 'en' ? en : zh, language: mocks.language }),
+  };
+});
+
+vi.mock('../../../src/renderer/services/cronClient', () => ({
+  cronClient: {
+    getRecentExecutions: vi.fn().mockResolvedValue([]),
+    listMailSources: vi.fn().mockResolvedValue({ ok: true, accounts: [], mailboxesByAccount: {} }),
+  },
+}));
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: {
+    invokeDomain: (...args: unknown[]) => mocks.invokeDomain(...args),
+    on: (channel: string, listener: (event: ConnectorEvent) => void) => {
+      if (channel === IPC_CHANNELS.CONNECTOR_EVENT) {
+        mocks.connectorListeners.add(listener);
+        return () => { mocks.connectorListeners.delete(listener); };
+      }
+      return () => undefined;
+    },
+  },
+}));
+
+import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
+
+function emitConnectorEvent(statuses: ConnectorStatusSummary[]): void {
+  const event: ConnectorEvent = { type: 'status:changed', data: statuses };
+  for (const listener of Array.from(mocks.connectorListeners)) {
+    listener(event);
+  }
+}
+
+function makeDraft(
+  description: string,
+  overrides?: Partial<PendingScheduleDraft['input']>,
+): PendingScheduleDraft {
+  return {
+    description,
+    sourceSessionId: 'session-1',
+    draftId: 1,
+    requestId: 'req-1',
+    input: {
+      name: 'Morning digest',
+      description,
+      enabled: true,
+      scheduleType: 'cron',
+      schedule: { type: 'cron', expression: '0 9 * * *' },
+      action: { type: 'agent', agentType: 'default', prompt: description },
+      ...overrides,
+    },
+  };
+}
+
+function stubConnectorIpc(options?: {
+  statuses?: ConnectorStatusSummary[];
+  mailbox?: { configured: boolean; connected: boolean; needsReconnect: boolean; address: string | null };
+  probeResult?: ConnectorStatusSummary[];
+}): void {
+  const statuses = options?.statuses ?? [];
+  const mailbox = options?.mailbox ?? {
+    configured: false,
+    connected: false,
+    needsReconnect: false,
+    address: null,
+  };
+  mocks.invokeDomain.mockImplementation(async (domain: string, action: string) => {
+    if (domain === IPC_DOMAINS.CONNECTOR) {
+      if (action === 'listStatuses') return statuses;
+      if (action === 'mailboxGet') return mailbox;
+      if (action === 'probe') return options?.probeResult ?? statuses;
+    }
+    return undefined;
+  });
+}
+
+describe('ScheduleConfirmCard — connector precheck readiness', () => {
+  beforeEach(() => {
+    mocks.language = 'en';
+    mocks.invokeDomain.mockReset();
+    mocks.connectorListeners.clear();
+    useScheduleSettingsDraftStore.getState().clearDraft();
+    useAppStore.setState({
+      showSettings: false,
+      showCapabilityHub: false,
+      settingsCapabilityFocus: null,
+    });
+  });
+
+  afterEach(() => {
+    useScheduleSettingsDraftStore.getState().clearDraft();
+  });
+
+  it('shows amber Mail row with Connect when mail is disconnected, then turns green on live CONNECTOR_EVENT while keeping confirm enabled', async () => {
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('Every morning at 9, summarize the new contract emails in my mailbox.');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const mailRow = await waitFor(() => {
+      const row = container.querySelector('[data-schedule-connector-row="mail"]');
+      expect(row).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(mailRow.getAttribute('data-connector-readiness')).toBe('disconnected');
+    expect(mailRow.className).toContain('bg-amber-500/10');
+    expect(screen.getByText('Connect Mail first')).toBeTruthy();
+    expect(container.querySelector('[data-schedule-connector-connect="mail"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-connector-skip-hint]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-connector-row="calendar"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-connector-row="reminders"]')).toBeNull();
+
+    const confirmBtn = container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+
+    act(() => {
+      emitConnectorEvent([
+        {
+          id: 'mail',
+          label: 'Mail',
+          connected: true,
+          readiness: 'ready',
+          capabilities: ['read'],
+        },
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(mailRow.getAttribute('data-connector-readiness')).toBe('ready');
+    });
+    expect(mailRow.className).toContain('bg-emerald-500/10');
+    expect(screen.getByText('Mail connected, can read')).toBeTruthy();
+    expect(container.querySelector('[data-schedule-connector-connect="mail"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-connector-skip-hint]')).toBeNull();
+    expect(confirmBtn.disabled).toBe(false);
+
+    // mailboxGet is queried on mount and re-queried on each CONNECTOR_EVENT.
+    const mailboxCalls = mocks.invokeDomain.mock.calls.filter(
+      ([domain, action]) => domain === IPC_DOMAINS.CONNECTOR && action === 'mailboxGet',
+    );
+    expect(mailboxCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows green Mail row when IMAP mailboxGet is connected even with no native mail connector', async () => {
+    stubConnectorIpc({
+      statuses: [],
+      mailbox: {
+        configured: true,
+        connected: true,
+        needsReconnect: false,
+        address: 'user@example.com',
+      },
+    });
+    const draft = makeDraft('Every morning at 9 summarize new contract emails in my mailbox.');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const row = container.querySelector('[data-schedule-connector-row="mail"]');
+      expect(row?.getAttribute('data-connector-readiness')).toBe('ready');
+    });
+    expect(container.querySelector('[data-schedule-connector-connect="mail"]')).toBeNull();
+    expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('renders no connector row for "remind me to drink water every morning" and keeps confirm enabled', () => {
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('Remind me to drink water every morning at 10.');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[data-schedule-connector-precheck]')).toBeNull();
+    expect(container.querySelectorAll('[data-schedule-connector-row]').length).toBe(0);
+    expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('inspects draft.description only (ignoring generated action prompt) and skips event drafts', () => {
+    stubConnectorIpc({ statuses: [] });
+    const promptOnlyDraft = makeDraft('Check the pricing page every morning', {
+      action: { type: 'agent', agentType: 'default', prompt: 'Check the pricing page and email me the summary' },
+    });
+    const { container, rerender } = render(
+      <ScheduleConfirmCard
+        draft={promptOnlyDraft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-schedule-connector-precheck]')).toBeNull();
+
+    const eventDraft = makeDraft('When a new email arrives in my mailbox, summarize it', {
+      scheduleType: 'event',
+      schedule: { type: 'event', source: 'connector', connector: 'mail', eventName: 'message' },
+    });
+    rerender(
+      <ScheduleConfirmCard
+        draft={eventDraft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-schedule-connector-precheck]')).toBeNull();
+  });
+
+  it('shows Check now button for enabled-but-unchecked connectors and invokes probe with connectorId', async () => {
+    stubConnectorIpc({
+      statuses: [
+        {
+          id: 'calendar',
+          label: 'Calendar',
+          connected: false,
+          readiness: 'unchecked',
+          capabilities: ['read'],
+        },
+      ],
+      probeResult: [
+        {
+          id: 'calendar',
+          label: 'Calendar',
+          connected: true,
+          readiness: 'ready',
+          capabilities: ['read'],
+        },
+      ],
+    });
+    const draft = makeDraft('Every weekday at 8 check my calendar and list today meetings.');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const probeBtn = await waitFor(() => {
+      const btn = container.querySelector('[data-schedule-connector-probe="calendar"]');
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    expect(screen.getByText('Calendar enabled, not checked yet')).toBeTruthy();
+
+    fireEvent.click(probeBtn);
+
+    await waitFor(() => {
+      expect(mocks.invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'probe', { connectorId: 'calendar' });
+      expect(container.querySelector('[data-schedule-connector-row="calendar"]')?.getAttribute('data-connector-readiness')).toBe('ready');
+    });
+  });
+
+  it('stashes the draft and opens connector settings without wiping the stashed draft when Connect is clicked', async () => {
+    mocks.language = 'zh';
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('每天早上 9 点整理邮箱里的新合同邮件');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const connectBtn = await waitFor(() => {
+      const btn = container.querySelector('[data-schedule-connector-connect="mail"]');
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    expect(screen.getByText('需要先连接 邮件')).toBeTruthy();
+
+    fireEvent.click(connectBtn);
+
+    expect(useScheduleSettingsDraftStore.getState().draft?.requestId).toBe('req-1');
+    expect(useAppStore.getState().showCapabilityHub).toBe(true);
+    expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
+    expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject({
+      kind: 'connector',
+      id: 'mail',
+    });
+  });
+});
