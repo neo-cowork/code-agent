@@ -119,6 +119,7 @@ describe('② act on a cua notice uses the helper bridge only', () => {
     const [notice] = await republish();
     const helperGrant = vi.fn(async () => {
       mocks.structured = { accessibility: screen, screen_recording: !screen || screenAfterGrant };
+      return 'requested' as const;
     });
     const open = vi.fn(async () => true);
     registerEnvAssistHandlers({

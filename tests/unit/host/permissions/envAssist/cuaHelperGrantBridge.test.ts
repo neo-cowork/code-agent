@@ -6,12 +6,17 @@ import { CUA_HELPER_APP_NAMES } from '../../../../../src/shared/cuaHelperChannel
 import { CUA_DRIVER_SERVER_NAME, type MCPServerConfig } from '../../../../../src/host/mcp/types';
 
 const mocks = vi.hoisted(() => ({
+  stat: vi.fn(),
   execFile: vi.fn(),
   getServerState: vi.fn(),
   plistOutput: 'com.test.cuahelper',
   logs: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  stat: mocks.stat,
+}));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: mocks.execFile,
@@ -45,6 +50,7 @@ function printEvidence(label: string, details: Record<string, unknown>): void {
 }
 
 beforeEach(() => {
+  mocks.stat.mockReset().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
   mocks.execFile.mockReset();
   mocks.getServerState.mockReset();
   mocks.logs.warn.mockClear();
@@ -57,7 +63,7 @@ beforeEach(() => {
 describe('createCuaHelperGrantBridge real helper launch path', () => {
   it('(a) stdio cua-driver launcher resolves the helper bundle and runs PlistBuddy then open -g once', async () => {
     installServer(stdioConfig());
-    await createCuaHelperGrantBridge().requestHelperGrant();
+    await expect(createCuaHelperGrantBridge().requestHelperGrant()).resolves.toBe('requested');
 
     const socket = path.join(process.env.TMPDIR || tmpdir(), mocks.plistOutput, 'cua-driver.sock');
     const expectedOpenArgs = ['-g', appDir, '--args', 'serve', '--socket', socket, '--host-bundle-id', mocks.plistOutput];
@@ -70,6 +76,16 @@ describe('createCuaHelperGrantBridge real helper launch path', () => {
     expect(openArgs).not.toContain('-n');
     expect(openArgs.join(' ')).not.toContain('permissions');
     printEvidence('a', { execFiles: execCalls().map(([file, args]) => ({ file, args })), openCount: openCalls().length });
+  });
+
+  it('a daemon socket skips open and reports already_running', async () => {
+    installServer(stdioConfig());
+    mocks.plistOutput = 'com.agentneo.computeruse.dev';
+    mocks.stat.mockResolvedValue({ isSocket: () => true });
+    await expect(createCuaHelperGrantBridge().requestHelperGrant()).resolves.toBe('already_running');
+    expect(mocks.stat).toHaveBeenCalledExactlyOnceWith(path.join(process.env.TMPDIR || tmpdir(), mocks.plistOutput, 'cua-driver.sock'));
+    expect(openCalls()).toEqual([]);
+    printEvidence('live', { bundleId: mocks.plistOutput, openCount: openCalls().length });
   });
 
   it.each([
