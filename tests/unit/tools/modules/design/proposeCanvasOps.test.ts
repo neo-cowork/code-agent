@@ -337,6 +337,7 @@ describe('二刀：含付费生成', () => {
       expect(r.output).toContain('¥0.50');
       expect(r.output).toContain('image_analyze');
       expect(r.output).toContain('select:image_analyze');
+      expect(r.output).toContain('陈述的数量须与列出的未达成条目一致');
       expect(r.output).toContain('不要自动再次提议或重新生成');
       expect(r.output).toContain('严禁向用户输出文件路径');
     }
