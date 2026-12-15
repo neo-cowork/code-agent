@@ -71,7 +71,7 @@ export function resolveChannelReplyLimit(configured: unknown): number {
 function isHeadingOnlyParagraph(paragraph: string, index: number): boolean {
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
-  return isMarkdownHeading(trimmed) || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed)) !== undefined;
+  return isMarkdownHeading(trimmed) || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed, true)) !== undefined;
 }
 
 /** 1–6 个 # 加空白起头的 Markdown 标题行 */
@@ -99,11 +99,13 @@ const INTERNAL_COLON = /[：:]/;
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
 
-function boldHeadingInner(line: string): string | undefined {
+function boldHeadingInner(line: string, leading = false): string | undefined {
   const rawInner = boldOnlyInner(line);
   if (rawInner === undefined) return undefined;
   const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
-  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(inner) ? undefined : inner;
+  // 只在正文之前允许一个收尾问号。带内部冒号的问句仍按正文处理。
+  const check = leading && !INTERNAL_COLON.test(inner) ? inner.replace(/[？?]\s*$/, '') : inner;
+  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(check) ? undefined : inner;
 }
 
 // 正文之后仍保留带内部冒号的加粗说明。
@@ -142,6 +144,22 @@ function lastSentenceEnd(head: string): number {
   return end;
 }
 
+// 截在行内加粗中间时去掉落单的起始标记，不额外占用显示宽度。
+function stripUnpairedBold(text: string): string {
+  for (const marker of ['**', '__']) {
+    if ((text.split(marker).length - 1) % 2 === 1) {
+      const at = text.lastIndexOf(marker);
+      text = text.slice(0, at) + text.slice(at + marker.length);
+    }
+  }
+  return text.trimEnd();
+}
+
+function hasLeadText(lead: string, partial = true): boolean {
+  const plain = lead.replace(/[*_#]/g, '').trim();
+  return !!plain && !/^(?:[-+]|\d+[.)])$/.test(plain) && !(partial && /^\d+$/.test(plain));
+}
+
 /**
  * 首段是标题时跟在它后面的正文开头：正文段切到 remaining 宽度；被截断时退到切口前最后
  * 一个句末标点（保留标点和紧挨着的收尾符号）或换行（去掉换行），不停在半句话、半个
@@ -159,7 +177,7 @@ function bodyLeadWithin(body: string, remaining: number): string {
   const sentenceEnd = lastSentenceEnd(head);
   const lineEnd = head.lastIndexOf('\n');
   const lead = lineEnd > sentenceEnd ? head.slice(0, lineEnd) : sentenceEnd >= 0 ? head.slice(0, sentenceEnd + 1) : '';
-  const summary = lead.trim() ? lead.trimEnd() : head.trimEnd();
+  const summary = stripUnpairedBold(lead.trim() ? lead : head);
   return summary ? `${marker}${summary}${marker}` : '';
 }
 
@@ -172,7 +190,11 @@ function bodyLeadWithin(body: string, remaining: number): string {
 export function softLimitChannelReply(text: string, limit: number): string {
   if (replyWidth(text) <= limit) return text;
   const note = fullTextNote(text);
-  const paragraphs = text.split(/\n\s*\n/);
+  // 空行和独立的标记行不能成为首个正文段。完整的数字行仍是内容。
+  const paragraphs = text.split(/\n\s*\n/)
+    .map(paragraph => paragraph.split('\n').filter(line => hasLeadText(line, false)).join('\n'))
+    .filter(Boolean);
+  if (!paragraphs.length) return note;
   const kept: string[] = [];
   let keptWidth = 0;
   for (const paragraph of paragraphs) {
@@ -193,24 +215,37 @@ export function softLimitChannelReply(text: string, limit: number): string {
   if (kept.length === 0) {
     // 安全网：即便全部段落都被判成标题（firstBodyIndex === -1），只要首标题后还有段落，
     // 就取后续首个段落做摘要正文；仅当整条回复确实只有唯一一段时才只输出标题。
-    const body = firstBodyIndex > 0
+    let body = firstBodyIndex > 0
       ? paragraphs[firstBodyIndex]
       : firstBodyIndex === -1
         ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
         : undefined;
+    let heading = paragraphs[0];
+    // Markdown 标题也能直接换行接正文。只有截断时才需要为下一行留位置。
+    const newline = heading.indexOf('\n');
+    if (!body && newline >= 0 && isMarkdownHeading(heading.trim())) {
+      body = heading.slice(newline + 1);
+      heading = heading.slice(0, newline);
+    }
     if (body) {
-      let heading = paragraphs[0];
       let lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
-      if (!lead || /^(?:[-*+]|\d+[.)]?)$/.test(lead)) {
+      if (!hasLeadText(lead)) {
         // 标题挤掉正文或只剩列表编号时，最多给标题一半宽度，保留成对的加粗标记。
         heading = bodyLeadWithin(heading, limit / 2);
         lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
       }
-      if (heading && lead) return `${heading}\n\n${lead}\n\n${note}`;
+      if (hasLeadText(heading) && hasLeadText(lead)) return `${heading}\n\n${lead}\n\n${note}`;
+      const bodyOnly = bodyLeadWithin(body, limit);
+      return hasLeadText(bodyOnly, false) ? `${bodyOnly}\n\n${note}` : note;
     }
     const head = sliceToWidth(paragraphs[0], limit);
     const cut = lastSentenceEnd(head);
-    return `${cut >= 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;
+    const summary = cut >= 0 ? head.slice(0, cut + 1) : head;
+    const lastLine = summary.lastIndexOf('\n');
+    if (lastLine >= 0 && !hasLeadText(summary.slice(lastLine + 1))) {
+      return `${summary.slice(0, lastLine)}\n\n${note}`;
+    }
+    return `${summary}\n\n${note}`;
   }
   return `${kept.join('\n\n')}\n\n${note}`;
 }
