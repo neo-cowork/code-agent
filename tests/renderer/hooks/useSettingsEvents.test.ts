@@ -25,6 +25,7 @@ vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: { error: mocks.error, warning: mocks.warning } }));
 
+import { useDesignStore } from '../../../src/renderer/components/design/designStore';
 import { KEYBINDINGS_CHANGED_EVENT } from '../../../src/renderer/hooks/useKeybindingsSettings';
 import { applyModelSettings } from '../../../src/renderer/services/modelSettings';
 import { useSettingsEvents } from '../../../src/renderer/hooks/useSettingsEvents';
@@ -106,6 +107,27 @@ describe('useSettingsEvents', () => {
       await flush();
       expect(useAppStore.getState().modelConfig).toMatchObject({ provider: 'openai', apiKey: 'draft' });
     });
+
+  it('默认生图/生视频模型：启动就套到画布，之后改了也立即跟上', async () => {
+    cleanup();
+    mocks.settings = { design: { defaultImageModelId: 'cogview-4', defaultVideoModelId: 'wanx2.1-i2v-turbo' } };
+    renderHook(() => useSettingsEvents(setTheme));
+    await waitFor(() => expect(useDesignStore.getState()).toMatchObject({ imageModel: 'cogview-4', videoModel: 'wanx2.1-i2v-turbo' }));
+    mocks.settings = { design: { defaultImageModelId: 'flux-2' } };
+    emit({ type: 'updated', changed: ['design'] });
+    await waitFor(() => expect(useDesignStore.getState()).toMatchObject({ imageModel: 'flux-2', videoModel: 'wan2.7-t2v' }));
+  });
+
+  it('旧版本存下的手动选择不再锁住设置页默认，其他草稿内容保留，且不再写回本机', async () => {
+    cleanup();
+    localStorage.setItem('code-agent-design', JSON.stringify({
+      state: { imageModel: 'flux-2', imageModelUserPicked: true, requirement: '海报' }, version: 1,
+    }));
+    await useDesignStore.persist.rehydrate();
+    mocks.settings = { design: { defaultImageModelId: 'cogview-4' } };
+    renderHook(() => useSettingsEvents(setTheme));
+    await waitFor(() => expect(useDesignStore.getState()).toMatchObject({ imageModel: 'cogview-4', requirement: '海报' }));
+    expect(localStorage.getItem('code-agent-design')).not.toContain('imageModel":');
   });
 
   it('设置文件写错：说清哪一项、现在用的是哪份', () => {

@@ -25,6 +25,8 @@ Neo 自己的 agent 不能悄悄直接写这个文件：任何权限模式下都
 | `ui.language` | 界面语言 | `zh` `en` |
 | `ui.disclosureLevel` | 界面详细程度 | `simple` `standard` `advanced` `expert` |
 | `models.default` | 新对话的默认模型 | 对话里写 `服务商/模型`，只能选已接好的。文件里是两处：`models.default` 填服务商，`models.providers.<服务商>.model` 填模型 |
+| `design.defaultImageModelId` | 设计画布出图的默认模型（聊天里直接画图不看这一项） | 已接好的内置生图模型 id，空字符串为内置默认 |
+| `design.defaultVideoModelId` | 设计画布生视频的默认模型；不支持当前生成方式时改用支持的内置模型 | 已接好的内置生视频模型 id，空字符串为内置默认 |
 | `search.disabledSources` | 关掉的搜索源 | 搜索源 id 数组，至少留一个开着 |
 | `search.sourceOrder` | 搜索源优先顺序 | 搜索源 id 数组 |
 | `voice.live.speechRate` | 通话语速 | `slow` `normal` `fast` |

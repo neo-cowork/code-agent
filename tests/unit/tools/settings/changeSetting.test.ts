@@ -160,6 +160,21 @@ describe('change_setting', () => {
   });
 });
 
+describe('默认生图/生视频模型', () => {
+  it('只能选已接好的；改一项不动另一项；撤销回到内置默认', async () => {
+    for (const name of ['ZHIPU_OFFICIAL_API_KEY', 'DASHSCOPE_API_KEY']) vi.stubEnv(name, '');
+    expect(await change({ key: 'design.defaultImageModelId', value: 'cogview-4' })).toMatchObject({ ok: false, code: 'INVALID_VALUE' });
+    vi.stubEnv('ZHIPU_OFFICIAL_API_KEY', 'test-key');
+    vi.stubEnv('DASHSCOPE_API_KEY', 'test-key');
+    expect(await change({ key: 'design.defaultVideoModelId', value: 'wanx2.1-i2v-turbo' })).toMatchObject({ ok: true });
+    expect(await change({ key: 'design.defaultImageModelId', value: 'cogview-4' })).toMatchObject({ ok: true });
+    expect((await onDisk()).design).toEqual({ defaultImageModelId: 'cogview-4', defaultVideoModelId: 'wanx2.1-i2v-turbo' });
+    expect(events).toContainEqual({ type: 'updated', changed: ['design'] });
+    expect(await change({ undo: true })).toMatchObject({ ok: true });
+    expect((await onDisk()).design).toEqual({ defaultImageModelId: '', defaultVideoModelId: 'wanx2.1-i2v-turbo' });
+  });
+});
+
 describe('view_settings', () => {
   it('列出的每一项都能用当前值原样写回，且不含密钥或名单外内容', async () => {
     const { output } = await view() as { output: string };

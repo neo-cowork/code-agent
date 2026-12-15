@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import type { AppSettings } from '../../../shared/contract';
 import { DEFAULT_PROVIDER, FONT_SIZE_PX, SEARCH_SOURCE_CATALOG } from '../../../shared/constants';
+import { IMAGE_MODELS, VIDEO_MODELS } from '../../../shared/constants/visualModels';
 import { VOICE_VOCABULARY_MAX_ENTRIES, VOICE_VOCABULARY_MAX_TERM_LENGTH } from '../../../shared/constants/voice';
 import {
   KEYBINDING_DEFINITIONS,
@@ -22,6 +23,7 @@ import {
 import { resolveConfiguredDefaultProvider } from '../../../shared/modelDefaults';
 import { buildRuntimeModelOptions, fallbackModelForProvider } from '../../../shared/modelRuntime';
 import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '../../../shared/voiceSettingsDerivation';
+import { visualProviderConfigured } from '../media/imageModelHealth';
 
 type SettingsPatch = Partial<AppSettings>;
 
@@ -77,6 +79,27 @@ function readSensitivity(settings: AppSettings) {
 function availableModels(settings: AppSettings): string[] {
   return buildRuntimeModelOptions(settings, undefined, { dedupeProviderGroups: false })
     .map((option) => `${option.provider}/${option.model}`);
+}
+
+function generationModel(
+  field: 'defaultImageModelId' | 'defaultVideoModelId',
+  description: string,
+  catalog: ReadonlyArray<{ id: string; provider: string }>,
+): AgentSetting {
+  const key = `design.${field}`;
+  const connected = () => catalog.filter((model) => visualProviderConfigured(model.provider)).map((model) => model.id);
+  return {
+    key,
+    description,
+    allowed: () => [...connected(), '"" (built-in default)'].join(' | '),
+    read: (settings) => settings.design?.[field] ?? '',
+    plan: (value, settings) => {
+      if (value !== '' && !connected().includes(value as string)) {
+        throw new Error(`${key} must be a connected model: ${connected().join(', ') || '(none connected)'}, or "" for the built-in default. Connecting one, or choosing a custom one, is done in Settings > Models`);
+      }
+      return { design: { ...settings.design, [field]: value } } as SettingsPatch;
+    },
+  };
 }
 
 const keybindingPlatform = () => getKeybindingPlatformFromNodePlatform(process.platform);
@@ -142,6 +165,8 @@ export const AGENT_SETTINGS: readonly AgentSetting[] = [
       } as unknown as SettingsPatch;
     },
   },
+  generationModel('defaultImageModelId', 'Default model for images generated on the design canvas. Not used by images generated directly in chat', IMAGE_MODELS),
+  generationModel('defaultVideoModelId', 'Default model for videos generated on the design canvas. Not used by videos generated directly in chat', VIDEO_MODELS),
   {
     key: 'search.disabledSources',
     description: 'Web search sources that are turned off',
