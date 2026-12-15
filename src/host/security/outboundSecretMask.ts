@@ -235,8 +235,16 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
  * 吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、后面不跟正文的散文和
  * 代码字面量不命中。
  */
-const UNTERMINATED_PRIVATE_KEY_PATTERN =
-  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?$))(?:[^"\\]|\\[^"])*/g;
+function unterminatedPrivateKeyPattern(boundary: string): RegExp {
+  return new RegExp(
+    String.raw`-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?${boundary}))(?:[^"\\]|\\[^"])*`,
+    'g',
+  );
+}
+
+const UNTERMINATED_PRIVATE_KEY_PATTERN = unterminatedPrivateKeyPattern('$');
+// 全文扫描保留原分段末尾的短正文判据，命中后仍跨过占位符掩到块尾。
+const PRIVATE_KEY_ACROSS_PLACEHOLDERS = unterminatedPrivateKeyPattern(`(?:$|${PLACEHOLDER_PATTERN.source})`);
 
 /** Case-sensitive Bearer followed by 1–19 token characters at a cut boundary. Plain lowercase words are prose. */
 const BEARER_REMNANT_PATTERN = /\bBearer ([A-Za-z0-9._~+/=-]{1,19}?)(?=\.{3}|…|\r?\n|$)/g;
@@ -265,7 +273,7 @@ const BRACE_CAPABLE_RULES = {
     'pem-private-key',
   ]),
   privatePatterns: [
-    { type: 'private_key', pattern: UNTERMINATED_PRIVATE_KEY_PATTERN },
+    { type: 'private_key', pattern: UNTERMINATED_PRIVATE_KEY_PATTERN, acrossPlaceholders: PRIVATE_KEY_ACROSS_PLACEHOLDERS },
   ],
 } as const;
 
@@ -276,11 +284,12 @@ const SEGMENT_SHARED_ENTRIES: SecretPatternEntry[] = HIGH_CONFIDENCE_ENTRIES.fil
   (entry) => !BRACE_CAPABLE_RULES.sharedIds.has(entry.id),
 );
 
-function maskBraceCapablePrivateRules(text: string): string {
+function maskBraceCapablePrivateRules(text: string, acrossPlaceholders = false): string {
   let output = text;
   for (const rule of BRACE_CAPABLE_RULES.privatePatterns) {
-    rule.pattern.lastIndex = 0;
-    output = output.replace(rule.pattern, (matched) =>
+    const pattern = acrossPlaceholders ? rule.acrossPlaceholders : rule.pattern;
+    pattern.lastIndex = 0;
+    output = output.replace(pattern, (matched) =>
       placeholderFor({ type: rule.type }, matched));
   }
   return output;
@@ -329,6 +338,7 @@ function maskText(text: string): string {
   if (!text.includes('{{SECRET_')) return maskPrivateRules(maskSharedRules(text));
   const afterWholeText = maskBraceCapablePrivateRules(
     maskSharedEntries(text, WHOLE_TEXT_SHARED_ENTRIES, true),
+    true,
   );
   const pattern = new RegExp(`(${PLACEHOLDER_PATTERN.source})`, 'g');
   return afterWholeText

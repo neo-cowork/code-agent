@@ -144,6 +144,12 @@ describe('outboundSecretMask brace-capable rules across existing placeholders', 
     assertNoNestedPlaceholder(cutPemResult.masked);
     expect(cutPemResult.restoreText(cutPemResult.masked)).toBe(cutPem);
 
+    const shortCut = '-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBER{{SECRET_PRIVATE_KEY_deadbeef}}Tail88';
+    const shortResult = maskSingle(shortCut);
+    expect(shortResult.masked).toMatch(/^\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+    assertNoNestedPlaceholder(shortResult.masked);
+    expect(shortResult.restoreText(shortResult.masked)).toBe(shortCut);
+
     const envSeed = maskSingle('OPENAI_API_KEY=sk-EnvKeepUnnested123456');
     const combined = maskSingle(`${envSeed.masked} https://user:pw{{SECRET_BASIC_AUTH_deadbeef}}ord@host`);
     expect(combined.masked).toMatch(
