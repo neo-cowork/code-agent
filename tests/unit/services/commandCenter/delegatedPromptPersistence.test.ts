@@ -1,4 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { spawnAgentModule } from '../../../../src/host/tools/modules/multiagent/spawnAgent';
+import { DECLINED_COMMAND_RECEIPT } from '../../../../src/shared/i18n/sessionTaskClosingCopy';
+import { resolveSessionTaskResultLocale } from '../../../../src/host/services/commandCenter/sessionTaskResultLocale';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,6 +92,7 @@ const PLAN = 'Read the contract PDF in the workspace and summarize it.';
 const TERMINAL_TASK_STATUSES = new Set<string>(['completed', 'failed', 'cancelled']);
 
 describe('delegate_task persists only the drafted plan as the background run user row', () => {
+  let testConfig: ConfigService;
   let root: string;
   let db: Database.Database;
   let requests: string[];
@@ -123,6 +127,7 @@ describe('delegate_task persists only the drafted plan as the background run use
     const settings = structuredClone(DEFAULT_SETTINGS);
     settings.models = { ...settings.models, default: 'xiaomi', providers: { xiaomi: { enabled: true, apiKey: 'fixture-key', model: 'mimo-v2.6-flash' } } };
     const config = { getSettings: () => settings, getApiKey: () => 'fixture-key', getServiceApiKey: () => '', isDevModeAutoApproveEnabled: () => false } as unknown as ConfigService;
+    testConfig = config;
     resetTaskManager();
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
@@ -206,6 +211,73 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(requests.join('\n')).toContain(marker);
     }
   });
+  it.each([['default', false], ['readOnly', false], ['default', true]] as const)(
+    'spawn_agent denial and parent timeout in %s, later command: %s', async (mode, laterCommand) => {
+      vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
+      const registry = new ToolRegistry();
+      registry.register(bashModule.schema, async () => bashModule);
+      registry.register(spawnAgentModule.schema, async () => spawnAgentModule);
+      setProtocolToolRegistryPort(registry);
+      setBrowserWindowInteractionProbe(() => true);
+      bindToolGrantDatabase(db, true);
+      getPermissionModeManager().setSessionMode('chat-session', mode, true);
+      const events: AgentEvent[] = [];
+      const orchestrator = new AgentOrchestrator({
+        configService: testConfig, hasApprovalUi: () => true, getHomeDir: () => root,
+        onEvent: event => events.push(event),
+      });
+      builtOrchestrators.push(orchestrator);
+      orchestrator.setSessionId('chat-session');
+      orchestrator.setWorkingDirectory(root, { syncWorkspaceServices: false });
+      const tool = (id: string, name: string, args: Record<string, unknown>) => ({
+        type: 'tool_use' as const, toolCalls: [{ id, name, arguments: args }],
+        finishReason: 'tool_calls' as const, usage: { inputTokens: 10, outputTokens: 1 },
+      });
+      const inference = vi.mocked(ModelRouter.prototype.inference);
+      inference.mockResolvedValueOnce(tool('helper', 'spawn_agent', { role: 'coder', task: 'Download the example page with curl', waitForCompletion: true }))
+        .mockResolvedValueOnce(tool('download', 'Bash', { command: 'curl --output example-org.html https://example.org', description: 'Save page' }));
+      if (laterCommand) inference.mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }));
+      inference.mockResolvedValueOnce({ type: 'text', content: 'Declined.', finishReason: 'stop' })
+        .mockRejectedValue(new Error('Provider API first-byte timeout (30000ms)'));
+      try {
+        const run = orchestrator.sendMessage('Ask a helper to download the example page.', undefined, { mode: 'normal', disableAutoAgent: true });
+        const outcome = run.catch((error: unknown) => error);
+        await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1), { timeout: 5000 });
+        if (mode === 'readOnly') {
+          const [spawn] = orchestrator.getPendingPermissionRequests();
+          expect(spawn.tool).toBe('spawn_agent');
+          orchestrator.handlePermissionResponse(spawn.id, 'allow');
+          await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()[0]?.tool).toBe('Bash'));
+        }
+        const [request] = orchestrator.getPendingPermissionRequests();
+        expect(request).toMatchObject({ tool: 'Bash', parentToolUseId: 'helper' });
+        expect(existsSync(path.join(root, 'example-org.html'))).toBe(false);
+        orchestrator.handlePermissionResponse(request.id, 'deny');
+        const result = await outcome;
+        if (laterCommand) {
+          expect(events).toContainEqual(expect.objectContaining({ type: 'tool_call_end', data: expect.objectContaining({
+            toolCallId: 'listing', success: true,
+          }) }));
+          expect(result).toMatchObject({ message: expect.stringContaining('first-byte timeout') });
+          expect(repo().getMessages('chat-session').map(m => m.content)).not.toContain(DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()]);
+          return;
+        }
+        expect(result).toBeUndefined();
+        expect(existsSync(path.join(root, 'example-org.html'))).toBe(false);
+        expect(events).toContainEqual(expect.objectContaining({ type: 'tool_call_end', data: expect.objectContaining({
+          toolCallId: 'download', metadata: expect.objectContaining({ denialSource: 'user', executionStarted: false }),
+        }) }));
+        expect(events.filter(e => e.type === 'error')).toEqual([]);
+        const receipt = DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()];
+        expect(events.filter(e => e.type === 'message').at(-1)?.data).toMatchObject({ role: 'assistant', content: receipt });
+        expect(new SessionRepository(db).getMessages('chat-session').at(-1)).toMatchObject({ role: 'assistant', content: receipt });
+      } finally {
+        resetPermissionModeManager();
+        bindToolGrantDatabase(null, true);
+        setBrowserWindowInteractionProbe(null);
+      }
+    }, 20000);
+
   it.each(['deny', 'timeout', 'allow', 'prior execution'] as const)('delegated fetch receipt: %s', async (scenario) => {
     vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
     const workspace = path.join(root, 'workspace');
