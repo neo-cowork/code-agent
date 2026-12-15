@@ -69,8 +69,30 @@ struct Countdown {
 pub(super) struct CountdownState {
     active: Vec<Countdown>,
     owned: bool,
-    escape: bool,
 }
+
+// Escape is process-wide. Serialize first-show/registration through insertion,
+// and last-removal through unregister, without holding the cursor poller's lock
+// across window or shortcut calls. The deadline fallback uses the same lock.
+#[derive(Default)]
+struct EscapeLease(bool);
+
+impl EscapeLease {
+    fn acquire(&mut self, register: impl FnOnce() -> bool) {
+        if !self.0 {
+            self.0 = register();
+        }
+    }
+
+    fn release(&mut self, unregister: impl FnOnce() -> bool) {
+        if self.0 && unregister() {
+            self.0 = false;
+        }
+    }
+}
+
+static LIFECYCLE: tauri::async_runtime::Mutex<EscapeLease> =
+    tauri::async_runtime::Mutex::const_new(EscapeLease(false));
 
 pub(super) fn set_owner(state: &AgentHaloState, owned: bool) -> bool {
     let mut guard = state.countdown.lock().unwrap();
@@ -79,7 +101,7 @@ pub(super) fn set_owner(state: &AgentHaloState, owned: bool) -> bool {
 }
 
 #[tauri::command]
-pub fn start_halo_countdown(
+pub async fn start_halo_countdown(
     app: AppHandle,
     state: State<'_, AgentHaloState>,
     grace_id: String,
@@ -88,6 +110,7 @@ pub fn start_halo_countdown(
     hint: String,
 ) -> Result<(), String> {
     let started = Instant::now();
+    let mut lease = LIFECYCLE.lock().await;
     let origin = resolve_cursor_sample(&app)?;
     let first = {
         let guard = state.countdown.lock().unwrap();
@@ -98,14 +121,15 @@ pub fn start_halo_countdown(
     };
     if first {
         show_overlay(app.clone(), state.clone())?;
-        let registered = register_temporary_escape(&app, |app| {
-            let state = app.state::<AgentHaloState>();
-            let mut guard = state.countdown.lock().unwrap();
-            if let Some(c) = guard.active.first_mut() {
-                update(app, c, None, true);
-            }
+        lease.acquire(|| {
+            register_temporary_escape(&app, |app| {
+                let state = app.state::<AgentHaloState>();
+                let mut guard = state.countdown.lock().unwrap();
+                if let Some(c) = guard.active.first_mut() {
+                    update(app, c, None, true);
+                }
+            })
         });
-        state.countdown.lock().unwrap().escape = registered;
     }
     state.countdown.lock().unwrap().active.push(Countdown {
         id: grace_id.clone(),
@@ -120,14 +144,14 @@ pub fn start_halo_countdown(
     // Release even if the renderer goes away or the overlay never finishes loading.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(duration_ms).saturating_sub(started.elapsed()));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || end_halo_countdown(handle, grace_id));
+        tauri::async_runtime::spawn(end_halo_countdown(app, grace_id));
     });
     Ok(())
 }
 
 #[tauri::command]
-pub fn end_halo_countdown(app: AppHandle, grace_id: String) {
+pub async fn end_halo_countdown(app: AppHandle, grace_id: String) {
+    let mut lease = LIFECYCLE.lock().await;
     let state = app.state::<AgentHaloState>();
     let mut guard = state.countdown.lock().unwrap();
     let Some(index) = guard.active.iter().position(|c| c.id == grace_id) else {
@@ -141,14 +165,15 @@ pub fn end_halo_countdown(app: AppHandle, grace_id: String) {
     if !guard.active.is_empty() {
         return;
     }
-    let release = std::mem::take(&mut guard.escape);
     let hide = !guard.owned;
     drop(guard);
-    if release {
-        if let Err(err) = app.global_shortcut().unregister("Escape") {
+    lease.release(|| match app.global_shortcut().unregister("Escape") {
+        Ok(()) => true,
+        Err(err) => {
             eprintln!("Temporary Escape cleanup failed: {err}");
+            false
         }
-    }
+    });
     if hide {
         let _ = agent_halo_hide(state);
     }
@@ -213,6 +238,27 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_starts_cannot_lose_escape_ownership() {
+        let mut first = LIFECYCLE.try_lock().unwrap();
+        first.acquire(|| {
+            assert!(LIFECYCLE.try_lock().is_err());
+            true
+        });
+        drop(first);
+        let mut second = LIFECYCLE.try_lock().unwrap();
+        second.acquire(|| panic!("already registered"));
+        let mut releases = 0;
+        second.release(|| {
+            releases += 1;
+            true
+        });
+        second.release(|| panic!("already released"));
+        assert_eq!(releases, 1);
+        second.acquire(|| false);
+        second.release(|| panic!("never acquired"));
+    }
 
     #[test]
     fn ticks_3_2_1_then_elapsed() {
