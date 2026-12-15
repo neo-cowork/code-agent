@@ -1,3 +1,4 @@
+import { cancelCuaGrace } from '../../../src/host/permissions/cuaIrreversibleGrace';
 // N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU3：ADR-088 二期（支付/验证码/密码按钮点击交回用户）。
 // 真 ToolExecutor + in-memory app grants；骨架同 toolExecutor.cuaSensitiveStep.test.ts。
 // ① element_index 点击 join 缓存 label，命中词表 → 交回卡、不吃已记住授权；
@@ -244,5 +245,120 @@ describe('ToolExecutor cua sensitive button click hand-back (ADR-088 phase 2)', 
     expect(result.result).toBeUndefined();
     expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
     expect(resolverState.execute).not.toHaveBeenCalled();
+  });
+  describe('irreversible desktop grace', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      recordCuaResult('get_window_state', { pid: SHOP_PID, window_id: SHOP_WINDOW_ID }, windowStateOutput([
+        '- [0] AXWindow "Compose"',
+        '  - [1] AXButton "Send" [actions=[press]]',
+        '  - [2] AXButton "删除" [actions=[press]]',
+        '  - [3] AXButton "Open" [actions=[press]]',
+        '  - [4] AXButton "提交订单" [actions=[press]]',
+      ]));
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    function run(bare: string, extra: Record<string, unknown>, grant = true) {
+      if (grant) mintAppGrantSession('s1', SHOP);
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition(bare));
+      const { executor, requestPermission } = makeExecutor(true);
+      requestPermission.mockResolvedValue({ approved: true, approvalSource: 'user' });
+      const { tool, params } = click(bare, extra);
+      const events: Array<{ graceId: string; phase: string }> = [];
+      const controller = new AbortController();
+      const result = executor.execute(tool, params, {
+        sessionId: 's1', currentToolCallId: 'c1', abortSignal: controller.signal,
+        emitEvent: (event, data) => {
+          if (event === 'cua_grace_countdown') events.push(data as typeof events[number]);
+        },
+      });
+      return { events, result, requestPermission, controller };
+    }
+
+    it.each([
+      ['click Send', 'click', { element_index: 1 }, 'Send'],
+      ['click 删除', 'click', { element_index: 2 }, '删除'],
+      ['double click', 'double_click', { element_index: 1 }, 'Send'],
+      ['right click', 'right_click', { element_index: 2 }, '删除'],
+      ['hotkey cmd+shift+d', 'hotkey', { keys: ['cmd', 'shift', 'd'] }, ''],
+      ['press_key cmd+return', 'press_key', { key: 'return', modifiers: ['cmd'] }, ''],
+      ['alias enter', 'hotkey', { keys: 'Command+Enter' }, ''],
+      ['inline', 'press_key', { key: 'meta+shift+D' }, ''],
+    ] as const)('delays %s until 3000 ms', async (_, tool, params, label) => {
+      const { events, result, requestPermission } = run(tool, params);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(events).toEqual([{ phase: 'start', graceId: expect.any(String), durationMs: 3000, label, toolCallId: 'c1' }]);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(resolverState.execute).toHaveBeenCalledTimes(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resolverState.execute).toHaveBeenCalledTimes(1);
+      expect((await result).success).toBe(true);
+      expect(events[1]).toEqual({ ...events[0], phase: 'end' });
+    });
+
+    it.each(['escape', 'pointer_moved'] as const)('cancels only this step via %s', async reason => {
+      const { events, result } = run('click', { element_index: 1 });
+      await vi.advanceTimersByTimeAsync(1000);
+      cancelCuaGrace({ graceId: 'unknown', reason });
+      cancelCuaGrace({ graceId: events[0].graceId, reason });
+      expect(await result).toMatchObject({
+        success: true, output: expect.stringContaining('user cancelled'),
+        metadata: { code: 'IRREVERSIBLE_STEP_CANCELLED', reason },
+      });
+      expect(events[1].phase).toBe('end');
+      cancelCuaGrace({ graceId: events[0].graceId, reason });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(resolverState.execute).not.toHaveBeenCalled();
+    });
+
+    it('pauses a pixel click using the window label', async () => {
+      recordCuaResult('get_window_state', { pid: SHOP_PID, window_id: SHOP_WINDOW_ID }, windowStateOutput([
+        '- [0] AXWindow "Form"', '  - [1] AXButton "Submit" [actions=[press]]',
+      ]));
+      const { events, result } = run('click', { x: 12, y: 20 });
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(events[0]).toMatchObject({ phase: 'start', label: 'Submit' });
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).success).toBe(true);
+      expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts during countdown without dispatch', async () => {
+      const { events, result, controller } = run('click', { element_index: 1 });
+      await vi.advanceTimersByTimeAsync(1);
+      controller.abort();
+      expect((await result).success).toBe(false);
+      expect(events[1].phase).toBe('end');
+      expect(resolverState.execute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Open', 'click', { element_index: 3 }],
+      ['scroll', 'scroll', { direction: 'down' }],
+      ['type_text', 'type_text', { text: 'hello' }],
+      ['return', 'press_key', { key: 'return' }],
+      ['copy', 'hotkey', { keys: 'cmd+c' }],
+      ['paste', 'hotkey', { keys: 'cmd+shift+v' }],
+      ['extra modifier', 'hotkey', { keys: 'cmd+shift+enter' }],
+      ['approved Send', 'click', { element_index: 1 }],
+      ['payment', 'click', { element_index: 4 }],
+    ] as const)('no delay for %s', async (name, tool, params) => {
+      const { events, result, requestPermission } = run(tool, params, name !== 'approved Send');
+      expect((await result).success).toBe(true);
+      expect(events).toEqual([]);
+      if (name === 'payment') {
+        expect(requestPermission.mock.calls[0][0].details.sensitiveStep.kind).toBe('payment');
+        expect(resolverState.execute).not.toHaveBeenCalled();
+      } else {
+        if (name === 'approved Send') {
+          expect(requestPermission).toHaveBeenCalledTimes(1);
+          expect((await result).metadata?.userApproved).toBe(true);
+        } else expect(requestPermission).not.toHaveBeenCalled();
+        expect(resolverState.execute).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 });
