@@ -135,7 +135,7 @@ describe('applyProposal 三刀：discard 拆分 + per-op 取舍', () => {
 describe('applyProposal 二刀：含付费生成（Layer2）', () => {
   function genDeps(
     result: ProposalApplyResult,
-    genResults: Array<{ ok: boolean; costCny?: number }>,
+    genResults: Array<{ ok: boolean; costCny?: number; error?: string }>,
     discard: { applied: number; skipped: number } = { applied: 0, skipped: 0 },
   ) {
     const order: string[] = [];
@@ -202,6 +202,16 @@ describe('applyProposal 二刀：含付费生成（Layer2）', () => {
     expect(out).toMatchObject({ appliedCount: 0, skippedCount: 1 });
   });
 
+  it('出图失败：把失败张数和首个原因回给 agent，不混成用户跳过', async () => {
+    const d = genDeps(nochange, [{ ok: false, error: '连接出图服务失败' }, { ok: false, error: '第二个原因' }, { ok: false }]);
+    const p: CanvasOpProposal = { requestId: 'cp-fail', ops: ['a', 'b', 'c'].map((prompt) => ({ kind: 'generateImage' as const, prompt })) };
+    await applyProposal(p, d);
+    expect(d.respond).toHaveBeenCalledWith(expect.objectContaining({
+      skippedCount: 3,
+      generateFailure: { count: 2, reason: '连接出图服务失败' },
+    }));
+  });
+
   // 审计 HIGH-2：单个 generate 抛错不能拖垮整批、不能吞掉 respond（否则 agent 挂到超时）。
   it('某张 generate 抛异常：计 skipped、继续后续、仍回 respond（不挂死 agent）', async () => {
     const d = genDeps(nochange, []);
@@ -212,7 +222,7 @@ describe('applyProposal 二刀：含付费生成（Layer2）', () => {
     const out = await applyProposal(p, d);
     expect(d.generate).toHaveBeenCalledTimes(2); // 第一张抛错不阻断第二张
     expect(out).toMatchObject({ appliedCount: 1, skippedCount: 1 });
-    expect(d.respond).toHaveBeenCalledWith({ requestId: 'cp-g5', verdict: 'apply', appliedCount: 1, skippedCount: 1, costCny: 0.14 });
+    expect(d.respond).toHaveBeenCalledWith({ requestId: 'cp-g5', verdict: 'apply', appliedCount: 1, skippedCount: 1, costCny: 0.14, generateFailure: { count: 1, reason: 'resolveDesignDir 失败' } });
   });
 
   // 审计 HIGH-1：每张付费产物落地后立即落盘（崩溃/关窗不丢已付费的图）。

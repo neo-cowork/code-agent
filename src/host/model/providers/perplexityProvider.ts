@@ -7,6 +7,7 @@ import type { ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToOpenAIMessages } from './shared';
 import { getModelMaxOutputTokens } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 
 export class PerplexityProvider extends BaseOpenAIProvider {
@@ -26,11 +27,13 @@ export class PerplexityProvider extends BaseOpenAIProvider {
     config: ModelConfig
   ): Record<string, unknown> {
     // Perplexity 不支持 tool calling，忽略 tools
+    const model = config.model || 'sonar-pro';
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     return {
-      model: config.model || 'sonar-pro',
+      model,
       messages: convertToOpenAIMessages(messages),
-      temperature: config.temperature ?? 0.7,
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || 'sonar-pro'),
+      ...(temperature !== undefined ? { temperature } : {}),
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(model),
       stream: true,
       stream_options: { include_usage: true },
     };

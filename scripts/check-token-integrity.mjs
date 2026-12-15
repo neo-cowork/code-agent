@@ -67,6 +67,25 @@ for (const f of refFiles) {
   });
 }
 
+// 表面色类名（bg-surface-xxx 等）必须在 tailwind.config.js 注册：没注册的类名不产出任何 CSS，
+// 卡片会静默变透明（画布确认卡曾因 bg-surface-primary 不存在而与底下文字叠在一起）。
+const tailwindText = fs.readFileSync(path.join(root, 'tailwind.config.js'), 'utf8');
+const unknownClasses = [];
+for (const f of walk(RENDERER, /\.(css|tsx?)$/)) {
+  fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+    if (line.includes(ALLOW)) return;
+    for (const [, name] of line.matchAll(/\b(?:bg|text|border|ring|from|via|to)-(surface-[a-z][a-z-]*)/g)) {
+      if (!tailwindText.includes(`'${name}':`)) unknownClasses.push(`${path.relative(root, f)}:${i + 1}  ${name}`);
+    }
+  });
+}
+if (unknownClasses.length > 0) {
+  console.error(`[token-integrity] ✗ ${unknownClasses.length} 处用了没注册的表面色类名（不会产出 CSS，元素会变透明）：`);
+  for (const u of unknownClasses) console.error(`  ${u}`);
+  console.error('  修复：改用 tailwind.config.js 里已有的颜色（如 bg-surface / bg-elevated）。');
+  process.exit(1);
+}
+
 // 自检：引用/定义/主题任一为 0 = 门空转，fail loud
 if (refs.length === 0 || globalDefs.size === 0 || themeDefs.size === 0) {
   console.error(`[token-integrity] ✗ 自检失败：引用 ${refs.length} / 全局定义 ${globalDefs.size} / 主题 ${themeDefs.size}，存在为 0 的采集目标。若目录结构调整过，请同步更新本脚本。`);
