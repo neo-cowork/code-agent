@@ -55,6 +55,7 @@ export interface JevCandidate {
   placeholder: string | null;
   inputKind: string;
   hasValue: boolean;
+  formKey?: string;
   inView: boolean;
   zone: JevViewportZone;
   rect: { x: number; y: number; width: number; height: number };
@@ -206,16 +207,16 @@ function collectCandidates(
       || element.placeholder
       || element.selectorHint;
     const formKey = elementFormKeys[index];
+    const uniqueKey = formKey && !extras.ambiguousFormKey && formKeyCounts.get(formKey) === 1
+      ? formKey : undefined;
     // Select.value is the browser-chosen option even when nobody touched it
     // (first option's value, or its text when value is omitted, e.g. 请选择).
     // CDP hasValue already ignores that default; live formValues must not override it.
     const livePopulated = element.tag.toLowerCase() !== 'select' && Boolean(
       formValues
-      && formKey
-      && !extras.ambiguousFormKey
-      && formKeyCounts.get(formKey) === 1
-      && typeof formValues[formKey] === 'string'
-      && formValues[formKey].trim().length > 0,
+      && uniqueKey
+      && typeof formValues[uniqueKey] === 'string'
+      && formValues[uniqueKey].trim().length > 0,
     );
     const hasValue = Boolean(extras.hasValue) || livePopulated;
     collected.push({
@@ -228,6 +229,7 @@ function collectCandidates(
       placeholder: element.placeholder || null,
       inputKind: inputKindOf(extras),
       hasValue,
+      formKey: uniqueKey,
       inView: zone === 'in_view',
       zone,
       rect: element.rect,

@@ -37,6 +37,8 @@ import { createJevQuickType } from '../jevQuickType';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
   evaluateJevAssertions,
+  JevFormReadbacks,
+  stripUrlQuerySecrets,
   resolveJevAssertions,
   pageFingerprint,
   quotedFillNeedles,
@@ -360,6 +362,8 @@ async function runJevBrowserStepLoop(
   let jevChars = 0;
   let falseDoneCount = 0;
   let steps = 0;
+  let retriedFirstCapture = false;
+  const readbacks = new JevFormReadbacks();
   let consecutiveNoProgress = 0;
   let lastFingerprint = '';
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
@@ -490,7 +494,9 @@ async function runJevBrowserStepLoop(
       });
     carriedPrepared = undefined;
 
-    const evaluated = evaluateJevAssertions(assertions, evidence);
+    const evaluated = evaluateJevAssertions(assertions, {
+      ...evidence, fields: prepared.collected, submitted: readbacks.submitted,
+    });
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
     // assertion like url_includes:'/' and skip the action.
@@ -499,6 +505,15 @@ async function runJevBrowserStepLoop(
     }
 
     if (prepared.selected.length === 0) {
+      if (steps === 0 && !retriedFirstCapture) {
+        retriedFirstCapture = true;
+        const readyState = await deps.host.waitForLoad();
+        (context.logger ?? logger).warn('browser jev empty first capture', {
+          url: stripUrlQuerySecrets(captured.snapshot.url), readyState,
+          interactiveCount: captured.snapshot.interactiveElements.length,
+        });
+        continue;
+      }
       turn.emptyWindowRounds += 1;
       if (turn.emptyWindowRounds === 1) {
         await deps.host.scroll('down');
@@ -633,6 +648,7 @@ async function runJevBrowserStepLoop(
 
     const previousNavigation = navigatedTab;
     navigatedTab = undefined;
+    let typed: string | undefined;
     let opResult = 'ok';
     try {
       if (applied.operation === 'click' && target) {
@@ -650,6 +666,7 @@ async function runJevBrowserStepLoop(
         );
         if (typeof value !== 'string') return finish('fallback', value.miss);
         await deps.host.typeTargetRef(target.targetRef, value);
+        typed = value;
       } else if (applied.operation === 'scroll_down') {
         await deps.host.scroll('down');
       } else if (applied.operation === 'scroll_up') {
@@ -697,16 +714,24 @@ async function runJevBrowserStepLoop(
     if (afterFormValuesError) {
       return finish('fallback', `form_values_unavailable: ${afterFormValuesError}`);
     }
-    // 完成优先于撞限：步后就地判一次断言。圈头的时限/软步顶检查先于断言评估，
-    // 恰在上限那一步完成的任务要等下一圈才被评估，而下一圈第一件事就是撞限返回。
-    // steps>0 与圈头门同形（此处 steps 必 ≥1，防止将来有人把这段挪回步前）。
-    const afterEvaluated = evaluateJevAssertions(assertions, afterEvidence);
-    if (afterEvaluated.allMet && steps > 0) {
-      return finish('done_verified', undefined, { assertions: afterEvaluated.results });
-    }
     const afterPrepared = prepareJevBrowserSnapshot(after, task, {
       formValues: afterEvidence.formValues,
     });
+    if (target && typed !== undefined && after.snapshot.tabId === target.targetRef.tabId) {
+      readbacks.readBack(target, typed, afterEvidence.formValues, assertions);
+    }
+    if (navigatedTab && navigatedTab === after.snapshot.tabId) {
+      readbacks.commitNavigation(evidence.formValues);
+    }
+    // 完成优先于撞限：步后就地判一次断言。圈头的时限/软步顶检查先于断言评估，
+    // 恰在上限那一步完成的任务要等下一圈才被评估，而下一圈第一件事就是撞限返回。
+    // steps>0 与圈头门同形（此处 steps 必 ≥1，防止将来有人把这段挪回步前）。
+    const afterEvaluated = evaluateJevAssertions(assertions, {
+      ...afterEvidence, fields: afterPrepared.collected, submitted: readbacks.submitted,
+    });
+    if (afterEvaluated.allMet && steps > 0) {
+      return finish('done_verified', undefined, { assertions: afterEvaluated.results });
+    }
     carriedPrepared = mutate === 'empty-window' ? undefined : afterPrepared;
     const inView = afterPrepared.collected
       .filter((candidate) => candidate.inView)

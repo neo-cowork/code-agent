@@ -18,6 +18,7 @@ export interface JevBrowserHost {
   launch(): Promise<void>;
   navigate(url: string): Promise<void>;
   currentUrl(): string;
+  waitForLoad(): Promise<string>;
   capture(): Promise<JevCapturedSnapshot>;
   clickTargetRef(targetRef: BrowserTargetRef): Promise<void | 'navigated'>;
   typeTargetRef(targetRef: BrowserTargetRef, text: string): Promise<void>;
@@ -94,6 +95,13 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       });
     },
     currentUrl: () => service.getActiveTab()?.url || '',
+    waitForLoad: async () => {
+      const page = service.getActiveTab()?.page;
+      if (!page) return 'unavailable';
+      const state = await page.evaluate(() => document.readyState).catch(() => 'unknown');
+      await page.waitForLoadState('load', { timeout: INNER_ACTION_TIMEOUT_MS }).catch(() => undefined);
+      return state;
+    },
     capture: async () => service.captureJevPage(),
     clickTargetRef: async (targetRef) => {
       // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
@@ -107,6 +115,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           && typeof page.mainFrame === 'function',
         );
         let navigated = false;
+        let failedNavigation = false;
         const urlBefore = canTrackNav && page ? page.url() : null;
         let submission: Request | undefined;
         const onRequest = (request: Request) => {
@@ -119,6 +128,8 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
           }
         };
         const onResponse = (response: Response) => {
+          if (response.status() >= 400 && response.request().isNavigationRequest()
+            && response.frame() === page?.mainFrame()) failedNavigation = true;
           if (!submission) return;
           const disposition = response.headers()['content-disposition'] ?? '';
           if (![204, 205].includes(response.status()) && !/^attachment\b/i.test(disposition)) return;
@@ -166,6 +177,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
             if (navigated || page.url() !== urlBefore) {
               // Wait for the committed navigation's DOM to parse before post-step capture; let timeouts fail closed.
               await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
+              if (failedNavigation) throw new Error('navigation_http_error');
               return 'navigated' as const;
             }
           }
