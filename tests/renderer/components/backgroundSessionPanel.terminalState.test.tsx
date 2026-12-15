@@ -269,6 +269,7 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
       fireEvent.click(summary);
       expect(itemLine()).toBe(label);
     } finally {
+      cleanup();
       useAppStore.setState({ language: previous });
     }
   });
@@ -291,6 +292,7 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
       expect(summary.textContent).toBe(expected);
       expect(summary.querySelector('.animate-spin')).toBeNull();
     } finally {
+      cleanup();
       useAppStore.setState({ language: previous });
     }
   });
