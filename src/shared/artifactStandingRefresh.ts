@@ -11,6 +11,7 @@
 import type { AgentAction, CreateCronJobDefinition, CronScheduleConfig } from './contract/cron';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from './cronHumanize';
 import { formatCronTimeZoneSuffix } from './cronTimeZone';
+import { standingRefreshJobName } from './i18n/artifactStandingRefresh';
 
 export type StandingRefreshCadence = 'hourly' | 'daily' | 'weekly';
 
@@ -117,7 +118,7 @@ export function buildStandingRefreshJobInput(
 ): CreateCronJobDefinition {
   const preset = CADENCE_PRESETS[ref.cadence];
   return {
-    name: language === 'zh' ? `更新 ${fileNameOf(ref.path)}` : `Refresh ${fileNameOf(ref.path)}`,
+    name: standingRefreshJobName[language](fileNameOf(ref.path)),
     scheduleType: preset.scheduleType,
     schedule: preset.schedule,
     action: {
