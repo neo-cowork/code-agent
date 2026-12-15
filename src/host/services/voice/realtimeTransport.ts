@@ -491,7 +491,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       // required 只约束用户这一轮。工具结果后的二轮回复必须先恢复 auto，
       // 否则模型会被迫再调一次工具，形成调用环。
       updateSessionToolChoice('auto');
-      const output = await onToolCall({ callId, name, arguments: validation.arguments, origin })
+      const output = await onToolCall({ callId, name, arguments: validation.arguments, origin, ...(responseId ? { responseId } : {}) })
         .catch((err: unknown) => `工具执行失败：${err instanceof Error ? err.message : 'unknown'}`);
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({

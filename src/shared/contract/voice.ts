@@ -481,6 +481,7 @@ export interface VoiceTransport {
       name: string;
       arguments: string;
       origin: VoiceToolCallOrigin;
+      responseId?: string;
     }) => Promise<string>;
   }): Promise<VoiceTransportHandle>;
 }

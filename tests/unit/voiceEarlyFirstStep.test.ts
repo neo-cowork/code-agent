@@ -34,6 +34,8 @@ const harness = vi.hoisted(() => ({
   speakerVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
   speakerPostStopVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
   speakerTrackerEnabled: true,
+  customTracker: null as null | import('../../src/host/services/voice/speakerIdentity').SpeakerIdentityTracker,
+  pendingVoiceprintActivation: false,
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
   backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<PermissionAskResult>; getWorkingDirectory: () => string } }>(),
   lastOnEvent: null as null | ((event: VoiceEvent) => void),
@@ -272,19 +274,21 @@ vi.mock('../../src/host/services/voice/voiceprintService', async (importOriginal
       withholdContinuity: false,
       activate: () => undefined,
       initialState: () => ({
-        tracker: harness.speakerTrackerEnabled
+        tracker: harness.customTracker ?? (harness.speakerTrackerEnabled
           ? {
-              feedAudio: vi.fn(),
-              onSpeechStarted: vi.fn(),
+              feed: vi.fn(),
               onSpeechStopped: vi.fn(async (candidateId: string) => {
                 const next = harness.speakerPostStopVerdicts.get(candidateId);
                 if (next) harness.speakerVerdicts.set(candidateId, next);
               }),
               admitCandidate: vi.fn(),
               verdictFor: (candidateId: string) => harness.speakerVerdicts.get(candidateId) ?? 'match',
+              isOwnerRecognized: () => true,
+              collectOwnerSamples: () => [],
             }
-          : null,
-        ownerConfirmed: true,
+          : null),
+        embedder: null,
+        pendingActivation: harness.pendingVoiceprintActivation,
         heldContinuity: null,
       }),
     }),
@@ -409,6 +413,8 @@ vi.mock('../../src/host/task', () => ({
 
 await import('../../src/host/tools/toolExecutor');
 const { attachVoiceClient, endActiveVoiceSession } = await import('../../src/host/services/voice/voiceSessionService');
+const { createSpeakerIdentityTracker } = await import('../../src/host/services/voice/speakerIdentity');
+const { detectEarlyFirstStepRetraction } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
 const { dispatchVoiceIntent, noteVoiceSpeechStopped } = await import('../../src/host/services/voice/voiceAgentCoordinator');
 const { assertAllowedBoundedEarlyToolCall } = await import('../../src/host/services/voice/voiceEarlyFirstStepPolicy');
 const { voiceEarlyFirstStepJudgeReady } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
@@ -470,6 +476,8 @@ describe('Voice early first-step open (production path)', () => {
     harness.speakerVerdicts.clear();
     harness.speakerPostStopVerdicts.clear();
     harness.speakerTrackerEnabled = true;
+    harness.customTracker = null;
+    harness.pendingVoiceprintActivation = false;
     harness.backgroundRuns.clear();
     harness.startBackgroundTask.mockClear();
     harness.upstreamRespond.mockClear();
@@ -1256,5 +1264,222 @@ describe('Voice early first-step open (production path)', () => {
     await vi.advanceTimersByTimeAsync(120);
     await flushMicrotasks();
     expect(harness.toolCalls.length).toBe(opensBeforeStop);
+  });
+
+  it('verifies speaker pre-stop using the real SpeakerIdentityTracker with controlled audio/embeddings (no pre-seeded match) and fails closed while loading', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+
+    // 1) Fail-closed during voiceprint startup window (pendingActivation=true, tracker=null).
+    harness.speakerTrackerEnabled = false;
+    harness.pendingVoiceprintActivation = true;
+    const loadingCall = await startCall();
+    loadingCall.onEvent({ type: 'speech.started', candidateId: 'utt-loading' });
+    loadingCall.onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-loading' });
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(0);
+    const endLoading = endActiveVoiceSession();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await endLoading;
+
+    // 2) Real production createSpeakerIdentityTracker with enrolled owner embedding [1,0,0,0].
+    const ownerVec = new Float32Array([1, 0, 0, 0]);
+    const otherVec = new Float32Array([0, 1, 0, 0]);
+    let nextEmbedding: Float32Array = ownerVec;
+    const realTracker = createSpeakerIdentityTracker({
+      ownerEmbeddings: [ownerVec],
+      embed: async () => nextEmbedding,
+    });
+    harness.pendingVoiceprintActivation = false;
+    harness.customTracker = realTracker;
+    const { ws, onEvent } = await startCall();
+
+    const makePcmChunk = (ms: number) => {
+      const samples = Math.round((ms / 1_000) * 16_000);
+      const buf = Buffer.alloc(samples * 2);
+      for (let i = 0; i < samples; i++) buf.writeInt16LE(i % 2 === 0 ? 6000 : -6000, i * 2);
+      return buf;
+    };
+
+    // 2a) Insufficient audio (< 600ms) -> real tracker returns 'unknown' -> zero early opens.
+    onEvent({ type: 'speech.started', candidateId: 'utt-real-spk' });
+    vi.advanceTimersByTime(200);
+    ws.emit('message', makePcmChunk(200), true);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-real-spk', itemId: 'turn-real-spk' });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(realTracker.verdictFor('utt-real-spk')).toBe('unknown');
+    expect(harness.toolCalls).toHaveLength(0);
+
+    // 2b) Feed remaining audio (>= 600ms total) with owner embedding -> real pre-stop 'match' -> opens BEFORE speech.stopped!
+    vi.advanceTimersByTime(500);
+    ws.emit('message', makePcmChunk(600), true);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, I want to check figures', done: false, candidateId: 'utt-real-spk', itemId: 'turn-real-spk' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(realTracker.verdictFor('utt-real-spk')).toBe('match');
+    expect(harness.toolCalls).toHaveLength(1);
+    const stepStart = harness.toolCalls[0].startedAt;
+    const stepEnd = harness.toolCalls[0].endedAt;
+
+    vi.advanceTimersByTime(620);
+    const speechStoppedAt = Date.now();
+    expect(stepStart).toBeLessThan(speechStoppedAt);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-real-spk', durationMs: 1500 });
+    await flushMicrotasks();
+
+    const realSpans = firstActionSpans();
+    expect(realSpans).toHaveLength(1);
+    expect(Number(realSpans[0].attributes['voice_work.speech_to_first_action_ms'])).toBe(stepStart - speechStoppedAt);
+    expect(Number(realSpans[0].attributes['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+    if (process.env.VOICE_EARLY_TRACE === '1') {
+      process.stdout.write(`TRACE_REAL_TRACKER=${JSON.stringify({ workItemId: realSpans[0].attributes['voice_work.work_item_id'], turnId: 'turn-real-spk', stepStart, stepEnd, speechStoppedAt, telemetry: realSpans[0].attributes })}\n`);
+    }
+
+    // 2c) Wrong speaker embedding with >= 600ms audio -> real tracker returns 'mismatch' -> zero opens!
+    nextEmbedding = otherVec;
+    onEvent({ type: 'speech.started', candidateId: 'utt-real-wrong' });
+    vi.advanceTimersByTime(700);
+    ws.emit('message', makePcmChunk(700), true);
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-real-wrong' });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(realTracker.verdictFor('utt-real-wrong')).toBe('mismatch');
+    expect(harness.toolCalls).toHaveLength(1);
+  });
+
+  it('cancels pending approval when a substantive revision removes the target ("What time is it?") even with late approval', async () => {
+    harness.permissionBehavior = 'pending';
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-remove-target' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-remove-target' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(1);
+    const pendingResolvers = [...harness.pendingPermissionResolvers];
+    expect(pendingResolvers).toHaveLength(1);
+
+    // Target removed completely without any retraction cue words.
+    onEvent({ type: 'user.transcript', text: 'What time is it?', done: false, candidateId: 'utt-remove-target' });
+    await flushMicrotasks();
+
+    // Deliver a late approval to the superseded resolver -> MUST execute zero opens!
+    for (const resolve of pendingResolvers) {
+      resolve({ approved: true, approvalSource: 'user' });
+    }
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toEqual([]);
+  });
+
+  it('binds delayed delegate for A to responseId even after B finalizes, and preserves anchored non-retraction & follow-on work during pending approval', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
+    const { onEvent, onToolCall } = await startCall();
+
+    // Utterance A opens Calculator early, finalizes, and creates response resp-A.
+    onEvent({ type: 'speech.started', candidateId: 'utt-final-A' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-final-A', itemId: 'turn-final-A' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-final-A', durationMs: 300 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: true, candidateId: 'utt-final-A', itemId: 'turn-final-A' });
+    onEvent({ type: 'response.created', responseId: 'resp-final-A' });
+
+    // Utterance B starts AND FINALIZES with a different request BEFORE A's delayed delegate arrives!
+    onEvent({ type: 'speech.started', candidateId: 'utt-final-B' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-final-B', durationMs: 250 });
+    onEvent({ type: 'user.transcript', text: 'What is two plus two?', done: true, candidateId: 'utt-final-B', itemId: 'turn-final-B' });
+    onEvent({ type: 'response.created', responseId: 'resp-final-B' });
+
+    // A's delayed delegate arrives with responseId='resp-final-A' -> bound to utt-final-A (deduplicated!).
+    const delayedA = await onToolCall({
+      callId: 'call-final-A',
+      responseId: 'resp-final-A',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Open Calculator',
+        short_name: '打开计算',
+        lane_key: 'calc-final-a',
+        submission_key: 'sub-final-a',
+        prompt: 'Open Calculator',
+      }),
+      origin: 'function_call',
+    });
+    expect(delayedA).toContain('Calculator is already open.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+
+    // Retracted A2 followed by finalized B2: A2's delayed delegate stays blocked while B3 stays independent!
+    onEvent({ type: 'speech.started', candidateId: 'utt-ret-A2' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-ret-A2' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop', done: false, candidateId: 'utt-ret-A2' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-ret-A2', durationMs: 300 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator, actually, stop.', done: true, candidateId: 'utt-ret-A2' });
+    onEvent({ type: 'response.created', responseId: 'resp-ret-A2' });
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-fin-B2' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-fin-B2', durationMs: 250 });
+    onEvent({ type: 'user.transcript', text: 'Tell me the time', done: true, candidateId: 'utt-fin-B2' });
+    onEvent({ type: 'response.created', responseId: 'resp-fin-B2' });
+
+    const delayedRetractedA2 = await onToolCall({
+      callId: 'call-ret-A2',
+      responseId: 'resp-ret-A2',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Follow-on A2',
+        short_name: '后续任务',
+        lane_key: 'calc-a2',
+        submission_key: 'sub-a2',
+        prompt: 'Open Calculator and compute 18% tax',
+      }),
+      origin: 'function_call',
+    });
+    expect(delayedRetractedA2).toBe('I stopped there.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+
+    // Independent utterance B3 still opens Calculator cleanly.
+    onEvent({ type: 'speech.started', candidateId: 'utt-indep-B3' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-indep-B3' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(3);
+
+    // Anchored retraction checks: non-retraction continuations must NOT be classified as stop.
+    expect(detectEarlyFirstStepRetraction('打开计算器算了 18% 的税')).toBeNull();
+    expect(detectEarlyFirstStepRetraction('打开备忘录，不要打开别的')).toBeNull();
+    expect(detectEarlyFirstStepRetraction("Open Notes, don't open anything else")).toBeNull();
+
+    // Follow-on delegate arriving while early open is STILL pending approval is NOT dropped.
+    harness.permissionBehavior = 'pending';
+    onEvent({ type: 'speech.started', candidateId: 'utt-pend-followon' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-pend-followon' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-pend-followon', durationMs: 400 });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar and list tomorrow events', done: true, candidateId: 'utt-pend-followon' });
+    onEvent({ type: 'response.created', responseId: 'resp-pend-followon' });
+
+    await onToolCall({
+      callId: 'call-pend-followon',
+      responseId: 'resp-pend-followon',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'List events',
+        short_name: '查日程',
+        lane_key: 'cal-events',
+        submission_key: 'sub-cal-events',
+        prompt: 'Open Calendar and list tomorrow events',
+      }),
+      origin: 'function_call',
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
   });
 });

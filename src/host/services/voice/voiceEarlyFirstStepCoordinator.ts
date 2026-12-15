@@ -555,15 +555,14 @@ export function reconcileFinalDelegateWithEarlyStep(
     return { decision: 'proceed' };
   }
 
-  if (record.status === 'awaiting_approval') {
-    return {
-      decision: 'pending_approval',
-      speech: `Opening ${record.label} is still waiting for approval on screen and has not completed yet.`,
-    };
-  }
-
   const pureSameOpen = isPureSameOpenPrompt(record, input.prompt);
   if (pureSameOpen) {
+    if (record.status === 'awaiting_approval') {
+      return {
+        decision: 'pending_approval',
+        speech: `Opening ${record.label} is still waiting for approval on screen and has not completed yet.`,
+      };
+    }
     if (record.status === 'completed') {
       return {
         decision: 'deduplicated_completed',
@@ -576,6 +575,12 @@ export function reconcileFinalDelegateWithEarlyStep(
     };
   }
 
+  if (record.status === 'awaiting_approval') {
+    return {
+      decision: 'allow_with_context',
+      systemNote: `Early open for ${record.label} is still waiting for user approval and has NOT completed yet. Do not treat it as already open; continue with the user's remaining request once approved.`,
+    };
+  }
   if (record.status === 'completed') {
     return {
       decision: 'allow_with_context',
@@ -583,7 +588,7 @@ export function reconcileFinalDelegateWithEarlyStep(
     };
   }
   return {
-    decision: 'deduplicated_in_flight',
-    speech: `${record.label} is already opening.`,
+    decision: 'allow_with_context',
+    systemNote: `Early open for ${record.label} is currently in progress for this turn. Do not open it again if already visible; continue with the remaining request.`,
   };
 }

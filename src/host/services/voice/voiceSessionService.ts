@@ -424,7 +424,7 @@ async function connectAndBind(
   const clientRef = { current: client };
   let voiceToolsAvailable = VOICE_TOOL_DEFINITIONS.length > 0;
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
-  let latestUserFinal = ''; let latestFinalUtteranceId: string | undefined;
+  let latestUserFinal = ''; let latestFinalUtteranceId: string | undefined; const responseUtteranceIds = new Map<string, string>();
   /**
    * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
    *
@@ -567,9 +567,9 @@ async function connectAndBind(
         const assistantBuffer = event.type === 'assistant.transcript'
           ? transcriptBuf.assistantByResponse.get(event.responseId ?? 'legacy') ?? ''
           : '';
-        if (active?.id === id && event.type === 'response.created' && event.narrationId) {
-          recordNarrationResponse(narrationResponses, event.responseId, event.narrationId,
-            active.narration.inFlight?.narration);
+        if (active?.id === id && event.type === 'response.created') {
+          if (event.narrationId) recordNarrationResponse(narrationResponses, event.responseId, event.narrationId, active.narration.inFlight?.narration);
+          else if (latestFinalUtteranceId) { responseUtteranceIds.set(event.responseId, latestFinalUtteranceId); if (responseUtteranceIds.size > 32) { const oldest = responseUtteranceIds.keys().next().value; if (oldest) responseUtteranceIds.delete(oldest); } }
         }
         // R6：整条只有工具标签的助手字幕不上屏。流式期间按「累计到此刻」判，
         // 半截标签（`<end_c`）也压住；后面真接上正文就恢复下发，正文一个字不动。
@@ -771,7 +771,8 @@ async function connectAndBind(
           });
           return Promise.resolve('这句可能还没说完，尚未派发。请只向用户确认完整任务；确认后再调用派活工具。');
         }
-        return executeVoiceTool(call.name, call.arguments, call.origin, latestFinalUtteranceId);
+        const originUtteranceId = (call.responseId ? responseUtteranceIds.get(call.responseId) : undefined) ?? latestFinalUtteranceId;
+        return executeVoiceTool(call.name, call.arguments, call.origin, originUtteranceId);
       },
     });
   } catch (err) {
