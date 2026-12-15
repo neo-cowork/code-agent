@@ -8,8 +8,9 @@
 // 一个文件只挂一条常设指令。到点重写、留版本、失败回滚由 host 侧负责。
 // ============================================================================
 
+import type { ArtifactAction, DeliverablePublishInfo } from '@shared/contract/deliverable';
 import { formatDateTime } from '../utils/formatDateTime';
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertTriangle, CalendarClock } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { CreateCronJobDefinition } from '@shared/contract/cron';
@@ -58,10 +59,18 @@ export interface ArtifactStandingRefreshHandle {
   open: () => void;
 }
 
-export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, { filePath: string }>(({ filePath }, ref) => {
+interface Props {
+  filePath: string;
+  reloadNonce?: number;
+  onUpdated?: () => void;
+}
+
+export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, Props>(({ filePath, reloadNonce: externalReload, onUpdated }, ref) => {
   const { t, language } = useI18n();
   const pv = t.previewWorkspace.preview;
   const [standingRefresh, setStandingRefresh] = useState<StandingRefreshJobView | undefined>(undefined);
+  const [actions, setActions] = useState<ArtifactAction[]>([]);
+  const includeActions = !!onUpdated;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [instruction, setInstruction] = useState('');
   // undefined = 真实调度非预设且用户未另选（三个节奏按钮都不按，保存保留现调度）
@@ -75,11 +84,16 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
   useEffect(() => {
     let cancelled = false;
     setStandingRefresh(undefined);
-    void invokeWorkspace<{ standingRefresh?: StandingRefreshJobView }>('getPublishInfo', { filePath })
-      .then((info) => { if (!cancelled) setStandingRefresh(info?.standingRefresh); })
+    setActions([]);
+    void invokeWorkspace<DeliverablePublishInfo>('getPublishInfo', { filePath, ...(includeActions && { includeActions }) })
+      .then((info) => {
+        if (cancelled) return;
+        setStandingRefresh(info?.standingRefresh);
+        setActions(info?.artifactActions ?? []);
+      })
       .catch(() => { if (!cancelled) setStandingRefresh(undefined); });
     return () => { cancelled = true; };
-  }, [filePath, reloadNonce]);
+  }, [filePath, reloadNonce, externalReload, includeActions]);
 
   const openDialog = useCallback(() => {
     setInstruction(standingRefresh?.instruction ?? '');
@@ -102,7 +116,9 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
         { path: filePath, instruction: trimmed, cadence: cadence ?? parseCadence(standingRefresh?.cadence) },
         workingDirectoryOf(filePath),
       );
-      if (standingRefresh?.jobId) {
+      if (/\.html?$/i.test(filePath)) {
+        await cronClient.saveArtifactRefresh({ filePath, jobId: standingRefresh?.jobId, instruction: trimmed, cadence, language });
+      } else if (standingRefresh?.jobId) {
         // 未另选节奏（非预设调度）：不带 scheduleType/schedule，host 浅合并保留现调度
         const updated = await cronClient.updateJob(
           standingRefresh.jobId,
@@ -168,6 +184,17 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
         <span className={failure ? undefined : 'truncate'}>{failure ? failureChipLabel : chipLabel}</span>
       </button>
 
+      {onUpdated && (
+        <ArtifactButtons
+          filePath={filePath}
+          actions={actions}
+          onSettled={(refresh) => {
+            setReloadNonce((nonce) => nonce + 1);
+            if (refresh) onUpdated();
+          }}
+        />
+      )}
+
       <Modal
         isOpen={dialogOpen}
         onClose={() => setDialogOpen(false)}
@@ -228,3 +255,63 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
     </>
   );
 });
+
+function ArtifactButtons({ filePath, actions, onSettled }: {
+  filePath: string;
+  actions: ArtifactAction[];
+  onSettled: (refresh: boolean) => void;
+}) {
+  const { t, language } = useI18n();
+  const pv = t.previewWorkspace.preview;
+  const [selected, setSelected] = useState<ArtifactAction>();
+  const [running, setRunning] = useState<ArtifactAction>();
+  const [receipt, setReceipt] = useState<{ name: string; status: string }>();
+  const busy = useRef(false);
+  const label = (action: ArtifactAction) => action.kind === 'refresh' ? pv.artifactUpdate : pv.artifactRun;
+
+  const confirm = async () => {
+    if (!selected || busy.current) return;
+    busy.current = true;
+    setRunning(selected);
+    setSelected(undefined);
+    const { jobId, name, revision, kind, updatedAt } = selected;
+    try {
+      const info = await invokeWorkspace<DeliverablePublishInfo>('getPublishInfo', { filePath, includeActions: true });
+      const current = info.artifactActions?.some(action => action.kind === kind && action.jobId === jobId
+        && action.revision === revision && action.updatedAt === updatedAt && action.name === name);
+      const result = current ? await cronClient.triggerJob(jobId, { filePath, kind, revision, updatedAt }) : null;
+      if (result?.jobId !== jobId) {
+        setReceipt({ name, status: pv.artifactChanged });
+      } else if (result.status !== 'completed') {
+        setReceipt({ name, status: pv.artifactFailed });
+      } else if (kind === 'task') {
+        setReceipt({ name, status: `${pv.artifactCompleted} · ${formatDateTime(result.completedAt ?? result.scheduledAt, language)}` });
+      }
+    } catch {
+      setReceipt({ name, status: pv.artifactFailed });
+    } finally {
+      busy.current = false;
+      setRunning(undefined);
+      onSettled(kind === 'refresh');
+    }
+  };
+
+  return (
+    <>
+      {actions.map(action => (
+        <Button key={action.kind} size="sm" variant="secondary" disabled={!!running}
+          loading={running?.kind === action.kind} onClick={() => setSelected(action)}>
+          {label(action)}
+        </Button>
+      ))}
+      <Modal isOpen={!!selected} title={selected ? label(selected) : ''} onClose={() => setSelected(undefined)}
+        footer={<ModalFooter onCancel={() => setSelected(undefined)} onConfirm={() => void confirm()} confirmText={pv.artifactConfirm} />}>
+        <p className="break-words">{selected?.name}</p>
+      </Modal>
+      <Modal isOpen={!!receipt} title={receipt?.status ?? ''} onClose={() => setReceipt(undefined)}
+        footer={<Button onClick={() => setReceipt(undefined)}>{t.common.close}</Button>}>
+        <p role="status" className="break-words">{receipt?.name}</p>
+      </Modal>
+    </>
+  );
+}
