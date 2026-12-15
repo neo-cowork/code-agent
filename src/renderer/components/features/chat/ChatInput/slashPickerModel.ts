@@ -194,6 +194,7 @@ export function createCommandCandidate(input: {
 export function createPromptCandidate(
   command: PromptCommandCandidateInput,
   labels: SlashPickerLabels,
+  suffix: string,
 ): SlashPickerCandidate {
   const slashText = `/${command.name}`;
   const sourceLabel = command.source === 'mcp'
@@ -211,7 +212,7 @@ export function createPromptCandidate(
     command.description || (command.source === 'mcp'
       ? labels.mcpPromptFallback
       : labels.filePromptFallback)
-  ) + `（${sourceLabel} · ${hintLabel}）`;
+  ) + suffix.replace('{source}', () => sourceLabel).replace('{hint}', () => hintLabel);
 
   return {
     id: `prompt:${command.name}`,

@@ -2,13 +2,14 @@
 // Context Commands - /compact
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import type { CommandDefinition } from '../types';
 import { getCompactionCommandMessages } from '../../i18n/compactionCommand';
 
 export const compactCommand: CommandDefinition = {
   id: 'compact',
-  name: '压缩上下文',
-  description: '手动触发上下文压缩',
+  name: commandCopy.compact.zh.name,
+  description: commandCopy.compact.zh.description,
   category: 'context',
   surfaces: ['cli', 'gui'],
   handler: async (ctx, args) => {

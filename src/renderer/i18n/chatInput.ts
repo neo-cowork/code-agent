@@ -24,6 +24,7 @@ export const chatInputZh = {
   ...scheduleConfirmZh,
   ...neoContinuationZh,
   chatInput: {
+    promptSuffix: '（{source} · {hint}）',
     stepLimitContinue: '继续',
     viewPlan: '查看实现计划',
     processingFiles: '文件处理中…',
@@ -505,6 +506,7 @@ export const chatInputEn: typeof chatInputZh = {
   ...scheduleConfirmEn,
   ...neoContinuationEn,
   chatInput: {
+    promptSuffix: ' ({source} · {hint})',
     stepLimitContinue: 'Continue',
     viewPlan: 'View implementation plan',
     processingFiles: 'Processing files…',

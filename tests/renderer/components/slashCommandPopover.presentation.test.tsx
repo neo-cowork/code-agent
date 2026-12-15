@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { doctorCommand } from '../../../src/shared/commands/definitions/doctorCommands';
+import { pluginsCommand } from '../../../src/shared/commands/definitions/newCommands';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -42,7 +44,7 @@ const registryDefs = vi.hoisted(() => ({
     id: string;
     name: string;
     description: string;
-    handler: (...args: unknown[]) => unknown;
+    handler: import('../../../src/shared/commands/types').CommandDefinition['handler'];
   }>,
 }));
 const modeState = vi.hoisted(() => ({
@@ -110,6 +112,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SlashCommandPopover 候选行呈现', () => {
+  it.each([
+    ['en', doctorCommand, 'System diagnostics', 'Check the environment, database, network, MCP, hooks and version'],
+    ['en', pluginsCommand, 'Plugins', 'List and manage installed plugins and skills'],
+    ['zh', doctorCommand, '系统诊断', '运行健康检查（环境含 OS 沙箱 / 数据库 / 网络 / MCP / Hooks / 版本…）'],
+    ['zh', pluginsCommand, '插件', '列出并管理已安装扩展（插件 + 技能）'],
+  ] as const)('renders registry rows in %s for %s', (language, definition, name, description) => {
+    locale.language = language;
+    registryDefs.defs = [doctorCommand, pluginsCommand];
+    render(<SlashCommandPopover isOpen filter={definition.id} agents={[]} skillRecommendations={[]}
+      capabilityItems={[]} capabilitySuggestions={[]} onClose={vi.fn()} onSelect={vi.fn()} />);
+    const row = document.querySelector(`[data-slash-command-id="${definition.id}"]`);
+    expect(row?.textContent).toContain(name);
+    expect(row?.textContent).toContain(description);
+  });
+
   it.each([
     { language: 'zh' as const, labels: ['启动协作助手', '启动协作助手', '启动协作助手', '网页抓取', '外部工具', '外部工具', '管理后台任务', '操作'] },
     { language: 'en' as const, labels: ['Start helper', 'Start helper', 'Start helper', 'Web fetch', 'External tool', 'External tool', 'Manage background jobs', 'Action'] },
