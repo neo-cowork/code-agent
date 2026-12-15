@@ -99,7 +99,8 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { SlashCommandPopover, type SlashCommand } from '../../../src/renderer/components/features/chat/ChatInput/SlashCommandPopover';
-import { invokeDomain } from '../../../src/renderer/services/ipcService';
+import { BUILTIN_PROMPT_COMMANDS } from '../../../src/shared/commands/builtinPromptCommands';
+import { invokeDomain, unsafeInvoke } from '../../../src/renderer/services/ipcService';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -112,6 +113,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SlashCommandPopover 候选行呈现', () => {
+  it('translates shipped rows for / and /doc without changing personal descriptions', async () => {
+    locale.language = 'en';
+    const original = skillState.availableSkills;
+    skillState.availableSkills = [{ ...original[0], name: 'docker', description: '管理 Docker 容器和镜像' }];
+    vi.mocked(unsafeInvoke).mockResolvedValueOnce(BUILTIN_PROMPT_COMMANDS.map(command => ({
+      ...command, contentSearchText: command.template,
+    })));
+    const props = { isOpen: true, agents: [], skillRecommendations: [], capabilityItems: [],
+      capabilitySuggestions: [], onClose: vi.fn(), onSelect: vi.fn() };
+    try {
+      const { container, rerender } = render(<SlashCommandPopover {...props} filter="" />);
+      expect(container.textContent).toContain('Manage Docker containers and images');
+      rerender(<SlashCommandPopover {...props} filter="doc" />);
+      await waitFor(() => expect(container.textContent).toContain('Draft CLAUDE.md'));
+      expect(container.textContent).toContain('Draft project notes for review');
+      expect(container.textContent).not.toMatch(/\p{Script=Han}/u);
+      skillState.availableSkills = [{ ...original[0], source: 'user', name: 'docker', description: '我的容器' }];
+      rerender(<SlashCommandPopover {...props} filter="docker" />);
+      expect(container.textContent).toContain('我的容器');
+    } finally {
+      skillState.availableSkills = original;
+    }
+  });
+
   it.each([
     ['en', doctorCommand, 'System diagnostics', 'Check the environment, database, network, MCP, hooks and version'],
     ['en', pluginsCommand, 'Plugins', 'List and manage installed plugins and skills'],

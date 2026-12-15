@@ -92,7 +92,7 @@ describe('slash picker model', () => {
       description: 'Summarize current topic',
       source: 'file',
       hints: ['$ARGUMENTS'],
-    }, pickerZh, zh.chatInput.promptSuffix)).toMatchObject({
+    }, pickerZh, 'zh')).toMatchObject({
       id: 'prompt:summarize',
       kind: 'prompt',
       actionKind: 'prefill-prompt',
@@ -172,7 +172,7 @@ describe('slash picker model', () => {
       hints: ['$ARGUMENTS'],
       contentPreview: '请做安全审查...',
       contentSearchText: '请做安全审查，关注权限风险和回滚方案。',
-    }, pickerZh, zh.chatInput.promptSuffix);
+    }, pickerZh, 'zh');
 
     const [matched] = filterAndRankSlashCandidates([prompt], '权限风险');
     expect(matched).toMatchObject({
@@ -221,7 +221,7 @@ describe('slash picker model', () => {
 
     const prompt = createPromptCandidate(
       { name: 'sum', description: 'Summarize', source: 'file', hints: ['$ARGUMENTS'] },
-      pickerEn, en.chatInput.promptSuffix,
+      pickerEn, 'en',
     );
     expect(prompt.description).toMatch(/^Summarize \(.*\)$/);
     expect(prompt.effectLabel).toBe(pickerEn.prefillPromptWithArgs);

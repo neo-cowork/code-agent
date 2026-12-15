@@ -698,7 +698,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
     const fromPrompts: SlashCommand[] = promptCommands
       .filter((pc) => !takenIds.has(pc.name))
       .map((pc) => ({
-        ...createPromptCandidate(pc, sc.picker, t.chatInput.promptSuffix),
+        ...createPromptCandidate(pc, sc.picker, language),
         icon: <Terminal className="w-4 h-4" />,
         action: () => {},
       }));
@@ -709,6 +709,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       action: () => {},
     }));
     const fromSkills: SlashCommand[] = createSkillCandidates({
+      language,
       availableSkills,
       mountedSkills,
       selectedSkillIds,

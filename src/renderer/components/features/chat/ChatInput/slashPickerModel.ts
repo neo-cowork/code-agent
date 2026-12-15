@@ -1,3 +1,4 @@
+import { builtinPromptDescriptions, skillRowDescription } from '../../../../i18n/slashPickerDescriptions';
 import type { AgentListEntry } from '@shared/contract/agentRegistry';
 import type { ParsedSkill } from '@shared/contract/agentSkill';
 import type { SessionSkillMount } from '@shared/contract/skillRepository';
@@ -194,7 +195,7 @@ export function createCommandCandidate(input: {
 export function createPromptCandidate(
   command: PromptCommandCandidateInput,
   labels: SlashPickerLabels,
-  suffix: string,
+  language: Language,
 ): SlashPickerCandidate {
   const slashText = `/${command.name}`;
   const sourceLabel = command.source === 'mcp'
@@ -208,8 +209,11 @@ export function createPromptCandidate(
     ? `${labels.paramsPrefix}${command.hints.join(' ')}`
     : labels.noParams;
   const contentPreview = command.contentPreview?.trim();
+  const suffix = (language === 'en' ? en : zh).chatInput.promptSuffix;
+  const summary = language === 'en' && command.source === 'builtin'
+    ? builtinPromptDescriptions.get(command.name) : undefined;
   const description = (
-    command.description || (command.source === 'mcp'
+    summary || command.description || (command.source === 'mcp'
       ? labels.mcpPromptFallback
       : labels.filePromptFallback)
   ) + suffix.replace('{source}', () => sourceLabel).replace('{hint}', () => hintLabel);
@@ -234,6 +238,7 @@ export function createPromptCandidate(
     promptContentPreview: contentPreview,
     searchText: buildSearchText([
       command.name,
+      summary,
       command.description,
       command.source,
       command.scope,
@@ -292,6 +297,7 @@ export function deriveSkillLibraryId(skill: ParsedSkill): string {
 }
 
 export function createSkillCandidates(input: {
+  language?: Language;
   availableSkills: ParsedSkill[];
   mountedSkills: SessionSkillMount[];
   selectedSkillIds: string[];
@@ -306,6 +312,7 @@ export function createSkillCandidates(input: {
     if (skill.userInvocable === false) continue;
     const mounted = mountedByName.get(skill.name);
     const recommendation = recommendations.get(skill.name);
+    const description = skillRowDescription(skill, input.language ?? 'zh');
     const category = skill.metadata?.category || skill.source;
     const disabled = skill.enabled === false;
     byName.set(skill.name, {
@@ -315,7 +322,7 @@ export function createSkillCandidates(input: {
       actionKind: 'select-skill',
       label: `/${skill.name}`,
       sublabel: category,
-      description: skill.description || 'Skill',
+      description: description || 'Skill',
       skillDisabled: disabled,
       slashText: `/${skill.name}`,
       effectLabel: mounted
@@ -335,6 +342,7 @@ export function createSkillCandidates(input: {
         skill.name,
         recommendation?.displayName,
         recommendation?.reason,
+        description,
         skill.description,
         skill.source,
         `/${skill.name}`,
