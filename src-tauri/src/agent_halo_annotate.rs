@@ -129,12 +129,15 @@ pub(crate) fn begin_annotation(
     if blocked || lease.countdown_owns() {
         return Err("screen annotation unavailable");
     }
+    let replacing = mark.active.is_some();
     if !lease.try_annotation(|| effects.register_escape()) {
         return Err("screen annotation unavailable");
     }
     if let Err(err) = effects.show() {
         eprintln!("screen annotation show failed: {err}");
-        lease.release_annotation(|| effects.unregister_escape());
+        if !replacing {
+            lease.release_annotation(|| effects.unregister_escape());
+        }
         return Err("screen annotation unavailable");
     }
     mark.next_id = mark.next_id.saturating_add(1);
@@ -613,6 +616,24 @@ mod tests {
         ).expect_err("a late load must not draw");
         assert_eq!(late, "screen annotation unavailable");
         assert_eq!(draws, 0);
+    }
+
+    #[test]
+    fn failed_second_show_keeps_escape_for_the_live_mark() {
+        let mut lease = EscapeLease::default();
+        let mut mark = AnnotationMark::default();
+        let mut fx = rec(true, true);
+        let id = begin_annotation(&mut lease, &mut mark, false, &mut fx).unwrap();
+        fx.show_ok = false;
+        assert_eq!(
+            begin_annotation(&mut lease, &mut mark, false, &mut fx),
+            Err("screen annotation unavailable"),
+        );
+        assert_eq!(mark.active, Some(id));
+        assert_eq!(fx.unregisters, 0);
+        end_annotation(&mut lease, &mut mark, id, &mut fx);
+        assert_eq!(fx.unregisters, 1);
+        assert!(mark.active.is_none());
     }
 
     #[test]

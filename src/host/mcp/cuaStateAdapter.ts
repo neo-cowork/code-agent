@@ -1009,12 +1009,13 @@ export class CuaStateAdapter {
     root: ComputerUseRootRefV1,
     exceptStateId: string,
   ): void {
-    const states = this.statesByOwner.get(ownerKey(context));
-    if (!states) return;
     const key = rootKey(root);
-    for (const state of states.values()) {
-      if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
-        state.invalidReason = 'superseded';
+    for (const states of this.statesByOwner.values()) {
+      for (const state of states.values()) {
+        if (state.sessionId !== context.sessionId) continue;
+        if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
+          state.invalidReason = 'superseded';
+        }
       }
     }
   }

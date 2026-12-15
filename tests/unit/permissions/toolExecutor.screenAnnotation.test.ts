@@ -229,6 +229,26 @@ describe('point_on_screen through ToolExecutor', () => {
     );
   });
 
+  it('does not mark from an older run after the same session looks again', async () => {
+    const first = await observe();
+    driver.observations.push(snapshot('snap-run2', [control(3, 400)]));
+    const second = await adapter.execute({
+      operation: 'observe',
+      target: { pid: 42, windowId: 7 },
+    }, { ...observeContext, runId: 'run-2', toolCallId: 'observe-2' });
+    if (second.response.operation !== 'observe') throw new Error('expected observe');
+    const stale = await point(first.stateId, 3, 'Click here');
+    expect(stale.result).toMatchObject({
+      success: false,
+      error: 'The screen changed. Look at the window again before pointing.',
+    });
+    expect(stale.calls).toEqual([]);
+    const marked = await point(second.response.state.stateId, 3, 'Click here');
+    expect(marked.result.success).toBe(true);
+    expect(bridge.payloads.at(-1)).toMatchObject({ x: 400, y: 40, width: 88, height: 28 });
+    expect(marked.calls).toEqual(['list_windows']);
+  });
+
   it('refuses a missing frame, a stale generation, the wrong window, and a mark the shell did not draw', async () => {
     const state = await observe();
     const missing = await point(state.stateId, 2, 'Click here');
