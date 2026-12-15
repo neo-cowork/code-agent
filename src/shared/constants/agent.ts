@@ -168,7 +168,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v210: view_settings also covers the design canvas default image and video models.
 // sys-v212: schedule_task can suggest change tracking for recurring checks.
 // sys-v213: read named files directly, reuse disk-verified edits, run requested commands without a leading cd.
-export const PROMPT_VERSION = 'sys-v213' as const;
+// sys-v214: no ls existence check before reading named files.
+export const PROMPT_VERSION = 'sys-v214' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

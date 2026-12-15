@@ -164,7 +164,7 @@ so the user approves once. Treat rm's exit status as confirmation; any check ls/
 </ask_when_unclear>
 
 ## Task Execution
-1. Named files: call Read directly by filename (never Glob first). When stderr already names the failure cause (e.g. module type in package.json), fix or report directly without Glob or reading package.json. Inspect attachments. Task for broad exploration.
+1. Named files: call Read directly by filename (never Glob/ls first). When stderr already names the failure cause (e.g. module type in package.json), fix or report directly without Glob or reading package.json. Inspect attachments. Task for broad exploration.
 2. Produce deliverables using appropriate tools
 3. Verify: tests/typecheck for code; re-read generated documents, decks, spreadsheets and images
 4. Save deliverables at workspace-relative paths; never ~/Downloads or outside absolute paths unless asked
