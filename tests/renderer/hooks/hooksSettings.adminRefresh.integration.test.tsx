@@ -50,6 +50,9 @@ type Handler = (event: null, request: IPCRequest) => Promise<IPCResponse<{ enabl
 
 afterEach(() => {
   cleanup();
+  getAuthService().clearCurrentUser();
+  backend.ready = false;
+  backend.getSession.mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
