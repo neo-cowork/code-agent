@@ -107,4 +107,56 @@ describe('nightly F18 onboarding', () => {
     await expect(check(forcedAfter)).resolves.toBeUndefined();
     expect(env.page.reload).toHaveBeenCalledOnce();
   });
+
+  it('distinguishes an empty-content first-turn terminal agentError from missing reply and redacts secrets', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter + 6050 } }));
+    const syntheticBearer = ['sk', 'fixture', 'credential'].join('-');
+    const messages: Array<Record<string, unknown>> = [
+      { session_id: 'first', role: 'user', content: '你好，用一句话说说你能帮我做什么', metadata: null },
+      { session_id: 'first', role: 'assistant', content: '', metadata: '{broken' },
+      {
+        session_id: 'first',
+        role: 'assistant',
+        content: '',
+        metadata: JSON.stringify({
+          agentError: {
+            code: 'RUN_FAILED',
+            rawMessage: `first-byte timeout Authorization=Bearer ${syntheticBearer}`,
+            modelId: 'neohorse-1.5-flash-preview',
+            provider: 'custom',
+            category: 'network',
+          },
+        }),
+      },
+    ];
+    const note = vi.fn();
+    const env = {
+      server,
+      note,
+      sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+
+    let thrownMessage = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      thrownMessage = (err as Error).message;
+    }
+    expect(thrownMessage).toMatch(/首条消息终态报错.*RUN_FAILED/);
+    expect(thrownMessage).toContain('provider=custom');
+    expect(thrownMessage).toContain('model=neohorse-1.5-flash-preview');
+    expect(thrownMessage).toContain('category=network');
+    expect(thrownMessage).toContain('first-byte timeout');
+    expect(thrownMessage).not.toContain('完成引导后第一条消息没有收到回复');
+    expect(thrownMessage).not.toContain('credential');
+    expect(note).toHaveBeenCalledWith(`config.json onboarding.completedAt=${forcedAfter + 6050}, forcedAfter=${forcedAfter}`);
+    expect(note).toHaveBeenCalledWith('重开后引导未再出现');
+
+    // Without agentError and without assistant content, the original no-reply assertion still fires
+    messages.splice(2, 1);
+    await expect(f18.steps[3].run(env)).rejects.toThrow('完成引导后第一条消息没有收到回复');
+  });
 });
