@@ -299,7 +299,7 @@ describe('agent.ipc 会话档读写 + 广播（单一真源）', () => {
     }
   });
 
-  it('uses a manual return to Ask every time for later tasks', async () => {
+  it('uses a manual return to the default mode for later tasks', async () => {
     const original = await createTask();
     await pickMode(original.id, 'bypassPermissions', true);
     await pickMode(original.id, 'default');

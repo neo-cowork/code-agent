@@ -25,7 +25,7 @@ import { createVoiceCallRecorder, isVoiceCallRecordingEnabled } from './voiceCal
 import { runVoiceRecordingRetention } from './voiceRecordingRetention';
 import { getRealtimeVoiceProviderApiKey, resolveConfiguredRealtimeVoiceProfile } from './customRealtimeVoiceProviders';
 import { detectVoiceReceptionAmbiguity, resolveVoiceRouting } from './voiceRouting';
-import { beginVoiceDispatch, endVoiceDispatch, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
+import { beginVoiceDispatch, endVoiceDispatch, noteVoiceSpeechStopped, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
 import {
   composeVoiceInstructions,
   focusChanged,
@@ -541,6 +541,7 @@ async function connectAndBind(
           }
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
+          noteVoiceSpeechStopped();
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
           const candidate = candidateId ? active.interruption.candidates.get(candidateId) : undefined;
           // 声纹：按 speech_stopped 时刻从环形缓冲切这一段去算 embedding（异步，判定不等它）。

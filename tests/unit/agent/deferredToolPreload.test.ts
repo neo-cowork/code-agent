@@ -300,6 +300,7 @@ describe('deferred tool preload', () => {
     '换成深色模式', '字太小了', '把字号调大一点', '新建会话的快捷键改成 Option+J', '默认模型换成 kimi',
     '通话的时候说话慢一点', '看看你的设置', '改回去', '撤销刚才的', 'Switch to dark mode', 'What keyboard shortcuts do you have?',
     'The text is too small', 'undo that', '把权限模式改成完全访问', '帮我换一个 API Key',
+    '默认生图模型换成 CogView', '默认图片模型是哪个', 'Change the default video model',
   ])('设置相关的话带上设置工具，且前台白名单同样放行：%s', (content) => {
     const tools = ['view_settings', 'change_setting'];
     expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))

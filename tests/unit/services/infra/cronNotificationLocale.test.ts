@@ -86,8 +86,8 @@ describe('scheduled-task notifications follow ui.language', () => {
       success: '定时任务已完成',
       failure: '定时任务失败：运行失败',
       unknownFailure: '定时任务失败：运行失败',
-      consecutive: '连续失败 5 次已自动停用。最后错误：运行失败。可在「自动化中心 → 定时任务」重新启用。',
-      permanent: '因配置/鉴权类错误停用（重试无效）。错误：运行失败。修正配置后可在「自动化中心 → 定时任务」重新启用。',
+      consecutive: '连续失败 5 次已自动停用。最后错误：运行失败。可在「自动化 → 自动化任务」重新启用。',
+      permanent: '因配置/鉴权类错误停用（重试无效）。错误：运行失败。修正配置后可在「自动化 → 自动化任务」重新启用。',
     },
     {
       lang: 'en',
@@ -96,9 +96,9 @@ describe('scheduled-task notifications follow ui.language', () => {
       failure: 'Scheduled task failed: The run failed.',
       unknownFailure: 'Scheduled task failed: The run failed.',
       consecutive: 'The task was disabled after 5 consecutive failures. '
-        + 'Re-enable it under Automation Center → Scheduled tasks. Last error: The run failed.',
+        + 'Re-enable it under Automations → Automation tasks. Last error: The run failed.',
       permanent: 'The task was disabled because of a configuration or authentication error. '
-        + 'Fix the configuration, then re-enable it under Automation Center → Scheduled tasks. Error: The run failed.',
+        + 'Fix the configuration, then re-enable it under Automations → Automation tasks. Error: The run failed.',
     },
   ])('$lang bodies', ({ lang, duration, success, failure, unknownFailure, consecutive, permanent }) => {
     beforeEach(() => {
@@ -147,37 +147,37 @@ describe('scheduled-task notifications follow ui.language', () => {
       'identity_changed',
       'zh',
       '定时任务失败：项目文件夹“notes-proj”已被替换，请重新选择并确认。',
-      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”已被替换，请重新选择并确认。可在「自动化中心 → 定时任务」重新启用。',
+      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”已被替换，请重新选择并确认。可在「自动化 → 自动化任务」重新启用。',
     ],
     [
       'source_missing',
       'zh',
       '定时任务失败：找不到项目文件夹“notes-proj”。它可能已被移动或删除。',
-      '连续失败 5 次已自动停用。最后错误：找不到项目文件夹“notes-proj”。它可能已被移动或删除。可在「自动化中心 → 定时任务」重新启用。',
+      '连续失败 5 次已自动停用。最后错误：找不到项目文件夹“notes-proj”。它可能已被移动或删除。可在「自动化 → 自动化任务」重新启用。',
     ],
     [
       'not_trusted',
       'zh',
       '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
-      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。可在「自动化中心 → 定时任务」重新启用。',
+      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。可在「自动化 → 自动化任务」重新启用。',
     ],
     [
       'identity_changed',
       'en',
       'Scheduled task failed: Project folder “notes-proj” has been replaced. Re-select and confirm it.',
-      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Project folder “notes-proj” has been replaced. Re-select and confirm it.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: Project folder “notes-proj” has been replaced. Re-select and confirm it.',
     ],
     [
       'source_missing',
       'en',
       'Scheduled task failed: Cannot find project folder “notes-proj”. It may have been moved or deleted.',
-      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Cannot find project folder “notes-proj”. It may have been moved or deleted.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: Cannot find project folder “notes-proj”. It may have been moved or deleted.',
     ],
     [
       'not_trusted',
       'en',
       'Scheduled task failed: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
-      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
     ],
   ] as const)('project_trust (%s, %s): broadcasts trustKind/folderName and names the folder in host & disabled notices', (trustKind, lang, expectedSummary, expectedDisabled) => {
     delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
