@@ -4192,6 +4192,13 @@
     {
       "file": "src/renderer/components/features/cron/cronTemplates.ts",
       "symbol": "MORNING_TRIAGE_BASE_PROMPT",
+      "literal": "'在最终回复和运行摘要中都先保留已读发现。无论部分还是全部来源未连接，或已连接但本次读取失败，都要在两处对每个未读来源单独一行，逐一点名，以「未读取：<来源>」开头（邮件、日历、微信/IM），写明具体原因和下一步。'",
+      "status": "exempt",
+      "reason": "主线改写了同一段晨间分诊提示词，取代原有的一条，不是新增中文"
+    },
+    {
+      "file": "src/renderer/components/features/cron/cronTemplates.ts",
+      "symbol": "MORNING_TRIAGE_BASE_PROMPT",
       "literal": "'如果今早没有任何需要处理或值得知道的内容，直接明说「今早没有需要处理的」，不要硬凑条目，也不要产出空列表。'",
       "status": "todo"
     },
@@ -4199,12 +4206,6 @@
       "file": "src/renderer/components/features/cron/cronTemplates.ts",
       "symbol": "MORNING_TRIAGE_BASE_PROMPT",
       "literal": "'如果没有任何可用的邮箱/IM/日历连接，不要报错：在产出里说明缺少哪些连接、各自能补上什么信息，并建议我去设置里连接。'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/cron/cronTemplates.ts",
-      "symbol": "MORNING_TRIAGE_BASE_PROMPT",
-      "literal": "'已连接但本次读取失败的来源（邮件/IM/日历），要在产出里逐一点名为「未读取：<来源>」，读取失败绝不能被当成「今早没有需要处理的」上报。'",
       "status": "todo"
     },
     {
@@ -4218,6 +4219,13 @@
       "symbol": "MORNING_TRIAGE_BASE_PROMPT",
       "literal": "'请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。'",
       "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/cron/cronTemplates.ts",
+      "symbol": "MORNING_TRIAGE_BASE_PROMPT",
+      "literal": "'邮件或日历未连接时提示去「连接器」连接。个人聊天如有指定说明，原样用作微信/IM 那一行，每处只写一次。读取失败绝不能被当成「今早没有需要处理的」上报。'",
+      "status": "exempt",
+      "reason": "主线改写了同一段晨间分诊提示词，取代原有的一条，不是新增中文"
     },
     {
       "file": "src/renderer/components/features/cron/cronTemplates.ts",
@@ -15337,8 +15345,9 @@
     {
       "file": "src/shared/contract/planning.ts",
       "symbol": "reason",
-      "literal": "`：${task.blockedReason.trim()}`",
-      "status": "todo"
+      "literal": "`：${blockedReason}`",
+      "status": "exempt",
+      "reason": "只有全角冒号，同一行按界面语言另有英文分支"
     },
     {
       "file": "src/shared/contract/planning.ts",
@@ -19488,6 +19497,13 @@
     },
     {
       "file": "src/shared/utils/toolUserLabel.ts",
+      "symbol": "changesetting",
+      "literal": "'修改设置'",
+      "status": "exempt",
+      "reason": "中文标签表，英文界面用同文件的 TOOL_USER_LABELS_EN"
+    },
+    {
+      "file": "src/shared/utils/toolUserLabel.ts",
       "symbol": "chartgenerate",
       "literal": "'生成图表'",
       "status": "todo"
@@ -19641,6 +19657,13 @@
       "symbol": "imageanalyze",
       "literal": "'分析图片'",
       "status": "todo"
+    },
+    {
+      "file": "src/shared/utils/toolUserLabel.ts",
+      "symbol": "imagegenerate",
+      "literal": "'生成图片'",
+      "status": "exempt",
+      "reason": "中文标签表，英文界面用同文件的 TOOL_USER_LABELS_EN"
     },
     {
       "file": "src/shared/utils/toolUserLabel.ts",
@@ -19977,6 +20000,13 @@
       "symbol": "twitterfetch",
       "literal": "'读取 X 帖子'",
       "status": "todo"
+    },
+    {
+      "file": "src/shared/utils/toolUserLabel.ts",
+      "symbol": "viewsettings",
+      "literal": "'查看设置'",
+      "status": "exempt",
+      "reason": "中文标签表，英文界面用同文件的 TOOL_USER_LABELS_EN"
     },
     {
       "file": "src/shared/utils/toolUserLabel.ts",
