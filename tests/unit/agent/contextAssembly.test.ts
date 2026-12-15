@@ -560,6 +560,35 @@ beforeEach(() => {
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
+  it('keeps both dates together when enhancement crosses local midnight', async () => {
+    const env = await vi.importActual<typeof import('../../../src/host/agent/messageHandling/contextBuilder')>(
+      '../../../src/host/agent/messageHandling/contextBuilder',
+    );
+    const { formatTodayAnchor } = await import('../../../src/shared/todayAnchor');
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-15T15:59:50Z'));
+      const assembly = new ContextAssembly(buildRuntimeContext({ isSimpleTaskMode: false }) as never);
+      vi.mocked(buildEnhancedSystemPrompt).mockImplementationOnce(async prompt => {
+        vi.setSystemTime(new Date('2026-12-15T16:00:10Z'));
+        return prompt;
+      });
+      for (const [today, tomorrow] of [['2026-12-15', '2026-12-16'], ['2026-12-16', '2026-12-17']]) {
+        vi.mocked(getPromptForTask).mockImplementationOnce(() => formatTodayAnchor(new Date(), undefined, 'en').prompt);
+        vi.mocked(injectWorkingDirectoryContext).mockImplementationOnce(env.injectWorkingDirectoryContext);
+        const [system] = await assembly.buildModelMessages();
+        const prompt = String(system.content);
+        expect(prompt.match(/Today's date: [\d-]+/g)).toEqual([`Today's date: ${today}`, `Today's date: ${today}`]);
+        expect(prompt).toContain(`Tomorrow: ${tomorrow}`);
+      }
+    } finally {
+      env.resetEnvironmentBlockCache();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     ['foreground', 'Run commands and online checks through delegate_task. Reply with a plain handoff.'],
     ['role-wake', 'You are the morning patrol expert. Read the calendar and mail, then report.'],
