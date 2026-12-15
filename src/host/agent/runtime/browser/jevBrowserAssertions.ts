@@ -91,9 +91,66 @@ function quoteGovernedByFill(prefix: string): boolean {
   return lastMatchIndex(FILL_VERB_RE, prefix) >= 0 && !completionOwnsQuote(prefix, FILL_VERB_RE);
 }
 
+interface RequestedFieldSpan {
+  label: string;
+  value: string;
+  start: number;
+  end: number;
+}
+
+const FILL_ASSIGNMENT_RE = /(?<!\b(?:not|never)\s+)(?<!n't\s+)\bfill\s+(?:the\s+)?(?:["“]([^"”\n]{1,80})["”]|['‘]([^'’\n]{1,80})['’]|((?:(?!\s+(?:and|then)\s+|\.(?:\s|$))[^"”'‘’=,;\n]){1,80}?))(?:\s+(?:(?:text|input)\s+)?field\b)?(?:\s+with\s+(?:exactly(?::|\s)\s*)?|\s*=\s*)(?:["“]([^"”\n]{1,160})["”]|['‘]([^'’\n]{1,160})['’]|([^"”\n]{1,160}?)(?=[,;\n—]|\s+—|\.(?:\s|$)|\s+(?:and|then)\s+|$))/gi;
+
+const INTO_ASSIGNMENT_RE = /(?<!\b(?:not|never|press|hit)\s+)(?<!n't\s+)\b(?:type|enter)\s+(?:exactly(?::|\s)\s*)?(?:["“]([^"”\n]{1,160})["”]|['‘]([^'’\n]{1,160})['’]|(?!["“'‘])((?:(?!\s+(?:and|then)\s+|\.(?:\s|$))[^"”,;\n]){1,160}?))\s+into\s+(?:the\s+)?(?:["“]([^"”\n]{1,80})["”](?:\s+(?:(?:text|input)\s+)?field\b)?|['‘]([^'’\n]{1,80})['’](?:\s+(?:(?:text|input)\s+)?field\b)?|(?!["“'‘])((?:(?!\s+(?:and|then)\s+|\.(?:\s|$))[^"”,;\n—]){1,80}?)(?:\s+(?:(?:text|input)\s+)?field\b|(?=[,;\n—]|\s+—|\.(?:\s|$)|\s+(?:and|then)\s+|$)))/gi;
+
+const GENERIC_LABEL_RE = /^(?:their|its|any|other|another|matching|corresponding)\b|\b(?:form|fields|inputs)\b$/i;
+const GENERIC_VALUE_RE = /^(?:(?:those|these|each|every|any|anything|nothing)\b|(?:the|that)\s+values?$|values?$)/i;
+
+function extractRequestedFields(task: string): RequestedFieldSpan[] {
+  const spans: RequestedFieldSpan[] = [];
+  const push = (
+    rawLabel: string,
+    rawValue: string,
+    labelUnquoted: boolean,
+    valueUnquoted: boolean,
+    start: number,
+    end: number,
+  ) => {
+    const label = normalize(rawLabel.trim());
+    const value = rawValue.trim();
+    if (!label || !value) return;
+    if (labelUnquoted && GENERIC_LABEL_RE.test(label)) return;
+    if (valueUnquoted && GENERIC_VALUE_RE.test(value)) return;
+    spans.push({ label, value, start, end });
+  };
+  for (const match of task.matchAll(FILL_ASSIGNMENT_RE)) {
+    const start = match.index ?? 0;
+    push(
+      match[1] ?? match[2] ?? match[3] ?? '',
+      match[4] ?? match[5] ?? match[6] ?? '',
+      match[3] !== undefined,
+      match[6] !== undefined,
+      start,
+      start + match[0].length,
+    );
+  }
+  for (const match of task.matchAll(INTO_ASSIGNMENT_RE)) {
+    const start = match.index ?? 0;
+    push(
+      match[4] ?? match[5] ?? match[6] ?? '',
+      match[1] ?? match[2] ?? match[3] ?? '',
+      match[6] !== undefined,
+      match[3] !== undefined,
+      start,
+      start + match[0].length,
+    );
+  }
+  return spans.sort((left, right) => left.start - right.start);
+}
+
 /** Quoted strings the user asked to type, even when they also appear after 直到. */
 export function quotedFillNeedles(task: string): Set<string> {
   const needles = new Set<string>();
+  for (const span of extractRequestedFields(task)) needles.add(normalize(span.value));
   QUOTE_RE.lastIndex = 0;
   let quoted: RegExpExecArray | null = QUOTE_RE.exec(task);
   while (quoted) {
@@ -241,12 +298,17 @@ export function extractJevAssertions(
     add('url_includes', needle, precondition);
   }
 
+  const requestedSpans = extractRequestedFields(task);
   QUOTE_RE.lastIndex = 0;
   let quoted: RegExpExecArray | null = QUOTE_RE.exec(task);
   while (quoted) {
     const fragment = quoted[1] || quoted[2] || quoted[3] || quoted[4] || '';
-    const prefix = task.slice(Math.max(0, quoted.index - 20), quoted.index);
-    if (/title|标题/i.test(prefix)) add('title_includes', fragment);
+    const quoteStart = quoted.index;
+    const quoteEnd = quoteStart + quoted[0].length;
+    const prefix = task.slice(Math.max(0, quoteStart - 20), quoteStart);
+    const inRequested = requestedSpans.some(span => quoteStart >= span.start && quoteEnd <= span.end);
+    if (inRequested) add('element_text_includes', fragment, true);
+    else if (/title|标题/i.test(prefix)) add('title_includes', fragment);
     else add('element_text_includes', fragment, quotedActionPrecondition(prefix));
     quoted = QUOTE_RE.exec(task);
   }
@@ -325,12 +387,9 @@ export class JevFormReadbacks {
     this.required = /\b(?:submit|register|sign up)\b|\bcomplete (?:the |this )?(?:[\w-]+ ){0,3}(?:registration|form)\b|提交|报名|注册/i.test(intent)
       || (/\b(?:fill|type|enter|input)\b|填|输入/i.test(intent)
         && /\b(?:form|registration|click|next)\b|表单|点击|下一步/i.test(intent));
-    // Explicit "fill <label> with <value>" instructions also catch a skipped step
-    // or a wrong value faithfully echoed by both the input and the receipt.
-    const assignments = /\bfill\s+(?:the\s+)?["“]?([^"”=,;\n]{1,80}?)["”]?(?:\s+field)?(?:\s+with\s+|\s*=\s*)["“]?(.{1,160}?)(?=["”,;\n]|\.(?:\s|$)|\s+(?:and|then)\s+|$)/gi;
-    this.requested = Array.from(task.matchAll(assignments), match => ({
-      label: normalize(match[1].trim()), value: match[2].trim(),
-    }));
+    // Explicit "fill <label> with <value>" and "type/enter <value> into <label>"
+    // instructions catch a skipped step or a wrong value echoed by input and receipt.
+    this.requested = extractRequestedFields(task).map(({ label, value }) => ({ label, value }));
   }
 
   readBack(field: JevCandidate, typed: string, values: Record<string, string>, assertions: JevPageAssertion[]) {

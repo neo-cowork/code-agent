@@ -19,8 +19,14 @@ const pageChecks = [
   { kind: 'url_not_includes', needle: 'login' },
 ];
 const invalidChecks = [{ type: 'text_visible', text: phrase }];
+const typeIntoTask = 'On the currently open Workshop Registration page (do not navigate away), complete this multi-step form in order, submitting each step exactly once: 1) On the first step, type "Alex Chen" into the "Attendee name" field, then click the "Next" button once. 2) On the next step, type "alex.chen@example.test" into the "Email address" field, then click the "Next" button once. 3) On the next step, type "Design Systems" into the "Workshop preference" field, then click the "Complete registration" button once. 4) Confirm the page now shows the text "Registration complete". Only type those three values into their matching fields; if a label is not an exact match, use the closest corresponding input on the current step. Do not double-click any button.';
+const enterUnquotedTask = 'Complete the form: Step 1: enter Alex Chen into Attendee name and click Next. Step 2: enter alex.chen@example.test into the Email address field, then click Next. Step 3: enter Design Systems into Workshop preference field and click Complete registration. Stop when "Registration complete" is shown.';
+const b2PageChecks = [
+  { kind: 'element_text_includes', needle: phrase },
+  { kind: 'title_includes', needle: 'Workshop Registration' },
+];
 
-async function register(fault = '', checks?: Record<string, string>[]) {
+async function register(fault = '', checks?: Record<string, string>[], goalTask = pageTask) {
   const pages = fields.map(([label], index) => {
     const input = { ...button('tref_entry', label), tag: 'input', text: '', ariaLabel: null };
     const page = snapshot('Workshop Registration', [
@@ -64,7 +70,7 @@ async function register(fault = '', checks?: Record<string, string>[]) {
     ? answers({ operation: 'type', target: 'tref_entry' })
     : answers());
   const ctx = { ...context(), logger };
-  const result = await runLoop(host, model, checks ? { task: pageTask, assertions: checks } : { task, assertions }, ctx, {
+  const result = await runLoop(host, model, checks ? { task: goalTask, assertions: checks } : { task, assertions }, ctx, {
     quickType: async () => fault === 'wrong type' && host.types.length === 1 ? 'incorrect@example.test' : fields[host.types.length][1],
   });
   expect(wait).toHaveBeenCalledTimes(1);
@@ -125,6 +131,21 @@ describe('Browser goal registration on one URL', () => {
 
     it('confirms the complete three-step run', async () => {
       expect((await register('', checks)).result.status).toBe('done_verified');
+    });
+  });
+
+  describe.each([
+    { label: 'r2-retry B2 type-into with page-only title/text overrides', checks: b2PageChecks, goalTask: typeIntoTask },
+    { label: 'r2-retry B2 type-into with all overrides rejected', checks: invalidChecks, goalTask: typeIntoTask },
+    { label: 'unquoted enter-into with page-only title/text overrides', checks: b2PageChecks, goalTask: enterUnquotedTask },
+  ])('$label', ({ checks, goalTask }) => {
+    it.each(['wrong type', 'skipped', 'echo'])('fails closed on %s even when completion page echoes it', async fault => {
+      const { result } = await register(fault, checks, goalTask);
+      expect(result.status).toBe('fallback');
+    });
+
+    it('confirms done_verified when all three requested values match', async () => {
+      expect((await register('', checks, goalTask)).result.status).toBe('done_verified');
     });
   });
 
