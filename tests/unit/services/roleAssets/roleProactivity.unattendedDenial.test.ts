@@ -159,11 +159,11 @@ describe('wakeRole after unattended approval denial (N-FIX-FIX-ROLE-WAKE-MEMORYW
     primeSession(sessionId, '审批超时，未能写入外部摘要文件。<decision>report</decision>');
     mockOrchestrator.sendMessage.mockImplementation(async () => {
       noteUnattendedApprovalDenial(sessionId, {
-        requestId: 'req-write-1',
+        approvalId: 'req-write-1',
         tool: 'Write',
-        reason: 'write outside workspace',
+        argsPreview: '/tmp/outside-workspace/summary.md',
+        requestedAt: Date.now() - 1_800_000,
         code: UNATTENDED_APPROVAL_TIMEOUT,
-        waitedMs: 1_800_000,
       });
     });
 
@@ -189,11 +189,11 @@ describe('wakeRole after unattended approval denial (N-FIX-FIX-ROLE-WAKE-MEMORYW
     );
     mockOrchestrator.sendMessage.mockImplementation(async () => {
       noteUnattendedApprovalDenial(sessionId, {
-        requestId: 'req-write-2',
+        approvalId: 'req-write-2',
         tool: 'Write',
-        reason: 'write outside workspace',
+        argsPreview: '/tmp/outside-workspace/summary.md',
+        requestedAt: Date.now() - 1_800_000,
         code: UNATTENDED_APPROVAL_TIMEOUT,
-        waitedMs: 1_800_000,
       });
     });
 
