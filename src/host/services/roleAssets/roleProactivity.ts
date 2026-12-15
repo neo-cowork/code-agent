@@ -34,6 +34,7 @@ import { correctDecisionForUnreadableSources, lastWakeDateFromHistory, resolveWa
 import {
   abortedWakeGoal,
   observeGoalPauseFromEvents,
+  runWakeWithDenialCheck,
   withGoalPauseAbort,
   withWakeRunTimeout,
   type GoalPauseObservation,
@@ -374,44 +375,46 @@ export async function wakeRole(
     const wakeTimeoutMs = options?.wakeTimeoutMs ?? ROLE_PROACTIVITY.WAKE_TIMEOUT_MS;
     assertUnattendedBudgetAvailable();
 
-    if (orchestrator) {
-      if (workspacePath) {
-        tm.setWorkingDirectory(session.id, workspacePath);
-      }
-      // 醒来是无人值守运行：与 cron agent 同口径走 async_agent，预算记到无人值守池而非前台池。
-      orchestrator.setExecutionTopology('async_agent');
-      const wakeTools = await resolveWakeRunToolScope(roleId);
-      try {
-        await withWakeRunTimeout(() => orchestrator.sendMessage(wakePrompt, undefined, {
-          mode: 'normal',
-          inputSource: 'automation',
-          systemInstructions: [UNATTENDED_TRUST_NOTICE],
-          disableAutoAgent: true,
-          agentOverrideId: roleId,
-          turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
-          maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
-          ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
-          ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
-        }), {
-          roleId,
+    const advanceSuppressed = await runWakeWithDenialCheck(session.id, { roleId, trigger }, async () => {
+      if (orchestrator) {
+        if (workspacePath) {
+          tm.setWorkingDirectory(session.id, workspacePath);
+        }
+        // 醒来是无人值守运行：与 cron agent 同口径走 async_agent，预算记到无人值守池而非前台池。
+        orchestrator.setExecutionTopology('async_agent');
+        const wakeTools = await resolveWakeRunToolScope(roleId);
+        try {
+          await withWakeRunTimeout(() => orchestrator.sendMessage(wakePrompt, undefined, {
+            mode: 'normal',
+            inputSource: 'automation',
+            systemInstructions: [UNATTENDED_TRUST_NOTICE],
+            disableAutoAgent: true,
+            agentOverrideId: roleId,
+            turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
+            maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
+            ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
+            ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
+          }), {
+            roleId,
+            sessionId: session.id,
+            phase: 'wake-run', timeoutMs: wakeTimeoutMs,
+            cancel: () => orchestrator.cancel(),
+            settled: () => tm.whenAgentEventsSettled(session.id),
+          });
+        } finally {
+          tm.cleanup(session.id);
+        }
+      } else {
+        await runWakeViaCliLoop({
           sessionId: session.id,
-          phase: 'wake-run', timeoutMs: wakeTimeoutMs,
-          cancel: () => orchestrator.cancel(),
-          settled: () => tm.whenAgentEventsSettled(session.id),
+          roleId,
+          wakePrompt,
+          contextBlock: instantiation.contextBlock,
+          workspacePath,
+          timeoutMs: wakeTimeoutMs,
         });
-      } finally {
-        tm.cleanup(session.id);
       }
-    } else {
-      await runWakeViaCliLoop({
-        sessionId: session.id,
-        roleId,
-        wakePrompt,
-        contextBlock: instantiation.contextBlock,
-        workspacePath,
-        timeoutMs: wakeTimeoutMs,
-      });
-    }
+    });
 
     // ---- 步骤 6：读最终产出，解析四选一决策 ----
     // 两条路径都把消息持久化进会话（orchestrator / CLI），统一从会话读最后一条 assistant 消息。
@@ -420,7 +423,7 @@ export async function wakeRole(
     const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
 
     const parsedDecision = parseWakeDecision(finalOutput);
-    const inferredAdvanceProposal = parsedDecision === 'advance'
+    const inferredAdvanceProposal = parsedDecision === 'advance' || advanceSuppressed
       ? null
       : inferAdvanceGoalProposalFromWake(finalOutput, instantiation.contextBlock);
     let decision = inferredAdvanceProposal ? 'advance' : parsedDecision;
@@ -449,7 +452,7 @@ export async function wakeRole(
     // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
     // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
     let advanceGoal: Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'> = { advanceGoalStatus: undefined };
-    if (decision === 'advance' && !excluded) {
+    if (decision === 'advance' && !excluded && !advanceSuppressed) {
       const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
       if (proposal) {
         logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
