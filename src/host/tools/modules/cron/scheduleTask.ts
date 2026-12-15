@@ -26,10 +26,16 @@ export const scheduleTaskModule: ToolModule<Record<string, unknown>, string> = {
         return { ok: false, code: 'INVALID_ARGS', error: 'description must include the user’s request: when to run and what to do.' };
       }
       if (ctx.abortSignal.aborted) return { ok: false, code: 'ABORTED', error: 'Draft request cancelled.' };
-      const { request, result, cancel, replacedShownCard } = registerScheduleDraftRequest(ctx.sessionId, args.description, ctx.abortSignal);
+      const { request, result, cancel, replacedShownCard } = registerScheduleDraftRequest(
+        ctx.sessionId, args.description, ctx.abortSignal,
+        typeof args.trackChanges === 'boolean' ? args.trackChanges : undefined,
+      );
       try {
-        const { sessionId, requestId, description } = request;
-        ctx.emit({ type: 'schedule_draft_requested', data: { sessionId, requestId, description } });
+        const { sessionId, requestId, description, trackChanges } = request;
+        ctx.emit({
+          type: 'schedule_draft_requested',
+          data: { sessionId, requestId, description, ...(trackChanges !== undefined && { trackChanges }) },
+        });
       } catch (error) {
         cancel();
         throw error;

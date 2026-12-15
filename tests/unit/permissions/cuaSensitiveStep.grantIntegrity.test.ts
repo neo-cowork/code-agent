@@ -1,3 +1,4 @@
+import { passwordCases, runPasswordCase } from './passwordHandbackMatrix';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -167,4 +168,8 @@ describe('standing app grant integrity during a parked password hand-back', () =
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it.each(passwordCases)('password fingerprint and ledger $state $name', async testCase => {
+  await runPasswordCase(testCase);
 });

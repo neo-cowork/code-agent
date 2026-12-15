@@ -76,6 +76,8 @@ const MATRIX: ModelCapabilityMatrix = {
       //   https://developers.openai.com/api/docs/models/gpt-6.1-sol
       'gpt-6-sol': { protocol: 'responses' },
       'gpt-6.1-sol': { protocol: 'responses' },
+      'gpt-6.2-sol': { protocol: 'responses' },
+      'gpt-6.3-astra': { protocol: 'responses' },
     },
   },
   openrouter: {
