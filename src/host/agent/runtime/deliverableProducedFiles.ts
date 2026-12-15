@@ -182,24 +182,51 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
   return false;
 }
 
+// Select the destination before inspecting tool results. In particular, a
+// successful write to the input of "convert a.csv to b.csv" proves nothing.
+function outputNames(text: string, format: string): string[] {
+  const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+  const names = new RegExp(String.raw`(?:^|[\s"'「：(（、，,\x60]|生成|写入|保存为|文件名为|转成|导出)([^\s"'「」()（），、,\x60]+\.(?:${extensions[format] ?? format}))(?=$|[\s"'」,，。:：(（)）、\x60]|\.(?:\s|$))`, 'gi');
+  const targets: string[] = [];
+  let previousEnd = -1;
+  for (const match of text.matchAll(names)) {
+    const prefix = text.slice(0, match.index + match[0].length - match[1].length).replace(/[\s"'「：:\x60]+$/, '');
+    const continuation = previousEnd >= 0 && /^[\s,，、]*(?:and|和|及)?[\s,，、]*$/i.test(text.slice(previousEnd, match.index));
+    if (/^\s*(?:转成|转换为|导出为|\b(?:to|into)\b)/i.test(text.slice(match.index + match[0].length))) continue;
+    if (!continuation) {
+      if (/(?:\b(?:from|read|using|input|source|convert|turn)|读取|把|输入|来源|使用|用)$/i.test(prefix)) continue;
+      const clause = prefix.split(/[。！？;；\n]/).pop() ?? '';
+      if (!/(?:文件名|命名为|转成|转换为|创建|生成|写入|导出|保存|存为|输出|\b(?:write|produce|create|make|generate|save|export|named|output|destination|into|to|as)\b)/i.test(clause)) continue;
+    }
+    targets.push(match[1]);
+    previousEnd = match.index + match[0].length;
+  }
+  return [...new Set(targets)];
+}
+
 // Only successful producer paths count here. A reply link, a matching basename in
 // another directory, or the broad none-produced signal alone cannot close a task.
-export function verifyRequestedWrite(
-  request: string, format: string, root: string, since: number, paths: string[],
-): { path: string; sizeBytes: number } | undefined {
-  if (!since) return;
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
-  const names = new RegExp(String.raw`(?:^|[\s"'「：(（\x60])([^\s"'「」\x60]+\.(?:${extension}))(?=$|[\s"'」,，。:：)）\x60]|\.(?:\s|$))`, 'gi');
+export function verifyRequestedWrites(
+  request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
+): { path: string; sizeBytes: number }[] {
+  if (!since) return [];
+  const explicit = outputNames(request, format);
+  const targets = explicit.length || !plan ? explicit : outputNames(plan, format);
   const written = new Set(paths.map((path) => resolve(root, path).normalize('NFC')));
-  for (const match of request.matchAll(names)) {
-    const path = resolve(root, match[1]).normalize('NFC');
-    if (!written.has(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+  const verified: { path: string; sizeBytes: number }[] = [];
+  for (const target of targets) {
+    // A plan may supply an omitted name, but cannot promote a source in the request.
+    if (!explicit.length && request.includes(target)) return [];
+    const path = resolve(root, target).normalize('NFC');
+    if (!written.has(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') return [];
     try {
-      if (!realpathSync(path).startsWith(realpathSync(root) + sep)) continue;
+      if (!realpathSync(path).startsWith(realpathSync(root) + sep)) return [];
       const info = statSync(path);
-      if (info.isFile() && info.size > 0 && info.mtimeMs >= since) return { path, sizeBytes: info.size };
+      if (!info.isFile() || !info.size || info.mtimeMs < since) return [];
+      verified.push({ path, sizeBytes: info.size });
     } catch {
-      // A deleted or inaccessible file is no longer deliverable.
+      return [];
     }
   }
+  return verified;
 }

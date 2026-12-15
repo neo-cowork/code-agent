@@ -4,7 +4,7 @@
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
 import { basename, resolve } from 'node:path';
 import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
-import { delegatedOriginalUserRequest } from '../services/commandCenter/delegationGuidance';
+import { delegatedOriginalUserRequest, delegatedPlanText } from '../services/commandCenter/delegationGuidance';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
@@ -49,27 +49,26 @@ export function resolveBackgroundRunCompletion(
     locale: resolveSessionTaskResultLocale(),
   });
   const prompt = messages.findLast((message) => message.role === 'user')?.content;
+  const plan = prompt && delegatedPlanText(prompt);
   const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
-    && workingDirectory && prompt
+    && workingDirectory && prompt && plan
     ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
-      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? prompt,
+      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan,
     }).requestedWrite
     : undefined;
-  if (requestedWrite && workingDirectory) {
-    const original = artifacts.find((item) => item.path && resolve(workingDirectory, item.path) === requestedWrite.path);
-    // Only project the verified output when it is the sole basis for completion.
-    artifacts.splice(0, artifacts.length, {
-      kind: inferArtifactKind(requestedWrite.path), role: 'deliverable', mimeType: inferMimeType(requestedWrite.path),
-      ...original, path: requestedWrite.path, label: basename(requestedWrite.path),
-      sizeBytes: requestedWrite.sizeBytes,
-    });
-  }
+  const outputs = requestedWrite && workingDirectory ? requestedWrite.files.map(({ path, sizeBytes }) => {
+    const original = artifacts.find((item) => item.path && resolve(workingDirectory, item.path) === path);
+    return {
+      kind: inferArtifactKind(path), role: 'deliverable', mimeType: inferMimeType(path),
+      ...original, path, label: basename(path), sizeBytes,
+    };
+  }) : artifacts;
   return {
     type: terminal.type,
     data: {
       ...terminal.data,
       ...(requestedWrite ? { requestedWrite } : {}),
-      ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
+      ...(terminal.type !== 'task_cancelled' && outputs.length ? { artifacts: outputs } : {}),
     },
   };
 }

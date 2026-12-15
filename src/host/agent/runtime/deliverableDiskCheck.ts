@@ -25,7 +25,7 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun, namedRequestedFileWrittenThisTurn, verifyRequestedWrite } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -99,7 +99,7 @@ export interface DeliverableDiskCheckResult {
   /** 落盘核对通过的存在性证据（kind:'file'，小文件带 digest 记 read，超大文件记 candidate） */
   evidenceRefs: EvidenceRef[];
   missing: DeliverableMissing[];
-  requestedWrite?: { outcome: 'written_this_run'; path: string; sizeBytes: number };
+  requestedWrite?: { outcome: 'written_this_run'; files: { path: string; sizeBytes: number }[] };
 }
 
 /** NFC 归一化后的路径分段比对：macOS 盘上可能是 NFD，声称串一般是 NFC。 */
@@ -438,7 +438,7 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
 }
 
 function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
-  if (userRequestExemptsPlaceholderScan(messages)) return undefined;
+  if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
   if (isConversationalReadRequest(text)) return undefined;
@@ -449,7 +449,8 @@ function requestedDeliverableFormat(messages: readonly Message[], delegatedReque
     if (verb) verbIndexes.push(verb.index);
   }
   if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(text, verbIndexes);
+  return closestRequestedFileFormat(text, verbIndexes)
+    ?? (delegatedRequest && /\.htm\b/i.test(text) ? 'html' : undefined);
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {
@@ -933,10 +934,12 @@ export function appendRequestedNoneProduced(
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
     finalText?: string;
     delegatedRequest?: string;
+    delegatedPlan?: string;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
-  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest);
+  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
+    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
@@ -964,9 +967,9 @@ export function appendRequestedNoneProduced(
     });
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
-    const written = verifyRequestedWrite(input.delegatedRequest, requestedFormat, input.workingDirectory,
+    const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
       lastUserTimestamp(input.messages), runTouchedPathValues(input.messages, undefined, [], true));
-    if (written) return { ...check, requestedWrite: { outcome, ...written } };
+    if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };

@@ -10,7 +10,7 @@
 // 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
 // ============================================================================
 
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -123,6 +123,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
@@ -582,12 +583,76 @@ describe('a thrown error text that carries the marker, on the foreground and the
 });
 
 describe('delegated empty final file receipt', () => {
-  it.each(['written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+  const cameraRequest = '用 camera-front.jpg、camera-back.jpg、camera-top.jpg 按这个顺序当图1、图2、图3，合成一张相机商品展示图：图1的正面放中间最大，图2的背面放左边、图3的顶面放右边，都小一些，浅灰色摄影棚背景，光线统一，机身细节和文字保持原样。出图只提交一条描述，总共只要 1 张，花费不超过 0.5 元。';
+  const cameraPlan = [
+    '在工作目录下有三张相机照片：', '- camera-front.jpg（相机正面）', '- camera-back.jpg（相机背面）', '- camera-top.jpg（相机顶面）',
+    '目标：合成 1 张相机商品展示图，输出到该工作目录，文件名 camera-product-showcase.png（PNG 或 JPG 均可，必须 >1KB 且格式正确）。',
+    '图1 = camera-front.jpg 的正面，放在画面正中间。只生成 1 张。',
+  ].join('\n');
+
+  it.each(['plan', 'wrapped', 'input only', 'unrelated image'])('camera %s', async (scenario) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
+    const timestamp = Date.now() - 100;
+    const name = 'camera-product-showcase.png';
+    const target = scenario === 'input only' ? 'camera-front.jpg' : scenario === 'unrelated image' ? 'draft.png' : name;
+    const path = join(host.workspace, target);
+    copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
+    const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(cameraPlan, cameraRequest);
+    host.toolMessages = [
+      { id: 'request', role: 'user', content, timestamp },
+      { id: 'call', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'image', name: 'image_generate', arguments: { output_path: target } }] },
+      { id: 'result', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'image', success: true, metadata: {
+          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: target, path, mimeType: 'image/png' },
+        },
+      }] },
+    ];
+    const delivered = target === name;
+    const projection = await project('', delivered ? 'completed' : 'failed', delivered);
+    expect(host.final).toMatchObject({ role: 'assistant', content: '' });
+    if (!delivered) {
+      expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
+      expect(projection.stored.outputRefs).toEqual([]);
+      return;
+    }
+    expect(projection.event).toMatchObject({ type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } } });
+    expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
+    expect(projection.headline).toContain('已完成');
+    expect(projection.parentChat).toContain(name);
+    expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
+    expect(projection.stopNote).toBeUndefined();
+    expect(projection.stopNoteBlock).toBeUndefined();
+  });
+
+  it('projects both requested CSVs, excluding the source and unrelated output', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-multiple-'));
+    const timestamp = Date.now() - 100;
+    const content = 'Export notes.csv to actions.csv and owners.csv';
+    host.toolMessages = [{ id: 'request', role: 'user', content, timestamp }];
+    for (const name of ['actions.csv', 'draft.csv', 'owners.csv']) {
+      const path = join(host.workspace, name);
+      writeFileSync(path, 'owner\nAlex\n');
+      host.toolMessages.push(
+        { id: name, role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: name, name: 'Write', arguments: { file_path: path } }] },
+        { id: name + '-result', role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: name, success: true, metadata: { outputPath: path } }] },
+      );
+    }
+    const projection = await project('', 'completed');
+    expect(projection.stored.outputRefs.map((ref) => ref.label)).toEqual(['actions.csv', 'owners.csv']);
+  });
+
+  it.each(['source only', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
     const name = 'meeting-actions.csv';
-    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : name);
+    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : scenario === 'source only' ? 'notes.csv' : name);
     const timestamp = Date.now() - 100;
-    const request = 'Turn the meeting notes into the CSV file meeting-actions.csv.';
+    const request = scenario === 'source only' ? '把 notes.csv 转成 meeting-actions.csv' : buildDelegatedTaskPrompt(
+      'Create a CSV deliverable. Output file to create: meeting-actions.csv',
+      'Use delegate_task to turn 会议纪要.md into the CSV file meeting-actions.csv in the background. Include the three action items with owners and due dates. Let the task card present the finished file and leave the final background reply empty.',
+    );
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
     if (scenario !== 'absent') {
       writeFileSync(path, scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n');
@@ -610,7 +675,7 @@ describe('delegated empty final file receipt', () => {
     expect(projection.row.status).toBe(written ? 'completed' : 'failed');
     if (written) {
       expect(projection.event).toMatchObject({
-        type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', path } },
+        type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } },
       });
       expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
       expect(projection.headline).toContain('已完成');

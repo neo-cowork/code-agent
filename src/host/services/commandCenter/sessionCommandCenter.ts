@@ -637,7 +637,7 @@ export class SessionCommandCenter {
       conclusion?: unknown;
       detail?: unknown;
       artifacts?: unknown;
-      requestedWrite?: { outcome: 'written_this_run'; path: string };
+      requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
       cancellationReason?: unknown;
       serviceKey?: unknown;
     } | undefined;
@@ -675,7 +675,7 @@ export class SessionCommandCenter {
         status: 'completed',
         detail: conclusion,
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
-          && collectBackgroundTaskDeliverables(artifacts, task).some((file) => file.path === data.requestedWrite?.path),
+          && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap,
       });
