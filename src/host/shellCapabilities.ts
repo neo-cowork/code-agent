@@ -294,6 +294,7 @@ const HIGH_RISK_CAPABILITIES = new Set([
   // receipt table; neither segment of "recoverHistory" is a mutation verb, so
   // inferRisk would silently fall through to low without this entry.
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'recoverHistory'),
+  makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreLostFiles'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreWorkspaceFilesAtCheckpoint'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnCheckout'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnRedo'),

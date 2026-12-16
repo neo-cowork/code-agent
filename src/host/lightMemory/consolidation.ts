@@ -574,9 +574,10 @@ export async function consolidateLightMemory(
   const prompt = `${CONSOLIDATION_PROMPT}${flaggedNote}\n\n记忆文件：\n${buildFilesDump(orderedFiles)}`
     + `\n\n只读指令层：\n${buildInstructionDump(instructionFiles)}`;
   let planRaw: string;
+  const controller = new AbortController();
   try {
     const result = await withTimeout(
-      memoryTask(prompt, MEMORY_CONSOLIDATION.MAX_TOKENS),
+      memoryTask(prompt, MEMORY_CONSOLIDATION.MAX_TOKENS, controller.signal),
       MEMORY_CONSOLIDATION.TIMEOUT_MS,
       'Consolidation LLM timed out',
     );
@@ -594,6 +595,8 @@ export async function consolidateLightMemory(
       before, after: before, actions: [], conflicts: [], diff: 'LLM call errored.',
       error: String(error),
     }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
+  } finally {
+    controller.abort();
   }
 
   const activeFilenames = new Set(files.map((file) => file.filename));
