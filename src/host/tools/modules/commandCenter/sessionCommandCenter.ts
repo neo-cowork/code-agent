@@ -230,7 +230,14 @@ export async function executeDelegateTask(
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
         if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
-          pptSample = pptSampleJob(originalRequest, source.id, messages, workspaceScope, () => getSessionCommandCenter().list(session));
+          pptSample = pptSampleJob(
+            originalRequest,
+            source.id,
+            messages,
+            workspaceScope,
+            () => getSessionCommandCenter().list(session),
+            { title, shortName, laneKey, submissionKey, prompt: rawPrompt },
+          );
         }
       }
     } catch (error) {
