@@ -93,18 +93,19 @@ struct GuideCopy {
 
 fn copy_for(language: crate::menu_i18n::Language, pane: Pane, own_app: bool, app_name: &str) -> GuideCopy {
     use crate::menu_i18n::Language::{En, Zh};
-    // 只有 Neo 自己的录屏授权后面会跟着系统的两个弹窗。
-    let dialogs_follow = own_app && pane == Pane::ScreenCapture;
+    // Neo 正在运行时拿到录屏授权，系统会问要不要退出重开；实测不需要。
+    // 系统另一个「能否直接访问屏幕」的弹窗留给第一次真正截屏：授权后立刻试截会让两个弹窗叠在一起，容易点错。
+    let quit_prompt_follows = own_app && pane == Pane::ScreenCapture;
     match language {
         Zh => GuideCopy {
             title: format!("把 {app_name} 拖到上面的列表里"),
-            footnote: dialogs_follow.then_some("系统问要不要退出时选「以后」，再问能否录屏时选「允许」。"),
+            footnote: quit_prompt_follows.then_some("系统问要不要退出时，选「以后」就行，不用重启。"),
             granted: "已允许",
             close: "关闭",
         },
         En => GuideCopy {
             title: format!("Drag {app_name} into the list above"),
-            footnote: dialogs_follow.then_some("If asked to quit, choose Later. If asked about recording, choose Allow."),
+            footnote: quit_prompt_follows.then_some("If asked to quit, choose Later. No restart needed."),
             granted: "Allowed",
             close: "Close",
         },
@@ -269,9 +270,6 @@ mod imp {
                         }
                     });
                 });
-                if own_app && pane == Pane::ScreenCapture {
-                    trigger_direct_capture_prompt();
-                }
                 std::thread::sleep(GRANTED_LINGER);
                 break;
             }
@@ -280,16 +278,6 @@ mod imp {
         if current(generation) {
             close_panel();
         }
-    }
-
-    /// macOS 15+ 在 App 第一次真正截屏时还会再问一次「能否直接访问屏幕」。授权刚通过就截 1 个点，
-    /// 让这个弹窗紧跟着授权出现，而不是等到任务做到一半才冒出来。截图立刻删除。
-    fn trigger_direct_capture_prompt() {
-        let path = std::env::temp_dir().join(format!("neo-permission-check-{}.png", std::process::id()));
-        if let Err(error) = Command::new("/usr/sbin/screencapture").args(["-x", "-R0,0,1,1"]).arg(&path).status() {
-            eprintln!("[permission_guide] post-grant capture failed: {error}");
-        }
-        let _ = std::fs::remove_file(path);
     }
 
     /// (系统设置是否在运行, 它当前可见的主窗口位置)。窗口列表的位置和进程号不需要录屏权限。
@@ -820,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn only_neos_own_screen_grant_explains_the_follow_up_dialogs() {
+    fn only_neos_own_screen_grant_explains_the_quit_dialog() {
         use crate::menu_i18n::Language::{En, Zh};
         let footnote = |language, pane, own| copy_for(language, pane, own, "Agent Neo").footnote;
         assert!(footnote(Zh, Pane::ScreenCapture, true).is_some_and(|text| text.contains("以后")));
