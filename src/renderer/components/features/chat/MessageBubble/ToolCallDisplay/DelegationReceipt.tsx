@@ -1,3 +1,4 @@
+import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { Translations } from '../../../../../i18n';
@@ -80,6 +81,8 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
     : describeLastToolFailure(presentation.toolFailure, t);
 
   const guiDisclosures = <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />;
+
+  if (presentation.budgetBlock) return <CloudBudgetNotice block={presentation.budgetBlock} />;
 
   if (presentation.outcomeKey === 'waiting-user-action') {
     return (

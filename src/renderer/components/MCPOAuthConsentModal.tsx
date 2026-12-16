@@ -2,12 +2,13 @@
 // MCPOAuthConsentModal - Confirm MCP OAuth browser authorization
 // ============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { MCPOAuthConsentRequest, MCPOAuthConsentResponse } from '@shared/contract';
 import { INTERACTION_TIMEOUTS } from '@shared/constants';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { Modal, ModalFooter } from './primitives/Modal';
+import type { Translations } from '../i18n';
 import { useI18n } from '../hooks/useI18n';
 import { createLogger } from '../utils/logger';
 import ipcService from '../services/ipcService';
@@ -21,6 +22,28 @@ interface Props {
 
 type ConsentAction = MCPOAuthConsentResponse['action'];
 
+function lookup(map: Record<string, string>, key: string | undefined) {
+  return key && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+function consentValues(request: MCPOAuthConsentRequest, copy: Translations['settings']['mcp']['oauthConsent']) {
+  const source = request.kind === 'connector'
+    ? lookup(copy.actions, request.configSource) ?? copy.otherAction
+    : lookup(copy.sources, request.configSource) ?? copy.otherSource;
+  const known = new Set<string>();
+  let hasUnknown = false;
+  for (const token of request.scope.match(/\S+/g) ?? []) {
+    const phrase = lookup(copy.scopes, token);
+    if (phrase) known.add(phrase);
+    else hasUnknown = true;
+  }
+  const permissions = [...known];
+  if (hasUnknown) {
+    permissions.push(copy.otherPermissions);
+  }
+  return { source, scope: permissions.join(copy.separator) || copy.defaultAccess };
+}
+
 export const MCPOAuthConsentModal: React.FC<Props> = ({ request, onClose }) => {
   const { t } = useI18n();
   const text = request.kind === 'connector'
@@ -28,14 +51,15 @@ export const MCPOAuthConsentModal: React.FC<Props> = ({ request, onClose }) => {
     : t.settings.mcp.oauthConsent;
   const [submitting, setSubmitting] = useState(false);
 
-  const rows = useMemo(() => [
+  const { source, scope } = consentValues(request, t.settings.mcp.oauthConsent);
+  const rows = [
     [text.fields.serverName, request.serverName],
     [text.fields.serverUrl, request.serverUrl],
-    [text.fields.configSource, request.configSource],
-    [text.fields.scope, request.scope],
+    [text.fields.configSource, source],
+    [text.fields.scope, scope],
     [text.fields.authorizationServer, request.authorizationServer],
     [text.fields.redirectHost, request.redirectHost],
-  ] as const, [request, text]);
+  ] as const;
 
   const sendResponse = useCallback(async (action: ConsentAction) => {
     if (submitting) return;
