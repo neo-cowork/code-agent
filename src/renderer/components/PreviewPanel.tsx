@@ -509,7 +509,7 @@ export const PreviewPanel: React.FC = () => {
       .then((info) => { if (!cancelled) setPublishInfo(info); })
       .catch(() => { if (!cancelled) setPublishInfo(null); });
     return () => { cancelled = true; };
-  }, [previewFilePath, isVirtual, directPublishedVersion]);
+  }, [previewFilePath, isVirtual, directPublishedVersion, activeTab?.reloadNonce]);
 
   useEffect(() => {
     if (!moreActionsOpen && !versionsOpen) return;
@@ -740,7 +740,7 @@ export const PreviewPanel: React.FC = () => {
       }`}
     >
       {/* Single header: semantic path first, one direct action, remaining actions in overflow. */}
-      <div className="flex items-center gap-2 bg-zinc-800 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 bg-zinc-800 px-3 py-2">
         <button /* ds-allow:button: path is a copy target, not a generic action button */
           type="button"
           onClick={() => void handleCopyPath()}
@@ -792,7 +792,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh ref={standingRefreshRef} filePath={previewFilePath} />}
+        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"

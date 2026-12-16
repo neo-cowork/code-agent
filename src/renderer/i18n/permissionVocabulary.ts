@@ -15,7 +15,7 @@
 export const permissionVocabularyZh = {
   /** 每一步都先问你 —— 专家档 strict */
   ask: '每次先问我',
-  /** 工作文件夹内直接写，写到别处、改动类命令和网络操作才问 —— 会话档 default。和 strict 行为不同，别再并回一个词 */
+  /** 工作文件夹内直接写，命令关在沙盒里直接跑；写到别处、删除和网络操作才问 —— 会话档 default。和 strict 行为不同，别再并回一个词 */
   askOutsideFolder: '文件夹外先问我',
   /** 只看不动 —— 会话档 readOnly（专家档没有这一档） */
   readOnly: '只读',
