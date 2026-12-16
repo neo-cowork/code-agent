@@ -2,7 +2,7 @@
 // 设置在别处改了（对话里让 Neo 改、直接编辑 config.json）→ 界面立刻跟上。
 // 设置页自己保存也会收到同一事件：各 setter 幂等；模型例外，见 applyDefaultModelChange。
 // ============================================================================
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { AppSettings } from '@shared/contract';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, VOICE_INPUT_SETTINGS_UPDATED_EVENT } from '@shared/contract';
 import type { SettingsEvent } from '@shared/contract/settingsEvents';
@@ -64,6 +64,18 @@ async function applyChangedSettings(changed: ReadonlyArray<keyof AppSettings>, s
 
 export function useSettingsEvents(setTheme: (theme: Theme) => void): void {
   const { t } = useI18n();
+  // 启动时没读出设置文件：那一刻界面还没连上，收不到广播，所以连上后主动问一次。
+  const startupFileChecked = useRef(false);
+  useEffect(() => {
+    if (startupFileChecked.current) return;
+    let stale = false;
+    void ipcService.invokeDomain<boolean>(IPC_DOMAINS.SETTINGS, 'isConfigFileUnreadable').then((unreadable) => {
+      if (stale) return;
+      startupFileChecked.current = true;
+      if (unreadable === true) toast.error(t.notices.settingsFile.startedWithDefaults, undefined, 0);
+    }).catch((error) => logger.warn('Failed to check settings file', { error: String(error) }));
+    return () => { stale = true; };
+  }, [t]);
   useEffect(() => {
     const apply = (changed: ReadonlyArray<keyof AppSettings>) => {
       void applyChangedSettings(changed, setTheme).catch((error) => {
