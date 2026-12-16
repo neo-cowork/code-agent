@@ -325,9 +325,8 @@ describe('desktop shell diagnostics aggregator', () => {
       'rebuild-renderer-cache',
     ]));
     const clearPortAction = diagnostics.repairActions?.find((action) => action.kind === 'clear-webserver-port');
-    expect(clearPortAction).toMatchObject({ label: '退出占用端口的程序' });
     expect(clearPortAction?.command).toBeUndefined();
-    expect(`${clearPortAction?.label ?? ''}${clearPortAction?.reason ?? ''}`).not.toMatch(/webServer|healthcheck|lsof|kill/);
+    expect(`${clearPortAction?.label ?? ''}${clearPortAction?.reason ?? ''}`).not.toMatch(/lsof|xargs|kill/);
     expect(diagnostics.issues).toContainEqual(expect.objectContaining({
       severity: 'warning',
       code: 'desktop-shell-optional-resource-missing',

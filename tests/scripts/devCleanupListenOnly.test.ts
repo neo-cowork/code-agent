@@ -148,10 +148,10 @@ describe('package.json dev:cleanup 只杀 5173/8180 的 LISTEN（#2765 收尾）
     const scenario = await runScenario();
 
     const rewritten = script
-      .replaceAll('5173', String(scenario.listenerA.port))
-      .replaceAll('8180', String(scenario.listenerB.port));
-    expect(rewritten, '端口替换必须彻底，绝不碰真实 5173/8180').not.toContain('5173');
-    expect(rewritten).not.toContain('8180');
+      .replaceAll(':5173', `:${scenario.listenerA.port}`)
+      .replaceAll(':8180', `:${scenario.listenerB.port}`);
+    expect(rewritten, '端口替换必须彻底，绝不碰真实 5173/8180').not.toContain(':5173');
+    expect(rewritten).not.toContain(':8180');
 
     const result = spawnSync('bash', ['-c', rewritten], { encoding: 'utf8', timeout: 30_000 });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);

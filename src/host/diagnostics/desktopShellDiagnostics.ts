@@ -434,8 +434,8 @@ function deriveRepairActions(input: {
   ) {
     pushRepairAction(actions, {
       kind: 'clear-webserver-port',
-      label: '退出占用端口的程序',
-      reason: '启动所需的本地端口可能被其他程序占用；退出该程序后重新打开 Agent Neo',
+      label: '清理 webServer 端口',
+      reason: `localhost:${input.boot?.webPort ?? 'unknown'} healthcheck 未确认当前壳进程`,
     });
   }
 
