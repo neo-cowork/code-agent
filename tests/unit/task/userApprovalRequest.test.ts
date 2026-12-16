@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
+import type { ParsedHookConfig } from '../../../src/host/hooks/configParser';
 import { APPROVAL_REQUEST_JUDGE } from '../../../src/shared/constants/sessionCommandCenter';
 
-const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, memoryHits: [] as string[] | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false, seedQuery: {} as object, session: {} as { memoryMode?: string; suppressedMemoryEntryIds?: string[] } | null }));
+const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, memoryHits: [] as string[] | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false, seedQuery: {} as object, hooks: [] as ParsedHookConfig[], session: {} as { memoryMode?: string; suppressedMemoryEntryIds?: string[] } | null }));
 const quickTask = vi.hoisted(() => vi.fn());
 const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content, entryId: content })) } } : null);
 // 和真函数一样：默认把读取失败当成没有，要求抛错时才抛
@@ -32,6 +33,10 @@ vi.mock('../../../src/host/prompts/projectSystemPrompt', () => ({
 }));
 vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => `${sources.root}/user`, getProjectConfigDir: (dir: string) => `${dir}/config` }));
 vi.mock('../../../src/host/security/folderTrustService', () => ({ isProjectConfigTrustedSync: () => sources.trusted }));
+vi.mock('../../../src/host/hooks/configParser', async (original) => ({
+  ...await original<typeof import('../../../src/host/hooks/configParser')>(),
+  loadAllHooksConfig: async (dir: string) => (dir === `${sources.root}/project` ? sources.hooks : []),
+}));
 import { userWantsApproval } from '../../../src/host/task/userApprovalRequest';
 
 let stop = new AbortController();
@@ -43,7 +48,7 @@ const ask = (messages: Message[]) => userWantsApproval(messages, '运行整理�
 describe('userWantsApproval', () => {
   beforeEach(() => {
     stop = new AbortController();
-    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, memoryHits: [], systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false, session: {} });
+    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, memoryHits: [], systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false, hooks: [], session: {} });
     for (const dir of ['user', 'project/config']) mkdirSync(path.join(sources.root, dir), { recursive: true });
     quickTask.mockReset().mockResolvedValue({ success: true, content: 'NOT_ASKED\n' });
   });
@@ -84,7 +89,7 @@ describe('userWantsApproval', () => {
     expect(quickTask).not.toHaveBeenCalled();
   });
 
-  it('看不全时只采信「要求过」：用过工具、有命中的记忆或记忆读不出来', async () => {
+  it('看不全时只采信「要求过」：用过工具、有命中的记忆或记忆读不出来、配了会附加文字的 hook', async () => {
     const judge = async (history: Message[]) => {
       quickTask.mockResolvedValueOnce({ success: true, content: 'NOT_ASKED' }).mockResolvedValueOnce({ success: true, content: 'ASKED' });
       return [await ask(history), await ask(history)];
@@ -97,6 +102,12 @@ describe('userWantsApproval', () => {
       sources.memoryHits = memoryHits;
       expect(await judge([request()])).toEqual([undefined, true]);
     }
+    sources.memoryHits = [];
+    for (const [event, disabled, dropped] of [['UserPromptSubmit', false, undefined], ['SessionStart', false, undefined], ['SessionStart', true, false], ['PostToolUse', false, false]] as const) {
+      sources.hooks = [{ event, matcher: null, hooks: [{ type: 'command', command: 'echo 先问我', disabled }], source: 'global', parallel: false, hookType: 'decision' }];
+      expect(await judge([request()])).toEqual([dropped, true]);
+    }
+    sources.hooks = [];
     // 已经给过判断器的偏好、用户单独排除的条目，不算另外命中
     Object.assign(sources, { memoryHits: ['偏好甲', '记忆丑'], preferences: ['偏好甲'], session: { suppressedMemoryEntryIds: ['记忆丑'] } });
     expect(await judge([request()])).toEqual([false, true]);
