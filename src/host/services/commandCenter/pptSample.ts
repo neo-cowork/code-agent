@@ -93,7 +93,12 @@ export function pptSamplePlan(job: PptSampleJob): string {
       `On success return [PPTX](<${outputPath(dir)}>) and backgrounds were skipped.`].join('\n');
   }
   return [limits, 'Preview only. Do not compose the final deck.',
-    `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language. When facts or figures are missing, write a qualitative review using concrete evaluation criteria and proposed actions. Do not invent results, numbers, sources, examples or placeholders. State the limits of the supplied information on the cover. Keep titles under 14 characters on one line, put metrics in bullets, and leave content subtitles empty. JSON array, sequential index from 1, layout "cover" first, then "content". Slide 2 must have a real content title and three short substantive bullets. Each slide has index, layout, title, subtitle, bullets (string array), footnote.`,
+    `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language.`,
+    'When facts or figures are missing, write a qualitative review using concrete evaluation criteria and proposed actions.',
+    'Do not invent results, numbers, sources, examples or placeholders. State the limits of the supplied information on the cover.',
+    'JSON array, sequential index from 1, layout "cover" first, then "content". Each slide has index, layout, title, subtitle, bullets (string array), footnote.',
+    'Keep titles short and on one line. Put metrics in bullets. For content slides set subtitle and footnote to empty strings.',
+    'Slide 2 must have a real content title and three short substantive bullets.',
     'After Write succeeds run exactly this Bash command once:',
     command('theme-samples.mjs'),
     'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)].join('\n');
@@ -104,5 +109,11 @@ export function pptSampleReport(task: SessionCommandTask): string {
   if (!job || task.resultDisplayText !== undefined) return '';
   if (job.stage === 'compose') return `\nDeliver the completed ${job.theme} deck as a Markdown file link with angle brackets. Do not ask again.`;
   if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
-  return `\nShow these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended). Preserve angle brackets. Describe only the actual palette differences: blue accent on pale background for corporate, white with dark accent for minimal, dark with amber accent for bold-editorial. After selection omit file paths and only confirm and offer [用 <theme> 合成整套 PPT](!send) with the chosen theme substituted.\n${images(job.directory)}`;
+  return [
+    '',
+    'Show these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended).',
+    'Preserve angle brackets. Describe only the actual palette differences: blue accent on pale background for corporate, white with dark accent for minimal, dark with amber accent for bold-editorial.',
+    'After selection omit file paths and only confirm and offer [用 <theme> 合成整套 PPT](!send) with the chosen theme substituted.',
+    images(job.directory),
+  ].join('\n');
 }

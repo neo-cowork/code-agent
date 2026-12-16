@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ToolContext } from '../../../../src/host/protocol/tools';
+import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
@@ -14,7 +14,7 @@ const ctx = {
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, emit: vi.fn(),
 } satisfies ToolContext;
 const args = { title: '制作样张', short_name: '样张', lane_key: 'slides', submission_key: 'first', prompt: '用 Python 手绘三张封面', confirm_before_run: true };
-const allow = async () => ({ allow: true });
+const allow: CanUseToolFn = async () => ({ allow: true });
 const first = { id: 'first', role: 'user', content: request };
 
 afterEach(() => { vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
