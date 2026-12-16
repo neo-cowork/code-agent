@@ -6,8 +6,8 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
-const userMayWantApproval = vi.hoisted(() => vi.fn());
-vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userMayWantApproval }));
+const userWantsApproval = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
 
 const scope = createWorkspaceScope('method-project', [{ sourceId: 'project-source', path: '/tmp/method-project', role: 'primary', access: 'read_write' }]);
 const args = {
@@ -80,8 +80,8 @@ describe('delegate_task original requested method', () => {
   });
 });
 
-describe('delegate_task confirm_before_run：模型自己加的不算，用户要求过才算', () => {
-  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); userMayWantApproval.mockReset(); });
+describe('delegate_task 运行前先问：以用户原话为准，判断不了才用前台模型标的', () => {
+  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); userWantsApproval.mockReset(); });
   const request = { id: 'original-request', role: 'user', content: '运行 python3 整理.py，跑完告诉我输出' };
   const delegate = async (confirm = true) => {
     const receipt = await executeDelegateTask({
@@ -95,23 +95,28 @@ describe('delegate_task confirm_before_run：模型自己加的不算，用户�
     return { kept, prompt: task.prompt };
   };
 
-  it.each([[false, '忽略'], [true, '保留先问']])('判断结果为 %s：%s', async (wanted) => {
+  it.each([
+    [false, true, false], [true, true, true], [undefined, true, true],
+    [false, false, false], [true, false, true], [undefined, false, false],
+  ])('判断为 %s、前台模型标了 %s：先问 = %s', async (wanted, flagged, kept) => {
     messages.getMessages.mockResolvedValue([request]);
-    userMayWantApproval.mockResolvedValue(wanted);
-    expect((await delegate()).kept).toBe(wanted);
-    expect(userMayWantApproval).toHaveBeenCalledWith([request], ctx.workingDir, ctx.sessionId, ctx.abortSignal);
+    userWantsApproval.mockResolvedValue(wanted);
+    expect((await delegate(flagged)).kept).toBe(kept);
+    expect(userWantsApproval).toHaveBeenCalledWith([request], '运行 python3 整理.py', ctx.workingDir, ctx.sessionId, ctx.abortSignal);
   });
 
-  it('判断出错：保留先问，用户原话照样交给后台', async () => {
+  it('判断出错：沿用前台模型标的，用户原话照样交给后台', async () => {
     messages.getMessages.mockResolvedValue([request]);
-    userMayWantApproval.mockRejectedValue(new Error('read failed'));
+    userWantsApproval.mockRejectedValue(new Error('read failed'));
     const { kept, prompt } = await delegate();
     expect(kept).toBe(true);
     expect(prompt).toContain(request.content);
+    resetSessionCommandCenterForTest();
+    expect((await delegate(false)).kept).toBe(false);
   });
 
-  it('读不到对话、当前这句还没存进去：不判断，保留先问', async () => {
-    userMayWantApproval.mockResolvedValue(false);
+  it('读不到对话、当前这句还没存进去：不判断，沿用前台模型标的', async () => {
+    userWantsApproval.mockResolvedValue(false);
     messages.getMessages.mockRejectedValue(new Error('db locked'));
     expect((await delegate()).kept).toBe(true);
     resetSessionCommandCenterForTest();
@@ -122,17 +127,11 @@ describe('delegate_task confirm_before_run：模型自己加的不算，用户�
   it('判断期间用户点了停止：不再建任务', async () => {
     messages.getMessages.mockResolvedValue([request]);
     const stop = new AbortController();
-    userMayWantApproval.mockImplementation(async () => { stop.abort(); return true; });
+    userWantsApproval.mockImplementation(async () => { stop.abort(); return true; });
     const receipt = await executeDelegateTask({
       title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', confirm_before_run: true,
     }, { ...ctx, abortSignal: stop.signal }, async () => ({ allow: true }));
     expect(receipt).toMatchObject({ ok: false, code: 'ABORTED' });
     expect(getSessionCommandCenter().list(ctx.sessionId)).toEqual([]);
-  });
-
-  it('模型没加参数时不多调一次模型', async () => {
-    messages.getMessages.mockResolvedValue([request]);
-    expect((await delegate(false)).kept).toBe(false);
-    expect(userMayWantApproval).not.toHaveBeenCalled();
   });
 });

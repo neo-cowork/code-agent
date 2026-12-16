@@ -12,7 +12,7 @@ import type {
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
 import { approvalReceipt } from '../../../task/backgroundApproval';
-import { userMayWantApproval } from '../../../task/userApprovalRequest';
+import { userWantsApproval } from '../../../task/userApprovalRequest';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -230,10 +230,11 @@ export async function executeDelegateTask(
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
       }
-      // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
-      if (confirmBeforeRun && source && !(await userMayWantApproval(messages, ctx.workingDir, session, ctx.abortSignal))) {
-        confirmBeforeRun = false;
-        ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
+      // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
+      const wanted = source && await userWantsApproval(messages, prompt, ctx.workingDir, session, ctx.abortSignal);
+      if (wanted !== undefined && wanted !== confirmBeforeRun) {
+        confirmBeforeRun = wanted;
+        ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
       }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });

@@ -26,15 +26,15 @@ vi.mock('../../../src/host/prompts/projectSystemPrompt', () => ({
 }));
 vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => `${sources.root}/user`, getProjectConfigDir: (dir: string) => `${dir}/config` }));
 vi.mock('../../../src/host/security/folderTrustService', () => ({ isProjectConfigTrustedSync: () => sources.trusted }));
-import { userMayWantApproval } from '../../../src/host/task/userApprovalRequest';
+import { userWantsApproval } from '../../../src/host/task/userApprovalRequest';
 
 let stop = new AbortController();
 let seq = 0;
 const say = (role: Message['role'], content: string, extra: Partial<Message> = {}): Message => ({ id: `m${seq += 1}`, role, content, timestamp: seq, ...extra });
 const request = () => say('user', '运行 python3 整理.py');
-const ask = (messages: Message[]) => userMayWantApproval(messages, `${sources.root}/project`, 's1', stop.signal);
+const ask = (messages: Message[]) => userWantsApproval(messages, '运行整理脚本的任务说明', `${sources.root}/project`, 's1', stop.signal);
 
-describe('userMayWantApproval', () => {
+describe('userWantsApproval', () => {
   beforeEach(() => {
     stop = new AbortController();
     Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false });
@@ -44,14 +44,16 @@ describe('userMayWantApproval', () => {
 
   afterEach(() => rmSync(sources.root, { recursive: true, force: true }));
 
-  it('只有模型明确答「没提过」才算没提过', async () => {
+  it('提过和拿不准算要求过；答非所问、调用失败算没回答', async () => {
     expect(await ask([request()])).toBe(false);
-    for (const content of ['ASKED', 'UNSURE', '', undefined, 'NOT_ASKED，因为…', 'not sure']) {
+    for (const [content, wanted] of [['ASKED', true], [' UNSURE\n', true], ['', undefined], [undefined, undefined], ['NOT_ASKED，因为…', undefined], ['not sure', undefined]] as const) {
       quickTask.mockResolvedValueOnce({ success: true, content });
-      expect(await ask([request()])).toBe(true);
+      expect(await ask([request()])).toBe(wanted);
     }
-    quickTask.mockResolvedValueOnce({ success: false, failureReason: 'not_configured', content: 'NOT_ASKED' });
-    expect(await ask([request()])).toBe(true);
+    for (const content of ['NOT_ASKED', 'ASKED']) {
+      quickTask.mockResolvedValueOnce({ success: false, failureReason: 'not_configured', content });
+      expect(await ask([request()])).toBeUndefined();
+    }
   });
 
   it.each([
@@ -60,12 +62,12 @@ describe('userMayWantApproval', () => {
     ['带附件', () => [{ ...request(), attachments: [{ id: 'a' }] as unknown as Message['attachments'] }]],
     ['回答过提问卡', () => [request(), say('assistant', '', { toolCalls: [{ id: 'q', name: 'AskUserQuestion', arguments: {} }] })]],
     ['内容过长', () => [say('user', 'x'.repeat(APPROVAL_REQUEST_JUDGE.MAX_PROMPT_CHARS))]],
-  ])('看不全就不问模型，保留先问：%s', async (_name, build) => {
-    expect(await ask(build())).toBe(true);
+  ])('看不全就不问模型，算判断不了：%s', async (_name, build) => {
+    expect(await ask(build())).toBeUndefined();
     expect(quickTask).not.toHaveBeenCalled();
   });
 
-  it('长期要求读取失败不当成没有：抛给调用方，由它保留先问', async () => {
+  it('长期要求读取失败不当成没有：抛给调用方处理', async () => {
     sources.broken = true;
     await expect(ask([request()])).rejects.toThrow('db broken');
     sources.broken = false;
@@ -80,7 +82,7 @@ describe('userMayWantApproval', () => {
     writeFileSync(path.join(sources.root, 'project/config/PROFILE.md'), '档案戊');
     await ask([say('user', '早先的话'), say('assistant', '要先让你批准吗？'), say('user', '好'), say('user', '隐藏内容', { isMeta: true }), say('user', '撤回内容', { visibility: 'rewound' })]);
     const [prompt, , signal] = quickTask.mock.calls[0];
-    for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '记忆己', '提示庚一', '提示庚二', '提示庚三', '早先的话', '要先让你批准吗？', '"user":"好"']) expect(prompt).toContain(text);
+    for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '记忆己', '提示庚一', '提示庚二', '提示庚三', '早先的话', '要先让你批准吗？', '"user":"好"', '"task":"运行整理脚本的任务说明"']) expect(prompt).toContain(text);
     expect(prompt).not.toContain('隐藏内容');
     expect(prompt).not.toContain('撤回内容');
     expect(signal.aborted).toBe(false);

@@ -338,7 +338,7 @@ export function isSessionCommandCenterTurn(input: {
   return !input.hasGoal && !input.prompt.trimStart().startsWith('/');
 }
 
-/** 核对「用户有没有要求过先批准」的快模型判断。超时或内容过长都按要求过处理。 */
+/** 「用户有没有要求过先批准」的快模型判断。超时或内容过长就沿用前台模型标的。 */
 export const APPROVAL_REQUEST_JUDGE = {
   TIMEOUT_MS: 10_000,
   MAX_TOKENS: 512,
