@@ -63,6 +63,7 @@ describe('block-rm-rf-root rm flag spellings', () => {
   it.each([
     'echo ok; rm -r --force /',
     'cd /tmp && sudo rm -rf /',
+    '(rm -rf /) && df -h /',
   ])('compound command with rm root target %s stays denied', (command) => {
     const request = bashRequest(command);
 
@@ -73,6 +74,7 @@ describe('block-rm-rf-root rm flag spellings', () => {
 
   it.each([
     'rm -rf ./build && df -h /',
+    '(rm -rf ./build) && df -h /',
     'echo rm -rf; rm -v /',
   ])('compound command without an rm root target %s is not hard-denied', (command) => {
     const request = bashRequest(command);

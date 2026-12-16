@@ -34,15 +34,11 @@ function hasBareRmRootEnding(command: string): boolean {
 }
 
 function hasRmRootTarget(command: string): boolean {
-  const parsed = parseShellCommand(command);
-  const matched = parsed.executions.some((execution) => {
+  return parseShellCommand(command).executions.some((execution) => {
     if (execution.args.at(-1) !== '/') return false;
     const invocation = quote([execution.program, ...execution.args]);
     return hasRmRecursiveOrForce(invocation) || hasBareRmRootEnding(invocation);
   });
-  if (matched) return true;
-  if (!parsed.parsingFailed) return false;
-  return hasRmRecursiveOrForce(command) || hasBareRmRootEnding(command);
 }
 
 // ----------------------------------------------------------------------------
