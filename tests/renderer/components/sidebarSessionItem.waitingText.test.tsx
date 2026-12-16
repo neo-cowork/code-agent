@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SidebarSessionItem, type SidebarSessionItemProps } from '../../../src/renderer/components/features/sidebar/SidebarSessionItem';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { getSessionWaitingDetail, hasNeedsInputForSession, type SessionNeedsInputSources } from '../../../src/renderer/utils/sessionNeedsInput';
 
@@ -69,6 +70,37 @@ describe('SidebarSessionItem visible waiting text', () => {
 
     rerender(<SidebarSessionItem {...rowProps()} />);
     expect(screen.queryByTestId('sidebar-session-waiting-text')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '待批准', '待回答', '后台在等', '在等你回答', '后台任务在等你处理'],
+    ['en', 'Needs approval', 'Needs answer', 'Background waiting', 'Waiting for your answer', 'Background task needs your input'],
+  ] as const)('distinguishes %s condensed reasons and clears settled questions', (language, permission, question, background, fullQuestion, fullBackground) => {
+    useAppStore.setState({ language });
+    const sessionId = 'waiting-session';
+    const { rerender } = render(<SidebarSessionItem {...rowProps()} />);
+    const check = (sources: SessionNeedsInputSources, short: string) => {
+      rerender(<SidebarSessionItem {...rowProps(sources)} overlapTarget="activity" />);
+      expect(screen.getByTestId('sidebar-session-waiting-session').title).toContain(short);
+      rerender(<SidebarSessionItem {...rowProps(sources)} />);
+      expect(screen.getByLabelText(short)).toBeTruthy();
+      return screen.getByTestId('sidebar-session-waiting-text').textContent;
+    };
+    check({ permissionState: {
+      pendingPermissionSessionId: sessionId,
+      pendingPermissionRequest: { id: 'p', type: 'command', tool: 'computer_use', timestamp: 1, details: { targetApp: { name: 'Calculator' } } },
+    } }, permission);
+    const request = { sessionId, id: 'q', questions: [{ header: 'Format', question: 'PPT or Word?', options: [{ label: 'PPT', description: 'Slides' }, { label: 'Word', description: 'Document' }] }], timestamp: 1 };
+    const store = useSessionStore.getState();
+    store.addPendingUserQuestion(request);
+    expect(check(useSessionStore.getState(), question)).toBe(fullQuestion);
+    store.clearPendingUserQuestion(request);
+    rerender(<SidebarSessionItem {...rowProps(useSessionStore.getState())} />);
+    expect(screen.queryByTestId('sidebar-session-waiting-text')).toBeNull();
+    expect(check({ backgroundTasks: [{
+      id: 'task', sessionId, status: 'waiting_input', title: 'Team update', source: 'agent',
+      createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    }] }, background)).toBe(fullBackground);
   });
 
   it('does not render a subtitle on a non-approval row, even if stale detail is supplied', () => {
