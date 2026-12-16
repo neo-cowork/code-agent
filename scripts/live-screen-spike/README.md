@@ -51,3 +51,8 @@ successful executor completion for the matrix. Review the local frames to
 score actual task correctness. Times are milliseconds. Settlement uses the
 first post-action pair with a mean absolute grayscale change below 2/255.
 Shares use summed durations across steps. Unobserved settlements are omitted.
+
+For the first action, think time ends when the ear dispatches the goal.
+AX lookup, judge and Ark planning between dispatch and input are excluded
+from think and act. Subsequent GUI steps use their own observation and
+parsed action timestamps.

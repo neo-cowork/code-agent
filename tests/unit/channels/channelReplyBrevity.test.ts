@@ -704,3 +704,60 @@ describe('leading question subheads and Markdown body leads', () => {
     }
   });
 });
+
+describe('N-FIX-FEISHU-GROUP-REPLY-SENDER-PREFIX-OPEN-ID paired group reply preview', () => {
+  const EN_NOTE = '(Full reply in the Neo conversation)';
+  const RECORDED_WEEKLY_REPORT = [
+    "- **Progress vs. plan** — what shipped this week, mapped to last week's commitments, with done/partial/missed flagged.",
+    '- **Metrics and risks** — key numbers moved, blockers, and anything that could slip next week, plus who owns each.',
+    '- **Next week** — 3–5 concrete priorities with owners and dates, so the report sets up the following review.',
+  ].join('\n');
+
+  it('keeps complete bullets and sender attribution through handleSyncMessage without truncating at "vs." or leaving dangling bold', async () => {
+    const { sendText } = await runSync(RECORDED_WEEKLY_REPORT, [], {
+      sender: { id: 'ou_group_sender', name: 'Example Member' },
+      context: { chatId: 'oc_group_1', chatType: 'group' },
+      content: 'Summarize in three bullets what a weekly status report should contain',
+      ingressAuth: 'paired',
+    });
+
+    expect(sendText).toHaveBeenCalledTimes(2);
+    const [ackText, replyText] = sendText.mock.calls.map((call) => (call as unknown[])[0] as string);
+    expect(ackText).toBe('[Example Member] 收到，开始处理：Summarize in three bullets wha…');
+
+    const expectedExcerpt = RECORDED_WEEKLY_REPORT.split('\n').slice(0, 2).join('\n');
+    expect(replyText).toBe(`[Example Member] ${expectedExcerpt}\n\n${EN_NOTE}`);
+    expect(replyText).not.toContain('ou_');
+    expect((replyText.match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
+  });
+
+  it('never cuts at abbreviations or inside unclosed bold when a single long line has no sentence boundary', () => {
+    const singleLongBullet = `- **Progress vs. plan** — shipped items, e.g. ${'billing and latency work, '.repeat(14)}all tracked`;
+    const out = softLimitChannelReply(singleLongBullet, 150);
+    expect(out).not.toBe(`- **Progress vs.\n\n${EN_NOTE}`);
+    expect(out.startsWith('- **Progress vs. plan** — shipped items, e.g. ')).toBe(true);
+    expect(out.endsWith(`\n\n${EN_NOTE}`)).toBe(true);
+    expect((out.match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
+  });
+
+  it('never leaves dangling inline Markdown when a hard cut lands inside bold, code, or a link', () => {
+    const midBoldCut = `${'status update word '.repeat(15)}**unclosed bold tail ${'extra '.repeat(20)}**`;
+    const boldOut = softLimitChannelReply(midBoldCut, 150);
+    expect((boldOut.match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
+    expect(boldOut.endsWith(`\n\n${EN_NOTE}`)).toBe(true);
+
+    const midCodeCut = `${'status update word '.repeat(15)}\`unclosed_code_${'x'.repeat(80)}\``;
+    const codeOut = softLimitChannelReply(midCodeCut, 150);
+    expect((codeOut.match(/`/g)?.length ?? 0) % 2).toBe(0);
+
+    const midLinkCut = `${'status update word '.repeat(14)}[report](https://example.com/${'segment/'.repeat(20)})`;
+    const linkOut = softLimitChannelReply(midLinkCut, 150);
+    expect(linkOut).not.toMatch(/\[[^\]\n]*\]\([^)\n]*$/m);
+
+    const singleNewlineHeading = `**Weekly Status**\n- **Phase A. Rollout** — ${'milestone work, '.repeat(25)}done`;
+    const headingOut = softLimitChannelReply(singleNewlineHeading, 150);
+    expect(headingOut).not.toBe(`**Weekly Status**\n\n${EN_NOTE}`);
+    expect(headingOut.startsWith('**Weekly Status**\n- **Phase A. Rollout** — ')).toBe(true);
+    expect((headingOut.match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
+  });
+});
