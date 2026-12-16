@@ -42,6 +42,7 @@ export interface BackgroundRunErrorRecord {
   code?: string;
   goalAbortCode?: typeof RUN_ERROR_CODE_MAX_ITERATIONS;
   goalAbortOnly?: boolean;
+  hadApprovedRmTargets?: boolean;
 }
 
 /**
@@ -65,7 +66,10 @@ export async function settleBackgroundOnTaskComplete(
   const wakeFailed = !isSubTask && (group?.failed || didBackgroundCompletionWakeFail(sessionId));
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
-    if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
+    if (error?.goalAbortCode
+      || error?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+      || error?.hadApprovedRmTargets
+      || hasApprovedRmSettlementTargets(sessionId, runId)) return;
     const browserTakeoverServiceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
     const outcome: BackgroundRunSettlementInput = browserTakeoverServiceKey
       ? { status: 'completed', browserTakeoverServiceKey }
@@ -131,14 +135,17 @@ export function trackBackgroundRunTerminalError(
   errors: Map<string, BackgroundRunErrorRecord>,
   sessionId: string,
   data: AgentEvent['data'],
+  runId?: string,
 ): void {
   if (!data || typeof data !== 'object' || !isTerminalAgentError(data)) return;
   const { message, code } = data as { message?: unknown; code?: unknown };
+  const previous = errors.get(sessionId);
   errors.set(sessionId, {
-    ...errors.get(sessionId),
+    ...previous,
     goalAbortOnly: false,
     message: typeof message === 'string' ? message : undefined,
     code: typeof code === 'string' ? code : undefined,
+    hadApprovedRmTargets: Boolean(previous?.hadApprovedRmTargets) || hasApprovedRmSettlementTargets(sessionId, runId),
   });
 }
 
@@ -192,7 +199,8 @@ export async function closeBackgroundRunAtTerminal(
   const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
   // take(check=false) still deletes the record. Snapshot before that so an error
   // path cannot turn an approved-rm exit into a browser handoff.
-  const approvedRmOnError = Boolean(runError) && hasApprovedRmSettlementTargets(sessionId, runId);
+  const approvedRmOnError = Boolean(runError)
+    && (Boolean(runError?.hadApprovedRmTargets) || hasApprovedRmSettlementTargets(sessionId, runId));
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
   const conclusion = eventType === 'agent_complete' && !runError
@@ -308,6 +316,7 @@ export async function settleBackgroundRunOnRejection(
   const runError = coordination?.readRunError?.() ?? earlyError;
   const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
     || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+    || Boolean(runError?.hadApprovedRmTargets)
     || approvedRmBefore
     || hasApprovedRmSettlementTargets(sessionId, runId);
   if (!blocksBrowserTakeover) {

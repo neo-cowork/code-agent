@@ -1843,8 +1843,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const isBackground = backgroundManager.isTaskRunning(sessionId);
       // 判决翻成失败的轮同样要核对已批准的删除目标：还在磁盘上的路径随失败行一起落
       // （与 closeBackgroundRunAtTerminal 的桌面口径一致），只有取消/运行时终态 error 不核对。
-      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
-        isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error'));
+      // take(check=false) 也会清掉记录：出错轮先拍下快照，防止未核对的已批删除被接管覆盖。
+      const checkApprovedRm = isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error');
+      const approvedRmOnError = (runController.hadTerminalError || !checkApprovedRm)
+        && hasApprovedRmSettlementTargets(sessionId, runContext.runId);
+      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web', checkApprovedRm);
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
@@ -1856,7 +1859,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
-      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !approvedRmOnError
         && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
         ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
         : undefined;
@@ -1956,7 +1959,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // try 路径没走到终态收线就抛出（引擎在 finalize 后把模型错误再抛出来）：后台条目同样要收线。
       // 浏览器已交给用户时按接管收线，否则仍按失败收线。撞顶 / 取消 / 已批删除不改口。
       const takeoverBlocked = backgroundRunCancelled
-        || runController.lastTerminalErrorData?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+        || runController.backgroundSettlementInput({
+          status: 'error',
+          errorCode: typeof runController.lastTerminalErrorData?.code === 'string'
+            ? runController.lastTerminalErrorData.code
+            : undefined,
+        }).errorCode === RUN_ERROR_CODE_MAX_ITERATIONS
         || hasApprovedRmSettlementTargets(sessionId, runContext?.runId);
       const thrownTakeoverKey = takeoverBlocked ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
       await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId, thrownTakeoverKey
