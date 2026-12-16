@@ -1,0 +1,164 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AppSettings, ModelConfig, ModelProviderProtocol } from '@shared/contract';
+import { getProviderEndpointForProtocol } from '@shared/constants';
+import { resolveProviderProtocol } from '@shared/modelRuntime';
+import {
+  buildSavedProviderConnectionKey,
+  type LiveCatalogModelSnapshot,
+} from '@shared/liveModelCatalogMerge';
+import { interpolate } from '../../../../i18n/interpolate';
+import type { Translations } from '../../../../i18n';
+import { toast } from '../../../../hooks/useToast';
+import {
+  getMatchingLiveCatalogEntry,
+  useLiveModelCatalogStore,
+} from '../../../../stores/liveModelCatalogStore';
+
+export function useModelSettingsLiveCatalog(args: {
+  settingsLoaded: boolean;
+  appSettings: AppSettings | null;
+  config: ModelConfig;
+  keySaved: boolean;
+  hasInputApiKey: boolean;
+  effectiveBaseUrl: string;
+  effectiveProtocol: ModelProviderProtocol;
+  toastText: Translations['settings']['model']['toast'];
+}): {
+  isSavedLiveRefreshMode: boolean;
+  liveModels: readonly LiveCatalogModelSnapshot[] | undefined;
+  isLiveRefreshing: boolean;
+  liveRefreshStatus: string | null;
+  handleRefreshLiveModels: () => Promise<void>;
+} {
+  const {
+    settingsLoaded,
+    appSettings,
+    config,
+    keySaved,
+    hasInputApiKey,
+    effectiveBaseUrl,
+    effectiveProtocol,
+    toastText,
+  } = args;
+
+  const entries = useLiveModelCatalogStore((state) => state.entries);
+  const syncProviderOnOpen = useLiveModelCatalogStore((state) => state.syncProviderOnOpen);
+  const refreshProvider = useLiveModelCatalogStore((state) => state.refreshProvider);
+
+  const savedProviderConfig = appSettings?.models?.providers?.[config.provider];
+  const savedProtocol = resolveProviderProtocol(config.provider, savedProviderConfig);
+  const savedBaseUrl = (
+    savedProviderConfig?.baseUrl?.trim()
+    || getProviderEndpointForProtocol(config.provider, savedProtocol)
+    || ''
+  ).replace(/\/+$/, '');
+  const savedConnectionKey = useMemo(
+    () => buildSavedProviderConnectionKey(config.provider, savedProviderConfig),
+    [config.provider, savedProviderConfig],
+  );
+
+  const normalizedDraftBaseUrl = effectiveBaseUrl.trim().replace(/\/+$/, '');
+  const isSavedLiveRefreshMode = Boolean(
+    settingsLoaded
+    && config.provider !== 'local'
+    && keySaved
+    && savedBaseUrl
+    && !hasInputApiKey
+    && normalizedDraftBaseUrl === savedBaseUrl
+    && effectiveProtocol === savedProtocol,
+  );
+
+  const [statusRecord, setStatusRecord] = useState<{ key: string; message: string } | null>(null);
+
+  const latestTargetRef = useRef<{
+    eligible: boolean;
+    provider: ModelConfig['provider'];
+    baseUrl: string;
+    protocol: ModelProviderProtocol;
+    connectionKey: string;
+  }>({
+    eligible: isSavedLiveRefreshMode,
+    provider: config.provider,
+    baseUrl: savedBaseUrl,
+    protocol: savedProtocol,
+    connectionKey: savedConnectionKey,
+  });
+  latestTargetRef.current = {
+    eligible: isSavedLiveRefreshMode,
+    provider: config.provider,
+    baseUrl: savedBaseUrl,
+    protocol: savedProtocol,
+    connectionKey: savedConnectionKey,
+  };
+
+  // Trigger open-time snapshot + background liveCatalog sync only when settings finish loading
+  // or the user selects a different saved provider (never as a side effect of handleSave on an
+  // initially unsaved provider).
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const target = latestTargetRef.current;
+    if (!target.eligible) return;
+    void syncProviderOnOpen({
+      provider: target.provider,
+      baseUrl: target.baseUrl,
+      protocol: target.protocol,
+      connectionKey: target.connectionKey,
+    });
+  }, [settingsLoaded, config.provider, syncProviderOnOpen]);
+
+  const matchingEntry = isSavedLiveRefreshMode
+    ? getMatchingLiveCatalogEntry(entries, config.provider, savedConnectionKey)
+    : undefined;
+
+  const liveModels = matchingEntry && matchingEntry.models !== null
+    ? matchingEntry.models
+    : undefined;
+  const isLiveRefreshing = Boolean(matchingEntry?.refreshing);
+  const liveRefreshStatus = isSavedLiveRefreshMode && statusRecord?.key === savedConnectionKey
+    ? statusRecord.message
+    : null;
+
+  const handleRefreshLiveModels = useCallback(async () => {
+    if (!isSavedLiveRefreshMode || !savedBaseUrl) return;
+    const outcome = await refreshProvider({
+      provider: config.provider,
+      baseUrl: savedBaseUrl,
+      protocol: savedProtocol,
+      connectionKey: savedConnectionKey,
+    });
+    if (outcome.status === 'superseded') return;
+    if (outcome.status === 'updated') {
+      const message = interpolate(toastText.liveModelsRefreshed, { count: outcome.count });
+      setStatusRecord({ key: savedConnectionKey, message });
+      toast.success(message);
+      return;
+    }
+    if (outcome.status === 'retained_cache') {
+      const message = toastText.liveModelsRetainedCache;
+      setStatusRecord({ key: savedConnectionKey, message });
+      toast.warning(message);
+      return;
+    }
+    const message = toastText.liveModelsRetainedFallback;
+    setStatusRecord({ key: savedConnectionKey, message });
+    toast.error(message);
+  }, [
+    config.provider,
+    isSavedLiveRefreshMode,
+    refreshProvider,
+    savedBaseUrl,
+    savedConnectionKey,
+    savedProtocol,
+    toastText.liveModelsRefreshed,
+    toastText.liveModelsRetainedCache,
+    toastText.liveModelsRetainedFallback,
+  ]);
+
+  return {
+    isSavedLiveRefreshMode,
+    liveModels,
+    isLiveRefreshing,
+    liveRefreshStatus,
+    handleRefreshLiveModels,
+  };
+}

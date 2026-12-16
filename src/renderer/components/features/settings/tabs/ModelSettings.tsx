@@ -8,14 +8,14 @@
 //   「设为默认模型」自身立即落盘，不算 dirty。
 // - dirty 通过 onDirtyChange 上报给 SettingsModal：由父层做切 tab / 关闭拦截与
 //   侧栏「未保存」徽标（本组件切 tab 即 unmount，拦截只能放父层）。
-import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { Plus } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
 import { resolveProviderLabel, resolveProviderText } from '../../../../i18n/providerDisplay';
 import { Button } from '../../../primitives';
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { AppSettings, ModelEntrySettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
+import type { AppSettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
 import { MODEL, PROVIDER_MODELS, getProviderEndpointForProtocol, PROVIDER_CONCURRENCY_LIMITS } from '@shared/constants';
 import {
   buildProviderInfoFromSettings,
@@ -29,6 +29,7 @@ import {
   validateProviderIcon,
   type RuntimeProviderModel,
 } from '@shared/modelRuntime';
+import { getProviderRuntimeModelsWithLiveCatalog } from '@shared/liveModelCatalogMerge';
 import { createLogger } from '../../../../utils/logger';
 import { toast } from '../../../../hooks/useToast';
 import { saveProviderIconAssetFromDataUrl } from '../../../../utils/providerIconAssets';
@@ -60,11 +61,9 @@ import {
   getModelLabel,
   hasCustomEndpointOverride,
   isProviderIdentityManaged,
-  mergeDiscoveredModelEntry,
   orderProviderManagementRows,
   providerRequiresApiKey,
   resolveModelForProvider,
-  type DiscoverModelsResult,
   type ProviderConfigMap,
   type ProviderDisplayInfo,
 } from './ModelSettings.helpers';
@@ -82,6 +81,8 @@ import { ProviderModelsSection } from './ProviderModelsSection';
 import { AddProviderCard } from './AddProviderCard';
 import { useModelSettingsFocus } from './useModelSettingsFocus';
 import { useModelThinkingSettings } from './useModelThinkingSettings';
+import { useModelSettingsDiscovery } from './useModelSettingsDiscovery';
+import { useModelSettingsLiveCatalog } from './useModelSettingsLiveCatalog';
 export type { ModelConfig };
 
 export interface ModelSettingsProps {
@@ -112,7 +113,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const [providerFormDirty, setProviderFormDirty] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isDoctorOpen, setIsDoctorOpen] = useState(false);
-  const [isDiscovering, setIsDiscovering] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [providerConfigs, setProviderConfigs] = useState<ProviderConfigMap>({});
@@ -121,11 +121,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     setProviderConfigs,
   );
   const [taskStrategy, setTaskStrategy] = useState<TaskModelStrategySettings | null>(null);
-  // 本地 Provider「打开即自动发现」的去重闸：每个 Provider 一个会话只自动发现一次
-  const autoDiscoveredRef = useRef<Set<string>>(new Set());
-  // keyless provider（local/Ollama）端点探测结果：undefined=探测中，不能默认当已可用
-  const [keylessReachability, setKeylessReachability] = useState<Partial<Record<string, boolean>>>({});
-  const keylessProbedRef = useRef<Set<string>>(new Set());
   const [modelSearch, setModelSearch] = useState('');
   const [manualModelId, setManualModelId] = useState('');
   const [manualModelLabel, setManualModelLabel] = useState('');
@@ -213,9 +208,39 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const showOfficialEndpointReset = hasCustomEndpointOverride(config.provider, configuredBaseUrl, effectiveProtocol);
   const isCustomProviderProtocolEditable = isDynamicCustomProviderId(config.provider) || config.provider === 'longcat';
 
+  const needsApiKey = providerRequiresApiKey(config.provider);
+  const hasInputApiKey = Boolean(config.apiKey?.trim());
+  const hasStoredApiKey = Boolean(currentProviderConfig?.apiKey || currentProviderConfig?.apiKeyConfigured);
+  const hasApiKey = !needsApiKey || hasInputApiKey || hasStoredApiKey;
+
+  // Master-Detail：按「是否已配置 Key」给左侧列表分组（local 等无需 Key 的视为已配置）；
+  // 以最后一次 host settings get 为准——粘贴未保存的草稿不算「已有 Key」。
+  const providerHasKey = useCallback(
+    (providerId: ModelProvider) => hasSavedProviderKey(providerId, appSettings?.models.providers),
+    [appSettings],
+  );
+  const keySaved = providerHasKey(config.provider);
+
+  const {
+    isSavedLiveRefreshMode,
+    liveModels,
+    isLiveRefreshing,
+    liveRefreshStatus,
+    handleRefreshLiveModels,
+  } = useModelSettingsLiveCatalog({
+    settingsLoaded,
+    appSettings,
+    config,
+    keySaved,
+    hasInputApiKey,
+    effectiveBaseUrl,
+    effectiveProtocol,
+    toastText: modelText.toast,
+  });
+
   const currentModels = useMemo(
-    () => getProviderRuntimeModels(currentProviderInfo, currentProviderConfig),
-    [currentProviderInfo, currentProviderConfig],
+    () => getProviderRuntimeModelsWithLiveCatalog(currentProviderInfo, currentProviderConfig, liveModels),
+    [currentProviderInfo, currentProviderConfig, liveModels],
   );
   const currentEnabledModels = useMemo(
     () => currentModels.filter((model) => model.enabled),
@@ -236,18 +261,24 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   );
   const orderedProviderRows = useMemo(() => orderProviderManagementRows(providerRows, defaultSelection.provider), [providerRows, defaultSelection.provider]);
   const selectedProviderRow = providerRows.find((provider) => provider.selected);
-  const needsApiKey = providerRequiresApiKey(config.provider);
-  const hasInputApiKey = Boolean(config.apiKey?.trim());
-  const hasStoredApiKey = Boolean(currentProviderConfig?.apiKey || currentProviderConfig?.apiKeyConfigured);
-  const hasApiKey = !needsApiKey || hasInputApiKey || hasStoredApiKey;
-
-  // Master-Detail：按「是否已配置 Key」给左侧列表分组（local 等无需 Key 的视为已配置）；
-  // 以最后一次 host settings get 为准——粘贴未保存的草稿不算「已有 Key」。
-  const providerHasKey = useCallback(
-    (providerId: ModelProvider) => hasSavedProviderKey(providerId, appSettings?.models.providers),
-    [appSettings],
-  );
-  const keySaved = providerHasKey(config.provider);
+  const {
+    isDiscovering,
+    keylessReachability,
+    handleDiscoverModels,
+  } = useModelSettingsDiscovery({
+    settingsLoaded,
+    config,
+    onChange,
+    providers,
+    providerConfigs,
+    setProviderConfigs,
+    currentEnabledModels,
+    effectiveBaseUrl,
+    effectiveProtocol,
+    hasStoredApiKey,
+    markDirty,
+    modelText,
+  });
   const configuredRows = useMemo(
     () => orderedProviderRows.filter((row) => providerHasKey(row.id)),
     [orderedProviderRows, providerHasKey],
@@ -599,173 +630,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     }
   };
 
-  const handleDiscoverModels = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent ?? false;
-    if (!effectiveBaseUrl) {
-      if (!silent) toast.warning(modelText.toast.providerAddressRequired);
-      return;
-    }
-    setIsDiscovering(true);
-    try {
-      const result = await ipcService.invokeDomain<DiscoverModelsResult>(
-        IPC_DOMAINS.PROVIDER,
-        'discover_models',
-        { provider: config.provider, apiKey: config.apiKey || '', baseUrl: effectiveBaseUrl, protocol: effectiveProtocol }
-      );
-
-      // keyless provider 的发现结果同时就是端点可达性信号（启动 Ollama 后手动发现可翻正徽章）
-      if (!providerRequiresApiKey(config.provider)) {
-        setKeylessReachability((prev) => ({ ...prev, [config.provider]: Boolean(result?.success) }));
-      }
-
-      if (!result?.success) {
-        if (!providerRequiresApiKey(config.provider)) {
-          const discoveredAt = Date.now();
-          setProviderConfigs((prev) => {
-            const providerConfig = prev[config.provider] ?? { enabled: true };
-            return {
-              ...prev,
-              [config.provider]: {
-                ...providerConfig,
-                enabled: true,
-                available: false,
-                discoveredAt,
-                unavailableReason: result?.error?.message || modelText.toast.modelDiscoveryFailed,
-                apiKeyConfigured: Boolean(providerConfig.apiKey),
-                models: {},
-              },
-            };
-          });
-        }
-        if (!silent) {
-          const detail = result?.error?.suggestion ? `\n${result.error.suggestion}` : '';
-          toast.error(`${result?.error?.message || modelText.toast.modelDiscoveryFailed}${detail}`);
-        }
-        return;
-      }
-
-      if (!result.models.length) {
-        if (!providerRequiresApiKey(config.provider)) {
-          const discoveredAt = Date.now();
-          setProviderConfigs((prev) => {
-            const providerConfig = prev[config.provider] ?? { enabled: true };
-            return {
-              ...prev,
-              [config.provider]: {
-                ...providerConfig,
-                enabled: true,
-                available: false,
-                discoveredAt,
-                unavailableReason: modelText.toast.noModelsReturned,
-                apiKeyConfigured: Boolean(providerConfig.apiKey),
-                models: {},
-              },
-            };
-          });
-        }
-        if (!silent) toast.warning(modelText.toast.noModelsReturned);
-        return;
-      }
-
-      const hasEnabledModel = currentEnabledModels.length > 0;
-      const discoveredAt = Date.now();
-      const firstDiscovered = result.models[0];
-
-      setProviderConfigs((prev) => {
-        const providerConfig = prev[config.provider] ?? { enabled: true };
-        const nextModelMap: Record<string, ModelEntrySettings> = { ...providerConfig.models };
-        result.models.forEach((model, index) => {
-          const existing = nextModelMap[model.id];
-          const shouldEnable = existing?.enabled ?? (!hasEnabledModel && index === 0);
-          nextModelMap[model.id] = mergeDiscoveredModelEntry(existing, model, shouldEnable, discoveredAt);
-        });
-        return {
-          ...prev,
-          [config.provider]: {
-            ...providerConfig,
-            enabled: true,
-            ...(!providerRequiresApiKey(config.provider)
-              ? {
-                  available: true,
-                  discoveredAt,
-                  unavailableReason: undefined,
-                  apiKeyConfigured: Boolean(providerConfig.apiKey),
-                }
-              : config.apiKey?.trim()
-              ? { apiKey: config.apiKey.trim(), apiKeyConfigured: true }
-              : { apiKeyConfigured: hasStoredApiKey }),
-            baseUrl: effectiveBaseUrl,
-            model: providerConfig.model || config.model || firstDiscovered.id,
-            models: nextModelMap,
-          },
-        };
-      });
-
-      if (!hasEnabledModel && firstDiscovered) {
-        onChange({
-          ...config,
-          model: firstDiscovered.id,
-          capabilities: firstDiscovered.capabilities,
-          maxTokens: firstDiscovered.maxTokens ?? config.maxTokens,
-        });
-      }
-
-      // 手动（非静默）发现把模型清单合入 staged 表单，随「保存配置」落盘，计为未保存修改；
-      // 静默发现（local 自动探测）只读本地清单，不打扰 dirty 状态。
-      if (!silent) markDirty();
-      if (!silent) toast.success(`${modelText.toast.discoveredModelsPrefix}${result.models.length}${modelText.toast.discoveredModelsSuffix}`);
-    } catch (error) {
-      if (!silent) toast.error(modelText.toast.modelDiscoveryFailedPrefix + (error instanceof Error ? error.message : modelText.unknownError));
-    } finally {
-      setIsDiscovering(false);
-    }
-  }, [config, currentEnabledModels, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, markDirty, modelText.toast.discoveredModelsPrefix, modelText.toast.discoveredModelsSuffix, modelText.toast.modelDiscoveryFailed, modelText.toast.modelDiscoveryFailedPrefix, modelText.toast.noModelsReturned, modelText.toast.providerAddressRequired, modelText.unknownError, onChange]);
-
-  // 本地 Ollama：选中即自动发现已装模型，下拉框出厂预填，避免用户手敲出幽灵模型名。
-  // 本地清单零成本、随时可读，静默发现（失败不弹错），每个 Provider 一个会话只跑一次。
-  useEffect(() => {
-    if (!settingsLoaded) return;
-    if (config.provider !== 'local') return;
-    if (!effectiveBaseUrl) return;
-    if (autoDiscoveredRef.current.has(config.provider)) return;
-    autoDiscoveredRef.current.add(config.provider);
-    void handleDiscoverModels({ silent: true });
-  }, [settingsLoaded, config.provider, effectiveBaseUrl, handleDiscoverModels]);
-
-  // keyless provider（local/Ollama）：列表展示前静默探测端点，没装/没起服务时
-  // 不能在左侧列表挂"已可用"（dogfood 实测：全新机器显示已可用，选了连不上）。
-  useEffect(() => {
-    if (!settingsLoaded) return;
-    let cancelled = false;
-    providers
-      .filter((provider) => !providerRequiresApiKey(provider.id))
-      .forEach((provider) => {
-        if (keylessProbedRef.current.has(provider.id)) return;
-        keylessProbedRef.current.add(provider.id);
-        const baseUrl = providerConfigs[provider.id]?.baseUrl
-          || getProviderEndpointForProtocol(provider.id, 'openai')
-          || '';
-        ipcService.invokeDomain<DiscoverModelsResult>(
-          IPC_DOMAINS.PROVIDER,
-          'discover_models',
-          { provider: provider.id, apiKey: '', baseUrl },
-        )
-          .then((result) => {
-            if (!cancelled) {
-              setKeylessReachability((prev) => ({ ...prev, [provider.id]: Boolean(result?.success) }));
-            }
-          })
-          .catch(() => {
-            if (!cancelled) {
-              setKeylessReachability((prev) => ({ ...prev, [provider.id]: false }));
-            }
-          });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [settingsLoaded, providers, providerConfigs]);
-
   const handleAddProvider = useCallback(() => {
     markDirty();
     const displayName = newProviderName.trim();
@@ -979,8 +843,16 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                 currentEnabledModels={currentEnabledModels}
                 filteredCurrentModels={filteredCurrentModels}
                 effectiveBaseUrl={effectiveBaseUrl}
-                isDiscovering={isDiscovering}
-                onDiscoverModels={() => handleDiscoverModels()}
+                isDiscovering={isSavedLiveRefreshMode ? isLiveRefreshing : isDiscovering}
+                onDiscoverModels={() => {
+                  if (isSavedLiveRefreshMode) {
+                    void handleRefreshLiveModels();
+                  } else {
+                    void handleDiscoverModels();
+                  }
+                }}
+                isLiveRefreshMode={isSavedLiveRefreshMode}
+                liveRefreshStatus={liveRefreshStatus}
                 modelSearch={modelSearch}
                 onModelSearchChange={setModelSearch}
                 manualModelId={manualModelId}

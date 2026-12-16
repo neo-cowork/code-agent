@@ -13,7 +13,7 @@ import type {
   ExternalAgentEngineKind,
 } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
-import { getModelDisplayLabel, isAgenticVerifiedModel } from '@shared/constants';
+import type { ModelPricingEntry } from '@shared/constants';
 import { localizeModelLabel } from '../../i18n/modelLabelDisplay';
 import { resolveProviderLabel } from '../../i18n/providerDisplay';
 import {
@@ -27,10 +27,10 @@ import {
   computeCoef,
   formatCoefLabel,
   resolveModelPrice,
+  type ModelPrice,
 } from '@shared/pricing/resolveModelPrice';
 import { toast } from '../../hooks/useToast';
-import { Button } from '../primitives/Button';
-import { BadgeCheck, Sparkles, Code2, Settings, Star } from 'lucide-react';
+import { Code2 } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
 import { useModeStore } from '../../stores/modeStore';
@@ -41,10 +41,7 @@ let engineSourcesCache: AgentEngineSourceDescriptor[] = [];
 import {
   buildProviderBillingSummary,
   buildProviderHealthSummary,
-  buildModelRowHealthSummary,
   healthSnapshotForProviderSort,
-  buildProviderMetaTitle,
-  CAPABILITY_CONFIG,
   ENGINE_SHORT_LABEL,
   getEngineEffortOptions,
   getReasoningSegmentMode,
@@ -52,7 +49,6 @@ import {
   getProviderEffortOptions,
   getSelectedEffortOption,
   type ProviderHealthSnapshot,
-  ProviderLogo,
   QUICK_SWITCH_PROVIDERS,
   sortProviderGroupsByModelStrategy,
   buildModelSwitcherEngineSelection, narrowOptionsBeforeHydrate,
@@ -62,11 +58,16 @@ import {
   type EngineMenuView,
 } from './EngineScopedModelPanel';
 import { loadEnginePanelData } from './enginePanelLoader';
+import {
+  NativeModelPickerList,
+  RetiredModelInlineNotice,
+} from './NativeModelPickerList';
 import { ReasoningSegment } from './ReasoningSegment';
 import { SearchToggleSection } from './SearchToggleSection';
 import { modelOverrideFailureToast } from './modelOverrideErrorCopy';
 import { interpolate } from '../../i18n/interpolate';
 import { resolveDisplayedModel, useResyncModelFromHost } from './sessionModelTruth';
+import { useLiveCatalogSwitcher } from './useLiveCatalogSwitcher';
 interface ModelSwitcherProps {
   currentModel: string;
 }
@@ -74,8 +75,17 @@ export const MODEL_OVERRIDE_CHANGE_EVENT = 'code-agent:model-override-change';
 /** 会话内（如 AgentErrorCard「切换模型」按钮）请求打开模型选择器的事件。 */
 export const OPEN_MODEL_SWITCHER_EVENT = 'code-agent:open-model-switcher';
 const PRICE_BASELINE = resolveModelPrice(PRICING_BASELINE_DEFAULT.provider, PRICING_BASELINE_DEFAULT.modelId);
-export function getModelPriceBadge(provider: string, model: string): { label: string; known: boolean } {
-  const price = resolveModelPrice(provider, model);
+export function getModelPriceBadge(
+  provider: string,
+  model: string,
+  livePricing?: ModelPricingEntry | null,
+): { label: string; known: boolean } {
+  if (livePricing === null) {
+    return { label: '—', known: false };
+  }
+  const price: ModelPrice = livePricing
+    ? { modelId: model, source: 'catalog', inputPerMTok: livePricing.input, outputPerMTok: livePricing.output }
+    : resolveModelPrice(provider, model);
   const label = formatCoefLabel(computeCoef(price, PRICE_BASELINE));
   return label ? { label, known: true } : { label: '—', known: false };
 }
@@ -162,6 +172,7 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
   const [healthMap, setHealthMap] = useState<Record<string, ProviderHealthSnapshot>>({});
   const [modelSettings, setModelSettings] = useState<AppSettings | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [preferredReplacementProvider, setPreferredReplacementProvider] = useState<ModelProvider | null>(null);
   const { t, language } = useI18n();
   const modelText = t.settings.model.models;
   const panelText = modelText.switcherPanel;
@@ -203,12 +214,6 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     ].filter(Boolean))) as ModelProvider[],
     [defaultProvider, overrideProvider],
   );
-  const modelOptions = useMemo(
-    () => buildRuntimeModelOptions(modelSettings, QUICK_SWITCH_PROVIDERS, {
-      includeDisabledProviders: modelProviderInclusions,
-    }),
-    [modelProviderInclusions, modelSettings],
-  );
   const nativeHasConfiguredModels = useMemo(
     () => hasConfiguredRuntimeModels(modelSettings),
     [modelSettings],
@@ -220,6 +225,25 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
   );
   const displayModel = overrideModel || hostModel?.model || currentModel;
   const displayProvider = overrideProvider || hostModel?.provider || defaultProvider;
+  const { liveModelsByProvider, retiredCurrentModel } = useLiveCatalogSwitcher({
+    open,
+    settingsLoaded,
+    modelSettings,
+    modelProviderInclusions,
+    displayProvider,
+    displayModel,
+    engineKind: engine.kind,
+    showModelSettingsPrompt,
+    overrideAdaptive,
+    overrideModel,
+  });
+  const modelOptions = useMemo(
+    () => buildRuntimeModelOptions(modelSettings, QUICK_SWITCH_PROVIDERS, {
+      includeDisabledProviders: modelProviderInclusions,
+      liveModelsByProvider,
+    }),
+    [liveModelsByProvider, modelProviderInclusions, modelSettings],
+  );
   const visibleModelOptions = showModelSettingsPrompt ? [] : narrowOptionsBeforeHydrate(modelOptions, modelSettings !== null || settingsLoaded, displayProvider, displayModel);
   const filteredOptions = useMemo(() => {
     if (!searchQuery.trim()) return visibleModelOptions;
@@ -239,10 +263,17 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
       const provider = group.options[0]?.provider ?? group.provider;
       return healthMap[provider];
     };
-    return sortProviderGroupsByModelStrategy(
+    const sortedGroups = sortProviderGroupsByModelStrategy(
       groupRuntimeModelOptionsByProvider(filteredOptions),
       healthMap,
-    ).map((group) => ({
+    );
+    const orderedGroups = preferredReplacementProvider
+      ? [
+        ...sortedGroups.filter((group) => group.options.some((opt) => opt.provider === preferredReplacementProvider)),
+        ...sortedGroups.filter((group) => !group.options.some((opt) => opt.provider === preferredReplacementProvider)),
+      ]
+      : sortedGroups;
+    return orderedGroups.map((group) => ({
       ...group,
       billingSummary: buildProviderBillingSummary(group.providerBillingMode, panelText),
       healthSummary: buildProviderHealthSummary(healthSnapshotForProviderSort(groupProviderHealth(group)), panelText),
@@ -251,13 +282,19 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
         index: nextIndex++,
       })),
     }));
-  }, [filteredOptions, healthMap, panelText]);
+  }, [filteredOptions, healthMap, panelText, preferredReplacementProvider]);
+  const flatGroupedOptions = useMemo(
+    () => groupedFilteredOptions.flatMap((group) => group.options.map((item) => item.option)),
+    [groupedFilteredOptions],
+  );
   useEffect(() => {
     if (open) {
       setSearchQuery('');
       requestAnimationFrame(() => {
         searchInputRef.current?.focus();
       });
+    } else {
+      setPreferredReplacementProvider(null);
     }
   }, [open]);
   useEffect(() => {
@@ -549,7 +586,7 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
         void handleSelectAuto();
         return;
       }
-      const option = filteredOptions[activeOptionIndex - 1];
+      const option = flatGroupedOptions[activeOptionIndex - 1];
       if (option) void handleSelect(option);
       return;
     }
@@ -559,7 +596,7 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     }
   }, [
     activeOptionIndex,
-    filteredOptions,
+    flatGroupedOptions,
     handleSelect,
     handleSelectAuto,
     selectableOptionCount,
@@ -664,6 +701,32 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
   const handleTriggerClick = useCallback(() => {
     setOpen((value) => !value);
   }, []);
+  const retiredDisplayName = retiredCurrentModel
+    ? humanizeInternalText(
+      formatModelSwitcherLabel(
+        retiredCurrentModel.model,
+        retiredCurrentModel.provider,
+        modelSettings,
+        modelOptions,
+        language,
+      ),
+      language,
+    ).text
+    : null;
+  const handleChooseRetiredAlternative = useCallback(() => {
+    if (!retiredCurrentModel) return;
+    setPreferredReplacementProvider(retiredCurrentModel.provider);
+    setEngineMenuView('models');
+    setSearchQuery('');
+    if (!open) {
+      setOpen(true);
+    } else {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+    setActiveOptionIndex(flatGroupedOptions.length > 0 ? 1 : 0);
+  }, [flatGroupedOptions.length, open, retiredCurrentModel]);
   const handleEngineMenuViewChange = useCallback((view: EngineMenuView) => {
     setEngineMenuView(view);
     setSearchQuery('');
@@ -812,150 +875,27 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
               />
             </div>
             <div ref={listScrollRef} className="max-h-64 overflow-y-auto pb-1">
-              {showModelSettingsPrompt ? (
-                  <div className="px-3 py-4 text-center">
-                    <div className="mx-auto mb-2 flex h-8 w-8 items-center justify-center rounded bg-zinc-700/60 text-zinc-300">
-                      <Settings className="h-4 w-4" />
-                    </div>
-                    <div className="text-xs font-medium text-zinc-200">{panelText.noModelTitle}</div>
-                    <div className="mt-1 text-[11px] leading-relaxed text-zinc-500">
-                      {panelText.noModelBody}
-                    </div>
-                    <Button size="sm" variant="secondary" className="mt-3" onClick={handleOpenModelSettings}>
-                      {panelText.openModelSettings}
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                  <button
-                    type="button"
-                    onClick={handleSelectAuto}
-                    data-model-option-index={0}
-                    className={`
-                      w-full text-left px-3 py-1.5 text-xs
-                      border-b border-zinc-700/50
-                      hover:bg-zinc-700 transition-colors
-                      ${activeOptionIndex === 0 ? 'bg-zinc-700/80' : ''}
-                      ${overrideAdaptive ? 'text-badge-accent' : 'text-zinc-200'}
-                    `}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <Sparkles className="w-3 h-3 text-badge-accent" />
-                      <span className="font-medium">{panelText.auto}</span>
-                      <span className="text-gray-500 text-[10px] ml-auto">{panelText.autoHint}</span>
-                    </div>
-                  </button>
-                  {filteredOptions.length === 0 ? (
-                    <div className="px-3 py-2 text-xs text-gray-500 text-center">
-                      {panelText.noMatch}
-                    </div>
-                  ) : (
-                    groupedFilteredOptions.map((group) => {
-                      const providerMetaTitle = buildProviderMetaTitle(group, panelText);
-                      return (
-                      <div key={group.provider}>
-                        <div
-                          className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-500"
-                          title={providerMetaTitle}
-                        >
-                          <ProviderLogo
-                            provider={group.provider}
-                            label={resolveProviderLabel(group.provider, group.providerLabel, language)}
-                            icon={group.providerIcon}
-                          />
-                          <span>{resolveProviderLabel(group.provider, group.providerLabel, language)}</span>
-                          {group.providerFavorite && (
-                            <Star className="h-3 w-3 fill-badge-warning text-badge-warning" />
-                          )}
-                          <span
-                            className={`ml-auto h-1.5 w-1.5 rounded-full ${group.healthSummary.dotClass}`}
-                            aria-label={interpolate(panelText.providerStatusAria, { label: group.healthSummary.label })}
-                          />
-                        </div>
-                        {group.options.map(({ option: opt, index }) => {
-                          const selected = displayModel === opt.model && displayProvider === opt.provider;
-                          const rowHealthSummary = buildModelRowHealthSummary(healthMap[opt.provider], opt.model, panelText);
-                          return (
-                            <button
-                              key={`${opt.provider}/${opt.model}`}
-                              type="button"
-                              onClick={() => handleSelect(opt)}
-                              data-model-option-index={index}
-                              className={`
-                                w-full text-left px-3 py-1.5 text-xs
-                                hover:bg-zinc-700 transition-colors
-                                ${activeOptionIndex === index ? 'bg-zinc-700/80' : ''}
-                                ${selected ? 'text-badge-accent' : 'text-zinc-300'}
-                              `}
-                            >
-                              <div className="flex items-center gap-1 flex-wrap">
-                                <span className="font-medium">{formatModelSwitcherLabel(opt.model, opt.provider, modelSettings, modelOptions, language, opt.label)}</span>
-                                {isAgenticVerifiedModel(opt.model) ? (
-                                  <span
-                                    className="inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded bg-emerald-500/15 text-badge-success"
-                                    title={modelText.verifiedBadgeTitle}
-                                  >
-                                    <BadgeCheck className="h-3 w-3" />
-                                  </span>
-                                ) : (
-                                  <span
-                                    className="inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded bg-amber-500/10 text-badge-warning/90"
-                                    title={modelText.unverifiedHint}
-                                  >
-                                    {modelText.unverifiedShort}
-                                  </span>
-                                )}
-                                {opt.features.map((cap) => {
-                                  const cfg = CAPABILITY_CONFIG[cap];
-                                  if (!cfg) return null;
-                                  return (
-                                    <span
-                                      key={cap}
-                                      className={`inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded ${cfg.color}`}
-                                      title={panelText.capabilities[cap as keyof typeof panelText.capabilities] ?? cap}
-                                    >
-                                      {cfg.icon}
-                                    </span>
-                                  );
-                                })}
-                                {(() => {
-                                  // internal-text-leak 门不许渲染位表达式里出现裸 *.modelId 属性访问，
-                                  // 基准 id 取成局部量 baselineModel 再走标签管线。
-                                  const badge = getModelPriceBadge(opt.provider, opt.model), baselineModel = PRICING_BASELINE_DEFAULT.modelId;
-                                  return (
-                                    <span
-                                      className={`ml-auto text-[10px] tabular-nums ${badge.known ? 'text-zinc-400' : 'text-zinc-600'}`}
-                                      title={badge.known
-                                        // 价格基准 hover 用展示名（不再裸 id）；限定词本地化走
-                                        // localizeModelLabel（zh 还原中文限定词、en 用目录英文限定词），
-                                        // 与下拉行标签同管线。
-                                        ? modelText.priceCoefTitle.replace('{baseline}', localizeModelLabel(
-                                          baselineModel, getModelDisplayLabel(baselineModel), language))
-                                        : modelText.priceUnknownTitle}
-                                    >
-                                      {badge.label}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-                              <span className="text-gray-500 text-[10px] inline-flex items-center gap-1">
-                                {rowHealthSummary && (
-                                  <span
-                                    className={`inline-block w-1.5 h-1.5 rounded-full ${rowHealthSummary.dotClass}`}
-                                    title={`${rowHealthSummary.label} · ${rowHealthSummary.detail}`}
-                                  />
-                                )}
-                                {opt.model}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-	                      );
-	                    })
-	                  )}
-	                  </>
-              )}
+              <NativeModelPickerList
+                showModelSettingsPrompt={showModelSettingsPrompt}
+                filteredOptionsCount={filteredOptions.length}
+                groupedFilteredOptions={groupedFilteredOptions}
+                activeOptionIndex={activeOptionIndex}
+                overrideAdaptive={overrideAdaptive}
+                displayModel={displayModel}
+                displayProvider={displayProvider}
+                modelSettings={modelSettings}
+                modelOptions={modelOptions}
+                healthMap={healthMap}
+                language={language}
+                modelText={modelText}
+                panelText={panelText}
+                retiredDisplayName={retiredDisplayName}
+                getPriceBadge={getModelPriceBadge}
+                onOpenModelSettings={handleOpenModelSettings}
+                onSelectAuto={handleSelectAuto}
+                onSelectOption={handleSelect}
+                onChooseRetiredAlternative={handleChooseRetiredAlternative}
+              />
             </div>
           </div>
           )}
@@ -989,6 +929,13 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
   );
   return (
     <>
+      {retiredDisplayName && !open && (
+        <RetiredModelInlineNotice
+          retiredDisplayName={retiredDisplayName}
+          panelText={panelText}
+          onChooseAlternative={handleChooseRetiredAlternative}
+        />
+      )}
       <button
         ref={triggerRef}
         type="button"
