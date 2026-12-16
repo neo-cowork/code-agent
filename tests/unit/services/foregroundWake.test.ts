@@ -161,6 +161,22 @@ describe('foreground task-result wake', () => {
     stateChangeListener = undefined;
   });
 
+  it('reports three PPT images with spaces before a single foreground style choice', async () => {
+    const directory = '/tmp/Q3 report';
+    const resultText = ['corporate', 'minimal', 'bold-editorial'].map(theme =>
+      `![${theme}](<${directory}/theme-samples/${theme}.png>)`).join('\n\n');
+    await createForegroundWake(dependencies())({
+      ...task(), resultText, options: { mode: 'normal', pptSample: { stage: 'preview', directory } },
+    }, 'completed');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const [prompt, , options] = sendMessage.mock.calls[0];
+    expect(prompt).toContain(resultText);
+    expect(prompt).toContain('AskUserQuestion once');
+    expect(prompt).toContain('(!send)');
+    expect(options.allowedToolNames).toContain('AskUserQuestion');
+    expect(options.allowedToolNames).not.toContain('delegate_task');
+  });
+
   it.each(['completed', 'failed'] as const)('wakes for %s with hidden input, a read-only tool face and no foreground brain block', async (status) => {
     const wake = createForegroundWake(dependencies());
 
