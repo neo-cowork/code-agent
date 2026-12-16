@@ -1,0 +1,83 @@
+import type { Message, ToolCall, ToolResult } from '../../shared/contract';
+import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
+import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
+
+const prefix = `mcp__${CUA_DRIVER_SERVER_NAME}__`;
+const observations = new Set(['get_window_state', 'get_accessibility_tree', 'screenshot', 'zoom']);
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function target(call: ToolCall, result: ToolResult) {
+  const structured = record(result.metadata?.mcpStructuredContent);
+  const sources = [call.arguments, structured, record(structured.window), record(structured.target), result.metadata];
+  const ids = new Set<unknown>();
+  const pids = new Set<unknown>();
+  for (const source of sources) {
+    if (!source) continue;
+    if (source.window_id !== undefined) ids.add(source.window_id);
+    if (source.windowId !== undefined) ids.add(source.windowId);
+    if (source.pid !== undefined) pids.add(source.pid);
+  }
+  const [id] = ids;
+  const [pid] = pids;
+  if (ids.size !== 1 || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || pids.size > 1) return;
+  if (pid !== undefined && (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0)) return;
+  return { id, pid };
+}
+
+interface DesktopWrite {
+  id: string;
+  window: ReturnType<typeof target>;
+  observation?: { id: string; text: string };
+}
+
+// Results, not the assistant's proposed batch order, establish execution order.
+export function desktopWrite(messages: readonly Message[]): DesktopWrite | undefined {
+  const calls = new Map<string, ToolCall>();
+  let write: DesktopWrite | undefined;
+  for (const message of messages) {
+    if (message.visibility === 'rewound') continue;
+    if (message.role === 'user' && message.metadata?.relayedInput?.source !== 'delegated-task') {
+      calls.clear();
+      write = undefined;
+    }
+    for (const call of message.toolCalls ?? []) calls.set(call.id, call);
+    for (const result of message.toolResults ?? []) {
+      const call = calls.get(result.toolCallId);
+      if (!call?.name.startsWith(prefix)) continue;
+      calls.delete(call.id);
+      const name = call.name.slice(prefix.length);
+      if (!CUA_READONLY_TOOLS.has(name)) {
+        write = result.success && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK' && !result.metadata?.cancellationReason
+          ? { id: call.id, window: target(call, result) } : undefined;
+        continue;
+      }
+      if (!write?.window || !observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
+      const seen = target(call, result);
+      if (seen?.id !== write.window.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
+      const text = result.output?.trim();
+      if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
+      write.observation = { id: call.id, text };
+    }
+  }
+  return write;
+}
+
+export function guideDesktopObservation(messages: readonly Message[], tool: Message): void {
+  if (!tool.toolResults?.some(result => result.success) || !messages.at(-1)?.toolCalls?.some(call => call.name.startsWith(prefix))) return;
+  const observation = desktopWrite([...messages, tool])?.observation;
+  const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
+  if (!result || result.metadata?.modelGuidance) return;
+  result.metadata = { ...result.metadata, modelGuidance:
+    `If this confirms the last desktop change, describe the visible effect in your final answer, including a concrete exact quote from this state (4–160 characters). Append <!--neo-look:${result.toolCallId}|exact quote--> on its own line. If uncertain omit the comment and say you cannot confirm.` };
+}
+
+export function desktopConclusion(messages: readonly Message[], final?: Message) {
+  const write = desktopWrite(messages);
+  if (!write) return {};
+  const receipt = final?.metadata?.desktopEvidence;
+  if (receipt?.writeId === write.id && receipt.readId === write.observation?.id) return {};
+  return { desktopVerification: 'unverified' as const };
+}
