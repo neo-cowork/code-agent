@@ -41,7 +41,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { canRecordParkedCallApproval, consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -1451,6 +1451,7 @@ export class ToolExecutor {
 
     let browserApprovedAction: string | undefined;
     let parkedReuseNotice = false;
+    let inToolUserApproved = false;
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
       runId: effectiveRunId, turnId: options.turnId,
@@ -1502,7 +1503,10 @@ export class ToolExecutor {
           && request.forceConfirm !== true && !request.reasonCode
         ) {
           const grantStartedAt = Date.now();
-          const hit = resolvePreAskGrant({
+          const hit = (request.tool === executionToolName ? resolveParkedCallApproval({
+            toolName: executionToolName, params, sessionId: effectiveSessionId, runId: effectiveRunId,
+            sourceMessageId: options.sourceMessageId, turnOrigin: options.turnOrigin, blockedByOtherGate: false,
+          }) : null) ?? resolvePreAskGrant({
             toolName: request.tool, sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId,
             runId: effectiveRunId, turnOrigin: options.turnOrigin,
             standingGrantTarget: null, computerApp: null, blocked: false,
@@ -1512,7 +1516,7 @@ export class ToolExecutor {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
             context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0,
-              hit.traceRule === 'connector-allow' ? hit : undefined);
+              hit.traceRule === 'connector-allow' || hit.traceRule === 'parked_call_approval' ? hit : undefined);
             return true;
           }
         }
@@ -1523,6 +1527,7 @@ export class ToolExecutor {
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
             ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
           });
+          if (ask.approved && ask.approvalSource === 'user' && request.tool === executionToolName && request.details?.grantEligible === true) inToolUserApproved = true;
           context.permissionAskResults?.set(rawRequest, ask);
           if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
@@ -3012,7 +3017,7 @@ export class ToolExecutor {
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {
-        error.approvedCallArgs = userApproved && (executionToolName === 'mail_draft' || error.class === 'login_expired') ? params : undefined;
+        error.approvedCallArgs = (userApproved || inToolUserApproved) && canRecordParkedCallApproval(executionToolName, error.class) ? params : undefined;
         throw error;
       }
       const duration = Date.now() - startTime;
