@@ -10,7 +10,8 @@ export function observeCloudResponse(
   response: Pick<ModelResponse, 'actualModel' | 'actualProvider' | 'fallback' | 'usage'>,
 ): void {
   if (!executionId) return;
-  const db = getDatabase().getDb();
+  // Local-only hosts may expose the session port without a SQLite handle.
+  const db = getDatabase().getDb?.();
   const meter = db && cloudMeters.get(db);
   if (!meter) return;
   const usage = response.usage;

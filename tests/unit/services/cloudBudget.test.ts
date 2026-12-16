@@ -109,6 +109,30 @@ describe('cloud account daily admission', () => {
       expect(ledger.countInFlight(owner)).toBe(1);
     });
 
+  it.each(['reset', 'save'])('resumes a blocked queue exactly once on %s', action => {
+    vi.useFakeTimers();
+    try {
+      const first = start('paid');
+      start('busy');
+      const head = admit('head').record;
+      const resume = vi.fn((account: string) => ledger.promoteNext(account));
+      ledger.setPromotionEligibility(() => true, resume);
+      post('paid', 100000);
+      ledger.transition(first, 'succeeded');
+      expect(ledger.promoteNext(owner)).toBeNull();
+      expect(ledger.promoteNext(owner)).toBeNull();
+      expect(resume).not.toHaveBeenCalled();
+      if (action === 'save') ledger.saveBudget(owner, 2);
+      now += CLOUD_UNATTENDED_WINDOW_MS;
+      vi.advanceTimersByTime(CLOUD_UNATTENDED_WINDOW_MS);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(ledger.getRun(head.runId)?.state).toBe('running');
+      expect(ledger.queuedSnapshot()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps free usage known and explicit unlimited skips metering reads', () => {
     start('free');
     ledger.recordUsage('free', { provider: 'local', model: 'offline', inputTokens: 100, outputTokens: 100, timestamp: now });
