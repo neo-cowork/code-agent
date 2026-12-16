@@ -220,6 +220,7 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     expect(result.reason).toBe('low_confidence');
     expect(result.output).toContain('Already sent by this run: Attendee name = Alex Chen');
     expect(result.output).toContain('Do not send these again');
+    expect(result.output).not.toMatch(/low_confidence|fallback|Jev/);
   });
 
   it('does not certify a wrong value the caller asked to check, even when the server accepts it', async () => {

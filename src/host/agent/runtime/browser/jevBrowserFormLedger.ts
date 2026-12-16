@@ -61,7 +61,7 @@ export function formResultOutput(
       + 'Do not submit again. Check the current page and tell the user what it shows and what could not be confirmed.';
   }
   if (status !== 'done_verified' && values) {
-    return `Stopped before the goal was confirmed (${reason ?? status}). Already sent by this run: ${values}. `
+    return `Stopped before the goal was confirmed. Already sent by this run: ${values}. `
       + 'Do not send these again; check the current page and continue only with the remaining steps.';
   }
   return undefined;
