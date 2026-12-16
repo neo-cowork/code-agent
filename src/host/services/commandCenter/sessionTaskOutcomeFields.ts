@@ -11,10 +11,11 @@ import { composeTaskResultForModel } from './taskResultHandback';
 export function readOutcomeFields(event: object | undefined): {
   outcome?: TaskOutcome;
   rawDetail?: string;
+  desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   verdict?: SessionTaskDeliveryFailure;
 } {
-  const data = event as { outcome?: unknown; rawDetail?: unknown; sensitiveStepReport?: unknown; verdict?: unknown } | undefined;
+  const data = event as { desktopVerification?: unknown; outcome?: unknown; rawDetail?: unknown; sensitiveStepReport?: unknown; verdict?: unknown } | undefined;
   const raw = data?.outcome as { status?: unknown; reason?: unknown } | undefined;
   const status = raw?.status;
   const outcome: TaskOutcome | undefined = status === 'done' || status === 'partial' || status === 'failed'
@@ -23,7 +24,8 @@ export function readOutcomeFields(event: object | undefined): {
   const rawDetail = typeof data?.rawDetail === 'string' && data.rawDetail.trim() ? data.rawDetail : undefined;
   const verdict = sessionTaskDeliveryFailureCode(data?.verdict);
   const sensitiveStepReport = typeof data?.sensitiveStepReport === 'string' ? data.sensitiveStepReport : undefined;
-  return { ...(outcome ? { outcome } : {}), ...(rawDetail ? { rawDetail } : {}), ...(verdict ? { verdict } : {}),
+  return { ...(data?.desktopVerification === 'unverified' ? { desktopVerification: 'unverified' } : {}),
+    ...(outcome ? { outcome } : {}), ...(rawDetail ? { rawDetail } : {}), ...(verdict ? { verdict } : {}),
     ...(sensitiveStepReport ? { sensitiveStepReport } : {}) };
 }
 

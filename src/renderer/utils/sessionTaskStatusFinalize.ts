@@ -23,7 +23,8 @@ export function finalizeSessionTaskStatus(toolCall: ToolCall, messages: readonly
     if (!finalResult || finalResult.status === 'unverified') return task;
 
     changed = true;
-    return { shortName: task.shortName, status: finalResult.status };
+    return { shortName: task.shortName, status: finalResult.status,
+      ...(finalResult.desktopVerification ? { desktopVerification: finalResult.desktopVerification } : {}) };
   });
 
   if (!changed) return toolCall;

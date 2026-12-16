@@ -76,7 +76,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {
   const write = desktopWrite(messages);
-  if (!write) return {};
+  if (!write || final?.metadata?.workbench?.runCancellation || final?.content?.trimEnd().endsWith('[cancelled]')) return {};
   const receipt = final?.metadata?.desktopEvidence;
   if (receipt?.writeId === write.id && receipt.readId === write.observation?.id) return {};
   return { desktopVerification: 'unverified' as const };

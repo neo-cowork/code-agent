@@ -1,3 +1,4 @@
+import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -688,6 +689,19 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
+      if (status === 'completed' && task.desktopVerification === 'unverified') {
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-desktop-check-${task.id}`,
+          role: 'assistant',
+          content: desktopVerification[resolveSessionTaskResultLocale()].explanation,
+          timestamp: Date.now(),
+          metadata: { desktopVerification: task.desktopVerification,
+            ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
       if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
         const locale = resolveFixedReplyLocale();
         const capacity = task.verdict === 'browser_capacity';

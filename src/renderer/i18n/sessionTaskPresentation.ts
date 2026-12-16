@@ -1,9 +1,11 @@
+import { desktopVerification } from '../../shared/i18n/desktopVerification';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import { steerInterruptionTailEn, steerInterruptionTailZh } from './steerInterruptionTail';
 
 export const sessionTaskPresentationZh = {
   ...steerInterruptionTailZh,
   sessionTaskPresentation: {
+    unverified: desktopVerification.zh.label,
     replaced: '已停止「{name}」。',
     stopping: '已请求停止「{name}」。',
     accepted: '已在后台开始：{name}，完成后会告诉你。',
@@ -26,6 +28,7 @@ export const sessionTaskPresentationZh = {
 export const sessionTaskPresentationEn: typeof sessionTaskPresentationZh = {
   ...steerInterruptionTailEn,
   sessionTaskPresentation: {
+    unverified: desktopVerification.en.label,
     replaced: 'Stopped “{name}”. ',
     stopping: 'Requested stopping “{name}”. ',
     accepted: "Started in the background: {name}. I'll tell you when it's done.",

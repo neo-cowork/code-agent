@@ -104,6 +104,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   resultText?: string;
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
+  desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;

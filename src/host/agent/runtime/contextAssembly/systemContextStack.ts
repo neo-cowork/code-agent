@@ -18,6 +18,7 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
+import { prepareDesktopClose } from '../desktopClose';
 import { userFacingMessage } from '../narrationSuppression';
 import {
   logger,
@@ -258,6 +259,10 @@ class MessagePersistenceError extends Error {
 }
 
 export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Message): Promise<void> {
+  if (ctx.runtime.control?.forceFinalResponseReason && message.role === 'assistant' && !message.toolCalls?.length
+    && !message.metadata?.desktopEvidence && !message.metadata?.desktopVerification && !ctx.runtime.control.isCancelled) {
+    prepareDesktopClose(ctx.runtime, message.content).settle(message);
+  }
   if (ctx.runtime.foregroundToolFace && ctx.runtime.maxIterations > 1
     && ctx.runtime.control.forceFinalResponseReason === MAX_STEPS_REASON
     && message.role === 'assistant' && !message.toolCalls?.length) {

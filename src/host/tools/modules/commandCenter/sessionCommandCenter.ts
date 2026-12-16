@@ -137,7 +137,8 @@ function sessionTaskMeta(
       outcome,
       tasks: tasks.map((task) => {
         const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
-        return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
+        return { ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
+          ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
   };
