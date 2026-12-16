@@ -82,7 +82,9 @@ export const WorkflowPanel = memo(({ onClose }: WorkflowPanelProps) => {
                 <Button
                   key={dag.dagId}
                   size="sm"
-                  variant={currentDAG?.dagId === dag.dagId ? 'primary' : 'secondary'}
+                  variant="secondary"
+                  aria-pressed={currentDAG?.dagId === dag.dagId}
+                  className="aria-pressed:bg-blue-600 aria-pressed:text-white"
                   onClick={() => setSelection({ scope, id: dag.dagId })}
                 >
                   {dag.chatTurn ? copy.chat : dag.name}

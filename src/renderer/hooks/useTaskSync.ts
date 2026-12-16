@@ -71,7 +71,7 @@ export function useTaskSync(options: UseTaskSyncOptions = {}): UseTaskSyncReturn
 
   // Subscribe for the lifetime of the renderer, including while the viewer is closed.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !ipcService.isAvailable()) return;
     return ipcService.on(DAG_CHANNELS.EVENT, useDAGStore.getState().handleEvent);
   }, [enabled]);
 
