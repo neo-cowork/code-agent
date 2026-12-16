@@ -545,13 +545,13 @@ describe('N-FIX-FEISHU-GROUP-REPLY-SENDER-PREFIX-OPEN-ID paired group reply prev
     });
 
     expect(sendText).toHaveBeenCalledTimes(2);
-    const [ackCall, replyCall] = sendText.mock.calls as Array<[string]>;
-    expect(ackCall[0]).toBe('[Example Member] 收到，开始处理：Summarize in three bullets wha…');
+    const [ackText, replyText] = sendText.mock.calls.map((call) => (call as unknown[])[0] as string);
+    expect(ackText).toBe('[Example Member] 收到，开始处理：Summarize in three bullets wha…');
 
     const expectedExcerpt = RECORDED_WEEKLY_REPORT.split('\n').slice(0, 2).join('\n');
-    expect(replyCall[0]).toBe(`[Example Member] ${expectedExcerpt}\n\n${EN_NOTE}`);
-    expect(replyCall[0]).not.toContain('ou_');
-    expect((replyCall[0].match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
+    expect(replyText).toBe(`[Example Member] ${expectedExcerpt}\n\n${EN_NOTE}`);
+    expect(replyText).not.toContain('ou_');
+    expect((replyText.match(/\*\*/g)?.length ?? 0) % 2).toBe(0);
   });
 
   it('never cuts at abbreviations or inside unclosed bold when a single long line has no sentence boundary', () => {
