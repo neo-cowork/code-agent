@@ -61,12 +61,12 @@ describe('createStaticRouter', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/html');
-    expect(body).toContain('window.__CODE_AGENT_TOKEN__="test-token";window.__CODE_AGENT_RENDERER_BUNDLE__=null');
+    expect(body).toContain('window.__CODE_AGENT_TOKEN__="test-token";window.__CODE_AGENT_DATA_DIR__=null;window.__CODE_AGENT_RENDERER_BUNDLE__=null');
   });
 
   it('does not disclose the bearer secret through service-mode HTML', async () => {
     const app = express();
-    app.use(createStaticRouter({ serverAuthToken: null, staticDir }));
+    app.use(createStaticRouter({ serverAuthToken: null, staticDir, dataDir: staticDir }));
     const serviceServer = await new Promise<http.Server>((resolve) => {
       const nextServer = app.listen(0, '127.0.0.1', () => resolve(nextServer));
     });
@@ -76,7 +76,9 @@ describe('createStaticRouter', () => {
     try {
       const body = await (await fetch(`http://127.0.0.1:${address.port}/`)).text();
       expect(body).toContain('window.__CODE_AGENT_TOKEN__=null');
+      expect(body).toContain('window.__CODE_AGENT_DATA_DIR__=null');
       expect(body).not.toContain('test-token');
+      expect(body).not.toContain(staticDir);
     } finally {
       await new Promise<void>((resolve, reject) => {
         serviceServer.close((err) => (err ? reject(err) : resolve()));
@@ -91,6 +93,25 @@ describe('createStaticRouter', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('injects the runtime data dir next to the token in desktop mode', async () => {
+    const app = express();
+    app.use(createStaticRouter({ serverAuthToken: 'test-token', staticDir, dataDir: staticDir }));
+    const desktopServer = await new Promise<http.Server>((resolve) => {
+      const nextServer = app.listen(0, '127.0.0.1', () => resolve(nextServer));
+    });
+    const address = desktopServer.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP test server address');
+
+    try {
+      const body = await (await fetch(`http://127.0.0.1:${address.port}/`)).text();
+      expect(body).toContain(`window.__CODE_AGENT_TOKEN__="test-token";window.__CODE_AGENT_DATA_DIR__=${JSON.stringify(staticDir)};`);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        desktopServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
   it('injects the auth token when the built index has a formatted head tag', async () => {
     fs.writeFileSync(
       path.join(staticDir, 'index.html'),
@@ -103,7 +124,7 @@ describe('createStaticRouter', () => {
 
     expect(response.status).toBe(200);
     expect(body).toContain(
-      '<head data-vite="true"><script>window.__CODE_AGENT_TOKEN__="test-token";window.__CODE_AGENT_RENDERER_BUNDLE__=null;window.__NEO_TELEMETRY_ENV__=',
+      '<head data-vite="true"><script>window.__CODE_AGENT_TOKEN__="test-token";window.__CODE_AGENT_DATA_DIR__=null;window.__CODE_AGENT_RENDERER_BUNDLE__=null;window.__NEO_TELEMETRY_ENV__=',
     );
     expect(body).toContain('</script>');
   });
@@ -249,7 +270,9 @@ describe('createStaticRouter — runtime serve dir resolution', () => {
 
     expect(response.status).toBe(200);
     expect(body).toContain('BUILTIN');
-    expect(body).toContain('window.__CODE_AGENT_TOKEN__="rt-token";window.__CODE_AGENT_RENDERER_BUNDLE__=null');
+    expect(body).toContain('window.__CODE_AGENT_TOKEN__="rt-token";');
+    expect(body).toContain(`window.__CODE_AGENT_DATA_DIR__=${JSON.stringify(dataDir)};`);
+    expect(body).toContain('window.__CODE_AGENT_RENDERER_BUNDLE__=null');
   });
 
   it('serves cloud active index when active bundle is healthy', async () => {
@@ -310,7 +333,9 @@ describe('createStaticRouter — runtime serve dir resolution', () => {
     const second = await (await fetch(`${rtBaseUrl}/`)).text();
     expect(second).toContain('BUILTIN');
     expect(second).not.toContain('CLOUD');
-    expect(second).toContain('window.__CODE_AGENT_TOKEN__="rt-token";window.__CODE_AGENT_RENDERER_BUNDLE__=null');
+    expect(second).toContain('window.__CODE_AGENT_TOKEN__="rt-token";');
+    expect(second).toContain(`window.__CODE_AGENT_DATA_DIR__=${JSON.stringify(dataDir)};`);
+    expect(second).toContain('window.__CODE_AGENT_RENDERER_BUNDLE__=null');
   });
 
   it('falls back to builtin when active bundle is unhealthy (missing index.html)', async () => {
