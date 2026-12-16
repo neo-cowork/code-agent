@@ -47,11 +47,11 @@ export function plan(o: {
     if (!file || (control && (o.calls !== '8' || !(seconds > 0 && seconds <= 90)))) throw Error('invalid recording options');
     const manifest = JSON.parse(readFileSync(file, 'utf8'));
     const format = manifest.format ?? manifest;
-    const rows: Row[] = manifest.rows;
+    const rows: Row[] = manifest.interrupts;
     if (format.sampleRate !== 16000 || format.channels !== 1 || format.encoding !== 's16le'
       || !Array.isArray(rows) || !rows.length || (control && rows.length < 4)) throw Error('invalid manifest');
     for (const [index, row] of (control ? rows.slice(0, 4) : rows).entries()) {
-      const pcm = readFileSync(resolve(dirname(file), row.pcm));
+      const pcm = readFileSync(resolve(dirname(file), 'audio', row.pcm));
       if (!row.sessionId || typeof row.text !== 'string' || !pcm.length || pcm.length % 2 || row.byteLength !== pcm.length
         || !Number.isFinite(row.playedMs) || row.playedMs < 0 || !Number.isFinite(row.durationMs)
         || Math.abs(row.durationMs - pcm.length / 32) > 1 || createHash('sha256').update(pcm).digest('hex') !== row.sha256) {

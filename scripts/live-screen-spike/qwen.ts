@@ -10,15 +10,22 @@ type Details = { audio_tokens?: number; text_tokens?: number; image_tokens?: num
 type Tokens = { input_tokens_details?: Details; output_tokens_details?: Details; input_tokens?: number; output_tokens?: number };
 
 export function tokenCost(tokens: Tokens) {
+  const input = tokens.input_tokens;
+  const output = tokens.output_tokens;
   const i = tokens.input_tokens_details;
   const o = tokens.output_tokens_details;
-  const audioIn = i?.audio_tokens ?? 0;
-  const audioOut = o?.audio_tokens ?? 0;
-  const visualAndText = tokens.input_tokens === undefined
-    ? (i?.text_tokens ?? 0) + (i?.image_tokens ?? 0) : tokens.input_tokens - audioIn;
-  const textOut = tokens.output_tokens === undefined ? o?.text_tokens ?? 0 : tokens.output_tokens - audioOut;
+  if (![input, output, i?.audio_tokens, i?.text_tokens, i?.image_tokens, o?.audio_tokens, o?.text_tokens]
+    .every(n => n === undefined || Number.isSafeInteger(n) && n >= 0) || input === undefined || output === undefined) return;
+  const knownTextIn = i?.text_tokens ?? 0;
+  const knownImageIn = i?.image_tokens ?? 0;
+  const knownTextOut = o?.text_tokens ?? 0;
+  if (knownTextIn + knownImageIn > input || knownTextOut > output) return;
+  const audioIn = i?.audio_tokens ?? input - knownTextIn - knownImageIn;
+  const audioOut = o?.audio_tokens ?? output - knownTextOut;
+  const visualAndText = input - audioIn;
+  const textOut = output - audioOut;
   const usage = { audioIn, audioOut, visualAndText, textOut };
-  if (!i || !o || !Object.values(usage).every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  if (!Object.values(usage).every(n => Number.isSafeInteger(n) && n >= 0)) return;
   const cny = qwen(audioIn, visualAndText, audioOut, textOut);
   if (cny > 0) return { usage, cny };
 }

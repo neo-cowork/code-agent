@@ -25,9 +25,10 @@ the text to speech in the private run directory. No resets are performed.
   short silence. A frame needs an explicit acknowledgement or image usage.
 - Use `--audio-replay FILE` for audio-only input to both ears. Use
   `--calls 8 --max-call-s 90 --recordings FILE` for the first four recorded
-  clips with video for each ear. Both take a JSON manifest with format and
-  rows. PCM paths are relative to the manifest. playedMs is the pre-roll delay.
-  Neither mode performs desktop actions.
+  clips with video for each ear. Both take the turn-taking manifest shape:
+  top-level `format` plus an `interrupts` array. PCM paths are relative to
+  the manifest's `audio/` directory unless absolute. playedMs is the pre-roll
+  delay. Neither mode performs desktop actions.
 - Set DASHSCOPE_API_KEY, VOLC_SPEECH_API_KEY and ARK_API_KEY in the environment.
   Override complete endpoints with `--qwen-url`, `--seed-url`, `--ark-url`
   and `--judge-url`. A custom judge uses JUDGE_API_KEY and must serve Seed

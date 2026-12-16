@@ -43,6 +43,7 @@ let probability = 0.9;
 let compact = false;
 let stall = false;
 let coordinateOnly = false;
+let omitQwenInputAudio = false;
 let gui = 0;
 let app = 'Notes';
 const approvals: string[][] = [];
@@ -118,8 +119,9 @@ ws.on('connection', (socket, req) => {
       });
       for (const field of ['x', 'y', 'point', 'coordinates']) call({ [field]: 11 });
       if (!coordinateOnly) call({});
+      const inputDetails = { image_tokens: item.images.length ? 405 : 0, ...(omitQwenInputAudio ? {} : { audio_tokens: 5 }) };
       send('response.done', { response: { usage: { input_tokens: 410, output_tokens: 20,
-        input_tokens_details: { audio_tokens: 5, image_tokens: item.images.length ? 405 : 0 }, output_tokens_details: { audio_tokens: 10 } } } });
+        input_tokens_details: inputDetails, output_tokens_details: { audio_tokens: 10 } } } });
     }
   });
 });
@@ -137,8 +139,23 @@ function manifest(count: number) {
     return { sessionId: 's' + i, text: 'test', playedMs: 75, durationMs: content.length / 32,
       byteLength: content.length, sha256: createHash('sha256').update(content).digest('hex'), pcm };
   });
-  writeFileSync(file, JSON.stringify({ format: { sampleRate: 16000, channels: 1, encoding: 's16le' }, rows }));
+  writeFileSync(file, JSON.stringify({ format: { sampleRate: 16000, channels: 1, encoding: 's16le' }, interrupts: rows }));
   return file;
+}
+
+function upstreamManifest() {
+  const source = JSON.parse(readFileSync('tests/eval/voice/fixtures/turnTakingAudio.json', 'utf8'));
+  const ids = ['71d3de6d5859f30e8b12257291c9799a', '480d71853a949a4f09d537dbf96fb9fb'];
+  const rows = ids.map(id => source.interrupts.find((row: { sessionId: string }) => row.sessionId === id));
+  expect(rows.every(Boolean)).toBe(true);
+  const dir = join(root, 'upstream-manifest');
+  mkdirSync(join(dir, 'audio/interrupts'), { recursive: true });
+  for (const row of rows) {
+    writeFileSync(join(dir, 'audio', row.pcm), readFileSync(join('tests/eval/voice/fixtures/audio', row.pcm)));
+  }
+  const file = join(dir, 'turnTakingAudio.json');
+  writeFileSync(file, JSON.stringify({ dataset: source.dataset, revision: source.revision, format: source.format, interrupts: rows }));
+  return { file, rows };
 }
 
 beforeAll(async () => {
@@ -167,6 +184,7 @@ beforeEach(() => {
   compact = false;
   stall = false;
   coordinateOnly = false;
+  omitQwenInputAudio = false;
   app = 'Notes';
 });
 afterAll(() => {
@@ -303,7 +321,9 @@ it('plans 40+10 at 120 seconds and runs 8 bounded controls', async () => {
 });
 
 it('kills a running CLI replay then resumes only incomplete rows with real pacing', async () => {
-  const args = [...flags, '--out', out, ...ready, '--audio-replay', manifest(2)];
+  const upstream = upstreamManifest();
+  expect(upstream.rows[0]).toMatchObject({ turnIndex: 5, timingStatus: 'training_aligned', fixtureMatch: true });
+  const args = [...flags, '--out', out, ...ready, '--audio-replay', upstream.file];
   const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/live-screen-spike/index.ts', ...args], { stdio: 'ignore' });
   try {
     await vi.waitFor(() => expect(sessions).toHaveLength(2), { timeout: 12000 });
@@ -317,9 +337,9 @@ it('kills a running CLI replay then resumes only incomplete rows with real pacin
   expect(results.length).toBe(4);
   expect(sessions).toHaveLength(5);
   expect(sessions.every(s => !s.images.length)).toBe(true);
-  for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 + 60);
-  console.log('killed/resumed replay', JSON.stringify(sessions));
-}, 30000);
+  for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 + 500);
+  console.log('killed/resumed upstream interrupts replay', JSON.stringify(sessions));
+}, 45000);
 
 it.each(['qwen', 'seed'])('probes %s without exposing credentials', async ear => {
   const [result] = await run([...ready, '--self-check', ear]);
@@ -346,7 +366,9 @@ it('summarizes ten Neo cells and skips all completed records', async () => {
 
 it('rejects embedded coordinates in both strings before executor requests', async () => {
   for (const [field, text] of [['target', 'x 120 y 340'], ['action', 'click X:120 Y:340'],
-    ['target', 'at (120 340)'], ['action', 'click 120,340'], ['target', '坐标１２０，３４０']]) {
+    ['target', 'at (120 340)'], ['action', 'click 120,340'], ['target', '坐标１２０，３４０'],
+    ['target', '横坐标为120，纵坐标为340'], ['action', '横坐标为120，纵坐标为340'],
+    ['target', 'click at 120px 340px'], ['action', 'click at 120px 340px']]) {
     out = mkdtempSync(join(root, 'coords-'));
     action = field === 'action' ? text : 'click';
     target = field === 'target' ? text : 'Submit';
@@ -355,9 +377,25 @@ it('rejects embedded coordinates in both strings before executor requests', asyn
     expect(requests).toEqual([]);
     expect(events().match(/coordinate-bearing/g)).toHaveLength(5);
   }
-  target = 'Invoice 120 dated May 3 for $1,234';
+  action = 'click';
+  target = 'Invoice 120 dated May 3 for $1,234, reference QA-120-340, asset 120x340';
   expect((await run([...one('qwen:neo:open:1'), ...allow]))[0].success).toBe(true);
 });
+
+it('conservatively bills omitted qwen input audio before cap admission', async () => {
+  omitQwenInputAudio = true;
+  expect((await run([...one('qwen:neo:form:1'), ...allow]))[0].success).toBe(true);
+  const bill = journal().find(row => row.service === 'qwen');
+  expect(bill.usage).toEqual({ audioIn: 5, audioOut: 10, visualAndText: 405, textOut: 10 });
+  expect(bill.cny).toBeCloseTo(0.0027415, 8);
+  sessions.length = 0;
+  const seed = ['--cell', 'seed:neo:form:2', '--cap-cny', '0.8027', '--init-ledger', ...allow];
+  await expect(run(seed)).rejects.toThrow('cap exceeded');
+  expect(sessions).toHaveLength(0);
+  expect((await run([...one('seed:neo:form:2'), ...allow]))[0].success).toBe(true);
+  expect(sessions).toHaveLength(1);
+  console.log('omitted input audio bill', JSON.stringify(bill), 'cap 0.8027 disconnected then funded seed connected');
+}, 90000);
 
 it('rejects edited call cost before a 0.801 CNY resume even with init', async () => {
   const first = [...one('qwen:seed-gui:form:1'), ...allow];

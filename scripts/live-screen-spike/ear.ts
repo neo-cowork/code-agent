@@ -18,11 +18,15 @@ const tool = {
 function descriptive(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return false;
   const text = value.normalize('NFKC').replace(/\p{Cf}/gu, '').toLowerCase();
-  const axis = /(?:^|[^a-z])[xy](?:\s*[:=]|\s*[-+]?\d)/;
+  const axis = /(?:^|[^a-z0-9])[xy](?:\s*[:=]|\s*[-+]?\d)/;
   const pair = /\d(?:\.\d+)?\s*(?:[,;×]|\s+x\s+)\s*[-+]?\d/;
   const point = /<point>|(?:\b(?:at|click|point|coordinates?|pixels?)\b|坐标|点击|[([]|^)\s*[:=]?\s*[-+]?\d+(?:\.\d+)?\s+[-+]?\d/;
+  const chineseAxis = /[横纵](?:坐标|轴)\s*(?:为|是|:|=)?\s*[-+]?\d/;
+  const pixelPair = /\b\d+(?:\.\d+)?\s*px\b(?:\s*[,;]?\s*)\d+(?:\.\d+)?\s*px\b/;
+  const positionedPair = /(?:\b(?:click|tap|press|move|at|point|coordinates?|pixels?)\b|点击|坐标|像素)[^\n]{0,40}?\b\d+(?:\.\d+)?\b(?:\s*[,;]\s*|\s+)\d+(?:\.\d+)?\b/;
   const withoutAmounts = text.replace(/[$€¥£]\s*\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g, 'amount');
-  return !axis.test(text) && !pair.test(withoutAmounts) && !point.test(text);
+  return !axis.test(text) && !pair.test(withoutAmounts) && !point.test(text)
+    && !chineseAxis.test(text) && !pixelPair.test(text) && !positionedPair.test(withoutAmounts);
 }
 
 function dispatch(raw: string): Command | undefined {
