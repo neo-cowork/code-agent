@@ -445,6 +445,41 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     });
   });
 
+  it('excludes known speech transcription model gummy-realtime-v1 on live and cached reads for custom providers', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        data: [
+          { id: 'gummy-realtime-v1' },
+          { id: 'hy4' },
+        ],
+      }),
+    );
+
+    const payload = {
+      provider: 'custom-voice-relay',
+      baseUrl: 'https://custom-voice.test/v1',
+      apiKey: 'sk-custom-voice-key',
+      includeAllModels: true,
+      liveCatalog: true,
+    };
+
+    const liveResult = await handleDiscoverModels(payload);
+    expect(liveResult.success).toBe(true);
+    expect(liveResult.source).toBe('live');
+    expect(liveResult.models.map((m) => m.id)).toEqual(['hy4']);
+    expect(liveResult.models[0]).toMatchObject({
+      id: 'hy4',
+      pricing: null,
+      supportsVision: false,
+    });
+
+    const cachedResult = await handleDiscoverModels(payload);
+    expect(cachedResult.success).toBe(true);
+    expect(cachedResult.source).toBe('cache');
+    expect(cachedResult.models.map((m) => m.id)).toEqual(['hy4']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('isolates includeAllModels cache entries and trims whitespace baseUrl consistently', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       Response.json({

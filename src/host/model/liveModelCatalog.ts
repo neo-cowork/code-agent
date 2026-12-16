@@ -6,7 +6,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  GUMMY_REALTIME_MODEL,
   LIVE_MODEL_CATALOG_TIMEOUTS,
+  QWEN_OMNI_REALTIME_TRANSCRIPTION_MODEL,
   getCuratedModelPricing,
   getProviderEndpointForProtocol,
   normalizeProviderId,
@@ -34,6 +36,11 @@ const MAX_BACKOFF_EXPONENT = 10;
 
 const NON_CHAT_MODEL_ID_PATTERN =
   /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
+
+const KNOWN_NON_CHAT_MODEL_IDS = new Set<string>([
+  QWEN_OMNI_REALTIME_TRANSCRIPTION_MODEL.toLowerCase(),
+  GUMMY_REALTIME_MODEL.toLowerCase(),
+]);
 
 const inFlightRequests = new Map<string, Promise<DiscoverModelsResult>>();
 const latestSuccessSeq = new Map<string, number>();
@@ -116,7 +123,12 @@ function readDiskStore(): { store: LiveCatalogDiskStore; ok: boolean } {
     const entries: Record<string, LiveCatalogCacheEntry> = {};
     for (const [key, value] of Object.entries(record.entries as Record<string, unknown>)) {
       if (isValidCacheEntry(value)) {
-        entries[key] = value;
+        entries[key] = {
+          ...value,
+          models: value.models.filter(
+            (model) => typeof model?.id === 'string' && !isNonChatModel(model.id, model.capabilities),
+          ),
+        };
       }
     }
     return { store: { version: CACHE_SCHEMA_VERSION, entries }, ok: true };
@@ -202,7 +214,16 @@ function clonePricing(entry: ModelPricingEntry | undefined): ModelPricingEntry |
   };
 }
 
+function normalizeBareModelId(modelId: string): string {
+  const lowered = modelId.trim().toLowerCase();
+  const slashIdx = lowered.lastIndexOf('/');
+  return slashIdx >= 0 ? lowered.slice(slashIdx + 1) : lowered;
+}
+
 function isNonChatModel(modelId: string, capabilities?: ModelCapability[]): boolean {
+  if (KNOWN_NON_CHAT_MODEL_IDS.has(normalizeBareModelId(modelId))) {
+    return true;
+  }
   if (NON_CHAT_MODEL_ID_PATTERN.test(modelId)) {
     return true;
   }
