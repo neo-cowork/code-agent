@@ -118,28 +118,118 @@ function isDroppableHeading(paragraph: string): boolean {
 /** 有序列表标记「12. 」：行首的，或列表里夹在括号、空格后面的内联编号 */
 const ORDERED_ITEM_MARKER = /(?:^|[\s(（])\d+\.$/;
 
+/** 英文常见缩写里的点（vs. / e.g. / i.e. / Dr. 等）不是句末标点 */
+const NON_SENTENCE_ABBREVIATION = /(?:^|[\s(（*_`"“'‘])(?:vs|e\.g|i\.e|mr|mrs|ms|dr|prof|sr|jr|st|approx|dept|est)\.$/i;
+
 /** 句末标点后面紧挨着的收尾符号：引号、括号 */
 const CLOSING_MARKS = /^[」』）)】\]”’]*/;
 
-/**
- * 切口前最后一个完整句子的末尾下标（句末标点，连同紧挨着它的收尾符号）；找不到返回 -1。
- * 有序列表标记「12. 」不是句末：在那里断，IM 里只剩一个孤零零的「1.」。
- */
-function lastSentenceEnd(head: string): number {
-  let at = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('! '), head.lastIndexOf('? '));
-  for (let dot = head.lastIndexOf('. '); dot > at; dot = head.lastIndexOf('. ', dot - 1)) {
-    if (!ORDERED_ITEM_MARKER.test(head.slice(head.lastIndexOf('\n', dot) + 1, dot + 1))) {
-      at = dot;
-      break;
+const DOUBLE_UNDERSCORE_TOKEN = /(?<![A-Za-z0-9])__|__(?![A-Za-z0-9])/g;
+const UNCLOSED_MARKDOWN_LINK = /\[[^\]\n]*\]\([^)\n]*$/;
+
+function findUnclosedInlineMarker(line: string): { index: number; length: number } | undefined {
+  const candidates: Array<{ index: number; length: number }> = [];
+  const checkEven = (regex: RegExp, length: number) => {
+    let count = 0;
+    let lastIndex = -1;
+    for (const match of line.matchAll(regex)) {
+      count += 1;
+      lastIndex = match.index ?? -1;
+    }
+    if (count % 2 === 1 && lastIndex >= 0) {
+      candidates.push({ index: lastIndex, length });
+    }
+  };
+  checkEven(/\*\*/g, 2);
+  checkEven(DOUBLE_UNDERSCORE_TOKEN, 2);
+  checkEven(/~~/g, 2);
+  checkEven(/`/g, 1);
+
+  const linkMatch = UNCLOSED_MARKDOWN_LINK.exec(line);
+  if (linkMatch) {
+    candidates.push({ index: linkMatch.index, length: linkMatch[0].length });
+  }
+
+  if (candidates.length === 0) return undefined;
+  return candidates.reduce((earliest, item) => (item.index < earliest.index ? item : earliest));
+}
+
+function hasUnclosedInlineMarkdown(line: string): boolean {
+  return findUnclosedInlineMarker(line) !== undefined;
+}
+
+/** 硬切时修剪半截 Markdown 标记（如切在 `**` 中间或留下未闭合加粗/代码/链接） */
+function trimUnclosedTrailingMarkdown(head: string, fullText: string): string {
+  let text = head;
+  if (text.length < fullText.length) {
+    const lastChar = text[text.length - 1];
+    if ((lastChar === '*' || lastChar === '_' || lastChar === '~') && fullText[text.length] === lastChar && text[text.length - 2] !== lastChar) {
+      text = text.slice(0, -1);
     }
   }
-  if (at <= 0) return -1;
-  const lineStart = head.lastIndexOf('\n', at) + 1;
-  let end = at + (head.slice(at + 1).match(CLOSING_MARKS)?.[0].length ?? 0);
-  // 句号后面的 `**` 是在关门还是在开门：本行它前面有没配对的 `**`，就是在关门，跟着句子走
-  const unclosedBold = (head.slice(lineStart, at).match(/\*\*/g)?.length ?? 0) % 2 === 1;
-  if (unclosedBold && head.startsWith('**', end + 1)) end += 2;
-  return end;
+  const lineStart = text.lastIndexOf('\n') + 1;
+  const unclosed = findUnclosedInlineMarker(text.slice(lineStart));
+  if (!unclosed) return text.trimEnd();
+
+  const cutAt = lineStart + unclosed.index;
+  const beforeOnLine = text.slice(lineStart, cutAt).trim();
+  if (beforeOnLine && !/^(?:[-*+]|\d+[.)]?)$/.test(beforeOnLine)) {
+    return text.slice(0, cutAt).trimEnd();
+  }
+  // 本行开头就带未闭合定界符（如 `- **超长未闭合加粗...`）：只剥掉那枚定界符保留正文
+  if (unclosed.length <= 2) {
+    return (text.slice(0, cutAt) + text.slice(cutAt + unclosed.length)).trimEnd();
+  }
+  return text.trimEnd();
+}
+
+/**
+ * 切口前最后一个完整句子的末尾下标（句末标点，连同紧挨着它的收尾符号）；找不到返回 -1。
+ * 跳过有序列表标记（`1.`）、常见缩写（`vs.`、`e.g.`）以及会留下未闭合行内 Markdown 的切点。
+ */
+function lastSentenceEnd(head: string): number {
+  for (let i = head.length - 1; i > 0; i -= 1) {
+    const ch = head[i];
+    const isCjk = ch === '。' || ch === '！' || ch === '？';
+    const isAscii = ch === '.' || ch === '!' || ch === '?';
+    if (!isCjk && !isAscii) continue;
+
+    const lineStart = head.lastIndexOf('\n', i) + 1;
+    let end = i + (head.slice(i + 1).match(CLOSING_MARKS)?.[0].length ?? 0);
+    // 句号后面的 `**`/`__` 是在关门还是在开门：本行它前面有没配对的定界符，就是在关门，跟着句子走
+    const beforePunct = head.slice(lineStart, i);
+    if ((beforePunct.match(/\*\*/g)?.length ?? 0) % 2 === 1 && head.startsWith('**', end + 1)) {
+      end += 2;
+    } else if ((beforePunct.match(DOUBLE_UNDERSCORE_TOKEN)?.length ?? 0) % 2 === 1 && head.startsWith('__', end + 1)) {
+      end += 2;
+    }
+
+    if (isAscii) {
+      const next = head[end + 1];
+      if (!next || !/\s/.test(next)) continue;
+    }
+    if (ch === '.') {
+      const lineUpToDot = head.slice(lineStart, i + 1);
+      if (ORDERED_ITEM_MARKER.test(lineUpToDot) || NON_SENTENCE_ABBREVIATION.test(lineUpToDot)) continue;
+      if (/(?:^|[\s(（*_`"“'‘])(?:fig|no)\.$/i.test(lineUpToDot) && /^\s+\d/.test(head.slice(i + 1))) continue;
+    }
+    if (hasUnclosedInlineMarkdown(head.slice(lineStart, end + 1))) continue;
+    return end;
+  }
+  return -1;
+}
+
+function selectHeadExcerpt(head: string, fullText: string, preserveRawFallback: boolean): string {
+  const sentenceEnd = lastSentenceEnd(head);
+  const lineEnd = head.lastIndexOf('\n');
+  const usableLineEnd = lineEnd > 0 && !isHeadingOnlyParagraph(head.slice(0, lineEnd), 0) ? lineEnd : -1;
+  const lead = usableLineEnd > sentenceEnd
+    ? head.slice(0, usableLineEnd)
+    : sentenceEnd >= 0
+      ? head.slice(0, sentenceEnd + 1)
+      : '';
+  if (lead.trim()) return lead.trimEnd();
+  return preserveRawFallback ? head : trimUnclosedTrailingMarkdown(head, fullText);
 }
 
 /**
@@ -156,10 +246,7 @@ function bodyLeadWithin(body: string, remaining: number): string {
   const markerWidth = 2 * replyWidth(marker);
   const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : body;
   const head = sliceToWidth(content, remaining - markerWidth);
-  const sentenceEnd = lastSentenceEnd(head);
-  const lineEnd = head.lastIndexOf('\n');
-  const lead = lineEnd > sentenceEnd ? head.slice(0, lineEnd) : sentenceEnd >= 0 ? head.slice(0, sentenceEnd + 1) : '';
-  const summary = lead.trim() ? lead.trimEnd() : head.trimEnd();
+  const summary = selectHeadExcerpt(head, content, marker !== '').trimEnd();
   return summary ? `${marker}${summary}${marker}` : '';
 }
 
@@ -209,8 +296,7 @@ export function softLimitChannelReply(text: string, limit: number): string {
       if (heading && lead) return `${heading}\n\n${lead}\n\n${note}`;
     }
     const head = sliceToWidth(paragraphs[0], limit);
-    const cut = lastSentenceEnd(head);
-    return `${cut >= 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;
+    return `${selectHeadExcerpt(head, paragraphs[0], firstBodyIndex === -1)}\n\n${note}`;
   }
   return `${kept.join('\n\n')}\n\n${note}`;
 }
