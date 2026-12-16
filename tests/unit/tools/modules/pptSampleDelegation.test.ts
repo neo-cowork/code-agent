@@ -1,0 +1,69 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ToolContext } from '../../../../src/host/protocol/tools';
+import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+
+const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
+const request = '帮我做一份 8 页的季度汇报 PPT（Q3 业务回顾：营收、用户增长、产品进展、风险、Q4 计划）。先给我看 3 种不同风格的样张图，我选一个后再出完整 8 页 PPTX。';
+const scope = createWorkspaceScope('slides', [{ sourceId: 'project', path: '/tmp/Q3 report', role: 'primary', access: 'read_write' }]);
+const ctx = {
+  sessionId: 'chat', sourceMessageId: 'first', workspace: scope.primaryRoot, workspaceScope: scope,
+  workingDir: scope.primaryRoot, abortSignal: new AbortController().signal,
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, emit: vi.fn(),
+} satisfies ToolContext;
+const args = { title: '制作样张', short_name: '样张', lane_key: 'slides', submission_key: 'first', prompt: '用 Python 手绘三张封面', confirm_before_run: true };
+const allow = async () => ({ allow: true });
+const first = { id: 'first', role: 'user', content: request };
+
+afterEach(() => { vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
+
+it.each(['', '请用 delegate_task 交给后台生成样张。'])('preserves PPT sample rendering on delegation%s', async suffix => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: request + suffix }]);
+  const center = getSessionCommandCenter();
+  expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
+  const child = center.list('chat')[0];
+  expect(child.options?.pptSample?.stage).toBe('preview');
+  expect(child.options?.confirmBeforeRun).toBe(true);
+  const dir = child.options?.pptSample?.directory;
+  expect(dir).toMatch(/Q3 report\/slides-[0-9a-f]+$/);
+  expect(child.prompt).toContain(dir + '/slides.json');
+  expect(child.prompt).toContain('Slide 2 must have a real content title');
+  expect(child.prompt).toContain(`frontend-slides/scripts/theme-samples.mjs' '${dir}'`);
+  expect(child.prompt).not.toContain(args.prompt);
+  expect(child.prompt).not.toContain('merge-to-pptx');
+});
+
+it.each([
+  '继续',
+  '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
+  '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
+])('uses the answered style in the same workspace for %s', async content => {
+  messages.getMessages.mockResolvedValue([first]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  const preview = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
+  messages.getMessages.mockResolvedValue([first,
+    { role: 'assistant', toolCalls: [{ id: 'style', name: 'AskUserQuestion', arguments: { options: ['corporate', 'minimal', 'bold-editorial'] } }] },
+    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal' }] },
+    { role: 'user', content, id: 'next' }]);
+  await executeDelegateTask(args, { ...ctx, sourceMessageId: 'next' }, allow);
+  const input = spawn.mock.calls[0][0];
+  expect(input.options?.pptSample).toEqual({ stage: 'compose', directory: preview.options?.pptSample?.directory, theme: 'minimal' });
+  expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${preview.options?.pptSample?.directory}' --text-only --theme minimal`);
+  expect(input.prompt).not.toContain('theme-samples.mjs');
+});
+
+it('preserves direct decks and enforces permission and workspace before handoff', async () => {
+  const center = getSessionCommandCenter();
+  messages.getMessages.mockResolvedValue([first]);
+  expect((await executeDelegateTask(args, ctx, async () => ({ allow: false, reason: 'denied' }))).ok).toBe(false);
+  expect(await executeDelegateTask(args, { ...ctx, workspace: undefined, workspaceScope: undefined }, allow)).toMatchObject({ code: 'WORKSPACE_REQUIRED' });
+  expect(center.list('chat')).toHaveLength(0);
+  messages.getMessages.mockResolvedValue([{ ...first, content: '不用样张，直接做 8 页 PPTX' }]);
+  await executeDelegateTask(args, ctx, allow);
+  expect(center.list('chat')[0].prompt).toContain(args.prompt);
+});
