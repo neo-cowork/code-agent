@@ -18,6 +18,12 @@ export function RoleReportControl({ roleId }: { roleId: string }) {
     try {
       const data = await ipcService.invokeDomain<RoleReportSettings>(IPC_DOMAINS.ROLES,
         target === undefined ? 'getReportDelivery' : 'setReportDelivery', { roleId, target });
+      if (!Array.isArray(data?.destinations)
+        || !data.destinations.every(d => typeof d?.value === 'string' && typeof d.label === 'string')
+        || (data.selected !== null && typeof data.selected !== 'string')) {
+        setFailed(true);
+        return;
+      }
       setChoice(data.selected ?? '');
       setSettings(data);
       setFailed(false);
