@@ -24,6 +24,7 @@ it.each([
     const options = withSessionCommandCenterBrain(undefined, prompt);
     expect(options.allowedToolNames).toEqual([...getTextForegroundToolNames(), 'web_fetch']);
     expect(options.turnSystemContext?.join(' ')).toContain('never guess');
+    expect(options.turnSystemContext?.join(' ')).toContain('in the background as one [label](!send) choice');
   },
 );
 
