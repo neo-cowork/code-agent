@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
+import { syncDAGStatus } from '../../../src/host/agent/orchestratorDagSync';
 import { useDAGList, useDAGStore } from '../../../src/renderer/stores/dagStore';
 import type { DAGVisualizationState, TaskStatusEventData } from '../../../src/shared/contract/dagVisualization';
 
@@ -68,4 +69,38 @@ it('leaves explicit workflow selection and settlement independent of chat and ta
   expect(store.getCurrentDAG()?.dagId).toBe('workflow');
   expect(store.getCurrentDAG()?.status).toBe('idle');
   expect(store.getCurrentDAG()?.nodes[0].data.status).toBe('completed');
+});
+
+it('keeps orchestrator chat turns running through warning/non-terminal errors until agent_complete', () => {
+  init('conv-a:r1', 1, 'a');
+  syncDAGStatus('conv-a:r1', { type: 'turn_start' }, store.handleEvent);
+  syncDAGStatus('conv-a:r1', { type: 'error', data: { level: 'warning', message: 'retry warning' } }, store.handleEvent);
+  syncDAGStatus('conv-a:r1', { type: 'error', data: { severity: 'warning', message: 'minor warning' } }, store.handleEvent);
+  syncDAGStatus('conv-a:r1', { type: 'error', data: { terminal: false, message: 'recoverable error' } }, store.handleEvent);
+
+  const midRun = store.getDAG('conv-a:r1');
+  expect(midRun?.status).toBe('running');
+  expect(midRun?.completedAt).toBeUndefined();
+  expect(midRun?.nodes[0].data.status).toBe('running');
+
+  syncDAGStatus('conv-a:r1', { type: 'agent_complete' }, store.handleEvent);
+
+  const settled = store.getDAG('conv-a:r1');
+  expect(settled?.status).toBe('completed');
+  expect(settled?.nodes[0].data.status).toBe('completed');
+  expect(settled?.statistics.completedTasks).toBe(1);
+  expect(settled?.statistics.failedTasks).toBe(0);
+});
+
+it('locks orchestrator chat turns as failed on terminal error even when trailing agent_complete follows', () => {
+  init('conv-a:r2', 2, 'a');
+  syncDAGStatus('conv-a:r2', { type: 'turn_start' }, store.handleEvent);
+  syncDAGStatus('conv-a:r2', { type: 'error', data: { code: 'RUN_FAILED', message: 'fatal' } }, store.handleEvent);
+  syncDAGStatus('conv-a:r2', { type: 'agent_complete' }, store.handleEvent);
+
+  const settled = store.getDAG('conv-a:r2');
+  expect(settled?.status).toBe('failed');
+  expect(settled?.nodes[0].data.status).toBe('failed');
+  expect(settled?.statistics.failedTasks).toBe(1);
+  expect(settled?.statistics.completedTasks).toBe(0);
 });

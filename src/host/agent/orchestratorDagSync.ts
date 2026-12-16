@@ -50,7 +50,7 @@ let lastInitTime = 0;
 
 export function syncDAGStatus(
   dagId: string,
-  event: Pick<AgentEvent, 'type'>,
+  event: Pick<AgentEvent, 'type'> & { data?: unknown },
   broadcastDAGEvent: BroadcastDAGEvent = sendDAGToRenderer,
 ): void {
   const statusUpdate = mapAgentEventToDAGStatus(event);
