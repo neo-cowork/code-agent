@@ -67,11 +67,13 @@ export function resolveChannelReplyLimit(configured: unknown): number {
     : CHANNEL_REPLY_CHAR_LIMIT_DEFAULT;
 }
 
-// 首段只看标题格式，不用长度或标点猜测标题。后续段仍需区分加粗的正文句子。
+// 首行只看标题格式，后续行按自身内容区分小标题和加粗正文。
 function isHeadingOnlyParagraph(paragraph: string, index: number): boolean {
-  const trimmed = paragraph.trim();
-  if (trimmed.includes('\n')) return false;
-  return isMarkdownHeading(trimmed) || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed)) !== undefined;
+  return paragraph.trim().split('\n').every((line, offset) => {
+    const trimmed = line.trim();
+    return isMarkdownHeading(trimmed)
+      || (index === 0 && offset === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed, true)) !== undefined;
+  });
 }
 
 /** 1–6 个 # 加空白起头的 Markdown 标题行 */
@@ -95,15 +97,25 @@ function boldOnlyInner(line: string): string | undefined {
 /** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
 const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
 const INTERNAL_COLON = /[：:]/;
+const CJK_IDEOGRAPH = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+
+const NUMBERED_SECTION = /^\s*第\s*[零〇一二三四五六七八九十百千万两0-9０-９]+\s*(?:章|节|部分|篇)\s*[：:]/;
 
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
 
-function boldHeadingInner(line: string): string | undefined {
+function boldHeadingInner(line: string, leading = false): string | undefined {
   const rawInner = boldOnlyInner(line);
   if (rawInner === undefined) return undefined;
   const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
-  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(inner) ? undefined : inner;
+  // 只在正文之前允许一个收尾问号。带内部冒号的问句仍按正文处理。
+  const check = leading && !INTERNAL_COLON.test(inner) ? inner.replace(/[？?]\s*$/, '') : inner;
+  if (CLAUSE_OR_SENTENCE_PUNCTUATION.test(check)) return undefined;
+  // 中文冒号说明即使后接小标题也是正文。只有显式编号的章节前缀能标明节标题。
+  if (leading && INTERNAL_COLON.test(inner) && CJK_IDEOGRAPH.test(inner) && !NUMBERED_SECTION.test(inner)) {
+    return undefined;
+  }
+  return inner;
 }
 
 // 正文之后仍保留带内部冒号的加粗说明。
@@ -124,112 +136,83 @@ const NON_SENTENCE_ABBREVIATION = /(?:^|[\s(（*_`"“'‘])(?:vs|e\.g|i\.e|mr|m
 /** 句末标点后面紧挨着的收尾符号：引号、括号 */
 const CLOSING_MARKS = /^[」』）)】\]”’]*/;
 
-const DOUBLE_UNDERSCORE_TOKEN = /(?<![A-Za-z0-9])__|__(?![A-Za-z0-9])/g;
-const UNCLOSED_MARKDOWN_LINK = /\[[^\]\n]*\]\([^)\n]*$/;
-
-function findUnclosedInlineMarker(line: string): { index: number; length: number } | undefined {
-  const candidates: Array<{ index: number; length: number }> = [];
-  const checkEven = (regex: RegExp, length: number) => {
-    let count = 0;
-    let lastIndex = -1;
-    for (const match of line.matchAll(regex)) {
-      count += 1;
-      lastIndex = match.index ?? -1;
-    }
-    if (count % 2 === 1 && lastIndex >= 0) {
-      candidates.push({ index: lastIndex, length });
-    }
-  };
-  checkEven(/\*\*/g, 2);
-  checkEven(DOUBLE_UNDERSCORE_TOKEN, 2);
-  checkEven(/~~/g, 2);
-  checkEven(/`/g, 1);
-
-  const linkMatch = UNCLOSED_MARKDOWN_LINK.exec(line);
-  if (linkMatch) {
-    candidates.push({ index: linkMatch.index, length: linkMatch[0].length });
-  }
-
-  if (candidates.length === 0) return undefined;
-  return candidates.reduce((earliest, item) => (item.index < earliest.index ? item : earliest));
-}
-
-function hasUnclosedInlineMarkdown(line: string): boolean {
-  return findUnclosedInlineMarker(line) !== undefined;
-}
-
-/** 硬切时修剪半截 Markdown 标记（如切在 `**` 中间或留下未闭合加粗/代码/链接） */
-function trimUnclosedTrailingMarkdown(head: string, fullText: string): string {
-  let text = head;
-  if (text.length < fullText.length) {
-    const lastChar = text[text.length - 1];
-    if ((lastChar === '*' || lastChar === '_' || lastChar === '~') && fullText[text.length] === lastChar && text[text.length - 2] !== lastChar) {
-      text = text.slice(0, -1);
-    }
-  }
-  const lineStart = text.lastIndexOf('\n') + 1;
-  const unclosed = findUnclosedInlineMarker(text.slice(lineStart));
-  if (!unclosed) return text.trimEnd();
-
-  const cutAt = lineStart + unclosed.index;
-  const beforeOnLine = text.slice(lineStart, cutAt).trim();
-  if (beforeOnLine && !/^(?:[-*+]|\d+[.)]?)$/.test(beforeOnLine)) {
-    return text.slice(0, cutAt).trimEnd();
-  }
-  // 本行开头就带未闭合定界符（如 `- **超长未闭合加粗...`）：只剥掉那枚定界符保留正文
-  if (unclosed.length <= 2) {
-    return (text.slice(0, cutAt) + text.slice(cutAt + unclosed.length)).trimEnd();
-  }
-  return text.trimEnd();
-}
-
 /**
  * 切口前最后一个完整句子的末尾下标（句末标点，连同紧挨着它的收尾符号）；找不到返回 -1。
- * 跳过有序列表标记（`1.`）、常见缩写（`vs.`、`e.g.`）以及会留下未闭合行内 Markdown 的切点。
+ * 有序列表标记「12. 」不是句末：在那里断，IM 里只剩一个孤零零的「1.」。
  */
 function lastSentenceEnd(head: string): number {
-  for (let i = head.length - 1; i > 0; i -= 1) {
-    const ch = head[i];
-    const isCjk = ch === '。' || ch === '！' || ch === '？';
-    const isAscii = ch === '.' || ch === '!' || ch === '?';
-    if (!isCjk && !isAscii) continue;
-
-    const lineStart = head.lastIndexOf('\n', i) + 1;
-    let end = i + (head.slice(i + 1).match(CLOSING_MARKS)?.[0].length ?? 0);
-    // 句号后面的 `**`/`__` 是在关门还是在开门：本行它前面有没配对的定界符，就是在关门，跟着句子走
-    const beforePunct = head.slice(lineStart, i);
-    if ((beforePunct.match(/\*\*/g)?.length ?? 0) % 2 === 1 && head.startsWith('**', end + 1)) {
-      end += 2;
-    } else if ((beforePunct.match(DOUBLE_UNDERSCORE_TOKEN)?.length ?? 0) % 2 === 1 && head.startsWith('__', end + 1)) {
-      end += 2;
+  let at = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('! '), head.lastIndexOf('? '));
+  for (let dot = head.lastIndexOf('. '); dot > at; dot = head.lastIndexOf('. ', dot - 1)) {
+    const line = head.slice(head.lastIndexOf('\n', dot) + 1, dot + 1);
+    if (NON_SENTENCE_ABBREVIATION.test(line)) continue;
+    if (/(?:^|[\s(（*_`"“'‘])(?:fig|no)\.$/i.test(line) && /^\s+\d/.test(head.slice(dot + 1))) continue;
+    if (!ORDERED_ITEM_MARKER.test(line) && (line.match(/\*\*|__/g)?.length ?? 0) % 2 === 0) {
+      at = dot;
+      break;
     }
-
-    if (isAscii) {
-      const next = head[end + 1];
-      if (!next || !/\s/.test(next)) continue;
-    }
-    if (ch === '.') {
-      const lineUpToDot = head.slice(lineStart, i + 1);
-      if (ORDERED_ITEM_MARKER.test(lineUpToDot) || NON_SENTENCE_ABBREVIATION.test(lineUpToDot)) continue;
-      if (/(?:^|[\s(（*_`"“'‘])(?:fig|no)\.$/i.test(lineUpToDot) && /^\s+\d/.test(head.slice(i + 1))) continue;
-    }
-    if (hasUnclosedInlineMarkdown(head.slice(lineStart, end + 1))) continue;
-    return end;
   }
-  return -1;
+  if (at <= 0) return -1;
+  return at + (head.slice(at + 1).match(CLOSING_MARKS)?.[0].length ?? 0);
 }
 
-function selectHeadExcerpt(head: string, fullText: string, preserveRawFallback: boolean): string {
-  const sentenceEnd = lastSentenceEnd(head);
-  const lineEnd = head.lastIndexOf('\n');
-  const usableLineEnd = lineEnd > 0 && !isHeadingOnlyParagraph(head.slice(0, lineEnd), 0) ? lineEnd : -1;
-  const lead = usableLineEnd > sentenceEnd
-    ? head.slice(0, usableLineEnd)
-    : sentenceEnd >= 0
-      ? head.slice(0, sentenceEnd + 1)
-      : '';
-  if (lead.trim()) return lead.trimEnd();
-  return preserveRawFallback ? head : trimUnclosedTrailingMarkdown(head, fullText);
+// 只修复切口跨过的强调。路径通配符和单词内部的双下划线是字面量。
+function balanceCut(head: string, end: number, source: string): string {
+  // 宽度切口可能只容得下闭合符的一部分。
+  if (end === head.length && source[end] === head[end - 1] && /[*_]/.test(source[end])) {
+    while (end > 0 && head[end - 1] === source[head.length]) end--;
+  }
+  const open = new Map<string, number>();
+  for (const match of head.matchAll(/\*{2,3}|_{2,3}/g)) {
+    const marker = match[0];
+    const at = match.index;
+    if (at > end || (at === end && source[at + marker.length] === marker[0])) break;
+    const before = source[at - 1] ?? '';
+    const after = source[at + marker.length] ?? '';
+    if (before === '/' && after === '/') continue;
+    if (marker.startsWith('_') && /\w/.test(before) && /\w/.test(after)) continue;
+    if (open.has(marker)) {
+      open.delete(marker);
+      end = Math.max(end, at + marker.length);
+    } else if (at < end && !/\s/.test(after)) {
+      open.set(marker, at);
+    }
+  }
+  let result = head.slice(0, end);
+  for (const [marker, at] of [...open].reverse()) {
+    if (at + marker.length === end || source.includes(marker, end)) {
+      result = result.slice(0, at) + result.slice(at + marker.length);
+    }
+  }
+  // 行内代码和链接被截断时，去掉末行不完整的部分。
+  const start = result.lastIndexOf('\n') + 1;
+  const line = result.slice(start);
+  const link = /\[[^\]\n]*\]\([^ )\n]*$/.exec(line);
+  if (link) result = result.slice(0, start + link.index);
+  if ((result.slice(start).match(/`/g)?.length ?? 0) % 2 === 1) {
+    const tick = result.lastIndexOf('`');
+    result = tick === start ? result.slice(0, tick) + result.slice(tick + 1) : result.slice(0, tick);
+  }
+  return result.trimEnd();
+}
+
+function hasLeadText(lead: string, partial = true): boolean {
+  const plain = lead.replace(/[*_#]/g, '').trim();
+  return !!plain && !/^(?:[-+]|\d+[.)])$/.test(plain) && !(partial && /^\d+$/.test(plain));
+}
+
+// 混合段开头的标题行不占正文预算；只有后面确有非标题行时才去掉，纯标题输入保持原行为。
+function skipLeadingHeadingLines(body: string): string {
+  let rest = body;
+  let skipped = false;
+  while (rest) {
+    const newline = rest.indexOf('\n');
+    const line = newline >= 0 ? rest.slice(0, newline) : rest;
+    if (!isHeadingOnlyParagraph(line, 1)) return skipped ? rest : body;
+    if (newline < 0) return body;
+    rest = rest.slice(newline + 1);
+    skipped = true;
+  }
+  return body;
 }
 
 /**
@@ -238,15 +221,19 @@ function selectHeadExcerpt(head: string, fullText: string, preserveRawFallback: 
  * 列表项上；两样都没有才按上限切。
  */
 function bodyLeadWithin(body: string, remaining: number): string {
-  if (replyWidth(body) <= remaining) return body;
-  const trimmed = body.trim();
+  const source = skipLeadingHeadingLines(body);
+  if (replyWidth(source) <= remaining) return source;
+  const trimmed = source.trim();
   const marker = !trimmed.includes('\n') && boldOnlyInner(trimmed) !== undefined
     ? trimmed.slice(0, 2)
     : '';
   const markerWidth = 2 * replyWidth(marker);
-  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : body;
+  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : source;
   const head = sliceToWidth(content, remaining - markerWidth);
-  const summary = selectHeadExcerpt(head, content, marker !== '').trimEnd();
+  const sentenceEnd = lastSentenceEnd(head);
+  const lineEnd = head.lastIndexOf('\n');
+  const end = Math.max(lineEnd, sentenceEnd + 1);
+  const summary = balanceCut(head, head.slice(0, end).trim() ? end : head.length, content);
   return summary ? `${marker}${summary}${marker}` : '';
 }
 
@@ -259,7 +246,17 @@ function bodyLeadWithin(body: string, remaining: number): string {
 export function softLimitChannelReply(text: string, limit: number): string {
   if (replyWidth(text) <= limit) return text;
   const note = fullTextNote(text);
-  const paragraphs = text.split(/\n\s*\n/);
+  // 空行和独立的标记行不能成为首个正文段。完整的数字行仍是内容。
+  const sections = text.split(/\n\s*\n/).flatMap(paragraph => {
+    const lines = paragraph.split('\n');
+    const first = lines.findIndex(line => hasLeadText(line, false));
+    if (first < 0) return [];
+    const prefixWidth = lines.slice(0, first).reduce((width, line) => width + replyWidth(line + '\n'), 0);
+    const content = lines.slice(first).filter(line => hasLeadText(line, false)).join('\n');
+    return [{ content, prefixWidth }];
+  });
+  const paragraphs = sections.map(section => section.content);
+  if (!paragraphs.length) return note;
   const kept: string[] = [];
   let keptWidth = 0;
   for (const paragraph of paragraphs) {
@@ -268,7 +265,6 @@ export function softLimitChannelReply(text: string, limit: number): string {
     kept.push(paragraph);
     keptWidth = nextWidth;
   }
-  // 首个正文段前的标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
   const firstBodyIndex = paragraphs.findIndex((paragraph, index) => !isHeadingOnlyParagraph(paragraph, index));
   if (kept.length < paragraphs.length) {
     while (kept.length > 0) {
@@ -280,23 +276,46 @@ export function softLimitChannelReply(text: string, limit: number): string {
   if (kept.length === 0) {
     // 安全网：即便全部段落都被判成标题（firstBodyIndex === -1），只要首标题后还有段落，
     // 就取后续首个段落做摘要正文；仅当整条回复确实只有唯一一段时才只输出标题。
-    const body = firstBodyIndex > 0
+    let body = firstBodyIndex > 0
       ? paragraphs[firstBodyIndex]
       : firstBodyIndex === -1
         ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
         : undefined;
+    let heading = paragraphs[0];
+    let separator = '\n\n';
+    // Markdown 标题也能直接换行接正文。只有截断时才需要为下一行留位置。
+    const newline = heading.indexOf('\n');
+    if (newline >= 0 && isHeadingOnlyParagraph(heading.slice(0, newline), 0)) {
+      if (!body) {
+        body = heading.slice(newline + 1);
+        if (/^[-*+]\s/.test(body)) separator = '\n';
+      }
+      heading = heading.slice(0, newline);
+    }
     if (body) {
-      let heading = paragraphs[0];
-      let lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
-      if (!lead || /^(?:[-*+]|\d+[.)]?)$/.test(lead)) {
+      // 首次试切保留原始列表前缀占用的宽度，重试才跳过孤立标记行。
+      const remaining = limit - replyWidth(heading) - 1;
+      const prefixWidth = firstBodyIndex > 0 ? sections[firstBodyIndex].prefixWidth : 0;
+      let lead = bodyLeadWithin(body, remaining - prefixWidth);
+      if (!hasLeadText(lead)) {
         // 标题挤掉正文或只剩列表编号时，最多给标题一半宽度，保留成对的加粗标记。
         heading = bodyLeadWithin(heading, limit / 2);
         lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
       }
-      if (heading && lead) return `${heading}\n\n${lead}\n\n${note}`;
+      if (hasLeadText(heading) && hasLeadText(lead)) return `${heading}${separator}${lead}\n\n${note}`;
+      const bodyOnly = bodyLeadWithin(body, limit);
+      return hasLeadText(bodyOnly, false) ? `${bodyOnly}\n\n${note}` : note;
     }
     const head = sliceToWidth(paragraphs[0], limit);
-    return `${selectHeadExcerpt(head, paragraphs[0], firstBodyIndex === -1)}\n\n${note}`;
+    const completeItem = /^[-*+]\s/.test(head) ? head.lastIndexOf('\n') - 1 : -1;
+    const cut = Math.max(lastSentenceEnd(head), completeItem);
+    const summary = firstBodyIndex === -1 ? head : balanceCut(head, cut >= 0 ? cut + 1 : head.length, paragraphs[0]);
+    const lastLine = summary.lastIndexOf('\n');
+    const partial = /[.)0-9]/.test(paragraphs[0].charAt(head.length));
+    if (lastLine >= 0 && !hasLeadText(summary.slice(lastLine + 1), partial)) {
+      return `${summary.slice(0, lastLine)}\n\n${note}`;
+    }
+    return `${summary}\n\n${note}`;
   }
   return `${kept.join('\n\n')}\n\n${note}`;
 }
