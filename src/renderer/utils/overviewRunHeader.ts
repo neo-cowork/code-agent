@@ -106,6 +106,7 @@ export function buildOverviewRunHeaderModel(args: {
     ? 'completed'
     : projected;
   const live = isLiveRunStatus(status);
+  const parentEndedWithLiveChild = liveChildren && args.run.status === 'completed';
   const terminal = takeover ? 'waiting-user-action' : delegated ?? resolveRunTerminalKey({ ...args.run, status });
   const tone: RunOverviewTone = takeover ? 'waiting'
     : terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
@@ -127,7 +128,7 @@ export function buildOverviewRunHeaderModel(args: {
     subtitle,
     // 完成/异常态不摆当前动作句（异常态由 outcome 人话结局顶替）
     phase: !takeover && !args.primaryFailed && (tone === 'live' || tone === 'waiting')
-      ? (args.run.phase && args.run.phase !== title ? args.run.phase : null)
+      ? (!parentEndedWithLiveChild && args.run.phase && args.run.phase !== title ? args.run.phase : null)
       : null,
     status,
     tone,

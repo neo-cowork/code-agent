@@ -13,6 +13,7 @@ describe('task card child lifetime presentation', () => {
     const live = buildOverviewRunHeaderModel({ run, now: 10, primaryFailed: true, backgroundChildren: 1 });
     expect(live?.tone).toBe('live');
     expect(live?.live).toBe(true);
+    expect(live?.phase).toBeNull();
     const ended = buildOverviewRunHeaderModel({ run, now: 11, primaryFailed: true, backgroundChildren: 0 });
     expect(ended?.tone).toBe('error');
     expect(ended?.status).toBe('blocked');
@@ -75,7 +76,7 @@ describe('task header takes the terminal of the background work this turn handed
   it('③ a single running delegated task keeps the header live with no child count, then completed switches terminal', () => {
     const running = state([latest], [{ toolCallId: 'call_1', status: 'running' }]);
     expect(running.run.delegatedPending).toBe(true);
-    expect(running.model).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
+    expect(running.model).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true, phase: null });
     expect(buildOverviewRunHeaderModel({ run: running.run, now: 100, backgroundChildren: 0, runtimeSettledIdle: true }))
       .toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
     expect(header([latest], [{ toolCallId: 'call_1', status: 'running' }], 1)).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
