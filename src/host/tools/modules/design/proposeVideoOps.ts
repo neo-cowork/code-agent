@@ -57,7 +57,7 @@ function registerResponseHandler(): void {
 export async function executeProposeVideoOps(
   args: Record<string, unknown>,
   ctx: ToolContext,
-  canUseTool: CanUseToolFn,
+  _canUseTool: CanUseToolFn, // 下面带报价的确认就是这步的授权，不再先问一遍
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
   const mode = args.mode === 'i2v' ? 'i2v' : args.mode === 't2v' ? 't2v' : undefined;
@@ -73,10 +73,6 @@ export async function executeProposeVideoOps(
     return { ok: false, error: 'image-to-video (i2v) requires baseNodeId of an existing image node', code: 'INVALID_ARGS' };
   }
 
-  const permit = await canUseTool(schema.name, args);
-  if (!permit.allow) {
-    return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
-  }
   if (ctx.abortSignal.aborted) {
     return { ok: false, error: 'aborted', code: 'ABORTED' };
   }

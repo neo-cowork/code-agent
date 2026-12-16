@@ -1,5 +1,7 @@
 import type {
   PromptRewindResult,
+  LostFileRecord,
+  RestoreLostFilesResult,
   RestoreWorkspaceFilesAtCheckpointRequest,
   RestoreWorkspaceFilesAtCheckpointResult,
 } from '../../shared/contract/appService';
@@ -54,6 +56,7 @@ import type { TaskManager } from '../task';
 import { getContextHealthService } from '../context/contextHealthService';
 import { getAuthService } from '../services/auth/authService';
 import { getFileCheckpointService } from '../services/checkpoint';
+import { listLostFiles, restoreLostFiles } from '../services/checkpoint/lostFileService';
 import { invalidateSessionEvidence } from '../services/checkpoint/evidenceInvalidationService';
 import { TurnCheckoutService } from '../services/checkpoint/turnCheckoutService';
 import { getDatabase } from '../services/core/databaseService';
@@ -436,6 +439,16 @@ export class SessionHistoryAppService {
     getSessionManager().invalidateSessionCache(params.sessionId);
     getContextHealthService().cleanup(params.sessionId);
     return result;
+  }
+
+  async listLostFiles(sessionId: string): Promise<LostFileRecord[]> {
+    const ownerUserId = getAuthService().getCurrentUser()?.id ?? null;
+    return getDatabase().getSession(sessionId, { userId: ownerUserId }) ? listLostFiles(sessionId) : [];
+  }
+
+  async restoreLostFiles(params: { sessionId: string; recordId: string }): Promise<RestoreLostFilesResult> {
+    await this.assertWorkspaceMutationAllowed(params.sessionId);
+    return restoreLostFiles(params.sessionId, params.recordId);
   }
 
   async restoreWorkspaceFilesAtCheckpoint(

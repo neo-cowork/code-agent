@@ -64,6 +64,7 @@ import {
   revokeTool24hGrant,
   revokeToolRunGrant,
 } from '../../../src/host/permissions/toolGrantStore';
+import { canAlwaysAllow } from '../../../src/host/permissions/humanGrantPolicy';
 import { resolvePreAskGrant } from '../../../src/host/permissions/preAskGrant';
 import { listGrants, revokeGrant } from '../../../src/host/permissions/grantLedger';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
@@ -463,5 +464,67 @@ describe('⑥ 契约放行判定与 companion 口径', () => {
     expect(approvalAnswerFromPermission('allow_24h')).toEqual({ decision: 'allow_session' });
     expect(approvalAnswerFromPermission('allow')).toEqual({ decision: 'approved' });
     expect(approvalAnswerFromPermission('deny')).toEqual({ decision: 'rejected' });
+  });
+});
+
+describe('「始终允许」（allow_standing）', () => {
+  let db: BetterSqlite3.Database;
+  beforeEach(() => {
+    db = new Database(':memory:');
+    state.db = db;
+    applyToolGrantsSchema(db, logger);
+    bindToolGrantDatabase(db, true);
+    resetPermissionModeManager();
+  });
+  afterEach(() => {
+    db.close();
+    state.db = null;
+  });
+
+  const grantable = { grantEligible: true };
+  const read = { tool: 'Read', type: 'file_read', details: { ...grantable, path: '/tmp/a.md' } };
+
+  it('不过期、重启仍在、设置里列为始终、撤销后恢复询问', async () => {
+    const { island, ask } = makeIsland({ sessionId: 'chat-always' });
+    const { promise, id } = ask(read as never);
+    expect(island.handlePermissionResponse(id, 'allow_standing')).toBe('delivered');
+    expect(await promise).toMatchObject({ approved: true, approvalSource: 'user' });
+    const farFuture = Date.now() + 3650 * DAY;
+    bindToolGrantDatabase(state.db, true);
+    expect(matchToolGrant('another-chat', 'Read', null, farFuture)).toBe('always');
+    expect(preAsk('another-chat', 'Read')).toMatchObject({ ledgerReason: 'tool_grant:always' });
+    const row = listGrants(farFuture).find((entry) => entry.label === 'Read')!;
+    expect(row).toMatchObject({ kind: 'tool-always', source: 'settings', expiresAt: null });
+    expect(revokeGrant(row.id)).toBe(true);
+    expect(preAsk('another-chat', 'Read')).toBeNull();
+  });
+
+  it.each([
+    ['读文件', read, true],
+    ['写文件（边界内）', { tool: 'Write', type: 'file_write', details: grantable }, true],
+    ['联网搜索', { tool: 'WebSearch', type: 'network', details: grantable }, true],
+    ['读日历', { tool: 'calendar', type: 'network', details: { ...grantable, action: 'list_events' } }, true],
+    ['普通 MCP 工具', { tool: 'mcp__docs__update_page', type: 'mcp', details: grantable }, true],
+    ['操作应用', { tool: 'computer_use', details: { targetApp: { name: '备忘录' } } }, true],
+    ['浏览器打开某站点', { tool: 'Browser.open', type: 'network', details: { action: 'open', browserSessionGrant: { target: 'open@https://a.example', previousOrigins: [] } } }, true],
+    ['浏览器点击', { tool: 'Browser.click', details: { action: 'click', browserSessionGrant: { target: 'click@https://a.example', previousOrigins: [] } } }, false],
+    ['强制确认', { ...read, forceConfirm: true }, false],
+    ['读取时有别的强制门', { ...read, details: { path: '/tmp/a.md' } }, false],
+    ['发消息', { tool: 'mcp__slack__send_message', type: 'mcp', details: { ...grantable, standingGrantTarget: 'ops@example.com' } }, false],
+    ['MCP 删除', { tool: 'mcp__docs__delete_page', type: 'mcp', details: grantable }, false],
+    ['发邮件（可编辑）', { tool: 'mail_send', type: 'network', details: grantable }, false],
+    ['任意网址请求', { tool: 'WebFetch', type: 'network', details: { ...grantable, method: 'POST' } }, false],
+    ['危险操作', { tool: 'Write', type: 'file_write', dangerLevel: 'danger', details: grantable }, false],
+    ['认不出的工具', { tool: 'mystery_tool', type: 'command', details: grantable }, false],
+  ] as const)('%s：卡面标记、判据和铸造一致', async (_name, request, remembered) => {
+    const { island, events, ask } = makeIsland({ sessionId: 'chat-table' });
+    // 参数里自报的 alwaysAllow 不算数。
+    const { promise, id } = ask({ ...request, details: { ...request.details, alwaysAllow: true } } as never);
+    const shown = events.find((e) => e.data.id === id)!.data as unknown as PermissionRequest;
+    expect(shown.details.alwaysAllow === true).toBe(remembered);
+    expect(canAlwaysAllow(shown)).toBe(remembered);
+    island.handlePermissionResponse(id, 'allow_standing');
+    expect(await promise).toMatchObject({ approved: true });
+    if (!remembered) expect(listToolGrants()).toEqual([]);
   });
 });
