@@ -190,36 +190,56 @@ function formatRouteProvider(
 
 type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
 
+type FallbackEndpoint = NonNullable<ModelDecisionEventData['fallbackRoute']>['from'];
+
+function parseLegacyFallbackEndpoint(value: string): FallbackEndpoint | null {
+  const slash = value.indexOf('/');
+  const provider = slash < 0 ? value : value.slice(0, slash);
+  if (!provider) return null;
+  if (slash < 0) return { provider };
+  const model = value.slice(slash + 1);
+  return model ? { provider, model } : null;
+}
+
+function formatFallbackEndpointLabel(
+  endpoint: FallbackEndpoint,
+  decision: ModelDecisionEventData,
+  language: Language,
+  providerNames: ProviderDisplayNames,
+): string {
+  const provider = formatRouteProvider(endpoint.provider, decision.providerIdentity, language, providerNames);
+  return endpoint.model ? `${provider}/${endpoint.model}` : provider;
+}
+
 /**
- * 宿主的回落句子拼的是原始服务 id、写死中文（host 不知道界面语言）：换成按界面语言和服务名
- * 组的句子，材料是结构化的 fallbackFrom（宿主拼好的 provider/model）、resolved*、fallbackKind、fallbackCapability。
- * 宿主没给句子时不在这里组，沿用下面已带服务名的「请求 -> 实际」。
+ * 当前回落记录带结构化 fallbackRoute；旧记录只有 fallbackFrom 与 resolved*。
+ * 两种来源都在渲染层按界面语言和服务名组句，类别不明的旧记录只说是中性切换。
  */
 function formatFallbackSummary(
   decision: ModelDecisionEventData,
-  resolved: string,
   copy: RouteTraceCopy,
   language: Language,
   providerNames: ProviderDisplayNames,
 ): string | null {
-  const fallbackFrom = decision.fallbackFrom;
-  if (!fallbackFrom || !decision.strategySummary) return null;
+  const legacyFrom = decision.fallbackFrom ? parseLegacyFallbackEndpoint(decision.fallbackFrom) : null;
+  const fromEndpoint = decision.fallbackRoute?.from ?? legacyFrom;
+  if (!fromEndpoint) return null;
+  const toEndpoint = decision.fallbackRoute?.to ?? { provider: decision.resolvedProvider, model: decision.resolvedModel };
+  const from = formatFallbackEndpointLabel(fromEndpoint, decision, language, providerNames);
+  const to = formatFallbackEndpointLabel(toEndpoint, decision, language, providerNames);
   const capability = decision.fallbackCapability ?? (decision.reason === 'capability-vision' ? 'vision' : undefined);
-  // 没带 fallbackKind 的旧记录里，推理等能力回落也记成 fallback-availability：认不出是哪种回落就沿用宿主原句，
-  // 不能当成「不可用」改写。
   const kind = decision.fallbackKind ?? (capability ? 'capability' : undefined);
-  if (!kind) return null;
-  const slash = fallbackFrom.indexOf('/');
-  const fromProvider = slash < 0 ? fallbackFrom : fallbackFrom.slice(0, slash);
-  const fromModel = slash < 0 ? '' : fallbackFrom.slice(slash);
-  const from = `${formatRouteProvider(fromProvider, decision.providerIdentity, language, providerNames)}${fromModel}`;
   const capabilityLabel = capability === 'vision' || capability === 'reasoning'
     ? copy.fallbackCapabilities[capability]
     : copy.fallbackCapabilities.other;
-  const values: Record<string, string> = { from, to: resolved, capability: capabilityLabel };
+  const values: Record<string, string> = { from, to, capability: capabilityLabel };
+  const template = kind === 'capability'
+    ? copy.fallbackCapability
+    : kind === 'availability'
+      ? copy.fallbackUnavailable
+      : copy.fallbackSwitch;
   // 一次替换完所有占位：用户起的服务名里带 {to} 这类字样时原样显示。
-  return (kind === 'capability' ? copy.fallbackCapability : copy.fallbackUnavailable)
-    .replace(/\{(from|to|capability)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
+  return template.replace(/\{(from|to|capability)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
 }
 
 function formatComplexityScore(score?: number): string | null {
@@ -463,7 +483,7 @@ export const RouteTraceChip: React.FC<{
   const changed = decision.requestedProvider !== decision.resolvedProvider
     || decision.requestedModel !== decision.resolvedModel;
   const label = routeCopy.reasons[decision.reason];
-  const summary = formatFallbackSummary(decision, resolved, routeCopy, language, providerNames)
+  const summary = formatFallbackSummary(decision, routeCopy, language, providerNames)
     ?? decision.strategySummary
     ?? (changed ? `${requested} -> ${resolved}` : resolved);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');

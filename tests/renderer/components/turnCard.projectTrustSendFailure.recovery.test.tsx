@@ -114,7 +114,9 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     mocks.confirm.mockResolvedValue({ confirmed: true });
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false));
+    expect(screen.getByTestId('project-trust-confirm').textContent).toBe(copy.button);
     expect(send).not.toHaveBeenCalled();
     expect(useSessionStore.getState().messages).toEqual(messages);
   });
@@ -136,21 +138,26 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     expect(screen.getByTestId('project-trust-confirm')).toBeTruthy();
   });
 
-  it.each([undefined, { confirmed: false, reason: 'unknown' }])('keeps unknown failures generic: %j', async (response) => {
+  it.each([undefined, { confirmed: false, reason: 'unknown' }])('distinguishes a missing response from an unknown refusal: %j', async (response) => {
     mocks.confirm.mockResolvedValue(response);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(response ? copy.failed : copy.reasons.request_failed);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Re-select folder' })).toBeNull();
   });
 
-  it('keeps a network rejection generic and never resends', async () => {
+  it('explains a network rejection without resending automatically', async () => {
     mocks.confirm.mockRejectedValue(new TypeError('Failed to fetch'));
     const send = vi.fn();
     useMessageActionStore.getState().register(send, () => messages);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(copy.reasons.request_failed);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
+    expect(screen.queryByText(copy.failed)).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
 });
