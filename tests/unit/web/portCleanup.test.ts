@@ -94,6 +94,28 @@ describe('killPortHolder', () => {
     expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
   });
 
+  it('accepts a corroborated relative launch whose path contains a space', async () => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n',
+      commands: {
+        101: 'node neo app/dist/web/webServer.cjs',
+      },
+      cwd: {
+        101: '/repo',
+      },
+    }));
+
+    await killPortHolder(28_080, {
+      expectedEntry: '/repo/neo app/dist/web/webServer.cjs',
+      exec,
+      log: () => {},
+      wait: async () => {},
+    });
+
+    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+  });
+
   it('accepts a relative launch only when the listener cwd corroborates the expected entry', async () => {
     const events: string[] = [];
     const exec = vi.fn(execEvents(events, {

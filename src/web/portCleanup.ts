@@ -214,21 +214,26 @@ function verifyNeoEntry(command: string, pid: string, expectedEntry: string | un
   }
 
   const firstToken = lexCommand(scanned.rest)[0]?.text ?? '';
-  if (isAbsolutePath(firstToken) || executableBasename(firstToken) !== executableBasename(expectedResolved)) {
+  if (isAbsolutePath(firstToken)) {
     return { verified: false, reason: 'entry is not the expected Neo server entry' };
   }
 
   const cwd = readProcessCwd(pid, exec);
+  if (cwd) {
+    for (const candidate of relativeCandidates(expectedVariants, cwd)) {
+      const operand = matchCandidateAtEntryStart(scanned.rest, candidate);
+      if (!operand) continue;
+      const resolvedOperand = path.resolve(cwd, operand);
+      if (expectedVariants.some((expected) => samePath(resolvedOperand, expected))) {
+        return { verified: true, reason: 'verified Neo server entry' };
+      }
+    }
+  }
+  if (executableBasename(firstToken) !== executableBasename(expectedResolved)) {
+    return { verified: false, reason: 'entry is not the expected Neo server entry' };
+  }
   if (!cwd) {
     return { verified: false, reason: 'process cwd unavailable for relative entry' };
-  }
-  for (const candidate of relativeCandidates(expectedVariants, cwd)) {
-    const operand = matchCandidateAtEntryStart(scanned.rest, candidate);
-    if (!operand) continue;
-    const resolvedOperand = path.resolve(cwd, operand);
-    if (expectedVariants.some((expected) => samePath(resolvedOperand, expected))) {
-      return { verified: true, reason: 'verified Neo server entry' };
-    }
   }
   return { verified: false, reason: 'entry is not the expected Neo server entry' };
 }
