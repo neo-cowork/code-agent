@@ -50,6 +50,7 @@ export type VisionAnalysisResult =
   | ({
     ok: true;
     analysis: string;
+    approvedRecipient?: { provider: string; model: string; origin: string };
     model: string;
   } & VisionImageDims)
   | ({
@@ -381,6 +382,7 @@ export async function analyzeImageWithVisionDetailed(args: {
         return {
           ok: true,
           analysis: content,
+          ...(approval ? { approvedRecipient: approval.recipient } : {}),
           model: response.actualModel || cfg.model,
           ...prepared.dims,
         };

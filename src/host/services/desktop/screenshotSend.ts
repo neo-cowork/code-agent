@@ -33,7 +33,7 @@ export async function approveScreenshot(
   let used = false;
   function checkScreenshot(url: string, body: unknown) {
     const destination = new URL(url);
-    const payload = typeof body === 'string' ? JSON.parse(body) : null;
+    const payload = typeof body === 'string' ? JSON.parse(body) as { model?: unknown } | null : null;
     const modelMatches = payload?.model === model || (provider === 'gemini'
       && !payload?.model && destination.pathname.endsWith('/models/' + model + ':generateContent'));
     if (used || consent.signal?.aborted || destination.origin !== endpoint.origin
@@ -47,6 +47,7 @@ export async function approveScreenshot(
   // The normal chat router can change provider/model. Use its SDK transport
   // directly with the preflight candidate and keep the standard secret mask.
   return {
+    recipient: { provider, model, origin: endpoint.origin },
     async send(prompt: string, timeout: AbortSignal) {
       const { inferenceViaAiSdk } = await import('../../model/adapters/aiSdkAdapter');
       const signal = consent.signal ? AbortSignal.any([timeout, consent.signal]) : timeout;
