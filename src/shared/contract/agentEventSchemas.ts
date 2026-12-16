@@ -45,7 +45,9 @@ import type { EvidenceRef } from './evidence';
 import type { Message } from './message';
 import type {
   ModelDecisionEventData,
+  ModelFallbackEndpoint,
   ModelFallbackInfo,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -350,9 +352,19 @@ const modelFallbackStrategySchema = typed<ModelFallbackStrategy>(z.enum([
   'adaptive-main-task-recovery',
 ]));
 
+const modelFallbackEndpointSchema = typed<ModelFallbackEndpoint>(z.object({
+  provider: z.string(),
+  model: z.string().optional(),
+}));
+
+const modelFallbackRouteSchema = typed<ModelFallbackRoute>(z.object({
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
+}));
+
 const modelFallbackInfoSchema = typed<ModelFallbackInfo>(z.object({
-  from: z.object({ provider: z.string(), model: z.string().optional() }),
-  to: z.object({ provider: z.string(), model: z.string().optional() }),
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
   fromIdentity: modelProviderIdentitySchema.optional(),
   toIdentity: modelProviderIdentitySchema.optional(),
   reason: z.string(),
@@ -382,6 +394,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
+  fallbackRoute: modelFallbackRouteSchema.optional(),
   turnId: z.string().optional(),
   timestamp: z.number().optional(),
 }).loose());
