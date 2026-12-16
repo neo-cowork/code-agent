@@ -2,7 +2,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { approvalTarget, SessionAllowList } from '../../../src/cli/tui-app/approval';
 import { ConfirmationGate } from '../../../src/host/agent/confirmationGate';
@@ -145,7 +144,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
       timestamp: 1,
     };
     const { container, unmount } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(countOccurrences(container.textContent || '', command)).toBe(1);
     unmount();
 
@@ -163,7 +161,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
       timestamp: 2,
     };
     const parkedRender = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(countOccurrences(parkedRender.container.textContent || '', command)).toBe(1);
     expect(parkedRender.container.querySelector('[data-testid="permission-args-preview"]')).toBeNull();
   });
@@ -185,7 +182,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     };
 
     const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     const textBefore = container.textContent || '';
     expect(textBefore).toContain('step-1-output');
     expect(textBefore).toContain('step-8-output');
@@ -217,7 +213,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     };
 
     const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(container.textContent).not.toContain(command);
     fireEvent.click(screen.getByRole('button', { name: '展开全部' }));
     expect(container.textContent).toContain(command);
@@ -238,7 +233,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     };
 
     const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     const text = container.textContent || '';
     expect(text).toContain('build-step-1');
     expect(text).toContain('build-step-42');
@@ -256,7 +250,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
       details: { command }, timestamp: 1,
     };
     const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(container.textContent).toContain(command);
     expect(container.querySelector('[data-testid="permission-command-fold"]')).toBeNull();
     expect(screen.queryByRole('button', { name: '展开全部' })).toBeNull();
@@ -282,7 +275,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
         details: { command, commandRiskLevel: risk }, timestamp: 1,
       };
       const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
       expectFullNoFold(container, command);
     });
 
@@ -293,7 +285,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
         details: { command, commandSecurityFlags: ['recursive-delete'] }, timestamp: 1,
       };
       const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
       expectFullNoFold(container, command);
     });
 
@@ -304,7 +295,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
         details: { command, commandRiskLevel: 'low' }, timestamp: 1,
       };
       const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
       expect(container.querySelector('[data-testid="permission-command-fold"]')).not.toBeNull();
       expect(container.textContent).not.toContain('step-40');
     });
@@ -330,7 +320,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     };
 
     const { container, unmount } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     const textZh = container.textContent || '';
     expect(textZh).toContain('启动子任务');
     expect(textZh).not.toContain('允许执行这条命令？');
@@ -342,17 +331,16 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     expect(textZh).not.toContain('允许执行这条命令');
     expect(textZh).not.toContain('将执行有风险命令');
     expect(textZh).toContain('允许启动这个子任务？');
-    expect(textZh).toContain('请确认下面的任务和操作范围。');
+    expect(textZh).not.toContain('请确认下面的任务和操作范围。');
     unmount();
 
     // Also verify English title
     state.language = 'en';
     const enRender = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     const textEn = enRender.container.textContent || '';
     expect(textEn).toContain('Start a sub-task');
     expect(textEn).toContain('Allow starting this sub-task?');
-    expect(textEn).toContain('Review the task and scope below before approving.');
+    expect(textEn).not.toContain('Review the task and scope below before approving.');
     expect(textEn).not.toContain('Allow running this command');
     expect(textEn).not.toContain('Runs a risky command');
     expect(textEn).toContain('派出子代理：每周销售汇总');
@@ -370,7 +358,6 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
     };
     expect(state.request.argsPreview).toBeUndefined();
     const { container } = render(<PermissionCard />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(container.textContent).toContain('派出子代理：整理文档');
     expect(container.textContent).toContain(`任务：${params.task}`);
     expect(container.textContent).toContain('权限：可修改文件、运行命令');

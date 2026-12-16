@@ -69,8 +69,9 @@ export function formatBatchReviewSkippedDetail(
   skipped: MemoryEntryBatchReviewResult['skipped'],
   entries: MemoryEntry[],
   labels: BatchReviewLabels,
+  extraReasonLabels?: Record<string, string>,
 ): string {
-  const reasonLabels: Record<string, string> = labels.skippedReasonLabels;
+  const reasonLabels: Record<string, string> = { ...labels.skippedReasonLabels, ...extraReasonLabels };
   return skipped
     .map((item) => {
       const title = entries.find((entry) => entry.id === item.entryId)?.title || item.entryId;

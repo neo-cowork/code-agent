@@ -540,6 +540,7 @@ export async function wakeRole(
         workspacePath,
         taskPrompt: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`,
         finalOutput,
+        sessionId: session.id,
       }).catch((err) => logger.warn('Wake write-back failed', { roleId, error: String(err) }));
     }
 

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import * as approvedRmGrantModule from '../../../../../src/host/tools/shell/appr
 import { getTaskOutput } from '../../../../../src/host/tools/shell/backgroundTasks';
 import { SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '../../../../../src/shared/constants';
 import { bashModule } from '../../../../../src/host/tools/modules/shell/bash';
+import { listLostFiles, restoreLostFiles } from '../../../../../src/host/services/checkpoint/lostFileService';
 import { ToolExecutor } from '../../../../../src/host/tools/toolExecutor';
 import { createProtocolSubagentExecutionContext } from '../../../../../src/host/agent/subagentExecutionContext';
 import {
@@ -41,6 +42,90 @@ function rawLs(target: string): string {
   const listed = spawnSync('/bin/ls', ['-ln', target], { encoding: 'utf8' });
   return `${listed.stdout}${listed.stderr}`.trim();
 }
+
+suite('按文件夹授权的命令关在真沙盒里', () => {
+  it('脚本能写当前文件夹，写不到外面', async () => {
+    getProtocolRegistry();
+    resetPermissionModeManager();
+    getPermissionModeManager().setMode('default', true);
+    const folder = mkdtempSync(join(tmpdir(), 'neo-folder-grant-'));
+    const outside = mkdtempSync(join(homedir(), '.neo-folder-grant-outside-'));
+    try {
+      const run = async (target: string) => (await bashModule.createHandler()).execute(
+        { command: `python3 -c ${shellQuote(`open(${JSON.stringify(target)}, "w").write("x")`)}` },
+        {
+          sessionId: 'folder-grant-seatbelt', workingDir: folder, workspace: folder, requiresOsSandbox: true,
+          abortSignal: new AbortController().signal, policyEnforcer: null, emit: () => undefined,
+          logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+        } as unknown as ToolContext,
+        (async (_tool, _args, reason) => (reason ? { allow: false, reason: 'no escalation in this test' } : { allow: true })) as CanUseToolFn,
+      );
+      await run(join(folder, 'inside.txt'));
+      await run(join(outside, 'outside.txt'));
+      // 严沙盒：没单独问过的脚本连当前文件夹里的 .git 也写不了
+      mkdirSync(join(folder, '.git'));
+      await run(join(folder, '.git', 'config'));
+      expect(existsSync(join(folder, '.git', 'config'))).toBe(false);
+      expect(existsSync(join(folder, 'inside.txt'))).toBe(true);
+      expect(existsSync(join(outside, 'outside.txt'))).toBe(false);
+    } finally {
+      for (const directory of [folder, outside]) rmSync(directory, { recursive: true, force: true });
+      resetPermissionModeManager();
+    }
+  });
+});
+
+suite('没问过的命令误删可恢复', () => {
+  it.each([false, true])('脚本删掉原有文件后能找回来（后台=%s）', async (background) => {
+    getProtocolRegistry();
+    resetPermissionModeManager();
+    getPermissionModeManager().setMode('default', true);
+    const folder = mkdtempSync(join(homedir(), '.neo-lost-files-'));
+    const sessionId = `lost-files-${background}`;
+    const target = join(folder, '合同.txt');
+    writeFileSync(target, '原件');
+    const execute = async (requiresOsSandbox: boolean) => (await bashModule.createHandler()).execute(
+      { command: `python3 -c ${shellQuote(`import os; os.unlink("${target}")`)}`, ...(background ? { run_in_background: true } : {}) },
+      {
+        sessionId, workingDir: folder, workspace: folder, requiresOsSandbox,
+        abortSignal: new AbortController().signal, policyEnforcer: null, emit: () => undefined,
+        logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      } as unknown as ToolContext,
+      (async (_tool, _args, reason) => (reason ? { allow: false, reason: 'no escalation in this test' } : { allow: true })) as CanUseToolFn,
+    );
+    try {
+      await execute(true);
+      await vi.waitFor(async () => expect(await listLostFiles(sessionId)).toHaveLength(1), { timeout: 10_000 });
+      expect(existsSync(target)).toBe(false);
+      const [record] = await listLostFiles(sessionId);
+      await restoreLostFiles(sessionId, record.id);
+      expect(readFileSync(target, 'utf8')).toBe('原件');
+      // 逐条问过用户的命令是用户自己点的，不留底
+      if (!background) {
+        await execute(false);
+        expect(existsSync(target)).toBe(false);
+        expect(await listLostFiles(sessionId)).toHaveLength(1);
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      resetPermissionModeManager();
+    }
+  });
+});
+
+suite('沙盒并发', () => {
+  it('30 条命令同时启动都能跑，互相不删对方的沙盒配置', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'neo-sandbox-parallel-'));
+    const wrapped = Array.from({ length: 30 }, () => getSandboxManager().wrapCommand('echo ok', { workingDirectory: folder }));
+    try {
+      const outputs = wrapped.map(({ command }) => spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' }).stdout.trim());
+      expect(outputs).toEqual(wrapped.map(() => 'ok'));
+    } finally {
+      for (const { cleanup } of wrapped) cleanup();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
 
 suite('approved rm uses a real seatbelt literal grant', () => {
   let workspace: string;
