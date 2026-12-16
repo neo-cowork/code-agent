@@ -56,6 +56,7 @@ interface RunningMarker {
     resultText?: string;
     /** Public row text when resultText carries model-only details. */
     resultDisplayText?: string;
+    desktopVerification?: 'unverified';
     sensitiveStepReport?: string;
     hasRawDetail?: true;
     summary?: string;
@@ -126,6 +127,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   browserTakeoverWaiting?: true;
   resultText?: string;
   resultDisplayText?: string;
+  desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   rawDetail?: string;
   summary?: string;
@@ -159,6 +161,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
         ...(task.browserTakeoverWaiting ? { browserTakeoverWaiting: true } : {}),
         resultText: task.resultText,
         resultDisplayText: task.resultDisplayText,
+        desktopVerification: task.desktopVerification,
         ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
         ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
@@ -177,7 +180,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
+  task: { id: string; shortName: string; desktopVerification?: 'unverified'; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -203,6 +206,7 @@ export function buildSessionTaskResultMessage(
     metadata: {
       backgroundTaskResult: {
         source: 'agent-result',
+        ...(status === 'completed' && task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
         taskId: task.id,
         shortName: task.shortName,
         status,
@@ -333,7 +337,7 @@ async function writeDeferredTerminalResultMessage(
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+      { id: marker.taskId, shortName: marker.shortName, desktopVerification: terminal.desktopVerification, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
       terminal.status,
       resultText,
       `session-task-result-${marker.taskId}`,

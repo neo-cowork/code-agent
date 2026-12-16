@@ -7,6 +7,7 @@ type SessionTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'fa
 interface SessionTaskItem {
   shortName: string;
   status: SessionTaskStatus;
+  desktopVerification?: 'unverified';
   detail?: string;
 }
 
@@ -26,7 +27,7 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
   const tasks: SessionTaskItem[] = [];
   for (const item of candidate.tasks) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const task = item as { shortName?: unknown; status?: unknown; detail?: unknown };
+    const task = item as { shortName?: unknown; status?: unknown; detail?: unknown; desktopVerification?: unknown };
     if (
       typeof task.shortName !== 'string'
       || !task.shortName.trim()
@@ -37,6 +38,7 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
     tasks.push({
       shortName: task.shortName,
       status: task.status as SessionTaskStatus,
+      ...(task.desktopVerification === 'unverified' ? { desktopVerification: 'unverified' as const } : {}),
       ...(task.detail ? { detail: task.detail } : {}),
     });
   }
@@ -74,7 +76,8 @@ function formatStructuredSessionTaskOutput(
     ? fill(replacement.stopped ? copy.replaced : copy.stopping, { name: replacement.shortName })
     : '';
   const first = sessionTask.tasks[0];
-  const status = (task: SessionTaskItem): string => copy.status[task.status];
+  const status = (task: SessionTaskItem): string =>
+    task.status === 'completed' && task.desktopVerification ? copy.unverified : copy.status[task.status];
   const detailText = (detail: string): string => {
     let text = detail;
     const roots = metadata?.sessionTaskWorkspaceRoots;

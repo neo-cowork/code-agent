@@ -94,13 +94,15 @@ export async function projectTerminalResult(
   const workingDirectory = task.workspaceScope?.primaryRoot;
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
-  await getSessionManager().addMessageToSession(
-    task.sessionId,
-    buildSessionTaskResultMessage(
-      { id: task.id, shortName: task.shortName, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+  const resultMessage = buildSessionTaskResultMessage(
+      { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
       status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
-    ),
-  );
+    );
+  await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
+  if (task.desktopVerification && status === 'completed') {
+    const { getTaskManager } = await import('../../task/TaskManager');
+    getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
+  }
   if (task.sensitiveStepReport) {
     const cleanReport = normalizeBackgroundTaskReportText(task.sensitiveStepReport, workingDirectory) ?? task.sensitiveStepReport;
     const reply = buildSensitiveStepTaskReply(task.id, cleanReport, status, resolveLocale());
