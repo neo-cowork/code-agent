@@ -102,7 +102,7 @@ vi.mock('../../../../src/host/connectors/registry', () => ({
     get: () => ({
       getStatus: async () => ({ connected: true, readiness: 'ready' }),
       execute: async (action: string) => {
-        if (action === 'sync_before_read') return { data: { ok: true } };
+        if (action === 'sync_before_read') throw new Error('refresh requires a mail tool call');
         if (action === 'list_accounts') return { data: [{ name: fixture.account }] };
         if (action === 'list_calendars') return { data: ['Delivery'] };
         if (action === 'list_events') return { data: [{ uid: 'cal-301', title: fixture.title, startAtMs: 1, endAtMs: 2 }] };

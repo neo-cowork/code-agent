@@ -99,10 +99,8 @@ async function observe(roleId: string, id: string, tools: string[]): Promise<Obs
         return typeof name !== 'string' || !name.trim();
       },
     )) return unknown;
-    if (mail) {
-      const sync = await connector.execute('sync_before_read', {});
-      if ((sync.data as { ok?: boolean } | null)?.ok !== true) return { kind: 'unreadable' };
-    }
+    // Like the cron poller, read the local list. Only the approved mail tool
+    // owns account refresh; the preflight must never initiate it.
     const result = mail
       ? await connector.execute('list_messages', { mailbox: 'INBOX', limit })
       : await connector.execute('list_events', { limit });

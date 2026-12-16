@@ -4,6 +4,7 @@
 // 主进程（写 cost 字段）与 renderer（运行列表/详情/每日小计）共用，不引入 IO。
 // ============================================================================
 
+import { findConnectorToolMetadata } from './contract/workbenchTools';
 import { CLI_CONNECTOR_DESCRIPTORS } from './constants/cliConnectorDescriptors';
 
 /** 执行记录 result.skipReason 的原因枚举（角色唤醒与定时任务连接器跳过共用）。 */
@@ -65,7 +66,8 @@ export function connectorLostDisplayNames(ids: readonly string[], language: 'zh'
   for (const id of ids) {
     const descriptor = CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === id);
     if (id === 'mail' || id === 'calendar') {
-      names.push(id === 'mail' ? (language === 'en' ? 'Mail' : '邮件') : (language === 'en' ? 'Calendar' : '日历'));
+      const native = findConnectorToolMetadata(id);
+      if (native) names.push(language === 'en' ? native.connectorNameEn : native.connectorName);
       continue;
     }
     if (!descriptor) continue;
