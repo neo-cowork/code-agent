@@ -125,7 +125,10 @@ describe('foreground page host dispatch', () => {
     expect(result.output ?? '').not.toContain('Partial');
   });
 
-  it.each([[503, 'I could not read this page.'], [401, 'This page requires sign-in.']] as const)(
+  it.each([
+    [503, 'The site is having a temporary problem, so I could not read this page.'], [401, 'This page requires sign-in.'],
+    [404, 'This page does not exist at that address.'], [403, 'I could not read this page.'],
+  ] as const)(
     'offers background without guessing on HTTP %s', async (status, reason) => {
       outbound.mockImplementation(async () => new Response('<title>Invented</title>', { status }));
       const result = await dispatch(url);
@@ -135,4 +138,13 @@ describe('foreground page host dispatch', () => {
       expect(outbound).toHaveBeenCalled();
     }, 15000,
   );
+
+  it('treats a sign-in-only page as sign-in without returning its text', async () => {
+    outbound.mockResolvedValue(new Response('<title>Members</title><form><input type="password" name="pw"></form>', {
+      headers: { 'content-type': 'text/html' },
+    }));
+    const result = await dispatch(url);
+    expect(result).toMatchObject({ success: false, error: 'This page requires sign-in. Would you like me to open it in the background?' });
+    expect(result.output ?? '').not.toContain('Members');
+  });
 });
