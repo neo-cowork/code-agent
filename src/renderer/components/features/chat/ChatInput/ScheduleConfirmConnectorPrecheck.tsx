@@ -12,6 +12,7 @@ import { cronConnectorPrecheck } from '../../../../i18n/cronConnectorPrecheck';
 import ipcService from '../../../../services/ipcService';
 import { useAppStore } from '../../../../stores/appStore';
 import { useScheduleSettingsDraftStore } from '../../../../stores/scheduleSettingsDraftStore';
+import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
 import type { PendingScheduleDraft } from './useScheduleDraft';
 
 interface MailboxCardState {
@@ -91,9 +92,10 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
     const isReady = id === 'mail' ? (nativeReady || mailboxReady) : nativeReady;
     // Calendar keeps readiness='unchecked' even after probe returns denied/write_only/restricted/undecided;
     // only offer "Check now" when the connector has genuinely not been checked yet.
+    const isDenied = Boolean(getConnectorDeniedRecovery(nativeStatus, t));
     const isTrulyUnchecked = Boolean(
       nativeStatus?.readiness === 'unchecked'
-      && !nativeStatus.settingsPane
+      && !isDenied
       && (!nativeStatus.detailCode || nativeStatus.detailCode === 'unchecked'),
     );
     const state: RowReadiness = isReady
