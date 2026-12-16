@@ -303,6 +303,9 @@ export const ROLE_PROACTIVITY = {
   /** 提取不到决策标记时的保守兜底决策 */
   FALLBACK_DECISION: 'report',
   BASIS_TAG_PATTERN: /<basis>\s*([^<>]*?)\s*<\/basis>/i,
+  WAKE_CHECKPOINT_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+  WAKE_OBSERVE_TIMEOUT_MS: 15_000,
+  WAKE_SOURCE_LIMIT: 100,
   WAKE_LEDGER_MAX_ROWS: 256,
   WAKE_LEDGER_DEDUP_DAYS: 30,
   WAKE_LEDGER_FUNNEL_DAYS: 7,

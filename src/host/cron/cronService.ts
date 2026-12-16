@@ -21,6 +21,7 @@ import type {
   CronEventDecision,
 } from '../../shared/contract/cron';
 import { getDatabase } from '../services/core/databaseService';
+import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getConfigService } from '../services/core/configService';
 import type { Disposable } from '../services/serviceRegistry';
 import { getServiceRegistry } from '../services/serviceRegistry';
@@ -1086,6 +1087,8 @@ export class CronService implements Disposable {
           attachCronRunCost(error, costMeter);
           throw error;
         });
+        const lost = readWakeSkipFromResult(wakeResult)?.info?.connectorIds;
+        if (lost?.length) await (await import('./cronConnectorLost')).recordCronConnectorLost(definition, lost, Date.now, { notify: true });
         const wakeCostUsd = costMeter.getCostUsd();
         console.error(
           `[CronService] Role wake ${wakeResult.status}`

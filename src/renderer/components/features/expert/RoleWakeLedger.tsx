@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract';
 import type { RoleWakeFunnel, RoleWakeLedgerBasisCounts, RoleWakeLedgerRecentRow } from '@shared/contract/roleAssets';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { ROLE_PROACTIVITY } from '@shared/constants';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getRoleWakeFunnel, getRoleWakeLedgerRecent } from '../../../services/rolesClient';
@@ -58,10 +59,14 @@ function mergeWakeRows(executions: CronJobExecution[], ledger: RoleWakeLedgerRec
     (a, b) => (a.startedAt ?? a.scheduledAt) - (b.startedAt ?? b.scheduledAt),
   );
   for (const execution of executionsByStart) {
+    const skip = readWakeSkipFromResult(execution.result);
+    if (skip && skip.info?.kind !== 'no_delta') continue;
     const start = execution.startedAt ?? execution.scheduledAt;
     let best: { index: number; distance: number } | null = null;
     for (const item of orderedLedger) {
       if (used.has(item.index)) continue;
+      if ((item.row.decision === 'skipped_no_delta') !== Boolean(skip)) continue;
+      if (execution.completedAt != null && item.row.at > execution.completedAt) continue;
       const distance = item.row.at - start;
       if (distance < 0 || distance > ROLE_PROACTIVITY.WAKE_LEDGER_EXECUTION_MATCH_MS) continue;
       if (!best || distance < best.distance) best = { index: item.index, distance };
@@ -146,8 +151,8 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
       {funnel && funnel !== 'unavailable' && (
         <div className="mb-3 space-y-1 text-xs text-zinc-400">
           <p data-testid="role-wake-weekly-funnel">{roleCopy.roleWakeWeeklyTitle} · {interpolate(roleCopy.roleWakeWeeklyCounts, {
-            wakes: funnel.wakes, reports: funnel.reports, suppressed: funnel.suppressed, skipped: funnel.skipped ?? 0,
-          })}</p>
+            wakes: funnel.wakes, reports: funnel.reports, suppressed: funnel.suppressed,
+          })}{funnel.skipped != null && <> · {interpolate(roleCopy.roleWakeSkipped, { skipped: funnel.skipped })}</>}</p>
           {funnel.duplicates.length > 0 && (
             <ul className="space-y-1">
               {funnel.duplicates.map(({ at, firstReportedAt }, index) => (

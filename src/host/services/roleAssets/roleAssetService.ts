@@ -374,7 +374,7 @@ function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
 }
 
 /** 旧格式（无 why 字段、或多行 summary）可读兼容。 */
-function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
+export function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('- ')) return null;
   let body = trimmed.slice(2);
@@ -433,22 +433,25 @@ export async function appendRoleHistory(roleId: string, entry: RoleHistoryEntry)
 }
 
 /** 读取履历最近 N 条（结构化；旧多行格式会拼回并抽出 why） */
-async function loadRoleHistoryEntries(roleId: string, maxEntries?: number): Promise<RoleHistoryEntry[]> {
+async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<RoleHistoryEntry[]> {
   try {
     const content = await fs.readFile(getRoleHistoryPath(roleId), 'utf-8');
-    const entries = collectHistoryBlocks(content)
+    const blocks = collectHistoryBlocks(content);
+    const entries = blocks
       .map(parseRoleHistoryLine)
       .filter((entry): entry is RoleHistoryEntry => entry !== null);
+    if (entries.length !== blocks.length) onIncomplete?.();
     const limit = maxEntries ?? ROLE_ASSETS.INJECT_HISTORY_MAX_ENTRIES;
     return entries.slice(-limit);
   } catch {
+    onIncomplete?.();
     return [];
   }
 }
 
 /** 读取履历最近 N 条（注入 / UI 用；每条都是含完整 why 的单物理行） */
-export async function loadRoleHistory(roleId: string, maxEntries?: number): Promise<string[]> {
-  const entries = await loadRoleHistoryEntries(roleId, maxEntries);
+export async function loadRoleHistory(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<string[]> {
+  const entries = await loadRoleHistoryEntries(roleId, maxEntries, onIncomplete);
   return entries.map(formatRoleHistoryLine);
 }
 

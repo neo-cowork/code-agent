@@ -174,7 +174,8 @@ export const expertZh = {
     roleDetail: {
       roleWakeLabel: '角色唤醒',
       roleWakeWeeklyTitle: '过去 7 天',
-      roleWakeWeeklyCounts: '查了 {wakes} 轮 · 报了 {reports} 条 · 压下重复 {suppressed} 条 · 跳过 {skipped} 次',
+      roleWakeWeeklyCounts: '查了 {wakes} 轮 · 报了 {reports} 条 · 压下重复 {suppressed} 条',
+      roleWakeSkipped: '跳过 {skipped} 次',
       roleWakeWeeklyUnavailable: '暂时无法读取唤醒统计',
       roleWakeDuplicate: '{at} 未重复推送，已于 {firstReportedAt} 报告',
       roleWakeDecision: {
@@ -564,7 +565,8 @@ export const expertEn: typeof expertZh = {
     roleDetail: {
       roleWakeLabel: 'Role wake',
       roleWakeWeeklyTitle: 'Last 7 days',
-      roleWakeWeeklyCounts: 'Checked: {wakes} · Reported: {reports} · Duplicates withheld: {suppressed} · Skipped: {skipped}',
+      roleWakeWeeklyCounts: 'Checked: {wakes} · Reported: {reports} · Duplicates withheld: {suppressed}',
+      roleWakeSkipped: 'Skipped: {skipped}',
       roleWakeWeeklyUnavailable: 'Wake counts are temporarily unavailable',
       roleWakeDuplicate: 'Duplicate withheld on {at}. Already reported on {firstReportedAt}.',
       roleWakeDecision: {
