@@ -360,6 +360,10 @@ suite('seatbelt wrapCommand 真实隔离', () => {
 
   it('confined + 联网：仍写不了会在沙盒外生效的位置；只有 git 下载能写 .git，依赖包里的同名目录不拦', async () => {
     const dir = fs.mkdtempSync(path.join(projectDir, 'confined-net-'));
+    // 系统 curl 靠这个服务验证证书；缺了它 https 下载全报 60，离线测不出来，只能锁规则（2026-12-16 真机）
+    const wrap = (allowNetwork: boolean) => wrapCommandForSandbox('true', { workingDirectory: dir, readWriteRoots: [dir], allowNetwork, confined: true });
+    expect(wrap(true).command).toContain('(global-name "com.apple.TrustEvaluationAgent")');
+    expect(wrap(false).command).not.toContain('TrustEvaluationAgent');
     const go = async (command: string, confinedRepositoryDownload = false) => {
       const wrapped = wrapCommandForSandbox(command, { workingDirectory: dir, readWriteRoots: [dir], allowNetwork: true, confined: true, confinedRepositoryDownload });
       const result = await run(wrapped.command, dir);
