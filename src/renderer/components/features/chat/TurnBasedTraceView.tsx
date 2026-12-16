@@ -1097,6 +1097,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
+              nextTurnStartTime={isLast ? undefined : projection.turns.slice(index + 1).find((next) => !next.standalone)?.startTime}
               sessionStatus={exposesSessionRuntime ? sessionStatus : null}
               isSessionProcessing={exposesSessionRuntime ? isProjectionSessionProcessing : false}
               streamSnapshot={projectionStreamSnapshot}
