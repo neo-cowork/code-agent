@@ -163,7 +163,7 @@ function sanitizeOverrideAssertion(raw: unknown, index: number): JevPageAssertio
   return assertion;
 }
 
-export function stripUrlQuerySecrets(raw: string): string {
+function stripUrlQuerySecrets(raw: string): string {
   try {
     const url = new URL(raw);
     url.hash = '';

@@ -245,6 +245,24 @@ describe('Jev browser host commit evidence (real Chromium)', () => {
     }
   });
 
+  it('waits for a just-launched blank tab to load the page before the first recapture', async () => {
+    const page: Page = await browser.newPage();
+    try {
+      const tab = { id: 'main', title: '', url: page.url(), page };
+      const host = createManagedJevBrowserHost({ getActiveTab: () => tab } as unknown as BrowserService);
+      const opened = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          void page.goto(`${origin}/search`).then(() => resolve());
+        }, 400);
+      });
+      await expect(host.waitForLoad()).resolves.toBe('complete');
+      expect(page.url()).toBe(`${origin}/search`);
+      await opened;
+    } finally {
+      await page.close();
+    }
+  });
+
   it('runs the three-step registration to done_verified with one final register', async () => {
     resetRegistration();
     const { page, host } = await open('/register');
