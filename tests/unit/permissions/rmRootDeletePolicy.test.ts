@@ -1,0 +1,76 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PolicyEngine, resetPolicyEngine, type PolicyRequest } from '../../../src/host/permissions/policyEngine';
+import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+
+const ROOT_DELETE_ROWS = [
+  'rm -rf /',
+  'rm -fr /',
+  'rm -Rf /',
+  'rm -R /',
+  'rm -r -f /',
+  'rm --recursive --force /',
+  'rm -r --force /',
+  'RM -RF /',
+];
+
+const LEGACY_ROOT_DELETE_ROWS = [
+  'rm /',
+  'rm -rf /',
+  'rm -r -f /',
+  'sudo rm -rf /',
+];
+
+function bashRequest(command: string): PolicyRequest {
+  return {
+    tool: 'Bash',
+    level: 'execute',
+    description: `run: ${command}`,
+    command,
+  };
+}
+
+describe('block-rm-rf-root rm flag spellings', () => {
+  let engine: PolicyEngine;
+
+  beforeEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+    engine = new PolicyEngine();
+  });
+
+  afterEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+  });
+
+  it.each(ROOT_DELETE_ROWS)('evaluate and matchHardDenyRule hard-deny %s', (command) => {
+    const request = bashRequest(command);
+    const result = engine.evaluate(request);
+
+    expect(result.action).toBe('deny');
+    expect(result.matchedRule?.id).toBe('block-rm-rf-root');
+    expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
+  });
+
+  it.each(LEGACY_ROOT_DELETE_ROWS)('legacy root-delete regression %s stays denied', (command) => {
+    const request = bashRequest(command);
+
+    expect(engine.evaluate(request).action).toBe('deny');
+    expect(engine.evaluate(request).matchedRule?.id).toBe('block-rm-rf-root');
+    expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
+  });
+
+  it('rm -rf /tmp/x is not hard-denied by the root rule', () => {
+    const request = bashRequest('rm -rf /tmp/x');
+
+    expect(engine.matchHardDenyRule(request)).toBeNull();
+    expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
+  });
+
+  it('rm file.txt is not flagged by the root rule', () => {
+    const request = bashRequest('rm file.txt');
+
+    expect(engine.matchHardDenyRule(request)).toBeNull();
+    expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
+  });
+});

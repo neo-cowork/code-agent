@@ -88,8 +88,23 @@ describe('guardFabricGate 内置不可覆盖 deny', () => {
     expect(gate('Read', { file_path: '/Users/a/.ssh/id_ed25519.pub' }, 'read').deny).toBeUndefined();
   });
 
-  it('Bash rm -rf / 硬拒；rm -rf ./build 与 rm -rf /tmp/x 不拒', () => {
-    expect(gate('Bash', { command: 'rm -rf /' }, 'execute').deny?.trace?.steps[0]).toMatchObject({ rule: 'block-rm-rf-root' });
+  it.each([
+    'rm -rf /',
+    'rm -fr /',
+    'rm -Rf /',
+    'rm -R /',
+    'rm -r -f /',
+    'rm --recursive --force /',
+    'rm -r --force /',
+    'RM -RF /',
+    'rm /',
+    'sudo rm -rf /',
+  ])('Bash %s 硬拒于 block-rm-rf-root', (command) => {
+    expect(gate('Bash', { command }, 'execute').deny?.trace?.steps[0]).toMatchObject({ rule: 'block-rm-rf-root' });
+  });
+
+  it('Bash rm file.txt、rm -rf ./build 与 rm -rf /tmp/x 不拒', () => {
+    expect(gate('Bash', { command: 'rm file.txt' }, 'execute').deny).toBeUndefined();
     expect(gate('Bash', { command: 'rm -rf ./build' }, 'execute').deny).toBeUndefined();
     expect(gate('Bash', { command: 'rm -rf /tmp/x' }, 'execute').deny).toBeUndefined();
   });
