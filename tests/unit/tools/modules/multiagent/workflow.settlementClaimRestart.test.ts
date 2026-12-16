@@ -16,7 +16,7 @@
 // branch-2 输掉 claim 时根本不 adopt。结果仍回填注册表，collect_agent 不受影响。
 // ============================================================================
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -213,11 +213,6 @@ describe('workflow settlement claim across a simulated process restart', () => {
   let dir: string;
   let dbPath: string;
   const openDbs: BetterSqlite3.Database[] = [];
-
-  beforeAll(async () => {
-    await import(WORKFLOW_MODULE);
-    await import(REGISTRY_MODULE);
-  });
 
   beforeEach(() => {
     vi.resetModules();
