@@ -11,6 +11,7 @@
 //   重启后概览与侧栏对同一会话的标题/状态分类/集合一致。
 // ============================================================================
 
+import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
@@ -33,7 +34,7 @@ import type {
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../utils/backgroundFailureReason';
 import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
 import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
@@ -348,6 +349,9 @@ function backgroundTaskResumeHint(
   // 完成产物由会话流承担唯一展示；右侧概览只保留“已完成”状态。
   // 这里若再返回 final ref/summary，TaskPanel 会把同一产物重新做成结果卡。
   if (task.status === 'completed') return {};
+  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary)) {
+    return { hint: formatSessionTaskUserDenied(language) };
+  }
   const trust = task.failure?.message && matchProjectTrustFailure(task.failure.message);
   if (trust) {
     const { trustKind, folderName } = trust.classification;
@@ -376,7 +380,7 @@ function backgroundTaskResumeHint(
     // 失败原因先过语义化清洗（ADR-050 / FB-746）：「Cannot read properties of …」这类
     // raw JS 异常清洗为空时不进行，改走 blockedCategory 的 i18n 类别文案；
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
-    const { reason, category } = describeBackgroundFailure(task.failure.message, language);
+    const { reason, category } = backgroundFailureReason(task.failure.message, language, t);
     if (reason) return { hint: reason, failureCategory: category };
     return { blockedCategory: category, failureCategory: category };
   }
@@ -440,7 +444,12 @@ export function buildLedgerTaskRecords(
         status,
         ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
-        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
+        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? {
+          outcomeKey: 'delete-incomplete' as const,
+          ledgerTaskId: task.id,
+          leftoverPaths: task.leftoverPaths,
+          completedAt: task.completedAt ?? task.updatedAt,
+        } : {}),
         steps: [
           {
             title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),

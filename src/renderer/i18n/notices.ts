@@ -83,6 +83,12 @@ export const noticesZh = {
       visionUnavailableToast: '这张图片没能被识别：已配置的识图模型暂时都调不通，可能是网络或额度问题，稍后再试或去设置检查一下。',
       visionSetupAction: '去配置识图模型',
     },
+    settingsFile: {
+      startedWithDefaults: '设置文件读不出来，Neo 这次用的是默认设置。原来的文件没有删：改设置时会在同一个文件夹另存一份，文件名以 config.json.corrupt 开头。可以先退出 Neo 再打开试试。',
+      unreadable: '设置文件这次的改动没有采用：内容不完整或格式有误。现在仍用改动前的设置。',
+      wrongType: '设置文件这次的改动没有采用：{fields} 填的内容不对。现在仍用改动前的设置。',
+      unknownField: '设置文件里有认不出的项目，已忽略：{fields}。请检查是不是拼错了。',
+    },
     agentNotice: {
       heartbeatCheckFailed: 'Heartbeat「{name}」检查失败：{error}（连续 {count} 次）',
       heartbeatStatusAlert: 'Heartbeat「{name}」状态：{status}',
@@ -181,6 +187,12 @@ export const noticesEn: typeof noticesZh = {
       visionNoKeyToast: "This image couldn't be read: no image-recognition model is set up yet. Add one in settings (the free Zhipu GLM-4.6V Flash works too).",
       visionUnavailableToast: "This image couldn't be read: the configured image-recognition models are all unreachable right now, likely a network or quota issue. Try again later or check settings.",
       visionSetupAction: 'Set up an image model',
+    },
+    settingsFile: {
+      startedWithDefaults: 'Neo could not read your settings file and is using default settings this time. Your original file was not deleted: when you change a setting, it is kept in the same folder under a name starting with config.json.corrupt. Try quitting and reopening Neo first.',
+      unreadable: 'This change to the settings file was not applied because the file is incomplete or malformed. Your previous settings are still in use.',
+      wrongType: 'This change to the settings file was not applied because {fields} has the wrong kind of value. Your previous settings are still in use.',
+      unknownField: 'The settings file has items Neo does not recognize and ignored: {fields}. Check for typos.',
     },
     agentNotice: {
       heartbeatCheckFailed: 'Heartbeat "{name}" check failed: {error} ({count} in a row)',

@@ -1,3 +1,4 @@
+import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
@@ -10,13 +11,7 @@ import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
 // Extracted from ConversationRuntime
 // ============================================================================
 
-import type {
-  Message,
-  MessageAttachment,
-  MessageMetadata,
-  ToolCall,
-  ToolResult,
-} from '../../../shared/contract';
+import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
   sanitizeToolCallsForHistory,
@@ -94,7 +89,6 @@ type LangfuseSpanFacade = { endSpan(spanId: string, output?: unknown, level?: 'D
 export class MessageProcessor {
   /** 2a: 防呆/重试计数自持状态（原 RuntimeContext 字段，ADR-038 批2a 下沉） */
   private readonly guardState = {
-    recentToolFingerprints: [] as string[],
     recentToolNames: [] as string[],
     stagnationWarningEmitted: false,
     searchSpamWarningEmitted: false,
@@ -549,7 +543,9 @@ export class MessageProcessor {
       });
     }
 
-    const assistantMessage = this.buildAssistantMessageFromResponse(response, deliverableCheckedContent);
+    const merged = this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
+      ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
+    const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
     const finalContent = assistantMessage.content;
     // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
@@ -563,7 +559,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((merged !== deliverableCheckedContent || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
@@ -674,6 +670,7 @@ export class MessageProcessor {
     wasForceExecuted: boolean,
     iterations: number,
     langfuse: LangfuseSpanFacade,
+    keepWatching = false,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -841,6 +838,10 @@ export class MessageProcessor {
 
     toolResults.forEach((r: ToolResult, i: number) => {
       const matchedToolCall = toolCalls.find((tc: ToolCall) => tc.id === r.toolCallId);
+      // The wake card is the visible conclusion even when the watch had no assistant text.
+      if (keepWatching && matchedToolCall?.name === 'sleep_until' && r.success && r.metadata?.wakeId) {
+        r.metadata = { ...r.metadata, endRunWithoutAssistant: true };
+      }
       const phase = matchedToolCall ? classifyExecutionPhase(matchedToolCall.name) : undefined;
       const safeResult = sanitizeToolResultForObservation(matchedToolCall, r);
       logger.debug(`   Result ${i + 1}: success=${r.success}, phase=${phase || 'unknown'}, error=${safeResult.error || 'none'}`);
@@ -983,7 +984,7 @@ export class MessageProcessor {
 
     if (fingerprints.length > 0) {
       noteStagnationFingerprint(this.ctx.sessionId, fingerprints[fingerprints.length - 1]);
-      const detection = detectStepStagnation(this.guardState.recentToolFingerprints, toolCalls, fingerprints);
+      const detection = detectStepStagnation(this.ctx.control.recentToolFingerprints, toolCalls, fingerprints);
       if (detection.detected && !this.guardState.stagnationWarningEmitted) {
         logger.warn(
           `[Stagnation] detected ${detection.matchCount}× repeat of fingerprint ${detection.sameFingerprint} — injecting hint to model`,

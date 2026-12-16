@@ -1,6 +1,7 @@
 import type { ModelConfig } from '../../../shared/contract';
 import {
   API_VERSIONS,
+  CUSTOM_NO_REASONING_EFFORT_MODELS,
   DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS,
 } from '../../../shared/constants';
 import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
@@ -15,6 +16,7 @@ import { resolveAdapterProtocol } from './aiSdkProtocol';
 
 export function resolveAiSdkReasoning(config: ModelConfig) {
   if (!config.reasoningEffort || config.reasoningEffort === 'max'
+    || (config.provider === 'custom' && CUSTOM_NO_REASONING_EFFORT_MODELS.includes(config.model))
     || resolveModelInfo(config.provider, config.model)?.thinking?.kind === 'none') return undefined;
   return config.reasoningEffort;
 }
@@ -130,15 +132,26 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
       };
       break;
     case 'moonshot':
-      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）。
+      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）；
+      // Kimi K3.1 Pro 等目录标记不支持 temperature 的模型省略 temperature，不写死 1.0。
       settings = {
         includeUsage: true,
         headers: { 'User-Agent': 'claude-code/1.0' },
-        transformRequestBody: (b) => ({
-          ...b,
-          temperature: b.temperature ?? 1.0,
-          top_p: b.top_p ?? 0.95,
-        }),
+        transformRequestBody: (b) => {
+          const out: Record<string, unknown> = { ...b };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+            out.top_p = b.top_p ?? 0.95;
+          }
+          return out;
+        },
       };
       break;
     case 'qwen':
@@ -165,10 +178,19 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
         transformRequestBody: (b) => {
           const out: Record<string, unknown> = {
             ...b,
-            temperature: b.temperature ?? 1.0,
             top_p: b.top_p ?? 0.95,
             thinking: { type: thinkingEnabled ? 'enabled' : 'disabled' },
           };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+          }
           if (out.max_tokens != null && out.max_completion_tokens == null) {
             out.max_completion_tokens = out.max_tokens;
             delete out.max_tokens;
@@ -229,7 +251,7 @@ export function resolveAiSdkRequestTemperature(
   if (isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config)) {
     return undefined;
   }
-  return resolveModelRequestTemperature(config.model, config.temperature);
+  return resolveModelRequestTemperature(config.model, config.temperature, config.provider);
 }
 
 export function isAnthropicCompactionMetadata(providerMetadata: unknown): boolean {

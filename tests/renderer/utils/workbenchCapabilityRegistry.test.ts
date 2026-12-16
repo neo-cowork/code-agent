@@ -257,7 +257,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
     expect(blocked).toMatchObject({
       code: 'mcp_disconnected',
       detail: 'github 需要时自动连接，目前还没连上。',
-      hint: '去 MCP Settings 检查服务状态后再试。',
+      hint: '去连接器页检查服务状态后再试。',
       severity: 'warning',
     });
   });
@@ -267,7 +267,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
 
     expect(blocked).toMatchObject({
       code: 'mcp_error',
-      detail: 'MCP github 当前状态为 error，本轮不会调用。',
+      detail: 'github 当前出错，本轮不会调用。',
       severity: 'error',
     });
   });

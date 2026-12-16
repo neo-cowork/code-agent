@@ -571,6 +571,46 @@ describe('broken language-server stdin transport and exit/restart races', () => 
     }
   });
 
+  it('retires a live child once on broken stdin and leaves restart to exit', async () => {
+    vi.useFakeTimers();
+    const child = makeBrokenStdinProcess('epipe-after-init');
+    const replacement = makeFakeProcess();
+    mocks.spawn.mockReturnValueOnce(child).mockReturnValueOnce(replacement);
+    const manager = new LSPServerManager('/tmp/ws');
+    manager.registerServer({
+      name: 'live-ls', command: 'live-ls', fileExtensions: ['.ts'], restartOnCrash: true,
+    });
+    await manager.initialize();
+    const server = manager.getServerForFile('/tmp/ws/file.ts')!;
+    child.stdinStream.emit('error', new Error('write EPIPE'));
+    child.stdinStream.emit('error', new Error('stream destroyed'));
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(server.getState()).toBe('error');
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+
+    child.emit('exit', null, 'SIGTERM');
+    await vi.advanceTimersByTimeAsync(1000);
+    child.stdinStream.emit('error', new Error('late EPIPE'));
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(replacement.kill).not.toHaveBeenCalled();
+    await expect(server.sendRequest('textDocument/hover', {})).resolves.toEqual({});
+    await manager.shutdown();
+  });
+
+  it('rejects a broken stdin between initialize response and ready', async () => {
+    const child = makeBrokenStdinProcess('epipe-after-init');
+    mocks.spawn.mockReturnValue(child);
+    child.stdout.once('data', () => {
+      queueMicrotask(() => child.stdinStream.emit('error', new Error('write EPIPE')));
+    });
+    const server = new LSPServer({ name: 'race', command: 'race', fileExtensions: ['.ts'] });
+    const ready = vi.fn();
+    server.on('ready', ready);
+    await expect(server.start('/tmp/ws')).rejects.toThrow('write EPIPE');
+    expect(ready).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
   it('LSPServer.start observes write EPIPE, settles initialize once, and keeps host alive', async () => {
     const baselinePending = Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0);
     const proc = makeBrokenStdinProcess('epipe-on-first-write');

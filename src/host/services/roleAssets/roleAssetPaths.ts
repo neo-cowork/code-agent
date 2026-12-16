@@ -66,6 +66,11 @@ export function getRoleMemoriesDir(roleId: string): string {
   return path.join(getRoleDir(roleId), ROLE_ASSETS.MEMORIES_SUBDIR);
 }
 
+/** 角色记忆冲突候选目录：roles/<roleId>/candidates/ */
+export function getRoleCandidatesDir(roleId: string): string {
+  return path.join(getRoleDir(roleId), ROLE_ASSETS.CANDIDATES_SUBDIR);
+}
+
 /** 用户对这位专家的期望：roles/<roleId>/USER.md */
 export function getRoleUserExpectationPath(roleId: string): string {
   return path.join(getRoleDir(roleId), ROLE_ASSETS.USER_EXPECTATION_FILENAME);
@@ -145,4 +150,9 @@ export function getProjectMemoryIndexPath(workspacePath: string): string {
 /** 项目记忆正文目录：projects/<key>/memory/memories/ */
 export function getProjectMemoriesDir(workspacePath: string): string {
   return path.join(getProjectMemoryDir(workspacePath), ROLE_ASSETS.MEMORIES_SUBDIR);
+}
+
+/** 项目记忆冲突候选目录：projects/<key>/memory/candidates/ */
+export function getProjectCandidatesDir(workspacePath: string): string {
+  return path.join(getProjectMemoryDir(workspacePath), ROLE_ASSETS.CANDIDATES_SUBDIR);
 }

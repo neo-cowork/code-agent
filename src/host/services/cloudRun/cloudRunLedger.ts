@@ -82,6 +82,7 @@ export class CloudRunLedger {
   private readonly accountResolver: CloudRunAccountResolver;
   private readonly clock: () => number;
   private readonly listeners = new Set<CloudRunTransitionListener>();
+  private canPromoteForProjection: (record: CloudRunRecord) => boolean = () => true;
 
   constructor(deps: CloudRunLedgerDeps) {
     this.repository = new CloudRunRepository(deps.db);
@@ -117,6 +118,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
+    const now = this.clock();
     const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
@@ -127,9 +129,14 @@ export class CloudRunLedger {
       clientMessageId: input.clientMessageId?.trim() || undefined,
       channelDeliveryId,
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
-      now: this.clock(),
+      now,
     });
-    const position = this.repository.getQueuePosition(record);
+    const position = this.repository.getQueuePosition(
+      record,
+      now,
+      CLOUD_RUN_MAX_IN_FLIGHT,
+      this.canPromoteForProjection,
+    );
     if (reclaimTransition) {
       logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
         runId: record.runId,
@@ -148,14 +155,32 @@ export class CloudRunLedger {
     const accountId = this.resolveAccountId();
     if (!accountId) return null;
     const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
-    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
+    return record
+      ? {
+        record,
+        position: this.repository.getQueuePosition(
+          record,
+          this.clock(),
+          CLOUD_RUN_MAX_IN_FLIGHT,
+          this.canPromoteForProjection,
+        ),
+      }
+      : null;
   }
 
   readRun(runId: string) {
     const accountId = this.requireAccountId();
     const record = this.repository.getRunForAccount(runId, accountId);
     if (!record) return null;
-    return { record, position: this.repository.getQueuePosition(record) };
+    return {
+      record,
+      position: this.repository.getQueuePosition(
+        record,
+        this.clock(),
+        CLOUD_RUN_MAX_IN_FLIGHT,
+        this.canPromoteForProjection,
+      ),
+    };
   }
 
   /**
@@ -191,6 +216,23 @@ export class CloudRunLedger {
     if (!promoted) return null;
     this.notify(promoted.transition);
     return promoted.record;
+  }
+
+  /**
+   * The reclaim a channel redelivery's admission performs, addressed by run ID: the row keeps its account,
+   * run ID and delivery key, so (as with promotion) no verified session is needed. Null when not reclaimable.
+   */
+  reclaimChannelRun(runId: string): CloudRunRecord | null {
+    const reclaimed = this.repository.reclaimChannelRun(runId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+    if (!reclaimed) return null;
+    logger.info('[CloudRunLedger] Reclaimed channel delivery by run ID', {
+      runId,
+      accountId: reclaimed.record.accountId,
+      fromState: reclaimed.reclaimTransition.fromState,
+      toState: reclaimed.reclaimTransition.toState,
+    });
+    this.notify(reclaimed.reclaimTransition);
+    return reclaimed.record;
   }
 
   /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
@@ -268,9 +310,21 @@ export class CloudRunLedger {
     return () => this.queueListeners.delete(listener);
   }
 
+  /** 注册与 promoteNext 一致的准入就绪判定，使 ETA 模拟跳过回调未就绪的通道行。 */
+  setPromotionEligibility(predicate: (record: CloudRunRecord) => boolean): void {
+    this.canPromoteForProjection = predicate;
+  }
+
+  /** 通道回调就绪但槽位已满时主动刷新排队投影。 */
+  refreshQueueProjection(): void {
+    this.notifyQueue();
+  }
+
   queuedSnapshot() {
     const accountId = this.resolveAccountId();
-    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+    return accountId
+      ? this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT, this.canPromoteForProjection)
+      : [];
   }
 
   private notifyQueue(): void {

@@ -23,47 +23,49 @@ type ProvenanceOptions = Pick<
   | 'displayContent' | 'initiatingUserText'
 >;
 
-function userWords(text: string): string | undefined {
+function userWords(text: string): string | null {
   const words = stripSystemReminderBlocks(extractUserRequest(text)).trim();
-  return words.length > 0 ? words : undefined;
+  return words.length > 0 ? words : null;
 }
 
 /**
- * 本轮的发起话；undefined = 这一轮没有用户原话可供 preapprove 匹配。
+ * 本轮的发起话；null = 这一轮没有用户原话可供 preapprove 匹配。
  * content 传用户侧原文（不是拼好系统上下文的模型面请求）；即便传进来的是包装体
  * （排队 steer 的恢复路径），也只取 <user_request> 里那一段。
  */
 export function resolveRunInitiatingText(
   content: string,
   options: ProvenanceOptions | undefined,
-): string | undefined {
+): string | null {
   const declared = options?.initiatingUserText;
-  if (declared === null) return undefined;
+  if (declared === null) return null;
   if (typeof declared === 'string') return userWords(declared);
   // 与 cancelTimeWakesOnUserReturn 同一条「这是不是用户本人回来说话」的边界：
   // 自动化输入与隐藏轮都是宿主生成的提示词（唤醒续跑、子代理回报、计划批准、loop 轮）。
   if (options?.inputSource === 'automation'
     || options?.historyVisibility === 'meta'
-    || options?.inputHistoryVisibility === 'meta') return undefined;
+    || options?.inputHistoryVisibility === 'meta') return null;
   // 恢复既有 run：content 是落库的源消息，来源标记（自动化/外部载荷）没跟着 options
   // 回来，无法区分它当初是用户打的字还是定时任务拼的提示词——按没有处理。
-  if (options?.resumeExistingDurableRun) return undefined;
+  if (options?.resumeExistingDurableRun) return null;
   // 展示文案与模型输入分离（工作卡）：content 是生成的任务包，不是用户打的字。
-  if (options?.displayContent !== undefined) return undefined;
+  if (options?.displayContent !== undefined) return null;
   return userWords(content);
 }
 
 /**
  * 把消息元数据里的来源并进 options（executeMessage 调，messageMetadata 只在那里可见）：
+ *   · 自动化交接提示词不是本轮用户发言，即使带有声明也不认；
  *   · IM 通道消息：发言人身份无从核实（群里任何人都能说出短语）→ 强制没有发起话；
  *   · 同条消息带外部载荷（memoryTainted）且生产者没声明用户文本 → 没有发起话。
  * 其余情况原样返回同一个对象。
  */
 export function stampInputProvenance<T extends AgentRunOptions | undefined>(
   options: T,
-  messageMetadata: Pick<MessageMetadata, 'channel' | 'memoryTainted'> | undefined,
+  messageMetadata: Pick<MessageMetadata, 'channel' | 'automation' | 'memoryTainted'> | undefined,
 ): T | AgentRunOptions {
   const untrusted = Boolean(messageMetadata?.channel)
+    || Boolean(messageMetadata?.automation)
     || (messageMetadata?.memoryTainted === true && typeof options?.initiatingUserText !== 'string');
   if (!untrusted) return options;
   return { ...(options ?? { mode: 'normal' as const }), initiatingUserText: null };

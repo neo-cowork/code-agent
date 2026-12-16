@@ -252,9 +252,9 @@ export const zhSettingsCore = {
         adminManagedNote: '由管理员管理',
         permissionModes: {
           default: {
-            title: permissionVocabularyZh.ask,
-            description: '在工作文件夹里新建或修改文件、运行只读命令不打扰你；写到别处、会改动东西的命令和网络操作前先确认，适合日常工作。',
-            operationScope: '工作文件夹内写入、只读命令直接做；其他写入 / 命令 / 网络前询问',
+            title: permissionVocabularyZh.askOutsideFolder,
+            description: '在工作文件夹里改文件、运行命令不打扰你，命令关在隔离环境里，改不到别处；写到别处、删除文件、联网下载和往外发送前先确认，适合日常工作。',
+            operationScope: '工作文件夹内改文件、运行命令直接做；写到别处 / 删除 / 联网前询问',
             riskLabel: '低风险',
           },
           readOnly: {

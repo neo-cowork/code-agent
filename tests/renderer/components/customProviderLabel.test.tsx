@@ -18,6 +18,7 @@ import { TaskStrategySettingsPanel } from '../../../src/renderer/components/feat
 import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
 import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
 import { buildTurnQualitySummary } from '../../../src/host/agent/runtime/turnQuality';
+import { buildModelDecisionWithToolStrategy } from '../../../src/host/agent/runtime/contextAssembly/inferenceToolStrategy';
 import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
@@ -427,7 +428,7 @@ describe('provider identity ownership in route diagnostics', () => {
           reason: 'fallback-availability',
           role: null,
           billingMode: 'unknown',
-          fallbackFrom: 'custom-beta/gpt-4o',
+          fallbackFrom: null,
         }}
       />,
     );
@@ -555,5 +556,209 @@ describe('custom provider names in the fallback toast, error card, quality strip
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0][0]).toContain(`${zh.agentError.report.model}: deepseek / deepseek-v4-flash`);
     expect(await buildStatusText('zh', { deepseek: '公司 DeepSeek' })).toContain('  Model:    deepseek/deepseek-v4-flash\n');
+  });
+});
+
+describe('custom provider names in the route chip fallback sentence', () => {
+  // 宿主 buildModelDecisionWithToolStrategy 拼的回落记录原样喂给路由 chip。
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['zh', 'custom-provider', '公司内网', '公司内网'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', '公司内网', '公司内网'],
+  ] as const;
+  const baseDecision = {
+    requestedProvider: 'deepseek',
+    requestedModel: 'deepseek-v4-flash',
+    resolvedProvider: 'deepseek',
+    resolvedModel: 'deepseek-v4-flash',
+    role: null,
+    reason: 'default-model',
+    billingMode: 'payg',
+    fallbackFrom: null,
+    strategySummary: '使用默认模型，未做自动切换。',
+  } as const;
+  const hostDecision = (fallback: { from: { provider: string; model: string }; to: { provider: string; model: string }; reason: string; category: string }) => {
+    const decision = buildModelDecisionWithToolStrategy({ ...baseDecision }, [], undefined, {
+      type: 'text',
+      content: 'ok',
+      actualProvider: fallback.to.provider,
+      actualModel: fallback.to.model,
+      fallback,
+    });
+    if (!decision) throw new Error('host builder returned no decision');
+    return decision;
+  };
+  const renderChip = (decision: ReturnType<typeof hostDecision>) => {
+    const { container, getByTestId } = render(<RouteTraceChip decision={decision} defaultExpanded />);
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    return { container, titles, chip: getByTestId('route-trace-chip'), details: getByTestId('route-trace-details') };
+  };
+
+  it.each(cases)('names the %s availability fallback sentence for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, providerDisplayNames: displayName ? { [provider]: displayName } : {} });
+    const decision = hostDecision({
+      from: { provider, model: 'relay-model' },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    expect(decision).toMatchObject({
+      reason: 'fallback-availability',
+      fallbackKind: 'availability',
+      fallbackRoute: {
+        from: { provider, model: 'relay-model' },
+        to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      },
+    });
+    expect(decision.strategySummary).toBe(baseDecision.strategySummary);
+    const { container, titles, chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? `原模型 ${label}/relay-model 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。`
+      : `The original model ${label}/relay-model was unavailable, so deepseek/deepseek-v4-flash took over this task.`;
+    expect(chip.title).toBe(expected);
+    expect(details.textContent).toContain(expected);
+    expect(chip.textContent).toContain(language === 'zh' ? '可用性降级' : 'Model unavailable');
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('names the %s capability fallback sentence for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, providerDisplayNames: displayName ? { [provider]: displayName } : {} });
+    const decision = hostDecision({
+      from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      to: { provider, model: 'vision-model' },
+      reason: 'vision',
+      category: 'capability',
+    });
+    expect(decision).toMatchObject({
+      reason: 'capability-vision',
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
+      fallbackRoute: {
+        from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+        to: { provider, model: 'vision-model' },
+      },
+    });
+    expect(decision.strategySummary).toBe(baseDecision.strategySummary);
+    const { container, titles, chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? `原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 ${label}/vision-model 完成当前任务。`
+      : `The original model deepseek/deepseek-v4-flash lacks image understanding, so ${label}/vision-model took over this task.`;
+    expect(chip.title).toBe(expected);
+    expect(details.textContent).toContain(expected);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(['zh', 'en'] as const)('uses legacy route fields for an %s availability row saved before fallbackRoute existed', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'relay-text' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    delete decision.fallbackRoute;
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 不可用，切到 River Service/relay-text 完成当前任务。'
+      : 'The original model Custom provider/relay-model was unavailable, so River Service/relay-text took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+  });
+
+  it.each(['zh', 'en'] as const)('composes the %s fallback sentence without a host summary', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'relay-text' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    delete decision.strategySummary;
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 不可用，切到 River Service/relay-text 完成当前任务。'
+      : 'The original model Custom provider/relay-model was unavailable, so River Service/relay-text took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+  });
+
+  it.each(['zh', 'en'] as const)('names a built-in service in the %s fallback sentence without Chinese host prose', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    const decision = hostDecision({
+      from: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'MiMo API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 xiaomi/neohorse-1.5-flash-preview 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。'
+      : 'The original model xiaomi/neohorse-1.5-flash-preview was unavailable, so deepseek/deepseek-v4-flash took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+    if (language === 'en') expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+  });
+
+  it.each(['zh', 'en'] as const)('names the missing reasoning capability in %s instead of the host code', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'reasoning-model' },
+      reason: 'reasoning',
+      category: 'capability',
+    });
+    expect(decision).toMatchObject({ reason: 'fallback-availability', fallbackKind: 'capability', fallbackCapability: 'reasoning' });
+    const { chip } = renderChip(decision);
+    expect(chip.title).toBe(language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 缺少推理能力，切到 自定义模型服务 2/reasoning-model 完成当前任务。'
+      : 'The original model Custom provider/relay-model lacks deep reasoning, so Custom provider 2/reasoning-model took over this task.');
+  });
+
+  it.each(['zh', 'en'] as const)('uses a neutral localized switch sentence for a %s reasoning fallback saved before fallbackKind existed', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    // 升级前落库的记录：没有 fallbackKind / fallbackCapability，推理能力回落和可用性回落一样记成 fallback-availability。
+    const { fallbackKind: _kind, fallbackCapability: _capability, fallbackRoute: _route, ...current } = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'reasoning-model' },
+      reason: 'reasoning',
+      category: 'capability',
+    });
+    const legacy = {
+      ...current,
+      strategySummary: '原模型 custom-provider/relay-model 缺少 reasoning 能力，切到 custom-provider-2/reasoning-model 完成当前任务。',
+    };
+    expect(legacy).toMatchObject({ reason: 'fallback-availability' });
+    const { container, titles, chip, details } = renderChip(legacy);
+    const detailSummary = details.firstElementChild?.textContent ?? '';
+    const expected = language === 'zh'
+      ? '本轮从 自定义模型服务/relay-model 切到 自定义模型服务 2/reasoning-model 完成当前任务。'
+      : 'This task switched from Custom provider/relay-model to Custom provider 2/reasoning-model.';
+    expect(chip.title).toBe(expected);
+    expect(detailSummary).toBe(expected);
+    expect(`${chip.title}\n${detailSummary}`).not.toMatch(/不可用|unavailable/i);
+    expect(chip.title).not.toBe(legacy.strategySummary);
+    expect(detailSummary).not.toBe(legacy.strategySummary);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(['zh', 'en'] as const)('still names a %s vision fallback saved before fallbackKind existed', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    // 旧的视觉回落有单独的 reason capability-vision，认得出是能力回落，照常按界面语言组句。
+    const { fallbackKind: _kind, fallbackCapability: _capability, fallbackRoute: _route, ...legacy } = hostDecision({
+      from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      to: { provider: 'custom-provider', model: 'vision-model' },
+      reason: 'vision',
+      category: 'capability',
+    });
+    const { chip } = renderChip(legacy);
+    expect(chip.title).toBe(language === 'zh'
+      ? '原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 自定义模型服务/vision-model 完成当前任务。'
+      : 'The original model deepseek/deepseek-v4-flash lacks image understanding, so Custom provider/vision-model took over this task.');
   });
 });

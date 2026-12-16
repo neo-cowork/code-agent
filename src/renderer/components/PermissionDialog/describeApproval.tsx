@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -17,12 +17,12 @@ import type { PermissionRequest } from './types';
 import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
 import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
-import { isSandboxEscalation } from './sandboxEscalationPresentation';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
+import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 
 type ApprovalKind =
@@ -43,6 +43,7 @@ type ApprovalKind =
   | 'calendar_read'
   | 'excel_workbook'
   | 'self_wake'
+  | 'local_connector'
   | 'read_generic'
   | 'generic';
 
@@ -123,6 +124,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   }
   if (request.type === 'directory_access') return request.details.path ? 'folder_access' : 'generic';
   if (isShellRequest(request)) return 'shell';
+  if (request.details.localConnector) return 'local_connector';
   switch (request.type) {
     case 'file_read':
     case 'file_write':
@@ -185,15 +187,6 @@ function calendarReadScope(request: PermissionRequest, p: Translations['decision
   return `${range}${p.calendarReadSeparator}${name ? p.calendarReadCalendar.replace('{name}', name) : p.calendarReadAllCalendars}`;
 }
 
-/** 通用卡下方没有任何可列的内容时，「请确认下面的……」是空指向，不上卡。 */
-function hasListableDetails(request: PermissionRequest): boolean {
-  const d = request.details;
-  return Boolean(
-    request.rawArgs || request.argsPreview || d.preview || d.command || d.url || d.path || d.filePath
-    || d.changes || (d.server && d.toolName) || d.sandbox,
-  );
-}
-
 function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactElement {
   switch (kind) {
     case 'shell':
@@ -227,6 +220,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(FileSpreadsheet, { size: 20 });
     case 'self_wake':
       return React.createElement(AlarmClock, { size: 20 });
+    case 'local_connector':
+      return React.createElement(HardDrive, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -293,9 +288,6 @@ function describeKind(
     const reason = userFacingReason(request.reason);
     return reason ? `${text}\n${p.reasonLine.replace('{reason}', reason)}` : text;
   };
-  const genericConsequence = p.genericApprovalDescription;
-  // 沙盒放宽卡的问句已把话说完，不叠后果行（与 permissionConsequence 同口径）。
-  const quiet = (text: string | undefined): string | undefined => (isSandboxEscalation(request) ? undefined : text);
 
   switch (kind) {
     case 'shell':
@@ -332,7 +324,7 @@ function describeKind(
         kind,
         title: p.titleWebOpen,
         question: url ? p.questionNetwork.replace('{target}', url) : (actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion),
-        consequence: url ? p.consequenceWebOpen.replace('{target}', url) : genericConsequence,
+        consequence: url ? p.consequenceWebOpen.replace('{target}', url) : undefined,
         icon,
       };
     case 'web_action': {
@@ -368,13 +360,15 @@ function describeKind(
         icon,
       };
     case 'subtask':
-      return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: genericConsequence, icon };
+      return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: undefined, icon };
     case 'calendar_read':
       return { kind, title: p.titleCalendarRead, question: p.questionCalendarRead, consequence: calendarReadScope(request, p, language), icon };
     case 'excel_workbook':
       return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'self_wake':
       return { kind, ...describeSelfWakeApproval(request, t), icon };
+    case 'local_connector':
+      return { kind, ...describeLocalConnectorApproval(request, language), icon };
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {
@@ -390,7 +384,7 @@ function describeKind(
         kind,
         title: p.genericApprovalTitle,
         question: actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion,
-        consequence: hasListableDetails(request) ? quiet(genericConsequence) : undefined,
+        consequence: undefined,
         icon,
       };
     default:

@@ -8,6 +8,9 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import Groq from 'groq-sdk';
+import { Dispatcher1Wrapper, ProxyAgent } from 'undici';
+import { MODEL_API_ENDPOINTS } from '../../../shared/constants';
+import { getProviderProxyUrl } from '../../model/providers/providerHttp';
 import {
   DEFAULT_SPEECH_INPUT_SETTINGS,
   type SpeechInputSettings,
@@ -227,6 +230,7 @@ function makeFailure(
       success: false,
       error: error.message,
       code: error.code,
+      ...(error.missingComponent ? { missingComponent: error.missingComponent } : {}),
       recoverable: error.code !== 'INVALID_ARGS' && error.code !== 'ABORTED',
       audioPath,
     };
@@ -316,6 +320,7 @@ function logSpeechTranscriptionResult(
   logger.info('Speech transcription result', {
     success: result.success,
     code: result.code,
+    ...(result.missingComponent ? { missingComponent: result.missingComponent } : {}),
     // 失败原因必须落日志：只记 code 时，一次「TRANSCRIPTION_FAILED」要靠差分实验才能定位
     // （2026-09-12 实付：真因是 Groq 400 unsupported_audio_format，而日志里一个字都没有）。
     ...(result.success ? {} : { error: result.error }),
@@ -378,7 +383,10 @@ async function splitAudioIntoChunks(
     try {
       await execFileAsync('which', ['ffmpeg'], { signal });
     } catch {
-      throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'ffmpeg 未安装。请运行: brew install ffmpeg', { cause: error });
+      throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Local transcription is not set up: ffmpeg missing', {
+        cause: error,
+        missingComponent: 'ffmpeg',
+      });
     }
     const message = error instanceof Error ? error.message : String(error);
     // ffmpeg 的 stderr 必须显式落日志——error.message 只带截断后的 stderr，
@@ -428,7 +436,8 @@ async function transcribeWithGroq(
     throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', '未配置 Groq API Key');
   }
 
-  const groq = new Groq({ apiKey });
+  const proxyUrl = getProviderProxyUrl(process.env.GROQ_BASE_URL || MODEL_API_ENDPOINTS.groq, 'groq');
+  const proxy = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
   const fileStream = fs.createReadStream(filePath);
   fileStream.on('error', (error) => {
     logger.warn('Groq speech file stream error', {
@@ -436,6 +445,10 @@ async function transcribeWithGroq(
     });
   });
   try {
+    // Node fetch uses the older dispatcher API. Keep its native FormData for the SDK upload.
+    const groq = proxy
+      ? new Groq({ apiKey, fetchOptions: { dispatcher: new Dispatcher1Wrapper(proxy) } })
+      : new Groq({ apiKey });
     const transcription: unknown = await groq.audio.transcriptions.create({
       file: fileStream,
       model: 'whisper-large-v3-turbo',
@@ -446,6 +459,7 @@ async function transcribeWithGroq(
     return parseGroqTranscription(transcription);
   } finally {
     fileStream.destroy();
+    await proxy?.close();
   }
 }
 
@@ -456,7 +470,7 @@ async function transcribeAudioFile(
 ): Promise<SpeechTranscribeResult> {
   const { mode, language, model, threads, keepAudioOnFailure, postProcessingEnabled } = request;
 
-  let localFailure: string | null = null;
+  let localFailure: { error: unknown } | null = null;
 
   if (mode !== 'cloud-only') {
     const startedAt = Date.now();
@@ -478,8 +492,10 @@ async function transcribeAudioFile(
       if (mode === 'local-only') {
         return makeFailure(error, 'LOCAL_TRANSCRIPTION_FAILED', keepAudioOnFailure ? failureAudioPath : undefined);
       }
-      localFailure = error instanceof Error ? error.message : String(error);
-      logger.warn('Local speech transcription failed, trying cloud fallback', { error: localFailure });
+      localFailure = { error };
+      logger.warn('Local speech transcription failed, trying cloud fallback', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -497,13 +513,23 @@ async function transcribeAudioFile(
     // 所以 recoverable=false（UI 据此收掉那个点了没用的「重试」按钮）。
     // 「本地优先」跌到这里说明两条通道都断了——只报云端那半句会把用户指到错的地方
     // （真机反馈：报「未配置 Groq API Key」，而本地 whisper.cpp 压根没装过）。
+    // 本地那半句不再原样贴进来（旧文案带 curl 命令和家目录绝对路径）：缺件时只带结构化的
+    // missingComponent，人话由 renderer i18n 生成；缺件以外的本地失败（静音、跑崩）仍给
+    // 本地化句子，因为 renderer 对不带 missingComponent 的 SPEECH_NO_CHANNEL 还按
+    // 「消息是否本地化」区分配置问题和网络失败，换成英文会被误判成网络问题。
     if (error instanceof LocalSpeechTranscriptionError && error.code === 'NOT_INITIALIZED') {
+      const localMissing = localFailure?.error instanceof LocalSpeechTranscriptionError
+        ? localFailure.error.missingComponent
+        : undefined;
       return {
         success: false,
-        error: localFailure
-          ? `语音转文字没有可用通道：本地识别不可用（${localFailure}），云端识别未配置 Groq API Key。`
-          : error.message,
+        error: localMissing
+          ? `No transcription channel: local transcription is not set up (${localMissing} missing) and no Groq API Key is configured`
+          : localFailure
+            ? '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。'
+            : error.message,
         code: 'SPEECH_NO_CHANNEL',
+        ...(localMissing ? { missingComponent: localMissing } : {}),
         recoverable: false,
         audioPath: keepAudioOnFailure ? failureAudioPath : undefined,
       };

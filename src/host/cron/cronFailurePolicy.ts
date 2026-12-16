@@ -12,6 +12,8 @@
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
 import { firstCronReasonSentence } from './cronMemoryOutcome';
+import { hasRecordedCronAction } from './cronEventDecisionLedger';
+import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
@@ -159,10 +161,10 @@ const cronNoticeCopy = {
     unknownError: '未知错误',
     consecutive: (count: number, lastError: string) =>
       `连续失败 ${count} 次已自动停用。最后错误：${lastError}`
-      + '可在「自动化中心 → 定时任务」重新启用。',
+      + '可在「自动化 → 自动化任务」重新启用。',
     permanent: (lastError: string) =>
       `因配置/鉴权类错误停用（重试无效）。错误：${lastError}`
-      + '修正配置后可在「自动化中心 → 定时任务」重新启用。',
+      + '修正配置后可在「自动化 → 自动化任务」重新启用。',
   },
   en: {
     completed: 'Scheduled task completed',
@@ -170,10 +172,10 @@ const cronNoticeCopy = {
     unknownError: 'Unknown error',
     consecutive: (count: number, lastError: string) =>
       `The task was disabled after ${count} consecutive failures. `
-      + `Re-enable it under Automation Center → Scheduled tasks. Last error: ${lastError}`,
+      + `Re-enable it under Automations → Automation tasks. Last error: ${lastError}`,
     permanent: (lastError: string) =>
       'The task was disabled because of a configuration or authentication error. '
-      + `Fix the configuration, then re-enable it under Automation Center → Scheduled tasks. Error: ${lastError}`,
+      + `Fix the configuration, then re-enable it under Automations → Automation tasks. Error: ${lastError}`,
   },
 };
 
@@ -194,9 +196,9 @@ function buildMaxRunsDisabledSummary(definition: CronJobDefinition, locale: Cron
   const english = locale === 'en';
   return english
     ? `Run limit reached (${maxRuns} runs); the job has been auto-disabled. `
-      + 'Re-enable it under Automation Center → Scheduled tasks to reset the counter.'
+      + 'Re-enable it under Automations → Automation tasks to reset the counter.'
     : `已达运行次数上限（${maxRuns} 次）已自动停用。`
-      + '可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。';
+      + '可在「自动化 → 自动化任务」重新启用，重新启用后计数清零。';
 }
 
 function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string | undefined, locale: CronNotificationLocale): string {
@@ -208,15 +210,15 @@ function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string
   if (parsed?.spent) {
     return english
       ? `This run spent $${parsed.spent}, over your per-run budget cap of $${cap}, so the task was disabled. `
-        + 'Raise "Per-run budget cap (USD)" under Automation Center → Scheduled tasks and re-enable it.'
+        + 'Raise "Per-run budget cap (USD)" under Automations → Automation tasks and re-enable it.'
       : `本次运行花费 $${parsed.spent}，超过了你设的单次预算上限 $${cap}，任务已自动停用。`
-        + '可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。';
+        + '可在「自动化 → 自动化任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。';
   }
   return english
     ? `This run went over your per-run budget cap of $${cap}, so the task was disabled. `
-      + 'Raise "Per-run budget cap (USD)" under Automation Center → Scheduled tasks and re-enable it.'
+      + 'Raise "Per-run budget cap (USD)" under Automations → Automation tasks and re-enable it.'
     : `本次运行超过了你设的单次预算上限 $${cap}，任务已自动停用。`
-      + '可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。';
+      + '可在「自动化 → 自动化任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。';
 }
 
 /**
@@ -355,7 +357,9 @@ export function notifyCronAgentExecution(
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
     const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
-    const confirmedSummary = definition.runsOn !== 'cloud' && !incomplete
+    const recorded = succeeded && execution.sessionId && definition.runsOn !== 'cloud'
+      && hasRecordedCronAction(definition.id, execution.id, execution.sessionId);
+    const confirmedSummary = recorded ? cronRecordedAction[locale].disposition : definition.runsOn !== 'cloud' && !incomplete
       ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
         : typeof result?.readFinding === 'string' ? result.readFinding : undefined
       : undefined;

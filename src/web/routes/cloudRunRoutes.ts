@@ -55,6 +55,8 @@ interface CloudRunRuntimeDeps {
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
   canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
   onChannelReady?: (listener: (accountId: string) => void) => void;
+  /** A channel row the startup sweep interrupted; the channel wiring reclaims it once its channel is back. */
+  onChannelRunInterrupted?: (record: CloudRunRecord) => void;
   /**
    * ADR-081/087 S4B：manual 云端轮准入后给会话打「跑过云」粘性标记（永不清理）。
    * 实现须自带等值跳过与失败兜底（见 createMarkSessionExecutionEnvironment）；
@@ -149,6 +151,11 @@ export class CloudRunRouteRuntime {
     const ledger = this.deps.getLedger();
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
+      ledger.setPromotionEligibility((record) =>
+        record.trigger !== 'channel' || !this.deps.executeChannelRun
+          ? true
+          : (this.deps.canPromoteChannelRun?.(record) ?? true),
+      );
       ledger.onTransition((transition) => {
         const releasedClaim = transition.toState === 'queued';
         if (!releasedClaim && !isTerminalCloudRunState(transition.toState)) return;
@@ -175,6 +182,8 @@ export class CloudRunRouteRuntime {
           for (const accountId of this.ledger().listQueuedAccountIds()) {
             this.promoteAccount(accountId, 'channel ready', { readyAccountId });
           }
+          // Even when slots stay full, newly ready channel rows change downstream ETAs.
+          this.ledger().refreshQueueProjection();
         } catch (error) {
           this.deps.logger.error('[CloudRun] Channel readiness rescan failed', error);
         }
@@ -183,7 +192,9 @@ export class CloudRunRouteRuntime {
     for (const record of ledger.listInFlightRuns()) {
       const live = record.executionRunId !== null
         && this.deps.runRegistry.get(record.executionRunId) !== undefined;
-      if (!live) this.settle(record.runId, 'interrupted');
+      if (live) continue;
+      this.settle(record.runId, 'interrupted');
+      if (record.trigger === 'channel') this.deps.onChannelRunInterrupted?.(record);
     }
     this.reconciledStartupRuns = true;
     for (const accountId of ledger.listQueuedAccountIds()) {
@@ -312,13 +323,17 @@ function sendAccountRequired(res: Response): void {
   res.status(401).json({ success: false, error: { code: 'CLOUD_RUN_ACCOUNT_REQUIRED' } });
 }
 
-function queuePayload(record: CloudRunRecord, position: { queuePosition: number; ahead: number } | null) {
+function queuePayload(
+  record: CloudRunRecord,
+  position: { queuePosition: number; ahead: number; estimatedStartAt?: number } | null,
+) {
   return {
     runId: record.runId,
     sessionId: record.sessionId,
     status: record.state,
     queuePosition: position?.queuePosition ?? null,
     ahead: position?.ahead ?? null,
+    ...(position?.estimatedStartAt !== undefined ? { estimatedStartAt: position.estimatedStartAt } : {}),
   };
 }
 
@@ -463,6 +478,7 @@ export function registerCloudRunRoutes(
         state: read.record.state,
         queuePosition: read.position?.queuePosition ?? null,
         ahead: read.position?.ahead ?? null,
+        ...(read.position?.estimatedStartAt !== undefined ? { estimatedStartAt: read.position.estimatedStartAt } : {}),
       });
     } catch (error) {
       if (error instanceof CloudRunAccountRequiredError) {

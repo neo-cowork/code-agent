@@ -1,6 +1,7 @@
 // Blocked-state text for connectors and MCP servers follows the UI language on every status branch.
 // Production path: buildWorkbenchCapabilityRegistry (what useWorkbenchCapabilityRegistry calls) builds the
 // blocked reason; MCPSettings shows blockedReason.detail and getWorkbenchCapabilityTitle builds the hover text.
+import { en } from '../../../src/renderer/i18n/en';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConnectorStatusSummary } from '../../../src/shared/ipc';
 import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpServerStates';
@@ -11,6 +12,7 @@ import {
   type WorkbenchCapabilityRegistryItem,
 } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import {
+  getMcpTrustSummary,
   getWorkbenchCapabilityTitle,
   getWorkbenchReferenceTitle,
 } from '../../../src/renderer/utils/workbenchPresentation';
@@ -26,13 +28,13 @@ const MCP_CASES: McpCase[] = [
   { name: 'disabled while disconnected', status: 'disconnected', enabled: false, code: 'mcp_disconnected', severity: 'warning',
     zhDetail: 'github 已停用，本轮不会调用。', zhHint: '在连接器页重新启用后再试。' },
   { name: 'on demand', status: 'lazy', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 需要时自动连接，目前还没连上。', zhHint: '去 MCP Settings 检查服务状态后再试。' },
+    zhDetail: 'github 需要时自动连接，目前还没连上。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'disconnected', status: 'disconnected', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'MCP github 当前状态为 未连接，本轮不会调用。', zhHint: '去 MCP Settings 检查服务状态后再试。' },
+    zhDetail: 'github 当前状态为 未连接，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'connecting', status: 'connecting', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'MCP github 当前状态为 连接中，本轮不会调用。', zhHint: '去 MCP Settings 检查服务状态后再试。' },
+    zhDetail: 'github 当前状态为 连接中，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'error', status: 'error', enabled: true, code: 'mcp_error', severity: 'error',
-    zhDetail: 'MCP github 当前状态为 error，本轮不会调用。', zhHint: '去 MCP Settings 查看报错并修复后重试。' },
+    zhDetail: 'github 当前出错，本轮不会调用。', zhHint: '去连接器页查看报错，修复后再试。' },
 ];
 
 type ConnectorCase = { name: string; status: Partial<ConnectorStatusSummary>; code: string; severity: string; zhDetail: string; zhHint: string };
@@ -46,7 +48,7 @@ const CONNECTOR_CASES: ConnectorCase[] = [
     zhDetail: 'Notes当前未连接。', zhHint: '请先启用连接器，再检查访问权限。' },
 ];
 
-function buildMcpItem(testCase: McpCase): WorkbenchCapabilityRegistryItem {
+function buildMcpItem(testCase: McpCase) {
   const registry = buildWorkbenchCapabilityRegistry({
     mountedSkills: [], availableSkills: [], selectedSkillIds: [],
     connectorStatuses: [], selectedConnectorIds: [],
@@ -84,7 +86,8 @@ describe('MCP blocked state follows the UI language', () => {
     expect(blocked?.hint).not.toMatch(CJK);
     expect(blocked?.hint.length).toBeGreaterThan(0);
     const title = getWorkbenchCapabilityTitle(item, { locale: 'en' });
-    expect(title).toContain('transport: stdio');
+    expect(title).not.toMatch(/transport:|stdio/i);
+    expect(title).toContain('status: ');
     expect(title).toContain(blocked?.detail);
     expect(title).toContain(blocked?.hint);
     expect(title).not.toMatch(CJK);
@@ -110,17 +113,26 @@ describe('MCP blocked state follows the UI language', () => {
     }
   });
 
-  it('keeps raw transport in English reference details but removes it from Chinese user copy', () => {
+  it.each(['en', 'zh'] as const)('%s omits transport from both titles', (locale) => {
+    useAppStore.setState({ language: locale });
     const reference = {
-      ...buildMcpItem({ ...MCP_CASES[2], status: 'connected' }),
+      ...buildMcpItem(MCP_CASES[3]),
       transport: 'http-streamable' as const,
       invoked: true,
     };
+    for (const title of [getWorkbenchReferenceTitle(reference, { locale }), getWorkbenchCapabilityTitle(reference, { locale })]) {
+      expect(title).toContain(locale === 'en' ? 'status: disconnected' : '状态: 未连接');
+      expect(title).not.toMatch(/transport:|http-streamable/i);
+    }
+  });
 
-    expect(getWorkbenchReferenceTitle(reference, { locale: 'en' }))
-      .toContain('transport: http-streamable');
-    expect(getWorkbenchReferenceTitle(reference, { locale: 'zh' }) ?? '')
-      .not.toMatch(/transport:|http-streamable/i);
+  it('uses English trust labels even with a Chinese UI', () => {
+    useAppStore.setState({ language: 'zh' });
+    const server = buildMcpItem({ ...MCP_CASES[2], status: 'connected' });
+    const summary = getMcpTrustSummary(server, en.settings.mcp.trustSummary);
+    expect(summary).toContain('0 tools / 0 resources');
+    expect(summary).not.toMatch(CJK);
+    expect(summary).not.toContain('stdio');
   });
 });
 

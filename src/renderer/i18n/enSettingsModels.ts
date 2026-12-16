@@ -1,3 +1,5 @@
+import { oauthConsentEn } from './oauthConsentText';
+import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
 import { enSkillCautionRules } from './enSkillCautionRules';
@@ -190,6 +192,7 @@ export const enSettingsModels = {
         temperature: 'Temperature',
         temperaturePrecise: 'Precise',
         temperatureCreative: 'Creative',
+        temperatureUnsupportedHint: 'This model does not support setting the temperature.',
         temperatureDefaultOnlyHint: 'This model only supports the default temperature 1. Runtime requests will use that value automatically.',
       },
       toast: {
@@ -232,7 +235,7 @@ export const enSettingsModels = {
       bridgedFromBadge: 'from {name}',
       builtinTitle: 'Built-in models',
       defaultBadge: 'Default',
-      defaultHint: 'Click one to set as default; used when the design canvas generates, unless you switch manually in the canvas.',
+      defaultHint: 'Click one to set as default; used when generating on the design canvas.',
       defaultSaved: 'Default generation model saved',
       configureButton: 'Configure',
       loadDefaultsFailed: 'Failed to load generation defaults',
@@ -561,8 +564,6 @@ export const enSettingsModels = {
       title: 'MCP',
       description: 'Configure external tool servers the Agent can use. Runtime status and bridge diagnostics are kept below, outside the main settings flow.',
       focusPromptPrefix: 'From the session page: handling ',
-      focusPromptKindMcp: 'MCP',
-      focusPromptKindConnector: 'Connector',
       closeFocusPrompt: 'Dismiss',
       grid: {
         title: 'Service overview',
@@ -632,13 +633,7 @@ export const enSettingsModels = {
         returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
-      trustSummary: {
-        authReauthorizeHint: 'Reconnect your account to continue',
-        authMaskedHint: 'Passwords and keys are never shown in plain text',
-        toolUnit: 'tools',
-        resourceUnit: 'resources',
-        approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
-      },
+      trustSummary: mcpTrustSummaryEn,
       management: {
         title: 'MCP console',
         description: 'Review server availability, tool and resource counts, and primary actions in one place.',
@@ -706,21 +701,7 @@ export const enSettingsModels = {
         description: 'How external services connect automatically.',
         body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
-      oauthConsent: {
-        title: 'Authorize MCP server',
-        description: 'An authorization page will open in your system browser. Confirm the request source and callback address before continuing.',
-        authorize: 'Authorize',
-        decline: 'Decline',
-        emptyValue: '-',
-        fields: {
-          serverName: 'Server',
-          serverUrl: 'Canonical URL',
-          configSource: 'Config source',
-          scope: 'Scope',
-          authorizationServer: 'Authorization server',
-          redirectHost: 'Redirect address',
-        },
-      },
+      oauthConsent: { ...oauthConsentEn },
       discover: {
         chinaDirect: 'China direct',
         officialFeatured: 'Official featured',

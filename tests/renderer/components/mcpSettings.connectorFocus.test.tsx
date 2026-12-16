@@ -153,6 +153,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     const banner = screen.getByTestId('capability-focus-banner');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBe(banner);
     expect(banner.textContent).toContain('来自首启引导：连接飞书');
     // 内部 id 不得出现在横幅里
     expect(banner.textContent).not.toContain('feishu');
@@ -174,6 +175,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     expect(screen.getByTestId('capability-focus-banner').textContent).toContain('来自首启引导：连接邮件');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBeTruthy();
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
     });
@@ -193,16 +195,45 @@ describe('MCPSettings connector focus landing', () => {
     expect(banner.textContent).not.toContain('Connector mail');
   });
 
-  it('MCP 来源横幅维持既有形态（MCP + server id）', () => {
+  it.each([
+    { language: 'zh', id: 'github', name: 'GitHub', nonce: 14 },
+    { language: 'zh', id: 'code-index', name: '代码索引', nonce: 17 },
+    { language: 'en', id: 'github', name: 'GitHub', nonce: 18 },
+    { language: 'en', id: 'code-index', name: 'Code index', nonce: 19 },
+  ] as const)('$language: session-page banner for external service $id shows its card name, not MCP or the id', ({ language, id, name, nonce }) => {
+    mockLanguage.value = language;
+    const text = language === 'en' ? en : zh;
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label: id,
+      selected: false,
+      enabled: true,
+      status: 'disconnected',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
     useAppStore.setState({
-      settingsCapabilityFocus: { kind: 'mcp', id: 'github', nonce: 14 },
+      settingsCapabilityFocus: { kind: 'mcp', id, nonce },
     });
     render(React.createElement(MCPSettings));
 
     const banner = screen.getByTestId('capability-focus-banner');
-    expect(banner.textContent).toContain('MCP');
-    expect(banner.querySelector('.font-mono')?.textContent).toBe('github');
+    const message = banner.firstElementChild?.textContent;
+    expect(message).toBe(`${text.settings.mcp.focusPromptPrefix}${name}`);
+    expect(within(screen.getByTestId(`mcp-connector-card-${id}`)).getByText(name)).toBeTruthy();
+    expect(banner.textContent).not.toMatch(/MCP/);
+    expect(banner.textContent).not.toContain(id);
+    expect(banner.querySelector('.font-mono')).toBeNull();
+    if (language === 'en') expect(banner.textContent).not.toMatch(/[\u3400-\u9fff]/u);
+    expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject({ kind: 'mcp', id, nonce });
     expect(scrollIntoView).not.toHaveBeenCalled();
+    process.stdout.write(`${language} mcp focus ${id}: banner="${message}"\n`);
+
+    fireEvent.click(within(banner).getByRole('button', { name: text.settings.mcp.closeFocusPrompt }));
+    expect(screen.queryByTestId('capability-focus-banner')).toBeNull();
+    expect(useAppStore.getState().settingsCapabilityFocus).toBeNull();
   });
 
   it('关闭横幅即撤焦点：横幅消失、高亮环撤除', async () => {
@@ -243,18 +274,18 @@ describe('MCPSettings connector focus landing', () => {
       render(<MCPSettings />);
       const card = screen.getByTestId(`mcp-connector-card-${id}`);
       fireEvent.click(card);
-      expect(screen.getByRole('dialog', { name: label })).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: displayName })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
 
       const bannerText = `已回到连接器页，${displayName} 的卡片在这里。`;
       const banner = await screen.findByText(bannerText);
       expect(openCapabilityHub).toHaveBeenCalledWith('connectors');
       expect(useAppStore.getState()).toMatchObject({ showCapabilityHub: true, capabilityHubTab: 'connectors' });
-      expect(screen.queryByRole('dialog', { name: label })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: displayName })).toBeNull();
       expect(scrollIntoView.mock.instances[0]).toBe(card);
       expect(banner.closest('[role="status"]')).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/重发|resend/i);
-      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: label }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
+      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: displayName }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
       fireEvent.click(within(screen.getByTestId('mcp-hub-header')).getByRole('button', { name: '关闭' }));
       expect(screen.queryByText(bannerText)).toBeNull();
     } finally {
@@ -263,9 +294,9 @@ describe('MCPSettings connector focus landing', () => {
   });
 
   it.each([
-    { id: 'github', hasCard: true },
-    { id: 'lark', hasCard: false },
-  ])('closes the $id diagnostics detail and lands without resend feedback', async ({ id, hasCard }) => {
+    { id: 'github', name: 'GitHub', hasCard: true },
+    { id: 'lark', name: '飞书', hasCard: false },
+  ])('closes the $id diagnostics detail and lands without resend feedback', async ({ id, name, hasCard }) => {
     mockAdmin.value = true;
     mcpServers.push(buildWorkbenchMcpRegistryItem({
       kind: 'mcp',
@@ -284,14 +315,14 @@ describe('MCPSettings connector focus landing', () => {
     const card = screen.queryByTestId(`mcp-connector-card-${id}`);
     expect(Boolean(card)).toBe(hasCard);
     fireEvent.click(screen.getByText(zh.settings.mcp.diagnostics.title));
-    const rowButton = within(screen.getByRole('table')).getByRole('button', { name: `查看 ${id} 详情` });
+    const rowButton = within(screen.getByRole('table')).getByRole('button', { name: `查看 ${name} 详情` });
     const landing = card ?? rowButton.closest('tr');
     expect(landing).toBeTruthy();
     fireEvent.click(rowButton);
-    const dialog = screen.getByRole('dialog', { name: id });
+    const dialog = screen.getByRole('dialog', { name });
     fireEvent.click(within(dialog).getByRole('button', { name: '打开设置' }));
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: id })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name })).toBeNull());
     expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
     expect(scrollIntoView.mock.instances[0]).toBe(landing);
     expect(document.body.textContent).not.toMatch(/重发|resend/i);
@@ -322,7 +353,7 @@ describe('MCPSettings connector focus landing', () => {
     const dialog = screen.getByRole('dialog', { name: 'GitHub' });
     fireEvent.click(within(dialog).getByRole('button', { name: '重新授权' }));
 
-    const feedback = await within(dialog).findByText('GitHub 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。');
+    const feedback = await within(dialog).findByText('GitHub 的授权已失效。请重新连接账号，或先停用它；停用后本轮不会使用它。');
     expect(screen.getByRole('dialog', { name: 'GitHub' })).toBe(dialog);
     expect(scrollIntoView).not.toHaveBeenCalled();
     process.stdout.write(`reauthorization sheet stays open | feedback: ${feedback.textContent}\n`);

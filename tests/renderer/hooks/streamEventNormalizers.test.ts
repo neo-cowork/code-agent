@@ -340,6 +340,7 @@ describe('normalizeModelDecisionPayload', () => {
       role: null,
       fallbackFrom: null,
     });
+    expect(normalizeModelDecisionPayload({ ...base, fallbackKind: 'bogus' })).not.toHaveProperty('fallbackKind');
   });
 
   it('完整嵌套 payload 驱动所有子 normalizer', () => {
@@ -347,6 +348,12 @@ describe('normalizeModelDecisionPayload', () => {
       ...base,
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackRoute: {
+        from: { provider: 'custom-provider', model: 'relay-text' },
+        to: { provider: 'deepseek', model: 'ds' },
+      },
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',
@@ -447,6 +454,12 @@ describe('normalizeModelDecisionPayload', () => {
     expect(result).toMatchObject({
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackRoute: {
+        from: { provider: 'custom-provider', model: 'relay-text' },
+        to: { provider: 'deepseek', model: 'ds' },
+      },
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',
@@ -477,12 +490,14 @@ describe('normalizeModelDecisionPayload', () => {
     const result = normalizeModelDecisionPayload({
       ...base,
       providerHealthSnapshot: { provider: 'p' }, // 缺 status/sampledAt
+      fallbackRoute: { from: { provider: 'custom-provider' }, to: { model: 'ds' } },
       externalEngine: { kind: 'codex_cli' }, // 缺必填
       toolStrategy: { visibleToolCount: 1 }, // 缺必填
       capabilityNeeds: 'not-array',
     });
     expect(result).toMatchObject({ requestedProvider: 'kimi' });
     expect(result?.providerHealthSnapshot).toBeUndefined();
+    expect(result?.fallbackRoute).toBeUndefined();
     expect(result?.externalEngine).toBeUndefined();
     expect(result?.toolStrategy).toBeUndefined();
     expect(result?.capabilityNeeds).toBeUndefined();

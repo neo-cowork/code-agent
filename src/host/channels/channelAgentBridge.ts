@@ -1,3 +1,4 @@
+import { installReportDelivery } from '../services/roleAssets/roleReportRouting';
 // ============================================================================
 // Channel Agent Bridge - 通道与 Agent 的桥接层
 // ============================================================================
@@ -151,6 +152,13 @@ export class ChannelAgentBridge {
       }
     }
 
+    try {
+      const { getDatabase } = await import('../services/core/databaseService');
+      const { RoleReportDelivery } = await import('../services/roleAssets/roleReportDelivery');
+      const db = getDatabase().getDb();
+      if (db) installReportDelivery(new RoleReportDelivery(db, this.channelManager));
+    } catch { logger.warn('Report delivery unavailable'); }
+
     // 设置消息处理器
     this.channelManager.setMessageHandler(this.handleChannelMessage.bind(this));
 
@@ -164,6 +172,7 @@ export class ChannelAgentBridge {
    * 关闭桥接
    */
   async shutdown(): Promise<void> {
+    installReportDelivery();
     this.pipeline.shutdown();
     this.channelSessions.clear();
     this.busyHintedSessions.clear();
@@ -395,9 +404,41 @@ export class ChannelAgentBridge {
     }
   }
 
-  /** Shared cloud turn executor for inline admission and queued promotion. */
+  /**
+   * Shared cloud turn executor for inline admission and queued promotion.
+   * A row promoted after a restart has no in-memory ingress claim, so its parts are
+   * claimed for the turn: a platform retry of the same message is then dropped as a
+   * duplicate instead of re-entering ingress (busy hint) while its own turn runs.
+   */
   async runAdmittedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
-    return runChannelCloudTurn(this.cloudSurface(), payload, runId);
+    const ids = payload.partIds.length > 0 ? payload.partIds : [payload.message.id];
+    const claimed = ids.filter((id) => this.markMessageProcessing(payload.accountId, id));
+    let outcome: 'deferred' | 'succeeded' | 'failed' = 'failed';
+    try {
+      const result = await runChannelCloudTurn(this.cloudSurface(), payload, runId);
+      outcome = result === null ? 'deferred' : result ? 'succeeded' : 'failed';
+      return result;
+    } finally {
+      for (const id of claimed) {
+        // A deferred turn never started; release the claim for whichever attempt comes next.
+        if (outcome === 'deferred') this.processedMessages.delete(this.getMessageProcessKey(payload.accountId, id));
+        else if (outcome === 'succeeded') this.markMessageCompleted(payload.accountId, id);
+        else this.markMessageFailed(payload.accountId, id);
+      }
+    }
+  }
+
+  /**
+   * Runs a turn a restart interrupted, after the ledger reclaimed its row once the channel was
+   * back. The reclaim already decided that this path owns the turn.
+   */
+  async recoverInterruptedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
+    logger.warn('[ChannelCloud] re-running a turn the restart interrupted', {
+      accountId: payload.accountId,
+      messageId: payload.message.id,
+      runId,
+    });
+    return this.runAdmittedChannelTurn(payload, runId);
   }
 
   /** 云端账本路径用的桥面：私有步骤收进闭包，编排逻辑全住在 channelCloudAdmission.ts。 */

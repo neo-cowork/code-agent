@@ -10,6 +10,7 @@ import { getNativeConnectorToolNamesForIntent } from '../../../connectors/native
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
+import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
 
 const logger = createLogger('ContextAssembly');
@@ -131,6 +132,11 @@ export function getDeferredToolsToPreloadForTurn(
   // attended-only 与 force-confirm；这里与前台 allowlist 共用同一判据，只送 schema。
   if (isRoleProactivityChatIntent(userText)) {
     tools.add('set_role_proactivity');
+  }
+
+  if (isSettingsChatIntent(userText)) {
+    tools.add('view_settings');
+    tools.add('change_setting');
   }
 
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');

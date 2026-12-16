@@ -2,6 +2,8 @@
 // Jev browser step assertions — rule extraction + page evidence (no model)
 // ============================================================================
 
+import { extractTaskUrls } from './taskUrlText';
+
 type JevAssertionKind =
   | 'url_includes'
   | 'url_equals'
@@ -39,7 +41,6 @@ export interface JevAssertionEvidence {
   downloads: Array<{ name: string; sha256: string }>;
 }
 
-const URL_RE = /https?:\/\/[^\s<>"'`)]+/gi;
 const QUOTE_RE = /[“”«»『』「」]([^“”«»『』「」]{1,80})[“”«»『』「」]|"([^"]{1,80})"|'([^']{1,80})'|‘([^’]{1,80})’/g;
 const PATH_RE = /(?:^|[\s,;:（(])(\/[\w\-./]+)(?=$|[\s,;:)）])/g;
 
@@ -243,7 +244,7 @@ export function extractJevAssertions(
     byKey.set(key, assertion);
   };
 
-  const taskUrls = task.match(URL_RE) || [];
+  const taskUrls = extractTaskUrls(task);
   const navigateTarget = taskUrls[0] ? stripUrlQuerySecrets(taskUrls[0]) : null;
   for (const match of taskUrls) {
     const needle = stripUrlQuerySecrets(match);
@@ -265,7 +266,7 @@ export function extractJevAssertions(
   let pathMatch: RegExpExecArray | null = PATH_RE.exec(task);
   while (pathMatch) {
     const path = pathMatch[1];
-    const fromTaskUrl = taskUrls.some((url) => url.includes(path));
+    const fromTaskUrl = pathMatch[0].startsWith('://') || taskUrls.some((url) => url.includes(path));
     if (looksLikePath(path) && !fromTaskUrl) add('url_includes', path);
     pathMatch = PATH_RE.exec(task);
   }

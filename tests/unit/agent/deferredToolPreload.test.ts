@@ -28,7 +28,7 @@ import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/to
 import { getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
-import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { isToolDeniedByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
 const preloadLogger = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
@@ -294,6 +294,26 @@ describe('deferred tool preload', () => {
       }))).not.toContain('set_role_proactivity');
       expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('set_role_proactivity');
     }
+  });
+
+  it.each([
+    '换成深色模式', '字太小了', '把字号调大一点', '新建会话的快捷键改成 Option+J', '默认模型换成 kimi',
+    '通话的时候说话慢一点', '看看你的设置', '改回去', '撤销刚才的', 'Switch to dark mode', 'What keyboard shortcuts do you have?',
+    'The text is too small', 'undo that', '把权限模式改成完全访问', '帮我换一个 API Key',
+    '默认生图模型换成 CogView', '默认图片模型是哪个', 'Change the default video model',
+  ])('设置相关的话带上设置工具，且前台白名单同样放行：%s', (content) => {
+    const tools = ['view_settings', 'change_setting'];
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .toEqual(expect.arrayContaining(tools));
+    expect(getTextForegroundToolNamesForPrompt(content)).toEqual(expect.arrayContaining(tools));
+  });
+
+  it.each([
+    '做一份深色主题的 PPT', '帮我写一封邮件', '把第三段撤销之前的修改，然后重新写一版更正式的开头', '搜一下今天的新闻', 'Build a landing page with a dark theme',
+  ])('不相关的话不带设置工具：%s', (content) => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .not.toContain('change_setting');
+    expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('change_setting');
   });
 
   it('preloads dynamic workflow for /workflow and script workflow requests', () => {
@@ -583,6 +603,47 @@ describe('deferred tool preload', () => {
     expect(getToolSearchService().isToolLoaded('Append')).toBe(true);
     const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
     expect(names).toContain('Append');
+  });
+
+  it('reserves the extra declaration rule and tool for explicit English deliverables', () => {
+    for (const prompt of ['write it up as a report', 'Turn the notes into a memo']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('declare_deliverables');
+    }
+    for (const prompt of ['帮我写个上传接口', 'write a function', 'How do I turn notes into a report?']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('declare_deliverables');
+    }
+  });
+
+  it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {
+    const englishReportTurn = "Summarize this week's sales numbers from the files in this folder into a short status report";
+    expect(needsArtifactTaskBrief(englishReportTurn)).toBe(true);
+    expect(needsArtifactTaskBrief('write it up as a report')).toBe(true);
+    const foregroundAllowed = getTextForegroundToolNamesForPrompt(englishReportTurn);
+    expect(foregroundAllowed).toContain('declare_deliverables');
+    const preloaded = getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: englishReportTurn, timestamp: 1 }],
+      allowedToolNames: foregroundAllowed,
+    }));
+    expect(preloaded).toContain('Append');
+    expect(preloaded).toContain('declare_deliverables');
+
+    for (const qaPrompt of [
+      'summarize this paragraph',
+      'what does this report say?',
+      'explain the report',
+    ]) {
+      expect(needsArtifactTaskBrief(qaPrompt)).toBe(false);
+      const qaAllowed = getTextForegroundToolNamesForPrompt(qaPrompt);
+      expect(qaAllowed).not.toContain('declare_deliverables');
+      const qaPreloaded = getDeferredToolsToPreloadForTurn(runtime({
+        messages: [{ id: 'm1', role: 'user', content: qaPrompt, timestamp: 1 }],
+        allowedToolNames: qaAllowed,
+      }));
+      expect(qaPreloaded).not.toContain('Append');
+      expect(qaPreloaded).not.toContain('declare_deliverables');
+    }
   });
 
   it('存草稿回复的前台白名单让 mail_draft 被预载，run policy 不再拒绝它', () => {

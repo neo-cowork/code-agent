@@ -113,31 +113,20 @@ describe('PermissionCard quiet face', () => {
     { ...internalWrite, tool: 'Bash', type: 'command' as const, details: { command: 'cat contract.txt > contract-notes.md' } },
     internalWrite,
     { ...internalWrite, type: 'file_delete' as const, tool: 'Delete' },
-  ])('face has one question, quote and exactly two actions: $type', (request) => {
+  ])('card has one question, the content and exactly two actions: $type', (request) => {
     const command = 'cat contract.txt > contract-notes.md';
     renderRequest({ ...request, details: { ...request.details, command, userRequest: { text: 'Save the contract key points', truncated: false }, sandbox: { applied: true, code: 'OS_SANDBOX_APPLIED' } } });
     const card = screen.getByTestId('permission-card');
-    expect(card.firstElementChild?.getAttribute('data-view-mode')).toBe('compact');
     const face = screen.getByTestId('permission-card-face');
     expect(within(face).getByText(/允许.*？/)).toBeTruthy();
-    expect(within(face).getByTestId('user-request-quote').textContent).toContain('Save the contract key points');
-    expect(within(face).getAllByRole('button').map((button) => button.textContent)).toEqual(['允许', '暂不']);
-    expect(card.textContent).not.toMatch(/cat contract|危险|沙箱|sandbox|工作区外|y\/n/);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    const labels = within(card).getAllByRole('button').map((button) => button.textContent);
+    expect([...labels].sort()).toEqual(['不允许', '允许']);
+    expect(card.textContent).not.toMatch(/危险|沙箱|sandbox|工作区外|y\/n|本次任务|24 小时/);
     expect(card.querySelector('kbd')).toBeNull();
-    const toggle = screen.getByRole('button', { name: '更多选项与详情' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(toggle);
-    expect(screen.getByText(command)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /本次任务内允许/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /24 小时内允许/ })).toBeTruthy();
-    expect(screen.getByTestId('permission-sandbox-status')).toBeTruthy();
     expect(screen.getByText(command).getAttribute('title')).toBeNull();
     expect(screen.getByText(command).className).toContain('max-h-48');
     expect(screen.getByText(command).className).toContain('overflow-y-auto');
-    expect(screen.getByRole('button', { name: '收起▴' }).getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: '收起▴' }));
-    expect(screen.queryByText(command)).toBeNull();
-    expect(screen.getByTestId('user-request-quote')).toBeTruthy();
   });
 
   it('host stat proves new workspace file has no consequence; existing/outside keep one without internal paths', () => {
@@ -149,8 +138,7 @@ describe('PermissionCard quiet face', () => {
       expect(screen.queryAllByTestId('permission-consequence')).toHaveLength(0);
       expect(screen.getByTestId('permission-card-face').textContent).not.toContain('/Users/');
       expect(screen.getByTestId('permission-card-face').textContent).toContain('允许写入 contract-notes.md？');
-      expect(screen.getByTestId('user-request-quote').textContent).toContain(quoted.text);
-      expect(within(screen.getByTestId('permission-card-face')).getAllByRole('button')).toHaveLength(2);
+      expect(within(screen.getByTestId('permission-card')).getAllByRole('button')).toHaveLength(2);
       fresh.unmount();
       writeFileSync(target, 'Existing notes');
       const existing = renderRequest({ ...internalWrite, details: { path: target, targetKind: resolveFileTargetKind(target) } });
@@ -178,10 +166,6 @@ describe('PermissionCard quiet face', () => {
   ])('face consequence count: %j => %i', (request, count) => {
     renderRequest(request);
     expect(screen.queryAllByTestId('permission-consequence')).toHaveLength(count);
-    // 高危命令卡默认展开，没有折叠开关。
-    const toggle = screen.queryByRole('button', { name: '更多选项与详情' });
-    if (toggle) fireEvent.click(toggle);
-    expect(screen.queryAllByTestId('permission-consequence')).toHaveLength(count);
   });
 
   it('outside-workspace read names the boundary in the question and keeps one consequence line', () => {
@@ -194,7 +178,7 @@ describe('PermissionCard quiet face', () => {
     renderRequest(externalWrite);
     expect(screen.getByText('允许写入 report.md（工作区外）？')).toBeTruthy();
     expect(screen.getByTestId('permission-consequence').textContent).toContain('工作区外');
-    const reject = screen.getByRole('button', { name: '暂不' });
+    const reject = screen.getByRole('button', { name: '不允许' });
     expect(reject.className).toContain('from-primary-800');
     expect(screen.getByRole('button', { name: '允许' }).className).toContain('border-red-500/50');
     expect(document.activeElement).toBe(reject);
@@ -230,14 +214,14 @@ describe('PermissionCard quiet face', () => {
     expect(screen.getByTestId('permission-consequence').textContent).toBe('将永久删除 /workspace/dist（约 312 个文件），不进回收站。');
     expect(screen.getByText('危险')).toBeTruthy();
     expect(screen.getByTestId('permission-card').innerHTML).toContain('rm -rf ./dist');
-    expect(screen.getByRole('button', { name: '暂不' }).className).toContain('from-primary-800');
+    expect(screen.getByRole('button', { name: '不允许' }).className).toContain('from-primary-800');
     expect(screen.getByRole('button', { name: '允许' }).className).toContain('border-red-500/50');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('border-red-500');
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  // #1611：推到 Git 远端是外发，读凭据路径是隐私——卡收起和展开时都要看得到这句，且只出现一次。
+  // #1611：推到 Git 远端是外发，读凭据路径是隐私——卡面要看得到这句，且只出现一次。
   it.each([
     ['git push origin feature-x', 'B1: git_remote_or_credential_write', '命令将写入 Git 远端或远端/凭据配置，需要你确认。'],
     ['cat ~/.aws/credentials', 'B1: sensitive_credential_read', '命令将读取可能包含凭据的路径，需要你确认。'],
@@ -250,9 +234,7 @@ describe('PermissionCard quiet face', () => {
         steps: [{ timestamp: 1, layer: 'permission_classifier', rule, result: 'ask', reason: 'guard', durationMs: 0 }],
       },
     });
-    expect(screen.getByTestId('permission-card').firstElementChild?.getAttribute('data-view-mode')).toBe('compact');
     expect(screen.getByTestId('permission-card-face').textContent).toContain(copy);
-    fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     expect(screen.getAllByTestId('permission-consequence')).toHaveLength(1);
     expect(screen.getByTestId('permission-consequence').textContent).toBe(copy);
   });
@@ -269,14 +251,11 @@ describe('PermissionCard quiet face', () => {
     expect(screen.getAllByTestId('permission-consequence')).toHaveLength(1);
   });
 
-  it('MCP server / tool 只在展开的详情里出现，卡头和卡面不露协议工具原名', () => {
+  it('MCP server / tool 只在内容区写一次，问句不露协议工具原名', () => {
     renderRequest(mcpRequest);
     const card = screen.getByTestId('permission-card').firstElementChild as HTMLElement;
     expect(screen.getByText('允许调用这个外部工具？')).toBeTruthy();
     expect(document.body.textContent).not.toContain('MCPUnified');
-    expect(document.body.textContent).not.toContain('lark-prod');
-    expect(document.body.textContent).not.toContain('docs.search');
-    fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     expect(screen.getByText('lark-prod / docs.search')).toBeTruthy();
     expect((card.firstElementChild as HTMLElement).textContent).not.toContain('MCPUnified');
     expect(screen.getByTestId('permission-card-face').textContent).not.toContain('lark-prod');

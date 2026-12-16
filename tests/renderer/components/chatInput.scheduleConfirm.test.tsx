@@ -124,6 +124,19 @@ describe('scheduled task confirmation', () => {
     mocks.createJob.mockResolvedValue(createdJob);
   });
 
+  it('passes the tracking choice through the confirmed agent action', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('每天查看邮件'); });
+    const pending = result.current.pendingScheduleDraft!;
+    render(<ScheduleConfirmCard draft={pending} confirming={false} onConfirm={vi.fn()}
+      onDismiss={vi.fn()} onDraftChange={result.current.storePendingScheduleDraft} />);
+    const toggle = screen.getByRole('switch', { name: /记住上次看到哪|Remember what I saw last time/ });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    expect(mocks.createJob.mock.calls[0][0].action.context).toEqual({ sourceSessionId: 'session-1', trackChanges: true });
+  });
+
   it('does not create a job until the confirmation action is called', async () => {
     const { result } = renderHook(() => useScheduleSubmitHarness());
 
@@ -141,6 +154,34 @@ describe('scheduled task confirmation', () => {
     expect(mocks.createJob).toHaveBeenCalledTimes(1);
     expect(mocks.createJob.mock.calls[0]?.[0]).not.toHaveProperty('restatement');
     expect(mocks.toast.success).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops model handoff metadata and unlisted fields before schedule creation', async () => {
+    const metadata = { handoffPrompt: 'X', nextStage: { prompt: 'X' } };
+    mocks.generateFromPrompt.mockResolvedValueOnce({ ...generatedDraft, metadata, extra: 'X' });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('daily mail'); });
+    const input = result.current.pendingScheduleDraft!.input;
+    expect(input).not.toHaveProperty('metadata');
+    expect(input).not.toHaveProperty('extra');
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created).not.toHaveProperty('extra');
+    expect(created.metadata).toEqual({
+      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail',
+    });
+  });
+
+  it('keeps only the composer handoff even if pending input contains metadata', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => {
+      await result.current.runScheduleCreation('daily mail', { handoffPrompt: 'review' });
+    });
+    result.current.pendingScheduleDraft!.input.metadata = { extra: 'X' };
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created.metadata).not.toHaveProperty('extra');
+    expect(created.metadata).toMatchObject({ handoffPrompt: 'review', nextStage: { prompt: 'review' } });
   });
 
   it('one createJob leaves exactly one created notice: the host broadcast copy (FB-327 dedupe)', async () => {

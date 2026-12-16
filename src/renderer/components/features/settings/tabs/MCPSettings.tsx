@@ -60,7 +60,7 @@ import {
   getConnectorCardPresentation,
   localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
-import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
+import { buildWorkbenchMcpRegistryItem, type WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
   findWorkbenchCapabilityHistoryItem,
   resolveWorkbenchCapabilityFromSources,
@@ -72,7 +72,7 @@ import {
 } from '../../../../utils/mcpRecovery';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeMcpCatalog, translateCatalogText } from '../../../../utils/catalogText';
-import { getRegisteredServiceName } from '../../../../utils/getRegisteredServiceName';
+import { COMPUTER_USE_SERVER_IDS, getMcpServiceName } from '../../../../utils/getRegisteredServiceName';
 import { useConnectorCardFocus, getConnectorFocusBannerText } from '../../../../hooks/useConnectorCardFocus';
 import { useConnectorInChat } from '../../../../hooks/useConnectorInChat';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -89,7 +89,6 @@ const LOCAL_MCP_SERVER_IDS = new Set([
   'git',
   'sqlite',
 ]);
-const COMPUTER_USE_SERVER_IDS = new Set(['cua-driver', 'argus']);
 
 function getMcpRiskTier(serverId: string): CapabilityRiskTier | null {
   return COMPUTER_USE_SERVER_IDS.has(serverId) ? 'high' : null;
@@ -114,7 +113,7 @@ export const MCPSettings: React.FC = () => {
     isLoading,
     reload: reloadMcpStatus,
   } = useMcpStatus();
-  const { mcpServers } = useWorkbenchCapabilityRegistry();
+  const { mcpServers: registryMcpServers } = useWorkbenchCapabilityRegistry();
   const { history } = useWorkbenchInsights();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -135,6 +134,14 @@ export const MCPSettings: React.FC = () => {
   const [rawMcpCatalog, setMcpCatalog] = useState<McpCatalogPayload>(getBuiltinMcpCatalogPayload);
   // 目录里的名称/说明/角标按界面语言显示（FB-1301）；云端下发的目录同样经过这里
   const mcpCatalog = useMemo(() => localizeMcpCatalog(rawMcpCatalog, language), [rawMcpCatalog, language]);
+  const getServiceName = useCallback(
+    (serverId: string) => getMcpServiceName(serverId, mcpCatalog.servers, mcpText.grid),
+    [mcpCatalog.servers, mcpText.grid],
+  );
+  const mcpServers = useMemo(() => registryMcpServers.map((server) => buildWorkbenchMcpRegistryItem({
+    ...server,
+    label: getServiceName(server.id),
+  })), [getServiceName, registryMcpServers]);
 
   // 加载云端 MCP 推荐目录（失败时保持内置兜底）
   useEffect(() => {
@@ -301,19 +308,13 @@ export const MCPSettings: React.FC = () => {
     }
   }, [handleToggleServer, beginDiscoverAction, endDiscoverAction]);
 
-  const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
-  const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
-    COMPUTER_USE_SERVER_IDS.has(server.id)
-      ? computerUseTitle
-      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames)
-  ), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames]);
   const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
       id: server.id,
-      cardDisplayName: getCardDisplayName(server),
+      cardDisplayName: server.label,
     });
-  }, [getCardDisplayName]);
+  }, []);
 
   const getStatusIcon = (status: 'connected' | 'connecting' | 'disconnected' | 'error' | 'lazy' | 'not_applicable') => {
     switch (status) {
@@ -361,7 +362,7 @@ export const MCPSettings: React.FC = () => {
           : 'bg-zinc-600';
     const isComputerUse = COMPUTER_USE_SERVER_IDS.has(server.id);
     const riskTier = getMcpRiskTier(server.id);
-    const displayName = getCardDisplayName(server);
+    const displayName = server.label;
     const cardPresentation = getConnectorCardPresentation(
       { ...server, description: translateCatalogText(server.description, language) },
       mcpText.grid.cardStatus,
@@ -502,13 +503,42 @@ export const MCPSettings: React.FC = () => {
     </div>
   );
 
+  // 首启落点会把目标卡滚到中央，提示随页头吸顶，避免被标题遮住或滚出视口。
+  const pinFocusBanner = settingsCapabilityFocus?.kind === 'connector' && settingsCapabilityFocus.source === 'onboarding';
+  // External tool services are named the way their card is; the id stays in the focus for landing and dismissal.
+  const focusBannerText = settingsCapabilityFocus?.kind === 'mcp'
+    ? `${mcpText.focusPromptPrefix}${getServiceName(settingsCapabilityFocus.id)}`
+    : settingsCapabilityFocus?.kind === 'connector' ? getConnectorFocusBannerText(settingsCapabilityFocus, t) : '';
+  const focusBanner = (settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
+    <div
+      className="flex w-full flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
+      data-testid="capability-focus-banner"
+    >
+      <div>
+        {focusBannerText}
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={clearSettingsCapabilityFocus}
+      >
+        {mcpText.closeFocusPrompt}
+      </Button>
+    </div>
+  );
+
   // 页头走四 tab 共用的 HubTabHeader；连接器内部不再按连接状态切 tab。
   const hubHeader = (
     <HubTabHeader
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
     >
-      {message?.inHeader ? messageBanner : null}
+      {pinFocusBanner ? (
+        <>
+          {message?.inHeader && messageBanner}
+          {focusBanner}
+        </>
+      ) : message?.inHeader ? messageBanner : null}
     </HubTabHeader>
   );
 
@@ -528,32 +558,7 @@ export const MCPSettings: React.FC = () => {
       {hubHeader}
       <WebModeBanner />
 
-      {(settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
-        <div
-          className="flex flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
-          data-testid="capability-focus-banner"
-        >
-          <div>
-            {settingsCapabilityFocus.kind === 'mcp'
-              ? (
-                <>
-                  {mcpText.focusPromptPrefix}
-                  {mcpText.focusPromptKindMcp}
-                  {' '}
-                  <span className="font-mono">{settingsCapabilityFocus.id}</span>
-                </>
-              )
-              : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={clearSettingsCapabilityFocus}
-          >
-            {mcpText.closeFocusPrompt}
-          </Button>
-        </div>
-      )}
+      {!pinFocusBanner && focusBanner}
 
       <SettingsSection
         title={mcpText.grid.title}
@@ -801,8 +806,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{getCardDisplayName(server)}</div>
-                              <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>
+                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
                             </div>
                           </div>
                         </td>
@@ -849,7 +853,7 @@ export const MCPSettings: React.FC = () => {
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
-                                  {getMcpAuthenticationRecoveryShortHint(server)}
+                                  {getMcpAuthenticationRecoveryShortHint(server, t.capabilitySheet.quick)}
                                 </span>
                               )}
                             </div>
@@ -860,7 +864,7 @@ export const MCPSettings: React.FC = () => {
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
-                                  {getMcpAuthenticationRecoveryShortHint(server)}
+                                  {getMcpAuthenticationRecoveryShortHint(server, t.capabilitySheet.quick)}
                                 </span>
                               )}
                             </div>

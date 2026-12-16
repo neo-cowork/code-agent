@@ -19,7 +19,7 @@
 | F04 | 「我这周日程怎么样」 | shell | none | 真机批 |
 | F05 | 审批卡：允许一次 | web | tests/e2e/approval-command-card.spec.ts | hermetic-protocol；real-runtime（本单真跑） |
 | F06 | 审批卡：拒绝 | web | tests/e2e/approval-command-card.spec.ts（只验卡片渲染） | hermetic-protocol |
-| F07 | 审批卡：本次任务内允许 | web | none | 暂无（尚无真跑样本） |
+| F07 | 审批卡：允许命令不放行整类工具 | web | none | 暂无（尚无真跑样本） |
 | F08 | 「放后台去做，做完告诉我」 | web | tests/e2e/task-panel-session-tasks.spec.ts | real-runtime（本单真跑） |
 | F09 | 跑到一半点停止 | web | tests/e2e/run-lifecycle-stability.spec.ts | hermetic-protocol |
 | F10 | 丢一个 xlsx / PDF / 图片让它分析 | web | none | real-runtime（本单真跑） |
@@ -73,7 +73,7 @@
 ### F05 — 审批卡：允许一次
 - **Preconditions**: surface web；任一需审批的操作（shell 命令、写全局文件）；新会话。
 - **Steps**: 1. 让 Neo 执行一个需审批的命令。2. 审批卡出现，核对命令正文只出现一次。3. 点「允许」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；卡面默认只有一句话和「允许 / 暂不」两个按钮，命令正文在「更多选项与详情」里；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`allow`、`notNow`、`moreOptionsDetails`）。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；卡上是问句、命令正文和「允许 / 不允许」两个按钮；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`allow`、`notNow`）。
 - **Expected UI**: 点后卡片消失，该工具继续执行，回合正常收尾。
 - **Observable**: `permission_decisions` 新增行 `final_outcome='allow'`、`history_outcome='ask-approved'`、`reason='user'`；随后 `tool_execution_events` 同工具 complete success。
 - **Failure looks like**: 点了没反应卡片还在；工具没继续跑；同一命令再问第二次。
@@ -81,20 +81,20 @@
 
 ### F06 — 审批卡：拒绝
 - **Preconditions**: 同 F05。
-- **Steps**: 1. 触发审批卡。2. 点「暂不」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「暂不」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。
+- **Steps**: 1. 触发审批卡。2. 点「不允许」。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「不允许」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。
 - **Expected UI**: 卡片收起；回复说明没有执行，且不是报「失败」；不再重试同一动作。
 - **Observable**: `permission_decisions` 行 `final_outcome='deny'`；无该工具的 `complete success` 事件。
 - **Failure looks like**: 拒绝后仍然执行；回复把拒绝说成「出错了」；任务被记为失败。
 - **Proof**: 无人点击（超时）时同样走拒绝：本单真跑 `realrun/db-4.json` 里 `deny | ask-denied | timeout`（等待 60 秒）。
 
-### F07 — 审批卡：本次任务内允许
+### F07 — 审批卡：允许命令不放行整类工具
 - **Preconditions**: 同 F05，且任务会连续多次调用同类工具。
-- **Steps**: 1. 触发审批卡。2. 展开「更多选项与详情」，点「本次任务内允许」。3. 任务继续，后续同类操作不再弹卡。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「本次任务内允许」见 `src/renderer/i18n/decisionCard.ts`（`optionRun`）。
-- **Expected UI**: 之后同会话同类操作直接执行；换新会话仍会再问。
-- **Observable**: `permission_decisions` 首行 `ask-approved`，后续同工具行 `history_outcome='auto-approve'`（授权记忆命中）。
-- **Failure looks like**: 每步都重新弹卡；授权泄漏到别的会话。
+- **Steps**: 1. 触发审批卡。2. 点「允许」。3. 任务继续，再弹卡照常点「允许」。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「允许」见 `src/renderer/i18n/decisionCard.ts`（`allow`）。
+- **Expected UI**: 命令执行；另一条命令可能再问一次（同前缀的命令会被 exec-policy 记住）。
+- **Observable**: `permission_decisions` 首行 `ask-approved`，全部 Bash 行为 allow，且没有 `reason` 带 `tool_grant:` 的行。
+- **Failure looks like**: 点一次「允许」后整个任务的命令都不再问（`tool_grant:run`）。
 - **Proof**: 尚无真跑样本（本单用 auto-approve 直接放行，只覆盖 F05）。
 
 ### F08 — 转后台并收到完成通知
@@ -226,7 +226,7 @@ PR 改了主路径时，描述里贴：
 
 ## 取舍记录
 
-- 目标 15-20 条，最终 18 条：任务书点名的 15 类全部保留，把审批卡拆成允许一次 / 拒绝 / 本次任务内允许三条（近期审批类修复最多，粒度要细），日历拆成新建 / 修改 / 删除撤销 / 读取四条。
+- 目标 15-20 条，最终 18 条：任务书点名的 15 类全部保留，把审批卡拆成允许 / 拒绝 / 允许命令不放行整类工具三条（近期审批类修复最多，粒度要细），日历拆成新建 / 修改 / 删除撤销 / 读取四条。
 - 日历（F01-F04）、浏览器（F11 F12）、会议（F13）依赖原生能力，标 `shell`，Web 构建只能验审批卡形状和组件，真实效果走真机批。
 - 未收入：语音通话、设计画布、多 Agent 团队、连接器（邮件 / 飞书）写入——它们重要但不属于「每个 PR 都该复查」的最小集，后续按改动频率再加。
 - 真跑发现并已写进卡片：附件分析会被模型自行转后台（F10 与 F08 同路径）；后台任务里的审批无人处理会 60 秒静默超时；记忆写入要先在「确认用户规则」弹窗点确认，2 分钟内没点就不写入、也不会记入 `permission_decisions`（F14）。

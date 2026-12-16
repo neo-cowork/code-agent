@@ -3,7 +3,7 @@
 // ============================================================================
 
 import './reportPreview.css';
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Check, ChevronDown, File, Folder, X, RefreshCw, ExternalLink, Maximize2, Minimize2, Camera, Save, FolderOpen, Presentation, MousePointerClick, MoreHorizontal } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../stores/appStore';
@@ -406,8 +406,8 @@ export function StaticHtmlPreview({
         />
       )}
       {selection?.revision === revision && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
+          <div className="min-w-0 grow shrink basis-80">
             <LocalityFeedbackBar
               anchor={selection.anchor}
               locationLabel={htmlLocalityLocationLabel(selection.anchor, pv.htmlElementFallback)}
@@ -418,7 +418,7 @@ export function StaticHtmlPreview({
           <button
             type="button"
             onClick={clearSelection}
-            className="shrink-0 rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            className="shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             {pv.clearSelection}
           </button>
@@ -468,7 +468,8 @@ export const PreviewPanel: React.FC = () => {
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishInfo, setPublishInfo] = useState<DeliverablePublishInfo | null>(null);
-  const [selectedPublishedVersion, setSelectedPublishedVersion] = useState<PublishedDeliverableVersion | null>(null);
+  const selectedPublishedVersion = activeTab?.selectedPublishedVersion ?? null;
+  const requestPreviewReload = useAppStore((s) => s.requestPreviewReload);
   const { fileMetadata, refreshFileMetadata } = usePreviewFileMetadata(previewFilePath);
   const moreActionsRef = useRef<HTMLDivElement | null>(null);
   const versionsRef = useRef<HTMLDivElement | null>(null);
@@ -498,7 +499,6 @@ export const PreviewPanel: React.FC = () => {
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
   useEffect(() => {
-    setSelectedPublishedVersion(null);
     setVersionsOpen(false);
     if (!previewFilePath || isVirtual || directPublishedVersion) {
       setPublishInfo(null);
@@ -509,7 +509,7 @@ export const PreviewPanel: React.FC = () => {
       .then((info) => { if (!cancelled) setPublishInfo(info); })
       .catch(() => { if (!cancelled) setPublishInfo(null); });
     return () => { cancelled = true; };
-  }, [previewFilePath, isVirtual, directPublishedVersion]);
+  }, [previewFilePath, isVirtual, directPublishedVersion, activeTab?.reloadNonce]);
 
   useEffect(() => {
     if (!moreActionsOpen && !versionsOpen) return;
@@ -528,11 +528,19 @@ export const PreviewPanel: React.FC = () => {
     };
   }, [moreActionsOpen, versionsOpen]);
 
+  // Invalidate outstanding reads even when switching back to the same tab.
+  const tabGeneration = useRef(0);
+  useLayoutEffect(() => {
+    setErrorState(null);
+    setIsLoading(false);
+    setPreviewHtml(null);
+    return () => { tabGeneration.current++; };
+  }, [activePreviewTabId]);
+
   // Load content when the active tab changes and hasn't been loaded yet.
   useEffect(() => {
-    if (!activeTab) return;
-    if (activeTab.isLoaded) return;
-    void loadContent(activeTab.id, activeTab.path);
+    if (!activeTab || activeTab.isLoaded) return;
+    void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
   }, [activeTab?.id, activeTab?.isLoaded, activeTab?.reloadNonce]);
 
   // 产物更新回执：只在同一 tab 的磁盘重载落地、且新内容不是用户刚看到/刚保存的
@@ -565,12 +573,19 @@ export const PreviewPanel: React.FC = () => {
   }, [content, previewFilePath, isHtml]);
 
   const loadContent = async (tabId: string, filePath: string) => {
+    const generation = tabGeneration.current;
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return generation === tabGeneration.current && state.activePreviewTabId === tabId
+        && state.previewTabs.find((tab) => tab.id === tabId)?.reloadNonce === activeTab?.reloadNonce;
+    };
     setIsLoading(true);
     setErrorState(null);
     try {
       const formatted = await loadFormatPreview(filePath, invokeWorkspace);
+      let loaded: string;
       if (formatted !== null) {
-        markPreviewTabLoaded(tabId, formatted);
+        loaded = formatted;
       } else {
       const tabDispatch = previewDispatch(filePath);
       const isArchiveTab = tabDispatch.isArchive;
@@ -583,18 +598,18 @@ export const PreviewPanel: React.FC = () => {
           filePath,
           limit: 200,
         });
-        markPreviewTabLoaded(tabId, JSON.stringify(inspection, null, 2));
+        loaded = JSON.stringify(inspection, null, 2);
       } else if (isPresentationTab) {
         const preview = await invokeWorkspace<PresentationPagePreviewResult>('previewPresentation', { filePath });
-        markPreviewTabLoaded(tabId, JSON.stringify(preview, null, 2));
+        loaded = JSON.stringify(preview, null, 2);
       } else if (isDocxTab) {
         const result = await commandApi()?.extractDocxHtml(filePath);
         if (!result) throw new Error('DOCX preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildDocxPreviewSpec(filePath, result));
+        loaded = buildDocxPreviewSpec(filePath, result);
       } else if (isExcelTab) {
         const result = await commandApi()?.extractExcelJson(filePath);
         if (!result) throw new Error('Excel preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildExcelPreviewSpec(filePath, result));
+        loaded = buildExcelPreviewSpec(filePath, result);
       } else if (isBinaryTab) {
         // Media: fetch as base64 + mime, store the data: URL as content. It
         // never diverges from savedContent (read-only), so isDirty stays false.
@@ -602,15 +617,18 @@ export const PreviewPanel: React.FC = () => {
           'readBinary', { filePath },
         );
         const dataUrl = `data:${binary.mimeType};base64,${binary.base64}`;
-        markPreviewTabLoaded(tabId, dataUrl);
+        loaded = dataUrl;
       } else {
         const fetched = await invokeWorkspace<string>('readFile', { filePath });
         // readFile returns '' for empty files — that's valid content, not an error.
-        markPreviewTabLoaded(tabId, fetched ?? '');
+        loaded = fetched ?? '';
       }
       }
+      if (!isCurrent()) return;
+      markPreviewTabLoaded(tabId, loaded);
       void refreshFileMetadata(filePath);
     } catch (err) {
+      if (!isCurrent()) return;
       logger.error('Failed to load file', err);
       const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
       const displayName = errorScreenshotName ?? basename(filePath);
@@ -618,30 +636,31 @@ export const PreviewPanel: React.FC = () => {
       const originalName = basename(filePath.replaceAll('\\', '/'));
       setErrorState(message, errorScreenshotName && detail.toLowerCase().includes(originalName.toLowerCase()) ? message : detail);
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
   };
 
   const handleRefresh = () => {
-    if (activeTab) void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
+    if (activeTab) requestPreviewReload(activeTab.id, selectedPublishedVersion);
   };
 
   const handleVersionSelect = (version: PublishedDeliverableVersion | null) => {
     if (!activeTab) return;
-    setSelectedPublishedVersion(version);
     setVersionsOpen(false);
-    void loadContent(activeTab.id, version?.snapshotPath ?? activeTab.path);
+    requestPreviewReload(activeTab.id, version);
   };
 
   const handleFollowToggle = () => {
     if (!currentSessionId || !activeTab) return;
     setSessionPaused(currentSessionId, !followPaused);
     if (!followPaused) return;
-    clearFollowAttention(currentSessionId, activeTab.path); void loadContent(activeTab.id, activeTab.path);
+    clearFollowAttention(currentSessionId, activeTab.path);
+    requestPreviewReload(activeTab.id, null);
   };
 
   const handleSave = async () => {
     if (!activeTab || !isDirty || isSaving || viewingPublishedVersion) return;
+    const generation = tabGeneration.current;
     setIsSaving(true);
     setErrorState(null);
     try {
@@ -651,6 +670,7 @@ export const PreviewPanel: React.FC = () => {
         .then(setPublishInfo)
         .catch(() => undefined);
     } catch (err) {
+      if (generation !== tabGeneration.current) return;
       logger.error('Failed to save file', err);
       const { message, detail } = toPreviewErrorState(err, pv.saveFailed);
       setErrorState(message, detail);
@@ -720,7 +740,7 @@ export const PreviewPanel: React.FC = () => {
       }`}
     >
       {/* Single header: semantic path first, one direct action, remaining actions in overflow. */}
-      <div className="flex items-center gap-2 bg-zinc-800 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 bg-zinc-800 px-3 py-2">
         <button /* ds-allow:button: path is a copy target, not a generic action button */
           type="button"
           onClick={() => void handleCopyPath()}
@@ -772,7 +792,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh ref={standingRefreshRef} filePath={previewFilePath} />}
+        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"
@@ -843,7 +863,7 @@ export const PreviewPanel: React.FC = () => {
           }
         }}
       >
-        {isLoading || (visibleFollowPhase === 'generating' && !activeTab.isLoaded) ? (
+        {isLoading || (!activeTab.isLoaded && (!error || visibleFollowPhase === 'generating')) ? (
           <ArtifactPreviewLoading label={visibleFollowPhase === 'generating' ? pv.waitingForFile : pv.loading} />
         ) : error ? (
           <PreviewErrorState message={error} detail={errorDetail} onRetry={handleRefresh} />

@@ -17,7 +17,7 @@ Each op refers to existing nodes by their id (from the injected canvas snapshot)
 - addShape {shape}: add a freeform shape/label (rect/ellipse/sticky/text/line).
 - renameNode {nodeId,label}: label a node.
 - discardNode {nodeId}: soft-remove a node — it is hidden but RECOVERABLE by the user, never permanently deleted. Use sparingly, only for clearly-unwanted drafts.
-- generateImage {prompt, model?, aspectRatio?}: propose generating a NEW image and adding it to the canvas. This is a PAID operation — the user sees the estimated cost and must approve before any image is generated; you never trigger payment yourself. Give a clear, self-contained prompt. The image is auto-placed by the canvas; do not specify coordinates. To connect or move the new image, propose those ops in a LATER turn (its id does not exist yet).
+- generateImage {prompt, model?, aspectRatio?}: propose generating a NEW image and adding it to the canvas. This is a PAID operation — the user sees the estimated cost and must approve before any image is generated; you never trigger payment yourself. Give a clear, self-contained prompt. Images the user has selected on the canvas (up to 3) are attached automatically as reference images, in selection order (with nothing selected, the first reference image on the canvas is attached); refer to them by position in the prompt (first image, second image, ..., in the language of the prompt) instead of describing their contents. The image is auto-placed by the canvas; do not specify coordinates. To connect or move the new image, propose those ops in a LATER turn (its id does not exist yet).
 Every op must include:
 - intent: one short sentence explaining what changes and why for this specific op.
 - source: one of user_request | design_acceptance_contract | canvas_snapshot | qa_finding | agent_inferred.
@@ -75,6 +75,8 @@ Only image generation is supported here (no video / no editing of existing image
   },
   category: 'planning',
   permissionLevel: 'execute',
+  // 画布确认条（带报价）就是这个工具的审批；外层再弹一张权限卡等于同一件事问两遍。
+  requiresPermission: false,
   accesses: [
     { kind: 'readwrite', expression: 'resource(design, canvas)' },
   ],

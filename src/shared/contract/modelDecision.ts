@@ -211,9 +211,19 @@ export type ModelFallbackStrategy =
   | 'adaptive-capability-fallback'
   | 'adaptive-main-task-recovery';
 
+export interface ModelFallbackEndpoint {
+  provider: string;
+  model?: string;
+}
+
+export interface ModelFallbackRoute {
+  from: ModelFallbackEndpoint;
+  to: ModelFallbackEndpoint;
+}
+
 export interface ModelFallbackInfo {
-  from: { provider: string; model?: string };
-  to: { provider: string; model?: string };
+  from: ModelFallbackEndpoint;
+  to: ModelFallbackEndpoint;
   fromIdentity?: ModelProviderIdentity;
   toIdentity?: ModelProviderIdentity;
   reason: string;
@@ -236,6 +246,14 @@ export interface ModelDecision {
   billingMode: BillingMode;
   /** 可用性降级时记录降级前的模型，其余为 null */
   fallbackFrom: string | null;
+  fallbackRoute?: ModelFallbackRoute;
+  /**
+   * 回落结果写回决策时带的类别。旧记录没有：那时推理等能力回落也记成 fallback-availability，
+   * renderer 分不清是哪种回落，就按中性切换句展示
+   */
+  fallbackKind?: 'availability' | 'capability';
+  /** 能力回落时原模型缺的能力 code（如 vision / reasoning）；可用性回落为空。renderer 按界面语言组句 */
+  fallbackCapability?: string;
   /** UI 可直接展示的一句话策略解释 */
   strategySummary?: string;
   /** AdaptiveRouter 的复杂度分数；非 adaptive 路径可能不存在 */

@@ -1,6 +1,8 @@
 import type { ContentPart, Message } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
+import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
+import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
 const STREAMING_COUNTERPART_MIN_PREFIX = 32;
@@ -221,9 +223,12 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
 }
 
 function mergeAssistantPair(snapshotMessage: Message, liveMessage: Message): Message {
+  const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
+    && isPersistedStreamInterruptionMessage(snapshotMessage);
   return {
     ...snapshotMessage,
     ...liveMessage,
+    ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
     content: mergedContentOf(snapshotMessage, liveMessage),
     // live 草稿的时间戳是开轮时刻，落库那条是写入时刻；取晚的，轮次用时才覆盖到最终回复。
     timestamp: Math.max(snapshotMessage.timestamp, liveMessage.timestamp),
@@ -301,6 +306,26 @@ function mergeLiveTailMessages(merged: Message[], tail: Message[], live: Message
     return {
       ...message, toolCalls,
       contentParts: contentParts?.length === message.contentParts?.length ? message.contentParts : contentParts,
+    };
+  });
+}
+
+/**
+ * A reload can return a stream snapshot that already holds text this page received but
+ * has not flushed yet. Fold that buffer into the live drafts before the merge, so both
+ * sides are compared whole and the buffer is not appended again after the longer body wins.
+ */
+export function withBufferedStreamDeltas(live: Message[]): Message[] {
+  const accumulator = useStreamingMessageAccumulatorStore.getState();
+  return live.map((message) => {
+    const entry = message.role === 'assistant' && accumulator.entries[message.id]
+      ? accumulator.consumeDelta(message.id)
+      : null;
+    if (!entry) return message;
+    return {
+      ...message,
+      content: (message.content || '') + entry.contentDelta,
+      ...(entry.reasoningDelta ? { reasoning: (message.reasoning || '') + entry.reasoningDelta } : {}),
     };
   });
 }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OS_NOTIFICATION_TIMEOUTS } from '../../../src/shared/constants';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const notificationPlugin = vi.hoisted(() => ({
@@ -25,7 +26,7 @@ vi.mock('../../../src/renderer/services/nativeDesktop', () => ({
 
 function installTauriWindow(): void {
   (globalThis as Record<string, unknown>).window = {
-    __TAURI_INTERNALS__: { invoke: tauriInvoke },
+    __TAURI_INTERNALS__: { invoke: tauriInvoke, metadata: { currentWindow: { label: 'main' } } },
     domainAPI: {
       invoke: domainInvoke,
     },
@@ -37,6 +38,7 @@ describe('osNotification', () => {
     vi.resetModules();
     vi.clearAllMocks();
     installTauriWindow();
+    vi.stubGlobal('navigator', { platform: 'Linux' });
     // 本文件是 node 环境（无 document）：焦点门控的安全访问视为"失焦"，
     // 既有发送路径用例不受影响；聚焦抑制由下面注入假 document 的用例覆盖。
     delete (globalThis as Record<string, unknown>).document;
@@ -51,6 +53,10 @@ describe('osNotification', () => {
     notificationPlugin.requestPermission.mockResolvedValue('granted');
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('suppresses the OS notification when the window is focused and visible', async () => {
     (globalThis as Record<string, unknown>).document = { hasFocus: () => true, hidden: false };
     const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
@@ -63,6 +69,86 @@ describe('osNotification', () => {
       'reportClientDelivery',
       { mode: 'suppressed-focused', dispatched: false },
     );
+  });
+
+  describe('ordinary macOS window focus', () => {
+    const notice = { title: '任务完成 - [定时] 志愿者交接摘要', body: '定时任务已完成 耗时: 5 秒' };
+    const flags = { id: 'handoff-complete' };
+    const focusRead = ['plugin:window|is_focused', { label: 'main' }, undefined];
+    const posts = () => tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'post_system_notification');
+    const suppressed = { mode: 'suppressed-focused', dispatched: false };
+
+    beforeEach(() => {
+      vi.stubGlobal('navigator', { platform: 'MacIntel' });
+      vi.stubGlobal('document', { hasFocus: () => true, hidden: false });
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('submits one Finder banner despite stale DOM focus', async () => {
+      tauriInvoke.mockResolvedValueOnce(false);
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      await postOsNotification(notice, flags);
+
+      expect(posts()).toHaveLength(1);
+      expect(tauriInvoke.mock.calls).toEqual([focusRead, ['post_system_notification', { ...notice, ...flags }]]);
+      expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery',
+        { mode: 'tauri', backend: 'unc', dispatched: true }]]);
+      expect(notificationPlugin.sendNotification).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('suppresses focused Neo before posting (DOM focus %s)', async (domFocus) => {
+      vi.stubGlobal('document', { hasFocus: () => domFocus, hidden: false });
+      tauriInvoke.mockResolvedValueOnce(true);
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      await postOsNotification(notice, flags);
+
+      expect(posts()).toHaveLength(0);
+      expect(tauriInvoke.mock.calls).toEqual([focusRead]);
+      expect(notificationPlugin.sendNotification).not.toHaveBeenCalled();
+      expect(getNativeDesktopPermissionStatus).not.toHaveBeenCalled();
+      expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
+    });
+
+    it('checks focus again at delivery and retains the visibility guard', async () => {
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      tauriInvoke.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+      await postOsNotification(notice, flags);
+      vi.stubGlobal('document', { hasFocus: () => true, hidden: true });
+      await postOsNotification(notice, flags);
+      expect(tauriInvoke.mock.calls).toEqual([focusRead, focusRead, ['post_system_notification', { ...notice, ...flags }]]);
+    });
+
+    it.each(['error', 'unavailable', 'timeout'])('uses DOM focus on %s', async (reason) => {
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      if (reason === 'error') tauriInvoke.mockRejectedValueOnce(new Error('focus unavailable'));
+      if (reason === 'unavailable') tauriInvoke.mockResolvedValueOnce(undefined);
+      if (reason === 'timeout') {
+        vi.useFakeTimers();
+        tauriInvoke.mockReturnValueOnce(new Promise(() => {}));
+      }
+      const pending = postOsNotification(notice, flags);
+      if (reason === 'timeout') {
+        await vi.waitFor(() => expect(tauriInvoke).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(OS_NOTIFICATION_TIMEOUTS.FOCUS_READ_MS);
+      }
+      await pending;
+      expect(tauriInvoke.mock.calls).toEqual([focusRead]);
+      expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
+    });
+
+    it.each(['web', 'Windows', 'urgent'])('skips native focus for %s', async (platform) => {
+      if (platform === 'web') vi.stubGlobal('window', { domainAPI: { invoke: domainInvoke } });
+      if (platform === 'Windows') vi.stubGlobal('navigator', { platform: 'Win32' });
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      await postOsNotification(notice, { ...flags, urgent: platform === 'urgent', viewingSession: true });
+      expect(tauriInvoke).not.toHaveBeenCalled();
+      expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery',
+        platform === 'urgent' ? { mode: 'suppressed-viewing', dispatched: false } : suppressed]]);
+    });
   });
 
   describe('needs-input viewing matrix', () => {
@@ -135,6 +221,25 @@ describe('osNotification', () => {
       'reportClientDelivery',
       { mode: 'tauri', backend: 'unc', dispatched: true },
     );
+  });
+
+  it('forwards the session, job and failure flag so a cold click can rebuild the route', async () => {
+    tauriInvoke.mockResolvedValue({ backend: 'unc', ok: true });
+    const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+
+    await postOsNotification(
+      { title: '定时任务没跑成 · 周报整理提醒', body: '模型账号没通过授权（密钥错误或已过期）' },
+      { id: 'fail-1', sessionId: 'sess-f', jobId: 'job-f', urgent: true, failure: true },
+    );
+
+    expect(tauriInvoke).toHaveBeenCalledWith('post_system_notification', {
+      title: '定时任务没跑成 · 周报整理提醒',
+      body: '模型账号没通过授权（密钥错误或已过期）',
+      id: 'fail-1',
+      sessionId: 'sess-f',
+      jobId: 'job-f',
+      failure: true,
+    });
   });
 
   it('uses the legacy plugin only when the command says legacy-needed', async () => {

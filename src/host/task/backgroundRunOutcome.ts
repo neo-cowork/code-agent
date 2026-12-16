@@ -6,6 +6,9 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import { HostReasonCode } from '../../shared/contract/permission';
+import { DECLINED_COMMAND_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
+import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -20,6 +23,7 @@ import {
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
+import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
@@ -40,7 +44,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
     'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
     `收尾要求：你最后一条回复的第一行必须是结局标记 ${OUTCOME_MARKER}{"status":"done|partial|failed","reason":"一句大白话原因"}，下一行起才是写给用户的说明。`,
     'status：done = 交代的事全部做成；partial = 只做成一部分；failed = 没做成（文件不存在、命令失败、缺权限等）。reason 不含命令、路径、错误码。写完回复不等于任务完成，没做成就如实写 failed。',
-    '交回给用户的步骤：用户已亲手完成的步骤算已完成。你没有派发该动作，不得重做或建议重做。宿主会另写交回回执。把你做成的其他事项与读到的结果写进结局 JSON 的 "otherWork":"给用户看的说明"，不提已交回的动作。若另有未完成工作，写 "remainingWork":true，并在 reason 只说哪项没完成。',
+    '只有出现交回给用户的步骤时才适用：用户已亲手完成的步骤算已完成。你没有派发该动作，不得重做或建议重做。宿主会另写交回回执。把你做成的其他事项与读到的结果写进结局 JSON 的 "otherWork":"给用户看的说明"，不提已交回的动作。若另有未完成工作，写 "remainingWork":true，并在 reason 只说哪项没完成。',
     locale === 'en'
       ? 'Write the reason and the note to the user in English.'
       : '结局标记里的 reason 和写给用户的说明都用中文。',
@@ -169,6 +173,52 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+/** 有没有一次实际操作成功；搜工具、改清单、挂唤醒、被跳过的不算。 */
+function completedAnyAction(messages: readonly Message[]): boolean {
+  const names = new Map(messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call.name]));
+  return messages.some((message) => message.toolResults?.some(({ success, toolCallId, metadata }) => {
+    const name = names.get(toolCallId);
+    return success && metadata?.skipped !== true && name !== 'ToolSearch' && !isPlanningBookkeepingToolName(name);
+  }));
+}
+
+function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
+  const pending = new Set<string>();
+  let declined = false;
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls ?? []) {
+        if (isBashToolName(call.name)) pending.add(call.id);
+      }
+    }
+    for (const result of message.toolResults ?? []) {
+      if (!pending.delete(result.toolCallId)) continue;
+      const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
+      if (result.success || result.metadata?.executionStarted !== false
+        || result.metadata.denialSource !== 'user' || reason?.code !== HostReasonCode.PermissionDeniedByUser) {
+        return false;
+      }
+      declined = true;
+    }
+  }
+  return declined && pending.size === 0;
+}
+
+/**
+ * 模型轮抛错后没有可接受的最终回复。只保留仍活着的浏览器接管；
+ * 没有接管时调用方继续按这次抛错收成失败，不能把空回合当成完成。
+ */
+export function resolveParkedBrowserTakeoverOnRunError(input: {
+  messages: readonly Message[];
+  artifactCount: number;
+  sessionId?: string;
+  workingDirectory: string | undefined;
+  locale: SessionTaskResultStatusWordLocale;
+}): Extract<BackgroundRunTerminal, { type: 'task_waiting_for_user' }> | undefined {
+  const terminal = resolveBackgroundRunTerminal({ ...input, finalText: undefined });
+  return terminal.type === 'task_waiting_for_user' ? terminal : undefined;
+}
+
 /**
  * 后台助手跑完后的终态事件。error / conclusion 是折叠面的那一句；命令行、报错原文、助手自己的说明
  * 放 rawDetail，只在展开详情里出现。宿主已有更具体的判决（等不到批准 / 工具连续出错）时，那句是折叠句，
@@ -210,11 +260,21 @@ export function resolveBackgroundRunTerminal(input: {
         && parsed.outcome.reason && handback.isSensitive(parsed.outcome.reason) ? 'done'
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
+  // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
+  // 做成了就认标记里的说明，再没有就认那句原因；没做成时说明只进详情，不当失败句（自称做成的话会误导）。
+  const markerNote = parsed.text ? '' : removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '');
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
+    // Even a failed command can create a file by redirection without producing an artifact.
+    if (!sensitiveStepReport && allCommandsDeclinedBeforeExecution(messages)) {
+      return {
+        type: 'task_cancelled',
+        data: { detail: formatSessionTaskUserDenied(locale), conclusion: DECLINED_COMMAND_RECEIPT[locale] },
+      };
+    }
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
     // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
     const declinedConclusion = !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined;
@@ -225,7 +285,13 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
-    return { type: 'task_completed', data: { ...reportField, conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };
+    // 真机见过命令没跑、整段输出是编的还自称 done；但按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
+    // 自述开头就承认没做成的不加：下游看第一行改判失败，提示句挡在前面会让它变回「已完成」。
+    const account = markerNote || outcome?.reason;
+    const unverified = !text && account && !completedAnyAction(messages)
+      && resolveStoppedTaskOutcome({ status: 'completed', detail: account }).status === 'completed';
+    const conclusion = text || (unverified ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account);
+    return { type: 'task_completed', data: { ...reportField, conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
@@ -237,7 +303,7 @@ export function resolveBackgroundRunTerminal(input: {
   }
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
-    const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text].filter(Boolean).join('\n\n');
+    const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text || markerNote].filter(Boolean).join('\n\n');
     const baseError = verdictSentence ?? (sensitiveStepReport
       ? CUA_HAND_BACK_REMAINING_WORK[locale]
       : formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));

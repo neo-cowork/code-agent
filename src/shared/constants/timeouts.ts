@@ -13,6 +13,14 @@ export const INFERENCE_TIMEOUTS = {
   ARTIFACT_COMPACT_RETRY_FIRST_BYTE_MS: 20_000,
   /** 同上：无数据间隔超时 */
   ARTIFACT_COMPACT_RETRY_INACTIVITY_MS: 45_000,
+  /** 前台指挥面（仅轻读与 delegate_task 派发）流式首字节超时 */
+  FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
+  /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
+  FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
+  /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
+  QUICK_MODEL_REQUEST_MS: 90_000,
+  /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */
+  MEMORY_MODEL_REQUEST_MS: 90_000,
 } as const;
 
 /** MCP 连接超时配置 */
@@ -821,6 +829,7 @@ export const CRON_RUN_OUTCOME_TIMEOUTS = {
 
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
+  FOCUS_READ_MS: 500,
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
   PERMISSION_READ_MS: 3_000,
 } as const;
@@ -851,4 +860,16 @@ export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
 
 export const DELEGATION_TIMEOUTS = {
   CLOUD_ADMISSION_WAIT_MS: 3_000,
+} as const;
+
+/** Host-side persisted live model catalog cache (N-MODELCAT-LIVE-REFRESH-HOST). */
+export const LIVE_MODEL_CATALOG_TIMEOUTS = {
+  /** On-disk cache TTL before refetching `/models`. */
+  PERSISTENCE_TTL_MS: 6 * 60 * 60_000,
+  /** Initial failure backoff hold duration (`BASE * 2^(n-1)`). */
+  FAILURE_BACKOFF_BASE_MS: 30_000,
+  /** Upper cap for exponential failure backoff hold. */
+  FAILURE_BACKOFF_MAX_MS: 15 * 60_000,
+  /** Wait before rechecking after a shorter or empty provider listing. */
+  SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;

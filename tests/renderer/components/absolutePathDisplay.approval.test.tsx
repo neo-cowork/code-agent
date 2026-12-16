@@ -6,6 +6,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { decisionCardEn, decisionCardZh } from '../../../src/renderer/i18n/decisionCard';
 import type { PermissionRequest } from '../../../src/shared/contract';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -107,7 +108,8 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(row).not.toBeNull();
     expect(row!.textContent).toBe(expected);
     const titles = Array.from(card.querySelectorAll('[title]')).map((el) => el.getAttribute('title'));
-    expect(titles).toEqual([expected]);
+    const { denyHint } = (language === 'en' ? decisionCardEn : decisionCardZh).decisionCard.permission;
+    expect(titles).toEqual([expected, denyHint]);
     expect(row!.textContent).not.toMatch(/^~\//);
   });
 

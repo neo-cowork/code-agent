@@ -14,24 +14,11 @@ import type {
 } from '@shared/contract';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
-import type { Language } from '../../../i18n';
-import { resolveProviderLabel } from '../../../i18n/providerDisplay';
+import type { Language, Translations } from '../../../i18n';
+import { resolveProviderIdLabel, resolveProviderLabel, type ProviderDisplayNames } from '../../../i18n/providerDisplay';
+import { useAppStore } from '../../../stores/appStore';
 import { mcpServerDisplayName } from '../../../utils/mcpServerLabel';
 import { routeTraceDiagnosticsEn, routeTraceDiagnosticsZh } from '../../../i18n/routeTraceDiagnostics';
-
-const REASON_LABELS: Record<ModelDecisionReason, string> = {
-  'user-selected': '用户选择',
-  'default-model': '默认模型',
-  'role-tier': '角色档位',
-  'simple-task-free': '简单任务',
-  'billing-gate-skip': '计费跳过',
-  'strategy-fast': '快速策略',
-  'strategy-main': '主任务策略',
-  'strategy-deep': '深度策略',
-  'strategy-vision': '视觉策略',
-  'capability-vision': '视觉能力',
-  'fallback-availability': '可用性降级',
-};
 
 /**
  * 路由 chip 是否值得展示。默认模型 / 纯用户直连且没有发生任何路由变化、降级或
@@ -192,9 +179,67 @@ function formatRouteProvider(
   provider: string,
   identity: ModelDecisionEventData['providerIdentity'],
   language: Language,
+  providerNames: ProviderDisplayNames,
 ): string {
   const sourceLabel = identity?.provider === provider ? identity.sourceLabel : undefined;
-  return resolveProviderLabel(provider, sourceLabel ?? provider, language);
+  // 宿主没读到名字时 sourceLabel 就是原始 id，这时看设置里读到的名字。
+  return sourceLabel && sourceLabel !== provider
+    ? resolveProviderLabel(provider, sourceLabel, language)
+    : resolveProviderIdLabel(provider, providerNames, language);
+}
+
+type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
+
+type FallbackEndpoint = NonNullable<ModelDecisionEventData['fallbackRoute']>['from'];
+
+function parseLegacyFallbackEndpoint(value: string): FallbackEndpoint | null {
+  const slash = value.indexOf('/');
+  const provider = slash < 0 ? value : value.slice(0, slash);
+  if (!provider) return null;
+  if (slash < 0) return { provider };
+  const model = value.slice(slash + 1);
+  return model ? { provider, model } : null;
+}
+
+function formatFallbackEndpointLabel(
+  endpoint: FallbackEndpoint,
+  decision: ModelDecisionEventData,
+  language: Language,
+  providerNames: ProviderDisplayNames,
+): string {
+  const provider = formatRouteProvider(endpoint.provider, decision.providerIdentity, language, providerNames);
+  return endpoint.model ? `${provider}/${endpoint.model}` : provider;
+}
+
+/**
+ * 当前回落记录带结构化 fallbackRoute；旧记录只有 fallbackFrom 与 resolved*。
+ * 两种来源都在渲染层按界面语言和服务名组句，类别不明的旧记录只说是中性切换。
+ */
+function formatFallbackSummary(
+  decision: ModelDecisionEventData,
+  copy: RouteTraceCopy,
+  language: Language,
+  providerNames: ProviderDisplayNames,
+): string | null {
+  const legacyFrom = decision.fallbackFrom ? parseLegacyFallbackEndpoint(decision.fallbackFrom) : null;
+  const fromEndpoint = decision.fallbackRoute?.from ?? legacyFrom;
+  if (!fromEndpoint) return null;
+  const toEndpoint = decision.fallbackRoute?.to ?? { provider: decision.resolvedProvider, model: decision.resolvedModel };
+  const from = formatFallbackEndpointLabel(fromEndpoint, decision, language, providerNames);
+  const to = formatFallbackEndpointLabel(toEndpoint, decision, language, providerNames);
+  const capability = decision.fallbackCapability ?? (decision.reason === 'capability-vision' ? 'vision' : undefined);
+  const kind = decision.fallbackKind ?? (capability ? 'capability' : undefined);
+  const capabilityLabel = capability === 'vision' || capability === 'reasoning'
+    ? copy.fallbackCapabilities[capability]
+    : copy.fallbackCapabilities.other;
+  const values: Record<string, string> = { from, to, capability: capabilityLabel };
+  const template = kind === 'capability'
+    ? copy.fallbackCapability
+    : kind === 'availability'
+      ? copy.fallbackUnavailable
+      : copy.fallbackSwitch;
+  // 一次替换完所有占位：用户起的服务名里带 {to} 这类字样时原样显示。
+  return template.replace(/\{(from|to|capability)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
 }
 
 function formatComplexityScore(score?: number): string | null {
@@ -219,10 +264,10 @@ function formatFailureAge(occurredAt?: number, now = Date.now()): string | null 
   return `${Math.floor(ageMs / (24 * 60 * 60_000))} 天前失败`;
 }
 
-function formatProviderHealth(decision: ModelDecisionEventData, language: Language): string | null {
+function formatProviderHealth(decision: ModelDecisionEventData, language: Language, providerNames: ProviderDisplayNames): string | null {
   const snapshot = decision.providerHealthSnapshot;
   if (!snapshot) return null;
-  const provider = formatRouteProvider(snapshot.provider, decision.providerIdentity, language);
+  const provider = formatRouteProvider(snapshot.provider, decision.providerIdentity, language, providerNames);
   if (snapshot.status === 'unknown') {
     return `${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
   }
@@ -426,20 +471,24 @@ export const RouteTraceChip: React.FC<{
   defaultDiagnosticsExpanded?: boolean;
 }> = ({ decision, defaultExpanded = false, defaultDiagnosticsExpanded = false }) => {
   const { t, language } = useI18n();
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
+  const routeCopy = t.rendererHumanPipe.routeTrace;
   const diagnosticCopy = language === 'en' ? routeTraceDiagnosticsEn : routeTraceDiagnosticsZh;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(defaultDiagnosticsExpanded);
-  const diagnosticsLabel = t.rendererHumanPipe.routeTrace.diagnostics;
+  const diagnosticsLabel = routeCopy.diagnostics;
   const identity = decision.providerIdentity;
-  const requested = `${formatRouteProvider(decision.requestedProvider, identity, language)}/${decision.requestedModel}`;
-  const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language)}/${decision.resolvedModel}`;
+  const requested = `${formatRouteProvider(decision.requestedProvider, identity, language, providerNames)}/${decision.requestedModel}`;
+  const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language, providerNames)}/${decision.resolvedModel}`;
   const changed = decision.requestedProvider !== decision.resolvedProvider
     || decision.requestedModel !== decision.resolvedModel;
-  const label = REASON_LABELS[decision.reason];
-  const summary = decision.strategySummary ?? (changed ? `${requested} -> ${resolved}` : resolved);
+  const label = routeCopy.reasons[decision.reason];
+  const summary = formatFallbackSummary(decision, routeCopy, language, providerNames)
+    ?? decision.strategySummary
+    ?? (changed ? `${requested} -> ${resolved}` : resolved);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
   const complexityScore = formatComplexityScore(decision.complexityScore);
-  const providerHealth = formatProviderHealth(decision, language);
+  const providerHealth = formatProviderHealth(decision, language, providerNames);
   const providerIdentity = formatProviderIdentity(decision, language);
   const visibleTools = formatVisibleTools(decision);
   const mcpTools = formatMcpTools(decision, t.receiptPresentation.humanToolLabels.tools.computerUse);

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   Message,
   PermissionRequest,
@@ -198,14 +198,14 @@ describe('DecisionSlot', () => {
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('border-red-500');
     expect(screen.getByText('还有 2 项')).toBeTruthy();
     expect(screen.queryByText('写入文件')).toBeNull();
-    // 高危命令卡默认展开，不再需要点开。
-    expect(screen.queryByRole('button', { name: '更多选项与详情' })).toBeNull();
+    expect(within(screen.getByTestId('permission-card')).getAllByRole('button').map((button) => button.textContent)).toEqual(['允许', '不允许']);
     expect(screen.getByTestId('permission-card-details-scroll').className).toContain('overflow-y-auto');
-    expect(screen.getByTestId('permission-card-face').textContent).toContain('暂不');
+    // 超出卡高时底边渐隐，不硬切。
+    expect(screen.getByTestId('permission-card-details-scroll').className).toContain('chat-scroll-fade');
     expect(screen.queryByTestId('permission-card-actions')).toBeNull();
     expect(screen.getByTestId('permission-card').className).not.toContain('px-4');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain(
-      'max-h-[40vh]',
+      'max-h-[60vh]',
     );
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('shadow-md');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('dark:shadow-2xl');
@@ -264,7 +264,7 @@ describe('DecisionSlot', () => {
     storeState.pendingPermissionSessionId = 'session-current';
     const view = render(<DecisionSlot />);
 
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^暂不$/ }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^不允许$/ }));
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(invoke).not.toHaveBeenCalled();
 

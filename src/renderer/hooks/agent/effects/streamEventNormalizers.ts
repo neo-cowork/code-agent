@@ -13,6 +13,7 @@ import type {
   ModelDecisionEventData,
   ModelDecisionReason,
   ModelExternalEngineSnapshot,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -90,6 +91,11 @@ const MODEL_SPEED_POLICIES = new Set<ModelSpeedPolicy>([
   'normal',
   'provider-degraded',
   'fallback-recovery',
+]);
+
+const MODEL_FALLBACK_KINDS = new Set<NonNullable<ModelDecisionEventData['fallbackKind']>>([
+  'availability',
+  'capability',
 ]);
 
 const MODEL_TOOL_POLICIES = new Set<ModelToolPolicy>([
@@ -330,6 +336,21 @@ function normalizeModelProviderIdentity(value: unknown): ModelProviderIdentity |
     ...(transportLabel ? { transportLabel } : {}),
     ...(endpoint ? { endpoint } : {}),
   };
+}
+
+function normalizeFallbackEndpoint(value: unknown): ModelFallbackRoute['from'] | undefined {
+  if (!isRecord(value)) return undefined;
+  const provider = getStringField(value, 'provider');
+  if (!provider) return undefined;
+  const model = getStringField(value, 'model');
+  return { provider, ...(model ? { model } : {}) };
+}
+
+function normalizeModelFallbackRoute(value: unknown): ModelFallbackRoute | undefined {
+  if (!isRecord(value)) return undefined;
+  const from = normalizeFallbackEndpoint(value.from);
+  const to = normalizeFallbackEndpoint(value.to);
+  return from && to ? { from, to } : undefined;
 }
 
 function normalizeExternalEngineReliability(value: unknown): AgentEngineReliability | undefined {
@@ -655,10 +676,7 @@ export function normalizeStreamReconnectingPayload(data: unknown): StreamReconne
   };
 }
 
-/**
- * 宿主自起轮次广播回来的用户消息。只认 role==='user' + 有 id 有正文的形状，
- * 其余一律返回 null，交给 assistant 分支——两边共用 `message` 事件名。
- */
+/** 宿主自起或跨标签镜像广播回来的用户消息（role==='user' + id + content）。 */
 export function normalizeUserMessagePayload(data: unknown): UserMessagePayload | null {
   if (!isRecord(data) || data.role !== 'user') return null;
   const id = getStringField(data, 'id');
@@ -671,6 +689,7 @@ export function normalizeUserMessagePayload(data: unknown): UserMessagePayload |
     ...(typeof data.source === 'string' && ['user', 'skill', 'system', 'goal', 'model', 'automation'].includes(data.source) ? { source: data.source as UserMessagePayload['source'] } : {}),
     ...(Array.isArray(data.attachments) ? { attachments: data.attachments as UserMessagePayload['attachments'] } : {}),
     ...(isRecord(data.metadata) ? { metadata: data.metadata as UserMessagePayload['metadata'] } : {}),
+    ...(getBooleanField(data, 'isMeta') ? { isMeta: true } : {}),
   };
 }
 
@@ -788,7 +807,7 @@ function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayl
   const traceId = getStringField(correlation, 'traceId');
   const preview = isRecord(value.backgroundTaskPreannounce) ? value.backgroundTaskPreannounce : {};
   const text = getStringField(preview, 'text');
-  const run = turnId && traceId ? { turnId, traceId } : undefined;
+  const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
   if (!run && !text) return undefined;
   return {
     ...(run ? { correlation: run } : {}),
@@ -866,6 +885,9 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     return null;
   }
 
+  const fallbackKind = getEnumField(data, 'fallbackKind', MODEL_FALLBACK_KINDS);
+  const fallbackRoute = normalizeModelFallbackRoute(data.fallbackRoute);
+  const fallbackCapability = getStringField(data, 'fallbackCapability');
   const strategySummary = getStringField(data, 'strategySummary');
   const complexityScore = getNumberField(data, 'complexityScore');
   const taskClass = getEnumField(data, 'taskClass', MODEL_TASK_CLASSES);
@@ -889,6 +911,9 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     fallbackFrom: getStringField(data, 'fallbackFrom') ?? null,
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
     ...(getNumberField(data, 'timestamp') !== undefined ? { timestamp: getNumberField(data, 'timestamp') } : {}),
+    ...(fallbackKind ? { fallbackKind } : {}),
+    ...(fallbackRoute ? { fallbackRoute } : {}),
+    ...(fallbackCapability ? { fallbackCapability } : {}),
     ...(strategySummary ? { strategySummary } : {}),
     ...(complexityScore !== undefined ? { complexityScore } : {}),
     ...(taskClass ? { taskClass } : {}),

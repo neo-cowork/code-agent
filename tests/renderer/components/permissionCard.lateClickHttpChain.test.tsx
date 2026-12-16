@@ -165,7 +165,7 @@ describe('PermissionCard late click over the real HTTP chain', () => {
     expect(loggedText).not.toContain(argsSentinel);
   });
 
-  it.each([['允许', 'once', 'allow'], ['暂不', 'deny', 'deny'], ['本次任务内允许', 'run', 'allow_run'], ['24 小时内允许', '24h', 'allow_24h']])('delivered %s preserves %s through HTTP as %s', async (label, level, wire) => {
+  it.each([['允许', 'once', 'allow'], ['不允许', 'deny', 'deny']])('delivered %s preserves %s through HTTP as %s', async (label, level, wire) => {
     foregroundOutcome.value = 'delivered';
     const wireJson = await webHandlerJson(request.id, 'allow');
     expect(wireJson).toMatchObject({ success: true, data: { source: 'foreground-permission-island' } });
@@ -179,7 +179,6 @@ describe('PermissionCard late click over the real HTTP chain', () => {
     })) as unknown as typeof fetch;
 
     render(<PermissionCard requestOverride={request} sessionIdOverride="session-current" />);
-    if (wire === 'allow_run' || wire === 'allow_24h') fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
 
     await waitFor(() => {

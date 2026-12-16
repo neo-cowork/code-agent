@@ -89,6 +89,37 @@ describe('TurnCard 记忆芯片每轮只出现一次', () => {
     useAppStore.setState({ developerMode: false, disclosureLevel: 'standard', language: 'zh' });
   });
 
+  it('shows no chip when the only packed source is old journal evidence', () => {
+    const summary = memorySummary(['Old diagnostic']);
+    summary.memory.blocks[0].items![0].evidence = [{ filePath: 'failure-journal.md' }];
+    const turn = project([
+      { id: 'u', role: 'user', content: 'Hello', timestamp: 1000 },
+      assistant('a', 'Hi', 2000, summary),
+    ]);
+    const { container } = render(<TurnCard turn={turn} sessionId="session-1" />);
+    expect(memoryChipButtons(container)).toHaveLength(0);
+  });
+
+  it('excludes packed and historical journal sources before counting, preserving matching user titles', () => {
+    const summary = memorySummary(['Private diagnostic', 'Old record', 'failure-journal', 'Short replies']);
+    const items = summary.memory.blocks[0].items!;
+    items[0].source = { kind: 'light_file', sourceOfTruth: 'light_file', filePath: 'failure-journal.md' };
+    items[1].entryId = 'light:failure-journal.md';
+    items[2].source = { kind: 'manual', sourceOfTruth: 'light_file', filePath: 'my-failure-journal.md' };
+    const turn = project([
+      { id: 'u', role: 'user', content: 'Hello', timestamp: 1000 },
+      assistant('a', 'Hi', 2000, summary),
+    ]);
+    const { container } = render(<TurnCard turn={turn} sessionId="session-1" />);
+    const chips = memoryChipButtons(container);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['参考了 2 条记忆']);
+    fireEvent.click(chips[0]);
+    const rows = container.querySelectorAll('[data-testid="memory-source-rows"] li');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('failure-journal');
+    expect(rows[1].textContent).toContain('Short replies');
+  });
+
   it('两段 assistant 都带 user-memory：只有回复正文那一段有一颗芯片，空正文分段仍留模型徽标和代理徽标', () => {
     const summary = memorySummary(['周报分三段']);
     const turn = project([

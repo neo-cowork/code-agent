@@ -40,6 +40,51 @@ export function stripCronOutcomeLine(text: string): string {
   return text.replace(new RegExp(`${CRON_OUTCOME_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
 }
 
+// Match a standalone label and its following spacer, never prose mentioning outcome.
+// An unsuccessful read may have its only explanation after the label.
+const OUTCOME_ASSESSMENT = /^\s*outcome\s*判定\s*[:：]\s*(.*)$/i;
+// Match the entire verdict clause. A source-specific subject such as
+// “邮件汇总任务” must not be mistaken for the overall “任务”.
+const OVERALL_COMPLETION = /^(?:(?:本次|整体)?(?:任务)?\s*(?:已(?:成功)?)?完成(?:了任务)?|done|成功)$/i;
+// Rule modifiers vary; the verdict starts after 规则 regardless of its qualifier.
+const RULE_COMPLETION = /(?:^|规则)\s*(?:算作?|视为|判定为|认定为|属于)\s*已?完成$/;
+// A successful read plus a scope explanation is itself an assessment, even
+// when the model omits a final verdict. Separate guidance lines are untouched.
+const SUCCESSFUL_READ = /(?:已(?:成功)?读取|读取成功|完成汇总)/;
+const SKIPPED_SOURCE = /未连接|默认(?:规则)?[未不]读/;
+const READ_FAILURE = /超时|中断|断开|出错|读取不到|拒绝|失败|报错|不可用/;
+
+// A negated read or verdict outweighs any positive substring, even for another source.
+const NEGATED_RESULT = /(?:未能?|没有?能?|无法|不能?)\s*(?:成功|完成|读取|读到)/;
+
+function isCompletionAssessment(body: string): boolean {
+  const verdict = body.replace(/[。.!！]+$/, '').split(/[，,。；;！!]/).at(-1)?.trim() ?? '';
+  const sourceAssessment = SUCCESSFUL_READ.test(body) && SKIPPED_SOURCE.test(body);
+  if (!sourceAssessment && !OVERALL_COMPLETION.test(verdict) && !RULE_COMPLETION.test(verdict)) return false;
+  // The original report rules out a read failure and describes intentional skips.
+  const evidence = body.replace(/(?:非|并非|不是)读取失败|默认(?:规则)?[未不]读取?/g, '');
+  return !READ_FAILURE.test(evidence) && !NEGATED_RESULT.test(evidence);
+}
+
+export function cleanCronSummary(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const assessment = lines[i].match(OUTCOME_ASSESSMENT);
+    if (!assessment) {
+      kept.push(lines[i]);
+      continue;
+    }
+    const reason = assessment[1].trim();
+    if (reason && !isCompletionAssessment(reason)) {
+      kept.push(reason);
+      continue;
+    }
+    while (i + 1 < lines.length && !lines[i + 1].trim()) i++;
+  }
+  return kept.join('\n').trim();
+}
+
 export function isIncompleteCronResult(result: unknown): boolean {
   if (typeof result !== 'object' || result === null) return false;
   const { permissionDenied, digest } = result as { permissionDenied?: unknown; digest?: Partial<CronRunDigest> };
@@ -51,7 +96,7 @@ export function readCronDigestReason(digest: unknown): string | undefined {
   const { fullSummary, summary } = digest as Partial<CronRunDigest>;
   const text = typeof fullSummary === 'string' ? fullSummary : summary;
   if (typeof text !== 'string') return undefined;
-  const reason = text.split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line) && !CRON_OUTCOME_LINE.test(line)).join('\n').trim();
+  const reason = cleanCronSummary(text).split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line) && !CRON_OUTCOME_LINE.test(line)).join('\n').trim();
   return reason || undefined;
 }
 
@@ -100,7 +145,7 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
       summaryLines.push(line);
     }
 
-    const fullSummary = summaryLines.join('\n').trim();
+    const fullSummary = cleanCronSummary(summaryLines.join('\n'));
     const displaySummary = match[0].startsWith('[') ? readCronDigestReason({ summary: fullSummary }) ?? '' : fullSummary;
     const summary = truncateSummaryAtBoundary(displaySummary, 1000);
     return {

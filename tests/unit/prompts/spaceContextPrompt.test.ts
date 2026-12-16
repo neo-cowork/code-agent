@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { resolveBackgroundWorkspaceAuthority } from '../../../src/host/runtime/workspaceAuthority';
 import type { ProjectDetail, WorkspaceScope } from '../../../src/shared/contract/project';
 import {
   buildSpaceContextPrompt,
@@ -71,6 +72,14 @@ describe('buildSpaceContextPrompt', () => {
     expect(block).toContain('initiating_user_id: session_owner');
     expect(block).toContain('selected_experts: (none)');
     expect(block).toContain('selected_skills: (none)');
+  });
+
+  it('does not query the project database for a directory-only CLI scope', () => {
+    const directoryScope = resolveBackgroundWorkspaceAuthority({ workspace: process.cwd() });
+    expect(directoryScope).toBeDefined();
+    const deps = dependencies();
+    expect(buildSpaceContextPrompt('session_1', directoryScope, deps)).toBeNull();
+    expect(deps.getSessionProjectId).not.toHaveBeenCalled();
   });
 
   it('has zero prompt cost outside an explicit Space', () => {

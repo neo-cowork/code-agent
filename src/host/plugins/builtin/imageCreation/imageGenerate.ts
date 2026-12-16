@@ -35,6 +35,7 @@ import {
 } from './imageGenerateReuse';
 import {
   determineImageEngine,
+  imageEngineIfConfigured,
   generateImage,
   generateImageFromReference,
   downloadImageAsBase64,
@@ -44,9 +45,10 @@ import { generateImageFromReferences } from '../../../services/media/imageMultiR
 import {
   referenceMimeType,
   readReferencesAsDataUrls,
-  multiRefEngineLabel,
+  referenceEngineLabel,
 } from './imageGenerateReferences';
 import { IMAGE_MULTI_REF } from '../../../../shared/constants/visualModels';
+import { estimateImageCostCny } from '../../../../shared/media/imageCost';
 import { readChatCompletionText } from '../typedResponseGuards';
 import { parseChatCompletionHttpBody } from '../../../model/parseSseChatCompletion';
 import {
@@ -126,6 +128,7 @@ interface SavedImage {
   artifact: ToolArtifact;
   verdict: string;
   actualModel: string;
+  costCny: number;
   finalPrompt: string;
   imageBase64: string;
   mimeType: string;
@@ -200,8 +203,10 @@ function buildBriefing(params: {
   const lines = [
     `我理解你要的是：${params.prompt}`,
     multiRef
-      ? `· 画面比例跟随最后一张参考图（共 ${params.referenceCount} 张，图1/图2/图3 按给出顺序），出图模型 ${multiRefEngineLabel()}`
-      : `· 画面比例 ${aspectRatioLabel(params.aspectRatio)}，出图模型 ${params.engineLabel}`,
+      ? `· 画面比例跟随最后一张参考图（共 ${params.referenceCount} 张，图1/图2/图3 按给出顺序），出图模型 ${params.engineLabel}`
+      : params.referenceCount === 1
+        ? `· 画面比例跟随参考图，出图模型 ${params.engineLabel}`
+        : `· 画面比例 ${aspectRatioLabel(params.aspectRatio)}，出图模型 ${params.engineLabel}`,
   ];
   const styleLabel = params.style ? STYLE_LABELS[params.style] : undefined;
   if (styleLabel) lines.push(`· 风格 ${styleLabel}`);
@@ -238,14 +243,14 @@ function buildVerdict(params: {
   generationTimeMs: number;
   imagePath?: string;
   sizeBytes?: number;
-  /** 多参考图：比例跟随最后一张参考图，与所要 aspect_ratio 无从比对，只报实测尺寸。 */
-  ratioFollowsLastReference?: boolean;
+  /** 有参考图：比例跟随参考图、请求里不带 aspect_ratio，只报实测尺寸，不判「没按比例出」。 */
+  ratioFollowsReference?: boolean;
 }): string {
   const lines: string[] = [];
 
   if (params.dimensions) {
     const { width, height } = params.dimensions;
-    const matches = params.ratioFollowsLastReference
+    const matches = params.ratioFollowsReference
       ? undefined
       : aspectRatioMatches(width, height, params.aspectRatio);
     if (matches === true) {
@@ -260,7 +265,9 @@ function buildVerdict(params: {
     }
   }
 
-  lines.push(`· 出图模型 ${params.actualModel}（${params.engineLabel}），用时 ${(params.generationTimeMs / 1000).toFixed(1)} 秒`);
+  // 参考图的标签本身就带模型名，不再套一层
+  const modelText = params.engineLabel.startsWith(params.actualModel) ? params.engineLabel : `${params.actualModel}（${params.engineLabel}）`;
+  lines.push(`· 出图模型 ${modelText}，用时 ${(params.generationTimeMs / 1000).toFixed(1)} 秒`);
 
   if (params.imagePath) {
     const size = params.sizeBytes !== undefined ? `，${formatBytes(params.sizeBytes)}` : '';
@@ -294,7 +301,7 @@ async function buildReusedSavedImage(input: {
   ctx: ToolContext;
   saved: GenerationLedgerSavedOutput;
   prompt: string;
-  engine: ImageEngine;
+  engine?: ImageEngine;
   aspectRatio: string;
   autoPersisted: boolean;
   ledger: { ledgerDir: string; toolName: string; fingerprint: string };
@@ -316,6 +323,7 @@ async function buildReusedSavedImage(input: {
     sizeBytes: imageBuffer.length,
     metadata: {
       model: saved.actualModel,
+      costCny: 0,
       engine: input.engine,
       aspectRatio: input.aspectRatio,
       reused: true,
@@ -340,6 +348,7 @@ async function buildReusedSavedImage(input: {
     artifact,
     verdict: buildReuseVerdict({ imagePath: relativePath, sizeBytes: imageBuffer.length, dimensions }),
     actualModel: saved.actualModel,
+    costCny: 0,
     finalPrompt: input.prompt,
     imageBase64: '',
     mimeType,
@@ -689,11 +698,16 @@ export async function executeImageGenerate(
     });
   };
   try {
-    const engine = determineImageEngine();
+    // 参考图出图只用百炼 key；智谱/OpenRouter 此时只影响可选的扩写，缺了不该拦住出图。
+    const engine = params.referencePaths.length > 0 ? imageEngineIfConfigured() : determineImageEngine();
+    const expandPrompt = params.expandPrompt && engine !== undefined;
+    if (params.expandPrompt && !expandPrompt) ctx.logger.warn('image_generate prompt expand skipped', { reason: 'missing_api_key' });
     const user = getAuthService().getCurrentUser();
     const isAdmin = user?.isAdmin ?? false;
     const fluxModel = isAdmin ? FLUX_MODELS.pro : FLUX_MODELS.schnell;
-    const engineLabel = engine === 'cogview'
+    const engineLabel = params.referencePaths.length > 0
+      ? referenceEngineLabel(params.referencePaths.length)
+      : engine === 'cogview'
       ? 'CogView-4 (智谱)'
       : 'FLUX (' + (isAdmin ? 'Pro' : 'Schnell') + ')';
     // 复用判定在复述句之前：整批复用时没有任何付费调用，复述句的「真实付费调用」
@@ -716,7 +730,7 @@ export async function executeImageGenerate(
         prompt: count > 1 ? params.prompts[0] + '（以及另外 ' + (count - 1) + ' 条）' : params.prompts[0],
         aspectRatio: params.aspectRatio,
         style: params.style,
-        expandPrompt: params.expandPrompt,
+        expandPrompt,
         engineLabel,
         outputPath: firstOutputPath,
         referenceCount: params.referencePaths.length,
@@ -758,7 +772,7 @@ export async function executeImageGenerate(
         const outputPath = outputPathFor(request.index);
         const unexpandedPrompt = params.style ? addStyleSuffix(request.prompt, params.style) : request.prompt;
         let finalPrompt = request.prompt;
-        if (params.expandPrompt) {
+        if (expandPrompt && engine) {
           finalPrompt = await expandPromptWithLLM(
             request.prompt, engine, ctx.abortSignal, ctx.logger, params.style,
           );
@@ -780,7 +794,7 @@ export async function executeImageGenerate(
               referenceImageDataUrl: referenceDataUrls[0],
               outerSignal: ctx.abortSignal,
             })
-            : await generateImage(engine, fluxModel, finalPrompt, params.aspectRatio, ctx.abortSignal);
+            : await generateImage(engine ?? determineImageEngine(), fluxModel, finalPrompt, params.aspectRatio, ctx.abortSignal);
         let imageBase64 = generated.imageData;
         if (isRemoteImageData(imageBase64)) {
           try {
@@ -837,6 +851,7 @@ export async function executeImageGenerate(
           sizeBytes: imageBuffer.length,
           metadata: {
             model: generated.actualModel,
+            costCny: estimateImageCostCny(generated.actualModel),
             engine,
             aspectRatio: params.aspectRatio,
             generationTimeMs,
@@ -856,7 +871,7 @@ export async function executeImageGenerate(
           generationTimeMs,
           imagePath: workspaceRelativePath(outputPath, ctx),
           sizeBytes: imageBuffer.length,
-          ratioFollowsLastReference: multiRef,
+          ratioFollowsReference: params.referencePaths.length > 0,
         }) + (params.referencePaths.length
           ? `\n· references used: ${params.referencePaths.length} of ${params.referencePaths.length}`
           : '');
@@ -873,6 +888,7 @@ export async function executeImageGenerate(
           artifact,
           verdict,
           actualModel: generated.actualModel,
+          costCny: estimateImageCostCny(generated.actualModel),
           finalPrompt,
           imageBase64,
           mimeType,
@@ -931,6 +947,7 @@ export async function executeImageGenerate(
       artifacts,
       per_request: perRequest,
       model: first.actualModel,
+      costCny: saved.reduce((sum, result) => sum + (reusable.has(result.index) ? 0 : result.value.costCny), 0),
       engine,
       originalPrompt: params.prompts[0],
       // 复用条目没有过扩写链路，不谎报扩写结果。

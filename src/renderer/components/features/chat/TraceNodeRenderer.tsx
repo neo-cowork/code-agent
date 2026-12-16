@@ -1,3 +1,4 @@
+import { CronSourceNotice } from '../cron/CronSourceNotice';
 import { Badge } from '../../primitives/Badge';
 import { presentReplyBody } from '@shared/replyBodyPresentation';
 import { HumanizedText } from '../../HumanizedText';
@@ -144,6 +145,14 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
       // 用户给成员补话的折叠记录（isMeta + memberInput）：一行灰字，不走助手气泡
       if (node.metadata?.memberInput) {
         content = <MemberInputNote node={node} />;
+        break;
+      }
+      if (node.metadata?.automation?.event === 'completed' && node.messageId?.startsWith('automation:execution:')) {
+        content = (
+          <CronSourceNotice node={node}>
+            {(notice) => <AssistantTextNode node={notice} sessionId={sessionId} />}
+          </CronSourceNotice>
+        );
         break;
       }
       content = (
@@ -594,13 +603,12 @@ const AssistantTextNode: React.FC<{
         </div>
       )}
 
-      {/* Text content. Badge only on the feedback-eligible final reply. */}
+      {/* Text content. Badge only on the feedback-eligible final reply; the frame stays
+          mounted when the reply becomes eligible at completion, so the body is not remounted. */}
       {node.content && (
-        contextMenuId ? (
-          <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
-            {assistantTextBody}
-          </MessageContextFrame>
-        ) : assistantTextBody
+        <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
+          {assistantTextBody}
+        </MessageContextFrame>
       )}
 
       {handoffEnded && (

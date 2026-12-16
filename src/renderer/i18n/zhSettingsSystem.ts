@@ -294,6 +294,9 @@ export const zhSettingsSystem = {
           previousFailure: '上次启动失败',
           repairActions: '修复动作',
         },
+        repairActionLabels: {
+          clearWebserverPort: '退出占用端口的程序',
+        },
       },
     },
     cloud: {

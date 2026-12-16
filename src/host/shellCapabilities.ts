@@ -93,6 +93,8 @@ const NATIVE_TAURI_COMMANDS = [
   'pip_hide',
   'pip_show',
   'renderer_ready',
+  'start_halo_countdown',
+  'end_halo_countdown',
   'set_shell_language',
   'shutdown_web_server_for_update',
   'warm_compile_cache_after_install',
@@ -240,6 +242,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   // status 域：派生自 schema action 集合（== status 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.STATUS]: StatusSchemas.ACTIONS,
   [IPC_DOMAINS.SURFACE_EXECUTION]: [
+    'cancelCuaGrace',
     'control',
     'deletePersistedTerminalFrames',
     'getFrame',
@@ -290,6 +293,7 @@ const HIGH_RISK_CAPABILITIES = new Set([
   // receipt table; neither segment of "recoverHistory" is a mutation verb, so
   // inferRisk would silently fall through to low without this entry.
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'recoverHistory'),
+  makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreLostFiles'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreWorkspaceFilesAtCheckpoint'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnCheckout'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnRedo'),

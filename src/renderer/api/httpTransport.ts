@@ -33,7 +33,7 @@ import {
 import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
 import { logPermissionClickExit } from '../services/permissionClickLog';
 import { useAppStore } from '../stores/appStore';
-import { domainFailureMessage, httpFailureMessage, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
+import { domainFailureMessage, httpFailureMessage, readErrorEnvelope, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
 import {
   getNumberField,
   getStringField,
@@ -534,6 +534,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       ...args: Parameters<IpcInvokeHandlers[K]>
     ): Promise<ReturnType<IpcInvokeHandlers[K]>> => {
       const { method, path } = channelToEndpoint(channel);
+      const trustConfirmation = (channel as string) === 'project:confirm-source-trust';
       if (preservesUndeliveredPermissionEnvelope(channel)) permissionSnapshots.forget(args[0]);
 
       // 替换路径参数（如 :id）
@@ -592,7 +593,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         if (!response.ok) {
           const errorBody = await response.text();
           const errorMessage = parseHttpErrorMessage(errorBody);
-          const errorCode = parseHttpErrorCode(errorBody);
+          const { code: errorCode, conflictReason } = readErrorEnvelope(errorBody);
           const authError = getRecoverableAuthTokenError(response.status, errorMessage);
           if (authError) {
             console.warn('[HttpTransport] local auth token expired:', authError.message);
@@ -603,11 +604,11 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           }
           // 带上 status：调用方要能区分「这个 session 正忙」（409，可排队重发）
           // 和真正的失败。只留一句人话字符串的话，上层只能去正则匹配错误文案。
-          // message 只按 status/code 出一句话；原始响应体挂 rawErrorBody 留诊断，不进 message。
+          // message 只按稳定码 出一句话；原始响应体挂 rawErrorBody 留诊断，不进 message。
           const trustFields = readProjectSourceTrustHttpFields(errorBody);
           throw Object.assign(
-            new Error(httpFailureMessage({ status: response.status, code: errorCode, language: useAppStore.getState().language })),
-            { status: response.status, ...(errorCode ? { code: errorCode } : {}), ...trustFields, rawErrorBody: errorMessage || errorBody },
+            new Error(httpFailureMessage({ status: response.status, code: errorCode, conflictReason, language: useAppStore.getState().language })),
+            { status: response.status, conflictReason, ...(errorCode ? { code: errorCode } : {}), ...trustFields, rawErrorBody: errorMessage || errorBody },
           );
         }
 
@@ -814,6 +815,13 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             throw new PermissionSendFailure(`审批应答发送失败：${httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language: useAppStore.getState().language })}`);
           }
           if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
+          // Keep this action’s error code on its own request, even across concurrent sessions.
+          if (trustConfirmation) {
+            const body = parseJsonValue(errorBody);
+            throw Object.assign(new Error('Project trust confirmation failed'), {
+              code: parseHttpErrorCode(errorBody), reason: getStringField(body, 'reason'),
+            });
+          }
           return normalizeIpcTransportFailure(
             channel,
             response.status,
@@ -865,7 +873,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
+        if (trustConfirmation || err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
         logTransportErrorThrottled(`${channel}:exception`, `[HttpTransport] ${channel} error:`, err);
         recordTransportFailure(channel, null, message);
         // 审批应答的其余传输异常（fetch 拒绝 / token 失效）同样上抛；其余通道照旧坍缩。

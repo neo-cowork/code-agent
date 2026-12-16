@@ -722,7 +722,7 @@ async function generateViaAiSdk(params: {
             ...aiPrompt,
             tools: aiTools,
             abortSignal: guard.signal,
-            temperature: requestTemperature,
+            ...(requestTemperature !== undefined ? { temperature: requestTemperature } : {}),
             ...(resolveAiSdkReasoning(config) ? { reasoning: resolveAiSdkReasoning(config) } : {}),
             ...(providerOptions ? { providerOptions } : {}),
             ...(options?.toolChoice ? { toolChoice: options.toolChoice as ToolChoice<ToolSet> } : {}),
@@ -835,6 +835,27 @@ async function generateViaAiSdk(params: {
 
 // ── 流式：streamText 消费 stream，事件→StreamChunk（对齐 sseStream openAISSEStream），
 //    最终累积出与非流式同形状的 ModelResponse。服务主 agent loop 的逐字输出 ──
+function isStreamOutputActivityPart(part: TextStreamPart<ToolSet>): boolean {
+  switch (part.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return part.text.length > 0;
+    case 'tool-input-delta':
+      return part.delta.length > 0;
+    case 'tool-input-start':
+    case 'tool-input-end':
+    case 'tool-call':
+    case 'file':
+    case 'reasoning-file':
+    case 'source':
+    case 'finish-step':
+    case 'finish':
+      return true;
+    default:
+      return false;
+  }
+}
+
 async function streamViaAiSdk(params: {
   model: LanguageModel;
   aiPrompt: AiSdkPromptShape;
@@ -893,8 +914,12 @@ async function streamViaAiSdk(params: {
     }
     let b2Dedup: B2DedupGate | null = null;
     if (b2KeptText && !accResumedFromBreakpoint) {
-      attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText);
-      b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
+      // Cron reads only the final segment. Continuing or trimming a repeated prefix
+      // across a snapshot boundary would strand the opening tag in the partial.
+      const regenerateSnapshot = /<cron_snapshot/i.test(b2KeptText)
+        && textOf(messages.findLast(message => message.role === 'user')?.content).includes('<cron_snapshot>...</cron_snapshot>');
+      attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText, regenerateSnapshot);
+      if (!regenerateSnapshot) b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
         const log = reason === 'restated-trimmed' ? logger.info : logger.warn;
         log.call(logger, `[AiSdkAdapter] B2 续答开头去重 reason=${reason} commonChars=${commonChars} keptChars=${keptChars}${reason === 'restated-trimmed' ? ` trimmedChars=${commonChars}` : ''}`);
       });
@@ -968,7 +993,7 @@ async function streamViaAiSdk(params: {
         ...attemptPrompt,
         tools: aiTools,
         abortSignal: streamSignal,
-        temperature: requestTemperature,
+        ...(requestTemperature !== undefined ? { temperature: requestTemperature } : {}),
         ...(resolveAiSdkReasoning(config) ? { reasoning: resolveAiSdkReasoning(config) } : {}),
         ...(providerOptions ? { providerOptions } : {}),
         ...(options?.toolChoice ? { toolChoice: options.toolChoice as ToolChoice<ToolSet> } : {}),
@@ -984,8 +1009,9 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // The SDK emits 'start' locally before the provider responds.
-        if (part.type !== 'start') armWatchdog(inactivityMs, 'stream inactivity');
+        // Only the foreground command center ignores HTTP headers and empty frames.
+        const activity = options?.requireStreamOutputActivity ? isStreamOutputActivityPart(part) : part.type !== 'start';
+        if (activity) armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-start': {

@@ -24,10 +24,7 @@ import {
   selectActiveBrowserSurfaceSessionV1,
   useSurfaceExecutionStore,
 } from '../../stores/surfaceExecutionStore';
-import {
-  isUserOpenedSurfaceV1,
-  surfaceExecutionScopeKeyV1,
-} from '../../utils/surfaceExecutionProjection';
+import { surfaceExecutionScopeKeyV1 } from '../../utils/surfaceExecutionProjection';
 import {
   formatSurfaceExecutionCopy,
   getSurfaceExecutionTranslations,
@@ -149,14 +146,13 @@ export const BrowserAgentWindow: React.FC = () => {
   // 地址栏（2026-08-04 工单）：显示当前页 URL、可编辑回车导航。导航走 #926 同一条
   // openHttpLinkInRail 链路（UserBrowserLinkService 起 user run，与 agent run 共用同一扇
   // 物理窗），不另起 session/profile；agent 忙时先弹确认，不另造抢占协议。
-  const activeBrowserSurface = useSurfaceExecutionStore((state) => (
-    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId)
+  // A viewport refresh can make the displayed user link newer than the agent sharing the page.
+  const agentSurface = useSurfaceExecutionStore((state) => (
+    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, { excludeUserOpened: true })
   ));
-  // 「agent 忙」= 本会话有活着的 browser surface 会话且不属于用户链接 run
-  // （agentId === user-browser-link 的是用户自己开的页面，接力导航无需确认）。
-  const agentSurfaceBusy = Boolean(
-    activeBrowserSurface && !isUserOpenedSurfaceV1(activeBrowserSurface),
-  );
+  const agentSurfaceBusy = Boolean(agentSurface);
+  const agentSessionId = agentSurface?.session.sessionId ?? null;
+  const agentSurfaceState = agentSurface?.session.state ?? null;
   const addressInputDisabled = !ownedByCurrentSession || !currentSessionId;
   const [addressDraft, setAddressDraft] = useState('');
   const [addressEditing, setAddressEditing] = useState(false);
@@ -335,7 +331,7 @@ export const BrowserAgentWindow: React.FC = () => {
     ownedByCurrentSession,
     annotateMode,
     ready: Boolean(liveStream.frame && browserSurfaceSessionId && !terminalSurfaceSession),
-    agentSurfaceBusy,
+    agentSurfaceBusy: agentSurfaceBusy && agentSurfaceState !== 'waiting_human',
     contentWidth: stageFollow?.viewport.width
       ?? liveStream.frame?.width
       ?? managedSession.viewport?.width
@@ -344,8 +340,8 @@ export const BrowserAgentWindow: React.FC = () => {
       ?? liveStream.frame?.height
       ?? managedSession.viewport?.height
       ?? null,
-    surfaceSessionId: browserSurfaceSessionId,
-    agentSurfaceState: activeBrowserSurface && !isUserOpenedSurfaceV1(activeBrowserSurface) ? activeBrowserSurface.session.state : null,
+    surfaceSessionId: agentSessionId,
+    agentSurfaceState,
   });
 
   // 重启/刷新后内存 frameByScope 是空的：终态会话还在（host 投影恢复），试着从盘上
@@ -978,7 +974,7 @@ export const BrowserAgentWindow: React.FC = () => {
           navigateTo,
           confirmStagePreempt: () => stageInput.confirmPreempt(),
           conversationId: currentSessionId,
-          surfaceSessionId: activeBrowserSurface?.session.sessionId ?? null,
+          surfaceSessionId: agentSessionId,
         })}
         onCancel={() => {
           setPendingInterruptUrl(null);

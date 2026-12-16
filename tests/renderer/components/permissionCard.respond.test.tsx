@@ -126,7 +126,7 @@ describe('PermissionCard respond path', () => {
   it('同一张卡只显示一个拒绝入口', () => {
     render(<PermissionCard />);
 
-    expect(screen.getAllByText('暂不')).toHaveLength(1);
+    expect(screen.getAllByText('不允许')).toHaveLength(1);
   });
 
   it.each(['focus before pointerdown', 'focus after pointerdown', 'unfocused pointerdown'])(
@@ -159,7 +159,7 @@ describe('PermissionCard respond path', () => {
 
   it.each([
     ['normal Allow', request, /^允许$/, 'allow'],
-    ['delete Deny', deletion, /^暂不$/, 'deny'],
+    ['delete Deny', deletion, /^不允许$/, 'deny'],
   ] as const)('accepts %s on the activation click', async (_case, pending, name, response) => {
     state.request = pending;
     invoke.mockResolvedValue(undefined);
@@ -241,10 +241,9 @@ describe('PermissionCard respond path', () => {
     await waitFor(() => expect(setPendingPermissionRequest).toHaveBeenLastCalledWith(null));
   });
 
-  it.each([['允许', 'once', 'allow'], ['暂不', 'deny', 'deny'], ['本次任务内允许', 'run', 'allow_run'], ['24 小时内允许', '24h', 'allow_24h']])('click %s preserves %s => %s', async (label, _level, wire) => {
+  it.each([['允许', 'once', 'allow'], ['不允许', 'deny', 'deny']])('click %s preserves %s => %s', async (label, _level, wire) => {
     invoke.mockResolvedValue(undefined);
     render(<PermissionCard />);
-    if (wire === 'allow_run' || wire === 'allow_24h') fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
     await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, wire, request.sessionId));
   });

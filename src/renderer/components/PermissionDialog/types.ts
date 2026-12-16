@@ -53,6 +53,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
   startedByAutomation?: boolean;
@@ -70,6 +71,9 @@ export interface PermissionRequestDetails {
   standingGrantTarget?: string;
     /** Host-only action + exact origin; null means one-time permission only. */
     browserSessionGrant?: { target: string | null; previousOrigins: string[] };
+    /** 主进程判定：点允许后同类操作会被长期记住。 */
+    alwaysAllow?: boolean;
+    folderGrant?: string;
   /** computer_use 目标应用。有值且非 forceConfirm 时，审批卡按应用给三个选项。 */
   targetApp?: { bundleId?: string; name: string };
   /** ADR-067 D3：host 透传的 peer 消息触发标注；渲染层只消费，缺省不显示。 */

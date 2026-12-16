@@ -6,6 +6,7 @@ export const ARTIFACT_PREVIEW_HEALTH = {
   IN_APP_BROWSER_LEASE_TTL_MS: 60_000,
   SETTLE_MS: 350,
   /** button_no_response 探针：点击后等 DOM mutation / innerText 变化 / 滚动位移的窗口 */
+  BUTTON_CLICK_MAX_BUTTONS: 8,
   BUTTON_CLICK_SETTLE_MS: 600,
   /**
    * button_no_response 探针 scroll 臂的位移门槛（px）：window 或按钮最近可滚动祖先

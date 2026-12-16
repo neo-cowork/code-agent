@@ -45,7 +45,9 @@ import type { EvidenceRef } from './evidence';
 import type { Message } from './message';
 import type {
   ModelDecisionEventData,
+  ModelFallbackEndpoint,
   ModelFallbackInfo,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -102,6 +104,8 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'feishuMinutesSearch',
     'feishuMinutesRead',
     'meetingRecords',
+    'viewSettings',
+    'changeSetting',
   ]).optional(),
   targetContext: z.object({
     kind: z.enum(['app', 'browser', 'mcp_server', 'file', 'memory']).optional(),
@@ -192,6 +196,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     server: z.string().optional(),
     toolName: z.string().optional(),
     connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    localConnector: z.object({ serverId: z.string(), action: z.enum(['read', 'write', 'delete']).optional() }).optional(),
     purpose: z.string().optional(),
     userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
     startedByAutomation: z.boolean().optional(),
@@ -204,6 +209,8 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     targetKind: z.enum(FILE_TARGET_KINDS).optional(),
     standingGrantTarget: z.string().optional(),
     commandGrantTarget: z.string().nullable().optional(),
+    alwaysAllow: z.boolean().optional(),
+    folderGrant: z.string().optional(),
     browserSessionGrant: z.object({ target: z.string().nullable(), previousOrigins: z.array(z.string()) }).optional(),
     targetApp: z.object({
       bundleId: z.string().optional(),
@@ -345,9 +352,19 @@ const modelFallbackStrategySchema = typed<ModelFallbackStrategy>(z.enum([
   'adaptive-main-task-recovery',
 ]));
 
+const modelFallbackEndpointSchema = typed<ModelFallbackEndpoint>(z.object({
+  provider: z.string(),
+  model: z.string().optional(),
+}));
+
+const modelFallbackRouteSchema = typed<ModelFallbackRoute>(z.object({
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
+}));
+
 const modelFallbackInfoSchema = typed<ModelFallbackInfo>(z.object({
-  from: z.object({ provider: z.string(), model: z.string().optional() }),
-  to: z.object({ provider: z.string(), model: z.string().optional() }),
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
   fromIdentity: modelProviderIdentitySchema.optional(),
   toIdentity: modelProviderIdentitySchema.optional(),
   reason: z.string(),
@@ -377,6 +394,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
+  fallbackRoute: modelFallbackRouteSchema.optional(),
   turnId: z.string().optional(),
   timestamp: z.number().optional(),
 }).loose());
@@ -474,6 +492,7 @@ const citationSchema = typed<Citation>(z.object({
 
 const stabilityByType = {
   message: 'stable',
+  cua_grace_countdown: 'experimental',
   surface_execution: 'experimental',
   tool_call_start: 'stable',
   tool_call_end: 'stable',
@@ -567,6 +586,10 @@ function event<T extends keyof typeof stabilityByType, S extends z.ZodType>(type
 }
 
 const MessageEventSchema = event('message', messageSchema);
+const CuaGraceCountdownSchema = event('cua_grace_countdown', z.object({
+  phase: z.enum(['start', 'end']), toolCallId: z.string(), graceId: z.string(),
+  durationMs: z.number(), label: z.string(),
+}));
 const SurfaceExecutionEventSchema = event('surface_execution', surfaceExecutionSchema);
 const ToolCallStartEventSchema = event('tool_call_start', typed<ToolCall & { _index?: number; turnId?: string; parentToolUseId?: string; agentId?: string; runId?: string }>(toolCallSchema.and(z.object({ _index: z.number().optional(), turnId: z.string().optional(), parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
 const ToolCallEndEventSchema = event('tool_call_end', typed<ToolResult & { parentToolUseId?: string; agentId?: string; runId?: string }>(toolResultSchema.and(z.object({ parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
@@ -644,7 +667,7 @@ const ConnectorRequiredEventSchema = event('connector_required', typed<Connector
 const ArtifactLocatorEventSchema = event('artifact_locator', typed<ArtifactLocatorTelemetryEventData>(z.object({ state: z.enum(['resolved', 'stale', 'blocked']), kind: z.enum(['spreadsheet', 'presentation', 'document']), reason: z.string() })));
 const AgentCompleteEventSchema = event('agent_complete', z.null());
 const AgentCancelledEventSchema = event('agent_cancelled', z.object({ reason: z.enum(['idle_reaped', 'client_disconnect', 'offline']) }).nullable());
-const GoalIterationEventSchema = event('goal_iteration', z.object({ turn: z.number(), maxTurns: z.number(), goalStatus: z.enum(['pending', 'paused', 'met', 'aborted']), pauseReason: z.enum(['anti_spin']).optional(), tokensUsed: z.number(), tokenBudget: z.number(), wallClockBudgetMs: z.number().optional(), parentToolUseId: z.string().optional() }));
+const GoalIterationEventSchema = event('goal_iteration', z.object({ turn: z.number(), maxTurns: z.number(), goalStatus: z.enum(['pending', 'parked', 'paused', 'met', 'aborted']), pauseReason: z.enum(['anti_spin']).optional(), tokensUsed: z.number(), tokenBudget: z.number(), wallClockBudgetMs: z.number().optional(), parentToolUseId: z.string().optional() }));
 const GoalGateEventSchema = event('goal_gate', z.object({
   gate: z.number(), pass: z.boolean(), exitCode: z.number().nullable().optional(), timedOut: z.boolean().optional(), reason: z.string().optional(), parentToolUseId: z.string().optional(),
   verdict: z.enum(['allow_finalize', 'repair_prompt', 'exhausted_release']).optional(), attempt: z.number().optional(), verificationStatus: z.enum(['passed', 'failed', 'not_run']).optional(),
@@ -713,8 +736,8 @@ const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_cha
   updatedAt: z.number().optional(),
 })));
 const MemoryLearnedEventSchema = event('memory_learned', typed<MemoryLearnedData>(z.object({ sessionId: z.string(), knowledgeExtracted: z.number(), codeStylesLearned: z.number(), toolPreferencesUpdated: z.number() })));
-const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review', 'user-described']) })) })));
-const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string() }));
+const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), displayName: z.string().optional(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review', 'user-described']) })) })));
+const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string(), trackChanges: z.boolean().optional() }));
 const RoleDraftPendingEventSchema = event('role_draft_pending', typed<RoleDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), roleId: z.string(), description: z.string(), category: z.string().optional(), tools: stringArraySchema, editingRoleId: z.string().optional() })) })));
 const RoleCreatedDirectEventSchema = event('role_created_direct', typed<RoleCreatedDirectData>(z.object({ sessionId: z.string(), roleId: z.string(), displayName: z.string(), canDo: z.string(), willNotDo: z.string() })));
 const TeamRecipeDraftPendingEventSchema = event('team_recipe_draft_pending', typed<TeamRecipeDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), lead: z.object({ roleId: z.string(), briefTemplate: z.string() }).optional(), members: z.array(z.object({ id: z.string().optional(), roleId: z.string(), taskTemplate: z.string() })), unknownRoleNames: stringArraySchema.optional() })) })));
@@ -789,6 +812,7 @@ const StreamReconnectingEventSchema = event('stream_reconnecting', z.object({
   segment: z.enum(['b1', 'b2']),
 }));
 const DoomLoopHandbackEventSchema = event('doom_loop_handback', z.object({
+  reason: z.literal('observation_stall').optional(),
   sessionId: z.string(),
 }));
 
@@ -810,7 +834,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ModelSwitchedEventSchema, ToolProgressEventSchema, ToolOutputDeltaEventSchema, ToolTimeoutEventSchema,
   PlanModeEnteredEventSchema, PlanModeExitedEventSchema, TaskStatsEventSchema, ContextCompactingEventSchema,
   ContextCompactedEventSchema, StreamUsageEventSchema, StreamTokenEstimateEventSchema, ToolCallLocalEventSchema,
-  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema,
+  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema,
 ]).meta({
   title: 'AgentEvent',
   description: 'Neo public agent event contract. New events default to experimental; stable event shapes are additive-only.',

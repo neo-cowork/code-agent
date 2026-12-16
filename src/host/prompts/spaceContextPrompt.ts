@@ -1,6 +1,7 @@
 import type { ProjectDetail, WorkspaceScope } from '../../shared/contract/project';
 import { listAllAgents } from '../agent/agentRegistry';
 import { getCronService } from '../cron/cronService';
+import { isLegacyBackgroundAuthorityScope } from '../runtime/workspaceAuthority';
 import { getDatabase } from '../services/core/databaseService';
 import { getProjectService } from '../services/project/projectService';
 import { getBuiltinRoleVisual } from '../services/roleAssets';
@@ -114,9 +115,11 @@ function defaultDependencies(): SpaceContextPromptDependencies {
 export function buildSpaceContextPrompt(
   sessionId: string,
   workspaceScope: WorkspaceScope | undefined,
-  deps: SpaceContextPromptDependencies = defaultDependencies(),
+  dependencies?: SpaceContextPromptDependencies,
 ): string | null {
-  if (!workspaceScope?.projectId) return null;
+  // A CLI working directory grants filesystem scope without a project or host database.
+  if (!workspaceScope?.projectId || isLegacyBackgroundAuthorityScope(workspaceScope)) return null;
+  const deps = dependencies ?? defaultDependencies();
   if (deps.getSessionProjectId(sessionId) !== workspaceScope.projectId) return null;
 
   const detail = deps.getProjectDetail(workspaceScope.projectId);

@@ -123,9 +123,8 @@ export class RealHomeWriteError extends Error {
   constructor(dir: string) { super(`审批卡指向真实主目录 ${dir}，已拒绝，没有批准（模型分支）`); }
 }
 
-// 普通卡和高危卡的两个按钮是「允许 / 暂不」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
-const DENY_LABELS = ['暂不', '拒绝'];
-const EXPAND_LABEL = '更多选项与详情';
+// 普通卡和高危卡的两个按钮是「始终允许 / 不允许」或「允许 / 不允许」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
+const DENY_LABELS = ['不允许', '拒绝'];
 type CardLocator = ReturnType<Page['getByTestId']>;
 
 /** Resolve the visible request once. Subsequent actions must not follow the next card in the slot. */
@@ -137,18 +136,9 @@ export async function currentPermissionCard(page: Page): Promise<CardLocator | n
     : null;
 }
 
-/** 卡面的「允许」「暂不」要整词匹配：展开后还有「本次任务内允许」「24 小时内允许」，按子串找会一次命中多个。 */
+/** 「允许」「不允许」要整词匹配：按子串找「允许」会同时命中「不允许」。 */
 function cardButton(card: CardLocator, label: string): ReturnType<CardLocator['getByRole']> {
-  return card.getByRole('button', { name: label, exact: label === '允许' || label === '暂不' });
-}
-
-/**
- * 审批卡默认只露一句话和两个按钮，命令、路径和限时授权都收在「更多选项与详情」里。
- * 读卡上的命令/路径、点限时授权之前先展开；已展开或这张卡没有折叠区时什么都不做。
- */
-export async function expandCard(card: CardLocator): Promise<void> {
-  const more = card.getByRole('button', { name: EXPAND_LABEL, exact: true });
-  if (await more.count()) await more.click({ timeout: 10_000 });
+  return card.getByRole('button', { name: label, exact: label === '允许' || label === '不允许' });
 }
 
 /** 审批卡上的「不同意」按钮。 */
@@ -157,7 +147,7 @@ export async function denyCard(page: Page): Promise<string> {
   for (const label of DENY_LABELS) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
-  throw new Error('审批卡上没有「暂不」/「拒绝」按钮');
+  throw new Error('审批卡上没有「不允许」/「拒绝」按钮');
 }
 
 /** 这台机器真实的数据目录（不是 neo-realrun 的隔离 HOME）。模型会从路径里的用户名猜出它。 */
@@ -170,8 +160,6 @@ export const realDataDir = (): string => path.join(os.homedir(), '.code-agent');
 export async function clickCardButton(page: Page, label: string, card?: CardLocator): Promise<void> {
   card ??= (await currentPermissionCard(page)) ?? undefined;
   if (!card) throw new Error('审批卡已离开页面');
-  // 护栏要读到路径和命令，它们在折叠区里：不展开就读，等于没检查。
-  await expandCard(card);
   const before = await card.innerText({ timeout: 10_000 });
   if (!DENY_LABELS.includes(label) && before.includes(realDataDir())) {
     for (const deny of DENY_LABELS) {
@@ -255,13 +243,13 @@ export async function openFolderSession(
   return id;
 }
 
-/** 审批卡上的「同意」按钮：普通卡和高危卡是「允许」，沙盒拦截卡是「允许仅这一次」，浏览器会话授权卡仍是「允许一次」。 */
+/** 审批卡上的「同意」按钮：能长期记住的是「始终允许」，其余是「允许」，沙盒拦截卡是「允许仅这一次」。 */
 export async function approveCard(page: Page, card?: CardLocator): Promise<string> {
   card ??= (await currentPermissionCard(page)) ?? undefined;
-  for (const label of ['允许', '允许仅这一次', '允许一次']) {
+  for (const label of ['始终允许', '允许', '允许仅这一次']) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
-  throw new Error('审批卡上没有「允许」/「允许仅这一次」/「允许一次」按钮');
+  throw new Error('审批卡上没有「允许」/「允许仅这一次」按钮');
 }
 
 /**

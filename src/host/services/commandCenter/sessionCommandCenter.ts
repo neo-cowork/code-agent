@@ -23,7 +23,7 @@ import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shar
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
-import type { AgentRunOptions } from '../../research/types';
+import type { BackgroundRunOptions } from '../../task/backgroundApproval';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
@@ -69,6 +69,7 @@ import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../..
 import {
   closePlanningTasksForHandoff,
   findRunningSameDeliverable,
+  pendingDraftLeftovers,
   linkPlanningTasksToHandoff,
 } from './sessionWorkHandoff';
 
@@ -110,7 +111,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
@@ -119,6 +120,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
    * 届时会话里已有更新的用户消息——必须存任务上随 launch 带走，不能开工时再查）。
    */
   approvalQuoteMessageId?: string;
+  pendingDraftPath?: string;
   progress?: TaskProgress;
   /** 用户在成员视图直接给这个任务补话/改道的次数（N-SUBAGENT-INPUT）；终态唤醒摘要据此带一句。 */
   userInputCount?: number;
@@ -138,17 +140,12 @@ export interface SteerOptions {
   timestamp?: number;
 }
 
-export interface SpawnSessionTaskInput {
-  sessionId: string;
-  title: string;
-  shortName: string;
-  laneKey: string;
-  submissionKey: string;
-  prompt: string;
-  workspaceScope: WorkspaceScope;
+export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
+  'sessionId' | 'title' | 'shortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
+> {
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
-  options?: AgentRunOptions;
+  options?: BackgroundRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
@@ -282,9 +279,7 @@ export class SessionCommandCenter {
       submissionKey: input.submissionKey,
     }, { queueWhenFull: input.queueWhenFull, priority });
 
-    if (admission.outcome === 'requires_choice') {
-      return { outcome: 'requires_choice', active: this.active(input.sessionId) };
-    }
+    if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
       const reused = this.tasks(input.sessionId).get(admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
@@ -325,6 +320,7 @@ export class SessionCommandCenter {
       parentTurnId: input.parentTurnId,
       toolCallId: input.toolCallId,
       approvalQuoteMessageId: input.approvalQuoteMessageId,
+      ...(input.pendingDraftPath ? { pendingDraftPath: input.pendingDraftPath } : {}),
     };
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
@@ -704,7 +700,9 @@ export class SessionCommandCenter {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
       await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
         ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
-        : typeof data?.detail === 'string' ? data.detail : '任务已取消。');
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。',
+        // A declined tool carries a detail from resolveBackgroundRunCompletion. Manual stops do not.
+        undefined, !!task.pendingDraftPath && typeof data?.detail === 'string' && !data.cancellationReason);
     }
   }
 
@@ -895,7 +893,9 @@ export class SessionCommandCenter {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
-    const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
+    const settlement = resolveBackgroundRunSettlement({
+      status: 'completed', leftoverPaths: pendingDraftLeftovers(task, leftoverPaths, checkDelete && status !== 'failed'),
+    });
     if (settlement.leftoverPaths) {
       status = 'failed';
       delete task.browserTakeoverWaiting;

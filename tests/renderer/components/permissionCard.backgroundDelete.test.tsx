@@ -71,47 +71,34 @@ describe('PermissionCard background delete card hides shortcut badges and keyboa
     }
   });
 
-  it.each(['zh', 'en'] as const)('renders no kbd badges, keyboard hints, or internal reason strings in %s (expanded and folded)', (language) => {
+  it.each(['zh', 'en'] as const)('renders no kbd badges, keyboard hints, or internal reason strings in %s', (language) => {
     i18nState.language = language;
     render(<PermissionCard requestOverride={makeBackgroundDeleteRequest()} sessionIdOverride="session-bg-delete" />);
 
     const card = screen.getByTestId('permission-card');
-    expect(card.firstElementChild?.getAttribute('data-view-mode')).toBe('expanded');
     expect(card.querySelectorAll('kbd')).toHaveLength(0);
 
     const expandedText = card.textContent ?? '';
     expect(expandedText).not.toMatch(/y[：:]\s*(允许|allow)/i);
-    expect(expandedText).not.toMatch(/n[：:]\s*(暂不|not now)/i);
+    expect(expandedText).not.toMatch(/n[：:]\s*(不允许|don't allow)/i);
     expect(expandedText).not.toContain('recursive_delete_targeted');
     expect(expandedText).not.toContain('Recursive/forced deletion of a specific path');
     expect(expandedText).not.toContain('rm_exit');
     expect(expandedText).not.toContain('2>&1');
 
-    const secondary = screen.getByTestId('permission-secondary-choices');
-    expect(secondary.querySelectorAll('kbd')).toHaveLength(0);
-    expect(secondary.textContent).toContain(language === 'zh' ? '本次任务内允许' : 'Allow for this task');
-    expect(secondary.textContent).toContain(language === 'zh' ? '24 小时内允许' : 'Allow for 24 hours');
-
-    const collapseBtn = screen.getByRole('button', { name: language === 'zh' ? '收起▴' : 'Collapse ▴' });
-    fireEvent.click(collapseBtn);
-    expect(card.firstElementChild?.getAttribute('data-view-mode')).toBe('compact');
-    expect(card.querySelectorAll('kbd')).toHaveLength(0);
-    const foldedText = card.textContent ?? '';
-    expect(foldedText).not.toContain('rm -v');
-    expect(foldedText).not.toMatch(/y[：:]\s*(允许|allow)/i);
+    expect(card.textContent).toContain('rm -v');
+    expect(screen.getAllByRole('button')).toHaveLength(2);
   });
 
-  it('omits the secondary options section when the delete requires one-time approval', () => {
+  it('shows the full command when the delete requires one-time approval', () => {
     const request = { ...makeBackgroundDeleteRequest(), forceConfirm: true };
     render(<PermissionCard requestOverride={request} sessionIdOverride="session-bg-delete" />);
 
     const card = screen.getByTestId('permission-card');
-    expect(card.firstElementChild?.getAttribute('data-view-mode')).toBe('expanded');
     expect(card.textContent).toContain(request.details.command);
-    expect(screen.queryByTestId('permission-secondary-choices')).toBeNull();
   });
 
-  it('keeps y/n/s keyboard shortcuts working after removing visual kbd badges and hint copy', async () => {
+  it('keeps y/n working and ignores s after removing visual kbd badges and hint copy', async () => {
     const first = render(<PermissionCard requestOverride={makeBackgroundDeleteRequest('perm-bg-rm-y')} sessionIdOverride="session-bg-delete" />);
     fireEvent.keyDown(window, { key: 'y' });
     await waitFor(() => {
@@ -128,9 +115,7 @@ describe('PermissionCard background delete card hides shortcut badges and keyboa
 
     const third = render(<PermissionCard requestOverride={makeBackgroundDeleteRequest('perm-bg-rm-s')} sessionIdOverride="session-bg-delete" />);
     fireEvent.keyDown(window, { key: 's' });
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('agent:permission-response', 'perm-bg-rm-s', 'allow_run', 'session-bg-delete');
-    });
+    expect(invoke).toHaveBeenCalledTimes(2);
     third.unmount();
   });
 });

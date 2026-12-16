@@ -1,4 +1,5 @@
-import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../src/shared/constants';
+import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -134,6 +135,36 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('only projects retry context for incomplete deletes', () => {
+    const task = makeLedgerTask({
+      status: 'failed', completedAt: 200, updatedAt: 250, leftoverPaths: ['/tmp/report.csv'],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'Files remain' },
+    });
+    const [row, failed, completed] = buildLedgerTaskRecords([
+      task,
+      { ...task, id: 'other', failure: { message: 'Connection refused' } },
+      { ...task, id: 'done', status: 'completed', failure: undefined },
+    ], 'session-1', 'en');
+    expect(row).toMatchObject({
+      outcomeKey: 'delete-incomplete', ledgerTaskId: task.id, sourceThreadId: task.sessionId,
+      completedAt: 200, leftoverPaths: task.leftoverPaths,
+    });
+    for (const other of [failed, completed]) {
+      expect(other).not.toHaveProperty('ledgerTaskId');
+      expect(other).not.toHaveProperty('completedAt');
+      expect(other).not.toHaveProperty('leftoverPaths');
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('localizes a declined task in the current UI language (%s)', (language) => {
+    const task = makeLedgerTask({
+      status: 'cancelled', source: 'session_command_center',
+      summary: formatSessionTaskUserDenied(language === 'zh' ? 'en' : 'zh'),
+    });
+    const [row] = buildLedgerTaskRecords([task], 'session-1', language);
+    expect(row.resumeHint).toBe(formatSessionTaskUserDenied(language));
+  });
+
   it('projects a parked browser as user action in tasks and members, then displays claim or failure', () => {
     const task = makeLedgerTask({
       id: 'portal', source: 'session_command_center', sessionId: 'session-1', title: 'Check purchase orders',

@@ -9,13 +9,15 @@
 // forceConfirm 交回卡；导航/控制键与非粘贴组合键保留原按应用审批链。该窗口无任何快照 =
 // 无信号 → 不升格交回，照旧走按应用审批链并打 debug 留痕（规格 §8/§9）。
 // 二期 FU3（支付/验证码/密码词表）：点击类按目标 label，上述输入类带 element_index 时也先
-// join 目标 label，命中词表即交回，未命中再落窗口级规则，接同一道门。
+// join 目标 label，命中词表即交回，未命中再落窗口级规则，接同一道门。目标不可知的输入类
+// （无 element_index 的焦点按键/粘贴等）在窗口级 AXSecureTextField 规则之后，再看目标窗口里
+// 有没有 label 命中词表的文本输入框（驱动 0.14.2 不报焦点、不报 subrole 时的兜底）。
 // ============================================================================
 
 import type { ComputerTargetApp } from './computerAppTarget';
 import type { PermissionRequestData } from '../tools/types';
 import { PermissionRequestReason } from '../../shared/contract/permission';
-import { readCuaClickTargets, readCuaWindowSecureField } from '../mcp/cuaNarration';
+import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
 import { CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
 import { parseCuaToolName } from './cuaAppTarget';
 import { createLogger } from '../services/infra/logger';
@@ -44,7 +46,7 @@ const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(({ kind, cjk, l
 
 function matchSensitiveButtonKind(label: string): CuaSensitiveButtonKind | null {
   for (const { kind, re } of SENSITIVE_BUTTON_MATCHERS) {
-    if (re.test(label)) return kind;
+    if (kind !== 'irreversible' && re.test(label)) return kind;
   }
   return null;
 }
@@ -97,25 +99,29 @@ function isPastePressKey(params: Record<string, unknown> | null | undefined): bo
   return isPasteHotkey({ keys: [...(modifiers as unknown[]), key] });
 }
 
-/** hotkey 仅交回粘贴组合键（cmd/ctrl + v，含 cmd+shift+v 等无样式粘贴变体，大小写不敏感）。 */
-function isPasteHotkey(params: Record<string, unknown> | null | undefined): boolean {
-  const rawKeys = params?.keys;
+export function cuaKeyTokens(rawKeys: unknown): string[] {
   const items: unknown[] = Array.isArray(rawKeys)
     ? rawKeys
     : typeof rawKeys === 'string'
       ? [rawKeys]
       : [];
-  if (items.length === 0) return false;
+  if (items.length === 0) return [];
   const tokens: string[] = [];
   for (const item of items) {
-    if (typeof item !== 'string') return false;
+    if (typeof item !== 'string') return [];
     const parts = item.length > 1 && item.includes('+') ? item.split('+') : [item];
     for (const part of parts) {
       const normalized = part.trim().toLowerCase();
-      if (!normalized) return false;
+      if (!normalized) return [];
       tokens.push(normalized);
     }
   }
+  return tokens;
+}
+
+/** hotkey 仅交回粘贴组合键（cmd/ctrl + v，含 cmd+shift+v 等无样式粘贴变体，大小写不敏感）。 */
+function isPasteHotkey(params: Record<string, unknown> | null | undefined): boolean {
+  const tokens = cuaKeyTokens(params?.keys);
   let hasPrimary = false;
   const nonModifiers: string[] = [];
   for (const token of tokens) {
@@ -155,20 +161,22 @@ export function classifyCuaSensitiveStep(
   const tool = parseCuaToolName(executionToolName);
   if (tool !== null && SENSITIVE_CLICK_CUA_TOOLS.has(tool)) return classifyClick(executionToolName, params ?? {});
   if (tool === null || !isSensitiveCandidateCuaCall(tool, params)) return null;
-  const labelled = classifyInputTarget(params ?? {});
+  const p = params ?? {};
+  const labelled = classifyInputTarget(p);
   if (labelled) return labelled;
-  const signal = readCuaWindowSecureField(params ?? {});
-  if (signal === null) {
+  const signal = readCuaWindowSecureField(p);
+  if (signal?.secure) return { kind: 'password', ...(signal.label ? { elementLabel: signal.label } : {}) };
+  const unresolved = classifyUnresolvedInputTarget(p);
+  if (unresolved) return unresolved;
+  if (signal === null && readCuaInputFields(p) === null) {
     // 无信号不升格是有意取舍（规格 §9：无差别交回全部输入 = 卡片通胀）；但缺口要留痕可查。
     logger.debug('cua sensitive step: no window snapshot cached, no signal (gap)', {
       tool: executionToolName,
-      pid: typeof params?.pid === 'number' ? params.pid : undefined,
-      windowId: typeof params?.window_id === 'number' ? params.window_id : undefined,
+      pid: typeof p.pid === 'number' ? p.pid : undefined,
+      windowId: typeof p.window_id === 'number' ? p.window_id : undefined,
     });
-    return null;
   }
-  if (!signal.secure) return null;
-  return { kind: 'password', ...(signal.label ? { elementLabel: signal.label } : {}) };
+  return null;
 }
 
 /**
@@ -184,8 +192,38 @@ function classifyInputTarget(params: Record<string, unknown>): CuaSensitiveStep 
   return kind ? { kind, elementLabel: label } : null;
 }
 
+/**
+ * 目标不可知的输入类（规格 §2 二期「隐式目标」）：没带 element_index（落在 pid 当前焦点、只带
+ * element_token 或 x/y 先点再输），或 element_index 在缓存里 join 不到。驱动 0.14.2 既不报焦点
+ * 也不报 subrole——真机复现原话下模型粘贴密码发的是不带 element_index 的 hotkey cmd+v（hotkey
+ * 在 0.14.2 没有 element_index 参数）。目标窗口最新快照里有 label 命中词表的文本输入框即交回，
+ * 与像素点击的窗口级兜底同口径；element_index 已 join 到未命中词表的框（如「用户名」）照常放行。
+ */
+function classifyUnresolvedInputTarget(params: Record<string, unknown>): CuaSensitiveStep | null {
+  if (typeof params.element_index === 'number' && readCuaClickTargets(params)?.target) return null;
+  for (const field of readCuaInputFields(params) ?? []) {
+    const kind = matchSensitiveButtonKind(field.label);
+    if (kind) return { kind, elementLabel: field.label };
+  }
+  return null;
+}
+
 /** 点击类：element_index 先 join 目标 label；像素点击退到窗口里是否有命中词表的可点击元素。 */
 function classifyClick(executionToolName: string, params: Record<string, unknown>): CuaSensitiveStep | null {
+  for (const label of clickLabels(executionToolName, params)) {
+    const kind = matchSensitiveButtonKind(label);
+    if (kind) return { kind, elementLabel: label };
+  }
+  return null;
+}
+
+export function irreversibleClickLabel(tool: string, params: Record<string, unknown>): string | undefined {
+  if (!SENSITIVE_CLICK_CUA_TOOLS.has(tool)) return undefined;
+  const matcher = SENSITIVE_BUTTON_MATCHERS.find(({ kind }) => kind === 'irreversible');
+  return clickLabels(tool, params).find(label => matcher?.re.test(label));
+}
+
+function clickLabels(executionToolName: string, params: Record<string, unknown>): string[] {
   const snapshot = readCuaClickTargets(params);
   if (snapshot === null) {
     logger.debug('cua sensitive click: no window snapshot cached, no signal (gap)', {
@@ -193,20 +231,13 @@ function classifyClick(executionToolName: string, params: Record<string, unknown
       pid: typeof params.pid === 'number' ? params.pid : undefined,
       windowId: typeof params.window_id === 'number' ? params.window_id : undefined,
     });
-    return null;
+    return [];
   }
   if (typeof params.element_index === 'number') {
-    const label = snapshot.target?.label;
-    if (!label) return null; // 索引未命中缓存 / 无 label（图标按钮）：已知缺口，规格 §8
-    const kind = matchSensitiveButtonKind(label);
-    return kind ? { kind, elementLabel: label } : null;
+    return snapshot.target?.label ? [snapshot.target.label] : [];
   }
-  if (typeof params.x !== 'number' || typeof params.y !== 'number') return null;
-  for (const el of snapshot.clickables) {
-    const kind = matchSensitiveButtonKind(el.label);
-    if (kind) return { kind, elementLabel: el.label };
-  }
-  return null;
+  return typeof params.x === 'number' && typeof params.y === 'number'
+    ? snapshot.clickables.map(el => el.label) : [];
 }
 
 /**

@@ -81,7 +81,8 @@ import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { ComposerChipsRow } from './ComposerChipsRow';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
 import { ModelSlot } from '../../../StatusBar/ModelSlot';
-import ipcService from '../../../../services/ipcService';
+import { toast } from '../../../../hooks/useToast';
+import ipcService, { DomainInvokeError } from '../../../../services/ipcService';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
 import { LoopStatusBar } from './LoopStatusBar';
@@ -301,6 +302,7 @@ const UNAVAILABLE_VOICE_INPUT: UseVoiceInputReturn = {
   clearError: ignoreVoiceInput,
   error: null,
   errorCode: null,
+  missingComponent: null,
   lastResult: null,
   inputLevel: 0,
   partialText: '',
@@ -1173,23 +1175,52 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
+  const activeEdit = useRef(editingQueuedInputId);
+  React.useLayoutEffect(() => {
+    activeEdit.current = editingQueuedInputId;
+    return () => { activeEdit.current = null; };
+  }, [editingQueuedInputId]);
+
+  const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone') => {
+    if (!activeEdit.current) return;
+    activeEdit.current = null;
+    setEditingQueuedInputId(null);
+    clearPendingResendClientMessageId();
+    inputAreaRef.current?.focus();
+    if (reason === 'gone') toast.info(t.waitingInputTray.editGone);
+  }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
+
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
       const content = (opts?.content ?? value).trim();
       if (!content) return;
-      const result = await ipcService.invokeDomain<{ updated: boolean }>(
-        IPC_DOMAINS.QUEUED_INPUT,
-        'update',
-        { id: editingQueuedInputId, content },
-      );
-      if (result.updated) {
+      try {
+        const result = await ipcService.invokeDomain<{ updated: boolean }>(
+          IPC_DOMAINS.QUEUED_INPUT,
+          'update',
+          { id: editingQueuedInputId, content },
+        );
+        if (activeEdit.current !== editingQueuedInputId) return;
+        if (!result.updated) {
+          leaveQueuedEdit('gone');
+          return;
+        }
+        activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
         setValue('');
         setQueuedInputRevision((current) => current + 1);
+        inputAreaRef.current?.focus();
+      } catch (error) {
+        if (activeEdit.current !== editingQueuedInputId) return;
+        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') {
+          leaveQueuedEdit('gone');
+        } else {
+          toast.error(t.waitingInputTray.editFailed);
+          inputAreaRef.current?.focus();
+        }
       }
-      inputAreaRef.current?.focus();
       return;
     }
     // 上传还没结束：提交先挂起，草稿原地不动；上传结束由 usePendingUploadSend 重放本函数。
@@ -1198,7 +1229,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       return;
     }
     return handleSubmit(undefined, opts);
-  }, [editingQueuedInputId, handleSubmit, isUploading, markUserDraftEdit, parkUploadSend, value]);
+  }, [editingQueuedInputId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1561,6 +1592,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           sessionId={currentSessionId}
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
+          onEditingGone={leaveQueuedEdit}
           onEdit={(input) => {
             markUserDraftEdit();
             const mode = composerEditModeState({ kind: 'queued-edit', queuedInputId: input.id });
@@ -1742,7 +1774,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* 运行权限模式 chip（高频，保留独立位置） */}
             <PermissionToggle disabled={disabled && !isProcessing} />
 
-            {/* 当前会话挂载的连接器 / MCP chip 放在「每次先问我」右侧；无挂载不占位 */}
+            {/* 当前会话挂载的连接器 / MCP chip 放在权限档右侧；无挂载不占位 */}
             <MountedConnectorIcons />
 
             {/* B+ 移除: AbilityMenu (Routing/Browser/Live Preview) — 挪到 Settings；

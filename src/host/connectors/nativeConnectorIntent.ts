@@ -12,6 +12,7 @@ import { MAILBOX_CONNECTOR_ID } from '../../shared/constants';
 import type { Message } from '../../shared/contract/message';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
+import { explicitNativeConnectorIntent } from '../../shared/nativeConnectorIntent';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
 import { getMailboxStore } from './mailbox/store';
@@ -19,20 +20,6 @@ import { getConnectorRegistry } from './registry';
 import { getConfigService } from '../services/core/configService';
 
 const logger = createLogger('ContextAssembly');
-
-// 意图正则守则（issue #322）：\b 对 . / - 等非单词字符也成立，"notes.md" 能穿过
-// \bnotes\b；裸词缺 \b 会被子串误命中（"express" 含 "press"）。误触的代价不止暴露
-// 无关工具——工具表突变会整体打掉 provider 前缀缓存（PR#321 审计附录实测归因）。
-// 所以：英文单词一律带 \b，高频语境词要求明确 app/动作搭配。
-const NATIVE_CONNECTOR_INTENT_RES: ReadonlyArray<readonly [string, RegExp]> = [
-  ['reminders', /提醒(?:事项|我)?|待办|\breminders?\b|\bto-?do\b|\bremind\s+me\b/i],
-  ['mail', /邮件|邮箱|草稿|收件箱|发件箱|信箱|\be-?mails?\b|\bmail\b|\bdraft\b|\binbox(?:es)?\b|\bmailbox(?:es)?\b/i],
-  ['calendar', /日程|日历|\bcalendar\b|\bschedule\s+(?:a|an|the)\s+(?:meeting|event)\b/i],
-];
-
-// Recurrence is only a loose scheduling exposure signal. Existing reminder reads
-// and edits must keep their connector tools; foreground cannot discover them later.
-const REMINDER_MANAGEMENT_INTENT_RE = /查看|查询|查找|列出|显示|修改|更改|调整|改到|改成|删除|取消|完成|推迟|提前|\b(?:show|list|view|read|find|search|get|update|edit|change|move|reschedule|delete|remove|cancel|complete|check)\b/i;
 
 export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
@@ -70,11 +57,7 @@ function isConnectorFollowup(text: string): boolean {
 }
 
 function explicitConnectorIntent(userText: string): string[] {
-  return NATIVE_CONNECTOR_INTENT_RES
-    .filter(([id, re]) => re.test(userText)
-      && !(id === 'reminders' && isScheduleTaskChatIntent(userText)
-        && !REMINDER_MANAGEMENT_INTENT_RE.test(userText)))
-    .map(([id]) => id);
+  return explicitNativeConnectorIntent(userText, isScheduleTaskChatIntent(userText));
 }
 
 function connectorIntent(input: NativeConnectorIntentInput): string[] {
