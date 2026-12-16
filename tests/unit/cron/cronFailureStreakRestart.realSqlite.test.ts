@@ -128,7 +128,7 @@ function executionStatuses(jobId: string): string[] {
 }
 
 function disableNoticeCount(): number {
-  return notificationService.notifyTaskComplete.mock.calls
+  return vi.mocked(notificationService.notifyTaskComplete).mock.calls
     .filter((call) => String(call[0]?.summary).includes('连续失败 5 次已自动停用')).length;
 }
 
