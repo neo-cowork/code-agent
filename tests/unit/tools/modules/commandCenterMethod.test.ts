@@ -102,7 +102,7 @@ describe('delegate_task 运行前先问：以用户原话为准，判断不了�
     messages.getMessages.mockResolvedValue([request]);
     userWantsApproval.mockResolvedValue(wanted);
     expect((await delegate(flagged)).kept).toBe(kept);
-    expect(userWantsApproval).toHaveBeenCalledWith([request], '运行 python3 整理.py', ctx.workingDir, ctx.sessionId, ctx.abortSignal);
+    expect(userWantsApproval).toHaveBeenCalledWith([request], '运行 python3 整理.py', { working: ctx.workingDir, project: scope.primaryRoot }, ctx.sessionId, ctx.abortSignal);
   });
 
   it('判断出错：沿用前台模型标的，用户原话照样交给后台', async () => {

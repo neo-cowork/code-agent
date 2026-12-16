@@ -5,21 +5,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { APPROVAL_REQUEST_JUDGE } from '../../../src/shared/constants/sessionCommandCenter';
 
-const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false }));
+const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false, session: {} as { memoryMode?: string; suppressedMemoryEntryIds?: string[] } | null }));
 const quickTask = vi.hoisted(() => vi.fn());
 const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
 // 和真函数一样：默认把读取失败当成没有，要求抛错时才抛
-const readPack = (options: { throwOnError?: boolean }, items: string[]) => {
-  if (!sources.broken) return packed(items);
+const readPack = (options: { throwOnError?: boolean; projectPath?: string; excludeEntryIds?: string[] }, items: string[]) => {
+  expect(options.projectPath).toBe(`${sources.root}/working`);
+  if (!sources.broken) return packed(items.filter((item) => !options.excludeEntryIds?.includes(item)));
   if (options.throwOnError) throw new Error('db broken');
   return null;
 };
 vi.mock('../../../src/host/model/quickModel', () => ({ quickTask }));
 vi.mock('../../../src/host/utils/seedMemoryInjector', () => ({
-  buildPackedManualPreferences: async (options: { throwOnError?: boolean }) => readPack(options, sources.preferences),
-  buildPackedUserDirectives: async (options: { throwOnError?: boolean }) => readPack(options, sources.directives),
+  buildPackedManualPreferences: async (options: Parameters<typeof readPack>[0]) => readPack(options, sources.preferences),
+  buildPackedUserDirectives: async (options: Parameters<typeof readPack>[0]) => readPack(options, sources.directives),
 }));
-vi.mock('../../../src/host/context/agentsDiscovery', () => ({ discoverAgentFilesCached: async () => ({ files: sources.files.map((content) => ({ content })) }) }));
+vi.mock('../../../src/host/context/agentsDiscovery', () => ({ discoverAgentFilesCached: async (dir: string) => ({ files: (dir === `${sources.root}/project` ? sources.files : []).map((content) => ({ content })) }) }));
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => ({ getSession: async () => sources.session }) }));
 vi.mock('../../../src/host/lightMemory/indexLoader', () => ({ loadMemoryIndexForSession: async () => sources.memoryIndex }));
 vi.mock('../../../src/host/prompts/projectSystemPrompt', () => ({
   loadProjectSystemPrompt: () => ({ custom: sources.systemPrompt && `${sources.systemPrompt}一`, append: sources.systemPrompt && `${sources.systemPrompt}二`, fullReplace: sources.systemPrompt && `${sources.systemPrompt}三` }),
@@ -32,12 +34,12 @@ let stop = new AbortController();
 let seq = 0;
 const say = (role: Message['role'], content: string, extra: Partial<Message> = {}): Message => ({ id: `m${seq += 1}`, role, content, timestamp: seq, ...extra });
 const request = () => say('user', '运行 python3 整理.py');
-const ask = (messages: Message[]) => userWantsApproval(messages, '运行整理脚本的任务说明', `${sources.root}/project`, 's1', stop.signal);
+const ask = (messages: Message[]) => userWantsApproval(messages, '运行整理脚本的任务说明', { working: `${sources.root}/working`, project: `${sources.root}/project` }, 's1', stop.signal);
 
 describe('userWantsApproval', () => {
   beforeEach(() => {
     stop = new AbortController();
-    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false });
+    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false, session: {} });
     for (const dir of ['user', 'project/config']) mkdirSync(path.join(sources.root, dir), { recursive: true });
     quickTask.mockReset().mockResolvedValue({ success: true, content: 'NOT_ASKED\n' });
   });
@@ -73,7 +75,23 @@ describe('userWantsApproval', () => {
     sources.broken = false;
     mkdirSync(path.join(sources.root, 'user/SOUL.md')); // 读目录会失败，且不是「文件不存在」
     await expect(ask([request()])).rejects.toThrow('EISDIR');
+    sources.session = null; // 不知道有没有关记忆
+    await expect(ask([request()])).rejects.toThrow('session memory settings unavailable');
     expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('本任务关了记忆：偏好、规则、记忆索引都不发给模型；单独排除的条目也不发', async () => {
+    Object.assign(sources, { preferences: ['偏好甲', '偏好辛'], directives: ['规则乙', '规则壬'], files: ['说明丙'], memoryIndex: '记忆己' });
+    sources.session = { memoryMode: 'off' };
+    await ask([request()]);
+    const off = quickTask.mock.calls[0][0];
+    for (const text of ['偏好', '规则', '记忆己']) expect(off).not.toContain(text);
+    expect(off).toContain('说明丙');
+    sources.session = { memoryMode: 'auto', suppressedMemoryEntryIds: ['偏好甲', '规则乙'] };
+    await ask([request()]);
+    const some = quickTask.mock.calls[1][0];
+    for (const text of ['偏好甲', '规则乙']) expect(some).not.toContain(text);
+    for (const text of ['偏好辛', '规则壬', '记忆己']) expect(some).toContain(text);
   });
 
   it('模型看得到整段对话和所有长期要求，看不到隐藏和已撤回的消息', async () => {

@@ -231,7 +231,7 @@ export async function executeDelegateTask(
         if (cleanedSource.trim()) originalRequest = cleanedSource;
       }
       // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
-      const wanted = source && await userWantsApproval(messages, prompt, ctx.workingDir, session, ctx.abortSignal);
+      const wanted = source && await userWantsApproval(messages, prompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal);
       if (wanted !== undefined && wanted !== confirmBeforeRun) {
         confirmBeforeRun = wanted;
         ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });

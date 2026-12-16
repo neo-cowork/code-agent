@@ -14,20 +14,27 @@ import { quickTask } from '../model/quickModel';
 import { loadProjectSystemPrompt } from '../prompts/projectSystemPrompt';
 import { isProjectConfigTrustedSync } from '../security/folderTrustService';
 import { createLogger } from '../services/infra/logger';
+import { getSessionManager } from '../services/infra/sessionManager';
 import { buildPackedManualPreferences, buildPackedUserDirectives } from '../utils/seedMemoryInjector';
 
 const logger = createLogger('UserApprovalRequest');
 
-/** 用户写在对话以外、前台模型也看得到的长期要求。偏好、规则和人格文件读取失败就抛错，不当成没有；其余沿用前台的读取函数，它读不到的前台也看不到。 */
-async function loadStandingRequests(projectPath: string, sessionId: string): Promise<string[]> {
-  const scope = { projectPath, sessionId, throwOnError: true };
+/** 任务的工作目录，和项目主目录（说明文件、提示词都在主目录里，会话可能开在项目的另一个文件夹）。 */
+export interface ApprovalRequestDirs { working: string; project: string }
+
+/** 用户写在对话以外、前台模型也看得到的长期要求。偏好、规则和人格文件读取失败就抛错，不当成没有；其余沿用前台的读取函数，它读不到的前台也看不到。本任务关了记忆就不读记忆类内容，单独排除的条目也不读。 */
+async function loadStandingRequests(dirs: ApprovalRequestDirs, sessionId: string): Promise<string[]> {
+  const session = await getSessionManager().getSession(sessionId);
+  if (!session) throw new Error('session memory settings unavailable');
+  const useMemory = session.memoryMode !== 'off';
+  const scope = { projectPath: dirs.working, sessionId, excludeEntryIds: session.suppressedMemoryEntryIds, throwOnError: true };
   const [preferences, directives, instructions, memoryIndex] = await Promise.all([
-    buildPackedManualPreferences(scope), buildPackedUserDirectives(scope), discoverAgentFilesCached(projectPath),
-    loadMemoryIndexForSession(sessionId),
+    useMemory ? buildPackedManualPreferences(scope) : null, useMemory ? buildPackedUserDirectives(scope) : null,
+    discoverAgentFilesCached(dirs.project), useMemory ? loadMemoryIndexForSession(sessionId) : null,
   ]);
-  const { custom, append, fullReplace } = loadProjectSystemPrompt(projectPath);
+  const { custom, append, fullReplace } = loadProjectSystemPrompt(dirs.project);
   const personaPaths = [path.join(getUserConfigDir(), 'SOUL.md')];
-  if (isProjectConfigTrustedSync(projectPath, 'project-profile')) personaPaths.push(path.join(getProjectConfigDir(projectPath), 'PROFILE.md'));
+  if (isProjectConfigTrustedSync(dirs.project, 'project-profile')) personaPaths.push(path.join(getProjectConfigDir(dirs.project), 'PROFILE.md'));
   const persona = await Promise.all(personaPaths.map((file) => readFile(file, 'utf-8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return '';
     throw error;
@@ -71,13 +78,13 @@ export function parseApprovalAnswer(content: string | undefined): boolean | unde
 }
 
 /** true = 要求过或拿不准，false = 没要求过，undefined = 判断不了（看不全、没配快模型、调用失败），由调用方沿用前台模型标的。 */
-export async function userWantsApproval(history: readonly Message[], task: string, projectPath: string, sessionId: string, abortSignal: AbortSignal): Promise<boolean | undefined> {
+export async function userWantsApproval(history: readonly Message[], task: string, dirs: ApprovalRequestDirs, sessionId: string, abortSignal: AbortSignal): Promise<boolean | undefined> {
   const visible = history.filter((message) => !message.isMeta && message.visibility !== 'rewound' && (message.role === 'user' || (message.role === 'assistant' && message.content.trim())));
   // 看不全就不判：没有用户原话、对话压缩过、带附件、回答过提问卡（答案不在消息正文里）。
   if (!visible.some((message) => message.role === 'user')
     || history.some((message) => message.compaction || message.attachments?.length
       || message.toolCalls?.some((call) => ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === call.name)))) return undefined;
-  const prompt = buildApprovalRequestPrompt(visible, await loadStandingRequests(projectPath, sessionId), task);
+  const prompt = buildApprovalRequestPrompt(visible, await loadStandingRequests(dirs, sessionId), task);
   if (prompt.length > APPROVAL_REQUEST_JUDGE.MAX_PROMPT_CHARS) return undefined;
   const answer = await quickTask(prompt, APPROVAL_REQUEST_JUDGE.MAX_TOKENS,
     AbortSignal.any([abortSignal, AbortSignal.timeout(APPROVAL_REQUEST_JUDGE.TIMEOUT_MS)]));
