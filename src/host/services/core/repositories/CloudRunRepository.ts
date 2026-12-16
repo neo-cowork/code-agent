@@ -235,7 +235,8 @@ export class CloudRunRepository {
        WHERE run_id = ? AND state = ?`,
     ).run(state, enqueuedSeq, now, existing.runId, existing.state);
     if (result.changes !== 1) throw new Error(`Cloud run ${existing.runId} reclaim did not apply`);
-    // Recorded usage stays with the run ID. The reclaiming turn must bind its own execution before inference.
+    // The restart killed that execution. Only a reclaim clears it (the set-once trigger allows NULL);
+    // recorded usage stays with the run ID and the reclaiming turn binds its own execution before inference.
     if (existing.executionRunId !== null) {
       this.db.prepare('UPDATE cloud_runs SET execution_run_id = NULL WHERE run_id = ?').run(existing.runId);
     }
