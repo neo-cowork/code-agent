@@ -12,6 +12,7 @@
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
 import { firstCronReasonSentence } from './cronMemoryOutcome';
+import { loadCronExecutionsByJob } from './cronPersistence';
 import { hasRecordedCronAction } from './cronEventDecisionLedger';
 import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
@@ -419,6 +420,11 @@ export function countTrailingCronFailures(history: readonly CronJobExecution[]):
     count++;
   }
   return count;
+}
+
+/** 停用判定的连败窗口读执行历史库：重启后内存尾部为空，SQLite 才是权威源。 */
+export function countPersistedTrailingCronFailures(jobId: string, limit = 100): number {
+  return countTrailingCronFailures(loadCronExecutionsByJob(jobId, limit));
 }
 
 /**
