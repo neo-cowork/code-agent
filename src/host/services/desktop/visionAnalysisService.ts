@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { approveScreenshot, type ScreenshotConsent } from './screenshotSend';
+import { approveScreenshot, resolveScreenshotRecipient, type ScreenshotConsent } from './screenshotSend';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -56,6 +56,7 @@ export type VisionAnalysisResult =
   | ({
     ok: false;
     analysis: null;
+    attemptedRecipient?: { provider: string; model: string; origin: string };
     reason: VisionAnalysisFailureReason;
     error: string;
     model: string;
@@ -253,6 +254,16 @@ function buildVisionBaseConfig(): ModelConfig {
 const MISSING_VISION_MODEL_MESSAGE =
   '复合视觉理解需要配置一个支持视觉的模型。请到设置→模型→视觉中选择后重试。OCR 不受影响，依然可通过 ocr_search 工具调用 macOS Vision Framework。';
 
+export function previewScreenshotRecipient() {
+  try {
+    const first = getSharedRouter().getVisionPreflightCandidates(buildVisionBaseConfig())[0];
+    const route = first && resolveScreenshotRecipient(first);
+    return route && { provider: route.provider, model: route.model, origin: route.endpoint.origin };
+  } catch {
+    return null;
+  }
+}
+
 export async function analyzeImageWithVisionDetailed(args: {
   imagePath: string;
   prompt: string;
@@ -327,6 +338,7 @@ export async function analyzeImageWithVisionDetailed(args: {
     let lastAborted = false;
     let lastFailureReason: VisionAnalysisFailureReason = 'exception';
     let lastModel = reportedModel;
+    let attemptedRecipient: ReturnType<typeof previewScreenshotRecipient> = null;
 
     // 逐个候选尝试，首个成功即返回；全失败则带可执行引导返回
     for (const cfg of candidates) {
@@ -337,6 +349,7 @@ export async function analyzeImageWithVisionDetailed(args: {
       if ((args.screenshot || args.source === 'screenshot') && !approval) {
         return {
           ok: false, analysis: null, reason: 'not_approved', model: cfg.model, retryable: false,
+          ...(attemptedRecipient ? { attemptedRecipient } : {}),
           error: 'Screenshot analysis was not authorized. Keep the capture local. Do not retry or send it through another tool.',
           ...prepared.dims,
         };
@@ -344,6 +357,7 @@ export async function analyzeImageWithVisionDetailed(args: {
       const timeoutController = new AbortController();
       const timeoutHandle = setTimeout(() => timeoutController.abort(), timeoutMs);
       try {
+        if (approval) attemptedRecipient = approval.recipient;
         const response = await Promise.race([
           approval
             ? approval.send(args.prompt, timeoutController.signal)
@@ -402,6 +416,7 @@ export async function analyzeImageWithVisionDetailed(args: {
       ok: false,
       analysis: null,
       reason: lastFailureReason,
+      ...(attemptedRecipient ? { attemptedRecipient } : {}),
       error: lastAborted
         ? `Vision analysis timed out after ${timeoutMs}ms（已尝试 ${candidates.length} 个视觉模型）`
         : `Vision analysis failed: ${lastErr}。已尝试 ${candidates.length} 个已配置的视觉模型均失败。${MISSING_VISION_MODEL_MESSAGE}`,

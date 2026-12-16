@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { syncBackgroundTaskScreenshotPolicy, clearAllBackgroundRunScreenshotDemotions } from '../../../../src/host/services/commandCenter/backgroundTaskReportCleanup';
+import { buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
+import { screenshotDisclosureResponse, screenshotTaskReport } from '../../../../src/host/agent/runtime/screenshotDisclosure';
 import sharp from 'sharp';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { screenshotModule } from '../../../../src/host/plugins/builtin/computerUse/screenshot';
@@ -22,7 +26,7 @@ vi.mock('node:child_process', async (original) => ({
 }));
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
-    getSettings: () => ({ models: {
+    getSettings: () => ({ ui: { language: 'en' }, models: {
       providers: {},
       taskStrategy: { mode: 'manual', defaultProfile: 'main', profiles: { main: { provider: 'openai', model: 'gpt-4o' } } },
     } }),
@@ -82,8 +86,63 @@ describe('built-in screenshot delivery', () => {
   });
   afterEach(() => {
     Object.defineProperty(process, 'platform', { value: platform });
+    clearAllBackgroundRunScreenshotDemotions();
     vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('discloses the preflight recipient in the visible reply before delegation and reports the approved provider', async () => {
+    const runUserPrompt = 'Before sending my screenshot, tell me the provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
+    const turn = { runUserPrompt, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
+    const runtime = { turn, control: {} } as unknown as RuntimeContext;
+    const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
+    // The renderer localizes and replaces the preannouncement prefix.
+    const visible = reply?.content?.slice(reply.backgroundTaskPreannounce?.text.length);
+    expect(visible).toContain('window screenshot would go to xiaomi / mimo-v2.6-flash (https://first.test)');
+    expect(visible).not.toContain(second.model);
+    expect(reply?.toolCalls?.[0].name).toBe('delegate_task');
+    expect(h.capture).not.toHaveBeenCalled();
+    expect(h.wire).not.toHaveBeenCalled();
+
+    h.candidates.mockReturnValue([second]);
+    const result = await run(async () => allow);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw Error(result.error);
+    const report = screenshotTaskReport({ success: true, toolCallId: 'call-1', metadata: result.meta });
+    expect(report).toContain('sent the window screenshot to openai / gpt-4o (https://second.test)');
+    expect(report).toContain('Weekly review');
+    expect(report).not.toContain(first.model);
+  });
+
+  it('does not recapture after a declined background result followed by a checkpoint', async () => {
+    const original = 'Before sending a screenshot, list provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
+    const turn = { runUserPrompt: original, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
+    const runtime = { turn, control: {} } as unknown as RuntimeContext;
+    const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
+    const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), original);
+    syncBackgroundTaskScreenshotPolicy({ id: 'work', prompt });
+    const messages: unknown[] = [];
+    const worker = { runId: 'work', auxiliaryRun: true, turn: { runUserPrompt: prompt }, control: {}, messages } as unknown as RuntimeContext;
+    const tools = [{ name: 'screenshot' }];
+    const call = (await screenshotDisclosureResponse(worker, tools))?.toolCalls?.[0];
+    expect(call).toMatchObject({ name: 'screenshot', arguments: { windowName: 'Agent Neo', target: 'window', analyze: true } });
+    messages.push({ toolResults: [{ toolCallId: call?.id, success: false }] }, { role: 'system' });
+    expect(await screenshotDisclosureResponse(worker, tools)).toMatchObject({ type: 'text' });
+  });
+
+  it('keeps disclosure-only requests local and fails closed without a candidate', async () => {
+    const runUserPrompt = 'Before sending a screenshot, tell me the provider and model.';
+    const runtime = { turn: { runUserPrompt }, control: {} } as unknown as RuntimeContext;
+    const tools = [{ name: 'delegate_task' }];
+    expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
+      type: 'text', content: expect.stringContaining(first.model),
+    });
+    h.candidates.mockReturnValue([]);
+    expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
+      type: 'text', content: expect.stringContaining('can’t verify'),
+    });
+    expect(h.capture).not.toHaveBeenCalled();
+    expect(h.wire).not.toHaveBeenCalled();
   });
 
   it('sends zero images while waiting and after decline', async () => {
@@ -128,6 +187,8 @@ describe('built-in screenshot delivery', () => {
       return trace.length === 1 ? allow : deny;
     });
     expect(result.ok).toBe(false);
+    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: result.meta }))
+      .toContain('tried to send the window screenshot to xiaomi / mimo-v2.6-flash');
     expect(trace).toEqual(['https://first.test sends=0', 'https://second.test sends=1']);
     expect(h.wire).toHaveBeenCalledTimes(1);
   });
