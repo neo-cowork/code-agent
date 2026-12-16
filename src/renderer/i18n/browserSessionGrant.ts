@@ -11,8 +11,6 @@ export const browserSessionGrantZh = {
   formSubmitCrossOrigin: '这次点击会向 {site} 跨站提交表单（{method}）。提交操作仅本次允许，下次仍会询问。',
   formSubmitUnknownSite: '这次点击可能会提交表单，但无法确认目标网站。允许仅对当前操作生效，下次仍会询问。',
   unresolved: '无法确认当前网站。这次允许仅对当前操作生效，下次仍会询问。',
-  session: '本次对话允许',
-  sessionDesc: '仅允许在这个网站进行同类操作；其他网站仍会询问。',
 };
 export const browserSessionGrantEn: typeof browserSessionGrantZh = {
   title: 'Website action',
@@ -27,6 +25,4 @@ export const browserSessionGrantEn: typeof browserSessionGrantZh = {
   formSubmitCrossOrigin: 'This click will submit a cross-origin form ({method}) to {site}. Allowing applies to this action only; Neo will ask again next time.',
   formSubmitUnknownSite: 'This click may submit a form, but the destination site could not be confirmed. Allowing applies to this action only; Neo will ask again next time.',
   unresolved: 'The current site could not be confirmed. Allowing applies to this action only; Neo will ask again next time.',
-  session: 'Allow for this session',
-  sessionDesc: 'Allow this kind of action on this site only; other sites still ask.',
 };
