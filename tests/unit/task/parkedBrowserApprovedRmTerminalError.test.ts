@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
@@ -134,6 +135,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
 
   afterEach(async () => {
     getKeptBrowserRegistry().markClosed(sessionId, serviceKey);
+    setDbAvailable(false);
     registry.clear();
     background.moveToForeground(sessionId);
     vi.restoreAllMocks();
@@ -142,6 +144,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
   });
 
   async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' = 'resolve') {
+    setDbAvailable(true);
     const backgrounded = Promise.withResolvers<void>();
     let capturedRunId: string | undefined;
     vi.mocked(createRunToolExecutor).mockImplementation((runContext) => {
@@ -176,6 +179,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
       pendingLocalToolCalls: new Map(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       tryGetSessionManager: async () => sessions,
+      tryGetCLISessionManager: async () => sessions,
       getSupabaseForSession: async () => null,
       getDurableRunRollout: () => ({
         policy: { mode: 'legacy', configuredValue: null, valid: true, durableActivation: false, durableReadPreference: false },
