@@ -151,6 +151,7 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
           if (!snapshot?.success || (snapshot.source !== 'cache' && snapshot.source !== 'live')) {
             return;
           }
+          const snapshotSource = snapshot.source;
           set((state) => {
             const latest = state.entries[target.provider];
             if (
@@ -167,7 +168,7 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
                 [target.provider]: {
                   ...latest,
                   models: snapshot.models,
-                  source: snapshot.source ?? 'cache',
+                  source: snapshotSource,
                   stale,
                   pendingRecheck,
                   confirmed: !stale && !pendingRecheck,
@@ -297,6 +298,7 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
     }
 
     if (result?.success && (result.source === 'live' || result.source === 'cache')) {
+      const resultSource = result.source;
       const stale = Boolean(result.stale);
       const pendingRecheck = Boolean(result.pendingRecheck);
       set((state) => {
@@ -310,7 +312,7 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
             [target.provider]: {
               ...latest,
               models: result.models,
-              source: result.source ?? 'live',
+              source: resultSource,
               stale,
               pendingRecheck,
               confirmed: !stale && !pendingRecheck,
