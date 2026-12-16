@@ -2,7 +2,7 @@
 // Telegram Channel - Telegram Bot 通道实现 (Long Polling + 代理支持)
 // ============================================================================
 
-import { Bot, type BotConfig, type Context } from 'grammy';
+import { Bot, GrammyError, type BotConfig, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type {
   RequestInfo as NodeFetchRequestInfo,
@@ -24,6 +24,7 @@ import type {
 } from '../../../shared/contract/channel';
 import { createLogger } from '../../services/infra/logger';
 import { BoundedDedupeSet } from '../inboundDedupe';
+import { reportTarget } from './reportTarget';
 import { checkOutboundTarget } from '../outboundAllowlist';
 import { checkInboundAccess } from '../inboundAccess';
 import { isTelegramBotMentioned, type TelegramBotIdentity } from './telegramMentions';
@@ -271,6 +272,31 @@ export class TelegramChannel extends BaseChannelPlugin {
     this.lastEditTime.clear();
     for (const timer of this.typingTimers.values()) clearInterval(timer);
     this.typingTimers.clear();
+  }
+
+  // A report part has its own durable claim. Never retry a lost HTTP response as Markdown.
+  matchesReportTarget(chat: string, target: string): boolean {
+    const config = this.telegramConfig;
+    const botId = this.botIdentity().id;
+    return !!config && !!botId && this.status === 'connected'
+      && config.botToken.startsWith(String(botId) + ':') && reportTarget(this.accountId, config, chat) === target;
+  }
+
+  async sendReportPart(chat: string, target: string, text: string) {
+    if (!this.bot || !this.matchesReportTarget(chat, target)) return { state: 'pending' } as const;
+    try {
+      const sent = await this.bot.api.sendMessage(chat, text, { link_preview_options: { is_disabled: true } });
+      if (sent.chat.type !== 'private' || String(sent.chat.id) !== chat || !sent.message_id) {
+        return { state: 'ambiguous' } as const;
+      }
+      return { state: 'sent', messageId: sent.message_id } as const;
+    } catch (error) {
+      if (error instanceof GrammyError) {
+        if (error.error_code === 429) return { state: 'pending', retry: error.parameters.retry_after } as const;
+        if (error.error_code < 500) return { state: 'failed' } as const;
+      }
+      return { state: 'ambiguous' } as const;
+    }
   }
 
   async sendMessage(options: SendMessageOptions): Promise<SendMessageResult> {

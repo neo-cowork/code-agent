@@ -25,6 +25,7 @@ import {
   topicExcludeHits,
 } from './wakeRationale';
 import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
+import { beginReportRouting, settleReport } from './roleReportRouting';
 import { withRoleWakeAutomation } from './roleWakeAutomation';
 import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
@@ -360,6 +361,7 @@ export async function wakeRole(
     },
   });
 
+  const finishRouting = beginReportRouting(session.id);
   return withRoleWakeAutomation({
     sessionId: session.id, roleId, trigger, sourceSessionId: options?.sourceSessionId,
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, handoffPrompt: options?.handoffPrompt,
@@ -478,6 +480,10 @@ export async function wakeRole(
     });
     if (committedDecision !== decision) summary = '';
     decision = committedDecision;
+    const last = sessionWithMessages?.messages?.at(-1);
+    if (last?.role === 'assistant' && !last.toolCalls?.length && last.content === finalOutput) {
+      settleReport(roleId, session.id, decision, finalOutput, wakeText);
+    }
 
     // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----
     if (decision === 'silence') {
@@ -563,7 +569,7 @@ export async function wakeRole(
         rationaleMissing: parsedRationale.missing,
       } : {}),
     };
-  });
+  }).finally(finishRouting);
 }
 
 // event 入口：长任务跑完触发（设计 §2.2）

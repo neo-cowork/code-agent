@@ -72,6 +72,7 @@ import { CompanionGateway } from '../host/services/companion/CompanionGateway';
 import { companionApnsOutboxTransport } from '../host/services/companion/companionApnsProvider';
 import { CompanionPushOutbox, loadPushWrapKeySync } from '../host/services/companion/CompanionPushOutbox';
 import { desktopPresence } from '../host/services/companion/desktopPresence';
+import { routeCompletion } from '../host/services/roleAssets/roleReportRouting';
 import { projectCompanionEvent } from '../host/services/companion/projectCompanionEvent';
 import { CompanionApprovalService } from '../host/services/companion/CompanionApprovalService';
 import { CompanionQuestionService } from '../host/services/companion/CompanionQuestionService';
@@ -434,7 +435,11 @@ export function createApp(deps: CreateAppDeps): express.Express {
           if (command.action === 'plan.respond') return services.plans?.respond(command) ?? { kind: 'rejected', reason: 'unsupported_action' };
           return { kind: 'rejected', reason: 'unsupported_action' };
         },
-        onPublish: event => { services.push?.enqueue(event); void services.push?.flush(); },
+        onPublish: event => {
+          const send = () => { services.push?.enqueue(event); void services.push?.flush(); };
+          if (event.kind === 'agent_complete' && event.sessionId) routeCompletion(event.sessionId, send);
+          else send();
+        },
         onRevoke: deviceId => { services.push?.forgetDevice(deviceId); services.relay?.revoke(deviceId); companionRelayAccount?.revoke(deviceId); },
         // 结算链留痕（N-MOBILE-SEND-RESULT-LOST）：submit 结论/settle 迁移/publish/启动回收。
         logger,
