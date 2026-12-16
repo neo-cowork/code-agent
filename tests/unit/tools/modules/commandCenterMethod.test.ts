@@ -99,7 +99,7 @@ describe('delegate_task confirm_before_run：模型自己加的不算，用户�
     messages.getMessages.mockResolvedValue([request]);
     userMayWantApproval.mockResolvedValue(wanted);
     expect((await delegate()).kept).toBe(wanted);
-    expect(userMayWantApproval).toHaveBeenCalledWith([request], ctx.workingDir, ctx.sessionId);
+    expect(userMayWantApproval).toHaveBeenCalledWith([request], ctx.workingDir, ctx.sessionId, ctx.abortSignal);
   });
 
   it('判断出错：保留先问，用户原话照样交给后台', async () => {
@@ -117,6 +117,17 @@ describe('delegate_task confirm_before_run：模型自己加的不算，用户�
     resetSessionCommandCenterForTest();
     messages.getMessages.mockResolvedValue([{ ...request, id: 'earlier' }]);
     expect((await delegate()).kept).toBe(true);
+  });
+
+  it('判断期间用户点了停止：不再建任务', async () => {
+    messages.getMessages.mockResolvedValue([request]);
+    const stop = new AbortController();
+    userMayWantApproval.mockImplementation(async () => { stop.abort(); return true; });
+    const receipt = await executeDelegateTask({
+      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', confirm_before_run: true,
+    }, { ...ctx, abortSignal: stop.signal }, async () => ({ allow: true }));
+    expect(receipt).toMatchObject({ ok: false, code: 'ABORTED' });
+    expect(getSessionCommandCenter().list(ctx.sessionId)).toEqual([]);
   });
 
   it('模型没加参数时不多调一次模型', async () => {

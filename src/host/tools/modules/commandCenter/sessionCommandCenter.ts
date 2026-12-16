@@ -231,7 +231,7 @@ export async function executeDelegateTask(
         if (cleanedSource.trim()) originalRequest = cleanedSource;
       }
       // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
-      if (confirmBeforeRun && source && !(await userMayWantApproval(messages, ctx.workingDir, session))) {
+      if (confirmBeforeRun && source && !(await userMayWantApproval(messages, ctx.workingDir, session, ctx.abortSignal))) {
         confirmBeforeRun = false;
         ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
       }
@@ -250,6 +250,8 @@ export async function executeDelegateTask(
       ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
     }
   }
+  // 上面的判断要等几秒，期间用户可能点了停止；任务还没登记，停止取消不到它，所以这里不能再建。
+  if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
   // 模型说「用户要排队」不算数：本轮发起话得是用户照未答回执回的一句「排队」，且对得上同一件任务。
   // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
   let queueWhenFull = options.handoffQueueWhenFull === true;

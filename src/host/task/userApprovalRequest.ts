@@ -9,19 +9,23 @@ import { ASK_USER_QUESTION_TOOL_NAMES } from '../../shared/constants/tools';
 import { APPROVAL_REQUEST_JUDGE } from '../../shared/constants/sessionCommandCenter';
 import { getProjectConfigDir, getUserConfigDir } from '../config/configPaths';
 import { discoverAgentFilesCached } from '../context/agentsDiscovery';
+import { loadMemoryIndexForSession } from '../lightMemory/indexLoader';
 import { quickTask } from '../model/quickModel';
+import { loadProjectSystemPrompt } from '../prompts/projectSystemPrompt';
 import { isProjectConfigTrustedSync } from '../security/folderTrustService';
 import { createLogger } from '../services/infra/logger';
 import { buildPackedManualPreferences, buildPackedUserDirectives } from '../utils/seedMemoryInjector';
 
 const logger = createLogger('UserApprovalRequest');
 
-/** 用户写在对话以外、前台模型也看得到的长期要求。来源和前台上下文一致；读取失败就抛错，不当成没有。 */
+/** 用户写在对话以外、前台模型也看得到的长期要求。偏好、规则和人格文件读取失败就抛错，不当成没有；其余沿用前台的读取函数，它读不到的前台也看不到。 */
 async function loadStandingRequests(projectPath: string, sessionId: string): Promise<string[]> {
   const scope = { projectPath, sessionId, throwOnError: true };
-  const [preferences, directives, instructions] = await Promise.all([
+  const [preferences, directives, instructions, memoryIndex] = await Promise.all([
     buildPackedManualPreferences(scope), buildPackedUserDirectives(scope), discoverAgentFilesCached(projectPath),
+    loadMemoryIndexForSession(sessionId),
   ]);
+  const { custom, append, fullReplace } = loadProjectSystemPrompt(projectPath);
   const personaPaths = [path.join(getUserConfigDir(), 'SOUL.md')];
   if (isProjectConfigTrustedSync(projectPath, 'project-profile')) personaPaths.push(path.join(getProjectConfigDir(projectPath), 'PROFILE.md'));
   const persona = await Promise.all(personaPaths.map((file) => readFile(file, 'utf-8').catch((error: NodeJS.ErrnoException) => {
@@ -31,7 +35,7 @@ async function loadStandingRequests(projectPath: string, sessionId: string): Pro
   return [
     ...[preferences, directives].flatMap((pack) => pack?.packed.items.map((item) => item.content) ?? []),
     ...instructions.files.map((file) => file.content),
-    ...persona.filter(Boolean),
+    ...[memoryIndex, custom, append, fullReplace, ...persona].flatMap((text) => text || []),
   ];
 }
 
@@ -57,7 +61,7 @@ export function buildApprovalRequestPrompt(messages: readonly Message[], standin
 }
 
 /** false = 明确没提过；其余（提过、拿不准、看不全、判断失败）都返回 true。 */
-export async function userMayWantApproval(history: readonly Message[], projectPath: string, sessionId: string): Promise<boolean> {
+export async function userMayWantApproval(history: readonly Message[], projectPath: string, sessionId: string, abortSignal: AbortSignal): Promise<boolean> {
   const visible = history.filter((message) => !message.isMeta && message.visibility !== 'rewound' && (message.role === 'user' || (message.role === 'assistant' && message.content.trim())));
   // 看不全就不判：没有用户原话、对话压缩过、带附件、回答过提问卡（答案不在消息正文里）。
   if (!visible.some((message) => message.role === 'user')
@@ -65,7 +69,8 @@ export async function userMayWantApproval(history: readonly Message[], projectPa
       || message.toolCalls?.some((call) => ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === call.name)))) return true;
   const prompt = buildApprovalRequestPrompt(visible, await loadStandingRequests(projectPath, sessionId));
   if (prompt.length > APPROVAL_REQUEST_JUDGE.MAX_PROMPT_CHARS) return true;
-  const answer = await quickTask(prompt, APPROVAL_REQUEST_JUDGE.MAX_TOKENS, AbortSignal.timeout(APPROVAL_REQUEST_JUDGE.TIMEOUT_MS));
+  const answer = await quickTask(prompt, APPROVAL_REQUEST_JUDGE.MAX_TOKENS,
+    AbortSignal.any([abortSignal, AbortSignal.timeout(APPROVAL_REQUEST_JUDGE.TIMEOUT_MS)]));
   if (!answer.success) logger.warn('approval request judge failed; keeping confirmation', { sessionId, reason: answer.failureReason });
   return !(answer.success && answer.content?.trim() === 'NOT_ASKED');
 }

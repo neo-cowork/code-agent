@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { APPROVAL_REQUEST_JUDGE } from '../../../src/shared/constants/sessionCommandCenter';
 
-const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], root: '', trusted: true, broken: false }));
+const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false }));
 const quickTask = vi.hoisted(() => vi.fn());
 const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
 // 和真函数一样：默认把读取失败当成没有，要求抛错时才抛
@@ -20,18 +20,24 @@ vi.mock('../../../src/host/utils/seedMemoryInjector', () => ({
   buildPackedUserDirectives: async (options: { throwOnError?: boolean }) => readPack(options, sources.directives),
 }));
 vi.mock('../../../src/host/context/agentsDiscovery', () => ({ discoverAgentFilesCached: async () => ({ files: sources.files.map((content) => ({ content })) }) }));
+vi.mock('../../../src/host/lightMemory/indexLoader', () => ({ loadMemoryIndexForSession: async () => sources.memoryIndex }));
+vi.mock('../../../src/host/prompts/projectSystemPrompt', () => ({
+  loadProjectSystemPrompt: () => ({ custom: sources.systemPrompt && `${sources.systemPrompt}一`, append: sources.systemPrompt && `${sources.systemPrompt}二`, fullReplace: sources.systemPrompt && `${sources.systemPrompt}三` }),
+}));
 vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => `${sources.root}/user`, getProjectConfigDir: (dir: string) => `${dir}/config` }));
 vi.mock('../../../src/host/security/folderTrustService', () => ({ isProjectConfigTrustedSync: () => sources.trusted }));
 import { userMayWantApproval } from '../../../src/host/task/userApprovalRequest';
 
+let stop = new AbortController();
 let seq = 0;
 const say = (role: Message['role'], content: string, extra: Partial<Message> = {}): Message => ({ id: `m${seq += 1}`, role, content, timestamp: seq, ...extra });
 const request = () => say('user', '运行 python3 整理.py');
-const ask = (messages: Message[]) => userMayWantApproval(messages, `${sources.root}/project`, 's1');
+const ask = (messages: Message[]) => userMayWantApproval(messages, `${sources.root}/project`, 's1', stop.signal);
 
 describe('userMayWantApproval', () => {
   beforeEach(() => {
-    Object.assign(sources, { preferences: [], directives: [], files: [], root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false });
+    stop = new AbortController();
+    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false });
     for (const dir of ['user', 'project/config']) mkdirSync(path.join(sources.root, dir), { recursive: true });
     quickTask.mockReset().mockResolvedValue({ success: true, content: 'NOT_ASKED\n' });
   });
@@ -69,15 +75,17 @@ describe('userMayWantApproval', () => {
   });
 
   it('模型看得到整段对话和所有长期要求，看不到隐藏和已撤回的消息', async () => {
-    Object.assign(sources, { preferences: ['偏好甲'], directives: ['规则乙'], files: ['说明丙'] });
+    Object.assign(sources, { preferences: ['偏好甲'], directives: ['规则乙'], files: ['说明丙'], memoryIndex: '记忆己', systemPrompt: '提示庚' });
     writeFileSync(path.join(sources.root, 'user/SOUL.md'), '人格丁');
     writeFileSync(path.join(sources.root, 'project/config/PROFILE.md'), '档案戊');
     await ask([say('user', '早先的话'), say('assistant', '要先让你批准吗？'), say('user', '好'), say('user', '隐藏内容', { isMeta: true }), say('user', '撤回内容', { visibility: 'rewound' })]);
     const [prompt, , signal] = quickTask.mock.calls[0];
-    for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '早先的话', '要先让你批准吗？', '"user":"好"']) expect(prompt).toContain(text);
+    for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '记忆己', '提示庚一', '提示庚二', '提示庚三', '早先的话', '要先让你批准吗？', '"user":"好"']) expect(prompt).toContain(text);
     expect(prompt).not.toContain('隐藏内容');
     expect(prompt).not.toContain('撤回内容');
-    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal.aborted).toBe(false);
+    stop.abort(); // 用户点停止，正在进行的判断跟着停
+    expect(signal.aborted).toBe(true);
     sources.trusted = false;
     await ask([request()]);
     expect(quickTask.mock.calls[1][0]).not.toContain('档案戊');
