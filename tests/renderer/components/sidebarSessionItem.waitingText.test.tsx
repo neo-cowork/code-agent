@@ -83,7 +83,7 @@ describe('SidebarSessionItem visible waiting text', () => {
       rerender(<SidebarSessionItem {...rowProps(sources)} overlapTarget="activity" />);
       expect(screen.getByTestId('sidebar-session-waiting-session').title).toContain(short);
       rerender(<SidebarSessionItem {...rowProps(sources)} />);
-      expect(screen.getByLabelText(short)).toBeTruthy();
+      expect(screen.getByTitle(short)).toBeTruthy();
       return screen.getByTestId('sidebar-session-waiting-text').textContent;
     };
     check({ permissionState: {

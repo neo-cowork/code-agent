@@ -211,7 +211,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     : s.waitingInput;
   const shortReason = !takeover && waitingDetail && waitingDetail.kind !== 'other'
     ? s.waitingShort[waitingDetail.kind] : undefined;
-  const localizedStatusLabel = shortReason ?? (status.kind === 'error' ? t.common.error : status.label);
+  const localizedStatusLabel = status.kind === 'error' ? t.common.error : status.label;
   const importSourceLabel = session.origin?.kind === 'import'
     ? session.engine?.kind === 'claude_code'
       ? s.importedFromClaudeCode
@@ -424,7 +424,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
               ) : isRunning ? (
                 <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
               ) : attentionDotClass ? (
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} title={shortReason} aria-label={localizedStatusLabel} />
               ) : isUnread && !multiSelectMode ? (
                 <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
               ) : forkParentSessionId && !multiSelectMode ? (
