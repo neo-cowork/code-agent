@@ -111,6 +111,8 @@ export interface RuntimeContext {
   readonly goalTracker: GoalTracker;
   /** /goal 自治循环控制器；仅 goal 模式下存在（opt-in），普通 run 为 undefined */
   readonly goalMode?: GoalModeController;
+  /** Text preceding the cancellation marker on an explicit user-stop resume. */
+  readonly stoppedListPrefix?: string;
   /** Snapshot used to seed the resumed loop's turn and token budgets. */
   readonly goalRecoverySnapshot?: GoalRecoverySnapshot;
   /** Live goal wall-clock accounting callback, installed for the active loop. */

@@ -18,6 +18,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({
+    language: 'zh',
     t: {
       generativeUI: {
         clickToSelect: '点击选择',
