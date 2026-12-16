@@ -71,7 +71,7 @@ export function RetiredModelInlineNotice({
     <div
       role="status"
       data-testid="model-retired-notice"
-      className="mr-2 inline-flex min-w-0 max-w-[440px] items-center gap-1.5 rounded border border-badge-warning/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-badge-warning"
+      className="mr-2 inline-flex min-w-0 max-w-[440px] items-center gap-1.5 whitespace-nowrap rounded border border-badge-warning/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-badge-warning"
     >
       <span className="truncate">
         {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}
@@ -132,7 +132,7 @@ export function NativeModelPickerList({
         <div
           role="status"
           data-testid="model-retired-banner"
-          className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
+          className="mx-2 mb-1.5 flex items-center justify-between gap-2 whitespace-nowrap rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
         >
           <span className="min-w-0 truncate">
             {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}
@@ -222,14 +222,14 @@ export function NativeModelPickerList({
                       </span>
                       {isAgenticVerifiedModel(opt.model) ? (
                         <span
-                          className="inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded bg-emerald-500/15 text-badge-success"
+                          className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] px-1 py-0.5 rounded bg-emerald-500/15 text-badge-success"
                           title={modelText.verifiedBadgeTitle}
                         >
                           <BadgeCheck className="h-3 w-3" />
                         </span>
                       ) : (
                         <span
-                          className="inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded bg-amber-500/10 text-badge-warning/90"
+                          className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] px-1 py-0.5 rounded bg-amber-500/10 text-badge-warning/90"
                           title={modelText.unverifiedHint}
                         >
                           {modelText.unverifiedShort}
@@ -241,7 +241,7 @@ export function NativeModelPickerList({
                         return (
                           <span
                             key={cap}
-                            className={`inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded ${cfg.color}`}
+                            className={`inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] px-1 py-0.5 rounded ${cfg.color}`}
                             title={panelText.capabilities[cap as keyof typeof panelText.capabilities] ?? cap}
                           >
                             {cfg.icon}
