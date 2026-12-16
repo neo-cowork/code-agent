@@ -20,6 +20,7 @@ import { handleGetConfigScope } from './workspaceConfigScope';
 import { handleExportBundle, handleInspectArchive, handleInspectPresentation, handlePreviewPresentation, type WorkspaceExportBundlePayload } from './workspaceArchive.ipc';
 import { classifyPreviewFile, previewHeic, previewLegacyOffice, readTextPreview } from './workspacePreviewFormats';
 import { getPublishState, listPublishedVersions, publishVersion } from '../tools/modules/document/publishedVersions';
+import { artifactActions } from '../cron/artifactActions';
 import { resolveArtifactStandingRefresh } from '../cron/artifactStandingRefresh';
 import { getShareLink, pushLatestToShareLink } from '../tools/modules/document/shareLink';
 import { handleWorkspaceShareLinkAction } from './workspaceShareLink.ipc';
@@ -852,7 +853,11 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
   getPublishInfo: async (_ctx, payload) => {
     const { filePath } = payload as { filePath: string };
     const standingRefresh = await resolveArtifactStandingRefresh(filePath);
+    const actions = (payload as { includeActions?: boolean }).includeActions === true
+      ? await artifactActions((await import('../cron/cronService')).getCronService(), filePath)
+      : undefined;
     return {
+      ...(actions && { artifactActions: actions }),
       publishState: getPublishState(filePath),
       publishedVersions: listPublishedVersions(filePath),
       ...(standingRefresh ? { standingRefresh } : {}),
