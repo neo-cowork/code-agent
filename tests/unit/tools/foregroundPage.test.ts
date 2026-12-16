@@ -1,3 +1,4 @@
+import { HTTP_MAX_RESPONSE_SIZE } from '../../../src/shared/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
@@ -94,6 +95,34 @@ describe('foreground page host dispatch', () => {
     expect((await dispatch(url)).success).toBe(false);
     expect(outbound).toHaveBeenCalledTimes(1);
     expect(outbound).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it.each(['application/pdf', 'application/zip', 'image/png', 'application/octet-stream', ''])(
+    'cancels non-page bodies without returning their contents (%s)', async (type) => {
+      const cancel = vi.fn();
+      const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1])); controller.close(); }, cancel });
+      outbound.mockResolvedValue(new Response(body, { headers: { 'content-type': type } }));
+      expect(await dispatch(url)).toMatchObject({
+        success: false, error: 'I could not read this page. Would you like me to open it in the background?',
+      });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(outbound).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('stops oversized streamed text even with a misleading length', async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('<title>Partial</title>'));
+        controller.enqueue(new Uint8Array(HTTP_MAX_RESPONSE_SIZE));
+        controller.close();
+      },
+    });
+    outbound.mockResolvedValue(new Response(body, { headers: { 'content-type': 'Text/HTML', 'content-length': '1' } }));
+    const result = await dispatch(url);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('open it in the background?');
+    expect(result.output ?? '').not.toContain('Partial');
   });
 
   it.each([[503, 'I could not read this page.'], [401, 'This page requires sign-in.']] as const)(

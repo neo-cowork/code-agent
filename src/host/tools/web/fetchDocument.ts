@@ -175,7 +175,10 @@ export async function fetchDocument(url: string): Promise<FetchDocumentResult> {
 }
 
 // Separate entry point: no read or write of shared cache and no external scraper.
-export async function fetchNativeDocument(url: string): Promise<FetchDocumentResult> {
+export async function fetchNativeDocument(
+  url: string,
+  readContent: (response: Response) => Promise<string> = response => response.text(),
+): Promise<FetchDocumentResult> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= WEB_FETCH.MAX_RETRIES; attempt++) {
@@ -224,7 +227,7 @@ export async function fetchNativeDocument(url: string): Promise<FetchDocumentRes
       }
 
       const contentType = response.headers.get('content-type') || '';
-      const content = await response.text();
+      const content = await readContent(response);
       // manual 模式下 response.url 不可靠——最终 URL 由跳转链自己跟踪
       const finalUrl = currentUrl;
 
