@@ -554,6 +554,28 @@ describe('recordCronAutomationExecution', () => {
     expect(arg.configPatch).toEqual({ pendingReview: { resultSessionId: 'result-sess', at: 1234 } });
   });
 
+  it.each([
+    ['今日必办：签合同', '可以稍后：午餐', '仅供参考：周报'],
+    ['Must do today: 签合同', 'Can wait: 午餐', 'FYI: 周报'],
+  ])('preserves separate items and source notes for %s', async (today, later, info) => {
+    const summary = ['urgency: must_today', later, today, info, '未读取：日历'].join('\n');
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'triage' } }),
+      exec({ status: 'completed', sessionId: 'result-sess', result: {
+        urgency: 'must_today', digest: { summary, artifacts: [] },
+      } }),
+      identityRuntime,
+    );
+    expect(service.recordEvent.mock.calls[0][0].configPatch.pendingReview.digest.triage).toEqual({
+      items: [
+        { urgency: 'can_wait', text: '午餐' },
+        { urgency: 'must_today', text: '签合同' },
+        { urgency: 'fyi', text: '周报' },
+      ],
+      notes: '未读取：日历',
+    });
+  });
+
   it('retains a review body when the display preview ends at the urgency header', async () => {
     await recordCronAutomationExecution(
       def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
