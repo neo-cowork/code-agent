@@ -10,10 +10,11 @@ vi.mock('../../../src/renderer/api/transport', () => ({
 
 import { resolveFileUrl, resolveScreenshotUrl } from '../../../src/renderer/utils/resolveFileUrl';
 
-function stubWindow(protocol: string, token?: string) {
+function stubWindow(protocol: string, token?: string, dataDir?: string | null) {
   vi.stubGlobal('window', {
     location: { protocol },
     __CODE_AGENT_TOKEN__: token,
+    __CODE_AGENT_DATA_DIR__: dataDir,
   });
 }
 
@@ -50,11 +51,11 @@ describe('resolveFileUrl', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
 
-    const resolved = resolveFileUrl('/Users/linchen/.code-agent/screenshots/screenshot_123.png');
+    const resolved = resolveFileUrl('/tmp/.code-agent/screenshots/screenshot_123.png');
     const params = new URLSearchParams(resolved.split('?')[1]);
 
     expect(resolved.startsWith('/api/screenshot?')).toBe(true);
-    expect(params.get('path')).toBe('/Users/linchen/.code-agent/screenshots/screenshot_123.png');
+    expect(params.get('path')).toBe('/tmp/.code-agent/screenshots/screenshot_123.png');
     // /api/screenshot 不再豁免鉴权，URL 必须带 token
     expect(params.get('token')).toBe('test-token');
   });
@@ -63,18 +64,33 @@ describe('resolveFileUrl', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
     for (const dir of ['.code-agent', '.code-agent-dev', '.code-agent-dev2']) {
-      const target = `/Users/linchen/${dir}/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4`;
+      const target = `/tmp/${dir}/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4`;
       const resolved = resolveFileUrl(target);
       expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
       expect(new URLSearchParams(resolved.split('?')[1]).get('path')).toBe(target);
     }
   });
 
+  it.each([
+    '/tmp/neo-data/work/clip.mp4',
+    '/tmp/.code-agent-dev2/work/clip.mp4',
+    '/tmp/.code-agent-dev9/work/audio.m4a',
+    '/tmp/.code-agent-dev2/uploads/copy.png',
+    '/tmp/neo-data/uploads/copy.jpg',
+  ])('keeps non-image media and uploaded images on the workspace route (%s)', (filePath) => {
+    stubWindow('http:', 'test-token', '/tmp/neo-data');
+
+    const url = new URL(resolveFileUrl(filePath), 'http://localhost');
+    expect(url.pathname).toBe('/api/workspace/file');
+    expect(url.searchParams.get('path')).toBe(filePath);
+    expect(url.searchParams.get('token')).toBe('test-token');
+  });
+
   it('routes dev-channel config dir (.code-agent-dev) images to /api/screenshot in web mode', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
 
-    const cachePath = '/Users/linchen/.code-agent-dev/cache/presentation-page-previews/rev123/pages/deck-01.jpg';
+    const cachePath = '/tmp/.code-agent-dev/cache/presentation-page-previews/rev123/pages/deck-01.jpg';
     const resolved = resolveFileUrl(cachePath);
     const params = new URLSearchParams(resolved.split('?')[1]);
 
@@ -84,16 +100,55 @@ describe('resolveFileUrl', () => {
   });
 
   it.each([
-    '~/.code-agent-dev2/tool-screenshots/session/screenshot_123.png',
-    '/custom-data/tool-screenshots/session/screenshot_123.png',
-  ])('lets the server classify captures under runtime data directories (%s)', (filePath) => {
+    '/tmp/.code-agent-dev2/cache/preview-formats/heic/heic-01.jpg',
+    '/tmp/.code-agent-dev3/cache/preview-formats/office/pages/page-01.jpg',
+  ])('routes dev-slot data-dir images to /api/screenshot in web mode (%s)', (filePath) => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
 
     const resolved = resolveFileUrl(filePath);
     const params = new URLSearchParams(resolved.split('?')[1]);
 
-    expect(resolved).toMatch(/^\/api\/workspace\/file\?/);
+    expect(resolved.startsWith('/api/screenshot?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('routes images under the injected custom data dir to /api/screenshot in web mode', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/tmp/neo-data');
+
+    const filePath = '/tmp/neo-data/cache/preview-formats/heic/heic-01.jpg';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/screenshot?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('does not treat a sibling whose name only extends the injected data dir as inside it', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/tmp/neo-data');
+
+    const filePath = '/tmp/neo-data2/cache/preview-formats/heic/heic-01.jpg';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('routes chat upload copies under the injected custom data dir to /api/workspace/file', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/tmp/neo-data');
+
+    const filePath = '/tmp/neo-data/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
     expect(params.get('path')).toBe(filePath);
     expect(params.get('token')).toBe('test-token');
   });
@@ -114,7 +169,7 @@ describe('resolveFileUrl', () => {
   it('builds authed screenshot URLs via resolveScreenshotUrl', () => {
     stubWindow('http:', 'test-token');
 
-    const url = resolveScreenshotUrl('/Users/linchen/.code-agent/native-desktop/screenshots/a.png');
+    const url = resolveScreenshotUrl('/tmp/.code-agent/native-desktop/screenshots/a.png');
     const params = new URLSearchParams(url.split('?')[1]);
 
     expect(url.startsWith('/api/screenshot?')).toBe(true);
@@ -125,7 +180,7 @@ describe('resolveFileUrl', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:');
 
-    const winPath = 'C:\\Users\\lin\\.code-agent\\screenshots\\screenshot_123.png';
+    const winPath = 'C:\\tmp\\.code-agent\\screenshots\\screenshot_123.png';
     const resolved = resolveFileUrl(winPath);
     const params = new URLSearchParams(resolved.split('?')[1]);
 

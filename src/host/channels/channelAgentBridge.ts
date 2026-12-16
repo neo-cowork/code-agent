@@ -1,3 +1,4 @@
+import { installReportDelivery } from '../services/roleAssets/roleReportRouting';
 // ============================================================================
 // Channel Agent Bridge - 通道与 Agent 的桥接层
 // ============================================================================
@@ -152,6 +153,13 @@ export class ChannelAgentBridge {
       }
     }
 
+    try {
+      const { getDatabase } = await import('../services/core/databaseService');
+      const { RoleReportDelivery } = await import('../services/roleAssets/roleReportDelivery');
+      const db = getDatabase().getDb();
+      if (db) installReportDelivery(new RoleReportDelivery(db, this.channelManager));
+    } catch { logger.warn('Report delivery unavailable'); }
+
     // 设置消息处理器
     this.channelManager.setMessageHandler(this.handleChannelMessage.bind(this));
 
@@ -165,6 +173,7 @@ export class ChannelAgentBridge {
    * 关闭桥接
    */
   async shutdown(): Promise<void> {
+    installReportDelivery();
     this.pipeline.shutdown();
     this.channelSessions.clear();
     this.busyHintedSessions.clear();
