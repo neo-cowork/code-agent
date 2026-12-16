@@ -117,7 +117,7 @@ export const llmDistillProposalGenerator: DistillProposalGenerator = async (cand
   try {
     const prompt = buildDistillProposalPrompt(candidates, context);
     const result = await withTimeout(
-      quickTask(prompt, PROPOSAL_MAX_TOKENS, controller.signal),
+      quickTask(prompt, PROPOSAL_MAX_TOKENS, controller.signal, { lane: context.mode === 'auto' ? 'background' : 'primary' }),
       SKILL_REVIEW.TIMEOUT_MS,
       'Distill proposal generation timed out',
     );

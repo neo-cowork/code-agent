@@ -23,7 +23,7 @@ import {
 import { resolveModelRequestTemperature } from '../../shared/modelSampling';
 import { getConfigService } from '../services/core/configService';
 import { normalizeApiKey } from '../services/core/configHelpers';
-import { getProviderLimiter } from './concurrencyLimiter';
+import { getProviderLimiter, type ConcurrencyLane } from './concurrencyLimiter';
 import { isZhipuFreeModel, resolveProviderApiKey, resolveProviderBaseUrl } from './providers/providerResolution';
 import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
 import { resolveProviderProtocol } from '../../shared/modelRuntime';
@@ -99,6 +99,11 @@ interface QuickModelConfig {
   reasoningEffort?: 'low' | 'none';
   temperature?: number;
   routeSource: 'memory' | 'fast' | 'code' | 'default' | 'env';
+}
+
+interface QuickTaskOptions {
+  literalText?: boolean;
+  lane?: ConcurrencyLane;
 }
 
 let quickModelAuthFailure: QuickModelAuthFailure | null = null;
@@ -521,6 +526,7 @@ async function executeQuickAttempt(
   signal?: AbortSignal,
   requireComplete = false,
   defaultTimeoutMs: number = INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
+  lane: ConcurrencyLane = 'primary',
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
   const timeoutController = new AbortController();
@@ -528,7 +534,6 @@ async function executeQuickAttempt(
   const raceSignal = callerSignal
     ? AbortSignal.any([callerSignal, timeoutController.signal])
     : timeoutController.signal;
-  const fetchSignal = signal ?? raceSignal;
   const timeoutId = setTimeout(() => {
     timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
   }, defaultTimeoutMs);
@@ -537,7 +542,7 @@ async function executeQuickAttempt(
   let acquired = false;
   try {
     if (limiter) {
-      await limiter.acquire(raceSignal, 'background');
+      await limiter.acquire(raceSignal, lane);
       acquired = true;
     }
   } catch (error) {
@@ -588,7 +593,7 @@ async function executeQuickAttempt(
           Authorization: `Bearer ${config.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: fetchSignal,
+        signal: raceSignal,
       }),
       raceSignal,
     );
@@ -677,7 +682,7 @@ async function executeQuickAttempt(
     );
   } finally {
     clearTimeout(timeoutId);
-    if (acquired) limiter?.release('background');
+    if (acquired) limiter?.release(lane);
   }
 }
 
@@ -692,7 +697,7 @@ export async function quickTask(
   prompt: string,
   maxTokens?: number,
   signal?: AbortSignal,
-  options?: { literalText?: boolean },
+  options?: QuickTaskOptions,
 ): Promise<QuickModelResult> {
   const candidates = initializeQuickModelCandidates();
   const [primary] = candidates;
@@ -720,6 +725,8 @@ export async function quickTask(
       effectiveMaxTokens,
       signal,
       options?.literalText,
+      INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
+      options?.lane ?? 'primary',
     );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
@@ -772,6 +779,7 @@ export async function memoryTask(
       signal,
       false,
       INFERENCE_TIMEOUTS.MEMORY_MODEL_REQUEST_MS,
+      'background',
     );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);

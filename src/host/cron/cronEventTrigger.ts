@@ -146,7 +146,7 @@ export interface CronEventTriggerOptions {
 /** 缺省预筛评审：走快速小模型（动态加载，避免事件触发器的纯逻辑测试拉起模型栈）。 */
 const quickModelJudge: CronPrefilterJudge = async (prompt, signal) => {
   const { quickTask } = await import('../model/quickModel');
-  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal);
+  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal, { lane: 'background' });
 };
 
 interface JobEventState {

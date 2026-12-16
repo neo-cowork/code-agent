@@ -254,7 +254,7 @@ describe('inferenceViaAiSdk shared concurrency gate (foreground + background-sty
     expect(maxInFlight).toBe(2);
   });
 
-  it('prevents hung quickTask auxiliary calls from exhausting xiaomi slots and starving inferenceViaAiSdk', async () => {
+  it('prevents hung background quickTask auxiliary calls from exhausting xiaomi slots and starving inferenceViaAiSdk', async () => {
     setProviderConcurrencyOverrides({
       xiaomi: { maxConcurrent: 6, minIntervalMs: 0 },
     });
@@ -281,7 +281,7 @@ describe('inferenceViaAiSdk shared concurrency gate (foreground + background-sty
       })(),
     })) as unknown as typeof streamText);
 
-    const hungSidecars = controllers.map((c, i) => quickTask(`sidecar-${i}`, 64, c.signal));
+    const hungSidecars = controllers.map((c, i) => quickTask(`sidecar-${i}`, 64, c.signal, { lane: 'background' }));
     await new Promise((r) => setTimeout(r, 15));
 
     const xiaomiConfig: ModelConfig = {

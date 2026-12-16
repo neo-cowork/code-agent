@@ -12,7 +12,7 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('ConcurrencyLimiter');
 
-type ConcurrencyLane = 'primary' | 'background';
+export type ConcurrencyLane = 'primary' | 'background';
 
 export class ConcurrencyLimiter {
   private queue: Array<{
