@@ -335,7 +335,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   if (ctx.runtime.enableToolDeferredLoading) {
     preloadDeferredToolsForTurn(ctx.runtime);
     const coreTools = getCoreToolDefinitions({ searchEnabled: ctx.runtime.turn.searchEnabled }, descCtx);
-    const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx);
+    const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx, ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes('web_fetch'));
     tools = [...coreTools, ...loadedDeferredTools];
     logger.debug(`Tools (deferred loading): ${coreTools.length} core + ${loadedDeferredTools.length} deferred = ${tools.length} total`);
   } else {
