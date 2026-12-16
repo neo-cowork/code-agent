@@ -4,7 +4,7 @@ import { HostReasonCode } from '../../../src/shared/contract/permission';
 
 vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => ({
-    getDefinition: (name: string) => (name.toLowerCase() === 'bash' ? { permissionLevel: 'execute' } : undefined),
+    getDefinition: (name: string) => ({ bash: { permissionLevel: 'execute' }, write: { permissionLevel: 'write' } })[name.toLowerCase()],
   }),
 }));
 
@@ -78,6 +78,30 @@ describe('background run marker parsing (via the terminal resolver)', () => {
   it('strips a marker line that is not on the first line without trusting it', () => {
     expect(terminal(`intro\n${M}{"status":"failed"}\nbody`)).toEqual({ type: 'task_completed', data: { conclusion: 'intro\nbody' } });
   });
+  it('说明全写在标记里、正文留空时，照样把说明交给用户', () => {
+    expect(terminal(`${M}{"status":"done","reason":"三步都成功","otherWork":"虚拟环境已建好，导入成功。"}`))
+      .toMatchObject({ type: 'task_completed', data: { conclusion: '虚拟环境已建好，导入成功。', outcome: { status: 'done' } } });
+    expect(terminal(`${M}{"status":"done","reason":"文件已生成"}`)).toMatchObject({ type: 'task_completed', data: { conclusion: '文件已生成' } });
+    // 有正文时以正文为准；没做完的仍是没做完，说明进详情
+    expect(terminal(`${M}{"status":"done","otherWork":"标记里的"}\n正文`)).toMatchObject({ data: { conclusion: '正文' } });
+    const partial = terminal(`${M}{"status":"partial","reason":"第三步没成","otherWork":"前两步已完成"}`);
+    expect(partial).toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('前两步已完成') } });
+    // 什么都没说的，不替它编
+    expect(terminal(`${M}{"status":"done"}`).data).not.toHaveProperty('conclusion', expect.any(String));
+  });
+
+  it('文件没写成、标记里却自称做成时，失败句不能是那句自称', () => {
+    const messages: Message[] = [
+      { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: 'a.txt' } }] },
+      { id: 't', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'w', success: false, error: 'EACCES' }] },
+    ];
+    const result = resolveBackgroundRunTerminal({
+      messages, finalText: `${M}{"status":"done","reason":"文件已生成","otherWork":"文件写好了"}`, artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(result).toMatchObject({ type: 'task_error', data: { error: expect.stringContaining('没有做完') } });
+    expect(JSON.stringify(result)).not.toMatch(/文件已生成|文件写好了/);
+  });
+
   it('the run context asks for the marker', () => {
     expect(auxiliaryRunSystemContext('zh')).toContain(M);
     expect(auxiliaryRunSystemContext('zh')).toContain('用中文');
