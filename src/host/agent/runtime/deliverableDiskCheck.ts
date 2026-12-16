@@ -26,7 +26,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -445,13 +445,8 @@ function requestedDeliverableFormat(messages: readonly Message[], delegatedReque
   if (isConversationalReadRequest(text)) return undefined;
   const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
-  if (delegatedRequest && !verbIndexes.length) {
-    const verb = /\b(?:write|turn|convert)\b|写入|转成|转换为/i.exec(text);
-    if (verb) verbIndexes.push(verb.index);
-  }
   if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(text, verbIndexes)
-    ?? (delegatedRequest && /\.htm\b/i.test(text) ? 'html' : undefined);
+  return closestRequestedFileFormat(text, verbIndexes);
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {
@@ -940,8 +935,10 @@ export function appendRequestedNoneProduced(
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
+  const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
   const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
-    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined);
+    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
+    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline) : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
@@ -970,7 +967,7 @@ export function appendRequestedNoneProduced(
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
-      lastUserTimestamp(input.messages), runTouchedPathValues(input.messages, undefined, [], true), input.runBaseline);
+      lastUserTimestamp(input.messages), producerPaths, input.runBaseline);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;

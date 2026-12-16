@@ -799,17 +799,24 @@ describe('delegated empty final file receipt', () => {
     'inline source': '请生成基于 notes.csv 的周报',
     'english from source': 'Generate a CSV report from notes.csv',
   };
-  it.each(['source only', 'source with stale destination', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+  // The child prompt of a real run (workspace path removed): no creation verb sits next to 「CSV」.
+  const chinesePlan = [
+    '在工作区下，把源文件 会议纪要.md 的行动项整理成一个新的 CSV 文件 meeting-actions.csv（写在同一工作区目录）。',
+    'CSV 要求：', '1. 表头三列，顺序为 owner, due_date, action（英文表头，UTF-8 编码，不要带 BOM）',
+    '4. 写完后重新 Read 一次 meeting-actions.csv，确认文件非空、行数正确、三条行动项和负责人、截止日期都在',
+    '交付方式：把完成的文件本身作为产物展示出来（任务卡片上呈现 meeting-actions.csv 这个文件），最终的文字回复留空，不要写任何总结或说明。',
+  ].join('\n');
+  it.each(['chinese plan', 'chinese plan absent', 'source only', 'source with stale destination', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
     const name = 'meeting-actions.csv';
     const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : sourceRequests[scenario] ? 'notes.csv' : name);
     const timestamp = Date.now() - 100;
-    const request = sourceRequests[scenario] ?? buildDelegatedTaskPrompt(
+    const request = scenario.startsWith('chinese plan') ? chinesePlan : sourceRequests[scenario] ?? buildDelegatedTaskPrompt(
       'Create a CSV deliverable. Output file to create: meeting-actions.csv',
       'Use delegate_task to turn 会议纪要.md into the CSV file meeting-actions.csv in the background. Include the three action items with owners and due dates. Let the task card present the finished file and leave the final background reply empty.',
     );
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
-    if (scenario !== 'absent') {
+    if (!scenario.endsWith('absent')) {
       const contents = scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n';
       // A mentioned input or a leftover same-named file is on disk before the run. The conversion
       // cases then overwrite their source during the run and leave the named destination missing
@@ -833,7 +840,7 @@ describe('delegated empty final file receipt', () => {
         }],
       });
     }
-    const written = scenario === 'written';
+    const written = scenario === 'written' || scenario === 'chinese plan';
     const projection = await project('', written ? 'completed' : 'failed', written);
     expect(host.final).toMatchObject({ role: 'assistant', content: '' });
     expect(projection.row.status).toBe(written ? 'completed' : 'failed');

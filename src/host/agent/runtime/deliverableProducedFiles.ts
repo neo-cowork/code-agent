@@ -12,7 +12,7 @@
 // ============================================================================
 
 import { realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Message, ToolResult } from '../../../shared/contract';
 import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
@@ -196,6 +196,36 @@ function coversName(prefix: string, name: string, plan = ''): boolean {
   return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
 }
 
+const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+
+/** A path as the run's starting listing keys it: workspace-relative, `/`-separated, NFC. */
+function baselineKey(root: string, workspace: string, path: string): string {
+  return relative(path.startsWith(workspace) ? workspace : root, path).split(sep).join('/').normalize('NFC');
+}
+
+/**
+ * A delegated prompt can name its file without a creation verb next to a format word
+ * (「整理成一个新的 CSV 文件 meeting-actions.csv」). The requested format is then that of a file
+ * this run created, absent from its starting listing, whose name the prompt states.
+ */
+export function namedCreatedFormat(text: string, root: string, paths: string[], baseline: WorkspaceSnapshot | undefined): string | undefined {
+  if (!baseline || baseline.truncated) return undefined;
+  try {
+    const workspace = realpathSync(root) + sep;
+    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
+    for (const path of new Set(paths.map((value) => resolve(root, value)))) {
+      const name = basename(path).normalize('NFC');
+      const extension = extname(name).slice(1).toLowerCase();
+      if (!extension || existed.has(baselineKey(root, workspace, path)) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      if (!text.normalize('NFC').includes(name)) continue;
+      return Object.keys(FORMAT_EXTENSIONS).find((format) => new RegExp(`^(?:${FORMAT_EXTENSIONS[format]})$`).test(extension)) ?? extension;
+    }
+  } catch {
+    // The workspace is gone: no format.
+  }
+  return undefined;
+}
+
 /**
  * The files of the requested format this run delivered, or [] when the disk cannot show it.
  * `baseline` lists the workspace as the run found it. A file in it is an input or the target of
@@ -208,8 +238,7 @@ export function verifyRequestedWrites(
 ): { path: string; sizeBytes: number }[] {
   // Without a complete listing from the run's start a rewritten input looks like a new file.
   if (!since || !paths.length || !baseline || baseline.truncated) return [];
-  const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
-  const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
+  const suffix = String.raw`\.(?:${FORMAT_EXTENSIONS[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
@@ -252,7 +281,7 @@ export function verifyRequestedWrites(
         named.add(hit.path);
       }
     }
-    const created = written.filter(({ path }) => !existed.has(local(path).split(sep).join('/').normalize('NFC')));
+    const created = written.filter(({ path }) => !existed.has(baselineKey(root, workspace, path)));
     if (!named.size) return created;
     const namedCreated = created.filter(({ path }) => named.has(path));
     if (namedCreated.length) return namedCreated;
