@@ -243,6 +243,18 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     expectOneRegistration(site.registers);
   });
 
+  it('does not certify a hidden success heading after a click that changed nothing', async () => {
+    const page = snapshot('Profile', [button('tref_save', 'Save')], URL);
+    page.snapshot.headings.push({ level: 2, text: 'Saved' });
+    const host = new FakeHost([page]);
+    host.url = URL;
+    host.visibleText = 'Profile\nSave';
+    const model = stubSystemOne(() => answers({ target: 'tref_save' }));
+    const result = await runLoop(host, model, { task: 'Click Save', assertions: [{ kind: 'element_text_includes', needle: 'Saved' }] });
+    expect(result.status).not.toBe('done_verified');
+    expect(host.clicks.length).toBeGreaterThanOrEqual(1);
+  });
+
   it('does not treat success copy that was already visible before typing as completion', async () => {
     const site = registrationSite({ stepHeadings: [{ text: `Step 4: ${PHRASE}`, visible: true }] });
     const { result } = await site.run(PAGE_CHECKS);
