@@ -51,8 +51,8 @@ mod imp {
         fn list_calendars(&self) -> Result<Vec<crate::env_assist_calendar_items::CalendarInfo>, String> {
             crate::env_assist_calendar_items::list_calendars()
         }
-        fn read_calendar_items(&self, from_ms: i64, to_ms: i64, calendar_id: Option<&str>, limit: usize) -> Result<Vec<crate::env_assist_calendar_items::CalendarItem>, String> {
-            crate::env_assist_calendar_items::list_items(from_ms, to_ms, calendar_id, limit)
+        fn read_calendar_items(&self, from_ms: i64, to_ms: i64, calendar_id: Option<&str>) -> Result<Vec<crate::env_assist_calendar_items::CalendarItem>, String> {
+            crate::env_assist_calendar_items::list_items(from_ms, to_ms, calendar_id)
         }
         fn get_calendar_item(&self, event_id: &str, occurrence_ms: Option<i64>) -> Result<crate::env_assist_calendar_items::CalendarItem, String> {
             crate::env_assist_calendar_items::get_item(event_id, occurrence_ms)

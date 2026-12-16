@@ -221,12 +221,17 @@ const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 const finite = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-async function listEvents(payload: Record<string, unknown>): Promise<CalendarEventItem[]> {
-  const calendarName = str(payload.calendar);
+function eventWindow(payload: Record<string, unknown>) {
   const fromMs = finite(payload.from_ms) ?? new Date().setHours(0, 0, 0, 0);
   const requestedTo = finite(payload.to_ms) ?? Date.now() + 14 * 24 * 60 * 60 * 1000;
   // ponytail: an over-long range is clamped to the native cap instead of failing; split the range if that ever matters.
   const toMs = Math.min(Math.max(requestedTo, fromMs + 1), fromMs + MAX_WINDOW_MS);
+  return { fromMs, toMs };
+}
+
+async function listEvents(payload: Record<string, unknown>): Promise<CalendarEventItem[]> {
+  const calendarName = str(payload.calendar);
+  const { fromMs, toMs } = eventWindow(payload);
   const limit = Math.max(1, Math.min(Math.floor(finite(payload.limit) ?? 20), MAX_LIMIT));
   const calendarId = calendarName ? resolveCalendar(calendarName, await listCalendarInfos()).id : undefined;
   const res = await call<{ events?: NativeItem[] }>('/v1/read/calendar-items', {
@@ -324,6 +329,13 @@ export const calendarConnector: Connector = {
   id: 'calendar',
   label: 'Calendar',
   capabilities: ['get_status', 'list_calendars', 'list_events', 'create_event', 'update_event', 'delete_event'],
+  async readWakeSnapshot() {
+    const result = await call<{ stamp?: string }>('/v1/read/calendar-items', {
+      ...eventWindow({}), fingerprint: true,
+    });
+    if (!result?.stamp) throw new CalendarFailure('read_failed');
+    return { stamp: result.stamp };
+  },
   getCachedStatus(): ConnectorStatus {
     return buildCalendarStatus(this.capabilities);
   },

@@ -769,6 +769,23 @@ export const mailConnector: Connector = {
   id: 'mail',
   label: 'Mail',
   capabilities: ['get_status', 'list_accounts', 'list_mailboxes', 'list_messages', 'read_message', 'draft_message', 'send_message'],
+  async readWakeSnapshot(account) {
+    if (!account?.trim()) throw new Error('mail_account_required');
+    // Read only stable IDs. A concurrent arrival/removal or short output must
+    // not let a prefix become the next checkpoint. Never request a sync here.
+    const output = await runMailScript([
+      ...sharedAppleScriptHandlers(),
+      'tell application "Mail"',
+      `set targetMailbox to mailbox "INBOX" of account "${escapeAppleScriptString(account)}"`,
+      'set msgCount to count of messages of targetMailbox',
+      'set msgIds to id of every message of targetMailbox',
+      'return (msgCount as text) & linefeed & (my joinLines(msgIds))',
+      'end tell',
+    ]);
+    const [count, ...rows] = output.split(/\r?\n/);
+    if (!/^\d+$/.test(count)) throw new Error('mail_count_missing');
+    return { total: Number(count), ids: rows.map(Number) };
+  },
   getCachedStatus(): ConnectorStatus {
     return buildMailStatus(this.capabilities);
   },

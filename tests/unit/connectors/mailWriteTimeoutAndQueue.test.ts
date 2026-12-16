@@ -100,6 +100,27 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
 });
 
+it('reads one complete ID snapshot without a sync, body or subject query', async () => {
+  mocks.manualQueue = true;
+  const snapshot = mailConnector.readWakeSnapshot!('Fixture Mail');
+  await vi.waitFor(() => expect(mocks.pendingCalls).toHaveLength(1));
+  const call = mocks.pendingCalls.shift()!;
+  const script = call.args.join(' ');
+  expect(script).toContain('count of messages of targetMailbox');
+  expect(script).toContain('id of every message of targetMailbox');
+  expect(script).not.toMatch(/synchronize|subject of|content of/);
+  const ids = Array.from({ length: 1601 }, (_, i) => 301 + i);
+  call.resolve([ids.length, ...ids].join('\n'));
+  await expect(snapshot).resolves.toEqual({ total: ids.length, ids });
+});
+
+it('distinguishes an empty inbox from missing count output', async () => {
+  mocks.immediateOutcome.stdout = '0\n';
+  await expect(mailConnector.readWakeSnapshot!('Fixture Mail')).resolves.toEqual({ total: 0, ids: [] });
+  mocks.immediateOutcome.stdout = '';
+  await expect(mailConnector.readWakeSnapshot!('Fixture Mail')).rejects.toThrow('mail_count_missing');
+});
+
 describe('mailConnector write timeout budgets and AppleScript serialization', () => {
   describe.each([
     ['draft_message', { to: ['recipient@example.test'], subject: 'Weekly report', content: 'Draft body' }],
