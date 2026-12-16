@@ -9,6 +9,7 @@ import { setTimeout } from 'node:timers';
 
 const OPEN_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 1000;
+const COMMAND_LOG_LIMIT = 180;
 
 export function buildOpenArgv(appPath, dataDir, port) {
   return [
@@ -86,12 +87,81 @@ function readProcessCommandLine(pid) {
   }
 }
 
-function isVerifiedPackagedWebServerListener(pid, runtimePaths) {
+function redactAndBoundCommand(command) {
+  const flattened = String(command || '<command unavailable>').replace(/[\r\n\t]+/g, ' ');
+  const redacted = flattened
+    .replace(/(Bearer\s+)\S+/gi, '$1[redacted]')
+    .replace(/((?:api[_-]?key|authorization|token|secret|password|passwd)(?:=|\s+))([^\s"']+)/gi, '$1[redacted]');
+  if (redacted.length <= COMMAND_LOG_LIMIT) return redacted;
+  return `${redacted.slice(0, COMMAND_LOG_LIMIT - 15)}... [truncated]`;
+}
+
+function readProcessStartTime(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function canonicalPath(filePath) {
+  const resolved = path.resolve(filePath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function readWebServerOwnerRecord(dataDir) {
+  if (!dataDir) return null;
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(dataDir, 'web-server-owner.json'), 'utf8');
+  } catch {
+    return null;
+  }
+  if (raw.length > 4096) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (parsed.schemaVersion !== 1) return null;
+  if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+  if (!Number.isInteger(parsed.port) || parsed.port <= 0) return null;
+  if (typeof parsed.entry !== 'string' || !parsed.entry) return null;
+  if (typeof parsed.startTime !== 'string' || !parsed.startTime) return null;
+  return parsed;
+}
+
+function hasWebServerOwnerEvidence(pid, runtimePaths, dataDir, port) {
+  const record = readWebServerOwnerRecord(dataDir);
+  if (!record) return false;
+  if (record.pid !== pid || record.port !== port) return false;
+  if (record.startTime !== readProcessStartTime(pid)) return false;
+  return canonicalPath(record.entry) === canonicalPath(runtimePaths.scriptPath);
+}
+
+function flattenedPackagedMatchIsAmbiguous(runtimePaths) {
+  return /\s/.test(runtimePaths.bundledNodePath) || /\s/.test(runtimePaths.scriptPath);
+}
+
+function verifyPackagedWebServerListener(pid, runtimePaths, dataDir, port) {
   const command = readProcessCommandLine(pid);
-  if (!command) return false;
+  if (!command) return { verified: false, command: '', reason: 'process identity unavailable' };
   const rest = consumeNodeExecutable(command, runtimePaths.bundledNodePath);
-  if (!rest || rest.startsWith('-')) return false;
-  return commandStartsWithPath(rest, runtimePaths.scriptPath);
+  if (!rest) return { verified: false, command, reason: 'not a Node process' };
+  if (rest.startsWith('-')) return { verified: false, command, reason: 'no packaged webServer entry argument' };
+  if (!commandStartsWithPath(rest, runtimePaths.scriptPath)) {
+    return { verified: false, command, reason: 'entry is not the packaged Neo webServer entry' };
+  }
+  if (flattenedPackagedMatchIsAmbiguous(runtimePaths) && !hasWebServerOwnerEvidence(pid, runtimePaths, dataDir, port)) {
+    return { verified: false, command, reason: 'flattened command is argv-ambiguous and independent ownership evidence is unavailable' };
+  }
+  return { verified: true, command, reason: 'verified packaged Neo webServer entry' };
 }
 
 export function launchApp(appPath, dataDir, port) {
@@ -113,7 +183,7 @@ export function launchApp(appPath, dataDir, port) {
   if (res.error || res.status !== 0) {
     throw new Error(`open failed (exit ${res.status ?? 'null'}): ${res.error?.message ?? String(res.stderr || '').trim()}`);
   }
-  return { appPath, port, preexistingPids, launch };
+  return { appPath, dataDir, port, preexistingPids, launch };
 }
 
 // 只回收「启动后新增的同 bundle 进程」+「LISTEN 在冒烟端口上的进程」；按 pid 集合差，不按进程名。
@@ -122,7 +192,13 @@ export async function reclaimLaunchedApp(launched) {
   const targets = new Set([...current].filter((pid) => !launched.preexistingPids.has(pid)));
   const runtimePaths = resolvePackagedRuntimePaths(launched.appPath);
   for (const pid of listPortListeners(launched.port)) {
-    if (!launched.preexistingPids.has(pid) && isVerifiedPackagedWebServerListener(pid, runtimePaths)) targets.add(pid);
+    if (launched.preexistingPids.has(pid)) continue;
+    const identity = verifyPackagedWebServerListener(pid, runtimePaths, launched.dataDir, launched.port);
+    if (identity.verified) {
+      targets.add(pid);
+    } else {
+      console.error(`[desktop-shell-smoke] skipping process on port ${launched.port}: PID ${pid}, command: ${redactAndBoundCommand(identity.command)}, reason: ${identity.reason}`);
+    }
   }
   targets.delete(process.pid);
   const send = (sig) => {

@@ -1,8 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { killPortHolder } from '../../../src/web/portCleanup';
 import { cleanupPortBeforeStandaloneStart } from '../../../src/web/standalonePortCleanup';
 
 const EXPECTED_ENTRY = '/repo/dist/web/webServer.cjs';
+
+const PROCESS_START_TIME = 'Tue Dec 16 00:00:00 2026';
+
+function createNeoDataDir(): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'neo-port-cleanup-data-')));
+}
+
+function writeOwnerRecord(dataDir: string, pid: number, port: number, entry: string): void {
+  fs.writeFileSync(path.join(dataDir, 'web-server-owner.json'), JSON.stringify({
+    schemaVersion: 1,
+    pid,
+    port,
+    entry,
+    startTime: PROCESS_START_TIME,
+  }));
+}
 
 type Exec = (file: string, args: string[]) => string;
 
@@ -14,6 +33,7 @@ function execEvents(events: string[], handlers: {
   pids?: string;
   commands?: Record<string, string>;
   cwd?: Record<string, string>;
+  startTimes?: Record<string, string>;
   throwForPids?: Set<string>;
 }): Exec {
   return (file, args) => {
@@ -30,6 +50,7 @@ function execEvents(events: string[], handlers: {
     if (file === 'ps') {
       const pid = args[args.indexOf('-p') + 1];
       if (handlers.throwForPids?.has(pid)) throw new Error('process exited');
+      if (args.includes('lstart=')) return handlers.startTimes?.[pid] ?? '';
       return handlers.commands?.[pid] ?? '';
     }
     return '';
@@ -77,26 +98,70 @@ describe('killPortHolder', () => {
     expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 101']);
   });
 
-  it('accepts an exact absolute entry in a path with spaces', async () => {
+  it('accepts an exact absolute entry in a path with spaces when the webServer ownership record corroborates it', async () => {
     const events: string[] = [];
+    const dataDir = createNeoDataDir();
     const expected = '/tmp/neo app/dist/web/webServer.cjs';
     const exec = vi.fn(execEvents(events, {
       pids: '101\n',
       commands: { 101: `node ${expected}` },
+      startTimes: { 101: PROCESS_START_TIME },
     }));
+    writeOwnerRecord(dataDir, 101, 28_080, expected);
 
-    await killPortHolder(28_080, {
-      expectedEntry: expected,
-      exec,
-      log: () => {},
-      wait: async () => {},
-    });
+    try {
+      await killPortHolder(28_080, {
+        expectedEntry: expected,
+        dataDir,
+        exec,
+        log: () => {},
+        wait: async () => {},
+      });
 
-    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+      expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
-  it('accepts a corroborated relative launch whose path contains a space', async () => {
+  it('distinguishes identical flattened spaced commands only by independent ownership evidence', async () => {
     const events: string[] = [];
+    const dataDir = createNeoDataDir();
+    const expected = '/tmp/neo app/dist/web/webServer.cjs';
+    const flattened = `node ${expected}`;
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n',
+      commands: {
+        101: flattened,
+        202: flattened,
+      },
+      startTimes: {
+        101: PROCESS_START_TIME,
+        202: PROCESS_START_TIME,
+      },
+    }));
+    const log = vi.fn((message: string) => events.push(`log:${message}`));
+    writeOwnerRecord(dataDir, 101, 28_080, expected);
+
+    try {
+      await killPortHolder(28_080, {
+        expectedEntry: expected,
+        dataDir,
+        exec,
+        log,
+        wait: async () => {},
+      });
+
+      expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 101']);
+      expect(events.find((event) => event.includes('PID 202'))).toContain('argv-ambiguous');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a corroborated relative launch whose path contains a space when the webServer ownership record also corroborates it', async () => {
+    const events: string[] = [];
+    const dataDir = createNeoDataDir();
     const exec = vi.fn(execEvents(events, {
       pids: '101\n',
       commands: {
@@ -105,16 +170,23 @@ describe('killPortHolder', () => {
       cwd: {
         101: '/repo',
       },
+      startTimes: { 101: PROCESS_START_TIME },
     }));
+    writeOwnerRecord(dataDir, 101, 28_080, '/repo/neo app/dist/web/webServer.cjs');
 
-    await killPortHolder(28_080, {
-      expectedEntry: '/repo/neo app/dist/web/webServer.cjs',
-      exec,
-      log: () => {},
-      wait: async () => {},
-    });
+    try {
+      await killPortHolder(28_080, {
+        expectedEntry: '/repo/neo app/dist/web/webServer.cjs',
+        dataDir,
+        exec,
+        log: () => {},
+        wait: async () => {},
+      });
 
-    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+      expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('does not mistake an argument to a stdin script for the Neo entry', async () => {

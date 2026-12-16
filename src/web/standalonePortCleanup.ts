@@ -2,6 +2,7 @@ import { killPortHolder } from './portCleanup';
 
 type InjectedPortCleanupOptions = {
   currentPid?: string;
+  dataDir?: string;
   exec?: (file: string, args: string[]) => string;
   log?: (message: string) => void;
   wait?: (ms: number) => Promise<void>;

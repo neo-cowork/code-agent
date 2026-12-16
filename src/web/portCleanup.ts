@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { verifyWebServerOwnerRecord } from './webServerOwner';
 
 type PortCleanupOptions = {
   currentPid?: string;
+  dataDir?: string;
   expectedEntry?: string;
   exec?: (file: string, args: string[]) => string;
   log?: (message: string) => void;
@@ -139,6 +141,41 @@ function unique(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0))];
 }
 
+function readProcessStartTime(pid: string, exec: Exec): string | null {
+  try {
+    return exec('ps', ['-p', pid, '-o', 'lstart=']).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function verifyFlattenedEntryMatch(input: {
+  operand: string;
+  pid: string;
+  port: number;
+  dataDir: string | undefined;
+  expectedEntry: string;
+  exec: Exec;
+}): { verified: boolean; reason: string } {
+  if (!/\s/.test(input.operand)) {
+    return { verified: true, reason: 'verified Neo server entry' };
+  }
+  const processStartTime = readProcessStartTime(input.pid, input.exec);
+  if (verifyWebServerOwnerRecord({
+    dataDir: input.dataDir,
+    pid: input.pid,
+    port: input.port,
+    expectedEntry: input.expectedEntry,
+    processStartTime,
+  })) {
+    return { verified: true, reason: 'verified Neo server entry and ownership record' };
+  }
+  return {
+    verified: false,
+    reason: 'flattened command is argv-ambiguous and independent ownership evidence is unavailable',
+  };
+}
+
 function readProcessCwd(pid: string, exec: Exec): string | null {
   try {
     const output = exec('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn']);
@@ -170,7 +207,7 @@ function samePath(left: string, right: string): boolean {
   return path.resolve(left) === path.resolve(right) || canonicalPath(left) === canonicalPath(right);
 }
 
-function verifyNeoEntry(command: string, pid: string, expectedEntry: string | undefined, exec: Exec): { verified: boolean; reason: string } {
+function verifyNeoEntry(command: string, pid: string, port: number, expectedEntry: string | undefined, dataDir: string | undefined, exec: Exec): { verified: boolean; reason: string } {
   if (!expectedEntry?.trim()) {
     return { verified: false, reason: 'expected Neo server entry unavailable' };
   }
@@ -183,9 +220,8 @@ function verifyNeoEntry(command: string, pid: string, expectedEntry: string | un
   const expectedVariants = unique([expectedResolved, expectedCanonical]);
   const absoluteCandidates = expectedVariants.sort((a, b) => b.length - a.length);
   for (const candidate of absoluteCandidates) {
-    if (matchCandidateAtEntryStart(scanned.rest, candidate)) {
-      return { verified: true, reason: 'verified Neo server entry' };
-    }
+    const operand = matchCandidateAtEntryStart(scanned.rest, candidate);
+    if (operand) return verifyFlattenedEntryMatch({ operand, pid, port, dataDir, expectedEntry: candidate, exec });
   }
 
   const firstToken = lexCommand(scanned.rest)[0]?.text ?? '';
@@ -200,7 +236,7 @@ function verifyNeoEntry(command: string, pid: string, expectedEntry: string | un
       if (!operand) continue;
       const resolvedOperand = path.resolve(cwd, operand);
       if (expectedVariants.some((expected) => samePath(resolvedOperand, expected))) {
-        return { verified: true, reason: 'verified Neo server entry' };
+        return verifyFlattenedEntryMatch({ operand, pid, port, dataDir, expectedEntry: resolvedOperand, exec });
       }
     }
   }
@@ -232,6 +268,7 @@ function logSkipped(port: number, pid: string, command: string, reason: string, 
 /** Kill only verified leftover Neo webServer listeners on the target port. */
 export async function killPortHolder(port: number, {
   currentPid = process.pid.toString(),
+  dataDir,
   expectedEntry = process.argv[1],
   exec = defaultExec,
   log = console.log,
@@ -256,7 +293,7 @@ export async function killPortHolder(port: number, {
       continue;
     }
     const printableCommand = redactAndBoundCommand(command);
-    const identity = verifyNeoEntry(command, pid, expectedEntry, exec);
+    const identity = verifyNeoEntry(command, pid, port, expectedEntry, dataDir, exec);
     if (!identity.verified) {
       logSkipped(port, pid, printableCommand, identity.reason, log);
       continue;

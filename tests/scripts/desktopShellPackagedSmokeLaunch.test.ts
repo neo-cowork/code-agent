@@ -7,6 +7,18 @@ import path from 'node:path';
 const SMOKE_SCRIPT = path.resolve('scripts/desktop-shell-packaged-smoke.mjs');
 const isDarwin = process.platform === 'darwin';
 
+const PROCESS_START_TIME = 'Tue Dec 16 00:00:00 2026';
+
+function writeOwnerRecord(dataDir: string, pid: number, port: number, entry: string) {
+  fs.writeFileSync(path.join(dataDir, 'web-server-owner.json'), JSON.stringify({
+    schemaVersion: 1,
+    pid,
+    port,
+    entry,
+    startTime: PROCESS_START_TIME,
+  }));
+}
+
 function write(file: string, content: string, mode = 0o755) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content, { mode });
@@ -81,8 +93,11 @@ describe.skipIf(!isDarwin)('desktop-shell-packaged-smoke launches via LaunchServ
       const resourcesRoot = path.join(env.app, 'Contents', 'Resources');
       const scriptPath = path.join(resourcesRoot, 'dist', 'web', 'webServer.cjs');
       const bundledNodePath = path.join(resourcesRoot, 'dist', 'bundled-node', 'bin', 'node');
+      const dataDir = path.join(env.root, 'data');
+      fs.mkdirSync(dataDir, { recursive: true });
+      writeOwnerRecord(dataDir, verified.pid!, 58123, scriptPath);
       write(path.join(env.bin, 'lsof'), `#!/bin/sh\nif [ -f "${env.openFlag}" ] && [ "$1" = "-ti" ]; then\nprintf '%s\n%s\n' "${verified.pid}" "${foreign.pid}"\nexit 0\nfi\nexit 1\n`);
-      write(path.join(env.bin, 'ps'), `#!/bin/sh\nif [ "$1" = "-axo" ]; then\nexit 0\nfi\nif [ "$1" = "-p" ]; then\ncase "$2" in\n${verified.pid}) printf '%s\n' "${bundledNodePath} ${scriptPath}" ;;\n${foreign.pid}) printf '%s\n' "node ${scriptPath}.bak" ;;\nesac\nfi\nexit 0\n`);
+      write(path.join(env.bin, 'ps'), `#!/bin/sh\nif [ "$1" = "-axo" ]; then\nexit 0\nfi\nif [ "$1" = "-p" ]; then\nif [ "$4" = "lstart=" ]; then\ncase "$2" in\n${verified.pid}|${foreign.pid}) printf '%s\\n' "${PROCESS_START_TIME}" ;;\nesac\nexit 0\nfi\ncase "$2" in\n${verified.pid}) printf '%s\n' "${bundledNodePath} ${scriptPath}" ;;\n${foreign.pid}) printf '%s\n' "node ${scriptPath}.bak" ;;\nesac\nfi\nexit 0\n`);
 
       runSmoke(env, []);
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -91,6 +106,59 @@ describe.skipIf(!isDarwin)('desktop-shell-packaged-smoke launches via LaunchServ
       expect(exited(foreign)).toBe(false);
     } finally {
       verified.kill('SIGKILL');
+      foreign.kill('SIGKILL');
+      fs.rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+
+  it('(e) teardown uses independent ownership evidence when identical flattened packaged commands are argv-ambiguous', async () => {
+    const env = setup();
+    const genuine = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const foreign = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const exited = (child: typeof genuine) => child.exitCode !== null || child.signalCode !== null;
+    try {
+      const resourcesRoot = path.join(env.app, 'Contents', 'Resources');
+      const scriptPath = path.join(resourcesRoot, 'dist', 'web', 'webServer.cjs');
+      const bundledNodePath = path.join(resourcesRoot, 'dist', 'bundled-node', 'bin', 'node');
+      const dataDir = path.join(env.root, 'data');
+      fs.mkdirSync(dataDir, { recursive: true });
+      writeOwnerRecord(dataDir, genuine.pid!, 58123, scriptPath);
+      write(path.join(env.bin, 'lsof'), `#!/bin/sh
+if [ -f "${env.openFlag}" ] && [ "$1" = "-ti" ]; then
+printf '%s
+%s
+' "${genuine.pid}" "${foreign.pid}"
+exit 0
+fi
+exit 1
+`);
+      write(path.join(env.bin, 'ps'), `#!/bin/sh
+if [ "$1" = "-axo" ]; then
+exit 0
+fi
+if [ "$1" = "-p" ]; then
+if [ "$4" = "lstart=" ]; then
+case "$2" in
+${genuine.pid}|${foreign.pid}) printf '%s\n' "${PROCESS_START_TIME}" ;;
+esac
+exit 0
+fi
+case "$2" in
+${genuine.pid}|${foreign.pid}) printf '%s\n' "${bundledNodePath} ${scriptPath}" ;;
+esac
+fi
+exit 0
+`);
+
+      const res = runSmoke(env, []);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      expect(exited(genuine)).toBe(true);
+      expect(exited(foreign)).toBe(false);
+      expect(res.stderr).toContain(`PID ${foreign.pid}`);
+      expect(res.stderr).toContain('argv-ambiguous');
+    } finally {
+      genuine.kill('SIGKILL');
       foreign.kill('SIGKILL');
       fs.rmSync(env.root, { recursive: true, force: true });
     }
