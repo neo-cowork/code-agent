@@ -159,6 +159,15 @@ describe('误删可恢复', () => {
     expect(await run(() => write('报告.txt', '又一版'))).toEqual(['overwritten 报告.txt', 'overwritten 报告.txt']);
   });
 
+  it('后台命令开着时用户新放进来的文件也受保护；文件被换成同名文件夹算被删', async () => {
+    const server = await guardFolder(dir, 'other-session');
+    server?.markBackground();
+    write('用户新放的.txt', '重要');
+    expect(await run(() => fs.rmSync(at('用户新放的.txt')))).toEqual(['deleted 用户新放的.txt']);
+    expect(await run(() => { fs.rmSync(at('报告.txt')); fs.mkdirSync(at('报告.txt')); })).toContain('deleted 报告.txt');
+    await server?.finish();
+  });
+
   it('目录一时读不了不算被删', async () => {
     expect(await run(() => fs.chmodSync(at('素材'), 0o000))).toEqual([]);
     fs.chmodSync(at('素材'), 0o755);

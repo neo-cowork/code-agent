@@ -126,7 +126,7 @@ async function ownedByFileTools(run: Run, mirror: Mirror, file: string): Promise
   return rows.some((row) => row.post_write_digest === digest);
 }
 
-/** 一发现就写盘：命令还没收尾时进程退出，旧版本也找得回来。已恢复过的状态不动。 */
+/** 一发现就写盘，不等命令收尾（后台命令可能开很久）。已恢复过的状态不动。 */
 async function saveRecord(run: Run): Promise<void> {
   const next = recordWrites.then(async () => {
     const record = await readRecord(run.id) ?? { id: run.id, sessionId: run.sessionId, createdAt: run.startedAt, root: run.root, files: [] };
@@ -157,7 +157,7 @@ async function sync(mirror: Mirror, now: Map<string, Entry>, finishing?: Run): P
     if (after?.size === before.size && await sameContent(old, live)) continue;
     if (!after) {
       // 没列出来不等于被删：可能目录一时读不了，或 iCloud 把它移出了本机
-      const gone = await fs.lstat(live).then(() => false, (error: unknown) => ['ENOENT', 'ENOTDIR'].includes(errorCode(error) ?? ''));
+      const gone = await fs.lstat(live).then((stat) => !stat.isFile(), (error: unknown) => ['ENOENT', 'ENOTDIR'].includes(errorCode(error) ?? ''));
       if (!gone) { now.set(file, before); continue; }
       // 换了位置或名字的不算删除
       let movedTo: string | undefined;
@@ -192,7 +192,8 @@ async function sync(mirror: Mirror, now: Map<string, Entry>, finishing?: Run): P
     }
   }
   for (const run of touched) await saveRecord(run);
-  if (runs.length > 0) for (const file of added) if (!kept.has(file)) mirror.neoMade.add(file);
+  // 只有后台命令开着时，中途冒出来的新文件多半是用户放的，照样保护
+  if (finishing || runs.some((run) => !run.deletionsOnly)) for (const file of added) if (!kept.has(file)) mirror.neoMade.add(file);
   // 命令产出了成千上万个文件：新的不再留底，别让前台等着克隆；下条命令开始时会因超上限放弃整个文件夹
   if (now.size > MAX_FILES) for (const file of added) now.delete(file);
   await Promise.all([...now].map(async ([file, entry]) => {
@@ -339,11 +340,12 @@ async function protectRestored(root: string, file: string): Promise<void> {
   });
 }
 
-async function restoreRecord(sessionId: string, id: string): Promise<RestoreLostFilesResult> {
+async function restoreRecord(sessionId: string, id: string): Promise<RestoreLostFilesResult & { done: string[] }> {
   const record = await readRecord(id);
-  if (record?.sessionId !== sessionId) return { record: null, failed: [] };
+  if (record?.sessionId !== sessionId) return { record: null, failed: [], done: [] };
   const pending = record.files.filter((file) => !file.restored);
   const failed: string[] = [];
+  const done: string[] = [];
   for (const file of pending.length > 0 ? pending : record.files.filter(({ swappable }) => swappable)) {
     const saved = path.join(recordsDir(), id, 'files', file.path);
     const spare = `${saved}.${randomUUID()}`;
@@ -358,6 +360,7 @@ async function restoreRecord(sessionId: string, id: string): Promise<RestoreLost
       if (current) await fs.rename(spare, saved);
       file.restored = pending.length > 0;
       file.swappable = Boolean(current);
+      done.push(file.path);
     } catch (error) {
       failed.push(file.path);
       await fs.rm(spare, { force: true }).catch(() => undefined);
@@ -365,7 +368,7 @@ async function restoreRecord(sessionId: string, id: string): Promise<RestoreLost
     }
   }
   await fs.writeFile(path.join(recordsDir(), id, 'record.json'), JSON.stringify(record));
-  return { record, failed };
+  return { record, failed, done };
 }
 
 /**
@@ -375,12 +378,10 @@ async function restoreRecord(sessionId: string, id: string): Promise<RestoreLost
 export async function restoreLostFiles(sessionId: string, id: string): Promise<RestoreLostFilesResult> {
   const next = recordWrites.then(() => restoreRecord(sessionId, id));
   recordWrites = next.catch(() => undefined);
-  const result = await next;
+  const { record, failed, done } = await next;
   // 放在记录写完之后：命令收尾时是先占克隆队列再写记录，反着等会互相卡死
-  for (const file of result.record?.files ?? []) {
-    if (result.record && !result.failed.includes(file.path)) {
-      await protectRestored(result.record.root, file.path).catch((error) => logger.warn('Restored file not guarded', { error: String(error) }));
-    }
+  for (const file of done) {
+    if (record) await protectRestored(record.root, file).catch((error) => logger.warn('Restored file not guarded', { error: String(error) }));
   }
-  return result;
+  return { record, failed };
 }
