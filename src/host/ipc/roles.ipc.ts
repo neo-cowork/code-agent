@@ -81,7 +81,13 @@ import { TOOL_ALIASES } from '../services/toolSearch/deferredTools';
 import { getProtocolRegistry } from '../tools/protocolRegistry';
 import { findRecommendedMcpServer } from '../../shared/constants/mcpCatalog';
 import { isManifestBackedAgentEngineKind } from '../../shared/externalEngineManifest';
-import { journalScopedMemoryChange } from '../memory/scopedMemoryJournal';
+import {
+  buildScopedMemoryEntryId,
+  listRoleMemoryCandidates,
+  recordManualScopedMemorySave,
+  reviewRoleMemoryCandidate,
+  withScopedMemoryLock,
+} from '../memory/scopedManualGuard';
 
 import { randomUUID } from 'crypto';
 import type { Message } from '../../shared/contract/message';
@@ -370,10 +376,11 @@ async function handleDetail(roleId: string): Promise<RolePanelDetail> {
   const definitionPath = getRoleDefinitionPath(roleId);
   const definition = await loadRoleDefinition(definitionPath);
 
-  const [memories, history, proactivity] = await Promise.all([
+  const [memories, history, proactivity, candidatesByFilename] = await Promise.all([
     listScopedMemories({ scope: 'role', roleId }),
     loadRoleHistory(roleId, 50),
     resolveRoleProactivityConfig(roleId),
+    listRoleMemoryCandidates(roleId),
   ]);
 
   const parsed = definition ? parseAgentMd(definition, `${roleId}.md`) : null;
@@ -419,14 +426,18 @@ async function handleDetail(roleId: string): Promise<RolePanelDetail> {
     roleId,
     definition,
     definitionPath,
-    memories: memories.map((m) => ({
-      filename: m.filename,
-      name: m.name,
-      description: m.description,
-      content: m.content,
-      updatedAt: m.updatedAt,
-      lastChange: lastChanges.get(`role:${roleId}:${m.filename}`),
-    })),
+    memories: memories.map((m) => {
+      const pendingCandidates = candidatesByFilename.get(m.filename);
+      return {
+        filename: m.filename,
+        name: m.name,
+        description: m.description,
+        content: m.content,
+        updatedAt: m.updatedAt,
+        lastChange: lastChanges.get(`role:${roleId}:${m.filename}`),
+        ...(pendingCandidates?.length ? { pendingCandidates } : {}),
+      };
+    }),
     // 与 lastWork 同一边界收口：详情页「记录」tab 也不吐内部产物标签与文件系统路径
     history: history.map((line) => sanitizeLastWork(line)).filter(Boolean),
     proactivity,
@@ -553,7 +564,8 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     if (!roleId || !filename) {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'roleId and filename are required' } };
     }
-    const existed = await deleteScopedMemory({ scope: 'role', roleId }, filename);
+    const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
+    const existed = await withScopedMemoryLock(entryId, () => deleteScopedMemory({ scope: 'role', roleId }, filename));
     return { success: true, data: { existed } };
   },
   updateMemory: async (_ctx, payload) => {
@@ -564,20 +576,42 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
         error: { code: 'INVALID_ARGS', message: 'roleId, filename, name, description, content are required' },
       };
     }
-    const previousText = await readScopedMemory({ scope: 'role', roleId }, filename);
-    const filePath = await writeScopedMemory(
-      { scope: 'role', roleId },
-      { filename, name, description, content },
-    );
-    try {
-      journalScopedMemoryChange(`role:${roleId}:${path.basename(filePath)}`, previousText, await fs.readFile(filePath, 'utf-8'), { actor: 'user_manual' });
-    } catch (error) {
-      logger.warn('Manual role memory journal append failed (memory write kept)', {
-        roleId, filename,
-        reason: error instanceof Error ? error.message : String(error),
+    const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
+    const filePath = await withScopedMemoryLock(entryId, async () => {
+      const previousText = await readScopedMemory({ scope: 'role', roleId }, filename);
+      const writtenPath = await writeScopedMemory(
+        { scope: 'role', roleId },
+        { filename, name, description, content },
+      );
+      await recordManualScopedMemorySave({
+        entryId,
+        filePath: writtenPath,
+        beforeRaw: previousText,
+        afterRaw: await fs.readFile(writtenPath, 'utf-8'),
+        onJournalError: (error) => {
+          logger.warn('Manual role memory journal append failed (memory write kept)', {
+            roleId, filename,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        },
       });
-    }
+      return writtenPath;
+    });
     return { success: true, data: { path: filePath } };
+  },
+  reviewMemoryCandidate: async (_ctx, payload) => {
+    const { roleId, candidateId, decision } = (payload ?? {}) as { roleId?: string; candidateId?: string; decision?: string };
+    if (!roleId || !candidateId || (decision !== 'approve' && decision !== 'reject')) {
+      return {
+        success: false,
+        error: { code: 'INVALID_ARGS', message: 'roleId, candidateId, and decision (approve|reject) are required' },
+      };
+    }
+    const result = await reviewRoleMemoryCandidate({ roleId, candidateId, decision });
+    if (!result.ok) {
+      return { success: false, error: { code: result.reason.toUpperCase().replace(/-/g, '_'), message: result.reason } };
+    }
+    return { success: true, data: result };
   },
   exportMemories: async (_ctx, payload) => {
     const { roleId } = (payload ?? {}) as RoleIdPayload;

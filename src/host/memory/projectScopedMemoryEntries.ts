@@ -35,7 +35,12 @@ import {
 import { createLogger } from '../services/infra/logger';
 
 import { annotateLastChange, type MemoryEntryDatabase } from './memoryEntryRuntime';
-import { journalScopedMemoryChange } from './scopedMemoryJournal';
+import {
+  isProjectScopedCandidateEntryId,
+  listProjectScopedCandidateEntries,
+  recordManualScopedMemorySave,
+  withScopedMemoryLock,
+} from './scopedManualGuard';
 
 const logger = createLogger('ProjectScopedMemoryEntries');
 
@@ -215,16 +220,20 @@ async function listProjectScopedMemoryEntries(): Promise<MemoryEntry[]> {
   return entries.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** 把项目层条目 overlay 进页面列表结果：追加 + 计入 light_file + 维持 updatedAt 倒序。 */
+/** 把项目层条目（含待审阅冲突候选）overlay 进页面列表结果：追加 + 计入 light_file + 维持 updatedAt 倒序。 */
 export async function overlayProjectScopedEntries(result: MemoryEntryListResult, db?: MemoryEntryDatabase): Promise<MemoryEntryListResult> {
-  const projectEntries = await listProjectScopedMemoryEntries();
-  if (projectEntries.length === 0) return result;
-  annotateLastChange(projectEntries, db);
+  const [projectEntries, candidateEntries] = await Promise.all([
+    listProjectScopedMemoryEntries(),
+    listProjectScopedCandidateEntries(),
+  ]);
+  const combined = [...projectEntries, ...candidateEntries];
+  if (combined.length === 0) return result;
+  annotateLastChange(combined, db);
   return {
-    entries: [...result.entries, ...projectEntries].sort((a, b) => b.updatedAt - a.updatedAt),
+    entries: [...result.entries, ...combined].sort((a, b) => b.updatedAt - a.updatedAt),
     sourceCounts: {
       ...result.sourceCounts,
-      light_file: (result.sourceCounts.light_file || 0) + projectEntries.length,
+      light_file: (result.sourceCounts.light_file || 0) + combined.length,
     },
   };
 }
@@ -246,75 +255,92 @@ function serializeMemoryFile(frontmatterLines: string[], body: string): string {
  * projectPath / kind / scope 编辑忽略（文件格式承载不了，项目归属由目录决定）。
  */
 export async function updateProjectScopedMemoryEntry(request: MemoryEntryUpdateRequest): Promise<MemoryEntryUpdateResult> {
+  if (isProjectScopedCandidateEntryId(request.entryId)) {
+    throw new Error('Scoped memory candidates must be reviewed via the scoped review action');
+  }
   const ref = parseProjectEntryId(request.entryId);
   if (!ref) throw new Error(`Invalid project memory entry id: ${request.entryId}`);
+  const canonicalEntryId = `${ENTRY_ID_PREFIX}${ref.projectKey}:${ref.filename}`;
   const filePath = path.join(projectMemoriesDirFor(ref.projectKey), ref.filename);
 
-  let content: string;
-  try {
-    content = await fs.readFile(filePath, 'utf-8');
-  } catch {
-    throw new Error(`Project memory file not found: ${displayPath(filePath)}`);
-  }
-  const parsed = parseMemoryFile(content);
+  return withScopedMemoryLock(canonicalEntryId, async () => {
+    let content: string;
+    try {
+      content = await fs.readFile(filePath, 'utf-8');
+    } catch {
+      throw new Error(`Project memory file not found: ${displayPath(filePath)}`);
+    }
+    const parsed = parseMemoryFile(content);
 
-  const nextName = request.title?.trim() || parsed.name || ref.filename.replace(/\.md$/, '');
-  const nextDescription = request.summary?.trim() ?? parsed.description ?? '';
-  const nextBody = request.content !== undefined ? request.content : parsed.body;
-  const nextStatus = request.status !== undefined && ENTRY_STATUSES.has(request.status)
-    ? request.status
-    : normalizeStatus(parsed.status);
+    const nextName = request.title?.trim() || parsed.name || ref.filename.replace(/\.md$/, '');
+    const nextDescription = request.summary?.trim() ?? parsed.description ?? '';
+    const nextBody = request.content !== undefined ? request.content : parsed.body;
+    const nextStatus = request.status !== undefined && ENTRY_STATUSES.has(request.status)
+      ? request.status
+      : normalizeStatus(parsed.status);
 
-  let lines = parsed.frontmatterLines;
-  lines = setFrontmatterLine(lines, 'name', nextName);
-  lines = setFrontmatterLine(lines, 'description', nextDescription);
-  if (request.status !== undefined || parsed.status !== undefined) {
-    lines = setFrontmatterLine(lines, 'status', nextStatus);
-  }
-  await fs.writeFile(filePath, serializeMemoryFile(lines, nextBody), 'utf-8');
+    let lines = parsed.frontmatterLines;
+    lines = setFrontmatterLine(lines, 'name', nextName);
+    lines = setFrontmatterLine(lines, 'description', nextDescription);
+    if (request.status !== undefined || parsed.status !== undefined) {
+      lines = setFrontmatterLine(lines, 'status', nextStatus);
+    }
+    await fs.writeFile(filePath, serializeMemoryFile(lines, nextBody), 'utf-8');
 
-  // 索引对账：active 才留在注入索引里（与 writeScopedMemory / archiveScopedMemory 同语义）
-  if (nextStatus === 'active') {
-    await updateScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename, nextDescription);
-  } else {
-    await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
-  }
-  logger.info('Project memory updated from settings page', { projectKey: ref.projectKey, filename: ref.filename });
+    // 索引对账：active 才留在注入索引里（与 writeScopedMemory / archiveScopedMemory 同语义）
+    if (nextStatus === 'active') {
+      await updateScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename, nextDescription);
+    } else {
+      await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
+    }
+    logger.info('Project memory updated from settings page', { projectKey: ref.projectKey, filename: ref.filename });
 
-  const [updatedContent, stat] = await Promise.all([fs.readFile(filePath, 'utf-8'), fs.stat(filePath)]);
-  try {
-    journalScopedMemoryChange(request.entryId, content, updatedContent, { actor: 'user_manual' });
-  } catch (error) {
-    logger.warn('Manual project memory journal append failed (memory write kept)', {
-      entryId: request.entryId,
-      reason: error instanceof Error ? error.message : String(error),
+    const rawWritten = await fs.readFile(filePath, 'utf-8');
+    const updatedContent = await recordManualScopedMemorySave({
+      entryId: canonicalEntryId,
+      filePath,
+      beforeRaw: content,
+      afterRaw: rawWritten,
+      onJournalError: (error) => {
+        logger.warn('Manual project memory journal append failed (memory write kept)', {
+          entryId: canonicalEntryId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      },
     });
-  }
-  const workspacePath = await readProjectWorkspacePath(ref.projectKey);
-  return {
-    entry: projectMemoryFileToEntry(ref.projectKey, ref.filename, updatedContent, stat.mtimeMs, workspacePath),
-  };
+    const stat = await fs.stat(filePath);
+    const workspacePath = await readProjectWorkspacePath(ref.projectKey);
+    return {
+      entry: projectMemoryFileToEntry(ref.projectKey, ref.filename, updatedContent, stat.mtimeMs, workspacePath),
+    };
+  });
 }
 
 /** 页面路径的删除：软归档（status: archived + 移出索引），文件与正文保留。 */
 export async function deleteProjectScopedMemoryEntry(request: MemoryEntryDeleteRequest): Promise<MemoryEntryDeleteResult> {
+  if (isProjectScopedCandidateEntryId(request.entryId)) {
+    throw new Error('Scoped memory candidates must be reviewed via the scoped review action');
+  }
   const ref = parseProjectEntryId(request.entryId);
   if (!ref) throw new Error(`Invalid project memory entry id: ${request.entryId}`);
+  const canonicalEntryId = `${ENTRY_ID_PREFIX}${ref.projectKey}:${ref.filename}`;
   const filePath = path.join(projectMemoriesDirFor(ref.projectKey), ref.filename);
 
-  let content: string;
-  try {
-    content = await fs.readFile(filePath, 'utf-8');
-  } catch {
-    await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
-    return { deleted: false, sourceOfTruth: 'light_file' };
-  }
+  return withScopedMemoryLock(canonicalEntryId, async () => {
+    let content: string;
+    try {
+      content = await fs.readFile(filePath, 'utf-8');
+    } catch {
+      await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
+      return { deleted: false, sourceOfTruth: 'light_file' };
+    }
 
-  const archived = rewriteStatusArchived(content);
-  await fs.writeFile(filePath, archived, 'utf-8');
-  await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
-  logger.info('Project memory archived from settings page', { projectKey: ref.projectKey, filename: ref.filename });
-  return { deleted: true, sourceOfTruth: 'light_file' };
+    const archived = rewriteStatusArchived(content);
+    await fs.writeFile(filePath, archived, 'utf-8');
+    await removeFromScopedIndex(projectIndexPathFor(ref.projectKey), ref.filename);
+    logger.info('Project memory archived from settings page', { projectKey: ref.projectKey, filename: ref.filename });
+    return { deleted: true, sourceOfTruth: 'light_file' };
+  });
 }
 
 /** 与 roleAssetService.archiveScopedMemory 同款改写，另兜底没有 frontmatter 围栏的文件 */

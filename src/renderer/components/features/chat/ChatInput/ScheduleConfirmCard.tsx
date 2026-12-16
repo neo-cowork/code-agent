@@ -12,6 +12,7 @@ import {
   compileSimpleSchedule,
   type SimpleFrequency,
 } from '../../cron/CronSimpleCreate';
+import { CronChangeTracking } from '../../cron/CronChangeTracking';
 import { CronEventScheduleFields } from '../../cron/CronEventScheduleFields';
 import { CronMailEventFields } from '../../cron/CronMailEventFields';
 import { CronEventLimitFields } from '../../cron/CronEventLimitFields';
@@ -124,6 +125,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
 }) => {
   const { t, language } = useI18n();
   const labels = t.scheduleConfirm;
+  const { action } = draft.input;
   const preapproval = useCronPreapprovalReview(draft.input.action, undefined, draft.draftId);
   const cc = t.cronCenter;
   const estimateHistory = useScheduleEstimateHistory(draft.input);
@@ -426,6 +428,16 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
           </div>
         ))}
 
+        {onDraftChange && action.type === 'agent' && (
+          <CronChangeTracking
+            context={action.context}
+            disabled={confirming}
+            onChange={(context) => onDraftChange({
+              ...draft,
+              input: { ...draft.input, action: { ...action, context } },
+            })}
+          />
+        )}
         {onDraftChange && draft.input.schedule.type !== 'event' && <label className="block space-y-1 text-xs">
           <span>{cc.executionLocationTitle}</span>
           <Select
