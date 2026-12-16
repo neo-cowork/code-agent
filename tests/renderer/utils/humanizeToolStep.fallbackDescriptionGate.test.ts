@@ -7,7 +7,7 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
 const FALLBACK_SOURCE = join(process.cwd(), 'src/host/model/providers/shared.ts');
-const MCP_TOOL_NAME = 'mcp_lark_read_messages';
+const MCP_TOOL_NAME = 'mcp_cua-driver_list_apps';
 
 const chineseArgs: Record<string, string> = {
   pattern: '中文参数',
@@ -40,7 +40,7 @@ const expectedZh: Record<string, string> = {
   AskUserQuestion: '向你提了一个问题',
   browser_action: '操作了浏览器 · 中文参数',
   computer_use: '操作了电脑 · 中文参数',
-  [MCP_TOOL_NAME]: '在飞书发了一条消息',
+  [MCP_TOOL_NAME]: '查看了电脑状态 · 中文参数',
 };
 
 function fallbackSwitchToolNames(): string[] {
@@ -108,7 +108,7 @@ describe('humanizeToolStep host fallback descriptions', () => {
       AskUserQuestion: 'Ask user a question',
       browser_action: 'Controlled the browser · 中文参数',
       computer_use: 'Controlled the computer · 中文参数',
-      [MCP_TOOL_NAME]: 'Use Lark to read messages',
+      [MCP_TOOL_NAME]: 'Use Cua Driver to list apps',
     };
     expect(toolNames.slice().sort()).toEqual(Object.keys(expectedEn).sort());
     for (const name of toolNames) {
