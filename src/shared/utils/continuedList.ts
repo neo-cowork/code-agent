@@ -23,17 +23,15 @@ export function continueList(previous: string, incoming: string, phase: 'live' |
   }
   const rerun = listLines(replay);
   if (titled && rerun.shift()?.[0] !== heading) return incoming;
-  // A terminal answer must actually reach the stop and remain consecutive.
-  // A shorter or unaligned response is authoritative, unlike a live delta.
-  if (phase === 'final' && (rerun.length < lines.length ||
-    !rerun.every(([line], i) => line.startsWith(`${i + 1}. `)))) return incoming;
+  // Only the stopped range establishes alignment. Everything after it belongs
+  // to the new answer, including headings, wrapped lines and closing prose.
   for (let i = 0; i < Math.min(lines.length, rerun.length); i++) {
     const marker = `${i + 1}. `;
     const line = rerun[i][0];
-    if (i === rerun.length - 1 && marker.startsWith(line)) return previous;
+    if (phase === 'live' && i === rerun.length - 1 && marker.startsWith(line)) return previous;
     if (!line.startsWith(marker)) return incoming;
   }
-  if (rerun.length < lines.length) return previous;
+  if (rerun.length < lines.length) return phase === 'live' ? previous : incoming;
   const index = lines.length - 1;
   const parked = lines[index];
   const current = rerun[index];

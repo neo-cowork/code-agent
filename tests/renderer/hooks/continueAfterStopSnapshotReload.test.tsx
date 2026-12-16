@@ -310,7 +310,7 @@ describe('Continue rerun after Stop: forced reloads never re-append streamed tex
   it.each([
     ['prose', 'The meeting is ready.'],
     ['shorter list', '1. New item.\n2. Another item.'],
-    ['skipped ordinal', FINAL.content.replace('\n11. ', '\n12. ')],
+    ['mismatch before stop', FINAL.content.replace('\n9. ', '\n8. ')],
     ['ordinary run', FINAL.content],
   ])('leaves the response intact for %s', async (kind, content) => {
     const { processor, saved } = completion(kind === 'ordinary run' ? undefined : PARKED.content.split('[cancelled]')[0].trim());
@@ -318,21 +318,13 @@ describe('Continue rerun after Stop: forced reloads never re-append streamed tex
     expect(saved.map(row => row.content)).toEqual([content]);
   });
 
-  it('persists and emits the zh10 stopped wording and exact new tail through a fresh load', async () => {
-    const prefix = PARKED.content.replace(/\s*\[cancelled\]$/, '').trim();
-    const expected = prefix + FINAL.content.slice(FINAL.content.indexOf('\n11. '));
-    expect(prefix.split('\n')).toHaveLength(10);
-    expect(prefix.split('\n')[9]).toBe('10. Buy or brew coffee, tea, and water in quantities');
+  const prefix = PARKED.content.replace(/\s*\[cancelled\]$/, '').trim();
+  const tail = FINAL.content.slice(FINAL.content.indexOf('\n11. '));
+
+  async function assertCompletionAndReload(content: string, expected: string) {
     const { processor, saved, events } = completion(prefix);
-    mountProduction();
-    await startRerun();
-    for (const [index, frame] of fixture.deltas.entries()) {
-      await advanceTo(frame.at);
-      await act(async () => { delta(index, frame.deltaSeq === 2367); });
-    }
-    await advanceTo(fixture.commitAt);
     expect(await processor.handleTextResponse({
-      type: 'text', content: FINAL.content, contentParts: [{ type: 'text', text: FINAL.content }], finishReason: 'stop',
+      type: 'text', content, contentParts: [{ type: 'text', text: content }], finishReason: 'stop',
     }, true, 1, false, { endSpan: vi.fn() })).toBe('break');
     expect(saved).toHaveLength(1);
     expect(saved[0].content).toBe(expected);
@@ -350,13 +342,48 @@ describe('Continue rerun after Stop: forced reloads never re-append streamed tex
       emit('agent_complete', null);
     });
     expect(displayed()).toEqual([expected]);
-    expect(expected.split('\n').map(line => parseInt(line, 10))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
-    m.useSessionStore.setState({ messages: [], currentSessionId: null });
+    act(() => { m.useSessionStore.setState({ messages: [], currentSessionId: null }); });
     invoke.mockImplementation(async (domain: string, action: string) =>
       domain === IPC_DOMAINS.SESSION && action === 'load'
         ? { success: true, data: { ...SESSION, messages: [USER, PARKED, ...saved], todos: [], streamSnapshot: null } }
         : { success: true, data: [] });
     await act(async () => { await m.useSessionStore.getState().switchSession(SESSION_ID, { force: true }); });
     expect(displayed()).toEqual([expected]);
+  }
+
+  it.each([
+    ['closing sentence', tail + '\n\nThat concludes the checklist.'],
+    ['section heading', tail.replace('\n31. ', '\n\n## Meeting day\n\n31. ')],
+    ['continuation line', tail.replace('\n12. ', '\n   Include the remote participants.\n12. ')],
+    ['skipped ordinal after stop', tail.replace('\n11. ', '\n12. ')],
+  ])('retains the zh10 prefix and exact tail through completion and reload with a %s', async (_, suffix) => {
+    const content = FINAL.content.slice(0, FINAL.content.indexOf('\n11. ')) + suffix;
+    const expected = prefix + suffix;
+    mountProduction();
+    await startRerun();
+    await act(async () => {
+      emit('message_delta', {
+        role: 'assistant', path: 'content', op: 'append', text: content, turnId: TURN_ID,
+        messageId: TURN_ID, deltaSeq: fixture.deltas[0].deltaSeq,
+      });
+      vi.advanceTimersByTime(200);
+    });
+    expect(displayed()).toEqual([expected]);
+    await assertCompletionAndReload(content, expected);
+  });
+
+  it('persists and emits the zh10 stopped wording and exact new tail through a fresh load', async () => {
+    const expected = prefix + tail;
+    expect(prefix.split('\n')).toHaveLength(10);
+    expect(prefix.split('\n')[9]).toBe('10. Buy or brew coffee, tea, and water in quantities');
+    mountProduction();
+    await startRerun();
+    for (const [index, frame] of fixture.deltas.entries()) {
+      await advanceTo(frame.at);
+      await act(async () => { delta(index, frame.deltaSeq === 2367); });
+    }
+    await advanceTo(fixture.commitAt);
+    await assertCompletionAndReload(FINAL.content, expected);
+    expect(expected.split('\n').map(line => parseInt(line, 10))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
   });
 });
