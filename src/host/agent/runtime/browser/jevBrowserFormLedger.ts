@@ -98,23 +98,37 @@ function requestCarries(request: JevSentRequest, value: string): boolean {
   return values.includes(value);
 }
 
+function requestedBy(assertions: readonly JevPageAssertion[], field: JevFieldValue): boolean {
+  return assertions.some((assertion) => (
+    !assertion.precondition
+    && assertion.kind === 'form_value_equals'
+    && assertion.needle === field.value
+    && fieldMatches(assertion, field)
+  ));
+}
+
 export class JevFormLedger {
   private readonly pending = new Map<string, TypedField>();
   private readonly sent: JevFieldValue[] = [];
   private readonly problems: string[] = [];
+  /** Typed into a control with no unique form value (e.g. contenteditable): nothing to read back. */
+  private unreadable = 0;
   private typedAny = false;
   private readonly unmetAfterTyping = new Set<string>();
 
   /** After a type action. Typing the same field again before sending replaces the entry. */
   typed(field: JevCandidate, value: string, formValues: Record<string, string> | undefined): void {
     this.typedAny = true;
-    const key = field.formKey ?? `#${field.targetRef.selector}`;
-    this.pending.set(key, {
-      key,
+    if (!field.formKey) {
+      this.unreadable += 1;
+      return;
+    }
+    this.pending.set(field.formKey, {
+      key: field.formKey,
       name: field.name,
       selector: field.targetRef.selector,
       value,
-      readBack: Boolean(field.formKey && formValues?.[field.formKey] === value),
+      readBack: formValues?.[field.formKey] === value,
     });
   }
 
@@ -141,31 +155,29 @@ export class JevFormLedger {
   }
 
   /**
-   * A typed value is settled once it was sent, or when it still sits in its field and
-   * the caller asked for exactly that value (a fill-only goal). Page checks that were
-   * already true before typing and never turned false say nothing about the form, so
-   * one of them must have been seen false since typing began.
+   * A readable typed value is settled once it was sent, or when it still sits in its
+   * field and the caller asked for exactly that value (a fill-only goal). A value no
+   * form_value_equals check asked for (or one that cannot be read back) is certified by
+   * page checks alone, and page checks that were already true before typing and never
+   * turned false say nothing about the form: one must have been seen false since typing.
    */
   check(formValues: Record<string, string>, assertions: readonly JevPageAssertion[]): JevFormLedgerCheck {
     const unconfirmed = [...this.problems];
-    const pageGoals = assertions.filter(isPageGoal);
-    let waiting = this.typedAny && pageGoals.length > 0
-      && !pageGoals.some((assertion) => this.unmetAfterTyping.has(assertion.id));
+    let waiting = false;
     for (const field of this.pending.values()) {
       if (!field.readBack) {
         unconfirmed.push(`${field.name}: did not read back the typed value`);
         continue;
       }
       const live = formValues[field.key] === field.value;
-      const requested = assertions.some((assertion) => (
-        !assertion.precondition
-        && assertion.kind === 'form_value_equals'
-        && assertion.needle === field.value
-        && fieldMatches(assertion, field)
-      ));
-      if (live && requested) continue;
+      if (live && requestedBy(assertions, field)) continue;
       if (live) waiting = true;
       else unconfirmed.push(`${field.name}: left the page without being seen sent`);
+    }
+    const pageOnly = this.unreadable > 0 || this.sent.some((field) => !requestedBy(assertions, field));
+    const pageGoals = assertions.filter(isPageGoal);
+    if (pageOnly && pageGoals.length > 0 && !pageGoals.some((assertion) => this.unmetAfterTyping.has(assertion.id))) {
+      waiting = true;
     }
     return {
       settled: !waiting && unconfirmed.length === 0,
