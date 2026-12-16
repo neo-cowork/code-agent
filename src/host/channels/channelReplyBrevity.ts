@@ -70,7 +70,7 @@ export function resolveChannelReplyLimit(configured: unknown): number {
 // 结构上像一个小标题行：只用于判断上一行是不是在带下一级小节，不参与正文/标题终判。
 function looksLikeStructuralHeading(line: string): boolean {
   const trimmed = line.trim();
-  return isMarkdownHeading(trimmed) || boldOnlyInner(trimmed) !== undefined;
+  return isMarkdownHeading(trimmed) || boldHeadingInner(trimmed, true, true) !== undefined;
 }
 
 function isHeadingOnlyLine(line: string, index: number, followedByHeading: boolean): boolean {

@@ -614,6 +614,14 @@ describe('leading question subheads and Markdown body leads', () => {
     expect(sent).toContain('已完成迁移。');
   });
 
+  it('does not treat a following bold body sentence as structural context', async () => {
+    const statement = '**结论:支付接口已完成迁移**';
+    const bodySentence = '**请今天确认验收。**';
+    const sent = await checkReply(`${title}\n\n${statement}\n${bodySentence}\n${tail}`, `${title}\n\n${statement}\n${bodySentence}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
   it.each([
     ['blank line before the mixed paragraph', `${title}\n\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
     ['single newlines throughout', `${title}\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
