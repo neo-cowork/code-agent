@@ -307,6 +307,21 @@ describe('cadence input checkpoints through wakeRole', () => {
     expect(mockSessionManager.createSession).toHaveBeenCalledTimes(1);
   });
 
+  it('does not treat an asynchronous report summary as another tracked product', async () => {
+    fixture.size = 1601;
+    expect((await run()).sessionId).toBe('check');
+    const summary = 'Client sign-off moved to today';
+    await appendRoleHistory(role, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+    mockOrchestrator.sendMessage.mockClear();
+    mockSessionManager.createSession.mockClear();
+    const quiet = await run();
+    expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+    expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+    expect(quiet.skipReason).toBe('no_delta');
+    await fs.utimes(path.join(mockConfigDir.dir, 'delivery-notes.md'), 1, 1);
+    expect((await run()).sessionId).toBe('check');
+  });
+
   it.each([[1600, 1], [1, 100], [4096, 501]])('resumes quiet checks after changing %i messages and %i events', async (size, events) => {
     Object.assign(fixture, { size, events });
     expect((await run()).sessionId).toBe('check');

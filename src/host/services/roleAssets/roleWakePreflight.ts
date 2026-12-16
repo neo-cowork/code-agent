@@ -51,12 +51,9 @@ async function products(roleId: string, root: string, entries: string[]) {
     const entry = parseRoleHistoryLine(line);
     if (!entry) return;
     const ref = entry.artifactRef;
-    // Summary-only write-backs have no file. Track the immutable history text
-    // without treating a missing product reference as a readable path.
-    if (ref === '-' && entry.artifactLabel === entry.summary) {
-      stamps.push([line]);
-      continue;
-    }
+    // roleWriteBack appends the report asynchronously. Without an artifact
+    // it describes this run's output, not a new file to check next time.
+    if (ref === '-' && entry.artifactLabel === entry.summary) continue;
     if (!ref || ref === '-') return;
     const file = path.resolve(root, ref);
     if (!file.startsWith(root + path.sep) || !(await mayRead(roleId, 'Read', file))) return;
@@ -189,7 +186,7 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
     const root = await fs.realpath(workspacePath);
     if (productEntries.length && declaredWakeTools.length && !declaredWakeTools.some(name => name.toLowerCase() === 'read')) return unknown;
     const stamps = await products(roleId, root, productEntries);
-    if (!stamps || (!ids.length && stamps.every(stamp => stamp.length === 1))) return unknown;
+    if (!stamps || (!ids.length && !stamps.length)) return unknown;
     const seenKeys = reads.flatMap(read => read.kind === 'read' ? read.seenKeys ?? [] : []);
     const bindings = reads.map(read => read.kind === 'read' && read.stamp);
     const hash = digest([roleId, root, config, declaredWakeTools, stamps, ids, bindings]);
