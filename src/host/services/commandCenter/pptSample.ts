@@ -12,17 +12,33 @@ export type PptSampleJob =
   | { stage: 'preview'; directory: string }
   | { stage: 'compose'; directory: string; theme: Theme };
 
+const themeDecisionPattern = /(?:选[定择]了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/gi;
+const pendingChoicePrefix = /(?:(?<!不)(?:再|然后|之后|随后|稍后|待会儿?|等会儿?)\s*(?:来|去|才|自己|亲自|由我|让我|慢慢)?|(?<!不)(?:是否|要不要|能不能|还没|尚未|未|不确定|考虑(?:要不要)?|纠结(?:要不要)?)\s*|\b(?:not(?:\s+yet)?|haven't|hasn't|didn't|whether|before|then|will)\s+)$/i;
+const alternativeChoiceSuffix = /^(?:\s*(?:(?:的)?(?:风格|主题|样式|样张|版本)|(?:style|theme|sample)\b))?\s*(?:还是|或者?|\/|vs\.?|\bor\b|、\s*(?:corporate|minimal|bold-editorial|blueprint)\b|,\s*(?:corporate|minimal|bold-editorial|blueprint)\b[^.!?\n]*\b(?:or|vs)\b|(?:和|与|跟|\band\b)\s*(?:corporate|minimal|bold-editorial|blueprint)\b|等(?:风格|主题|哪))/i;
+
+function hasAffirmativeThemeChoice(text: string): boolean {
+  for (const match of text.matchAll(themeDecisionPattern)) {
+    const start = match.index ?? 0;
+    const before = text.slice(0, start);
+    const clauseBefore = before.slice(before.search(/[^，。！？；,;!?\n]*$/));
+    const after = text.slice(start + match[0].length);
+    if (!pendingChoicePrefix.test(clauseBefore) && !alternativeChoiceSuffix.test(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function previewRequest(text: string): boolean {
   // Negation must apply to the previews themselves. Users can reject covers,
   // hand-drawing or another method while explicitly requesting samples.
   const declinesSamples = /(?:不用|不要|无需|跳过|不需要|别)\s*(?:先)?(?:给我)?(?:(?:看|展示|渲染|生成|提供)[^，。！？；\n]*|(?:做|出)?(?:风格|主题)?)(?:样张|预览)/.test(text)
     || /\b(?:skip|without|no)\s+(?:the\s+)?(?:style\s+|theme\s+)?(?:samples?|previews?)\b/i.test(text);
-  // A list of candidates is not a choice. Match the decision next to the
-  // theme, so “看过样张，选定 minimal” stays on the direct-to-deck path.
-  const chosenTheme = /(?:选[定择]了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/i.test(text);
+  // A pending choice between alternatives after preview is not a final choice.
+  const chosenTheme = hasAffirmativeThemeChoice(text);
   return !declinesSamples && !chosenTheme && /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
     && /样张|风格预览|主题预览|style samples|theme previews/i.test(text)
-    && /先|选|挑|before|first|choose|pick/i.test(text)
+    && /先|选|挑|决定|before|first|choose|pick|decide/i.test(text)
     && !/(?<!不要|不用|无需|别)直接做|你定|just do it/i.test(text);
 }
 
