@@ -32,6 +32,9 @@ const TAR_RUNS = /^--(?:to-command|checkpoint|use-compress|info-script|new-volum
 // 命令里点名了 .env（含内联脚本里的）：里面通常是密钥。脚本文件里的读取由严沙盒禁读。
 const NAMES_ENV_FILE = /(?<![\w.-])\.env(?!\.(?:example|sample|template)\b)(?:\.[\w-]+)*(?![\w-])/;
 const PROJECT_META = /(?:^|[/=])\.(?:git|husky|code-agent|agents|codex|claude)(?:\/|$)/i;
+// 会换掉解释器/加载器/后续命令查找身份的段首赋值；普通业务变量（MODE=1 等）仍按普通命令判。
+const EXECUTION_IDENTITY_ASSIGNMENT = /^(?:PATH|CDPATH|ENV|BASH_ENV|SHELLOPTS|GCONV_PATH|LOCPATH|BASH_FUNC_[^=]*|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+)=/;
+const WRITE_DISCARDS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr']);
 
 function isDownload({ program, args }: ShellExecution): boolean {
   const name = programName(program);
@@ -85,6 +88,16 @@ export function commandFolder(command: unknown, input: {
   if (!segments?.length) return undefined;
   const parsed = parseShellCommand(shell);
   if (parsed.writeTargets.some((target) => isGuardedProjectWrite(target.path, input.workingDirectory, root))) return undefined;
+  // 沙盒能拦住越界写，但命令的意图已经出了工作文件夹；按既有口径先问，不把失败当无害。
+  if (parsed.writeTargets.some((target) => {
+    if (WRITE_DISCARDS.has(target.path)) return false;
+    if (target.uncertain || target.path.startsWith('~')) return true;
+    return !isPathWithinRoot(path.resolve(input.workingDirectory, target.path), root);
+  })) return undefined;
+  if (parsed.executions.some((execution) => (
+    execution.environmentAssignments?.some((assignment) => EXECUTION_IDENTITY_ASSIGNMENT.test(assignment))
+    || [execution.program, ...execution.wrappers].some((program) => program.includes('/') && !isKnownToolPath(program))
+  ))) return undefined;
   if (parsed.executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
     || (programName(program) === 'git' && (args.includes('remote') || args.includes('config'))))) return undefined;
   // 和 bash 用同一份判断：带 git 的组合要么沙盒放开 .git，要么照旧问，不能给了授权又写不进去。
