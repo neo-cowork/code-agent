@@ -577,6 +577,7 @@ const settingsHandlers: DomainRouteHandlers<SettingsDomainRequest, SettingsRoute
   checkApiKeyConfigured: async (getConfigService) => {
     return await handleCheckApiKeyConfigured(getConfigService);
   },
+  isConfigFileUnreadable: async (getConfigService) => getConfigService()?.isConfigFileUnreadable() ?? false,
   saveProviderIconAsset: async (_getConfigService, payload) => {
     const iconPayload = payload as { provider?: string; dataUrl?: string };
     return await saveProviderIconAsset({
