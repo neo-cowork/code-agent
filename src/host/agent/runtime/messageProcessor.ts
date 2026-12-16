@@ -35,7 +35,7 @@ import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
 import { generateMessageId } from '../../../shared/utils/id';
-import { hasAppshot, prepareDesktopClose } from './desktopClose';
+import { hasAppshot, prepareDesktopClose } from './desktopSettlement';
 import { guideDesktopObservation } from '../../task/desktopVerification';
 import { getSessionManager } from '../../services';
 import { extractArtifacts } from '../artifactExtractor';

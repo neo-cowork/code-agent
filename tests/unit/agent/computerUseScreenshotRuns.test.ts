@@ -87,6 +87,7 @@ import { getMCPClient } from '../../../src/host/mcp/mcpClient';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { gateCuaBudget, resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
 import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
+import { desktopReceiptPolicy } from '../../../src/host/agent/runtime/desktopClose';
 import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
@@ -157,6 +158,34 @@ const RUN_TIMEOUT_MS = 180_000;
 const SETTLE_TIMEOUT_MS = 120_000;
 
 interface SeenRequest { tools: string[]; text: string; issued?: string }
+
+describe('desktop receipt', () => {
+  const receipt = { writeId: 'write', readId: 'after' };
+  const write = { id: 'write', window: { id: 47, pid: 101 }, priorState: '标题左对齐' };
+  it.each([
+    '无法确认标题已居中', '标题是否已居中仍待确认', '标题居中效果仍待复核', '标题可能已居中', '标题似乎居中了',
+    'Unsure whether the title is centered', 'Title alignment to be confirmed', 'The title appears centered',
+    'Title centering pending review', 'Title should be centered now', 'Cannot confirm Weekly progress is centered',
+    '标题的对齐状态未知', 'Title alignment unknown', 'Title alignment pending verification', '不清楚标题是否居中',
+    'Title centering is confirmed would change', 'The title is centered？', '标题居中需确认',
+    'Title alignment: ＴＢＤ', 'Title alignment to   be centered', 'Title alignment confirmed',
+  ])('rejects %s even with matching IDs', text => {
+    const observed = { ...write, observation: { id: 'after', text } };
+    expect(desktopReceiptPolicy.accepts(observed, receipt, text, text)).toBe(false);
+    expect(desktopReceiptPolicy.accepts(observed, receipt, text)).toBe(false);
+  });
+  it.each([
+    ['无法确认标题已居中', '标题已居中'],
+    ['标题已居中', '标题左对齐'],
+  ])('requires the whole observation and visible statement (%s, %s)', (text, visible) => {
+    expect(desktopReceiptPolicy.accepts({ ...write, observation: { id: 'after', text } }, receipt, visible, '标题已居中')).toBe(false);
+  });
+  it.each(['标题已居中显示', '标题位于页面中央', 'The title is centered', 'The heading is now centered'])('accepts %s', text => {
+    const observed = { ...write, observation: { id: 'after', text } };
+    expect(desktopReceiptPolicy.accepts(observed, receipt, text, text)).toBe(true);
+    expect(desktopReceiptPolicy.accepts(observed, receipt, text)).toBe(true);
+  });
+});
 
 describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮可加载、可执行', () => {
   let root: string;
@@ -326,6 +355,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
 
   it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
+    'review zh context', 'background review zh context', 'review en context', 'background review en context',
     'pending zh context', 'background pending zh context', 'unsure en context', 'background unsure en context',
     'unknown zh context', 'background unknown en context', 'pending en context', 'unsure zh context',
     'suffix context', 'qualified context', 'full zh context', 'full en context', 'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
@@ -348,6 +378,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const chineseTitle = scenario.endsWith(' zh context') || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
     const qualified = scenario.endsWith('context');
     const statements: Record<string, string> = {
+      'review zh context': '标题居中效果仍待复核',
+      'review en context': 'Title alignment to be confirmed',
       'full zh context': '无法确认标题已居中',
       'full en context': 'Cannot confirm Weekly progress is centered',
       'pending zh context': '标题是否已居中仍待确认',
@@ -483,6 +515,16 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         });
         expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();
         expect(replies.map(m => m.content).join('')).not.toContain(confirm);
+        if (!bg) {
+          const conclusion = resolveRunTerminalConclusion(transcript === live ? builtOrchestrators.at(-1)!.getMessages() : messages);
+          expect(conclusion).toMatchObject({ status: 'completed', desktopVerification: 'unverified' });
+          const card = formatSessionTaskOutput({ sessionTask: {
+            outcome: 'status', tasks: [{ ...conclusion, shortName: language === 'en' ? 'Line' : '居中' }],
+          } }, '', languages[language]);
+          expect(card).toContain(language === 'en' ? 'Unverified' : '未核对');
+          expect(card).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
+          console.info('Rendered', language, card, replies.at(-1)?.content);
+        }
         if (bg) expect(transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult)
           .toMatchObject({ status: 'completed', desktopVerification: 'unverified', summary: replies.at(-1)?.content });
         expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|标题已居中|Weekly progress is centered/);

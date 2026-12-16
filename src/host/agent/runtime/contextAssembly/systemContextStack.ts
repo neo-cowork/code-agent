@@ -18,7 +18,7 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
-import { prepareDesktopClose } from '../desktopClose';
+import { prepareDesktopClose } from '../desktopSettlement';
 import { userFacingMessage } from '../narrationSuppression';
 import {
   logger,
