@@ -402,7 +402,11 @@ export function getDesktopShellDiagnosticRows(
   if (diagnostics.repairActions?.length) {
     rows.push({
       label: labels.repairActions,
-      value: diagnostics.repairActions.map((action) => action.label).join(' · '),
+      value: diagnostics.repairActions.map((action) => (
+        action.kind === 'clear-webserver-port'
+          ? text.desktopShell.repairActionLabels.clearWebserverPort
+          : action.label
+      )).join(' · '),
     });
   }
   return rows;
