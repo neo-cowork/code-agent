@@ -8,11 +8,9 @@ export function useScreenAnnotation(): void {
   useEffect(() => {
     const off = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
       if (event.type !== 'screen_annotation' || event.data.phase !== 'show') return;
+      // Browser tabs receive the same broadcast. Only the desktop can confirm its outcome.
+      if (!isNativeCommandRuntimeAvailable()) return;
       const { id, x, y, width, height, caption, durationMs } = event.data;
-      if (!isNativeCommandRuntimeAvailable()) {
-        void settleScreenAnnotation({ id, shown: false });
-        return;
-      }
       void invokeNativeCommandAction('startScreenAnnotation', { x, y, width, height, caption, durationMs })
         .then(() => settleScreenAnnotation({ id, shown: true }))
         .catch((error) => {

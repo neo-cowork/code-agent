@@ -64,19 +64,25 @@ describe('screen annotation bridge', () => {
     unmount();
   });
 
-  it('acks not shown on web without calling the shell', async () => {
+  it('leaves the broadcast unanswered on web so the desktop can confirm it', async () => {
     vi.clearAllMocks();
     mocks.available = false;
-    const { unmount } = renderHook(useScreenAnnotation);
-    const emit = mocks.on.mock.calls[0][1] as (event: unknown) => void;
-    emit({ type: 'screen_annotation', data: mark });
+    const web = renderHook(useScreenAnnotation);
+    const event = { type: 'screen_annotation', data: mark };
+    mocks.on.mock.calls[0][1](event);
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    web.unmount();
+    expect(mocks.native).not.toHaveBeenCalled();
+
+    mocks.available = true;
+    const desktop = renderHook(useScreenAnnotation);
+    mocks.on.mock.calls[1][1](event);
     await waitFor(() => expect(mocks.invokeDomain).toHaveBeenCalledWith(
       IPC_DOMAINS.SURFACE_EXECUTION,
       'settleScreenAnnotation',
-      { id: 'ann-1', shown: false },
+      { id: mark.id, shown: true },
     ));
-    expect(mocks.native).not.toHaveBeenCalled();
-    unmount();
-    expect(mocks.native).not.toHaveBeenCalled();
+    expect(mocks.invokeDomain).toHaveBeenCalledTimes(1);
+    desktop.unmount();
   });
 });

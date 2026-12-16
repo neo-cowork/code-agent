@@ -22,7 +22,8 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 
 import { CuaStateAdapter, type CuaDriverCallContext, type CuaDriverCallResult, type CuaDriverPort } from '../../../src/host/mcp/cuaStateAdapter';
 import { screenAnnotationModule } from '../../../src/host/plugins/builtin/computerUse/screenAnnotation';
-import type { ScreenAnnotationRequest } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
+import { SCREEN_ANNOTATION_ACK_MS } from '../../../src/shared/constants';
+import { createScreenAnnotationBridge, type ScreenAnnotationRequest } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
 import type { ToolContext, ToolResult } from '../../../src/host/protocol/tools';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
@@ -44,7 +45,7 @@ const observeContext: CuaDriverCallContext = {
 class RecordingBridge {
   payloads: ScreenAnnotationRequest[] = [];
   shown = true;
-  async show(request: ScreenAnnotationRequest): Promise<{ shown: boolean }> {
+  async show(request: ScreenAnnotationRequest, _ctx: ToolContext): Promise<{ shown: boolean }> {
     this.payloads.push(request);
     return { shown: this.shown };
   }
@@ -247,6 +248,28 @@ describe('point_on_screen through ToolExecutor', () => {
     expect(marked.result.success).toBe(true);
     expect(bridge.payloads.at(-1)).toMatchObject({ x: 400, y: 40, width: 88, height: 28 });
     expect(marked.calls).toEqual(['list_windows']);
+  });
+
+  it('reports no mark when a web-only broadcast receives no native acknowledgement', async () => {
+    const state = await observe();
+    const real = createScreenAnnotationBridge();
+    const show = vi.spyOn(bridge, 'show').mockImplementationOnce(real.show);
+    vi.useFakeTimers();
+    try {
+      const pending = point(state.stateId, 3, 'Click here');
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_ACK_MS);
+      const { result, calls } = await pending;
+      expect(show).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        success: false,
+        error: 'The mark was not shown.',
+        metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' },
+      });
+      expect(calls).toEqual(['list_windows']);
+    } finally {
+      vi.useRealTimers();
+      show.mockRestore();
+    }
   });
 
   it('refuses a missing frame, a stale generation, the wrong window, and a mark the shell did not draw', async () => {
