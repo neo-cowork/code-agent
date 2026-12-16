@@ -331,6 +331,7 @@ export function resolveBackgroundRunTerminal(input: {
         ?? (deliveryFailure
           ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
           : sharedFailureSentence ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed'))),
+      ...(verdict === 'deliverable_incomplete' && text ? { rawDetail: text } : {}),
       ...(verdict ? { verdict } : {}),
     },
   };

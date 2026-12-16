@@ -1014,7 +1014,13 @@ export async function runDeliverableDiskCheckGate(input: {
   repairsUsed: number;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
   /** 透传槽（RuntimeContext.artifact 的结构子集，测试可省略） */
-  artifact?: { setLastDeliverableCheck?(result: DeliverableDiskCheckResult, checkedAtMs: number): void };
+  artifact?: {
+    setLastDeliverableCheck?(
+      result: DeliverableDiskCheckResult,
+      checkedAtMs: number,
+      unrecoveredMissing?: readonly DeliverableMissing[],
+    ): void;
+  };
 }): Promise<DeliverableDiskCheckGateResult> {
   const claims = collectDeliverableClaims({
     messages: input.messages,
@@ -1057,7 +1063,7 @@ export async function runDeliverableDiskCheckGate(input: {
   const exemptSet = new Set(exempt);
   const remaining = exemptSet.size === 0 ? check.missing : check.missing.filter((item) => !exemptSet.has(item));
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
-  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now());
+  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
     if (check.missing.length === 0) return { action: 'pass', content: input.finalText, missing: [], check };
     return { action: 'pass', content: appendUndeliveredNote(input.finalText, exempt, input.workingDirectory), missing: check.missing, check };
