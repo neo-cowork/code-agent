@@ -793,12 +793,13 @@ describe('delegated empty final file receipt', () => {
 
   const sourceRequests: Record<string, string> = {
     'source only': '把 notes.csv 转成 meeting-actions.csv',
+    'source with stale destination': '把 notes.csv 转成 meeting-actions.csv',
     'existing export': 'Create a CSV deliverable from the meeting. The existing export is notes.csv and must not be modified.',
     'source mention': '请生成周报，数据见 notes.csv',
     'inline source': '请生成基于 notes.csv 的周报',
     'english from source': 'Generate a CSV report from notes.csv',
   };
-  it.each(['source only', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+  it.each(['source only', 'source with stale destination', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
     const name = 'meeting-actions.csv';
     const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : sourceRequests[scenario] ? 'notes.csv' : name);
@@ -811,13 +812,15 @@ describe('delegated empty final file receipt', () => {
     if (scenario !== 'absent') {
       const contents = scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n';
       // A mentioned input or a leftover same-named file is on disk before the run. The conversion
-      // case then overwrites its source during the run and leaves the named destination missing.
+      // cases then overwrite their source during the run and leave the named destination missing
+      // or as an untouched file from an earlier turn.
       const old = scenario === 'stale' || scenario in sourceRequests;
-      if (old) {
-        writeFileSync(path, contents);
-        utimesSync(path, 1, 1);
+      const converts = scenario === 'source only' || scenario === 'source with stale destination';
+      for (const file of scenario === 'source with stale destination' ? [path, join(host.workspace, name)] : old ? [path] : []) {
+        writeFileSync(file, contents);
+        utimesSync(file, 1, 1);
       }
-      if (!old || scenario === 'source only') host.duringRun = () => writeFileSync(path, contents);
+      if (!old || converts) host.duringRun = () => writeFileSync(path, contents);
       const tool = scenario === 'generic' ? 'Read' : 'Write';
       host.toolMessages.push({
         id: 'call', role: 'assistant', content: '', timestamp,

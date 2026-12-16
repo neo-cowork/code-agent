@@ -256,8 +256,9 @@ export function verifyRequestedWrites(
     if (!named.size) return created;
     const namedCreated = created.filter(({ path }) => named.has(path));
     if (namedCreated.length) return namedCreated;
-    // No named file is new: only an in-place save of named files, with no other new file, counts.
-    return created.length ? [] : written.filter(({ path }) => named.has(path));
+    // No named file is new: an in-place save counts only when this run rewrote every named file
+    // and created nothing else. A named file left untouched may be a destination from an earlier turn.
+    return !created.length && [...named].every((path) => candidates.has(path)) ? written.filter(({ path }) => named.has(path)) : [];
   } catch {
     return [];
   }
