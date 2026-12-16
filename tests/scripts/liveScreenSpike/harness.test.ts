@@ -320,6 +320,16 @@ it('plans 40+10 at 120 seconds and runs 8 bounded controls', async () => {
   expect(sessions.every(s => s.images.length > 0)).toBe(true);
 });
 
+it('reads the upstream interrupts schema with audio-relative PCM paths', () => {
+  const upstream = upstreamManifest();
+  const cells = plan({ 'audio-replay': upstream.file });
+  expect(cells).toHaveLength(4);
+  expect(cells.map(cell => cell.ear)).toEqual(['qwen', 'seed', 'qwen', 'seed']);
+  expect(cells.every(cell => !cell.video)).toBe(true);
+  expect(cells[0].playedMs).toBeCloseTo(616.4375, 4);
+  expect(cells[0].audio(root)).toHaveLength(upstream.rows[0].byteLength);
+});
+
 it('kills a running CLI replay then resumes only incomplete rows with real pacing', async () => {
   const upstream = upstreamManifest();
   expect(upstream.rows[0]).toMatchObject({ turnIndex: 5, timingStatus: 'training_aligned', fixtureMatch: true });
