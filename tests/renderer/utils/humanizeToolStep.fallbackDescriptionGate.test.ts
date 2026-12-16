@@ -55,6 +55,15 @@ describe('humanizeToolStep host fallback descriptions', () => {
     }
   });
 
+  it('rejects a fallback whose only Chinese text is inside a truncated argument', () => {
+    const query = '中文参数'.repeat(12);
+    const fallback = generateFallbackShortDescription('WebSearch', { query });
+    expect(fallback).toContain('…');
+    const output = humanizeToolStep('WebSearch', { query }, zh, fallback, 'completed');
+    expect(output).toBe(`搜索了网页 ${query}`);
+    expect(output).not.toBe(fallback);
+  });
+
   it('keeps the English UI output unchanged', () => {
     const expectedEn: Record<string, string> = {
       Bash: 'Ran a command',
