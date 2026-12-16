@@ -44,7 +44,7 @@ export const renderHumanPipeZh = {
         strategyDeep: '任务策略选择深度模型，优先保证复杂任务质量。',
         strategyVision: '任务策略选择视觉模型，处理图片或多模态输入。',
         externalEngineActive: '本轮使用你选定的模型执行。',
-        externalEngineFailure: '本轮使用你选定的模型执行。',
+        externalEngineFailure: '{engine} 订阅链路失败，本轮使用你选定的模型执行。',
       },
     },
     toolDetails: {
