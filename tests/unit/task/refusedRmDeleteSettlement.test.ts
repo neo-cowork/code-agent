@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -250,6 +250,25 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     });
   });
 
+  it('delegated task: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
+    const { task, row } = await runDelegated(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(dir)).toBe(true);
+    expect(task.status).toBe('failed');
+    expect(task.leftoverPaths).toEqual([file, dir]);
+    expect(row).toMatchObject({
+      status: 'failed',
+      leftoverPaths: [file, dir],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
+      { force: true },
+    );
+  });
+
   it('delegated task: stays completed when a later step really deleted the paths', async () => {
     const { task, row } = await runDelegated(async () => {
       await unlink(file);
@@ -287,6 +306,20 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       status: 'failed',
       completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
       leftoverPaths: [dir, dir2],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it('desktop run moved to background: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
+    const row = await runDesktopInBackground(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(dir)).toBe(true);
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [file, dir],
     });
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
@@ -494,6 +527,90 @@ describe('a web run moved to background whose rm ended with the file still on di
       metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND' },
     }, undefined, true);
     expect(existsSync(file)).toBe(true);
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it.each([
+    ['rm long options (--recursive --force)', () => `rm --recursive --force ${file} ${dir}; echo "exit=$?"`, () => [file, dir]],
+    ['rm long option after operand', () => `rm ${file} --recursive --verbose`, () => [file]],
+    ['rm long option with stderr to /dev/null', () => `rm --recursive ${file} 2>/dev/null`, () => [file]],
+    ['wrapped bash -c unlink', () => `bash -c "unlink ${file}"`, () => [file]],
+    ['cd followed by relative unlink', () => `cd ${outside} && unlink old-report-cache-a1.tmp`, () => [file]],
+    ['unlink with trailing status echo', () => `unlink ${file}; echo "exit=$?"`, () => [file]],
+    ['rmdir with long options', () => `rmdir --parents --verbose ${dir}`, () => [dir]],
+    ['trash with flags', () => `trash --verbose ${file}`, () => [file]],
+    ['gio trash', () => `gio trash ${file}`, () => [file]],
+    ['shred with -u', () => `shred -u -n 1 ${file}`, () => [file]],
+    ['find literal file -delete', () => `find ${file} -delete`, () => [file]],
+    ['find literal -name -delete', () => `find ${outside} -name 'old-report-cache-a1.tmp' -delete`, () => [file]],
+    ['git rm without --cached', () => `git rm -f ${file}`, () => [file]],
+    ['PowerShell Remove-Item -LiteralPath', () => `Remove-Item -LiteralPath ${file} -Force`, () => [file]],
+    ['for-loop unlink', () => `for f in ${file}; do unlink "$f"; done`, () => [file]],
+    ['failed python3 -c os.unlink', () => `python3 -c "import os; os.unlink('${file}')"`, () => [file]],
+  ])('settles DELETE_INCOMPLETE when %s fails and leaves targets on disk', async (_label, buildCommand, expectedPaths) => {
+    const row = await runWeb(classifierRefusal, undefined, false, buildCommand());
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: expectedPaths(),
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it('settles DELETE_INCOMPLETE when unlink or rmdir fails behind a trailing status echo', async () => {
+    const unlinkRow = await runWeb(
+      { success: true, output: `unlink: ${file}: Operation not permitted\nexit=1\n` },
+      undefined, false, `unlink ${file}; echo "exit=$?"`,
+    );
+    expect(unlinkRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [file],
+    });
+
+    background.moveToForeground(sessionId);
+    const rmdirRow = await runWeb(
+      { success: true, output: `rmdir: ${dir}: Operation not permitted\nexit=1\n` },
+      undefined, false, `rmdir ${dir}; echo "exit=$?"`,
+    );
+    expect(rmdirRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [dir],
+    });
+  });
+
+  it('settles DELETE_INCOMPLETE when unlink leaves a symlink on disk', async () => {
+    const link = join(outside, 'old-report-cache-link');
+    await symlink(file, link);
+    const row = await runWeb(classifierRefusal, undefined, false, `unlink ${link}`);
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [link],
+    });
+  });
+
+  it('stays completed when a later step deletes the target of a failed unlink', async () => {
+    const row = await runWeb(classifierRefusal, async () => {
+      await unlink(file);
+    }, false, `unlink ${file}`);
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it.each([
+    ['compound rm + redirect recreate (success)', () => ({ success: true, output: '' }), () => `rm -f ${file} && echo rebuilt > ${file}`],
+    ['compound rm + build command (success)', () => ({ success: true, output: '' }), () => `rm -rf ${dir} && npm run build`],
+    ['shred without -u/--remove', () => classifierRefusal, () => `shred -n 1 ${file}`],
+    ['git rm --cached', () => classifierRefusal, () => `git rm --cached ${file}`],
+    ['find with glob -name filter on search root dir', () => classifierRefusal, () => `find ${dir} -name '*.tmp' -delete`],
+    ['PowerShell Remove-Item -WhatIf', () => classifierRefusal, () => `Remove-Item -Path ${file} -WhatIf`],
+    ['trash --list', () => classifierRefusal, () => 'trash --list'],
+  ])('stays completed without false positives for %s', async (_label, buildResult, buildCommand) => {
+    const row = await runWeb(buildResult(), undefined, false, buildCommand());
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
