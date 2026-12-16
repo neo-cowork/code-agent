@@ -34,9 +34,12 @@ const NAMES_ENV_FILE = /(?<![\w.-])\.env(?!\.(?:example|sample|template)\b)(?:\.
 const PROJECT_META = /(?:^|[/=])\.(?:git|husky|code-agent|agents|codex|claude)(?:\/|$)/i;
 
 function isDownload({ program, args }: ShellExecution): boolean {
-  // python3 -m pip install … 就是 pip install …
-  if (/^python[\d.]*$/.test(programName(program)) && args[0] === '-m' && args[1] === 'pip') return isDownload({ program: 'pip', args: args.slice(2) } as ShellExecution);
   const name = programName(program);
+  if (/^python[\d.]*$/.test(name) && args[0] === '-m') {
+    // python3 -m pip install … 就是 pip install …；建虚拟环境常和它写在一起
+    return args[1] === 'venv' || (args[1] === 'pip' && isDownload({ program: 'pip', args: args.slice(2) } as ShellExecution));
+  }
+  if (name === 'source' || name === '.') return args.length === 1 && /(?:^|\/)\.?v?env\/bin\/activate$/.test(args[0]);
   if (args.some((arg) => DOWNLOAD_RISK[name]?.test(arg) || PROJECT_META.test(arg))) return false;
   return name === 'curl' || name === 'wget' || Boolean(INSTALLS[name]?.test(args[0] ?? ''));
 }

@@ -33,7 +33,8 @@ export interface SandboxNetworkPolicyInput {
 
 const NAMES = NETWORK_COMMANDS.map((cmd) => cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 // 带路径的工具只认系统目录和虚拟环境里的；文件夹里随便一个叫 curl 的脚本照旧断网。
-const TOOL_DIR = '(?:/(?:usr/|usr/local/|opt/homebrew/)?bin/|(?:\\.\\.?/)*\\.?v?env/bin/)';
+// ponytail: 虚拟环境在工作文件夹里，里面的程序可能是自造的；同一授权下 npm install 的安装脚本本来就能联网，没有多给能力。
+const TOOL_DIR = `(?:/(?:usr/|usr/local/|opt/homebrew/)?bin/|(?:[^\\s;&|()'"]*/)?\\.?v?env/bin/)`;
 const TOOL_PATH = new RegExp(`^${TOOL_DIR}[^/]+$`);
 export const isKnownToolPath = (program: string): boolean => !program.includes('/') || TOOL_PATH.test(program);
 const NETWORK_COMMAND_PATTERN = new RegExp(

@@ -22,7 +22,7 @@ describe('resolveSandboxNetworkPolicy', () => {
   });
 
   it('带路径的联网工具也要放网；参数里的同名路径不算', () => {
-    for (const command of ['.venv/bin/pip install x', 'cd a && ./venv/bin/pip install x', '/usr/bin/curl https://example.com', 'python3 -m pip install x']) {
+    for (const command of ['.venv/bin/pip install x', 'cd a && ./venv/bin/pip install x', '/tmp/任务/.venv/bin/pip install x', '/usr/bin/curl https://example.com', 'python3 -m pip install x']) {
       expect(resolveSandboxNetworkPolicy({ command }), command).toBe(true);
     }
     for (const command of ['ls src/go', 'python3 tools/pip/run.py', 'cat docs/git', './curl https://example.com', 'tools/pip install x']) {
