@@ -84,15 +84,15 @@ describe('mail_send recipient pre-check through ToolExecutor', () => {
     const handler = setup();
     const result = await executor.execute('mail_send', sendArgs(to), { sessionId: 'mail-send-recipient', currentToolCallId: 'call-send' });
 
+    expect(requests).toHaveLength(0);
+    expect(handler).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
     expect(result.success).toBe(false);
     expect(result.metadata?.code).toBe('MAIL_RECIPIENT_REQUIRED');
     expect(result.error).toContain('mail_send did not run');
     expect(result.error).toContain('Ask the user in chat for the recipient\'s email address, then call mail_send again with it');
     expect(result.error).toContain('Do not invent an address or use a placeholder');
     expect(result.error).not.toContain('to must be a non-empty array');
-    expect(requests).toHaveLength(0);
-    expect(handler).not.toHaveBeenCalled();
-    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('a real address still reaches exactly one approval request, and only then the mail is sent', async () => {
