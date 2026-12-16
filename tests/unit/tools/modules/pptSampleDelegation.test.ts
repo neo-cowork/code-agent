@@ -19,7 +19,13 @@ const first = { id: 'first', role: 'user', content: request };
 
 afterEach(() => { vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
 
-it.each(['', '请用 delegate_task 交给后台生成样张。'])('preserves PPT sample rendering on delegation%s', async suffix => {
+it.each([
+  '',
+  '请用 delegate_task 交给后台生成样张。',
+  '不要用封面做样张，请用正文页。',
+  '请用 delegate_task 交给后台生成样张。不要用封面做样张，请用正文页。',
+  '不要手绘，请用正文页。',
+])('preserves PPT sample rendering on delegation%s', async suffix => {
   messages.getMessages.mockResolvedValue([{ ...first, content: request + suffix }]);
   const center = getSessionCommandCenter();
   expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
@@ -58,13 +64,14 @@ it.each([
   expect(input.prompt).not.toContain('theme-samples.mjs');
 });
 
-it('preserves direct decks and enforces permission and workspace before handoff', async () => {
-  const center = getSessionCommandCenter();
-  messages.getMessages.mockResolvedValue([first]);
-  expect((await executeDelegateTask(args, ctx, async () => ({ allow: false, reason: 'denied' }))).ok).toBe(false);
-  expect(await executeDelegateTask(args, { ...ctx, workspace: undefined, workspaceScope: undefined }, allow)).toMatchObject({ code: 'WORKSPACE_REQUIRED' });
-  expect(center.list('chat')).toHaveLength(0);
-  messages.getMessages.mockResolvedValue([{ ...first, content: '不用样张，直接做 8 页 PPTX' }]);
-  await executeDelegateTask(args, ctx, allow);
-  expect(center.list('chat')[0].prompt).toContain(args.prompt);
-});
+it.each(['不用样张，直接做 8 页 PPTX', '请帮我选择合适的风格做 PPT，不要先给我看样张。'])(
+  'preserves direct decks and enforces permission and workspace before handoff: %s', async content => {
+    const center = getSessionCommandCenter();
+    messages.getMessages.mockResolvedValue([first]);
+    expect((await executeDelegateTask(args, ctx, async () => ({ allow: false, reason: 'denied' }))).ok).toBe(false);
+    expect(await executeDelegateTask(args, { ...ctx, workspace: undefined, workspaceScope: undefined }, allow)).toMatchObject({ code: 'WORKSPACE_REQUIRED' });
+    expect(center.list('chat')).toHaveLength(0);
+    messages.getMessages.mockResolvedValue([{ ...first, content }]);
+    await executeDelegateTask(args, ctx, allow);
+    expect(center.list('chat')[0].prompt).toContain(args.prompt);
+  });
