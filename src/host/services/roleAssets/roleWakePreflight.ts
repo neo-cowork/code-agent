@@ -76,8 +76,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function complete(data: unknown): data is Record<string, unknown>[] {
-  return Array.isArray(data) && data.length < limit && data.every(isRecord);
+// Neither native list exposes a total. Reserve one extra row at the
+// coverage boundary: exactly capacity rows are complete, a sentinel row
+// means the read cannot certify the whole source. Never hash a prefix.
+function coveredRows(result: unknown, capacity: number) {
+  if (!isRecord(result) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return;
+  const rows = result.data;
+  if (Array.isArray(rows) && rows.length <= capacity && rows.every(isRecord)) return rows;
 }
 
 // Native Mail exposes a prefix, not an offset. Grow a full prefix until a
@@ -86,18 +91,17 @@ async function inboxKeys(account: string, signal: AbortSignal, list: (size: numb
   let previous: string[] = [];
   for (let probe = 0; probe < policy.WAKE_MAIL_MAX_PROBES && !signal.aborted; probe++) {
     const size = limit * 2 ** probe;
-    const result = await list(size);
-    if (!isRecord(result) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return;
-    const rows = result.data;
-    if (!Array.isArray(rows) || rows.length > size) return;
+    const last = probe === policy.WAKE_MAIL_MAX_PROBES - 1;
+    const rows = coveredRows(await list(last ? size + 1 : size), size);
+    if (!rows) return;
     const keys: string[] = [];
     for (const row of rows) {
-      if (!isRecord(row) || typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id <= 0
+      if (typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id <= 0
         || (row.account != null && row.account !== account) || (row.mailbox != null && row.mailbox !== 'INBOX')) return;
       keys.push(digest(mailEventKey(account, 'INBOX', row.id)));
     }
     if (new Set(keys).size !== keys.length || previous.some((key, i) => keys[i] !== key)) return;
-    if (keys.length < size) return keys;
+    if (last || keys.length < size) return keys;
     previous = keys;
   }
 }
@@ -138,9 +142,9 @@ async function observe(roleId: string, id: string, tools: string[], signal: Abor
       }
       return { kind: 'read', stamp: digest([id, accounts, 'INBOX']), seenKeys, accounts };
     }
-    const result = await connector.execute('list_events', { limit });
-    const rows = result.data;
-    if (!complete(rows) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return unknown;
+    // The connector accepts up to 200, including our lookahead row.
+    const rows = coveredRows(await connector.execute('list_events', { limit: limit + 1 }), limit);
+    if (!rows) return unknown;
     if (rows.some(row => typeof row.uid !== 'string' || !row.uid || !Number.isFinite(row.startAtMs) || !Number.isFinite(row.endAtMs))) return unknown;
     return { kind: 'read', stamp: digest([id, binding.data, rows.map(digest).sort()]) };
   } catch (error) {

@@ -95,7 +95,7 @@ vi.mock('../../../../src/host/agent/agentRegistry', () => ({
   resolveAgent: (id: string) => id.startsWith('delivery') ? { tools: ['mail', 'calendar', 'Read'] } : undefined,
 }));
 const fixture = vi.hoisted(() => ({
-  enabled: false, mail: 301, size: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail',
+  enabled: false, mail: 301, size: 1, events: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail',
 }));
 vi.mock('../../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
@@ -105,7 +105,11 @@ vi.mock('../../../../src/host/connectors/registry', () => ({
         if (action === 'sync_before_read') throw new Error('refresh requires a mail tool call');
         if (action === 'list_accounts') return { data: [{ name: fixture.account }] };
         if (action === 'list_calendars') return { data: ['Delivery'] };
-        if (action === 'list_events') return { data: [{ uid: 'cal-301', title: fixture.title, startAtMs: 1, endAtMs: 2 }] };
+        if (action === 'list_events') {
+          return { data: Array.from({ length: Math.min(args.limit, fixture.events) }, (_, i) => ({
+            uid: `cal-${301 + i}`, title: i === 0 ? fixture.title : 'Delivery', startAtMs: i + 1, endAtMs: i + 2,
+          })) };
+        }
         if (fixture.failure === 'short-prefix') return { data: Array.from({ length: args.limit > 100 ? 99 : 100 }, (_, i) => ({ id: fixture.mail + i })) };
         if (fixture.failure === 'partial') return { data: [], partial: true };
         if (fixture.failure) throw Object.assign(new Error('read failed'), { code: fixture.failure });
@@ -221,7 +225,7 @@ describe('cadence input checkpoints through wakeRole', () => {
     vi.clearAllMocks();
     mockConfigDir.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-inputs-'));
     mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'daily' } } };
-    Object.assign(fixture, { enabled: true, mail: 301, size: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail' });
+    Object.assign(fixture, { enabled: true, mail: 301, size: 1, events: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail' });
     await fs.writeFile(path.join(mockConfigDir.dir, 'delivery-notes.md'), 'Delivery is Friday; no action today.');
     await appendRoleHistory(role, {
       date: TODAY, artifactLabel: 'Delivery notes', artifactRef: 'delivery-notes.md', summary: 'Delivery is Friday; no action today.',
@@ -272,6 +276,31 @@ describe('cadence input checkpoints through wakeRole', () => {
     expect((await run()).sessionId).toBe('check');
     expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
     expect((await run()).skipReason).toBe('no_delta');
+  });
+
+  it.each([[1600, 1], [1, 100]])('checks the boundary of %i messages and %i events before starting work', async (size, events) => {
+    Object.assign(fixture, { size, events });
+    expect((await run()).sessionId).toBe('check');
+    expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
+    mockOrchestrator.sendMessage.mockClear();
+    mockSessionManager.createSession.mockClear();
+    const quiet = await run();
+    expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+    expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+    expect(quiet.skipReason).toBe('no_delta');
+    if (size === 1600) fixture.size++;
+    else fixture.title = 'Delivery moved';
+    expect((await run()).sessionId).toBe('check');
+    expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSessionManager.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[1601, 1], [1, 101]])('never certifies a truncated prefix of %i messages and %i events', async (size, events) => {
+    Object.assign(fixture, { size, events });
+    expect((await run()).sessionId).toBe('check');
+    expect((await run()).sessionId).toBe('check');
+    expect(mockSessionManager.createSession).toHaveBeenCalledTimes(2);
+    expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(2);
   });
 
   it.each(['partial', 'short-prefix'])('keeps the full checkpoint after %s', async failure => {
