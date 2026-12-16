@@ -76,6 +76,8 @@ function makeAppService(
     listConversationEvaluationAttributions: unsupportedAppServiceOperation,
     rewindConversation: unsupportedAppServiceOperation,
     restoreConversationRewind: unsupportedAppServiceOperation,
+    listLostFiles: unsupportedAppServiceOperation,
+    restoreLostFiles: unsupportedAppServiceOperation,
     restoreWorkspaceFilesAtCheckpoint: unsupportedAppServiceOperation,
     turnCheckout: unsupportedAppServiceOperation,
     turnRedo: unsupportedAppServiceOperation,
