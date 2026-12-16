@@ -89,6 +89,6 @@ export function desktopConclusion(messages: readonly Message[], final?: Message)
   const write = desktopWrite(messages);
   if (!write || final?.metadata?.workbench?.runCancellation || final?.content?.trimEnd().endsWith('[cancelled]')) return {};
   if (final && !final.metadata?.desktopVerification &&
-    desktopReceiptPolicy.accepts(write, final.metadata?.desktopEvidence, extractTaskOutcome(final.content).text)) return {};
+    desktopReceiptPolicy.review(write, final.metadata?.desktopEvidence, extractTaskOutcome(final.content).text) === 'confirmed') return {};
   return { desktopVerification: 'unverified' as const };
 }
