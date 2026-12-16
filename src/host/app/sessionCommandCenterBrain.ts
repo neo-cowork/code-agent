@@ -133,8 +133,14 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
 ): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
-  if (hasUserDeclinedBackground(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
-  const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
+  const { isOneTurnFileDeliverable, isWordFileDeliverable, isPPTTask } = detectTaskFeatures(prompt);
+  if (hasUserDeclinedBackground(prompt, priorMessages)) {
+    rules.push(BACKGROUND_REFUSED_GUIDANCE);
+  } else if (isPPTTask && SPREADSHEET_TOKEN_RE.test(prompt)
+    && /做成|制成|转成|转换为|生成|制作|导出|\b(?:create|make|convert|turn|generate|export)\b/i.test(prompt)) {
+    rules.push('For a workbook-to-presentation request, call delegate_task first with the source filename, slide count, destination and user constraints. '
+      + 'Delegate reading the workbook and producing the deck together. Do not inspect the workbook in the foreground.');
+  }
   if (isOneTurnFileDeliverable && isWordFileDeliverable) {
     const language = detectMessageLanguage(extractUserRequest(prompt));
     rules.push(language === 'en'
