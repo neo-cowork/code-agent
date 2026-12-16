@@ -382,6 +382,7 @@ async function runJevBrowserStepLoop(
     reason: string | undefined,
     extra: Record<string, unknown> = {},
   ): JevBrowserStepResult => {
+    const plain = reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`;
     const result: JevBrowserStepResult = {
       status,
       fallback: status === 'fallback',
@@ -392,8 +393,7 @@ async function runJevBrowserStepLoop(
       jevUsd: spentUsd,
       jevChars,
       steps,
-      output: formResultOutput(status, reason, ledger, extra.unconfirmed)
-        ?? (reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`),
+      output: formResultOutput(status, reason, ledger, extra.unconfirmed, plain) ?? plain,
       metadata: extra,
     };
     // Keep fallback entries so sticky_visual / consecutiveJevFailures survive a later execute_goal in this turn.
