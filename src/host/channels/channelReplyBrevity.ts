@@ -94,8 +94,8 @@ function boldOnlyInner(line: string): string | undefined {
   return /[^\s*_]/.test(inner) && !inner.includes(marker) ? inner : undefined;
 }
 
-/** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
-const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
+/** 子句或句末标点（版本号里的点不算）：带逗号、分号、全角冒号或句末标点的加粗行是正文，不是标题 */
+const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?：]|\.(?:\s|$)/;
 const INTERNAL_COLON = /[：:]/;
 
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
@@ -177,19 +177,35 @@ function hasLeadText(lead: string, partial = true): boolean {
   return !!plain && !/^(?:[-+]|\d+[.)])$/.test(plain) && !(partial && /^\d+$/.test(plain));
 }
 
+// 混合段开头的标题行不占正文预算；只有后面确有非标题行时才去掉，纯标题输入保持原行为。
+function skipLeadingHeadingLines(body: string): string {
+  let rest = body;
+  let skipped = false;
+  while (rest) {
+    const newline = rest.indexOf('\n');
+    const line = newline >= 0 ? rest.slice(0, newline) : rest;
+    if (!isHeadingOnlyParagraph(line, 1)) return skipped ? rest : body;
+    if (newline < 0) return body;
+    rest = rest.slice(newline + 1);
+    skipped = true;
+  }
+  return body;
+}
+
 /**
  * 首段是标题时跟在它后面的正文开头：正文段切到 remaining 宽度；被截断时退到切口前最后
  * 一个句末标点（保留标点和紧挨着的收尾符号）或换行（去掉换行），不停在半句话、半个
  * 列表项上；两样都没有才按上限切。
  */
 function bodyLeadWithin(body: string, remaining: number): string {
-  if (replyWidth(body) <= remaining) return body;
-  const trimmed = body.trim();
+  const source = skipLeadingHeadingLines(body);
+  if (replyWidth(source) <= remaining) return source;
+  const trimmed = source.trim();
   const marker = !trimmed.includes('\n') && boldOnlyInner(trimmed) !== undefined
     ? trimmed.slice(0, 2)
     : '';
   const markerWidth = 2 * replyWidth(marker);
-  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : body;
+  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : source;
   const head = sliceToWidth(content, remaining - markerWidth);
   const sentenceEnd = lastSentenceEnd(head);
   const lineEnd = head.lastIndexOf('\n');

@@ -582,6 +582,23 @@ describe('leading question subheads and Markdown body leads', () => {
     await checkReply(`${mixed}\n\n${tail}`, mixed);
   });
 
+  it('retains a short bold explanatory statement with a fullwidth internal colon', async () => {
+    const statement = '**结论：支付接口已完成迁移**';
+    const sent = await checkReply(`${title}\n\n${statement}\n\n${tail}`, `${title}\n\n${statement}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it.each([
+    ['blank line before the mixed paragraph', `${title}\n\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
+    ['single newlines throughout', `${title}\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
+  ])('skips a leading question heading in a mixed paragraph: %s', async (_name, input) => {
+    const lead = `支付接口已完成迁移${'数据'.repeat(67)}`;
+    const sent = await checkReply(input, `${title}\n\n${lead}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
   it.each(['***', '__'])('keeps the full %s closing delimiter after a sentence', async (marker) => {
     const sentence = `${marker}${point}${marker}`;
     await checkReply(`${longTitle}\n\n${sentence}${tail}`, `${halfTitle}\n\n${sentence}`);
