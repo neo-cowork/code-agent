@@ -4,7 +4,7 @@ import type { AgentEngineKind } from '@shared/contract/agentEngine';
 import {
   isCurrentModelConfirmedRetired,
   resolveEligibleLiveCatalogTargets,
-  type LiveCatalogModelSnapshot,
+  type LiveCatalogModelOverlay,
 } from '@shared/liveModelCatalogMerge';
 import {
   getMatchingLiveCatalogEntry,
@@ -28,7 +28,7 @@ export function useLiveCatalogSwitcher(args: {
   showModelSettingsPrompt: boolean;
   overrideAdaptive: boolean;
 }): {
-  liveModelsByProvider: Partial<Record<string, readonly LiveCatalogModelSnapshot[]>>;
+  liveModelsByProvider: Partial<Record<string, LiveCatalogModelOverlay>>;
   retiredCurrentModel: RetiredCurrentModelInfo | null;
 } {
   const {
@@ -61,11 +61,14 @@ export function useLiveCatalogSwitcher(args: {
   }, [eligibleTargets, engineKind, modelSettings, open, settingsLoaded, syncProviderOnOpen]);
 
   const liveModelsByProvider = useMemo(() => {
-    const next: Partial<Record<string, readonly LiveCatalogModelSnapshot[]>> = {};
+    const next: Partial<Record<string, LiveCatalogModelOverlay>> = {};
     for (const target of eligibleTargets) {
       const entry = getMatchingLiveCatalogEntry(entries, target.provider, target.connectionKey);
       if (entry && entry.models !== null) {
-        next[target.provider] = entry.models;
+        next[target.provider] = {
+          models: entry.models,
+          confirmed: entry.confirmed,
+        };
       }
     }
     return next;

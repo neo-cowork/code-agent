@@ -4,7 +4,7 @@ import { getProviderEndpointForProtocol } from '@shared/constants';
 import { resolveProviderProtocol } from '@shared/modelRuntime';
 import {
   buildSavedProviderConnectionKey,
-  type LiveCatalogModelSnapshot,
+  type LiveCatalogModelOverlay,
 } from '@shared/liveModelCatalogMerge';
 import { interpolate } from '../../../../i18n/interpolate';
 import type { Translations } from '../../../../i18n';
@@ -25,7 +25,7 @@ export function useModelSettingsLiveCatalog(args: {
   toastText: Translations['settings']['model']['toast'];
 }): {
   isSavedLiveRefreshMode: boolean;
-  liveModels: readonly LiveCatalogModelSnapshot[] | undefined;
+  liveModels: LiveCatalogModelOverlay | undefined;
   isLiveRefreshing: boolean;
   liveRefreshStatus: string | null;
   handleRefreshLiveModels: () => Promise<void>;
@@ -116,9 +116,12 @@ export function useModelSettingsLiveCatalog(args: {
     ? getMatchingLiveCatalogEntry(entries, config.provider, savedConnectionKey)
     : undefined;
 
-  const liveModels = matchingEntry && matchingEntry.models !== null
-    ? matchingEntry.models
-    : undefined;
+  const liveModels = useMemo<LiveCatalogModelOverlay | undefined>(
+    () => (matchingEntry && matchingEntry.models !== null
+      ? { models: matchingEntry.models, confirmed: matchingEntry.confirmed }
+      : undefined),
+    [matchingEntry],
+  );
   const isLiveRefreshing = Boolean(matchingEntry?.refreshing);
   const liveRefreshStatus = isSavedLiveRefreshMode && statusRecord?.key === savedConnectionKey
     ? statusRecord.message

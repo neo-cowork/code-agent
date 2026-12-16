@@ -394,6 +394,9 @@ async function fetchAndUpdateLiveCatalog(
       failureCount: nextFailureCount,
       holdUntil,
       recheckAt: previousEntry ? previousEntry.recheckAt : 0,
+      ...(previousEntry?.confirmedRemovedIds?.length
+        ? { confirmedRemovedIds: previousEntry.confirmedRemovedIds }
+        : {}),
       ...(sanitizedError ? { lastError: sanitizedError } : {}),
     };
     writeDiskStore(latestStore);

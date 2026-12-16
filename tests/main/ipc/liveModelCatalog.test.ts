@@ -853,4 +853,87 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(reappeared.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-c', 'mimo-d', 'mimo-e']);
     expect(reappeared.confirmedRemovedIds).toEqual(['mimo-b']);
   });
+
+  it('preserves same-stamp confirmedRemovedIds across failed refreshes and restores them on recovery', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T03:00:00.000Z'));
+
+    let step = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      step += 1;
+      if (step === 1) return Response.json({ data: [{ id: 'mimo-a' }, { id: 'mimo-b' }] });
+      if (step === 2) return Response.json({ data: [{ id: 'mimo-b' }] });
+      if (step === 3) return Response.json({ data: [{ id: 'mimo-b' }] });
+      if (step === 4) return new Response('upstream 500', { status: 500 });
+      if (step === 5) return Response.json({ data: [{ id: 'mimo-b' }] });
+      return Response.json({ data: [{ id: 'mimo-a' }, { id: 'mimo-b' }] });
+    });
+
+    const payload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://fail-preserve-removed.test/v1',
+      apiKey: 'sk-fail-preserve-removed',
+      liveCatalog: true,
+    };
+
+    // 1. Prime [A, B]
+    const primed = await handleDiscoverModels(payload);
+    expect(primed.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-b']);
+
+    // 2. Expire TTL -> initial shorter [B] holds union + pendingRecheck
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS);
+    const firstShort = await handleDiscoverModels(payload);
+    expect(firstShort.pendingRecheck).toBe(true);
+    expect(firstShort.confirmedRemovedIds).toBeUndefined();
+
+    // 3. Normal recheck confirms [B] and records A removed
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS);
+    const confirmed = await handleDiscoverModels(payload);
+    expect(confirmed.source).toBe('live');
+    expect(confirmed.models.map((m) => m.id)).toEqual(['mimo-b']);
+    expect(confirmed.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    // 4. Subsequent refresh fails -> stale cache suppresses confirmedRemovedIds while retaining history on disk
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS);
+    const failed = await handleDiscoverModels(payload);
+    expect(failed.success).toBe(true);
+    expect(failed.source).toBe('cache');
+    expect(failed.stale).toBe(true);
+    expect(failed.confirmedRemovedIds).toBeUndefined();
+
+    const heldSnap = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(heldSnap.stale).toBe(true);
+    expect(heldSnap.confirmedRemovedIds).toBeUndefined();
+
+    // 5. Recovery succeeds with [B] -> same-stamp confirmedRemovedIds=['mimo-a'] returns in live, cache, and snapshot
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.FAILURE_BACKOFF_BASE_MS + 1000);
+    const recovered = await handleDiscoverModels(payload);
+    expect(recovered.source).toBe('live');
+    expect(recovered.stale).toBeUndefined();
+    expect(recovered.models.map((m) => m.id)).toEqual(['mimo-b']);
+    expect(recovered.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    const recoveredCache = await handleDiscoverModels(payload);
+    expect(recoveredCache.source).toBe('cache');
+    expect(recoveredCache.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    const recoveredSnap = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(recoveredSnap.source).toBe('cache');
+    expect(recoveredSnap.stale).toBeUndefined();
+    expect(recoveredSnap.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    // Changed connection stamp must NOT inherit prior connection's confirmedRemovedIds
+    const otherConnSnap = await handleDiscoverModels({
+      ...payload,
+      apiKey: 'sk-different-connection',
+      snapshotOnly: true,
+    });
+    expect(otherConnSnap.success).toBe(false);
+    expect(otherConnSnap.confirmedRemovedIds).toBeUndefined();
+
+    // 6. Reappearance of A clears confirmedRemovedIds
+    const reappeared = await handleDiscoverModels({ ...payload, forceRefresh: true });
+    expect(reappeared.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-b']);
+    expect(reappeared.confirmedRemovedIds).toBeUndefined();
+  });
 });

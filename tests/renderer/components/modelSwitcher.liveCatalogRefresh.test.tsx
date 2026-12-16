@@ -859,4 +859,80 @@ describe('ModelSwitcher & ModelSettings live catalog refresh regressions', () =>
     await waitFor(() => expect(discoverCalls.length).toBeGreaterThan(callsBeforeSave));
     await waitFor(() => expect(screen.getByText('catalog-fresh-saved')).toBeTruthy());
   });
+
+  it('retains baseline configured models across stale snapshots and failed refreshes without hiding them', async () => {
+    const settings = makeBaseSettings({
+      providers: {
+        'custom-loopback': {
+          enabled: true,
+          displayName: 'Loopback Gateway',
+          protocol: 'openai',
+          baseUrl: 'http://127.0.0.1:4999/v1',
+          apiKeyConfigured: true,
+          apiKeySource: 'saved',
+          model: 'catalog-current',
+          updatedAt: 1000,
+          models: {
+            'catalog-current': { enabled: true, label: 'catalog-current' },
+            'catalog-baseline-only': { enabled: true, label: 'catalog-baseline-only' },
+            'catalog-disabled': { enabled: false, label: 'catalog-disabled' },
+          },
+        },
+      },
+    });
+
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: settings };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-current', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        if (p.snapshotOnly) {
+          return {
+            success: true,
+            data: {
+              success: true,
+              models: [makeModel('catalog-current')],
+              latencyMs: 0,
+              source: 'cache',
+              stale: true,
+            },
+          };
+        }
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [makeModel('catalog-current')],
+            latencyMs: 5,
+            source: 'cache',
+            stale: true,
+            error: { code: 'NETWORK_ERROR', message: 'offline', suggestion: 'retry' },
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    render(<ModelSwitcher currentModel="catalog-current" />);
+    const trigger = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.triggerAria });
+    fireEvent.click(trigger);
+
+    await waitFor(() => {
+      expect(useLiveModelCatalogStore.getState().entries['custom-loopback']?.stale).toBe(true);
+    });
+    // Baseline configured model must remain selectable when snapshot is stale / refresh fails,
+    // while explicitly disabled model stays excluded.
+    expect(document.querySelector('[data-model-option-id="catalog-current"]')).toBeTruthy();
+    expect(document.querySelector('[data-model-option-id="catalog-baseline-only"]')).toBeTruthy();
+    expect(document.querySelector('[data-model-option-id="catalog-disabled"]')).toBeNull();
+  });
 });

@@ -33,6 +33,11 @@ export interface LiveCatalogModelSnapshot {
   pricing?: ModelPricingEntry | null;
 }
 
+export interface LiveCatalogModelOverlay {
+  models: readonly LiveCatalogModelSnapshot[];
+  confirmed: boolean;
+}
+
 export interface LiveCatalogTarget {
   provider: ModelProvider;
   baseUrl: string;
@@ -102,9 +107,9 @@ export function resolveEligibleLiveCatalogTargets(
 export function getProviderRuntimeModelsWithLiveCatalog(
   provider: ProviderInfo | undefined,
   providerConfig: Partial<ModelProviderSettings> | undefined,
-  liveModels: readonly LiveCatalogModelSnapshot[] | undefined,
+  liveOverlay: LiveCatalogModelOverlay | undefined,
 ): RuntimeProviderModel[] {
-  if (liveModels === undefined) {
+  if (liveOverlay === undefined) {
     return getProviderRuntimeModels(provider, providerConfig);
   }
   if (!provider) return [];
@@ -113,7 +118,7 @@ export function getProviderRuntimeModelsWithLiveCatalog(
   const result: RuntimeProviderModel[] = [];
   const seen = new Set<string>();
 
-  for (const liveModel of liveModels) {
+  for (const liveModel of liveOverlay.models) {
     if (!liveModel.id || seen.has(liveModel.id)) continue;
     seen.add(liveModel.id);
 
@@ -137,6 +142,17 @@ export function getProviderRuntimeModelsWithLiveCatalog(
       source: catalogEntry ? 'catalog' : 'discovered',
       ...(liveModel.pricing !== undefined ? { pricing: liveModel.pricing } : {}),
     });
+  }
+
+  // Only a fresh, host-confirmed snapshot may authoritatively remove models present in
+  // baseline settings/built-in config. Stale or pending-recheck snapshots union with baseline
+  // so baseline selectable models never disappear across expired caches or failed refreshes.
+  if (!liveOverlay.confirmed) {
+    for (const baselineModel of getProviderRuntimeModels(provider, providerConfig)) {
+      if (seen.has(baselineModel.id)) continue;
+      seen.add(baselineModel.id);
+      result.push(baselineModel);
+    }
   }
 
   return result;

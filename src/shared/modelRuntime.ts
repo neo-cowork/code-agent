@@ -13,7 +13,7 @@ import {
 } from './constants';
 import {
   getProviderRuntimeModelsWithLiveCatalog,
-  type LiveCatalogModelSnapshot,
+  type LiveCatalogModelOverlay,
 } from './liveModelCatalogMerge';
 import { resolveConfiguredDefaultProvider } from './modelDefaults';
 
@@ -759,7 +759,7 @@ export function buildRuntimeModelOptions(
      * 设置页档位要能看到/校验每个已配来源，传 false，否则被去重掉的来源会被误判「不可用」并被自愈改写。
      */
     dedupeProviderGroups?: boolean;
-    liveModelsByProvider?: Partial<Record<string, readonly LiveCatalogModelSnapshot[]>>;
+    liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>>;
   } = {},
 ): RuntimeModelOption[] {
   const options: RuntimeModelOption[] = [];
