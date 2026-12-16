@@ -420,6 +420,7 @@ export const sidebarZh = {
   },
   sidebarSession: {
     cloudQueue: '排队中 · 第 {n} 位',
+    cloudQueueWithEta: '排第 {n} 位，预计 {time} 开始',
     unread: '未读',
     waitingPermissionApp: `${WAITING_ON_USER_LABELS.zh.approval}：操作《{app}》`,
     waitingPermission: WAITING_ON_USER_LABELS.zh.approval,
@@ -830,6 +831,7 @@ export const sidebarEn: typeof sidebarZh = {
   },
   sidebarSession: {
     cloudQueue: 'Queued · #{n}',
+    cloudQueueWithEta: '#{n} in line · starts ~{time}',
     unread: 'Unread',
     waitingPermissionApp: 'Approve: "{app}"',
     waitingPermission: WAITING_ON_USER_LABELS.en.approval,

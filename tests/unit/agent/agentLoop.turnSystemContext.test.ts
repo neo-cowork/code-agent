@@ -220,6 +220,7 @@ describe('AgentLoop turnSystemContext model-facing projection', () => {
       taskPrompt: '用户原话',
       finalOutput: '最终助手回复',
       artifacts: [{ label: '交付文档', ref: 'artifact-1' }],
+      sessionId: 'session-role-turn',
     });
     await vi.waitFor(() => expect(roleMocks.recordRoleParticipation).toHaveBeenCalledWith('session-role-turn', '牧之'));
     expect(roleMocks.recordRoleParticipation).toHaveBeenCalledOnce();

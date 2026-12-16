@@ -314,8 +314,6 @@ describe('ExecPolicyStore', () => {
       expect(store.learnFromApproval('find . -delete')).toBe(false);
       expect(store.learnFromApproval('find /tmp -exec rm {} \\;')).toBe(false);
       expect(store.getRules()).toHaveLength(0);
-      // 风险在前缀里的照学
-      expect(store.learnFromApproval('git push origin main')).toBe(true);
     });
 
     it('does not learn duplicate rules', () => {
@@ -366,9 +364,9 @@ describe('ExecPolicyStore', () => {
       expect(store.getRules()).toEqual([]);
     });
 
-    it('learns git push from a normal push without allowing force push later', () => {
-      expect(store.learnFromApproval('git push origin main')).toBe(true);
-      expect(store.match('git push origin main')).toBe('allow');
+    it('never learns a push, so every send keeps asking', () => {
+      expect(store.learnFromApproval('git push origin main')).toBe(false);
+      expect(store.match('git push origin main')).toBeNull();
       expect(store.match('git push --force origin main')).toBeNull();
     });
   });
