@@ -96,19 +96,25 @@ describe('background run marker parsing (via the terminal resolver)', () => {
   });
 
   it('一次实际操作都没成功却自称做完：内容照给，但先标明没核实；如实说没做成的照旧', () => {
-    const call = (name: string, success: boolean): Message[] => [
+    const call = (name: string, success: boolean, metadata?: Record<string, unknown>): Message[] => [
       { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c', name, arguments: {} }] },
-      { id: 't', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'c', success }] },
+      { id: 't', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'c', success, metadata }] },
     ];
     const run = (messages: Message[], finalText: string, locale: 'zh' | 'en' = 'zh') => resolveBackgroundRunTerminal({
       messages, finalText, artifactCount: 0, workingDirectory: undefined, locale,
     });
     const made = `${M}{"status":"done","reason":"已拿到输出","otherWork":"整理完成！"}`;
-    for (const messages of [noTools, call('Read', false), call('ToolSearch', true), call('sleep_until', true)]) {
+    for (const messages of [noTools, call('Read', false), call('ToolSearch', true), call('sleep_until', true), call('Bash', true, { skipped: true })]) {
       const result = run(messages, made);
       expect(result).toMatchObject({ type: 'task_completed', data: { conclusion: '这个任务没有完成任何实际操作，下面是它自己写的内容，请核对：\n\n整理完成！' } });
       // 下游按措辞判结局时，这句提示不能把任务改判成失败
       expect(resolveStoppedTaskOutcome({ status: 'completed', detail: (result.data as { conclusion?: string }).conclusion }).status).toBe('completed');
+    }
+    // 自述承认没做成：不加提示，下游照旧改判失败
+    for (const admitted of ['抓取失败，网站拒绝访问。', '无法访问该网页。', 'Unable to open the page.']) {
+      const { conclusion } = run(call('WebFetch', false), `${M}${JSON.stringify({ status: 'done', otherWork: admitted })}`).data as { conclusion?: string };
+      expect(conclusion).toBe(admitted);
+      expect(resolveStoppedTaskOutcome({ status: 'completed', detail: conclusion }).status).toBe('failed');
     }
     expect(run(noTools, made, 'en')).toMatchObject({ data: { conclusion: expect.stringMatching(/^This task did not complete any action/) } });
     expect(run(call('Read', true), made)).toMatchObject({ data: { conclusion: '整理完成！' } });
