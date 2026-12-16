@@ -36,6 +36,8 @@ const RolesDomainRequestSchema = z.object({
     'rolePackList',
     'rolePackRetryMissingSkills',
     'rolePackUninstall',
+    'getReportDelivery',
+    'setReportDelivery',
     'setProactivity',
     'updateDefinitionBody',
     'updateEquipment',

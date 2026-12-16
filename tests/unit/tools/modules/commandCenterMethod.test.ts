@@ -6,6 +6,8 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
+const userWantsApproval = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
 
 const scope = createWorkspaceScope('method-project', [{ sourceId: 'project-source', path: '/tmp/method-project', role: 'primary', access: 'read_write' }]);
 const args = {
@@ -75,5 +77,61 @@ describe('delegate_task original requested method', () => {
     expect(task.prompt).not.toContain('<original_user_request');
     expect(task.prompt).toContain('an alternative method is not completion');
     expect(task.prompt).not.toContain('发送邮件');
+  });
+});
+
+describe('delegate_task 运行前先问：以用户原话为准，判断不了才用前台模型标的', () => {
+  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); userWantsApproval.mockReset(); });
+  const request = { id: 'original-request', role: 'user', content: '运行 python3 整理.py，跑完告诉我输出' };
+  const delegate = async (confirm = true) => {
+    const receipt = await executeDelegateTask({
+      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', ...(confirm ? { confirm_before_run: true } : {}),
+    }, ctx, async () => ({ allow: true }));
+    expect(receipt.ok).toBe(true);
+    const [task] = getSessionCommandCenter().list(ctx.sessionId);
+    const kept = task.options?.confirmBeforeRun === true;
+    // 回执跟着实际结果走，不能说「等你批准」却直接跑
+    if (receipt.ok) expect(/等你批准后再执行|wait for your approval/.test(receipt.output)).toBe(kept);
+    return { kept, prompt: task.prompt };
+  };
+
+  it.each([
+    [false, true, false], [true, true, true], [undefined, true, true],
+    [false, false, false], [true, false, true], [undefined, false, false],
+  ])('判断为 %s、前台模型标了 %s：先问 = %s', async (wanted, flagged, kept) => {
+    messages.getMessages.mockResolvedValue([request]);
+    userWantsApproval.mockResolvedValue(wanted);
+    expect((await delegate(flagged)).kept).toBe(kept);
+    expect(userWantsApproval).toHaveBeenCalledWith([request], '运行 python3 整理.py', { working: ctx.workingDir, project: scope.primaryRoot }, ctx.sessionId, ctx.abortSignal);
+  });
+
+  it('判断出错：沿用前台模型标的，用户原话照样交给后台', async () => {
+    messages.getMessages.mockResolvedValue([request]);
+    userWantsApproval.mockRejectedValue(new Error('read failed'));
+    const { kept, prompt } = await delegate();
+    expect(kept).toBe(true);
+    expect(prompt).toContain(request.content);
+    resetSessionCommandCenterForTest();
+    expect((await delegate(false)).kept).toBe(false);
+  });
+
+  it('读不到对话、当前这句还没存进去：不判断，沿用前台模型标的', async () => {
+    userWantsApproval.mockResolvedValue(false);
+    messages.getMessages.mockRejectedValue(new Error('db locked'));
+    expect((await delegate()).kept).toBe(true);
+    resetSessionCommandCenterForTest();
+    messages.getMessages.mockResolvedValue([{ ...request, id: 'earlier' }]);
+    expect((await delegate()).kept).toBe(true);
+  });
+
+  it('判断期间用户点了停止：不再建任务', async () => {
+    messages.getMessages.mockResolvedValue([request]);
+    const stop = new AbortController();
+    userWantsApproval.mockImplementation(async () => { stop.abort(); return true; });
+    const receipt = await executeDelegateTask({
+      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', confirm_before_run: true,
+    }, { ...ctx, abortSignal: stop.signal }, async () => ({ allow: true }));
+    expect(receipt).toMatchObject({ ok: false, code: 'ABORTED' });
+    expect(getSessionCommandCenter().list(ctx.sessionId)).toEqual([]);
   });
 });

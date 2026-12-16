@@ -1,3 +1,4 @@
+import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
@@ -10,13 +11,7 @@ import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
 // Extracted from ConversationRuntime
 // ============================================================================
 
-import type {
-  Message,
-  MessageAttachment,
-  MessageMetadata,
-  ToolCall,
-  ToolResult,
-} from '../../../shared/contract';
+import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
   sanitizeToolCallsForHistory,
@@ -542,7 +537,9 @@ export class MessageProcessor {
       });
     }
 
-    const assistantMessage = this.buildAssistantMessageFromResponse(response, deliverableCheckedContent);
+    const merged = this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
+      ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
+    const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
     desktop.settle(assistantMessage);
     const finalContent = assistantMessage.content;
@@ -557,7 +554,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((merged !== deliverableCheckedContent || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
