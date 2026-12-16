@@ -1,3 +1,4 @@
+import { observeCloudResponse } from '../services/cloudRun/cloudObservation';
 // ============================================================================
 // Subagent Executor - Executes subtasks with limited tool access
 // Enhanced with unified pipeline (T4)
@@ -639,6 +640,7 @@ export class SubagentExecutor {
               effectiveSignal,
             )
         ).finally(markRequestEnd);
+        observeCloudResponse(executionRunId, context.modelConfig, response);
         const inferenceDuration = Date.now() - inferenceStartedAt;
         markProgress();
 

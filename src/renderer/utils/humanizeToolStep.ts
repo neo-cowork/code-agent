@@ -476,7 +476,7 @@ export function usableBashDescription(
 }
 
 /** Read only the successful, model-visible receipt; never expose bookkeeping or args. */
-export function parseDelegateSessionReceipt(result?: { success?: boolean; output?: unknown }): {
+export function parseDelegateSessionReceipt(result?: { success?: boolean; output?: unknown; metadata?: Record<string, unknown> }): {
   budgetBlock?: import('@shared/contract/cloudBudget').CloudBudgetBlock;
   target?: string; reused: boolean; queuedAhead?: number; cloudQueuePosition?: number; awaitingStart?: boolean;
 } | undefined {
@@ -490,7 +490,7 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
     if (typeof receipt.delegationId !== 'string' || !receipt.delegationId || typeof receipt.status !== 'string') return undefined;
     return {
       target: typeof receipt.target === 'string' ? takePreview(receipt.target) || undefined : undefined,
-      budgetBlock: cloudBudgetBlockSchema.safeParse(receipt.budgetBlock).data,
+      budgetBlock: cloudBudgetBlockSchema.safeParse(result.metadata?.budgetBlock).data,
       reused: receipt.reused === true,
       awaitingStart: receipt.awaitingStart === true,
       cloudQueuePosition: typeof receipt.cloudQueuePosition === 'number' && Number.isSafeInteger(receipt.cloudQueuePosition)

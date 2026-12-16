@@ -149,7 +149,7 @@ export class ContextAssembly {
       timestamp: Date.now(),
       sessionId: this.ctx.sessionId,
       source,
-    }, this.ctx.scopedCostRecorder, this.ctx.runId);
+    }, this.ctx.scopedCostRecorder);
   }
 
   private makeCtx(): ContextAssemblyCtx {

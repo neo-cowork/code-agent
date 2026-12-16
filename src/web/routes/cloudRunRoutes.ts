@@ -154,11 +154,11 @@ export class CloudRunRouteRuntime {
     const ledger = this.deps.getLedger();
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
-      ledger.onBudgetResume(account => this.promoteAccount(account, 'budget'));
       ledger.setPromotionEligibility((record) =>
         record.trigger !== 'channel' || !this.deps.executeChannelRun
           ? true
           : (this.deps.canPromoteChannelRun?.(record) ?? true),
+      account => this.promoteAccount(account, 'budget'),
       );
       ledger.onTransition((transition) => {
         const releasedClaim = transition.toState === 'queued';

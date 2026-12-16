@@ -35,10 +35,16 @@ function price(usage: TokenUsage) {
   return { cost, fault: null };
 }
 
-export class CloudBudget {
-  private readonly failed = new Map<string, number>();
+// Only hosts with an active cloud ledger participate. Key by the live database
+// handle so isolated runtimes cannot mix owners, clocks or failure state.
+export const cloudMeters = new WeakMap<Database.Database, CloudBudget>();
 
-  constructor(private db: Database.Database, private clock: () => number) {}
+export class CloudBudget {
+  private readonly failedExecutions = new Map<string, number>();
+
+  constructor(private db: Database.Database, private clock: () => number) {
+    cloudMeters.set(db, this);
+  }
 
   private window(account: string, now: number): WindowRow {
     const row = this.db.prepare('SELECT * FROM cloud_budget WHERE account_id=?').get(account) as WindowRow | undefined;
@@ -78,12 +84,10 @@ export class CloudBudget {
 
   record(executionId: string, usage: TokenUsage): void {
     const now = this.clock();
-    let account: string | undefined;
     try {
       const run = this.db.prepare('SELECT run_id,account_id FROM cloud_runs WHERE execution_run_id=?')
         .get(executionId) as { run_id: string; account_id: string } | undefined;
       if (!run) return; // Local turn, even when the session previously ran in cloud.
-      account = run.account_id;
       const { cost, fault } = price(usage);
       // Commit the observation count first. A crash or failed append between
       // commits leaves a durable gap, never a successful zero reading.
@@ -95,13 +99,21 @@ export class CloudBudget {
         .run(run.run_id, now, cost, fault);
     } catch {
       log.warn('[CloudRunLedger] usage write failed', { reason: 'write_failed' });
-      if (account) {
-        this.failed.set(account, now);
-        try {
-          this.db.prepare("UPDATE cloud_budget SET fault='write_failed' WHERE account_id=?").run(account);
-        } catch { /* Retain the in-process failure when storage itself is unavailable. */ }
-      }
+      this.failedExecutions.set(executionId, now);
+      try {
+        this.db.prepare(`UPDATE cloud_budget SET fault='write_failed' WHERE account_id=(
+          SELECT account_id FROM cloud_runs WHERE execution_run_id=?
+        )`).run(executionId);
+      } catch { /* The execution remains fenced in memory while SQLite is unavailable. */ }
     }
+  }
+
+  private hasFailedExecution(account: string, start: number): boolean {
+    for (const [id, at] of this.failedExecutions) {
+      if (at < start) continue;
+      if (this.db.prepare('SELECT 1 FROM cloud_runs WHERE execution_run_id=? AND account_id=?').get(id, account)) return true;
+    }
+    return false;
   }
 
   check(account: string, operation: string): void {
@@ -121,8 +133,11 @@ export class CloudBudget {
           { n: number; spent: number | null; priced: number; fault: string | null; latest: number | null } | undefined;
       if (!totals) reason = 'missing';
       else if (now < row.start_ms || (totals.latest ?? now) > now) reason = 'stale';
-      else if ((this.failed.get(account) ?? -Infinity) >= row.start_ms) reason = 'write_failed';
-      else if (row.fault || totals.fault) reason = row.fault || totals.fault;
+      else if (this.hasFailedExecution(account, row.start_ms)) reason = 'write_failed';
+      else if (row.fault || totals.fault) {
+        const fault = row.fault ?? totals.fault;
+        reason = fault === 'missing' || fault === 'unpriced' || fault === 'write_failed' ? fault : 'incomplete';
+      }
       else if (totals.n !== row.expected || totals.priced !== totals.n
         || (totals.n && !Number.isFinite(totals.spent))) reason = 'incomplete';
       else if (Number((totals.spent ?? 0).toPrecision(15)) >= limit) reason = 'limit_reached';

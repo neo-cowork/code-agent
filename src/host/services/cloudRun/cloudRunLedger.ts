@@ -115,10 +115,6 @@ export class CloudRunLedger {
     return saved;
   }
 
-  onBudgetResume(resume: (account: string) => void): void {
-    this.resume = resume;
-  }
-
   private reconsider(account: string): void {
     clearTimeout(this.resets.get(account));
     this.resets.delete(account);
@@ -361,7 +357,11 @@ export class CloudRunLedger {
   }
 
   /** 注册与 promoteNext 一致的准入就绪判定，使 ETA 模拟跳过回调未就绪的通道行。 */
-  setPromotionEligibility(predicate: (record: CloudRunRecord) => boolean): void {
+  setPromotionEligibility(
+    predicate: (record: CloudRunRecord) => boolean,
+    resume?: (account: string) => void,
+  ): void {
+    this.resume = resume;
     this.canPromoteForProjection = predicate;
   }
 
