@@ -38,7 +38,7 @@ mod imp {
             crate::permission_guide::show(pane, app_path)
         }
         fn hide_guide(&self) {
-            crate::permission_guide::hide();
+            crate::permission_guide::finish();
         }
         // EventKit calendar routes live in env_assist_bridge_calendar.rs; defaults are the real native calls.
         fn passive_calendar(&self) -> Result<i64, String> {

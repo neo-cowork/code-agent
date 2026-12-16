@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"] }
-objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSColor", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFont", "NSGraphics", "NSImage", "NSImageView", "NSPanel", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSText", "NSTextField", "NSVisualEffectView", "NSWorkspace", "NSWindow", "NSResponder", "NSView", "NSControl", "NSButton", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSBezierPath", "NSBitmapImageRep", "NSCell", "NSColor", "NSCursor", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageRep", "NSImageView", "NSPanel", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSText", "NSTextField", "NSTrackingArea", "NSVisualEffectView", "NSWorkspace", "NSWindow", "NSResponder", "NSView", "NSControl", "NSButton", "block2"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSObject", "NSGeometry", "NSString", "NSURL", "NSValue"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "UNNotification", "UNNotificationResponse", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
