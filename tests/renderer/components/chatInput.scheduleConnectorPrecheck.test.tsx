@@ -410,4 +410,94 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
       unmount();
     }
   });
+
+  it('shows Mail only (no Reminders false positive) for action items extracted from email body', async () => {
+    mocks.language = 'zh';
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('每天早上9点查看邮箱里的新合同邮件，整理摘要并列出邮件正文中的待办问题。');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const mailRow = await waitFor(() => {
+      const row = container.querySelector('[data-schedule-connector-row="mail"]');
+      expect(row).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(mailRow.getAttribute('data-connector-readiness')).toBe('disconnected');
+    expect(container.querySelector('[data-schedule-connector-row="reminders"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-connector-row="calendar"]')).toBeNull();
+    expect(container.querySelectorAll('[data-schedule-connector-row]').length).toBe(1);
+    expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('renders no connector row for local contract drafts in a project folder', () => {
+    mocks.language = 'zh';
+    stubConnectorIpc({ statuses: [] });
+    const draft = makeDraft('每天早上9点汇总项目文件夹里的合同草稿。');
+
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[data-schedule-connector-precheck]')).toBeNull();
+    expect(container.querySelectorAll('[data-schedule-connector-row]').length).toBe(0);
+    expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('avoids false positives for English email-extracted to-do items and local document drafts while keeping genuine mail drafts and personal to-do lists', async () => {
+    stubConnectorIpc({ statuses: [] });
+
+    const enEmailTodo = makeDraft('Every morning at 9 check new contract emails in my mailbox and list to-do questions from the email body.');
+    const r1 = render(
+      <ScheduleConfirmCard draft={enEmailTodo} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(r1.container.querySelector('[data-schedule-connector-row="mail"]')).not.toBeNull();
+    });
+    expect(r1.container.querySelector('[data-schedule-connector-row="reminders"]')).toBeNull();
+    expect(r1.container.querySelectorAll('[data-schedule-connector-row]').length).toBe(1);
+    r1.unmount();
+
+    const enLocalDraft = makeDraft('Every morning at 9 summarize the contract draft in the project folder.');
+    const r2 = render(
+      <ScheduleConfirmCard draft={enLocalDraft} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+    expect(r2.container.querySelector('[data-schedule-connector-precheck]')).toBeNull();
+    expect(r2.container.querySelectorAll('[data-schedule-connector-row]').length).toBe(0);
+    r2.unmount();
+
+    const zhMailDraftsBox = makeDraft('每天早上9点检查草稿箱里的未发内容');
+    mocks.language = 'zh';
+    const r3 = render(
+      <ScheduleConfirmCard draft={zhMailDraftsBox} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(r3.container.querySelector('[data-schedule-connector-row="mail"]')).not.toBeNull();
+    });
+    expect(r3.container.querySelectorAll('[data-schedule-connector-row]').length).toBe(1);
+    r3.unmount();
+
+    const zhPersonalTodo = makeDraft('每天早上9点查看我的待办清单');
+    const r4 = render(
+      <ScheduleConfirmCard draft={zhPersonalTodo} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(r4.container.querySelector('[data-schedule-connector-row="reminders"]')).not.toBeNull();
+    });
+    expect(r4.container.querySelector('[data-schedule-connector-row="mail"]')).toBeNull();
+    expect(r4.container.querySelectorAll('[data-schedule-connector-row]').length).toBe(1);
+    r4.unmount();
+  });
 });
