@@ -370,6 +370,7 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
 
   afterEach(() => {
     resetPermissionModeManager();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -401,6 +402,9 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
       reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
     };
     const params = paramsByTool[toolName] ?? {};
+    if (toolName === 'reminders_create') {
+      vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-12-16T09:00:00').getTime());
+    }
     const result = await executor.execute(toolName, params, {});
     expect(result.success).toBe(true);
     expect(permissionCalls.length).toBe(1);
