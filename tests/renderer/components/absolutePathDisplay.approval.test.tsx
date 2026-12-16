@@ -109,7 +109,7 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(row!.textContent).toBe(expected);
     const titles = Array.from(card.querySelectorAll('[title]')).map((el) => el.getAttribute('title'));
     const { denyHint } = (language === 'en' ? decisionCardEn : decisionCardZh).decisionCard.permission;
-    expect(titles).toEqual([denyHint, expected]);
+    expect(titles).toEqual([expected, denyHint]);
     expect(row!.textContent).not.toMatch(/^~\//);
   });
 

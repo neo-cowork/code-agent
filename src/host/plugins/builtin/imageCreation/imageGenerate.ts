@@ -48,6 +48,7 @@ import {
   referenceEngineLabel,
 } from './imageGenerateReferences';
 import { IMAGE_MULTI_REF } from '../../../../shared/constants/visualModels';
+import { estimateImageCostCny } from '../../../../shared/media/imageCost';
 import { readChatCompletionText } from '../typedResponseGuards';
 import { parseChatCompletionHttpBody } from '../../../model/parseSseChatCompletion';
 import {
@@ -127,6 +128,7 @@ interface SavedImage {
   artifact: ToolArtifact;
   verdict: string;
   actualModel: string;
+  costCny: number;
   finalPrompt: string;
   imageBase64: string;
   mimeType: string;
@@ -321,6 +323,7 @@ async function buildReusedSavedImage(input: {
     sizeBytes: imageBuffer.length,
     metadata: {
       model: saved.actualModel,
+      costCny: 0,
       engine: input.engine,
       aspectRatio: input.aspectRatio,
       reused: true,
@@ -345,6 +348,7 @@ async function buildReusedSavedImage(input: {
     artifact,
     verdict: buildReuseVerdict({ imagePath: relativePath, sizeBytes: imageBuffer.length, dimensions }),
     actualModel: saved.actualModel,
+    costCny: 0,
     finalPrompt: input.prompt,
     imageBase64: '',
     mimeType,
@@ -847,6 +851,7 @@ export async function executeImageGenerate(
           sizeBytes: imageBuffer.length,
           metadata: {
             model: generated.actualModel,
+            costCny: estimateImageCostCny(generated.actualModel),
             engine,
             aspectRatio: params.aspectRatio,
             generationTimeMs,
@@ -883,6 +888,7 @@ export async function executeImageGenerate(
           artifact,
           verdict,
           actualModel: generated.actualModel,
+          costCny: estimateImageCostCny(generated.actualModel),
           finalPrompt,
           imageBase64,
           mimeType,
@@ -941,6 +947,7 @@ export async function executeImageGenerate(
       artifacts,
       per_request: perRequest,
       model: first.actualModel,
+      costCny: saved.reduce((sum, result) => sum + (reusable.has(result.index) ? 0 : result.value.costCny), 0),
       engine,
       originalPrompt: params.prompts[0],
       // 复用条目没有过扩写链路，不谎报扩写结果。

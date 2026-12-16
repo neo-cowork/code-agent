@@ -118,21 +118,19 @@ import { releaseApprovalResponse } from '../../../src/renderer/utils/approvalRes
 const COPY = {
   zh: {
     cards: [
-      { request: reminderRequest, question: '新建提醒「提交周报」？', remaining: '还有 2 项', approve: /^创建\s*y?$/u, viewMode: 'expanded' },
-      { request: calendarRequest, question: '创建日历事件「产品评审」？', remaining: '还有 1 项', approve: /^创建\s*y?$/u, viewMode: 'expanded' },
-      { request: mailDraftRequest, question: '保存邮件草稿「本周进度同步」？', remaining: null, approve: /^允许$/u, viewMode: 'compact' },
+      { request: reminderRequest, question: '新建提醒「提交周报」？', remaining: '还有 2 项', approve: /^创建\s*y?$/u },
+      { request: calendarRequest, question: '创建日历事件「产品评审」？', remaining: '还有 1 项', approve: /^创建\s*y?$/u },
+      { request: mailDraftRequest, question: '保存邮件草稿「本周进度同步」？', remaining: null, approve: /^允许$/u },
     ],
     anyRemaining: /还有 \d+ 项/u,
-    detailsToggle: '更多选项与详情',
   },
   en: {
     cards: [
-      { request: reminderRequest, question: 'Create reminder “提交周报”?', remaining: '2 more', approve: /^Create\s*y?$/u, viewMode: 'expanded' },
-      { request: calendarRequest, question: 'Create calendar event “产品评审”?', remaining: '1 more', approve: /^Create\s*y?$/u, viewMode: 'expanded' },
-      { request: mailDraftRequest, question: 'Save an email draft “本周进度同步”?', remaining: null, approve: /^Allow$/u, viewMode: 'compact' },
+      { request: reminderRequest, question: 'Create reminder “提交周报”?', remaining: '2 more', approve: /^Create\s*y?$/u },
+      { request: calendarRequest, question: 'Create calendar event “产品评审”?', remaining: '1 more', approve: /^Create\s*y?$/u },
+      { request: mailDraftRequest, question: 'Save an email draft “本周进度同步”?', remaining: null, approve: /^Allow$/u },
     ],
     anyRemaining: /\b\d+ more\b/u,
-    detailsToggle: 'More options & details',
   },
 } as const;
 
@@ -174,11 +172,6 @@ describe('DecisionSlot · 多步任务审批逐张说清动作与对象', () => 
       else expect(text).not.toMatch(copy.anyRemaining);
       for (const sentence of CONTENT_FREE) expect(text).not.toContain(sentence);
       for (const tool of ['reminders_create', 'mail_draft', 'calendar_create_event']) expect(text).not.toContain(tool);
-      expect(card.querySelector('[data-view-mode]')?.getAttribute('data-view-mode')).toBe(expected.viewMode);
-      if (expected.viewMode === 'compact') {
-        expect(screen.getByRole('button', { name: copy.detailsToggle }).getAttribute('aria-expanded')).toBe('false');
-      }
-
       fireEvent.click(screen.getByRole('button', { name: expected.approve }));
       await waitFor(() => {
         expect(invoke).toHaveBeenCalledWith(

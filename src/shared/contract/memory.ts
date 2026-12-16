@@ -295,6 +295,12 @@ export interface MemoryEntry {
   userFlagCount?: number;
   /** 仅列表接口附带：最近一次变更日志（有则给「后台写入」标记；无日志/读失败不带）。 */
   lastChange?: MemoryEntryLastChange;
+  /** 仅作用域冲突候选附带：指向原条目与基线新鲜度（不得经通用编辑器状态改写激活）。 */
+  scopedCandidate?: {
+    targetEntryId: string;
+    stale: boolean;
+    baseHash: string;
+  };
 }
 
 export interface MemoryEntryListResult {
