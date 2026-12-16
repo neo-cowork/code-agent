@@ -282,6 +282,10 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
     .replace('{site}', browser.target?.slice(browser.target.indexOf('@') + 1) ?? copy.unknownSite);
 
   const p = t.decisionCard.permission;
+  const send = request.details.screenshotSend;
+  if (request.tool === 'screenshot.analyze' && send) {
+    return p.screenshotSend[send.scope].replace('{recipient}', () => `${send.provider} / ${send.model}`);
+  }
   if (isGenericCommandRequest(request)) return actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion;
   const target = fileTarget(request);
   const compactTarget = target ? compactFileTarget(target, p) : undefined;
