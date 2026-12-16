@@ -1558,7 +1558,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       capabilityContextLines.push(
         ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
       );
-      const roleMailPermissionBlock = buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
+      const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
       if (roleMailPermissionBlock) capabilityContextLines.push(roleMailPermissionBlock);
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },

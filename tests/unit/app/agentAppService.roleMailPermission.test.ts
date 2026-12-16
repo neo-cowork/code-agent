@@ -5,6 +5,12 @@ const SESSION = 'envelope-role-mail-perm-session';
 const ROLE = 'calendar-only-envelope-role';
 
 const enabledNativeRef = vi.hoisted(() => ({ value: [] as string[] }));
+const mailConnectorRef = vi.hoisted(() => ({
+  value: undefined as undefined | {
+    getCachedStatus?: () => { connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] };
+    getStatus: () => Promise<{ connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] }>;
+  },
+}));
 
 vi.mock('../../../src/host/services/roleAssets/rolePackInstallService', () => ({
   consumeFirstRunStrict: vi.fn(async () => false),
@@ -27,6 +33,11 @@ vi.mock('../../../src/host/services/core/configService', () => ({
       connectors: { enabledNative: enabledNativeRef.value },
       models: { default: 'openai', providers: {}, routing: {} },
     }),
+  }),
+}));
+vi.mock('../../../src/host/connectors/registry', () => ({
+  getConnectorRegistry: () => ({
+    get: (id: string) => (id === 'mail' ? mailConnectorRef.value : undefined),
   }),
 }));
 
@@ -79,6 +90,7 @@ function createCapturingService(): {
 describe('AgentAppService envelope save-draft role mail permission context', () => {
   beforeEach(() => {
     enabledNativeRef.value = [];
+    mailConnectorRef.value = undefined;
     setCustomAgentMapForTest(new Map());
   });
 
@@ -175,6 +187,25 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
 
     await service.sendMessage({
       content: '今天有什么日程',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+
+  it('enabled mail connector with failed/not_authorized status does not inject <role_mail_permission>', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['mail'];
+    mailConnectorRef.value = {
+      getCachedStatus: () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
+      getStatus: async () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
+    };
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
       sessionId: SESSION,
       context: { preferredAgentId: ROLE },
     } as never);

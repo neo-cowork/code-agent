@@ -863,7 +863,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     // （preferredAgentId → agentOverrideId），不经过 subagentExecutor。
     // PR #690 钩错成子 agent 那条路，真机 dogfood 因此判 NO-GO（两轮行为无差别）。
     const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;
-    const runOptions = withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
+    const runOptions = await withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
     let firstRunStrictSessionId: string | undefined;
     if (turnRoleId) {
       const { consumeFirstRunStrict } = await import('../services/roleAssets/rolePackInstallService');
@@ -1112,7 +1112,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       )
       : workbenchOptions && { ...workbenchOptions, foregroundAutoMcpServerIds: undefined };
     const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;
-    const runOptions = withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
+    const runOptions = await withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
     return tm.interruptAndContinue(
       resolvedSessionId,
       envelope.content,

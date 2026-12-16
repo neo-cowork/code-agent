@@ -25,7 +25,7 @@ export async function buildCronAgentRunOptions(
 
   const role = resolveAgent(roleId);
   const toolBoundary = role ? resolveRoleToolBoundary(roleId, role.tools) : null;
-  const roleMailPermissionBlock = buildRoleMailPermissionContext({
+  const roleMailPermissionBlock = await buildRoleMailPermissionContext({
     roleId,
     roleTools: role?.tools,
     source: 'cron',

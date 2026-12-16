@@ -1,5 +1,7 @@
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import { resolveAgent } from '../agent/agentRegistry';
+import type { ConnectorStatus } from '../connectors/base';
+import { getConnectorRegistry } from '../connectors/registry';
 import { getConfigService } from '../services/core/configService';
 import { createLogger } from '../services/infra/logger';
 import { isMorningBriefSaveDraftReply } from './sessionCommandCenterBrain';
@@ -32,26 +34,54 @@ function readEnabledNativeConnectors(): readonly string[] {
   }
 }
 
+async function resolveMailConnectorStatus(): Promise<ConnectorStatus | undefined> {
+  try {
+    const connector = getConnectorRegistry().get(MAIL_CONNECTOR_ID);
+    if (!connector) return undefined;
+    const cached = connector.getCachedStatus?.();
+    if (cached && cached.readiness !== 'unchecked') return cached;
+    // Cold-start unchecked state: run passive non-prompting status check so macOS Automation denial
+    // is detected before we ever claim the mailbox itself is connected.
+    return await connector.getStatus();
+  } catch {
+    return undefined;
+  }
+}
+
+function isMailConnectorAvailable(status: ConnectorStatus | undefined): boolean {
+  if (!status) return true;
+  if (status.readiness === 'failed' || status.readiness === 'unavailable') return false;
+  if (status.readiness === undefined && status.connected === false) return false;
+  return true;
+}
+
 function shouldInjectRoleMailPermissionContext(
   roleTools: readonly string[] | undefined,
   enabledNative: readonly string[],
+  mailStatus?: ConnectorStatus,
 ): boolean {
   if (!roleTools?.length) return false;
   if (roleTools.some((tool) => tool === 'mail' || tool === 'mail_draft')) return false;
-  return enabledNative.includes(MAIL_CONNECTOR_ID);
+  if (!enabledNative.includes(MAIL_CONNECTOR_ID)) return false;
+  return isMailConnectorAvailable(mailStatus);
 }
 
 /**
  * Returns a turn-system-context block when the mailbox connector is enabled
- * globally but the active role declares a tool list without mail / mail_draft.
+ * globally (and not failed/unauthorized/unavailable) while the active role
+ * declares a tool list without mail / mail_draft.
  */
-export function buildRoleMailPermissionContext(input: {
+export async function buildRoleMailPermissionContext(input: {
   roleId: string;
   roleTools: readonly string[] | undefined;
   source: RoleMailPermissionSource;
-}): string | null {
+}): Promise<string | null> {
   const enabledNative = readEnabledNativeConnectors();
   if (!shouldInjectRoleMailPermissionContext(input.roleTools, enabledNative)) {
+    return null;
+  }
+  const mailStatus = await resolveMailConnectorStatus();
+  if (!shouldInjectRoleMailPermissionContext(input.roleTools, enabledNative, mailStatus)) {
     return null;
   }
   logger.info(ROLE_MAIL_PERMISSION_EVENT, {
@@ -65,11 +95,11 @@ export function buildRoleMailPermissionContext(input: {
 /**
  * Save-draft turn helper for routes that hold a prompt and roleId.
  */
-export function buildSaveDraftRoleMailPermissionContext(
+export async function buildSaveDraftRoleMailPermissionContext(
   prompt: string,
   roleId: string | undefined,
   source: Exclude<RoleMailPermissionSource, 'cron'>,
-): string | null {
+): Promise<string | null> {
   if (!roleId || !isMorningBriefSaveDraftReply(prompt)) return null;
   const role = resolveAgent(roleId);
   if (!role) return null;
@@ -84,14 +114,14 @@ export function buildSaveDraftRoleMailPermissionContext(
  * Appends the role mail-permission context block to desktop envelope run options
  * on a save-draft turn when the role lacks mail permission while mail is connected.
  */
-export function withSaveDraftRoleMailPermissionContext<
+export async function withSaveDraftRoleMailPermissionContext<
   T extends { turnSystemContext?: string[] } = AppServiceRunOptions,
 >(
   options: T | undefined,
   prompt: string,
   roleId: string | undefined,
-): T | undefined {
-  const block = buildSaveDraftRoleMailPermissionContext(prompt, roleId, 'envelope-save-draft');
+): Promise<T | undefined> {
+  const block = await buildSaveDraftRoleMailPermissionContext(prompt, roleId, 'envelope-save-draft');
   if (!block) return options;
   return {
     ...(options ?? ({} as T)),

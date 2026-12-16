@@ -4,6 +4,12 @@ const buildRoleContextBlock = vi.hoisted(() => vi.fn());
 const runtimeRole = vi.hoisted(() => ({ value: undefined as undefined | { id: string; tools: string[] } }));
 const resolveRoleToolBoundary = vi.hoisted(() => vi.fn());
 const enabledNativeRef = vi.hoisted(() => ({ value: [] as string[] }));
+const mailConnectorRef = vi.hoisted(() => ({
+  value: undefined as undefined | {
+    getCachedStatus?: () => { connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] };
+    getStatus: () => Promise<{ connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] }>;
+  },
+}));
 
 vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
   buildRoleContextBlock,
@@ -22,6 +28,11 @@ vi.mock('../../../src/host/services/core/configService', () => ({
     }),
   }),
 }));
+vi.mock('../../../src/host/connectors/registry', () => ({
+  getConnectorRegistry: () => ({
+    get: (id: string) => (id === 'mail' ? mailConnectorRef.value : undefined),
+  }),
+}));
 
 import { buildCronAgentRunOptions } from '../../../src/host/cron/cronAgentRoleContext';
 
@@ -31,6 +42,7 @@ describe('buildCronAgentRunOptions', () => {
     resolveRoleToolBoundary.mockReset().mockReturnValue(null);
     runtimeRole.value = undefined;
     enabledNativeRef.value = [];
+    mailConnectorRef.value = undefined;
   });
 
   it('returns undefined without a roleId and does not resolve role assets', async () => {
@@ -130,6 +142,72 @@ describe('buildCronAgentRunOptions', () => {
       const result = await buildCronAgentRunOptions('no-tools-role', '/workspace');
 
       expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n通用角色']);
+    });
+
+    it('enabled mail connector with failed/not_authorized readiness does NOT claim mailbox is connected', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      mailConnectorRef.value = {
+        getCachedStatus: () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
+        getStatus: async () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
+      };
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it('enabled mail connector with unavailable readiness does NOT claim mailbox is connected', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      mailConnectorRef.value = {
+        getCachedStatus: () => ({ connected: false, readiness: 'unavailable', capabilities: [] }),
+        getStatus: async () => ({ connected: false, readiness: 'unavailable', capabilities: [] }),
+      };
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it('cold-start unchecked mail connector whose passive getStatus reports not_authorized does NOT claim mailbox is connected', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      const getStatus = vi.fn(async () => ({
+        connected: false,
+        readiness: 'failed' as const,
+        errorCode: 'not_authorized' as const,
+        capabilities: [],
+      }));
+      mailConnectorRef.value = {
+        getCachedStatus: () => ({ connected: false, readiness: 'unchecked', capabilities: [] }),
+        getStatus,
+      };
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(getStatus).toHaveBeenCalledTimes(1);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it('enabled mail connector with ready status injects <role_mail_permission> without re-probing', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      const getStatus = vi.fn(async () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }));
+      mailConnectorRef.value = {
+        getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: [] }),
+        getStatus,
+      };
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(getStatus).not.toHaveBeenCalled();
+      expect(result?.turnSystemContext).toHaveLength(2);
+      expect(result?.turnSystemContext?.[1]).toContain('<role_mail_permission>');
     });
   });
 });
