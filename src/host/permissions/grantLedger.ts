@@ -124,13 +124,13 @@ export function listGrants(now: number = Date.now(), config?: ConfigService): Pe
         : grant.tier === 'run'
         ? buildId(ID_VARIANT.toolRun, grant.sessionId, grant.tool, ...(grant.target ? [grant.target] : []))
         : buildId(ID_VARIANT.tool24h, grant.tool, ...(grant.target ? [grant.target] : [])),
-      kind: grant.tier === 'session' ? 'tool-target' : 'tool-timed',
+      kind: grant.tier === 'session' ? 'tool-target' : grant.tier === 'always' ? 'tool-always' : 'tool-timed',
       label: connectorName ?? grant.tool,
       ...(connectorName ? { connectorAccess: 'read' as const } : {}),
       ...(grant.target ? {
-        detail: grant.tier === '24h' ? commandGrantDisplayTarget(grant.tool, grant.target) : grant.target,
+        detail: grant.tier === '24h' || grant.tier === 'always' ? commandGrantDisplayTarget(grant.tool, grant.target) : grant.target,
       } : {}),
-      source: grant.tier === 'session' ? 'conversation' : grant.tier,
+      source: grant.tier === 'session' ? 'conversation' : grant.tier === 'always' ? 'settings' : grant.tier,
       grantedAt: grant.grantedAt,
       expiresAt: grant.expiresAt,
     });
