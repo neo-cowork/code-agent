@@ -47,6 +47,7 @@ describe('LostFilesNotice', () => {
     invokeDomain.mockResolvedValueOnce([record()]);
     await show();
     expect(screen.getByText('删了 1 个文件，改了 1 个原有文件')).toBeTruthy();
+    expect(screen.getByText('合同.docx').textContent).toContain('已删');
     const restored = record({ files: record().files.map((file) => ({ ...file, restored: true })) });
     invokeDomain.mockResolvedValueOnce({ record: restored, failed: [] });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })); });

@@ -102,6 +102,9 @@ export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, sta
         {files.slice(0, SHOWN_FILES).map((file) => (
           <li key={file.path} title={formatDisplayPath(file.path)} className="truncate font-mono text-[11px] text-zinc-400">
             {formatDisplayPath(file.path, 56)}
+            {deleted > 0 && overwritten > 0 && (
+              <span className="ml-2 font-sans text-zinc-500">{file.kind === 'deleted' ? t.turnDiff.lostKindDeleted : t.turnDiff.lostKindChanged}</span>
+            )}
           </li>
         ))}
       </ul>
