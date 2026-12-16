@@ -7,6 +7,8 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
 const request = '帮我做一份 8 页的季度汇报 PPT（Q3 业务回顾：营收、用户增长、产品进展、风险、Q4 计划）。先给我看 3 种不同风格的样张图，我选一个后再出完整 8 页 PPTX。';
+const namedCandidates = request.replace('3 种不同风格', 'corporate、minimal、bold-editorial 三种风格');
+const delegate = '请用 delegate_task 交给后台生成样张。';
 const scope = createWorkspaceScope('slides', [{ sourceId: 'project', path: '/tmp/Q3 report', role: 'primary', access: 'read_write' }]);
 const ctx = {
   sessionId: 'chat', sourceMessageId: 'first', workspace: scope.primaryRoot, workspaceScope: scope,
@@ -20,13 +22,15 @@ const first = { id: 'first', role: 'user', content: request };
 afterEach(() => { vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
 
 it.each([
-  '',
-  '请用 delegate_task 交给后台生成样张。',
-  '不要用封面做样张，请用正文页。',
-  '请用 delegate_task 交给后台生成样张。不要用封面做样张，请用正文页。',
-  '不要手绘，请用正文页。',
-])('preserves PPT sample rendering on delegation%s', async suffix => {
-  messages.getMessages.mockResolvedValue([{ ...first, content: request + suffix }]);
+  request,
+  request + delegate,
+  namedCandidates,
+  namedCandidates + delegate,
+  request + '不要用封面做样张，请用正文页。',
+  request + delegate + '不要用封面做样张，请用正文页。',
+  request + '不要手绘，请用正文页。',
+])('preserves PPT sample rendering on delegation: %s', async content => {
+  messages.getMessages.mockResolvedValue([{ ...first, content }]);
   const center = getSessionCommandCenter();
   expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
   const child = center.list('chat')[0];
@@ -64,7 +68,13 @@ it.each([
   expect(input.prompt).not.toContain('theme-samples.mjs');
 });
 
-it.each(['不用样张，直接做 8 页 PPTX', '请帮我选择合适的风格做 PPT，不要先给我看样张。'])(
+it.each([
+  '不用样张，直接做 8 页 PPTX',
+  '请帮我选择合适的风格做 PPT，不要先给我看样张。',
+  '我已从三张样张中选定 minimal，请合成 8 页 PPTX。',
+  '看过样张，我选 minimal，请合成完整 PPTX。',
+  '请用 minimal 做 8 页 PPTX，不用先看样张。',
+])(
   'preserves direct decks and enforces permission and workspace before handoff: %s', async content => {
     const center = getSessionCommandCenter();
     messages.getMessages.mockResolvedValue([first]);
