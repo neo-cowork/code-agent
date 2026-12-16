@@ -11,6 +11,7 @@ import sharp from 'sharp';
 import { batch } from '../../../scripts/live-screen-spike/run';
 import { plan } from '../../../scripts/live-screen-spike/plan';
 import { ark, estimate } from '../../../scripts/live-screen-spike/ledger';
+import { tokenCost } from '../../../scripts/live-screen-spike/qwen';
 import type { CuaDriverPort } from '../../../src/host/mcp/cuaStateAdapter';
 
 const parent = process.env.SPIKE_TEST_OUT ?? tmpdir();
@@ -402,6 +403,8 @@ it('conservatively bills omitted qwen input audio before cap admission', async (
   expect(sessions).toHaveLength(0);
   expect(bill.usage).toEqual({ audioIn: 5, audioOut: 10, visualAndText: 405, textOut: 10 });
   expect(bill.cny).toBeCloseTo(0.0027415, 8);
+  expect(tokenCost({ input_tokens: 410, output_tokens: 20,
+    input_tokens_details: { audio_tokens: 400, image_tokens: 405 }, output_tokens_details: { audio_tokens: 10 } })).toBeUndefined();
   expect((await run([...one('seed:neo:form:2'), ...allow]))[0].success).toBe(true);
   expect(sessions).toHaveLength(1);
   console.log('omitted input audio bill', JSON.stringify(bill), 'cap 0.8027 disconnected then funded seed connected');

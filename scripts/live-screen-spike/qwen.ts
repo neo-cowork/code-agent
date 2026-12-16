@@ -20,8 +20,12 @@ export function tokenCost(tokens: Tokens) {
   const knownImageIn = i?.image_tokens ?? 0;
   const knownTextOut = o?.text_tokens ?? 0;
   if (knownTextIn + knownImageIn > input || knownTextOut > output) return;
-  const audioIn = i?.audio_tokens ?? input - knownTextIn - knownImageIn;
-  const audioOut = o?.audio_tokens ?? output - knownTextOut;
+  const explicitAudioIn = i?.audio_tokens;
+  const explicitAudioOut = o?.audio_tokens;
+  if (explicitAudioIn !== undefined && explicitAudioIn + knownTextIn + knownImageIn > input
+    || explicitAudioOut !== undefined && explicitAudioOut + knownTextOut > output) return;
+  const audioIn = explicitAudioIn ?? input - knownTextIn - knownImageIn;
+  const audioOut = explicitAudioOut ?? output - knownTextOut;
   const visualAndText = input - audioIn;
   const textOut = output - audioOut;
   const usage = { audioIn, audioOut, visualAndText, textOut };
