@@ -16,7 +16,9 @@ it.each([
   '请问一下，https://example.com 的标题是什么呢？', '想问一下 https://example.com 的标题叫什么？',
   '麻烦你帮我看看 https://example.com 的标题是什么', '能否告诉我 https://example.com 的标题？',
   '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
-  'Could you please tell me the title of https://example.com?',
+  'Could you please tell me the title of https://example.com?', 'look at https://example.com and tell me the title',
+  'Can you take a quick look at https://example.com and tell me what it says?', 'Check https://example.com, what is the headline?',
+  '帮我看看 https://example.com，告诉我它的标题是什么',
 ])(
   'desktop adds only web_fetch for %s', (prompt) => {
     const options = withSessionCommandCenterBrain(undefined, prompt);
@@ -32,6 +34,8 @@ it.each([
   'Verify this online', 'Research multiple pages starting at ' + url, 'Read ' + url + ' and send a report',
   'Read ' + url + ' and https://example.org', url, 'Read http://localhost/', 'Read http://10.0.0.1/',
   'Read <attachment category="text">' + url + '</attachment>', 'Read the previous page',
+  'Look at ' + url + ' and click the login button', 'Open ' + url + ' and fill in the form', 'Open ' + url,
+  'Look at ' + url + ' and tell me the title, then sign in', '打开 ' + url + ' 然后点击登录',
 ])('keeps background route for %s', (prompt) => {
   const face = withSessionCommandCenterBrain(undefined, prompt).allowedToolNames;
   expect(face).toContain('delegate_task');
@@ -56,7 +60,7 @@ it.each([
     const role = 'no-sending';
     writeRolePersonalization(role, { boundaries: { disallowExternalSending: true } });
     const base = withSessionCommandCenterBrain(undefined, prompt).allowedToolNames;
-    if (prompt.startsWith('Please')) expect(base).toContain('web_fetch');
+    expect(base).toContain('web_fetch');
     const resolve = (tools: string[]) => resolveRoleChatToolFace(prompt, base, tools, role, true);
     expect(resolve(['web_fetch'])).toEqual(['WebFetch']);
     const inherited = resolve([]);
