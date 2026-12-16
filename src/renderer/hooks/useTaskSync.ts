@@ -4,6 +4,8 @@
 // ============================================================================
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { DAG_CHANNELS } from '@shared/ipc/channels';
+import { useDAGStore } from '../stores/dagStore';
 import { useTaskStore } from '../stores/taskStore';
 import { createLogger } from '../utils/logger';
 import ipcService from '../services/ipcService';
@@ -66,6 +68,12 @@ const IPC_TASK_EVENT = IPC_CHANNELS.TASK_EVENT;
  */
 export function useTaskSync(options: UseTaskSyncOptions = {}): UseTaskSyncReturn {
   const { enabled = true, pollInterval = DEFAULT_POLL_INTERVAL } = options;
+
+  // Subscribe for the lifetime of the renderer, including while the viewer is closed.
+  useEffect(() => {
+    if (!enabled) return;
+    return ipcService.on(DAG_CHANNELS.EVENT, useDAGStore.getState().handleEvent);
+  }, [enabled]);
 
   // State
   const [isSyncing, setIsSyncing] = useState(false);

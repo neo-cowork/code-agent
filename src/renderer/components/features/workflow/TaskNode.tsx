@@ -51,7 +51,8 @@ export const TaskNode = memo(({ data, selected }: TaskNodeProps) => {
   const colors = TASK_STATUS_COLORS[status];
   const typeIcon = TASK_TYPE_ICONS[type];
   const priorityColor = PRIORITY_BADGE_COLORS[priority];
-  const animationClass = getStatusAnimationClass(status);
+  const chatStatus = typeof data.chatStatus === 'string' ? data.chatStatus : undefined;
+  const animationClass = chatStatus ? '' : getStatusAnimationClass(status);
 
   // 计算运行时间
   const elapsedTime = useMemo(() => {
@@ -109,7 +110,7 @@ export const TaskNode = memo(({ data, selected }: TaskNodeProps) => {
       <div className="flex items-center justify-between px-3 py-2 border-b border-gray-600/50">
         {/* 类型图标和名称 */}
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-lg" title={type}>
+          <span className="text-lg" title={chatStatus ? name : type}>
             {typeIcon}
           </span>
           <span
@@ -145,7 +146,7 @@ export const TaskNode = memo(({ data, selected }: TaskNodeProps) => {
         {/* 描述 */}
         {description && (
           <p
-            className="text-xs text-gray-400 line-clamp-2" /* ds-allow:color: TaskNode 根节点通过 TASK_STATUS_COLORS 的固定 hex backgroundColor 渲染深色画布 */
+            className={`text-xs text-gray-400 ${chatStatus ? 'break-words' : 'line-clamp-2'}`} /* ds-allow:color: TaskNode 根节点通过 TASK_STATUS_COLORS 的固定 hex backgroundColor 渲染深色画布 */
             title={description}
           >
             {description}
@@ -156,13 +157,13 @@ export const TaskNode = memo(({ data, selected }: TaskNodeProps) => {
         <div className="flex items-center gap-2">
           <StatusIndicator status={status} />
           <span className="text-xs" style={{ color: colors.text }}>
-            {statusText}
+            {chatStatus ?? statusText}
           </span>
         </div>
 
         {/* 时间和成本 */}
         <div className="flex items-center justify-between text-xs text-gray-400" /* ds-allow:color: TaskNode 根节点通过 TASK_STATUS_COLORS 的固定 hex backgroundColor 渲染深色画布 */>
-          {elapsedTime !== null && (
+          {!chatStatus && elapsedTime !== null && (
             <span>
               ⏱ {formatDuration(elapsedTime)}
               {estimatedDuration && status === 'running' && (
