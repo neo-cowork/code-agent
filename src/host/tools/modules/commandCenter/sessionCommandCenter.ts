@@ -200,8 +200,8 @@ export async function executeDelegateTask(
   const rawShortName = stringArg(args, 'short_name');
   const laneKey = stringArg(args, 'lane_key');
   const submissionKey = stringArg(args, 'submission_key');
-  const prompt = stringArg(args, 'prompt');
-  if (!title || !rawShortName || !laneKey || !submissionKey || !prompt) {
+  const rawPrompt = stringArg(args, 'prompt');
+  if (!title || !rawShortName || !laneKey || !submissionKey || !rawPrompt) {
     return { ok: false, error: 'title, short_name, lane_key, submission_key and prompt are required', code: 'INVALID_ARGS' };
   }
   const shortName = normalizeSessionTaskShortName(rawShortName, title);
@@ -237,6 +237,8 @@ export async function executeDelegateTask(
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
   }
+  // The scoped execution plan contains internal commands and paths. Keep those out of the visible task row.
+  const prompt = pptSample ? title : rawPrompt;
   let plan = pptSample ? pptSamplePlan(pptSample) : prompt;
   if (!pptSample && !isDelegatedTaskPrompt(prompt)) {
     // The host handoff writes its own kept-window paragraph; a model-written plan needs the note here.
@@ -290,7 +292,7 @@ export async function executeDelegateTask(
       mode: 'normal',
       ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
       ...(pptSample ? { pptSample } : {}),
-      displayContent: pptSample ? title : delegatedPlanText(prompt),
+      displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
