@@ -393,15 +393,11 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   ])('acceptEdits：%s 照走用户确认，不搭写档免确认便车', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
-    // Keep the reminder in the future so validation reaches the permission check.
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const reminderDate = tomorrow.toLocaleDateString('sv-SE');
     const paramsByTool: Record<string, Record<string, unknown>> = {
       calendar_create_event: { attendees: ['a@example.com'] },
       calendar_update_event: { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' },
       mail_draft: { subject: 'Weekly update', to: ['alice@acme.org'], content: 'Draft body' },
-      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: `${reminderDate} 10:00` },
+      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2099-12-16 10:00' },
       reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
     };
     const params = paramsByTool[toolName] ?? {};
