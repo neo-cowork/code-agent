@@ -232,7 +232,10 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
           capture = await captureNamedWindow(windowName.trim()).catch(() => undefined);
         }
         if (!capture) {
-          return { success: false, error: 'Cannot verify the window. Specify a unique visible app or window title on macOS without a screen region.' };
+          return {
+            success: false, metadata: { captureFailure: 'window_unverified' },
+            error: 'Cannot verify the window. Specify a unique visible app or window title on macOS without a screen region.',
+          };
         }
         fs.copyFileSync(capture.file, outputPath);
       }

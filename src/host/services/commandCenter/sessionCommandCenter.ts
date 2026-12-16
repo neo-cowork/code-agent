@@ -106,7 +106,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
   sensitiveStepReport?: string;
-  screenshotReport?: string;
+  screenshotReport?: { success: boolean; content: string };
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
@@ -768,7 +768,7 @@ export class SessionCommandCenter {
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && result.toolCallId === 'window-read-' + taskId && task.toolCallId?.startsWith('window-task-')
         && isWindowTitleTask(task.prompt)) {
-        task.screenshotReport = screenshotTaskReport(result);
+        task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
       }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
       if (typeof processCwd === 'string' && processCwd) {
@@ -897,6 +897,11 @@ export class SessionCommandCenter {
     modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
+      status = 'failed';
+      detail = task.screenshotReport.content;
+      modelNote = undefined;
+    }
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({

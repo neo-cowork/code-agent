@@ -23,15 +23,21 @@ function requestsDisclosure(text: string): boolean {
 }
 
 function requestsTitle(text: string): boolean {
+  // A constraint on interpreting the pixels doesn't cancel a separate request
+  // to capture. Strip only the negated interpretation verb, never a whole clause.
+  const action = text
+    .replace(/不要(?=(?:把|将)[^，。！？、；\n]{1,20}(?:当成|误认为|当作|视为))|不要(?:误读|误认|混淆)/g, '')
+    .replace(/\b(?:do not|don['’]t|never)\s+(?:mistake|interpret|confuse|misread|treat)\b/gi, '');
   return /built[- ]in|analyze\s*=\s*true|内置分析/i.test(text)
     && /\b(?:agent )?neo\s*(?:window|窗口)/i.test(text) && /\btitle\b|标题/i.test(text)
     && /\b(?:use|capture|inspect|check|read)\b.{0,60}(?:screenshot|neo window)|(?:使用|调用|读取|查看).{0,30}(?:截图|窗口)/i.test(text)
     && /approv|confirm|审批|批准|确认/i.test(text)
-    && !/\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许/i.test(text);
+    && !/\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许|请勿|无需|暂不|别发|别用/i.test(action);
 }
 
 export function screenshotTaskReport(result: ToolResult): string {
   const copy = screenshotDisclosure[getHostUiLocale()];
+  if (!result.success && result.metadata?.captureFailure === 'window_unverified') return copy.unverified;
   const recipient = (result.success ? result.metadata?.approvedRecipient : result.metadata?.attemptedRecipient) as { provider?: string; model?: string; origin?: string } | undefined;
   const title = result.metadata?.analysis;
   if (!recipient?.provider || !recipient.model || !recipient.origin) return copy.stopped;
