@@ -77,3 +77,32 @@ describe('delegate_task original requested method', () => {
     expect(task.prompt).not.toContain('发送邮件');
   });
 });
+
+describe('delegate_task confirm_before_run：模型自己加的不算，用户说过才算', () => {
+  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); });
+  const request = { id: 'original-request', role: 'user', content: '运行 python3 整理.py，跑完告诉我输出' };
+  const confirmKept = async (load: () => Promise<unknown[]>) => {
+    messages.getMessages.mockImplementation(load);
+    const receipt = await executeDelegateTask({
+      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', confirm_before_run: true,
+    }, ctx, async () => ({ allow: true }));
+    expect(receipt.ok).toBe(true);
+    const kept = getSessionCommandCenter().list(ctx.sessionId)[0].options?.confirmBeforeRun === true;
+    // 回执跟着实际结果走，不能说「等你批准」却直接跑
+    if (receipt.ok) expect(/等你批准后再执行|wait for your approval/.test(receipt.output)).toBe(kept);
+    return kept;
+  };
+
+  it('用户没提过：忽略', async () => {
+    expect(await confirmKept(async () => [request])).toBe(false);
+  });
+
+  it.each([
+    ['这句话里说了', async () => [{ ...request, content: '运行 整理.py，运行前先问我' }]],
+    ['早先说过', async () => [{ id: 'earlier', role: 'user', content: '每一步都要我批准' }, request]],
+    ['读不到对话', async () => { throw new Error('db locked'); }],
+    ['当前这句还没存进去', async () => [{ id: 'earlier', role: 'user', content: '整理文件夹' }]],
+  ] as Array<[string, () => Promise<unknown[]>]>)('%s：保留先问', async (_name, load) => {
+    expect(await confirmKept(load)).toBe(true);
+  });
+});

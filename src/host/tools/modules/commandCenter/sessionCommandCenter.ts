@@ -11,7 +11,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
-import { approvalReceipt } from '../../../task/backgroundApproval';
+import { approvalReceipt, userMayWantApproval } from '../../../task/backgroundApproval';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -218,9 +218,16 @@ export async function executeDelegateTask(
   }
 
   let originalRequest: string | undefined;
+  let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
-      const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
+      const messages = await getSessionManager().getMessages(session);
+      const source = messages.find((message) => message.id === ctx.sourceMessageId);
+      // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
+      if (confirmBeforeRun && source && !userMayWantApproval(messages)) {
+        confirmBeforeRun = false;
+        ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
+      }
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
@@ -282,7 +289,7 @@ export async function executeDelegateTask(
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
-      ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
+      ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
