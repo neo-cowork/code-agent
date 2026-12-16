@@ -481,8 +481,8 @@ export async function wakeRole(
     if (committedDecision !== decision) summary = '';
     decision = committedDecision;
     const last = sessionWithMessages?.messages?.at(-1);
-    if (last?.role === 'assistant' && !last.toolCalls?.length && last.content === finalOutput) {
-      settleReport(roleId, session.id, decision, finalOutput, wakeText);
+    if (last?.role === 'assistant' && !last.isMeta && !last.toolCalls?.length && last.content === finalOutput) {
+      settleReport(roleId, session.id, decision, finalOutput);
     }
 
     // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----

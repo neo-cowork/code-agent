@@ -66,10 +66,10 @@ function toNodeFetchInit(
   };
 }
 
-function createTelegramProxyClient(agent: HttpsProxyAgent<string>): TelegramBotClientOptions {
+function createTelegramClient(agent?: HttpsProxyAgent<string>): TelegramBotClientOptions {
   const proxyFetch: NodeFetch = async (input, init) => {
     const nodeFetch = await loadNodeFetch();
-    return nodeFetch(input, toNodeFetchInit(init, agent));
+    return nodeFetch(input, agent ? toNodeFetchInit(init, agent) : init);
   };
 
   return { fetch: proxyFetch };
@@ -132,12 +132,14 @@ export class TelegramChannel extends BaseChannelPlugin {
       || process.env.HTTPS_PROXY
       || process.env.https_proxy;
 
-    let clientOptions: TelegramBotClientOptions | undefined;
+    // grammY's nested node-fetch v2 checks AbortSignal by constructor name,
+    // which esbuild can rename. Use the same tag-based fetch as proxy connections.
+    let clientOptions = createTelegramClient();
     if (proxyUrl) {
       const agent = new HttpsProxyAgent(proxyUrl);
       // 提供自定义 fetch 确保代理在 Electron 环境中也能工作
       // node-fetch 支持 agent 选项，但 Electron 内置 fetch 不支持
-      clientOptions = createTelegramProxyClient(agent);
+      clientOptions = createTelegramClient(agent);
       logger.info('Using proxy for Telegram', { proxyUrl });
     }
 
@@ -251,7 +253,7 @@ export class TelegramChannel extends BaseChannelPlugin {
     const agent = new HttpsProxyAgent(this.telegramConfig.fallbackProxyUrl);
 
     this.bot = new Bot(this.telegramConfig.botToken, {
-      client: createTelegramProxyClient(agent),
+      client: createTelegramClient(agent),
     });
 
     await this.connect();

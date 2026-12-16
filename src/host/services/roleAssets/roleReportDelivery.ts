@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { presentReplyBody } from '../../../shared/replyBodyPresentation';
 import { randomUUID } from 'node:crypto';
 import { ROLE_PROACTIVITY as limits } from '../../../shared/constants';
 import type { RoleReportSettings, RoleWakeDecision } from '../../../shared/contract/roleAssets';
@@ -120,14 +121,17 @@ export class RoleReportDelivery {
     return !!this.db.prepare('SELECT 1 FROM role_report_outbox WHERE report=?').get(report);
   }
 
-  settle(role: string, report: string, decision: RoleWakeDecision, raw: string, cleaned: string) {
-    const tags = raw.match(new RegExp(limits.DECISION_TAG_PATTERN.source, 'gi'));
-    if (decision !== 'report' || tags?.length !== 1 || !/<decision>\s*report\s*<\/decision>/i.test(tags[0]) || !cleaned.trim()) return;
+  settle(role: string, report: string, decision: RoleWakeDecision, raw: string) {
+    if (decision !== 'report' || !this.binding(role)) return;
+    const { text, technicalDetails } = presentReplyBody(raw, 'en', { protocol: 'wake' });
+    const tags = raw.match(/<decision\b[^>]*>[\s\S]*?<\/decision\s*>/gi);
+    if (tags?.length !== 1 || !technicalDetails?.includes(tags[0]) || text.includes(tags[0])
+      || !/^<decision>\s*report\s*<\/decision>$/i.test(tags[0]) || !text.trim()) return;
     this.db.transaction(() => {
       const b = this.binding(role);
       if (this.configured(b.account, b.chat) !== b?.target) return;
       const added = this.db.prepare(`INSERT OR IGNORE INTO role_report_outbox(report,target,generation,role,body,state)
-        VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, guardOutboundText(cleaned).text);
+        VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, guardOutboundText(text).text);
       if (!added.changes) return;
       this.cap(b.target);
     }).immediate();
