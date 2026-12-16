@@ -42,7 +42,7 @@ export async function listen(options: {
   ear: Ear; key?: string; endpoint?: string; signal: AbortSignal; pcm: Buffer; playedMs: number;
   frame?: () => Frame; probe: boolean; ledger: Ledger; bound: number;
   log: (event: object) => void;
-  execute: (command: Command, captured: number, ready: number) => Promise<void>;
+  execute: (command: Command, captured: number, ready: number, signal: AbortSignal) => Promise<void>;
 }) {
   const { ear, endpoint, signal, pcm, frame, probe, ledger, log } = options;
   const config = ear === 'seed' ? seedSession(options.key, endpoint) : qwenSession(options.key, endpoint);
@@ -51,19 +51,19 @@ export async function listen(options: {
   let usage: ReturnType<typeof tokenCost>;
   let ws: WebSocket | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let execution: Promise<void> | undefined;
   const stop = new AbortController();
-  const pacing = AbortSignal.any([signal, stop.signal]);
+  const lifetime = AbortSignal.any([signal, stop.signal]);
   try {
     if (!config.key) throw Error('missing key');
     signal.throwIfAborted();
     const socket = ws = new WebSocket(config.url, { headers: config.headers });
-    let execution: Promise<void> | undefined;
     await new Promise<void>((ok, fail) => {
       let sentAt = 0;
       let done = false;
       let committed = false;
       const send = (type: string, data: object = {}) => {
-        pacing.throwIfAborted();
+        lifetime.throwIfAborted();
         socket.send(JSON.stringify({ type, ...data }));
       };
       const image = () => {
@@ -73,7 +73,7 @@ export async function listen(options: {
         send('input_image_buffer.append', { image: latest.jpeg.toString('base64') });
       };
       const stream = async () => {
-        await sleep(options.playedMs, undefined, { signal: pacing });
+        await sleep(options.playedMs, undefined, { signal: lifetime });
         const epoch = performance.now();
         for (let offset = 0; offset < pcm.length; offset += 3200) {
           const chunk = pcm.subarray(offset, offset + 3200);
@@ -82,13 +82,13 @@ export async function listen(options: {
             image();
             timer = setInterval(() => { try { image(); } catch (error) { fail(error); } }, config.interval);
           }
-          await sleep(Math.max(1, epoch + (offset + chunk.length) / 32 - performance.now()), undefined, { signal: pacing });
+          await sleep(Math.max(1, epoch + (offset + chunk.length) / 32 - performance.now()), undefined, { signal: lifetime });
         }
         committed = true;
         send('input_audio_buffer.commit');
         send('response.create');
       };
-      pacing.addEventListener('abort', () => fail(Error('timeout')), { once: true });
+      lifetime.addEventListener('abort', () => fail(Error('timeout')), { once: true });
       socket.on('error', () => { if (!done) fail(Error('socket error')); });
       socket.on('close', () => { if (!done) fail(Error('socket closed')); });
       socket.on('open', () => {
@@ -102,7 +102,7 @@ export async function listen(options: {
         } catch (error) { fail(error); }
       });
       socket.on('message', bytes => {
-        if (done || pacing.aborted) return;
+        if (done || lifetime.aborted) return;
         try {
           const event = JSON.parse(bytes.toString());
           switch (event.type) {
@@ -119,7 +119,7 @@ export async function listen(options: {
               const command = dispatch(event.arguments);
               if (!command) { log({ rejected: 'invalid or coordinate-bearing dispatch' }); break; }
               status.functionReceived = true;
-              execution = options.execute(command, sentAt, Date.now());
+              execution = options.execute(command, sentAt, Date.now(), lifetime);
               void execution.catch(fail);
               break;
             }
@@ -143,6 +143,9 @@ export async function listen(options: {
       ws.terminate();
       const bill = ear === 'seed' ? minuteCost(Date.now() - start, Boolean(frame))
         : usage ?? { usage: { estimated: 1 }, cny: options.bound };
+      // A socket failure can race an in-flight chat. Keep the reservation
+      // until its finally block has charged usage, preserving the first error.
+      await execution?.catch(() => undefined);
       ledger.charge(ear, bill.usage, bill.cny);
     }
     if (probe) console.log(ear, JSON.stringify(status));

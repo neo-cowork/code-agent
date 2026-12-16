@@ -85,7 +85,6 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
       const recorder = new Recorder(dir, deps.source ?? capture, signal);
       let success = false;
-      const work = new AbortController();
       try {
         let frame: (() => Frame) | undefined;
         if (cell.probe) {
@@ -95,11 +94,11 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
         await listen({
           ear: cell.ear, key: keys[cell.ear], endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'], signal, pcm,
           playedMs: cell.playedMs, probe: !!cell.probe, frame, ledger, bound: bound.realtime, log,
-          execute: async (goal, captured, ready) => {
+          execute: async (goal, captured, ready, executionSignal) => {
             log({ goal, captured, ready });
             if (cell.executor && frame) await execute({
               latestFrame: frame, switchWindow: cell.id.split(':')[2] === 'switch',
-              targetApp: cell.targetApp, keys, signal: AbortSignal.any([signal, work.signal]), ledger, steps: recorder.steps, port: deps.port, now: deps.now,
+              targetApp: cell.targetApp, keys, signal: executionSignal, ledger, steps: recorder.steps, port: deps.port, now: deps.now,
               permit: approval(policy, cell.targetApp, log), neo: o['neo-url'], ark: o['ark-url'], judge: o['judge-url'],
             }, cell.executor, goal, captured, ready);
           },
@@ -108,7 +107,6 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
         signal.throwIfAborted();
         success = true;
       } catch (error) {
-        work.abort();
         if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(() => undefined);
         const message = error instanceof Error ? error.message : '';
         const reason = signal.aborted ? 'timeout' :

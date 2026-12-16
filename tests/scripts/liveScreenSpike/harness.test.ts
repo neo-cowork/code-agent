@@ -43,6 +43,7 @@ let target = 'Submit';
 let probability = 0.9;
 let compact = false;
 let stall = false;
+let disconnectDuringArk = false;
 let coordinateOnly = false;
 let omitQwenInputAudio = false;
 let gui = 0;
@@ -83,6 +84,11 @@ const server = createServer(async (req, res) => {
     expect(body.tools).toBeUndefined();
     expect(body.model).toBe('doubao-seed-2-0-lite-260428');
     expect(req.headers.authorization === 'Bearer ' + dummy).toBe(true);
+    if (disconnectDuringArk && req.url === '/ark') {
+      // Leave fetch pending until the ear cancels its executor.
+      for (const client of ws.clients) client.terminate();
+      return;
+    }
     const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : gui++ ? 'DONE' :
       '<seed:tool_call><function name="click"><parameter name="point" string="true"><point>500 500</point></parameter></function></seed:tool_call>';
     res.end(JSON.stringify({ usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [{ message: { content } }] }));
@@ -120,6 +126,7 @@ ws.on('connection', (socket, req) => {
       });
       for (const field of ['x', 'y', 'point', 'coordinates']) call({ [field]: 11 });
       if (!coordinateOnly) call({});
+      if (disconnectDuringArk) return;
       const inputDetails = { image_tokens: item.images.length ? 405 : 0, ...(omitQwenInputAudio ? {} : { audio_tokens: 5 }) };
       send('response.done', { response: { usage: { input_tokens: 410, output_tokens: 20,
         input_tokens_details: inputDetails, output_tokens_details: { audio_tokens: 10 } } } });
@@ -184,6 +191,7 @@ beforeEach(() => {
   probability = 0.9;
   compact = false;
   stall = false;
+  disconnectDuringArk = false;
   coordinateOnly = false;
   omitQwenInputAudio = false;
   app = 'Notes';
@@ -262,6 +270,19 @@ it('permit denial blocks GUI driver input', async () => {
   expect(events()).toContain('PERMISSION_DENIED');
   expect(events()).toContain('"allow":false');
 }, 90000);
+
+it('drains an interrupted Ark request before releasing the ear reservation', async () => {
+  disconnectDuringArk = true;
+  const [result] = await run([...one('seed:seed-gui:form:1'), ...allow]);
+  expect(requests).toEqual(['/ark']);
+  expect(result.success).toBe(false);
+  expect(clicks).toHaveLength(0);
+  const [, hold, ...entries] = journal();
+  expect(entries.map(row => row.service ?? row.kind)).toEqual(['ark', 'seed', 'release']);
+  expect(entries.every(row => row.id === hold.id && row.cell === result.id)).toBe(true);
+  expect(entries[0].usage.estimated).toBe(1);
+  expect(result.cost).toBe(entries[0].cny + entries[1].cny);
+}, 30000);
 
 it('GUI clicks a screenshot-bound point and invoices both requests', async () => {
   const [result] = await run([...one('qwen:seed-gui:form:1'), ...allow]);
