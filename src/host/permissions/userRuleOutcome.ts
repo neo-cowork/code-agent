@@ -81,6 +81,18 @@ function ruleString(rule: PolicyRule): string {
 }
 
 /**
+ * 用户是否对文件写过会拦、会问的规则（读某个文件夹先问我等）。脚本里读写了哪些文件从命令上
+ * 看不出来，有这类规则时不能因为关在沙盒里就不问。
+ */
+export function hasRestrictiveFileRule(sessionId: string | undefined, runId?: string): boolean {
+  const { roleId } = resolveRunUserRuleContext(sessionId, runId);
+  return resolveEffectivePolicyRules(sessionId, runId).some((rule) => rule.id.startsWith('user-')
+    && (!rule.userNlRule?.roleId || rule.userNlRule.roleId === roleId)
+    && ruleKind(rule) !== 'none'
+    && /^(?:read|write|edit|multiedit|append|glob|grep|list)/i.test(ruleString(rule)));
+}
+
+/**
  * 解析这条工具调用的用户规则档位。匹配语义与 engine.evaluate 同源
  * （PolicyEngine.matchUserRules：工具名规范化 + Tool(pattern) glob），
  * 规则列表传 run 有效视图，外部放宽不作用于已开始的 run。
