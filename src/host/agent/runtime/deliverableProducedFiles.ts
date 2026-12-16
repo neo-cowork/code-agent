@@ -11,7 +11,7 @@
 // 收尾核对和 Bash 沿用成品发现规则，最终回复挂卡还可纳入工作区内的过程材料。
 // ============================================================================
 
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Message, ToolResult } from '../../../shared/contract';
 import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
@@ -22,6 +22,7 @@ import {
   collectReportedFilesOnDisk,
   isCommandOutputTool,
 } from '../../tools/artifacts/commandProducedFiles';
+import type { WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
 
@@ -195,16 +196,26 @@ function coversName(prefix: string, name: string, plan = ''): boolean {
   return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
 }
 
+/**
+ * The files of the requested format this run delivered, or [] when the disk cannot show it.
+ * `baseline` lists the workspace as the run found it. A file in it is an input or the target of
+ * an in-place save; only a file the run created is a new output. Every file of the format that
+ * the request or plan names must be written this run or have existed before it.
+ */
 export function verifyRequestedWrites(
   request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
+  baseline: WorkspaceSnapshot | undefined,
 ): { path: string; sizeBytes: number }[] {
-  if (!since || !paths.length) return [];
+  // Without a complete listing from the run's start a rewritten input looks like a new file.
+  if (!since || !paths.length || !baseline || baseline.truncated) return [];
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
   const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
     const workspace = realpathSync(root) + sep;
+    const local = (path: string) => relative(path.startsWith(workspace) ? workspace : root, path);
+    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
     for (const path of new Set(paths.map((value) => resolve(root, value)))) {
       if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
       const info = statSync(path, { throwIfNoEntry: false });
@@ -213,63 +224,40 @@ export function verifyRequestedWrites(
     }
     if (!candidates.size) return [];
 
-    const files = [...candidates.values()].map(({ path }) => ({ path, name: basename(path).normalize('NFC') }))
-      .sort((a, b) => b.name.length - a.name.length);
+    const written = [...candidates.values()];
+    const known = (path: string) => ({ path, name: basename(path).normalize('NFC') });
+    const files = written.map(({ path }) => known(path)).sort((a, b) => b.name.length - a.name.length);
+    const old = [...existed].filter((key) => fileType.test(key)).map((key) => known(resolve(root, key)));
     const fallback = plan?.normalize('NFC') ?? '';
-    const mentioned = request.normalize('NFC') + '\n' + fallback;
-    let sources: string[] | undefined;
-    let named = false;
-    // Each text maps its mentions to written files or untouched old sources.
-    const [asked, planned] = [request.normalize('NFC'), fallback].map((text) => {
-      const found = new Set<string>();
-      let complete = true;
+    const named = new Set<string>();
+    for (const text of [request.normalize('NFC'), fallback]) {
       for (const match of text.matchAll(new RegExp(suffix + '\\b', 'gi'))) {
-        named = true;
         const prefix = text.slice(0, match.index + match[0].length);
         const matches = (path: string, name: string, context = '') => {
           if (!coversName(prefix, name, context)) return false;
-          const before = prefix.slice(0, -name.length);
-          if (!/[/\\]$/.test(before)) return true;
+          if (!/[/\\]$/.test(prefix.slice(0, -name.length))) return true;
           const normalized = prefix.replaceAll('\\', '/');
-          const local = relative(path.startsWith(workspace) ? workspace : root, path);
-          return [resolve(root, local), resolve(workspace, local), local, './' + local, basename(root) + '/' + local]
+          const relativePath = local(path);
+          return [resolve(root, relativePath), resolve(workspace, relativePath), relativePath, './' + relativePath, basename(root) + '/' + relativePath]
             .some((value) => {
               const target = value.normalize('NFC').replaceAll('\\', '/');
               return normalized.endsWith(target) && !/[\p{L}\p{N}_./-]$/u.test(normalized.slice(0, -target.length));
             });
         };
-        const file = files.find(({ path, name }) => matches(path, name));
-        if (file) {
-          found.add(file.path);
-          continue;
-        }
-        // An old input can account for a mention but can never be returned as an output.
-        sources ??= readdirSync(root, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && fileType.test(entry.name) && mentioned.includes(entry.name.normalize('NFC'))
-            && statSync(resolve(root, entry.name)).mtimeMs < since)
-          .map((entry) => entry.name.normalize('NFC'));
-        const source = sources.find((name) => matches(resolve(root, name), name));
-        if (source) {
-          found.add(resolve(root, source));
-          continue;
-        }
-        const joined = text !== fallback && files.find(({ path, name }) => matches(path, name, fallback));
-        if (joined) found.add(joined.path);
-        else complete = false;
+        const hit = files.find(({ path, name }) => matches(path, name))
+          ?? old.find(({ path, name }) => matches(path, name))
+          ?? (text !== fallback ? files.find(({ path, name }) => matches(path, name, fallback)) : undefined);
+        // A named file that was neither written this run nor present before it was not produced.
+        if (!hit) return [];
+        named.add(hit.path);
       }
-      return { found, complete };
-    });
-    if (!asked.complete) return [];
-    // One written file named by the request settles it unless the plan also names that file.
-    const [only] = asked.found;
-    if (asked.found.size === 1 && candidates.has(only) && !planned.found.has(only)) {
-      return [...candidates.values()].filter(({ path }) => path === only);
     }
-    if (!planned.complete) return [];
-    // List plan-only outputs so rewritten inputs stay out; otherwise keep in-place edits.
-    const extra = [...planned.found].filter((path) => candidates.has(path) && !asked.found.has(path));
-    const listed = new Set(extra.length ? extra : [...asked.found, ...planned.found]);
-    return named ? [...candidates.values()].filter(({ path }) => listed.has(path)) : [...candidates.values()];
+    const created = written.filter(({ path }) => !existed.has(local(path).split(sep).join('/').normalize('NFC')));
+    if (!named.size) return created;
+    const namedCreated = created.filter(({ path }) => named.has(path));
+    if (namedCreated.length) return namedCreated;
+    // No named file is new: only an in-place save of named files, with no other new file, counts.
+    return created.length ? [] : written.filter(({ path }) => named.has(path));
   } catch {
     return [];
   }

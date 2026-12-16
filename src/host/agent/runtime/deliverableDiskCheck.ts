@@ -23,6 +23,7 @@ import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evid
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
+import type { WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
@@ -935,6 +936,7 @@ export function appendRequestedNoneProduced(
     finalText?: string;
     delegatedRequest?: string;
     delegatedPlan?: string;
+    runBaseline?: WorkspaceSnapshot;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
@@ -968,7 +970,7 @@ export function appendRequestedNoneProduced(
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
-      lastUserTimestamp(input.messages), runTouchedPathValues(input.messages, undefined, [], true));
+      lastUserTimestamp(input.messages), runTouchedPathValues(input.messages, undefined, [], true), input.runBaseline);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;

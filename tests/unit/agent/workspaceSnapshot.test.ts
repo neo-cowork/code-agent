@@ -93,4 +93,11 @@ describe('captureWorkspaceSnapshot / diffWorkspaceSnapshots', () => {
     expect(snap.entries.size).toBe(0);
     expect(snap.truncated).toBe(true);
   });
+
+  it('工作目录是家目录的上级 → 同样拒绝下钻', async () => {
+    const { homedir } = await import('os');
+    const snap = captureWorkspaceSnapshot(join(homedir(), '..'));
+    expect(snap.entries.size).toBe(0);
+    expect(snap.truncated).toBe(true);
+  });
 });

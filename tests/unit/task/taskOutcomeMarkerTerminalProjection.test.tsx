@@ -26,6 +26,8 @@ import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
 const host = vi.hoisted(() => ({
   workspace: '',
+  /** Files the scripted run writes: after TaskManager took its pre-run listing, as in a real run. */
+  duringRun: undefined as (() => void) | undefined,
   final: undefined as Message | undefined,
   replies: [] as Array<string | Error>,
   toolMessages: [] as Message[],
@@ -54,6 +56,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: host.workspace ? Date.now() : 3 }]
       : [];
     sendMessage = vi.fn(async () => {
+      host.duringRun?.();
       host.final = this.messages.at(-1);
       if (this.reply instanceof Error) throw this.reply;
     });
@@ -338,6 +341,7 @@ beforeEach(() => {
 afterEach(() => {
   if (host.workspace) rmSync(host.workspace, { recursive: true, force: true });
   host.workspace = '';
+  host.duringRun = undefined;
   cleanup();
   getBackgroundTaskLedger().setStore(null);
   db.close();
@@ -623,7 +627,7 @@ describe('delegated empty final file receipt', () => {
     ['wrapped save', '请生成相机商品展示图，保存为camera-product-showcase.png。'],
     ['wrapped save to', '请生成相机商品展示图，保存到camera-product-showcase.png。'],
     ['wrapped ASCII colon', '请生成相机商品展示图，文件名:camera-product-showcase.png。'],
-    ['wrapped explicit over plan', labelledRequest],
+    ['wrapped plan names unwritten file', labelledRequest],
     ['wrapped adjacent label', '请生成相机商品展示图，文件名camera-product-showcase.png。'],
     ['wrapped source label', '请生成相机商品展示图，输入文件名：camera-front.jpg，保存为camera-product-showcase.png。'],
     ['rewritten input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
@@ -633,6 +637,8 @@ describe('delegated empty final file receipt', () => {
     ['all inputs replaced, showcase absent', cameraRequest],
     ['all inputs replaced', cameraRequest],
     ['single input replaced, showcase absent', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['input named only by request, showcase absent', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['input named only by request', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
     ['in-place edit of three inputs', 'Edit and save the images camera-front.jpg, camera-back.jpg and camera-top.jpg in place.', 'camera-front.jpg'],
     ['extra ancestor', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/final/camera.png'],
     ['missing ancestor', 'Save the image to draft/final/camera.png.', 'draft/final/camera.png', 'final/camera.png'],
@@ -660,7 +666,7 @@ describe('delegated empty final file receipt', () => {
     request = request.replace('WORKSPACE', host.workspace).replace('ROOTNAME', basename(host.workspace));
     const cameraInputs = ['front', 'back', 'top'].map((view) => `camera-${view}.jpg`);
     cameraInputs.forEach(stageSource);
-    const inputs = scenario.startsWith('single input') ? ['camera.jpg']
+    const inputs = scenario.startsWith('single input') || scenario.startsWith('input named only') ? ['camera.jpg']
       : scenario.startsWith('all inputs') || scenario.endsWith('three inputs') ? cameraInputs : [];
     inputs.forEach(stageSource);
     const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
@@ -675,27 +681,38 @@ describe('delegated empty final file receipt', () => {
     const stale = scenario === 'wrapped stale';
     const csv = target.endsWith('.csv');
     const tool = csv ? 'Write' : 'image_generate';
-    if (csv) writeFileSync(path, 'owner\nAlex\n');
-    else if (stale) stageSource(target);
-    else if (!absent && scenario !== 'input only') {
-      // copyFileSync can preserve the icon's old birthtime on macOS.
-      const temp = scenario === 'replaced input' ? path + '.tmp' : path;
-      writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
-      if (temp !== path) renameSync(temp, path);
-      if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
-      expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
-    }
-    // Inputs are edited in place or replaced by renaming a new file over them.
-    for (const input of inputs) {
-      const file = join(host.workspace, input);
-      const temp = rewrite ? file : file + '.tmp';
-      writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
-      if (temp !== file) renameSync(temp, file);
-      expect(statSync(file).birthtimeMs < timestamp).toBe(rewrite);
-    }
+    // A same-named file left over from an earlier turn is on disk before the run starts.
+    if (stale) stageSource(target);
+    const draft = scenario === 'both directories' || scenario === 'nested duplicates'
+      ? join(host.workspace, 'draft', scenario === 'nested duplicates' ? name : 'camera.png') : undefined;
+    const writesTarget = !csv && !stale && !absent && scenario !== 'input only';
+    // The run writes these after TaskManager listed the workspace.
+    host.duringRun = () => {
+      if (csv) writeFileSync(path, 'owner\nAlex\n');
+      if (writesTarget) {
+        // copyFileSync can preserve the icon's old birthtime on macOS.
+        const temp = scenario === 'replaced input' ? path + '.tmp' : path;
+        writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+        if (temp !== path) renameSync(temp, path);
+        if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
+      }
+      // Inputs are edited in place or replaced by renaming a new file over them.
+      for (const input of inputs) {
+        const file = join(host.workspace, input);
+        const temp = rewrite ? file : file + '.tmp';
+        writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+        if (temp !== file) renameSync(temp, file);
+      }
+      if (draft) {
+        mkdirSync(dirname(draft), { recursive: true });
+        copyFileSync(path, draft);
+      }
+    };
     const plan = csv || scenario.startsWith('in-place edit') || scenario === 'wrapped unnamed' ? request
       : scenario.startsWith('single input') ? 'Input image: camera.jpg. Save the generated showcase image as showcase.png.'
-      : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
+      // This plan does not repeat the input name.
+      : scenario.startsWith('input named only') ? 'Save the generated showcase image as showcase.png.'
+      : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped plan names unwritten file' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
       { id: 'request', role: 'user', content, timestamp },
@@ -716,10 +733,7 @@ describe('delegated empty final file receipt', () => {
           toolResults: [{ toolCallId: `input-${index}`, success: true, metadata: { outputPath: file } }] },
       );
     }
-    if (scenario === 'both directories' || scenario === 'nested duplicates') {
-      const draft = join(host.workspace, 'draft', scenario === 'nested duplicates' ? name : 'camera.png');
-      mkdirSync(dirname(draft), { recursive: true });
-      copyFileSync(path, draft);
+    if (draft) {
       host.toolMessages.splice(1, 0,
         { id: 'draft-call', role: 'assistant', content: '', timestamp,
           toolCalls: [{ id: 'draft', name: tool, arguments: { output_path: draft } }] },
@@ -727,9 +741,13 @@ describe('delegated empty final file receipt', () => {
           toolResults: [{ toolCallId: 'draft', success: true, metadata: { outputPath: draft } }] },
       );
     }
-    const delivered = !absent && !stale && target === name;
+    // A plan file that was never written keeps the task failed even when the request's file was.
+    const delivered = !absent && !stale && target === name && scenario !== 'wrapped plan names unwritten file';
     const projection = await project('', delivered ? 'completed' : 'failed', delivered);
     expect(host.final).toMatchObject({ role: 'assistant', content: '' });
+    // Rewrites in place keep the old birthtime; a file renamed over an input gets a new one.
+    if (writesTarget) expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
+    for (const input of inputs) expect(statSync(join(host.workspace, input)).birthtimeMs < timestamp).toBe(rewrite);
     if (!delivered) {
       expect(projection.row.status).toBe('failed');
       expect(projection.event.data).not.toHaveProperty('requestedWrite');
@@ -758,9 +776,10 @@ describe('delegated empty final file receipt', () => {
     stageSource('notes.csv');
     const content = `Export notes.csv to actions.csv and owners.csv. Output file: ${join(host.workspace, 'actions.csv')}`;
     host.toolMessages = [{ id: 'request', role: 'user', content, timestamp }];
-    for (const name of ['actions.csv', 'draft.csv', 'owners.csv']) {
-      const path = join(host.workspace, name);
-      writeFileSync(path, 'owner\nAlex\n');
+    const outputs = ['actions.csv', 'draft.csv', 'owners.csv'].map((name) => join(host.workspace, name));
+    host.duringRun = () => outputs.forEach((path) => writeFileSync(path, 'owner\nAlex\n'));
+    for (const path of outputs) {
+      const name = basename(path);
       host.toolMessages.push(
         { id: name, role: 'assistant', content: '', timestamp,
           toolCalls: [{ id: name, name: 'Write', arguments: { file_path: path } }] },
@@ -790,10 +809,15 @@ describe('delegated empty final file receipt', () => {
     );
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
     if (scenario !== 'absent') {
-      writeFileSync(path, scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n');
-      // A mentioned input is a pre-turn file. The conversion case instead
-      // overwrites the source this turn and leaves the named destination missing.
-      if (scenario === 'stale' || (sourceRequests[scenario] && scenario !== 'source only')) utimesSync(path, 1, 1);
+      const contents = scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n';
+      // A mentioned input or a leftover same-named file is on disk before the run. The conversion
+      // case then overwrites its source during the run and leaves the named destination missing.
+      const old = scenario === 'stale' || scenario in sourceRequests;
+      if (old) {
+        writeFileSync(path, contents);
+        utimesSync(path, 1, 1);
+      }
+      if (!old || scenario === 'source only') host.duringRun = () => writeFileSync(path, contents);
       const tool = scenario === 'generic' ? 'Read' : 'Write';
       host.toolMessages.push({
         id: 'call', role: 'assistant', content: '', timestamp,

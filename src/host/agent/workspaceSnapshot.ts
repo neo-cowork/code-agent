@@ -10,7 +10,7 @@
 
 import { lstatSync, readdirSync } from 'fs';
 import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { isAbsolute, join, relative, resolve } from 'path';
 
 /** 跳过的重目录/生成目录：变更噪声大且不属于"用户可感知的工作区污染" */
 const SKIP_DIRS = new Set([
@@ -36,10 +36,11 @@ export function captureWorkspaceSnapshot(
   cwd: string,
   options: CaptureOptions = {},
 ): WorkspaceSnapshot {
-  // 家目录护栏（同 agentsDiscovery 的 TCC 教训）：工作目录=home 时绝不递归
+  // 家目录护栏（同 agentsDiscovery 的 TCC 教训）：工作目录=home 或它的祖先时绝不递归
   // 下钻——扫 ~/Desktop、~/Documents、~/Downloads 会逐个触发 macOS TCC 授权
   // 弹窗。标 truncated 让调用方跳过 diff，宁可不查也不弹窗。
-  if (resolve(cwd) === homedir()) {
+  const home = relative(resolve(cwd), resolve(homedir()));
+  if (!home.startsWith('..') && !isAbsolute(home)) {
     return { entries: new Map(), truncated: true };
   }
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
