@@ -182,32 +182,63 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
   return false;
 }
 
+const ZH_TARGET_MODIFIER = '(?:(?:输出|导出|保存|生成|创建|制作|合成|写入|目标|结果|交付|产物)(?:的|到|至)?)';
+const ZH_FILE_LABEL = `(?:${ZH_TARGET_MODIFIER}?(?:文件(?:名称?|路径)|路径)(?:为|是)?|${ZH_TARGET_MODIFIER}文件(?:(?:为|是)|(?=[\\s"'「『：:\\x60]))|(?<![\\s"'「『：:(（、\\x60])${ZH_TARGET_MODIFIER}文件(?=[a-z0-9_./\\\\]))`;
+const ZH_VERB_CUE = '(?:(?:输出|导出|文件|图片|表格|报告|文档)?名称(?:为|是)|(?:文件)?名为|名字(?:为|是|叫)|重?命名为?|取名为?|另存为|保存[为到至]|存[为到至]|写入[到至]|写[到至]|(?:生成|合成|制作|创建)为|转成|转为|转换成|转换为|导出[为到至]|输出[为到至])';
+const ZH_BARE_VERB = '(?:保存|写入|生成|合成|制作|创建|导出|输出)';
+const ZH_DESTINATION_START = `(?:${ZH_FILE_LABEL}|${ZH_VERB_CUE}|(?<![\\s"'「『：:(（、\\x60])${ZH_BARE_VERB}|(?<![:"'「『：\\x60])${ZH_BARE_VERB}(?=[\\s"'「『：:\\x60a-z0-9_./\\\\]))`;
+const ZH_CLAUSE_CUE = new RegExp(
+  `${ZH_TARGET_MODIFIER}?(?:文件(?:名称?|路径)(?:为|是)?|路径(?:为|是)?)|${ZH_TARGET_MODIFIER}文件(?:为|是)?|${ZH_VERB_CUE}|${ZH_BARE_VERB}`,
+  'g',
+);
+const ZH_NEGATION_OR_SOURCE_PREFIX = /(?:(?:不要|请勿|不用|无需|不需要|别|勿|禁止|不得|不可|不能|切勿)(?:再|去)?\s*|(?:源|原|原始|输入|参考|示例|模板|旧|既有|现有)(?:的)?)$/;
+const ZH_BRIDGE_DISQUALIFIER = /(?:不要|请勿|不用|无需|不需要|禁止|不得|不可|不能|切勿|读取|查看|打开|参照|参见|详见|来自|源于|基于|根据|按照|保留|不变|不动|不(?:要|可|得|能)?(?:修改|覆盖|删除|改动))/;
+const IMMEDIATE_SOURCE_CUE = /(?:\b(?:from|read|reading|using|use|input|source|original|reference|existing|current|old|sample|template|convert|turn)\b|读取|查看|打开|把|将|从|(?:^|请|先|再|只|仅|都|全|改|换|使|采|利|调)用|输入|来源|使用(?!说明|指南|手册|报告)|利用|通过|(?<!常|意|可|预)见|参见|详见|参考|参照|基于|根据|按照|(?:源|原|原始|输入|参考|示例|模板|旧|既有|现有)(?:的)?(?:文件|图片|图像|图|表格|文档|数据)?(?:名称?|路径)?(?:为|是)?)$/i;
+const EN_EXPLICIT_TARGET = /(?<!\b(?:input|source|original|reference|existing|current|old|previous|sample|template)\s)\b(?:(?:output|target|destination|result|generated|exported|saved)(?:\s+(?:file(?:\s*name|\s*path)?|path|name))?|file\s*name|filepath|file\s*path)(?:\s+(?:is|to\s+create))?$/i;
+const EN_REDIRECT_TARGET = /(?<!\b(?:do\s+not|don't|never|not|without|avoid|refer|according|compared|similar|prior|due|up|point|link|related|such|same|well|known)\s)\b(?:named|called|into|to|as)(?:\s+(?:a|an|the|new|final|target|output|csv|xlsx|excel|docx|pptx|pdf|png|jpg|jpeg|image|audio|html|zip|file|document|report|spreadsheet|workbook|presentation|deliverable)){0,4}$/i;
+const EN_VERB_CUE = /\b(?:write|produce|create|make|generate|save|export|render|build)\b/gi;
+const EN_VERB_DISQUALIFIER_PREFIX = /\b(?:do\s+not|don't|never|not|without|avoid|existing|current|original|old|previous|input|source|reference|sample|template)\s*$/i;
+const EN_BRIDGE_DISQUALIFIER = /\b(?:is|are|was|were|be|been|has|have|had|must|should|will|would|can|could|may|might|do|does|did|not|never|from|using|use|with|without|of|in|on|at|by|via|per|for|about|regarding|based|according|read|reading|keep|keeping|modify|modifying|touch|touching|overwrite|overwriting|see|check|input|source|original|reference|existing)\b/i;
+
+function isDestinationPrefix(prefix: string): boolean {
+  const clause = (prefix.split(/[。！？!?；;\n，,]/).pop() ?? '').trim();
+  if (!clause || IMMEDIATE_SOURCE_CUE.test(clause)) return false;
+  for (const cue of clause.matchAll(ZH_CLAUSE_CUE)) {
+    const before = clause.slice(0, cue.index);
+    const bridge = clause.slice(cue.index + cue[0].length);
+    if (ZH_NEGATION_OR_SOURCE_PREFIX.test(before)) continue;
+    if (/^[a-z0-9_\u4e00-\u9fff\s、/-]{0,30}$/i.test(bridge) && !ZH_BRIDGE_DISQUALIFIER.test(bridge)) return true;
+  }
+  if (EN_EXPLICIT_TARGET.test(clause) || EN_REDIRECT_TARGET.test(clause)) return true;
+  for (const cue of clause.matchAll(EN_VERB_CUE)) {
+    const before = clause.slice(0, cue.index);
+    const bridge = clause.slice(cue.index + cue[0].length);
+    if (EN_VERB_DISQUALIFIER_PREFIX.test(before)) continue;
+    if (/^(?:\s+[a-z0-9_-]+){0,6}$/i.test(bridge) && !EN_BRIDGE_DISQUALIFIER.test(bridge)) return true;
+  }
+  return false;
+}
+
 // Select the destination before inspecting tool results. In particular, a
 // successful write to the input of "convert a.csv to b.csv" proves nothing.
 function outputNames(text: string, format: string): string[] {
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
-  // Consume a label and its separators together. The next token is literal,
-  // even when its first characters also form a verb (文件名： 输出结果.png).
-  const destination = '文件名为?|命名为|保存[为到至]?|存为|写入|生成|创建|转成|转换为|导出[为到至]?|输出[为到至]?';
-  // Require the cue to introduce this name. An earlier instruction to create
-  // a report does not make a later mention of a source file a destination.
-  const chineseTarget = new RegExp(`(?:${destination})(?:一个|一份|一张)?(?:文件|图片|表格)?$`);
-  const englishTarget = /\b(?:write|produce|create|make|generate|save|export|named|output|destination|into|to|as)(?:\s+(?:a|an|the|new|csv|image|pdf|html|file|document|report|spreadsheet|workbook)){0,4}$/i;
-  const start = String.raw`(?:(?:${destination})[\s"'「：:\x60]*|^|(?<=[\s"'「：:(（、，,\x60]))`;
-  const file = String.raw`((?:[a-z]:(?=[\\/]))?[^\s"'「」()（），、,：:\x60]+\.(?:${extensions[format] ?? format}))`;
-  const names = new RegExp(String.raw`${start}${file}(?=$|[\s"'」,，。:：(（)）、\x60]|\.(?:\s|$))`, 'gi');
+  // Consume compound labels and separators together so the following token stays
+  // literal, even when its first characters also form a verb (文件名： 输出结果.png).
+  const start = String.raw`(?:${ZH_DESTINATION_START}[\s"'「『：:\x60]*|^|(?<=[\s"'「『：:(（、，,\x60]))`;
+  const file = String.raw`((?:[a-z]:(?=[\\/]))?[^\s"'「」『』【】《》<>()（），、,：:。！？!?；;\x60]+\.(?:${extensions[format] ?? format}))`;
+  const names = new RegExp(String.raw`${start}${file}(?=$|[\s"'」』】》>,，。！？!?；;:：(（)）、\x60]|\.(?:\s|$))`, 'gi');
   const targets: string[] = [];
   let previousEnd = -1;
   for (const match of text.matchAll(names)) {
-    const prefix = text.slice(0, match.index + match[0].length - match[1].length).replace(/[\s"'「：:\x60]+$/, '');
-    const continuation = previousEnd >= 0 && /^[\s,，、]*(?:and|和|及)?[\s,，、]*$/i.test(text.slice(previousEnd, match.index));
-    if (/^\s*(?:转成|转换为|导出为|\b(?:to|into)\b)/i.test(text.slice(match.index + match[0].length))) continue;
-    if (!continuation) {
-      if (/(?:\b(?:from|read|using|input|source|convert|turn)|读取|把|输入|来源|使用|用|(?:源|输入|参考)文件名为?)$/i.test(prefix)) continue;
-      if (!chineseTarget.test(prefix) && !englishTarget.test(prefix)) continue;
-    }
+    const end = match.index + match[0].length;
+    const stripped = text.slice(0, end - match[1].length).replace(/[\s"'「『：:\x60]+$/, '');
+    const prefix = /^[)）]/.test(text.slice(end)) ? stripped.replace(/[（(]+$/, '') : stripped;
+    const continuation = previousEnd >= 0 && /^[\s,，、]*(?:and|or|和|及|以及|与)?[\s,，、]*$/i.test(text.slice(previousEnd, match.index));
+    if (/^\s*(?:转成|转为|转换成|转换为|导出为|导出到|合成为|合并为|\b(?:to|into)\b)/i.test(text.slice(end))) continue;
+    if (!continuation && !isDestinationPrefix(prefix)) continue;
     targets.push(match[1]);
-    previousEnd = match.index + match[0].length;
+    previousEnd = end;
   }
   return targets;
 }

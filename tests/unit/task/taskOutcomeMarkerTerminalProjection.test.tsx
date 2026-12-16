@@ -591,13 +591,20 @@ describe('delegated empty final file receipt', () => {
   ].join('\n');
 
   const labelledRequest = '请生成相机商品展示图，文件名：camera-product-showcase.png。';
+  const inlineNameRequest = '请生成相机商品展示图 camera-product-showcase.png。';
+  const outputFilenameRequest = '请生成相机商品展示图，输出文件名为camera-product-showcase.png。';
   const literalRequest = '请生成相机商品展示图，文件名： 输出结果.png。';
   it.each([
     ['plan', cameraRequest],
     ['wrapped literal', literalRequest],
     ['wrapped literal truncated', literalRequest],
     ['wrapped literal adjacent', '请生成相机商品展示图，文件名：输出结果.png。'],
+    ['wrapped output filename literal', '请生成相机商品展示图，输出文件名为输出结果.png。'],
+    ['wrapped inline literal', '请生成相机商品展示图 输出结果.png。'],
     ['wrapped', cameraRequest],
+    ['wrapped inline name', inlineNameRequest],
+    ['wrapped output filename', outputFilenameRequest],
+    ['wrapped output file colon', '请生成相机商品展示图，输出文件：camera-product-showcase.png。'],
     ['wrapped label', labelledRequest],
     ['wrapped save', '请生成相机商品展示图，保存为camera-product-showcase.png。'],
     ['wrapped save to', '请生成相机商品展示图，保存到camera-product-showcase.png。'],
@@ -609,15 +616,19 @@ describe('delegated empty final file receipt', () => {
     ['unrelated image', cameraRequest],
     ['label absent', labelledRequest],
     ['label unrelated', labelledRequest],
+    ['inline name absent', inlineNameRequest],
+    ['inline name unrelated', inlineNameRequest],
+    ['output filename absent', outputFilenameRequest],
+    ['output filename unrelated', outputFilenameRequest],
   ])('camera %s', async (scenario, request) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
     const timestamp = Date.now() - 100;
-    const name = scenario.startsWith('wrapped literal') ? '输出结果.png' : 'camera-product-showcase.png';
+    const name = scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png';
     const target = scenario === 'input only' ? 'camera-front.jpg'
       : scenario === 'wrapped literal truncated' ? '结果.png'
         : scenario.includes('unrelated') ? 'draft.png' : name;
     const path = join(host.workspace, target);
-    const absent = scenario === 'label absent';
+    const absent = scenario.endsWith('absent');
     if (!absent) copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
     const plan = cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
@@ -643,6 +654,7 @@ describe('delegated empty final file receipt', () => {
     }
     expect(projection.row.status).toBe('completed');
     expect(projection.event).toMatchObject({ type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } } });
+    expect(projection.stored.outputRefs).toHaveLength(1);
     expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
     expect(projection.headline).toContain('已完成');
     expect(projection.parentChat).toContain(name);
@@ -674,8 +686,10 @@ describe('delegated empty final file receipt', () => {
     'source only': '把 notes.csv 转成 meeting-actions.csv',
     'existing export': 'Create a CSV deliverable from the meeting. The existing export is notes.csv and must not be modified.',
     'source mention': '请生成周报，数据见 notes.csv',
+    'inline source': '请生成基于 notes.csv 的周报',
+    'english from source': 'Generate a CSV report from notes.csv',
   };
-  it.each(['source only', 'existing export', 'source mention', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+  it.each(['source only', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
     const name = 'meeting-actions.csv';
     const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : sourceRequests[scenario] ? 'notes.csv' : name);
