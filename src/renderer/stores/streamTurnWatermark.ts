@@ -7,15 +7,25 @@ interface HydratedWatermarkRecord {
   minReasoningLength: number;
 }
 
+interface HydratedSegmentBaseRecord {
+  segment: number;
+  segmentBaseDeltaSeq: number;
+  baseWatermark: number;
+  baseContent: string;
+  baseReasoning: string;
+  hasExplicitReasoning: boolean;
+}
+
 interface SequencedTurnDeltaEntry {
   deltaSeq: number;
+  segment: number;
   content: string;
   reasoning: string;
   unsequencedContentTail?: string;
   unsequencedReasoningTail?: string;
 }
 
-export interface StreamRedirectLookupState {
+interface StreamRedirectLookupState {
   currentTurnMessageId: string | null;
   segmentRedirectByTurn: Map<string, { segmentId: string; splitAtAttempt: number }>;
 }
@@ -24,7 +34,11 @@ const MAX_TRACKED_TURNS = 256;
 const MAX_DELTAS_PER_TURN = 2048;
 
 const hydratedTurnWatermarks = new Map<string, HydratedWatermarkRecord>();
+const hydratedSegmentBases = new Map<string, Map<number, HydratedSegmentBaseRecord>>();
 const turnSequencedDeltas = new Map<string, Map<number, SequencedTurnDeltaEntry>>();
+const turnSegmentSplitBases = new Map<string, Map<number, number>>();
+const activeTurnSegments = new Map<string, number>();
+const primaryDraftSegments = new Map<string, number>();
 const registeredLiveWatermarkMaps = new Set<Map<string, number>>();
 
 function trimOldestKey<K, V>(map: Map<K, V>, maxEntries: number): void {
@@ -42,6 +56,23 @@ function advanceMapForwardsOnly(map: Map<string, number>, turnKey: string, delta
   }
 }
 
+function normalizeSegmentOrdinal(segment: number | undefined, segmentBaseDeltaSeq?: number): number {
+  if (typeof segment === 'number' && Number.isFinite(segment)) {
+    return Math.max(0, Math.trunc(segment));
+  }
+  if (typeof segmentBaseDeltaSeq === 'number' && Number.isFinite(segmentBaseDeltaSeq) && segmentBaseDeltaSeq > 0) {
+    return 1;
+  }
+  return 0;
+}
+
+function normalizeBaseDeltaSeq(segmentBaseDeltaSeq: number | undefined): number {
+  if (typeof segmentBaseDeltaSeq === 'number' && Number.isFinite(segmentBaseDeltaSeq) && segmentBaseDeltaSeq > 0) {
+    return Math.trunc(segmentBaseDeltaSeq);
+  }
+  return 0;
+}
+
 function messageBelongsToTurn(message: Message, turnKey: string): boolean {
   if (message.role !== 'assistant') return false;
   if (message.id === turnKey) return true;
@@ -55,6 +86,88 @@ export function registerLiveTurnWatermarkMap(map: Map<string, number>): () => vo
   return () => {
     registeredLiveWatermarkMaps.delete(map);
   };
+}
+
+export function noteSnapshotSegmentBoundary(
+  turnId: string | undefined,
+  segment: number | undefined,
+  segmentBaseDeltaSeq: number | undefined,
+): void {
+  const key = turnId?.trim();
+  if (!key) return;
+  const ordinal = normalizeSegmentOrdinal(segment, segmentBaseDeltaSeq);
+  const baseSeq = normalizeBaseDeltaSeq(segmentBaseDeltaSeq);
+  if (ordinal <= 0 && baseSeq <= 0) return;
+
+  const effectiveOrdinal = Math.max(1, ordinal);
+  if (baseSeq > 0) {
+    let splits = turnSegmentSplitBases.get(key);
+    if (!splits) {
+      splits = new Map();
+      turnSegmentSplitBases.set(key, splits);
+      trimOldestKey(turnSegmentSplitBases, MAX_TRACKED_TURNS);
+    }
+    const existingBase = splits.get(effectiveOrdinal) ?? 0;
+    if (baseSeq > existingBase) {
+      splits.set(effectiveOrdinal, baseSeq);
+    }
+  }
+  const currentActive = activeTurnSegments.get(key) ?? 0;
+  if (effectiveOrdinal > currentActive) {
+    activeTurnSegments.delete(key);
+    activeTurnSegments.set(key, effectiveOrdinal);
+    trimOldestKey(activeTurnSegments, MAX_TRACKED_TURNS);
+  }
+}
+
+export function recordHydratedSegmentSnapshot(input: {
+  turnId: string | undefined;
+  deltaSeq: number | undefined;
+  streamSegment?: number;
+  segmentBaseDeltaSeq?: number;
+  content: string | undefined;
+  reasoning: string | undefined;
+}): void {
+  const key = input.turnId?.trim();
+  if (!key || typeof input.deltaSeq !== 'number' || !Number.isFinite(input.deltaSeq)) return;
+  const segment = normalizeSegmentOrdinal(input.streamSegment, input.segmentBaseDeltaSeq);
+  const segmentBaseSeq = normalizeBaseDeltaSeq(input.segmentBaseDeltaSeq);
+  noteSnapshotSegmentBoundary(key, segment, segmentBaseSeq);
+
+  let perTurn = hydratedSegmentBases.get(key);
+  if (!perTurn) {
+    perTurn = new Map();
+    hydratedSegmentBases.set(key, perTurn);
+    trimOldestKey(hydratedSegmentBases, MAX_TRACKED_TURNS);
+  } else {
+    hydratedSegmentBases.delete(key);
+    hydratedSegmentBases.set(key, perTurn);
+  }
+
+  const incomingContent = input.content ?? '';
+  const incomingReasoning = input.reasoning ?? '';
+  const existing = perTurn.get(segment);
+  if (!existing || input.deltaSeq > existing.baseWatermark) {
+    perTurn.set(segment, {
+      segment,
+      segmentBaseDeltaSeq: Math.max(existing?.segmentBaseDeltaSeq ?? 0, segmentBaseSeq),
+      baseWatermark: input.deltaSeq,
+      baseContent: incomingContent,
+      baseReasoning: incomingReasoning,
+      hasExplicitReasoning: input.reasoning !== undefined || (existing?.hasExplicitReasoning ?? false),
+    });
+    return;
+  }
+  if (input.deltaSeq === existing.baseWatermark) {
+    perTurn.set(segment, {
+      segment,
+      segmentBaseDeltaSeq: Math.max(existing.segmentBaseDeltaSeq, segmentBaseSeq),
+      baseWatermark: existing.baseWatermark,
+      baseContent: incomingContent.length >= existing.baseContent.length ? incomingContent : existing.baseContent,
+      baseReasoning: incomingReasoning.length >= existing.baseReasoning.length ? incomingReasoning : existing.baseReasoning,
+      hasExplicitReasoning: existing.hasExplicitReasoning || input.reasoning !== undefined,
+    });
+  }
 }
 
 /**
@@ -71,11 +184,12 @@ export function advanceTurnWatermarkOnMerge(
   if (!key || typeof deltaSeq !== 'number' || !Number.isFinite(deltaSeq)) return;
   const existing = hydratedTurnWatermarks.get(key);
   const nextWatermark = existing ? Math.max(existing.watermark, deltaSeq) : deltaSeq;
+  const advancing = !existing || deltaSeq >= existing.watermark;
   hydratedTurnWatermarks.delete(key);
   hydratedTurnWatermarks.set(key, {
     watermark: nextWatermark,
-    minContentLength: contentLength,
-    minReasoningLength: reasoningLength,
+    minContentLength: advancing ? contentLength : existing.minContentLength,
+    minReasoningLength: advancing ? reasoningLength : existing.minReasoningLength,
   });
   trimOldestKey(hydratedTurnWatermarks, MAX_TRACKED_TURNS);
   for (const liveMap of registeredLiveWatermarkMaps) {
@@ -87,6 +201,7 @@ export function clearHydratedTurnWatermark(turnId: string | undefined): void {
   const key = turnId?.trim();
   if (!key) return;
   hydratedTurnWatermarks.delete(key);
+  hydratedSegmentBases.delete(key);
 }
 
 export function resetTurnStreamSequence(
@@ -96,19 +211,66 @@ export function resetTurnStreamSequence(
   const key = turnId?.trim();
   if (!key) return;
   hydratedTurnWatermarks.delete(key);
+  hydratedSegmentBases.delete(key);
   turnSequencedDeltas.delete(key);
+  turnSegmentSplitBases.delete(key);
+  activeTurnSegments.delete(key);
+  primaryDraftSegments.delete(key);
   lastDeltaSeqByTurn?.delete(key);
 }
 
-export function clearTurnSequencedDeltaBuffer(turnId: string | undefined): void {
+export function recordTurnSegmentSplit(
+  turnId: string | undefined,
+  splitBaseDeltaSeq: number | undefined,
+): number {
+  const key = turnId?.trim();
+  if (!key) return 0;
+  const nextOrdinal = (activeTurnSegments.get(key) ?? 0) + 1;
+  activeTurnSegments.delete(key);
+  activeTurnSegments.set(key, nextOrdinal);
+  trimOldestKey(activeTurnSegments, MAX_TRACKED_TURNS);
+
+  const baseSeq = normalizeBaseDeltaSeq(splitBaseDeltaSeq);
+  let splits = turnSegmentSplitBases.get(key);
+  if (!splits) {
+    splits = new Map();
+    turnSegmentSplitBases.set(key, splits);
+    trimOldestKey(turnSegmentSplitBases, MAX_TRACKED_TURNS);
+  }
+  splits.set(nextOrdinal, baseSeq);
+  return nextOrdinal;
+}
+
+export function resolveLivePrimaryDraftSegment(
+  liveMessage: Message,
+  turnId: string,
+): number {
+  const recoveryMeta = liveMessage.metadata?.streamRecovery;
+  if (
+    recoveryMeta
+    && (typeof recoveryMeta.streamSegment === 'number' || typeof recoveryMeta.segmentBaseDeltaSeq === 'number')
+  ) {
+    return normalizeSegmentOrdinal(recoveryMeta.streamSegment, recoveryMeta.segmentBaseDeltaSeq);
+  }
+  return primaryDraftSegments.get(turnId) ?? 0;
+}
+
+export function setPrimaryDraftSegment(turnId: string | undefined, segment: number): void {
   const key = turnId?.trim();
   if (!key) return;
-  turnSequencedDeltas.delete(key);
+  const normalized = Math.max(0, Math.trunc(segment));
+  primaryDraftSegments.delete(key);
+  primaryDraftSegments.set(key, normalized);
+  trimOldestKey(primaryDraftSegments, MAX_TRACKED_TURNS);
 }
 
 export function clearAllTurnSequencedDeltaBuffers(): void {
   turnSequencedDeltas.clear();
   hydratedTurnWatermarks.clear();
+  hydratedSegmentBases.clear();
+  turnSegmentSplitBases.clear();
+  activeTurnSegments.clear();
+  primaryDraftSegments.clear();
 }
 
 export function resolveTurnKeyForStreamTarget(
@@ -151,6 +313,10 @@ export function seedAndAcceptTurnDeltaSeq(
       } else if (!lastDeltaSeqByTurn.has(turnKey)) {
         // Fresh unhydrated message with the same static turnId (e.g. isolated test reuse).
         hydratedTurnWatermarks.delete(turnKey);
+        hydratedSegmentBases.delete(turnKey);
+        turnSegmentSplitBases.delete(turnKey);
+        activeTurnSegments.delete(turnKey);
+        primaryDraftSegments.delete(turnKey);
       }
     }
   }
@@ -170,6 +336,7 @@ export function recordTurnSequencedDelta(
   const content = delta.content ?? '';
   const reasoning = delta.reasoning ?? '';
   if (!content && !reasoning) return;
+  const segment = activeTurnSegments.get(turnKey) ?? 0;
   let perTurn = turnSequencedDeltas.get(turnKey);
   if (!perTurn) {
     perTurn = new Map();
@@ -181,11 +348,12 @@ export function recordTurnSequencedDelta(
     perTurn.set(deltaSeq, {
       ...existing,
       deltaSeq,
+      segment: existing.segment,
       content: existing.content || content,
       reasoning: existing.reasoning || reasoning,
     });
   } else {
-    perTurn.set(deltaSeq, { deltaSeq, content, reasoning });
+    perTurn.set(deltaSeq, { deltaSeq, segment, content, reasoning });
     trimOldestKey(perTurn, MAX_DELTAS_PER_TURN);
   }
 }
@@ -241,8 +409,22 @@ function resolveUnsequencedFlushTailAtWatermark(
   return baseText.endsWith(sequencedChunk) ? flushTail : '';
 }
 
-function findLatestFlushedEntryAtOrBelowWatermark(
+function resolveSegmentSequenceBounds(
   turnId: string,
+  segment: number,
+  explicitSegmentBaseDeltaSeq: number,
+): { lowerSeq: number; upperSeq: number } {
+  const splits = turnSegmentSplitBases.get(turnId);
+  const lowerSeq = segment <= 0
+    ? 0
+    : Math.max(explicitSegmentBaseDeltaSeq, splits?.get(segment) ?? 0);
+  const upperSeq = splits?.get(segment + 1) ?? Number.POSITIVE_INFINITY;
+  return { lowerSeq, upperSeq };
+}
+
+function findLatestFlushedEntryInSegmentAtOrBelowWatermark(
+  turnId: string,
+  lowerSeq: number,
   watermark: number,
   tailField: 'unsequencedContentTail' | 'unsequencedReasoningTail',
 ): SequencedTurnDeltaEntry | undefined {
@@ -250,7 +432,7 @@ function findLatestFlushedEntryAtOrBelowWatermark(
   if (!perTurn || perTurn.size === 0) return undefined;
   let best: SequencedTurnDeltaEntry | undefined;
   for (const entry of perTurn.values()) {
-    if (entry.deltaSeq > watermark || !entry[tailField]) continue;
+    if (entry.deltaSeq <= lowerSeq || entry.deltaSeq > watermark || !entry[tailField]) continue;
     if (!best || entry.deltaSeq > best.deltaSeq) {
       best = entry;
     }
@@ -258,19 +440,55 @@ function findLatestFlushedEntryAtOrBelowWatermark(
   return best;
 }
 
-function getSequencedDeltasAfter(turnId: string, watermark: number): SequencedTurnDeltaEntry[] {
+function getSequencedDeltasInSegmentAfter(
+  turnId: string,
+  floorSeq: number,
+  upperSeq: number,
+): SequencedTurnDeltaEntry[] {
   const perTurn = turnSequencedDeltas.get(turnId);
   if (!perTurn || perTurn.size === 0) return [];
   const entries: SequencedTurnDeltaEntry[] = [];
   for (const entry of perTurn.values()) {
-    if (entry.deltaSeq > watermark) entries.push(entry);
+    if (entry.deltaSeq > floorSeq && entry.deltaSeq <= upperSeq) {
+      entries.push(entry);
+    }
   }
   entries.sort((a, b) => a.deltaSeq - b.deltaSeq);
   return entries;
 }
 
+function resolveHydratedSegmentBase(input: {
+  turnId: string;
+  segment: number;
+  segmentBaseDeltaSeq: number;
+  snapshotWatermark: number;
+  snapshotContent: string | undefined;
+  snapshotReasoning: string | undefined;
+}): HydratedSegmentBaseRecord {
+  recordHydratedSegmentSnapshot({
+    turnId: input.turnId,
+    deltaSeq: input.snapshotWatermark,
+    streamSegment: input.segment,
+    segmentBaseDeltaSeq: input.segmentBaseDeltaSeq,
+    content: input.snapshotContent,
+    reasoning: input.snapshotReasoning,
+  });
+  const stored = hydratedSegmentBases.get(input.turnId)?.get(input.segment);
+  if (stored) return stored;
+  return {
+    segment: input.segment,
+    segmentBaseDeltaSeq: input.segmentBaseDeltaSeq,
+    baseWatermark: input.snapshotWatermark,
+    baseContent: input.snapshotContent ?? '',
+    baseReasoning: input.snapshotReasoning ?? '',
+    hasExplicitReasoning: input.snapshotReasoning !== undefined,
+  };
+}
+
 function collectPostWatermarkExtras(
   turnId: string,
+  segment: number,
+  segmentBaseDeltaSeq: number,
   watermark: number,
   baseContent: string,
   baseReasoning: string,
@@ -280,22 +498,34 @@ function collectPostWatermarkExtras(
   nextWatermark: number;
   hasExtras: boolean;
 } {
-  const contentFlushEntry = findLatestFlushedEntryAtOrBelowWatermark(turnId, watermark, 'unsequencedContentTail');
-  const reasoningFlushEntry = findLatestFlushedEntryAtOrBelowWatermark(turnId, watermark, 'unsequencedReasoningTail');
+  const { lowerSeq, upperSeq } = resolveSegmentSequenceBounds(turnId, segment, segmentBaseDeltaSeq);
+  const floorWatermark = Math.max(watermark, lowerSeq);
+  const contentFlushEntry = findLatestFlushedEntryInSegmentAtOrBelowWatermark(
+    turnId,
+    lowerSeq,
+    floorWatermark,
+    'unsequencedContentTail',
+  );
+  const reasoningFlushEntry = findLatestFlushedEntryInSegmentAtOrBelowWatermark(
+    turnId,
+    lowerSeq,
+    floorWatermark,
+    'unsequencedReasoningTail',
+  );
   let extraContent = contentFlushEntry
     ? resolveUnsequencedFlushTailAtWatermark(baseContent, contentFlushEntry.content, contentFlushEntry.unsequencedContentTail)
     : '';
   let extraReasoning = reasoningFlushEntry
     ? resolveUnsequencedFlushTailAtWatermark(baseReasoning, reasoningFlushEntry.reasoning, reasoningFlushEntry.unsequencedReasoningTail)
     : '';
-  const afterEntries = getSequencedDeltasAfter(turnId, watermark);
+  const afterEntries = getSequencedDeltasInSegmentAfter(turnId, floorWatermark, upperSeq);
   for (const entry of afterEntries) {
     extraContent += entry.content + (entry.unsequencedContentTail ?? '');
     extraReasoning += entry.reasoning + (entry.unsequencedReasoningTail ?? '');
   }
   const nextWatermark = afterEntries.length > 0
     ? afterEntries[afterEntries.length - 1].deltaSeq
-    : watermark;
+    : floorWatermark;
   return {
     extraContent,
     extraReasoning,
@@ -304,66 +534,10 @@ function collectPostWatermarkExtras(
   };
 }
 
-export function getBufferedContentAfterWatermark(turnId: string, watermark: number): string {
-  const contentFlushEntry = findLatestFlushedEntryAtOrBelowWatermark(turnId, watermark, 'unsequencedContentTail');
-  let content = contentFlushEntry?.unsequencedContentTail ?? '';
-  const entries = getSequencedDeltasAfter(turnId, watermark);
-  for (const entry of entries) {
-    content += entry.content + (entry.unsequencedContentTail ?? '');
-  }
-  return content;
-}
-
-function sequencedContentEntries(turnId: string): SequencedTurnDeltaEntry[] {
-  const perTurn = turnSequencedDeltas.get(turnId);
-  if (!perTurn || perTurn.size === 0) return [];
-  const entries: SequencedTurnDeltaEntry[] = [];
-  for (const entry of perTurn.values()) {
-    if (entry.content || entry.unsequencedContentTail) entries.push(entry);
-  }
-  entries.sort((a, b) => a.deltaSeq - b.deltaSeq);
-  return entries;
-}
-
-function chunksAppearInOrder(snapshotBody: string, chunks: readonly string[]): boolean {
-  let cursor = 0;
-  for (const chunk of chunks) {
-    if (!chunk) continue;
-    const at = snapshotBody.indexOf(chunk, cursor);
-    if (at < 0) return false;
-    cursor = at + chunk.length;
-  }
-  return true;
-}
-
-/**
- * Same numbered draft: received content deltas at or below the snapshot watermark
- * are a (possibly gapped) subset of that cumulative body. A different segment,
- * such as a B2 pre-break beside a reset continuation, does not appear in order.
- */
-export function liveDraftCoveredBySnapshotSequence(input: {
-  turnId: string;
-  watermark: number;
-  liveContent: string;
-  snapshotContent: string;
-}): boolean {
-  if (!input.snapshotContent) return false;
-  const entries = sequencedContentEntries(input.turnId);
-  if (entries.length === 0) return false;
-  const reconstructed = entries
-    .map((entry) => entry.content + (entry.unsequencedContentTail ?? ''))
-    .join('');
-  const covered = entries.filter((entry) => entry.deltaSeq <= input.watermark && entry.content);
-  if (covered.length === 0) return false;
-  const coveredText = covered
-    .map((entry) => entry.content + (entry.unsequencedContentTail ?? ''))
-    .join('');
-  if (input.liveContent !== reconstructed && input.liveContent !== coveredText) return false;
-  return chunksAppearInOrder(input.snapshotContent, covered.map((entry) => entry.content));
-}
-
 export function mergeSequencedSnapshotFields(input: {
   turnId: string;
+  segment?: number;
+  segmentBaseDeltaSeq?: number;
   snapshotWatermark: number;
   snapshotContent: string | undefined;
   snapshotReasoning: string | undefined;
@@ -373,20 +547,31 @@ export function mergeSequencedSnapshotFields(input: {
   reasoning: string | undefined;
   watermark: number;
 } {
-  const baseContent = input.snapshotContent ?? '';
-  const baseReasoning = input.snapshotReasoning ?? '';
+  const segment = normalizeSegmentOrdinal(input.segment, input.segmentBaseDeltaSeq);
+  const segmentBaseDeltaSeq = normalizeBaseDeltaSeq(input.segmentBaseDeltaSeq);
+  const base = resolveHydratedSegmentBase({
+    turnId: input.turnId,
+    segment,
+    segmentBaseDeltaSeq,
+    snapshotWatermark: input.snapshotWatermark,
+    snapshotContent: input.snapshotContent,
+    snapshotReasoning: input.snapshotReasoning,
+  });
+
   const extras = collectPostWatermarkExtras(
     input.turnId,
-    input.snapshotWatermark,
-    baseContent,
-    baseReasoning,
+    segment,
+    base.segmentBaseDeltaSeq,
+    base.baseWatermark,
+    base.baseContent,
+    base.baseReasoning,
   );
 
-  const content = baseContent + extras.extraContent;
-  const combinedReasoning = baseReasoning + extras.extraReasoning;
+  const content = base.baseContent + extras.extraContent;
+  const combinedReasoning = base.baseReasoning + extras.extraReasoning;
   const reasoning = combinedReasoning.length > 0
     ? combinedReasoning
-    : (input.preserveEmptyReasoning ? '' : undefined);
+    : ((input.preserveEmptyReasoning || base.hasExplicitReasoning) ? '' : undefined);
 
   return {
     content,
@@ -403,35 +588,45 @@ export function applyBufferedTurnDeltasToRecoveryMessages(
   if (!snapshot || snapshot.isFinal || typeof snapshot.deltaSeq !== 'number') {
     return messages;
   }
-  const extras = collectPostWatermarkExtras(
-    snapshot.turnId,
-    snapshot.deltaSeq,
-    snapshot.content,
-    snapshot.reasoning,
-  );
-  if (!extras.hasExtras) return messages;
+  const segment = normalizeSegmentOrdinal(snapshot.streamSegment, snapshot.segmentBaseDeltaSeq);
+  const segmentBaseDeltaSeq = normalizeBaseDeltaSeq(snapshot.segmentBaseDeltaSeq);
+  setPrimaryDraftSegment(snapshot.turnId, segment);
 
-  const { extraContent, extraReasoning, nextWatermark } = extras;
+  const merged = mergeSequencedSnapshotFields({
+    turnId: snapshot.turnId,
+    segment,
+    segmentBaseDeltaSeq,
+    snapshotWatermark: snapshot.deltaSeq,
+    snapshotContent: snapshot.content,
+    snapshotReasoning: snapshot.reasoning,
+    preserveEmptyReasoning: Boolean(snapshot.reasoning),
+  });
+
+  const changed = merged.content !== snapshot.content
+    || (merged.reasoning ?? '') !== snapshot.reasoning
+    || merged.watermark !== snapshot.deltaSeq;
+  if (!changed) return messages;
+
   const targetIndex = messages.findIndex((message) => message.id === snapshot.turnId && message.role === 'assistant');
 
   if (targetIndex < 0) {
     return buildRecoveryMessages({
       ...snapshot,
-      content: snapshot.content + extraContent,
-      reasoning: snapshot.reasoning + extraReasoning,
-      deltaSeq: nextWatermark,
+      content: merged.content,
+      reasoning: merged.reasoning ?? '',
+      deltaSeq: merged.watermark,
     });
   }
 
   const target = messages[targetIndex];
-  const nextContent = (target.content ?? '') + extraContent;
-  const combinedReasoning = (target.reasoning ?? '') + extraReasoning;
-  const nextReasoning = combinedReasoning.length > 0 ? combinedReasoning : target.reasoning;
-  advanceTurnWatermarkOnMerge(snapshot.turnId, nextWatermark, nextContent.length, (nextReasoning ?? '').length);
+  const nextReasoning = merged.reasoning !== undefined && merged.reasoning.length > 0
+    ? merged.reasoning
+    : target.reasoning;
+  advanceTurnWatermarkOnMerge(snapshot.turnId, merged.watermark, merged.content.length, (nextReasoning ?? '').length);
 
   const nextMessage: Message = {
     ...target,
-    content: nextContent,
+    content: merged.content,
     ...(nextReasoning !== undefined ? { reasoning: nextReasoning } : {}),
     ...(target.metadata?.streamRecovery
       ? {
@@ -439,7 +634,7 @@ export function applyBufferedTurnDeltasToRecoveryMessages(
             ...target.metadata,
             streamRecovery: {
               ...target.metadata.streamRecovery,
-              deltaSeq: nextWatermark,
+              deltaSeq: merged.watermark,
             },
           },
         }

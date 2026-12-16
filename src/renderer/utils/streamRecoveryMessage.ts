@@ -18,6 +18,7 @@ import {
 import {
   advanceTurnWatermarkOnMerge,
   clearHydratedTurnWatermark,
+  recordHydratedSegmentSnapshot,
 } from '../stores/streamTurnWatermark';
 
 /** metadata 标记：这条 assistant 消息是从 streamSnapshot 回填的（非 DB 落库消息）。 */
@@ -135,6 +136,10 @@ export function buildStreamRecoveryMessage(
       [STREAM_RECOVERY_META_KEY]: {
         turnId: snapshot.turnId,
         ...(typeof snapshot.deltaSeq === 'number' ? { deltaSeq: snapshot.deltaSeq } : {}),
+        ...(typeof snapshot.streamSegment === 'number' ? { streamSegment: snapshot.streamSegment } : {}),
+        ...(typeof snapshot.segmentBaseDeltaSeq === 'number'
+          ? { segmentBaseDeltaSeq: snapshot.segmentBaseDeltaSeq }
+          : {}),
       },
       ...(interruptionReason ? { streamInterruptionReason: interruptionReason } : {}),
     },
@@ -193,6 +198,14 @@ export function mergeStreamSnapshotIntoMessages(
 ): Message[] {
   if (!snapshot || snapshot.isFinal) return messages;
   if (typeof snapshot.deltaSeq === 'number') {
+    recordHydratedSegmentSnapshot({
+      turnId: snapshot.turnId,
+      deltaSeq: snapshot.deltaSeq,
+      streamSegment: snapshot.streamSegment,
+      segmentBaseDeltaSeq: snapshot.segmentBaseDeltaSeq,
+      content: snapshot.content,
+      reasoning: snapshot.reasoning,
+    });
     advanceTurnWatermarkOnMerge(
       snapshot.turnId,
       snapshot.deltaSeq,

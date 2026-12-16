@@ -8,7 +8,7 @@ import { createLogger } from '../../../utils/logger';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import {
-  clearTurnSequencedDeltaBuffer,
+  recordTurnSegmentSplit,
   recordTurnSequencedDelta,
   recordTurnUnsequencedTail,
   registerLiveTurnWatermarkMap,
@@ -419,7 +419,7 @@ export function applyConversationStreamEvent(
               streamResumeNote: { attempt: reconnectData.attempt, maxReconnects: reconnectData.maxReconnects },
             },
           };
-          clearTurnSequencedDeltaBuffer(turnId);
+          recordTurnSegmentSplit(turnId, state.lastDeltaSeqByTurn.get(turnId) ?? 0);
           actions.addMessage(segmentMessage);
           state.segmentRedirectByTurn.set(turnId, {
             segmentId: segmentMessage.id,

@@ -16,6 +16,8 @@ export interface TurnStreamSnapshotRuntimeSource {
     emittedDeltaContent?: string;
     emittedDeltaReasoning?: string;
     messageDeltaSeq?: number;
+    streamSegment?: number;
+    segmentBaseDeltaSeq?: number;
   };
 }
 
@@ -51,6 +53,7 @@ export function createTurnStreamSnapshotCapture(
   let lastEstimatedTokens = 0;
   let lastPersistedTurnId = '';
   let lastPersistedDeltaSeq = -1;
+  let lastPersistedStreamSegment = 0;
   let lastPersistedTimestamp = 0;
   let lastPersistedToolCallsJson = '[]';
   let settledFinal = false;
@@ -60,6 +63,8 @@ export function createTurnStreamSnapshotCapture(
     content: runtime.turn?.emittedDeltaContent ?? '',
     reasoning: runtime.turn?.emittedDeltaReasoning ?? '',
     deltaSeq: runtime.turn?.messageDeltaSeq ?? 0,
+    streamSegment: runtime.turn?.streamSegment ?? 0,
+    segmentBaseDeltaSeq: runtime.turn?.segmentBaseDeltaSeq ?? 0,
   });
 
   const syncBoundTurn = (activeTurnId: string): void => {
@@ -90,6 +95,8 @@ export function createTurnStreamSnapshotCapture(
       content: visible.content,
       reasoning: visible.reasoning,
       deltaSeq: visible.deltaSeq,
+      streamSegment: visible.streamSegment,
+      segmentBaseDeltaSeq: visible.segmentBaseDeltaSeq,
       toolCalls: lastRawToolCalls,
       estimatedTokens,
       timestamp,
@@ -97,6 +104,7 @@ export function createTurnStreamSnapshotCapture(
     });
     lastPersistedTurnId = activeTurnId;
     lastPersistedDeltaSeq = visible.deltaSeq;
+    lastPersistedStreamSegment = visible.streamSegment;
     lastPersistedTimestamp = timestamp;
     lastPersistedToolCallsJson = JSON.stringify(lastRawToolCalls);
   };
@@ -118,6 +126,7 @@ export function createTurnStreamSnapshotCapture(
           const hasProgress = visible.deltaSeq > 0 || lastRawToolCalls.length > 0;
           const changedSincePersist = activeTurnId !== lastPersistedTurnId
             || visible.deltaSeq > lastPersistedDeltaSeq
+            || visible.streamSegment !== lastPersistedStreamSegment
             || toolCallsJson !== lastPersistedToolCallsJson;
           if (hasProgress && changedSincePersist) {
             const anchoredTimestamp = lastPersistedTimestamp > 0
@@ -141,6 +150,8 @@ export function createTurnStreamSnapshotCapture(
           content: visible.content || rawSnapshot.content,
           reasoning: visible.reasoning || rawSnapshot.reasoning,
           deltaSeq: visible.deltaSeq,
+          streamSegment: visible.streamSegment,
+          segmentBaseDeltaSeq: visible.segmentBaseDeltaSeq,
           isFinal: true,
         });
         return;

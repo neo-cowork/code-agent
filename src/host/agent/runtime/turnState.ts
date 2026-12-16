@@ -59,6 +59,8 @@ export class TurnState {
   private _lastStreamedContent = '';
   private _emittedDeltaContent = '';
   private _emittedDeltaReasoning = '';
+  private _streamSegment = 0;
+  private _segmentBaseDeltaSeq = 0;
   private _commandCenterPreannounce = '';
   /** Preview already shown for this user submission. Survives inference retries; beginRun clears it. */
   private _submissionCommandCenterPreannounce = '';
@@ -107,6 +109,8 @@ export class TurnState {
   get lastStreamedContent(): string { return this._lastStreamedContent; }
   get emittedDeltaContent(): string { return this._emittedDeltaContent; }
   get emittedDeltaReasoning(): string { return this._emittedDeltaReasoning; }
+  get streamSegment(): number { return this._streamSegment; }
+  get segmentBaseDeltaSeq(): number { return this._segmentBaseDeltaSeq; }
   get needsReinference(): boolean { return this._needsReinference; }
   get isSimpleTaskMode(): boolean { return this._isSimpleTaskMode; }
   get modelFacingUserMessage(): ModelFacingUserMessage | undefined { return this._modelFacingUserMessage; }
@@ -132,6 +136,8 @@ export class TurnState {
     this._currentTurnId = '';
     this._emittedDeltaContent = '';
     this._emittedDeltaReasoning = '';
+    this._streamSegment = 0;
+    this._segmentBaseDeltaSeq = 0;
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._advisoryTailBlocks.clear();
@@ -158,6 +164,8 @@ export class TurnState {
     this._messageDeltaSeq = 0;
     this._emittedDeltaContent = '';
     this._emittedDeltaReasoning = '';
+    this._streamSegment = 0;
+    this._segmentBaseDeltaSeq = 0;
     this._currentIterationSpanId = iterationSpanId;
   }
 
@@ -195,6 +203,12 @@ export class TurnState {
   }
 
   resetStreamedContent(): void {
+    if (this._emittedDeltaContent.trim().length > 0) {
+      this._streamSegment += 1;
+    }
+    if (this._messageDeltaSeq > this._segmentBaseDeltaSeq) {
+      this._segmentBaseDeltaSeq = this._messageDeltaSeq;
+    }
     this._lastStreamedContent = '';
     this._emittedDeltaContent = '';
     this._emittedDeltaReasoning = '';

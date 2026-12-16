@@ -78,6 +78,10 @@ export interface StreamRecoverySnapshot {
   reasoning: string;
   /** Turn-scoped message_delta sequence watermark covered by content and reasoning. */
   deltaSeq?: number;
+  /** Zero-based B2 segment ordinal within the turn (`0` before any mid-turn streamed-content reset). */
+  streamSegment?: number;
+  /** Last message_delta sequence emitted before this segment started (`0` for the initial segment). */
+  segmentBaseDeltaSeq?: number;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   estimatedTokens: number;
   timestamp: number;

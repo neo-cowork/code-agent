@@ -499,6 +499,8 @@ describe('stream snapshot watermark capture and active-run batch draining', () =
       content: '续接后的剩余6条待办说明。',
       reasoning: '',
       deltaSeq: 3,
+      streamSegment: 1,
+      segmentBaseDeltaSeq: 2,
     });
   });
 

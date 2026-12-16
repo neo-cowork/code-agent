@@ -10,9 +10,10 @@ import {
 import {
   advanceTurnWatermarkOnMerge,
   applyBufferedTurnDeltasToRecoveryMessages,
-  getBufferedContentAfterWatermark,
-  liveDraftCoveredBySnapshotSequence,
   mergeSequencedSnapshotFields,
+  noteSnapshotSegmentBoundary,
+  resolveLivePrimaryDraftSegment,
+  setPrimaryDraftSegment,
 } from './streamTurnWatermark';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
 
@@ -191,15 +192,24 @@ function pickBody(snapshotBody: string | undefined, liveBody: string | undefined
   return liveBody.length > snapshotBody.length ? liveBody : snapshotBody;
 }
 
+function isNumberedStreamRecoveryMessage(message: Message): boolean {
+  const seq = message.metadata?.streamRecovery?.deltaSeq;
+  return isStreamRecoveryMessage(message) && typeof seq === 'number' && Number.isFinite(seq);
+}
+
 function resolveMergedTextFields(
   snapshotMessage: Message,
   liveMessage: Message,
+  segmentOverride?: number,
 ): { content: string; reasoning: string | undefined } {
-  const snapshotSeq = snapshotMessage.metadata?.streamRecovery?.deltaSeq;
-  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim() || snapshotMessage.id;
+  const recoveryMeta = snapshotMessage.metadata?.streamRecovery;
+  const snapshotSeq = recoveryMeta?.deltaSeq;
+  const recoveryTurnId = recoveryMeta?.turnId?.trim() || snapshotMessage.id;
   if (typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)) {
     const sequenced = mergeSequencedSnapshotFields({
       turnId: recoveryTurnId,
+      segment: segmentOverride ?? recoveryMeta?.streamSegment,
+      segmentBaseDeltaSeq: recoveryMeta?.segmentBaseDeltaSeq,
       snapshotWatermark: snapshotSeq,
       snapshotContent: snapshotMessage.content,
       snapshotReasoning: snapshotMessage.reasoning,
@@ -222,33 +232,12 @@ function resolveMergedTextFields(
   };
 }
 
-function canPairRecoveryMessageWithLive(snapshotMessage: Message, liveMessage: Message): boolean {
+function canPairUnnumberedRecoveryMessageWithLive(snapshotMessage: Message, liveMessage: Message): boolean {
   const snapshotBody = snapshotMessage.content ?? '';
   const liveBody = liveMessage.content ?? '';
   if (!liveBody) return true;
-  const snapshotSeq = snapshotMessage.metadata?.streamRecovery?.deltaSeq;
-  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim() || snapshotMessage.id;
-  if (
-    typeof snapshotSeq === 'number'
-    && Number.isFinite(snapshotSeq)
-    && liveDraftCoveredBySnapshotSequence({
-      turnId: recoveryTurnId,
-      watermark: snapshotSeq,
-      liveContent: liveBody,
-      snapshotContent: snapshotBody,
-    })
-  ) {
-    return true;
-  }
-  const afterContent = typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)
-    ? getBufferedContentAfterWatermark(recoveryTurnId, snapshotSeq)
-    : '';
-  const liveThroughWatermark = afterContent && liveBody.endsWith(afterContent)
-    ? liveBody.slice(0, liveBody.length - afterContent.length)
-    : liveBody;
-  if (!liveThroughWatermark) return true;
   if (!snapshotBody) return false;
-  return hasStreamingBodyPrefix(snapshotBody, liveThroughWatermark);
+  return hasStreamingBodyPrefix(snapshotBody, liveBody);
 }
 
 /**
@@ -296,10 +285,14 @@ function mergeArrayPayloads(
   return out as Partial<Message>;
 }
 
-function mergeAssistantPair(snapshotMessage: Message, liveMessage: Message): Message {
+function mergeAssistantPair(
+  snapshotMessage: Message,
+  liveMessage: Message,
+  segmentOverride?: number,
+): Message {
   const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
     && isPersistedStreamInterruptionMessage(snapshotMessage);
-  const mergedText = resolveMergedTextFields(snapshotMessage, liveMessage);
+  const mergedText = resolveMergedTextFields(snapshotMessage, liveMessage, segmentOverride);
   return {
     ...snapshotMessage,
     ...liveMessage,
@@ -333,6 +326,10 @@ function mergeMetadata(snapshotMessage: Message, liveMessage: Message): Message[
   if (!isStreamRecoveryMessage(snapshotMessage)) return merged;
   if (snapshotMessage.metadata?.streamInterruptionReason) {
     return { ...merged, streamInterruptionReason: snapshotMessage.metadata.streamInterruptionReason };
+  }
+  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim();
+  if (recoveryTurnId && !merged.correlation?.turnId) {
+    merged.correlation = { ...merged.correlation, turnId: recoveryTurnId };
   }
   return stripStreamRecoveryMarker({ metadata: merged }).metadata;
 }
@@ -405,11 +402,181 @@ function withBufferedStreamDeltas(live: Message[]): Message[] {
   });
 }
 
+function buildFrozenPreRecoveryDraft(
+  draft: Message,
+  snapshotById: Map<string, Message>,
+  liveById: Map<string, Message>,
+): Message {
+  let frozenId = `${draft.id}:pre-recovery`;
+  let suffix = 2;
+  while (snapshotById.has(frozenId) || liveById.has(frozenId)) {
+    frozenId = `${draft.id}:pre-recovery:${String(suffix)}`;
+    suffix += 1;
+  }
+  return { ...draft, id: frozenId };
+}
+
+function finalizeStandaloneNumberedRecoveryMessage(
+  snapshotMessage: Message,
+  targetSegment: number,
+  segmentBaseDeltaSeq: number,
+): Message {
+  const recoveryMeta = snapshotMessage.metadata?.streamRecovery;
+  const snapshotSeq = recoveryMeta?.deltaSeq;
+  if (typeof snapshotSeq !== 'number' || !Number.isFinite(snapshotSeq)) {
+    return snapshotMessage;
+  }
+  const recoveryTurnId = recoveryMeta?.turnId?.trim() || snapshotMessage.id;
+  const sequenced = mergeSequencedSnapshotFields({
+    turnId: recoveryTurnId,
+    segment: targetSegment,
+    segmentBaseDeltaSeq,
+    snapshotWatermark: snapshotSeq,
+    snapshotContent: snapshotMessage.content,
+    snapshotReasoning: snapshotMessage.reasoning,
+    preserveEmptyReasoning: snapshotMessage.reasoning !== undefined,
+  });
+  advanceTurnWatermarkOnMerge(
+    recoveryTurnId,
+    sequenced.watermark,
+    sequenced.content.length,
+    (sequenced.reasoning ?? '').length,
+  );
+  return {
+    ...snapshotMessage,
+    content: sequenced.content,
+    ...(sequenced.reasoning !== undefined
+      ? (sequenced.reasoning.length > 0 ? { reasoning: sequenced.reasoning } : {})
+      : {}),
+    ...(recoveryMeta
+      ? {
+          metadata: {
+            ...snapshotMessage.metadata,
+            streamRecovery: {
+              ...recoveryMeta,
+              deltaSeq: sequenced.watermark,
+              streamSegment: targetSegment,
+              segmentBaseDeltaSeq,
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+function mergeNumberedRecoverySnapshotMessage(
+  message: Message,
+  context: {
+    live: Message[];
+    liveById: Map<string, Message>;
+    snapshotById: Map<string, Message>;
+  },
+): Message[] {
+  const { live, liveById, snapshotById } = context;
+  const recoveryMeta = message.metadata?.streamRecovery;
+  const recoveryTurnId = recoveryMeta?.turnId?.trim() || message.id;
+  const explicitSegment = recoveryMeta?.streamSegment;
+  const segmentBaseDeltaSeq = typeof recoveryMeta?.segmentBaseDeltaSeq === 'number'
+    && Number.isFinite(recoveryMeta.segmentBaseDeltaSeq)
+    && recoveryMeta.segmentBaseDeltaSeq > 0
+    ? Math.trunc(recoveryMeta.segmentBaseDeltaSeq)
+    : 0;
+
+  const b2Drafts = live.filter((item) => (
+    liveById.has(item.id)
+    && !snapshotById.has(item.id)
+    && item.role === 'assistant'
+    && Boolean(item.metadata?.streamResumeNote)
+    && liveMatchesTurnId(item, recoveryTurnId)
+  ));
+  const targetSegment = typeof explicitSegment === 'number' && Number.isFinite(explicitSegment)
+    ? Math.max(0, Math.trunc(explicitSegment))
+    : (segmentBaseDeltaSeq > 0
+      ? Math.max(1, b2Drafts.length)
+      : (b2Drafts.length > 0 ? b2Drafts.length : 0));
+
+  if (targetSegment > 0 || segmentBaseDeltaSeq > 0) {
+    noteSnapshotSegmentBoundary(recoveryTurnId, targetSegment, segmentBaseDeltaSeq);
+  }
+
+  const sameIdLive = liveById.get(message.id);
+  const matchingB2Live = targetSegment >= 1 ? b2Drafts[targetSegment - 1] : undefined;
+
+  if (matchingB2Live) {
+    liveById.delete(matchingB2Live.id);
+    const earlierSegments: Message[] = [];
+    if (
+      sameIdLive
+      && sameIdLive.id !== matchingB2Live.id
+      && resolveLivePrimaryDraftSegment(sameIdLive, recoveryTurnId) < targetSegment
+    ) {
+      liveById.delete(sameIdLive.id);
+      earlierSegments.push(sameIdLive);
+    }
+    for (let index = 0; index < targetSegment - 1; index += 1) {
+      const priorB2 = b2Drafts[index];
+      if (priorB2 && liveById.has(priorB2.id)) {
+        liveById.delete(priorB2.id);
+        earlierSegments.push(priorB2);
+      }
+    }
+    return [...earlierSegments, mergeAssistantPair(message, matchingB2Live, targetSegment)];
+  }
+
+  if (sameIdLive) {
+    const liveSegment = resolveLivePrimaryDraftSegment(sameIdLive, recoveryTurnId);
+    if (liveSegment === targetSegment) {
+      liveById.delete(sameIdLive.id);
+      setPrimaryDraftSegment(recoveryTurnId, targetSegment);
+      return [mergeAssistantPair(message, sameIdLive, targetSegment)];
+    }
+    if (liveSegment < targetSegment) {
+      liveById.delete(sameIdLive.id);
+      const frozenPreBreak = buildFrozenPreRecoveryDraft(sameIdLive, snapshotById, liveById);
+      const earlierB2: Message[] = [];
+      for (let index = 0; index < Math.min(b2Drafts.length, targetSegment - 1); index += 1) {
+        const priorB2 = b2Drafts[index];
+        if (priorB2 && liveById.has(priorB2.id)) {
+          liveById.delete(priorB2.id);
+          earlierB2.push(priorB2);
+        }
+      }
+      setPrimaryDraftSegment(recoveryTurnId, targetSegment);
+      return [
+        frozenPreBreak,
+        ...earlierB2,
+        finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq),
+      ];
+    }
+    liveById.delete(sameIdLive.id);
+    return [sameIdLive];
+  }
+
+  const sharedToolCallLive = live.find((liveMessage) => (
+    liveById.has(liveMessage.id)
+    && !snapshotById.has(liveMessage.id)
+    && liveMessage.role === 'assistant'
+    && sharesToolCallId(message, liveMessage)
+  ));
+  if (sharedToolCallLive) {
+    liveById.delete(sharedToolCallLive.id);
+    setPrimaryDraftSegment(recoveryTurnId, targetSegment);
+    return [mergeAssistantPair(message, sharedToolCallLive, targetSegment)];
+  }
+
+  setPrimaryDraftSegment(recoveryTurnId, targetSegment);
+  return [finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq)];
+}
+
 export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) {
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
   const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
   const merged = snapshot.flatMap((message): Message[] => {
+    if (isNumberedStreamRecoveryMessage(message)) {
+      return mergeNumberedRecoverySnapshotMessage(message, { live, liveById, snapshotById });
+    }
+
     const recoveryTurnId = isStreamRecoveryMessage(message)
       ? (message.metadata?.streamRecovery?.turnId?.trim() || message.id)
       : undefined;
@@ -425,7 +592,7 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
     const sameIdLive = liveById.get(message.id);
 
     if (b2ResumeLive) {
-      if (!canPairRecoveryMessageWithLive(message, b2ResumeLive)) {
+      if (!canPairUnnumberedRecoveryMessageWithLive(message, b2ResumeLive)) {
         return [message];
       }
       liveById.delete(b2ResumeLive.id);
@@ -435,22 +602,6 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
         return [sameIdLive, mergedContinuation];
       }
       return [mergedContinuation];
-    }
-
-    if (
-      sameIdLive
-      && isStreamRecoveryMessage(message)
-      && typeof message.metadata?.streamRecovery?.deltaSeq === 'number'
-      && !canPairRecoveryMessageWithLive(message, sameIdLive)
-    ) {
-      liveById.delete(sameIdLive.id);
-      let frozenId = `${sameIdLive.id}:pre-recovery`;
-      let suffix = 2;
-      while (snapshotById.has(frozenId) || liveById.has(frozenId)) {
-        frozenId = `${sameIdLive.id}:pre-recovery:${String(suffix)}`;
-        suffix += 1;
-      }
-      return [{ ...sameIdLive, id: frozenId }, message];
     }
 
     const liveMessage = sameIdLive
@@ -466,7 +617,7 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
       && !sharesToolCallId(message, liveMessage)
     ) {
       if (isStreamRecoveryMessage(message)) {
-        if (!canPairRecoveryMessageWithLive(message, liveMessage)) {
+        if (!canPairUnnumberedRecoveryMessageWithLive(message, liveMessage)) {
           return [message];
         }
       } else {
