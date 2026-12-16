@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -35,15 +36,40 @@ function summary(results: Result[], ledger: Ledger) {
 }
 
 const str = { type: 'string' } as const;
+const endpointFlags = ['qwen-url', 'seed-url', 'neo-url', 'ark-url', 'judge-url'] as const;
+
+function loopback(raw: string | undefined) {
+  if (!raw) return false;
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return false;
+  const host = url.hostname;
+  return host === 'localhost' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'));
+}
+
 export async function batch(args: string[], deps: { source?: typeof capture; port?: Context['port']; now?: Context['now'] } = {}) {
   const { values: o } = parseArgs({ args, options: {
-    out: str, 'init-ledger': { type: 'boolean' }, 'cap-cny': str, approve: str, tasks: str, cell: str,
+    out: str, 'init-ledger': { type: 'boolean' }, offline: { type: 'boolean' }, 'cap-cny': str, approve: str, tasks: str, cell: str,
     'self-check': str, calls: str, recordings: str, 'max-call-s': str, 'audio-replay': str,
     'qwen-url': str, 'seed-url': str, 'ark-url': str, 'judge-url': str, 'neo-url': str, ear: str, executor: str,
   } });
   const policy = o.approve ?? 'deny';
   if (!['allow-listed', 'deny'].includes(policy)) throw Error('invalid policy');
   const cells = plan(o);
+  if (o.offline) {
+    const needed = new Set<typeof endpointFlags[number]>();
+    for (const cell of cells) {
+      needed.add(cell.ear === 'qwen' ? 'qwen-url' : 'seed-url');
+      if (cell.executor === 'neo' || cell.executor === 'resolve') needed.add('neo-url');
+      if (cell.executor === 'seed-gui') needed.add('ark-url');
+      if (cell.executor === 'resolve') needed.add('judge-url');
+    }
+    for (const flag of endpointFlags) {
+      if ((needed.has(flag) || o[flag] !== undefined) && !loopback(o[flag])) {
+        throw Error('offline endpoint not loopback');
+      }
+    }
+  }
   // Snapshot before loading desktop modules, which can initialize the host config.
   const keys = {
     qwen: process.env.DASHSCOPE_API_KEY, seed: process.env.VOLC_SPEECH_API_KEY,
@@ -57,7 +83,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
     });
   }
   const out = o.out ?? join(homedir(), 'work/out/live-screen-spike');
-  const ledger = new Ledger(out, Number(o['cap-cny'] ?? 0), o['init-ledger']);
+  const ledger = new Ledger(out, Number(o['cap-cny'] ?? 0), o['init-ledger'], o.offline);
   const results: Result[] = [];
   try {
     for (const cell of cells) {
