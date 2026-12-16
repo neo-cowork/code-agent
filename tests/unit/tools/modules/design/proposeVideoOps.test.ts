@@ -93,10 +93,12 @@ describe('ProposeVideoOps validation', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.code).toBe('INVALID_ARGS');
   });
-  it('权限拒绝 → PERMISSION_DENIED', async () => {
-    const r = await run({ mode: 't2v', prompt: 'a cat' }, makeCtx(), deny);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe('PERMISSION_DENIED');
+  it('报价确认就是授权：不再经 canUseTool 问第二遍', async () => {
+    confirmMock.mockResolvedValue(false);
+    const perm = vi.fn(deny);
+    await run({ mode: 't2v', prompt: 'a cat' }, makeCtx(), perm);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(perm).not.toHaveBeenCalled();
   });
   it('已 abort → ABORTED', async () => {
     const ctrl = new AbortController();

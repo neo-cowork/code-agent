@@ -191,14 +191,16 @@ describe('osSandboxPolicy', () => {
   });
 
   it('白名单例外只认命令位：参数里的 docker/open 不降级（PR #1789 复审 Important）', () => {
-    for (const command of ['echo docker build .', 'cat open', 'echo "osascript -e hi"', 'printf %s podman']) {
+    for (const command of ['echo docker build .', 'cat open', 'echo "osascript -e hi"', 'printf %s podman',
+      `python3 -c 'print(list(open("a.csv")))'`, "python3 - <<'PY'\nprint(list(open('a.csv')))\nPY", 'git commit -m "wip; open later"']) {
       const decision = resolveOsSandboxDecision({ ...base, command, permissionMode: 'default' });
       expect(decision.apply).toBe(true);
       expect(decision.degraded).toBe(false);
     }
     // 命令连接符之后仍认命令位
-    expect(resolveOsSandboxDecision({ ...base, command: 'cd x && docker build .', permissionMode: 'default' }).exception)
-      .toBe('docker_engine');
+    for (const command of ['cd x && docker build .', 'cd x\ndocker build .', "cat <<'E' > a\nhi\nE\ndocker build ."]) {
+      expect(resolveOsSandboxDecision({ ...base, command, permissionMode: 'default' }).exception).toBe('docker_engine');
+    }
   });
 
   it('bypass 显式 opt-in（env=true）时不走白名单例外', () => {
