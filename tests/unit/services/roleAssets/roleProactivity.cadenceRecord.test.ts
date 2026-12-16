@@ -99,7 +99,19 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('../../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
-    get: () => ({
+    get: (id: string) => ({
+      readWakeSnapshot: async () => {
+        if (id === 'calendar') {
+          if (fixture.failure === 'calendar-cut') return { truncated: true };
+          return { stamp: JSON.stringify([fixture.events, fixture.title]) };
+        }
+        if (fixture.failure === 'partial') return { partial: true, ids: [], total: 0 };
+        const cut = ['short-prefix', 'mail-cut'].includes(fixture.failure);
+        if (fixture.failure && !cut && fixture.failure !== 'calendar-cut') {
+          throw Object.assign(new Error('read failed'), { code: fixture.failure });
+        }
+        return { total: fixture.size, ids: Array.from({ length: fixture.size - Number(cut) }, (_, i) => fixture.mail + i) };
+      },
       getStatus: async () => ({ connected: true, readiness: 'ready' }),
       execute: async (action: string, args: { limit: number }) => {
         if (action === 'sync_before_read') throw new Error('refresh requires a mail tool call');
@@ -295,8 +307,27 @@ describe('cadence input checkpoints through wakeRole', () => {
     expect(mockSessionManager.createSession).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[1601, 1], [1, 101]])('never certifies a truncated prefix of %i messages and %i events', async (size, events) => {
+  it.each([[1600, 1], [1, 100], [4096, 501]])('resumes quiet checks after changing %i messages and %i events', async (size, events) => {
     Object.assign(fixture, { size, events });
+    expect((await run()).sessionId).toBe('check');
+    if (size > 1) fixture.size++;
+    else fixture.events++;
+    expect((await run()).sessionId).toBe('check');
+    mockOrchestrator.sendMessage.mockClear();
+    mockSessionManager.createSession.mockClear();
+    const quiet = await run();
+    expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+    expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+    expect(quiet.skipReason).toBe('no_delta');
+    if (size > 1) fixture.size++;
+    else fixture.title = 'Sign-off moved again';
+    expect((await run()).sessionId).toBe('check');
+    expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSessionManager.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[1601, 1], [1, 101]])('never certifies a truncated prefix of %i messages and %i events', async (size, events) => {
+    Object.assign(fixture, { size, events, failure: size > 1 ? 'mail-cut' : 'calendar-cut' });
     expect((await run()).sessionId).toBe('check');
     expect((await run()).sessionId).toBe('check');
     expect(mockSessionManager.createSession).toHaveBeenCalledTimes(2);

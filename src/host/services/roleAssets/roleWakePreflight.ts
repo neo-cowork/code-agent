@@ -13,7 +13,6 @@ import { lastWakeDateFromHistory, resolveWakeExternalDelta } from './roleWakeFin
 import { inspectWakeSources } from './roleFirstWake';
 
 const logger = createLogger('RoleWakePreflight');
-const limit = policy.WAKE_SOURCE_LIMIT;
 
 interface Inputs {
   roleId: string;
@@ -76,34 +75,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-// Neither native list exposes a total. Reserve one extra row at the
-// coverage boundary: exactly capacity rows are complete, a sentinel row
-// means the read cannot certify the whole source. Never hash a prefix.
-function coveredRows(result: unknown, capacity: number) {
-  if (!isRecord(result) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return;
-  const rows = result.data;
-  if (Array.isArray(rows) && rows.length <= capacity && rows.every(isRecord)) return rows;
-}
-
-// Native Mail exposes a prefix, not an offset. Grow a full prefix until a
-// short response proves coverage. A capped or inconsistent prefix is unknown.
-async function inboxKeys(account: string, signal: AbortSignal, list: (size: number) => Promise<unknown>) {
-  let previous: string[] = [];
-  for (let probe = 0; probe < policy.WAKE_MAIL_MAX_PROBES && !signal.aborted; probe++) {
-    const size = limit * 2 ** probe;
-    const last = probe === policy.WAKE_MAIL_MAX_PROBES - 1;
-    const rows = coveredRows(await list(last ? size + 1 : size), size);
-    if (!rows) return;
-    const keys: string[] = [];
-    for (const row of rows) {
-      if (typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id <= 0
-        || (row.account != null && row.account !== account) || (row.mailbox != null && row.mailbox !== 'INBOX')) return;
-      keys.push(digest(mailEventKey(account, 'INBOX', row.id)));
-    }
-    if (new Set(keys).size !== keys.length || previous.some((key, i) => keys[i] !== key)) return;
-    if (last || keys.length < size) return keys;
-    previous = keys;
-  }
+function incomplete(result: unknown) {
+  return !isRecord(result) || 'partial' in result || 'truncated' in result || 'hasMore' in result;
 }
 
 async function observe(roleId: string, id: string, tools: string[], signal: AbortSignal): Promise<Observation> {
@@ -128,25 +101,27 @@ async function observe(roleId: string, id: string, tools: string[], signal: Abor
     )) return unknown;
     // Like the cron poller, read the local list. Only the approved mail tool
     // owns account refresh; the preflight must never initiate it.
-    if ('partial' in binding || 'truncated' in binding || 'hasMore' in binding) return unknown;
+    if (incomplete(binding) || !connector.readWakeSnapshot || signal.aborted) return unknown;
     if (mail) {
       const accounts = binding.data.map((item: { name: string }) => String(item.name)).sort();
       if (new Set(accounts).size !== accounts.length) return unknown;
       const seenKeys: string[] = [];
       for (const account of accounts) {
-        const keys = await inboxKeys(account, signal, size => connector.execute('list_messages', {
-          account, mailbox: 'INBOX', limit: size, scan_limit: size,
-        }));
-        if (!keys) return unknown;
-        seenKeys.push(...keys);
+        if (signal.aborted) return unknown;
+        const snapshot = await connector.readWakeSnapshot(account);
+        if (incomplete(snapshot) || !('ids' in snapshot) || !Array.isArray(snapshot.ids)) return unknown;
+        const { ids, total } = snapshot;
+        if (ids.length !== total || new Set(ids).size !== total) return unknown;
+        for (const messageId of ids) {
+          if (!Number.isSafeInteger(messageId) || messageId <= 0) return unknown;
+          seenKeys.push(digest(mailEventKey(account, 'INBOX', messageId)));
+        }
       }
       return { kind: 'read', stamp: digest([id, accounts, 'INBOX']), seenKeys, accounts };
     }
-    // The connector accepts up to 200, including our lookahead row.
-    const rows = coveredRows(await connector.execute('list_events', { limit: limit + 1 }), limit);
-    if (!rows) return unknown;
-    if (rows.some(row => typeof row.uid !== 'string' || !row.uid || !Number.isFinite(row.startAtMs) || !Number.isFinite(row.endAtMs))) return unknown;
-    return { kind: 'read', stamp: digest([id, binding.data, rows.map(digest).sort()]) };
+    const snapshot = await connector.readWakeSnapshot();
+    if (incomplete(snapshot) || !('stamp' in snapshot) || typeof snapshot.stamp !== 'string' || !snapshot.stamp) return unknown;
+    return { kind: 'read', stamp: digest([id, binding.data, snapshot.stamp]) };
   } catch (error) {
     const code = (error as { code?: string })?.code;
     if (code === 'not_authorized' || isAppleEventsDenied(error)) return { kind: 'lost' };
