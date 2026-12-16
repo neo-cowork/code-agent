@@ -103,10 +103,11 @@ describe('guardFabricGate 内置不可覆盖 deny', () => {
     expect(gate('Bash', { command }, 'execute').deny?.trace?.steps[0]).toMatchObject({ rule: 'block-rm-rf-root' });
   });
 
-  it('Bash rm file.txt、rm -rf ./build 与 rm -rf /tmp/x 不拒', () => {
+  it('Bash rm file.txt、rm -rf ./build、rm -rf /tmp/x 与复合非 rm root 不拒', () => {
     expect(gate('Bash', { command: 'rm file.txt' }, 'execute').deny).toBeUndefined();
     expect(gate('Bash', { command: 'rm -rf ./build' }, 'execute').deny).toBeUndefined();
     expect(gate('Bash', { command: 'rm -rf /tmp/x' }, 'execute').deny).toBeUndefined();
+    expect(gate('Bash', { command: 'rm -rf ./build && df -h /' }, 'execute').deny).toBeUndefined();
   });
 
   it('工作区路径与只读 /usr 不误拒', () => {

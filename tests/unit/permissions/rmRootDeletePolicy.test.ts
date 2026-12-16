@@ -60,6 +60,27 @@ describe('block-rm-rf-root rm flag spellings', () => {
     expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
   });
 
+  it.each([
+    'echo ok; rm -r --force /',
+    'cd /tmp && sudo rm -rf /',
+  ])('compound command with rm root target %s stays denied', (command) => {
+    const request = bashRequest(command);
+
+    expect(engine.evaluate(request).action).toBe('deny');
+    expect(engine.evaluate(request).matchedRule?.id).toBe('block-rm-rf-root');
+    expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
+  });
+
+  it.each([
+    'rm -rf ./build && df -h /',
+    'echo rm -rf; rm -v /',
+  ])('compound command without an rm root target %s is not hard-denied', (command) => {
+    const request = bashRequest(command);
+
+    expect(engine.matchHardDenyRule(request)).toBeNull();
+    expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
+  });
+
   it('rm -rf /tmp/x is not hard-denied by the root rule', () => {
     const request = bashRequest('rm -rf /tmp/x');
 

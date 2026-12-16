@@ -19,6 +19,8 @@ import type { NlRuleBehavior } from '../../shared/permissionRuleTranslate';
 import type { NlPermissionRuleEntry } from '../../shared/contract/settings';
 import { recordPolicyMutation, type PolicyMutationSource } from './policyMutationSource';
 import { normalizeToolName } from '../tools/toolNames';
+import { quote } from 'shell-quote';
+import { parseShellCommand } from '../security/commandParse';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 const logger = createLogger('PolicyEngine');
@@ -29,6 +31,18 @@ function hasBareRmRootEnding(command: string): boolean {
   const beforeRoot = trimmedEnd.slice(0, -1);
   const beforeWhitespace = beforeRoot.trimEnd();
   return beforeWhitespace.length !== beforeRoot.length && beforeWhitespace.endsWith('rm');
+}
+
+function hasRmRootTarget(command: string): boolean {
+  const parsed = parseShellCommand(command);
+  const matched = parsed.executions.some((execution) => {
+    if (execution.args.at(-1) !== '/') return false;
+    const invocation = quote([execution.program, ...execution.args]);
+    return hasRmRecursiveOrForce(invocation) || hasBareRmRootEnding(invocation);
+  });
+  if (matched) return true;
+  if (!parsed.parsingFailed) return false;
+  return hasRmRecursiveOrForce(command) || hasBareRmRootEnding(command);
 }
 
 // ----------------------------------------------------------------------------
@@ -201,7 +215,7 @@ const BUILT_IN_RULES: PolicyRule[] = [
       commandPattern: /\s\/\s*$/,
       custom: (request) => {
         if (!request.command) return false;
-        return hasRmRecursiveOrForce(request.command) || hasBareRmRootEnding(request.command);
+        return hasRmRootTarget(request.command);
       },
     },
     action: 'deny',
