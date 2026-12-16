@@ -35,6 +35,15 @@ the text to speech in the private run directory. No resets are performed.
   lite at the same rates. The default judge uses Ark. `--neo-url` is a base URL.
   Only use trusted endpoints. Never supply credentials in flags.
 
+Pass `--offline` for zero-cost runs against local stand-in servers (for example
+with `--cap-cny 0`). Offline mode requires every endpoint that the selected
+cells can dial (`--qwen-url`, `--seed-url`, `--neo-url`, `--ark-url` and
+`--judge-url`), plus any other endpoint flag passed, to be given explicitly with
+a loopback hostname (`127.0.0.0/8`, `[::1]` or `localhost`), or it stops before
+opening the ledger with `offline endpoint not loopback`. `--init-ledger --offline`
+writes `{"version":1,"offline":true}` and records `0` CNY on reserve and call
+rows while keeping usage fields; offline and paid ledgers cannot share `--out`.
+
 Use the same `--out` directory for the whole budget (default
 `~/work/out/live-screen-spike`). The cap covers the ledger in that directory.
 Repeat the command to resume. Completed attempts including failures count
