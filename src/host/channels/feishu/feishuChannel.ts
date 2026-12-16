@@ -925,12 +925,14 @@ export class FeishuChannel extends BaseChannelPlugin {
         } satisfies InboundPairingRequest);
         return;
       }
+      const inboundThreadId = msg.root_id?.trim() || msg.thread_id?.trim() || undefined;
       if (ingress.action === 'deny') {
         this.auditIngress(ingress, msg.chat_id, senderId, mentionReason);
         if (ingress.replyUnauthorized) {
           await this.sendMessage({
             chatId: msg.chat_id,
             replyToMessageId: msg.message_id,
+            threadId: msg.chat_type === 'p2p' ? undefined : inboundThreadId,
             content: inboundAccessText(this.feishuConfig?.inboundLocale, 'unauthorized'),
           });
         }
@@ -985,7 +987,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         context: {
           chatId: msg.chat_id,
           chatType: msg.chat_type,
-          threadId: msg.root_id ?? msg.thread_id,
+          threadId: inboundThreadId,
           replyToMessageId: msg.parent_id,
         },
         content,

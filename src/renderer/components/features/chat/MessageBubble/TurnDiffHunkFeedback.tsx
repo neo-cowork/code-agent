@@ -24,7 +24,7 @@ type Props = {
 };
 
 export const TurnDiffHunkFeedback: React.FC<Props> = ({ filePath, oldText, newText }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sendPrompt = useMessageActionStore((s) => s.sendPrompt);
   const hunks = useMemo(() => buildTurnDiffHunks(oldText, newText), [oldText, newText]);
   const [activeHunk, setActiveHunk] = useState<TurnDiffHunk | null>(null);
@@ -46,6 +46,7 @@ export const TurnDiffHunkFeedback: React.FC<Props> = ({ filePath, oldText, newTe
             deletionAnchor: activeHunk.deletionAnchor,
           },
           feedback,
+          language,
         ),
       );
       // 发出即收：反馈是一次性消息，输入行清空并收起，不残留成常驻评论框
@@ -54,7 +55,7 @@ export const TurnDiffHunkFeedback: React.FC<Props> = ({ filePath, oldText, newTe
     } finally {
       setSending(false);
     }
-  }, [activeHunk, filePath, sending, sendPrompt, text]);
+  }, [activeHunk, filePath, sending, sendPrompt, text, language]);
 
   const linesLabel = (hunk: TurnDiffHunk): string => {
     // 纯删除块的行号不是「被改的行」：中部删除显示插入点，文件尾删除显示末尾，
