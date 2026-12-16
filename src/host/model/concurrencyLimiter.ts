@@ -12,17 +12,22 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('ConcurrencyLimiter');
 
+export type ConcurrencyLane = 'primary' | 'background';
+
 export class ConcurrencyLimiter {
   private queue: Array<{
+    lane: ConcurrencyLane;
     resolve: () => void;
     reject: (error: Error) => void;
   }> = [];
   private activeRequests = 0;
+  private activeBackgroundRequests = 0;
   private maxConcurrent: number;
   private initialMaxConcurrent: number;
   private minInterval: number;
   private lastRequestTime = 0;
   private lastRateLimitTime = 0;
+  private dispatchTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly label: string,
@@ -68,51 +73,107 @@ export class ConcurrencyLimiter {
     this.tryNext();
   }
 
-  async acquire(signal?: AbortSignal): Promise<void> {
+  async acquire(signal?: AbortSignal, lane: ConcurrencyLane = 'primary'): Promise<void> {
     if (signal?.aborted) {
       throw new Error('Request was cancelled');
     }
 
-    noteFirstModelRequestPhase('provider_queue');
+    if (lane === 'primary') {
+      noteFirstModelRequestPhase('provider_queue');
+    }
     return new Promise<void>((resolve, reject) => {
+      let onAbort: (() => void) | undefined;
+      const wrappedResolve = () => {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      };
       if (signal) {
-        signal.addEventListener('abort', () => {
-          const idx = this.queue.findIndex(item => item.resolve === resolve);
+        onAbort = () => {
+          const idx = this.queue.findIndex(item => item.resolve === wrappedResolve);
           if (idx >= 0) {
             this.queue.splice(idx, 1);
+            if (this.queue.length === 0 && this.dispatchTimer !== null) {
+              clearTimeout(this.dispatchTimer);
+              this.dispatchTimer = null;
+            }
             reject(new Error('Request was cancelled while waiting'));
           }
-        }, { once: true });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      this.queue.push({ resolve, reject });
+      this.queue.push({ lane, resolve: wrappedResolve, reject });
       this.tryNext();
-    }).then(() => { noteFirstModelRequestPhase('provider_dispatch', 'provider_queue'); });
+    }).then(() => {
+      if (lane === 'primary') {
+        noteFirstModelRequestPhase('provider_dispatch', 'provider_queue');
+      }
+    });
   }
 
-  release(): void {
+  release(lane: ConcurrencyLane = 'primary'): void {
     this.activeRequests = Math.max(0, this.activeRequests - 1);
+    if (lane === 'background') {
+      this.activeBackgroundRequests = Math.max(0, this.activeBackgroundRequests - 1);
+    }
     this.tryNext();
   }
 
-  private tryNext(): void {
+  private canDispatchLane(lane: ConcurrencyLane): boolean {
+    if (this.activeRequests >= this.maxConcurrent) return false;
+    if (lane === 'primary' || this.maxConcurrent <= 1) return true;
+    const backgroundCap = Math.max(1, Math.floor(this.maxConcurrent / 2));
+    return this.activeBackgroundRequests < backgroundCap;
+  }
+
+  private findNextDispatchableIndex(): number {
     if (this.activeRequests >= this.maxConcurrent || this.queue.length === 0) {
-      return;
+      return -1;
     }
-
-    const now = Date.now();
-    const timeSinceLastRequest = now - this.lastRequestTime;
-
-    if (timeSinceLastRequest < this.minInterval) {
-      setTimeout(() => this.tryNext(), this.minInterval - timeSinceLastRequest);
-      return;
+    const primaryIdx = this.queue.findIndex(item => item.lane === 'primary');
+    if (primaryIdx >= 0) {
+      return primaryIdx;
     }
+    if (!this.canDispatchLane('background')) {
+      return -1;
+    }
+    return this.queue.findIndex(item => item.lane === 'background');
+  }
 
-    const next = this.queue.shift();
-    if (next) {
+  private tryNext(): void {
+    while (true) {
+      const nextIdx = this.findNextDispatchableIndex();
+      if (nextIdx < 0) {
+        return;
+      }
+
+      const now = Date.now();
+      const timeSinceLastRequest = now - this.lastRequestTime;
+
+      if (timeSinceLastRequest < this.minInterval) {
+        if (this.dispatchTimer === null) {
+          this.dispatchTimer = setTimeout(() => {
+            this.dispatchTimer = null;
+            this.tryNext();
+          }, this.minInterval - timeSinceLastRequest);
+        }
+        return;
+      }
+
+      const [next] = this.queue.splice(nextIdx, 1);
+      if (!next) {
+        return;
+      }
       this.activeRequests++;
-      this.lastRequestTime = Date.now();
-      logger.debug(`[${this.label} 限流] 请求开始, 当前并发: ${this.activeRequests}/${this.maxConcurrent}, 队列: ${this.queue.length}`);
+      if (next.lane === 'background') {
+        this.activeBackgroundRequests++;
+      }
+      this.lastRequestTime = now;
+      logger.debug(
+        `[${this.label} 限流] 请求开始 (${next.lane}), 当前并发: ${this.activeRequests}/${this.maxConcurrent}, 后台: ${this.activeBackgroundRequests}, 队列: ${this.queue.length}`,
+      );
       next.resolve();
     }
   }

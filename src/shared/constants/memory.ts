@@ -195,6 +195,8 @@ export const ROLE_ASSETS = {
   PROJECTS_DIR: 'projects',
   /** 角色/项目记忆正文子目录名 */
   MEMORIES_SUBDIR: 'memories',
+  /** 角色/项目记忆冲突待确认候选子目录名（同域、不在注入索引与主动召回内） */
+  CANDIDATES_SUBDIR: 'candidates',
   /** 记忆索引文件名（注入用，格式与全局 Light Memory INDEX.md 一致） */
   INDEX_FILENAME: 'MEMORY.md',
   /** 工作履历文件名（产物清单，设计 §4.3） */

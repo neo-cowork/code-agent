@@ -3,7 +3,7 @@
 // Enters through the production OrchestratorPermissionIsland.requestPermission + ConfirmationGate.buildPreview.
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import type { AgentEvent, PermissionRequest } from '../../../src/shared/contract';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
 import { en } from '../../../src/renderer/i18n/en';
@@ -258,7 +258,6 @@ describe('Built-in in-process connector approval card chain', () => {
   it.each([
     {
       language: 'zh' as const,
-      expandButton: zh.decisionCard.permission.moreOptionsDetails,
       connectorLabel: '连接器',
       connectorValue: 'memory-kv（本机）',
       actionLabel: '操作',
@@ -268,7 +267,6 @@ describe('Built-in in-process connector approval card chain', () => {
     },
     {
       language: 'en' as const,
-      expandButton: en.decisionCard.permission.moreOptionsDetails,
       connectorLabel: 'Connector',
       connectorValue: 'memory-kv (on this computer)',
       actionLabel: 'Action',
@@ -276,9 +274,8 @@ describe('Built-in in-process connector approval card chain', () => {
       keyLabel: 'Key',
       genericLabel: 'Details',
     },
-  ])('⑤ expanded details for kv_get show Connector, Action (Read), and Key rows without generic Details label ($language)', ({
+  ])('⑤ the kv_get card shows Connector, Action (Read), and Key rows without generic Details label ($language)', ({
     language,
-    expandButton,
     connectorLabel,
     connectorValue,
     actionLabel,
@@ -295,7 +292,6 @@ describe('Built-in in-process connector approval card chain', () => {
     );
 
     render(<PermissionCard requestOverride={payload} sessionIdOverride="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(expandButton) }));
 
     const card = screen.getByTestId('permission-card');
     expect(screen.getByText(connectorLabel)).toBeTruthy();

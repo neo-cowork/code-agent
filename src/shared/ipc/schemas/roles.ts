@@ -31,6 +31,7 @@ const RolesDomainRequestSchema = z.object({
     'restoreDeletedRole',
     'restoreFactory',
     'revealMemoryFolder',
+    'reviewMemoryCandidate',
     'rolePackInstall',
     'rolePackList',
     'rolePackRetryMissingSkills',

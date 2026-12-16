@@ -139,6 +139,8 @@ interface IPCResponse<T = unknown> {
 | `getMessages` | `{ sessionId: string }` | `Message[]` | 获取消息 |
 | `rewindConversation` | `{ sessionId: string; anchorUserMessageId: string; idempotencyKey: string }` | `RewindConversationResult` | 锚点保持 active，仅软隐藏其后的消息；兼容 draft 字段返回空内容；不修改工作区文件 |
 | `restoreConversationRewind` | `{ sessionId: string; rewindId: string }` | `RestoreConversationRewindResult` | 按 LIFO 显式恢复同一次 Rewind 的消息/UI 可见性；不修改工作区文件 |
+| `listLostFiles` | `{ sessionId: string }` | `LostFileRecord[]` | 列出免问命令删掉或改掉的原有文件（`lostFileService.ts`，旧版本留 7 天） |
+| `restoreLostFiles` | `{ sessionId: string; recordId: string }` | `RestoreLostFilesResult` | 把旧版本放回原处；原处现有的那份对调进记录，再调一次换回 |
 | `restoreWorkspaceFilesAtCheckpoint` | `{ sessionId: string; checkpointMessageId: string }` | `RestoreWorkspaceFilesAtCheckpointResult` | 独立恢复文件 checkpoint；失败时不改变消息可见性 |
 | `rewindToPrompt` | `{ sessionId: string; userMessageId: string }` | `PromptRewindResult` | 旧客户端兼容别名，内部投影到 `rewindConversation`，仍不恢复文件 |
 | `export` | `{ sessionId: string }` | `SessionExport` | 导出会话 |
