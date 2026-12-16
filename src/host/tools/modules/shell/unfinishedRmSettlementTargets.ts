@@ -57,6 +57,11 @@ function resolveLiteralPath(rawArg: string, cwd: string | undefined): string | u
   return path.resolve(cwd, expanded);
 }
 
+function resolveDirectoryPath(rawArg: string, cwd: string | undefined): string | undefined {
+  if (rawArg === '.' || rawArg === '..') return cwd ? path.resolve(cwd, rawArg) : undefined;
+  return resolveLiteralPath(rawArg, cwd);
+}
+
 function parseSafeBindings(assignments: readonly string[] | undefined): Map<string, string> {
   const bindings = new Map<string, string>();
   if (!assignments?.length) return bindings;
@@ -124,7 +129,7 @@ function statKind(filePath: string): 'file' | 'dir' | 'symlink' | null {
 }
 
 function findMatchingLiteralDescendants(
-  roots: readonly string[],
+  roots: readonly { path: string; isDot: boolean }[],
   namePattern: string,
   minDepth: number,
   maxDepth: number | undefined,
@@ -134,16 +139,16 @@ function findMatchingLiteralDescendants(
   let visited = 0;
 
   for (const root of roots) {
-    const rootKind = statKind(root);
+    const rootKind = statKind(root.path);
     if (!rootKind) continue;
-    if (minDepth === 0 && (maxDepth === undefined || maxDepth >= 0)
-      && path.basename(root) === namePattern && matchesFindType(rootKind, typeFilter)) {
-      matches.push(root);
+    if (!root.isDot && minDepth === 0 && (maxDepth === undefined || maxDepth >= 0)
+      && path.basename(root.path) === namePattern && matchesFindType(rootKind, typeFilter)) {
+      matches.push(root.path);
       if (matches.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) return matches;
     }
     if (rootKind !== 'dir' || (maxDepth !== undefined && maxDepth <= 0)) continue;
 
-    const stack: Array<{ dirPath: string; depth: number }> = [{ dirPath: root, depth: 0 }];
+    const stack: Array<{ dirPath: string; depth: number }> = [{ dirPath: root.path, depth: 0 }];
     while (stack.length > 0 && visited < MAX_FIND_WALK_ENTRIES && matches.length < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
       const current = stack.pop();
       if (!current) break;
@@ -239,19 +244,29 @@ function extractFindDeleteTargets(
   if (hasOtherFilter) return { targets: [], directoryOnly: false };
 
   const resolvedRoots = startingPaths
-    .map((entry) => resolveLiteralPath(entry, cwd))
-    .filter((entry): entry is string => Boolean(entry));
+    .map((entry) => {
+      const isDot = entry === '.' || entry === './';
+      const resolved = entry === '.' ? (cwd ? path.resolve(cwd) : undefined) : resolveLiteralPath(entry, cwd);
+      return resolved ? { path: resolved, isDot } : undefined;
+    })
+    .filter((entry): entry is { path: string; isDot: boolean } => Boolean(entry));
   if (resolvedRoots.length === 0) return { targets: [], directoryOnly: false };
 
   if (!namePattern && !typeFilter && minDepth === 0 && (maxDepth === undefined || maxDepth === 0)) {
-    return { targets: resolvedRoots, directoryOnly: false };
+    return {
+      targets: resolvedRoots.filter((entry) => !entry.isDot).map((entry) => entry.path),
+      directoryOnly: false,
+    };
   }
   if (!namePattern && typeFilter === 'f' && minDepth === 0 && (maxDepth === undefined || maxDepth === 0)) {
     return {
-      targets: resolvedRoots.filter((entry) => {
-        const kind = statKind(entry);
-        return kind === 'file' || kind === 'symlink';
-      }),
+      targets: resolvedRoots
+        .filter((entry) => !entry.isDot)
+        .map((entry) => entry.path)
+        .filter((entry) => {
+          const kind = statKind(entry);
+          return kind === 'file' || kind === 'symlink';
+        }),
       directoryOnly: false,
     };
   }
@@ -389,7 +404,7 @@ function extractTargetsFromExecution(
     while (index < args.length && args[index].startsWith('-')) {
       const arg = args[index];
       if (arg === '-C' && index + 1 < args.length) {
-        const nextCwd = resolveLiteralPath(args[index + 1], gitCwd);
+        const nextCwd = resolveDirectoryPath(args[index + 1], gitCwd);
         gitCwd = nextCwd;
         index += 2;
         continue;
@@ -495,7 +510,7 @@ function extractDeleteCommandTargets(
         : ';';
       if (segmentTerminator === ';' || segmentTerminator === '&&' || segmentTerminator === '\n') {
         const nextDir = normalized.args.find((arg) => !arg.startsWith('-'));
-        effectiveCwd = nextDir ? resolveLiteralPath(nextDir, effectiveCwd) : undefined;
+        effectiveCwd = nextDir ? resolveDirectoryPath(nextDir, effectiveCwd) : undefined;
       }
       continue;
     }
