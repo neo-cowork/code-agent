@@ -411,14 +411,14 @@ describe('二刀：含付费生成', () => {
     }
   });
 
-  it('ADR-027 自主分支不追加看图核验引导', async () => {
+  it.each([false, true])('ADR-027 自主出图先核验并保留预算指引 exhausted=%s', async (exhausted) => {
     getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
     hasInteractiveRendererMock.mockReturnValue(true);
     const p = executeProposeCanvasOps(
       { ops: [{ kind: 'generateImage', prompt: 'a' }] },
       makeCtx(),
     );
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(() => expect(notifyNeedsInputMock).toHaveBeenCalled());
     const reqId = sendMock.mock.calls[0][1].requestId as string;
     await captured.responseCb!(null, {
       requestId: reqId,
@@ -427,13 +427,26 @@ describe('二刀：含付费生成', () => {
       skippedCount: 0,
       costCny: 0.14,
       generatedImages: [{ path: '/tmp/ws/design/run-1/assets/gen-auto.png', costCny: 0.14 }],
-      autonomy: { remainingVariants: 1, remainingCny: 0.36, exhausted: false },
+      autonomy: { remainingVariants: exhausted ? 0 : 1, remainingCny: 0.36, exhausted },
     });
     const r = await p;
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.output).toContain('自动应用');
-      expect(r.output).not.toContain('image_analyze');
+      expect(r.output).toContain('/tmp/ws/design/run-1/assets/gen-auto.png（重生成约 ¥0.14）');
+      expect(r.output).toContain('回复用户前必须先看图核验');
+      expect(r.output).toContain('每张图片各调用一次 image_analyze');
+      expect(r.output).toContain('把用户的具体要求写入 prompt 逐项核对');
+      expect(r.output).toContain('按上面对应金额告知再重生成一张大约花费多少');
+      expect(r.output).toContain('不要自动再次提议或重新生成这张未达标的图片');
+      expect(r.output).toContain('若无法看图（无 image_analyze/ToolSearch 或调用失败）');
+      expect(r.output).toContain('只说明图片已生成并放到画布上，请用户在画布上查看确认，不要描述画面内容');
+      if (exhausted) {
+        expect(r.output).toContain('自主信封已耗尽（剩 0 个变体 / ¥0.36）。停止生成');
+        expect(r.output).not.toContain('可继续提议');
+      } else {
+        expect(r.output).toContain('自主信封剩余 1 个变体 / ¥0.36。可继续提议下一个**明显不同方向**的变体');
+      }
     }
   });
 });
