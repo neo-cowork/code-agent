@@ -190,8 +190,6 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     browserTakeoverWaiting: !sessionTurnActive && browserTakeoverWaiting,
     language,
   });
-  const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
   const queueEntry = useCloudQueueStore(state => state.entries.get(session.id));
   const showQueue = queueEntry && !isRunning && status.kind !== 'approval';
@@ -208,7 +206,12 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     ? waitingAppName
       ? s.waitingPermissionApp.replace('{app}', () => waitingAppName)
       : s.waitingPermission
+    : waitingDetail?.kind === 'question' ? s.waitingQuestion
+    : waitingDetail?.kind === 'background' ? s.waitingBackground
     : s.waitingInput;
+  const shortReason = !takeover && waitingDetail && waitingDetail.kind !== 'other'
+    ? s.waitingShort[waitingDetail.kind] : undefined;
+  const localizedStatusLabel = status.kind === 'error' ? t.common.error : status.label;
   const importSourceLabel = session.origin?.kind === 'import'
     ? session.engine?.kind === 'claude_code'
       ? s.importedFromClaudeCode
@@ -234,7 +237,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     const waiting = status.kind === 'approval';
     const label = s.earlierRun
       .replace('{time}', formatLocalDateTime(session.createdAt, language))
-      .replace('{status}', () => waiting ? waitingText : t.sidebarFilters.running)
+      .replace('{status}', () => waiting ? shortReason ?? waitingText : t.sidebarFilters.running)
       .replace('{title}', () => displayTitle);
     return (
       <IconButton
@@ -421,7 +424,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
               ) : isRunning ? (
                 <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
               ) : attentionDotClass ? (
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} title={shortReason} aria-label={localizedStatusLabel} />
               ) : isUnread && !multiSelectMode ? (
                 <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
               ) : forkParentSessionId && !multiSelectMode ? (
