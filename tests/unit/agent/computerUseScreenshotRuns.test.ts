@@ -326,11 +326,13 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
 
   it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
+    'pending zh context', 'background pending zh context', 'unsure en context', 'background unsure en context',
+    'unknown zh context', 'background unknown en context', 'pending en context', 'unsure zh context',
     'suffix context', 'qualified context', 'full zh context', 'full en context', 'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
-    const language = scenario === 'background en' ? 'en' : 'zh';
+    const language = scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
     const settings = config.getSettings();
     settings.ui.language = language;
     vi.spyOn(getConfigService(), 'getSettings').mockReturnValue(settings);
@@ -343,11 +345,19 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     call('write', 'click', ['unknown', 'result target'].includes(scenario) ? { pid: 101 } : target);
     const titleOnly = scenario.endsWith('title only');
     const seen = scenario.endsWith('wrong receipt') || ['result target', 'already observed', 'missing declaration', 'wrong quote'].includes(scenario);
-    const chineseTitle = scenario === 'full zh context' || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
+    const chineseTitle = scenario.endsWith(' zh context') || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
     const qualified = scenario.endsWith('context');
-    const confirm = scenario === 'full zh context' ? '无法确认标题已居中'
-      : scenario === 'full en context' ? 'Cannot confirm Weekly progress is centered'
-      : chineseTitle ? '标题已居中' : 'Weekly progress is centered';
+    const statements: Record<string, string> = {
+      'full zh context': '无法确认标题已居中',
+      'full en context': 'Cannot confirm Weekly progress is centered',
+      'pending zh context': '标题是否已居中仍待确认',
+      'unsure en context': 'Unsure whether the title is centered',
+      'unknown zh context': '标题的对齐状态未知',
+      'unknown en context': 'Title alignment unknown',
+      'pending en context': 'Title alignment pending verification',
+      'unsure zh context': '不清楚标题是否居中',
+    };
+    const confirm = statements[scenario.replace(/^background /, '')] ?? (chineseTitle ? '标题已居中' : 'Weekly progress is centered');
     const answer = confirm + (chineseTitle ? '。' : '.') + '\n<!--neo-look:after|' + confirm + '-->';
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
@@ -468,9 +478,13 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       for (const transcript of [live, messages]) {
         const replies = transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length);
         expect(replies.at(-1)).toMatchObject({
-          content: 'Neo 未能在原窗口中确认操作结果。',
+          content: language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。',
           metadata: { desktopVerification: 'unverified' },
         });
+        expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();
+        expect(replies.map(m => m.content).join('')).not.toContain(confirm);
+        if (bg) expect(transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult)
+          .toMatchObject({ status: 'completed', desktopVerification: 'unverified', summary: replies.at(-1)?.content });
         expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|标题已居中|Weekly progress is centered/);
       }
     }
