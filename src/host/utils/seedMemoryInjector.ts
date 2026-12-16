@@ -243,6 +243,8 @@ export async function buildPackedManualPreferences(options: {
   projectPath?: string;
   sessionId?: string;
   excludeEntryIds?: string[];
+  /** 读取失败时抛错，而不是当成没有。 */
+  throwOnError?: boolean;
 }): Promise<{ block: string; packed: MemoryPackResult } | null> {
   try {
     const db = getDatabase();
@@ -265,6 +267,7 @@ export async function buildPackedManualPreferences(options: {
     logger.info(`[SeedMemory] Injecting ${packed.items.length} user-stated preferences (~${estimateTokens(block)} tokens)`);
     return { block, packed };
   } catch (error) {
+    if (options.throwOnError) throw error;
     logger.warn('[SeedMemory] Failed to build manual preference block, skipping', { error: String(error) });
     return null;
   }
@@ -274,6 +277,8 @@ export async function buildPackedUserDirectives(options: {
   projectPath?: string;
   sessionId?: string;
   excludeEntryIds?: string[];
+  /** 读取失败时抛错，而不是当成没有。 */
+  throwOnError?: boolean;
 }): Promise<{ block: string; packed: MemoryPackResult } | null> {
   try {
     const db = getDatabase();
@@ -293,6 +298,7 @@ export async function buildPackedUserDirectives(options: {
     logger.info(`[SeedMemory] Injecting ${packed.items.length} user directives (~${estimateTokens(block)} tokens)`);
     return { block, packed };
   } catch (error) {
+    if (options.throwOnError) throw error;
     logger.warn('[SeedMemory] Failed to build user directives block, skipping', { error: String(error) });
     return null;
   }
