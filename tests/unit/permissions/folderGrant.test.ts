@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sandbox = vi.hoisted(() => ({ available: true }));
 const policy = vi.hoisted(() => ({ prompt: false, fileRule: false }));
@@ -61,8 +61,13 @@ const bash = (command: string, extra: Record<string, unknown> = {}, cwd?: string
   executor(cwd).execute('Bash', { command, ...extra }, { sessionId: 'folder-grant' });
 const save = (file: string) => executor().execute('Write', { file_path: file, content: 'x' }, { sessionId: 'folder-grant' });
 
-beforeEach(() => {
+beforeAll(() => {
+  // 工具按 platform 注册，提醒事项这类只在 macOS 上有；CI 是 Linux
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   getProtocolRegistry();
+  platform.mockRestore();
+});
+beforeEach(() => {
   sandbox.available = true;
   policy.prompt = false;
   policy.fileRule = false;
