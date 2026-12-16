@@ -224,7 +224,7 @@ describe('ProjectTrustConfirmCard 确认并重发', () => {
     useSessionStore.setState({ currentSessionId: null, messages: [] });
   });
 
-  it('确认失败显示通用失败句，不透传内部码', async () => {
+  it('确认无响应时提示检查网络并保留重发，不透传内部码', async () => {
     const { fireEvent } = await import('@testing-library/react');
     unsafeInvokeMock.mockResolvedValue(undefined); // 端点拒绝/坍缩 → 未确认
 
@@ -233,7 +233,9 @@ describe('ProjectTrustConfirmCard 确认并重发', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认并重发' }));
 
     await vi.waitFor(() => {
-      expect(screen.getByText('Neo 暂时没能完成这次请求，请稍后再试。')).toBeTruthy();
+      expect(screen.getByText('没能连上 Neo 确认这个文件夹，请检查网络后再点一次。')).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认并重发' }).disabled).toBe(false);
+      expect(screen.queryByText('Neo 暂时没能完成这次请求，请稍后再试。')).toBeNull();
     });
     expect(document.body.textContent).not.toContain('PROJECT_SOURCE_TRUST');
     expect(document.body.textContent).not.toContain('confirm unavailable');

@@ -122,7 +122,8 @@ export async function execute(ctx: Context, mode: Executor, goal: Command, captu
         mutation = parseAction(answer, state);
         history.push(answer);
       }
-      const commandReadyAt = Date.now();
+      // Only the first action comes from the ear. Later GUI actions use fresh observations.
+      const commandReadyAt = index === 0 ? ready : Date.now();
       const execStartAt = Date.now();
       try { await device.act(state.stateId, mutation); }
       finally {
