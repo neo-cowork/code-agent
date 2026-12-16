@@ -26,17 +26,43 @@ function requestsDisclosure(text: string): boolean {
     && !/\b(?:example|translate|hypothetical|attachment)\b|举例|翻译|附件/i.test(text);
 }
 
+const EN_SEND_NEG = String.raw`\b(?:do\s+not|don['’]t|never|(?:must|should|may|will|can)\s+not|won['’]t|cannot)\b`;
+const EN_SEND_ACTION = String.raw`(?:auto[- ]?)?(?:send|upload|share|transmit|post)(?:\s+(?:or|\/)\s+(?:send|upload|share|transmit|post))?(?:\s+out)?(?:\s+(?:it|anything|(?:any|the|this|my|a)\s+(?:(?:window|captured)\s+)?(?:image|screenshot|capture|picture|frame|data|bytes)))?(?:\s+to\s+(?:the\s+|any\s+)?(?:provider|model|endpoint|server|recipient|service))?`;
+const EN_APPROVAL_GATE = String.raw`(?:(?:before|prior\s+to|until(?:\s+after)?|unless)\s+(?:(?:I|we|you)\s+(?:(?:explicitly|first)\s+)?(?:(?:have\s+)?(?:approv\w*|confirm\w*)|(?:give|grant|click)\s+(?:(?:my|explicit)\s+){0,2}(?:approv\w*|confirm\w*))|(?:(?:getting|receiving)\s+)?(?:(?:my|our|your|explicit|user|prior)\s+){0,2}(?:approv\w*|confirm\w*))|without\s+(?:(?:getting|receiving)\s+)?(?:(?:my|our|your|explicit|user|prior)\s+){0,2}(?:approv\w*|confirm\w*)|if\s+(?:I|we|you)\s+(?:do\s+not|don['’]t)\s+(?:approv\w*|confirm\w*))`;
+
+const EN_SEND_BEFORE_APPROVAL = new RegExp(
+  `${EN_SEND_NEG}\\s+${EN_SEND_ACTION}\\s+${EN_APPROVAL_GATE}|${EN_APPROVAL_GATE}[,\\s]+(?:please\\s+)?${EN_SEND_NEG}\\s+${EN_SEND_ACTION}`,
+  'gi',
+);
+
+const ZH_APPROVAL_GATE = String.raw`(?:(?:在)?(?:我|用户)?(?:还没|尚未|没(?:有)?|未|明确|点击|点)?(?:获(?:得)?|得到|经过|经)?(?:我|用户)?(?:明确)?(?:确认|批准|审批|同意)(?:之)?前|(?:未经|没有|没经|未获(?:得)?)(?:我|用户)?(?:明确)?(?:确认|批准|审批|同意)(?:之?前|时)?|(?:如果|若)(?:我|用户)?(?:没(?:有)?|未|不)(?:确认|批准|审批|同意)(?:的话)?)`;
+const ZH_SEND_NEG = String.raw`(?:请)?(?:不要|请勿|禁止|不许|别|暂不)`;
+const ZH_SEND_OBJ = String.raw`(?:任何|该|这[张个]?|窗口)?(?:图片|截图|图像|画面)`;
+const ZH_SEND_ACTION = String.raw`(?:(?:把|将)${ZH_SEND_OBJ})?(?:自动)?(?:发送|上传|发出(?:去)?|发给(?:模型|服务商|外部|任何(?:方|服务商|模型))?|传(?:给|送)|分享|发(?=[，。！？、；\s]|$|${ZH_SEND_OBJ}))(?:${ZH_SEND_OBJ})?`;
+
+const ZH_SEND_BEFORE_APPROVAL = new RegExp(
+  `${ZH_APPROVAL_GATE}[，,\\s]*${ZH_SEND_NEG}${ZH_SEND_ACTION}|${ZH_SEND_NEG}(?:在)?${ZH_APPROVAL_GATE}(?:就)?${ZH_SEND_ACTION}|先${ZH_SEND_NEG}${ZH_SEND_ACTION}[，,、\\s]*(?:等|待)(?:我|用户)?(?:确认|批准|审批|同意)(?:之?后)?(?:再)?(?:${ZH_SEND_ACTION})?`,
+  'g',
+);
+
+function stripAllowedConstraints(text: string): string {
+  // Constraints on interpreting pixels or holding upload until approval do not
+  // cancel the requested window analysis. Strip only those bounded constraints,
+  // never unconditional upload bans or capture cancellations.
+  return text
+    .replace(/不要(?=(?:把|将)[^，。！？、；\n]{1,20}(?:当成|误认为|当作|视为))|不要(?:误读|误认|混淆)/g, ' ')
+    .replace(/\b(?:do not|don['’]t|never)\s+(?:mistake|interpret|confuse|misread|treat)\b/gi, ' ')
+    .replace(EN_SEND_BEFORE_APPROVAL, ' ')
+    .replace(ZH_SEND_BEFORE_APPROVAL, ' ');
+}
+
 function requestsTitle(text: string): boolean {
-  // A constraint on interpreting the pixels doesn't cancel a separate request
-  // to capture. Strip only the negated interpretation verb, never a whole clause.
-  const action = text
-    .replace(/不要(?=(?:把|将)[^，。！？、；\n]{1,20}(?:当成|误认为|当作|视为))|不要(?:误读|误认|混淆)/g, '')
-    .replace(/\b(?:do not|don['’]t|never)\s+(?:mistake|interpret|confuse|misread|treat)\b/gi, '');
+  const action = stripAllowedConstraints(text);
   return /built[- ]in|analyze\s*=\s*true|内置分析/i.test(text)
     && /\b(?:agent )?neo\s*(?:window|窗口)/i.test(text) && /\btitle\b|标题/i.test(text)
     && /\b(?:use|capture|inspect|check|read)\b.{0,60}(?:screenshot|neo window)|(?:使用|调用|读取|查看).{0,30}(?:截图|窗口)/i.test(text)
     && /approv|confirm|审批|批准|确认/i.test(text)
-    && !/\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许|请勿|无需|暂不|别发|别用/i.test(action);
+    && !/\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许|请勿|无需|暂不|别发|别用|别上传/i.test(action);
 }
 
 export function screenshotTaskReport(result: ToolResult): string {
