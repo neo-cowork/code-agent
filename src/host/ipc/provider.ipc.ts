@@ -57,6 +57,8 @@ export interface DiscoverModelsPayload {
   includeAllModels?: boolean;
   liveCatalog?: boolean;
   forceRefresh?: boolean;
+  /** Read-only disk snapshot lookup using the same stamp; never fetches or writes cache. */
+  snapshotOnly?: boolean;
 }
 
 export interface DiscoveredProviderModel {
@@ -81,6 +83,8 @@ export interface DiscoverModelsResult {
   error?: TestConnectionResult['error'];
   source?: 'live' | 'cache' | 'builtin';
   stale?: boolean;
+  /** True when a shorter or empty listing is still inside the host recheck window. */
+  pendingRecheck?: boolean;
 }
 
 export function getModelThinkingCapabilityCatalog(providerId: string): ModelThinkingCapabilityCatalog {

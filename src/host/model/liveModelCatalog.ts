@@ -374,6 +374,7 @@ async function fetchAndUpdateLiveCatalog(
       models: latestEntry.models,
       latencyMs: liveResult.latencyMs,
       source: 'cache',
+      ...(latestEntry.recheckAt > 0 ? { pendingRecheck: true } : {}),
     };
   }
 
@@ -451,6 +452,32 @@ async function fetchAndUpdateLiveCatalog(
     models: finalModels,
     latencyMs: liveResult.latencyMs,
     source: 'live',
+    ...(nextRecheckAt > 0 ? { pendingRecheck: true } : {}),
+  };
+}
+
+function readSnapshotOnlyResult(
+  entry: LiveCatalogCacheEntry | undefined,
+  now: number,
+): DiscoverModelsResult {
+  if (!entry || entry.fetchedAt <= 0) {
+    return {
+      success: false,
+      models: [],
+      latencyMs: 0,
+      source: 'cache',
+    };
+  }
+  const isExpired = now - entry.fetchedAt >= LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS;
+  const isHeld = entry.holdUntil > now;
+  return {
+    success: true,
+    models: entry.models,
+    latencyMs: 0,
+    source: 'cache',
+    ...(isExpired || isHeld ? { stale: true } : {}),
+    ...(entry.recheckAt > 0 ? { pendingRecheck: true } : {}),
+    ...(isHeld && entry.lastError ? { error: entry.lastError } : {}),
   };
 }
 
@@ -460,6 +487,14 @@ export async function discoverLiveModelCatalog(
   fetchOnce: () => Promise<DiscoverModelsResult>,
 ): Promise<DiscoverModelsResult> {
   if (!apiKey) {
+    if (payload.snapshotOnly) {
+      return {
+        success: false,
+        models: [],
+        latencyMs: 0,
+        source: 'cache',
+      };
+    }
     return {
       success: true,
       models: buildBuiltinCatalogModels(payload.provider),
@@ -474,6 +509,14 @@ export async function discoverLiveModelCatalog(
   const rawEndpoint =
     payload.baseUrl?.trim() || getProviderEndpointForProtocol(payload.provider, effectiveProtocol);
   if (!rawEndpoint) {
+    if (payload.snapshotOnly) {
+      return {
+        success: false,
+        models: [],
+        latencyMs: 0,
+        source: 'cache',
+      };
+    }
     return fetchOnce();
   }
 
@@ -493,6 +536,10 @@ export async function discoverLiveModelCatalog(
   const rawEntry = store.entries[cacheKey];
   const entry = rawEntry?.stamp === stamp ? rawEntry : undefined;
 
+  if (payload.snapshotOnly) {
+    return readSnapshotOnlyResult(entry, now);
+  }
+
   if (!payload.forceRefresh && entry) {
     if (entry.holdUntil > now) {
       if (entry.fetchedAt > 0 && entry.models.length > 0) {
@@ -502,6 +549,7 @@ export async function discoverLiveModelCatalog(
           latencyMs: 0,
           source: 'cache',
           stale: true,
+          ...(entry.recheckAt > 0 ? { pendingRecheck: true } : {}),
           ...(entry.lastError ? { error: entry.lastError } : {}),
         };
       }
@@ -522,6 +570,7 @@ export async function discoverLiveModelCatalog(
           models: entry.models,
           latencyMs: 0,
           source: 'cache',
+          pendingRecheck: true,
         };
       }
     } else if (

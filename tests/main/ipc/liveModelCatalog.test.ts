@@ -664,4 +664,126 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(flash).toBeDefined();
     expect(flash?.pricing).toEqual({ input: 0, output: 0 });
   });
+
+  it('snapshotOnly reads same-stamp cached snapshots (including expired) with zero fetches or disk writes and exposes no secrets', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        data: [{ id: 'mimo-snap-a' }, { id: 'mimo-snap-b' }],
+      }),
+    );
+
+    const payload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://snapshot-only.test/v1',
+      apiKey: 'sk-snapshot-secret-key',
+      liveCatalog: true,
+    };
+
+    // Cold open: no disk file yet -> returns miss with zero network/writes
+    const coldMiss = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(coldMiss.success).toBe(false);
+    expect(coldMiss.models).toEqual([]);
+    expect(coldMiss.source).toBe('cache');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(tmpDir, CACHE_FILE_NAME))).toBe(false);
+
+    // Prime disk cache with a normal liveCatalog call
+    const primed = await handleDiscoverModels(payload);
+    expect(primed.success).toBe(true);
+    expect(primed.source).toBe('live');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const cachePath = path.join(tmpDir, CACHE_FILE_NAME);
+    const beforeSnapshotRaw = fs.readFileSync(cachePath, 'utf8');
+
+    // Fresh snapshotOnly hit: returns cached models with stale unset, zero fetches, no disk mutation
+    const freshSnap = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(freshSnap.success).toBe(true);
+    expect(freshSnap.source).toBe('cache');
+    expect(freshSnap.stale).toBeUndefined();
+    expect(freshSnap.models.map((m) => m.id)).toEqual(['mimo-snap-a', 'mimo-snap-b']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(cachePath, 'utf8')).toBe(beforeSnapshotRaw);
+    expect(JSON.stringify(freshSnap)).not.toContain('sk-snapshot-secret-key');
+    expect(Object.keys(freshSnap)).not.toContain('stamp');
+
+    // Expire past 6h TTL -> snapshotOnly still returns the last cached snapshot marked stale, zero fetches
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS + 1000);
+    const expiredSnap = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(expiredSnap.success).toBe(true);
+    expect(expiredSnap.source).toBe('cache');
+    expect(expiredSnap.stale).toBe(true);
+    expect(expiredSnap.models.map((m) => m.id)).toEqual(['mimo-snap-a', 'mimo-snap-b']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(cachePath, 'utf8')).toBe(beforeSnapshotRaw);
+
+    // Different key/baseUrl/protocol stamp -> snapshotOnly misses without touching disk or network
+    const differentKeySnap = await handleDiscoverModels({
+      ...payload,
+      apiKey: 'sk-other-secret-key',
+      snapshotOnly: true,
+    });
+    expect(differentKeySnap.success).toBe(false);
+    expect(differentKeySnap.models).toEqual([]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(cachePath, 'utf8')).toBe(beforeSnapshotRaw);
+
+    // Without liveCatalog, snapshotOnly is ignored and existing discovery behavior is preserved
+    fetchSpy.mockResolvedValueOnce(Response.json({ data: [{ id: 'mimo-direct' }] }));
+    const nonLive = await handleDiscoverModels({
+      provider: 'xiaomi',
+      baseUrl: 'https://snapshot-only.test/v1',
+      apiKey: 'sk-snapshot-secret-key',
+      snapshotOnly: true,
+    });
+    expect(nonLive.success).toBe(true);
+    expect(nonLive.source).toBeUndefined();
+    expect(nonLive.models.map((m) => m.id)).toEqual(['mimo-direct']);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks unconfirmed shorter listings with pendingRecheck until the host recheck confirms them', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T01:00:00.000Z'));
+
+    const responses = [
+      ['mimo-keep', 'mimo-retiring'],
+      ['mimo-keep'],
+      ['mimo-keep'],
+    ];
+    let idx = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ data: (responses[idx++] ?? []).map((id) => ({ id })) }),
+    );
+
+    const payload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://recheck-flag.test/v1',
+      apiKey: 'sk-recheck-flag-key',
+      liveCatalog: true,
+    };
+
+    const initial = await handleDiscoverModels(payload);
+    expect(initial.pendingRecheck).toBeUndefined();
+
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS);
+    const firstShort = await handleDiscoverModels(payload);
+    expect(firstShort.pendingRecheck).toBe(true);
+    expect(firstShort.models.map((m) => m.id)).toEqual(['mimo-keep', 'mimo-retiring']);
+
+    const cachedDuringRecheck = await handleDiscoverModels(payload);
+    expect(cachedDuringRecheck.source).toBe('cache');
+    expect(cachedDuringRecheck.pendingRecheck).toBe(true);
+
+    const snapshotDuringRecheck = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(snapshotDuringRecheck.pendingRecheck).toBe(true);
+
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS);
+    const confirmedShort = await handleDiscoverModels(payload);
+    expect(confirmedShort.pendingRecheck).toBeUndefined();
+    expect(confirmedShort.models.map((m) => m.id)).toEqual(['mimo-keep']);
+  });
 });
