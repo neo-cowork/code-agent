@@ -10,7 +10,7 @@
 // 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
 // ============================================================================
 
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -628,6 +628,15 @@ describe('delegated empty final file receipt', () => {
     ['wrapped source label', '请生成相机商品展示图，输入文件名：camera-front.jpg，保存为camera-product-showcase.png。'],
     ['rewritten input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
     ['in-place edit', 'Edit and save the image camera-front.jpg in place.', 'camera-front.jpg'],
+    ['replaced input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
+    ['untouched inputs', cameraRequest, 'camera-product-showcase.png'],
+    ['extra ancestor', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/final/camera.png'],
+    ['missing ancestor', 'Save the image to draft/final/camera.png.', 'draft/final/camera.png', 'final/camera.png'],
+    ['nested duplicates', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['space directory', 'Save the image to final shots/camera.png.', 'final shots/camera.png'],
+    ['absolute nested', 'Save the image to WORKSPACE/draft/final/camera.png.', 'draft/final/camera.png'],
+    ['dot directory', 'Save the image to ./final/camera.png.', 'final/camera.png'],
+    ['workspace directory', 'Save the image to ROOTNAME/final/camera.png.', 'final/camera.png'],
     ['wrong directory', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/camera.png'],
     ['right directory', 'Save the image to final/camera.png.', 'final/camera.png'],
     ['both directories', 'Save the image to final/camera.png.', 'final/camera.png'],
@@ -644,7 +653,7 @@ describe('delegated empty final file receipt', () => {
     ['output filename unrelated', outputFilenameRequest],
   ] as [string, string, string?, string?][])('camera %s', async (scenario, request, filename, written) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
-    request = request.replace('WORKSPACE', host.workspace);
+    request = request.replace('WORKSPACE', host.workspace).replace('ROOTNAME', basename(host.workspace));
     for (const view of ['front', 'back', 'top']) stageSource(`camera-${view}.jpg`);
     const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
     const target = written ?? (scenario === 'input only' ? 'camera-front.jpg'
@@ -662,7 +671,9 @@ describe('delegated empty final file receipt', () => {
     else if (stale) stageSource(target);
     else if (!absent && scenario !== 'input only') {
       // copyFileSync can preserve the icon's old birthtime on macOS.
-      writeFileSync(path, readFileSync(join(process.cwd(), 'resources/icon.png')));
+      const temp = scenario === 'replaced input' ? path + '.tmp' : path;
+      writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+      if (temp !== path) renameSync(temp, path);
       if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
       expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
     }
@@ -679,11 +690,11 @@ describe('delegated empty final file receipt', () => {
         },
       }] },
     ];
-    if (scenario === 'both directories') {
-      const draft = join(host.workspace, 'draft', 'camera.png');
-      mkdirSync(dirname(draft));
+    if (scenario === 'both directories' || scenario === 'nested duplicates') {
+      const draft = join(host.workspace, 'draft', scenario === 'nested duplicates' ? name : 'camera.png');
+      mkdirSync(dirname(draft), { recursive: true });
       copyFileSync(path, draft);
-      host.toolMessages.push(
+      host.toolMessages.splice(1, 0,
         { id: 'draft-call', role: 'assistant', content: '', timestamp,
           toolCalls: [{ id: 'draft', name: tool, arguments: { output_path: draft } }] },
         { id: 'draft-result', role: 'tool', content: '', timestamp,

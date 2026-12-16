@@ -12,7 +12,7 @@
 // ============================================================================
 
 import { readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, resolve, sep } from 'node:path';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Message, ToolResult } from '../../../shared/contract';
 import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
@@ -202,7 +202,7 @@ export function verifyRequestedWrites(
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
   const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
-  const created = new Set<string>();
+  let hasSource = false;
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
     const workspace = realpathSync(root) + sep;
@@ -210,7 +210,6 @@ export function verifyRequestedWrites(
       if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
       const info = statSync(path, { throwIfNoEntry: false });
       if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
-      if (info.birthtimeMs >= since) created.add(path);
       candidates.set(path, { path, sizeBytes: info.size });
     }
     if (!candidates.size) return [];
@@ -230,9 +229,13 @@ export function verifyRequestedWrites(
           if (!coversName(prefix, name, context)) return false;
           const before = prefix.slice(0, -name.length);
           if (!/[/\\]$/.test(before)) return true;
-          const parent = before.slice(0, -1).split(/[/\\\s"'「」：:]/u).pop();
-          const directory = resolve(path, '..');
-          return parent === '.' ? directory === resolve(root) : parent === basename(directory).normalize('NFC');
+          const normalized = prefix.replaceAll('\\', '/');
+          const local = relative(path.startsWith(workspace) ? workspace : root, path);
+          return [resolve(root, local), resolve(workspace, local), local, './' + local, basename(root) + '/' + local]
+            .some((value) => {
+              const target = value.normalize('NFC').replaceAll('\\', '/');
+              return normalized.endsWith(target) && !/[\p{L}\p{N}_./-]$/u.test(normalized.slice(0, -target.length));
+            });
         };
         const file = files.find(({ path, name }) => matches(path, name));
         if (file) {
@@ -244,13 +247,16 @@ export function verifyRequestedWrites(
           .filter((entry) => entry.isFile() && fileType.test(entry.name) && mentioned.includes(entry.name.normalize('NFC'))
             && statSync(resolve(root, entry.name)).mtimeMs < since)
           .map((entry) => entry.name.normalize('NFC'));
-        if (sources.some((source) => matches(resolve(root, source), source))) continue;
+        if (sources.some((source) => matches(resolve(root, source), source))) {
+          hasSource = true;
+          continue;
+        }
         const joined = text !== fallback && files.find(({ path, name }) => matches(path, name, fallback));
         if (!joined) return [];
         matched.add(joined.path);
       }
       // A rewritten input alone cannot preempt the plan's output check.
-      if ([...matched].some((path) => created.has(path))) break;
+      if (matched.size && !hasSource) break;
     }
     if (matched.size) return [...candidates.values()].filter(({ path }) => matched.has(path));
     return named ? [] : [...candidates.values()];
