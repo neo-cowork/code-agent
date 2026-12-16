@@ -4,7 +4,7 @@ import { HostReasonCode } from '../../../src/shared/contract/permission';
 
 vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => ({
-    getDefinition: (name: string) => (name.toLowerCase() === 'bash' ? { permissionLevel: 'execute' } : undefined),
+    getDefinition: (name: string) => ({ bash: { permissionLevel: 'execute' }, write: { permissionLevel: 'write' } })[name.toLowerCase()],
   }),
 }));
 
@@ -88,6 +88,18 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(partial).toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('前两步已完成') } });
     // 什么都没说的，不替它编
     expect(terminal(`${M}{"status":"done"}`).data).not.toHaveProperty('conclusion', expect.any(String));
+  });
+
+  it('文件没写成、标记里却自称做成时，失败句不能是那句自称', () => {
+    const messages: Message[] = [
+      { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: 'a.txt' } }] },
+      { id: 't', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'w', success: false, error: 'EACCES' }] },
+    ];
+    const result = resolveBackgroundRunTerminal({
+      messages, finalText: `${M}{"status":"done","reason":"文件已生成","otherWork":"文件写好了"}`, artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(result).toMatchObject({ type: 'task_error', data: { error: expect.stringContaining('没有做完') } });
+    expect(JSON.stringify(result)).not.toMatch(/文件已生成|文件写好了/);
   });
 
   it('the run context asks for the marker', () => {

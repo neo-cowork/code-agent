@@ -235,10 +235,9 @@ export function resolveBackgroundRunTerminal(input: {
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
   // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
-  // 先认标记里的说明，自报做成时再认那句原因；都没有才算真没留下结论。
-  const markerReport = removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '')
-    || (parsed.outcome?.status === 'done' ? parsed.outcome.reason : undefined);
-  const text = sensitiveStepReport ?? (parsed.text || markerReport);
+  // 做成了就认标记里的说明，再没有就认那句原因；没做成时说明只进详情，不当失败句（自称做成的话会误导）。
+  const markerNote = parsed.text ? '' : removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '');
+  const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
@@ -260,7 +259,7 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
-    return { type: 'task_completed', data: { ...reportField, conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };
+    return { type: 'task_completed', data: { ...reportField, conclusion: text || markerNote || outcome?.reason || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
@@ -272,7 +271,7 @@ export function resolveBackgroundRunTerminal(input: {
   }
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
-    const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text].filter(Boolean).join('\n\n');
+    const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text || markerNote].filter(Boolean).join('\n\n');
     const baseError = verdictSentence ?? (sensitiveStepReport
       ? CUA_HAND_BACK_REMAINING_WORK[locale]
       : formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));
