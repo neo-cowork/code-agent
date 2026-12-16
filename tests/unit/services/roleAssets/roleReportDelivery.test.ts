@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { GrammyError } from 'grammy';
 import { reportHarness } from './reportHarness';
 import { RoleReportDelivery } from '../../../../src/host/services/roleAssets/roleReportDelivery';
-import { installReportDelivery } from '../../../../src/host/services/roleAssets/roleReportRouting';
+import { beginReportRouting, installReportDelivery, settleReport } from '../../../../src/host/services/roleAssets/roleReportRouting';
 
 vi.unmock('better-sqlite3');
 let dir: string;
@@ -154,4 +154,17 @@ it('keeps ordinary Cron agent resultChannel delivery outside the role queue', as
     expect(send).toHaveBeenCalledWith('bot', '42', 'Original brief');
     expect(h.rows()).toEqual([]);
   } finally { vi.restoreAllMocks(); }
+});
+
+it('never transfers a wake in progress to a newly selected DM', () => {
+  const initial = h.enable();
+  const finish = beginReportRouting('running', 'editor');
+  h.inbound('43');
+  const next = h.service.settings('editor').destinations.find(d => d.value !== initial);
+  if (!next) throw Error('missing second chat');
+  h.service.set('editor', next.value);
+  settleReport('editor', 'running', 'report', output('older brief'));
+  finish();
+  expect(h.rows()).toEqual([]);
+  expect(h.sendMessage).not.toHaveBeenCalled();
 });

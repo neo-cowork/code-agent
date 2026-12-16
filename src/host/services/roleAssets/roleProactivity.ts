@@ -361,7 +361,7 @@ export async function wakeRole(
     },
   });
 
-  const finishRouting = beginReportRouting(session.id);
+  const finishRouting = beginReportRouting(session.id, roleId);
   return withRoleWakeAutomation({
     sessionId: session.id, roleId, trigger, sourceSessionId: options?.sourceSessionId,
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, handoffPrompt: options?.handoffPrompt,

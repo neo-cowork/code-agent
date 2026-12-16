@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import type Database from 'better-sqlite3';
 import { presentReplyBody } from '../../../shared/replyBodyPresentation';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +15,7 @@ const log = createLogger('RoleReportDelivery');
 type Pair = { account: string; chat: string; target: string };
 type Binding = Pair & { role: string; generation: string };
 type Report = Binding & { report: string; body: string; receipts: string };
-type Channels = Pick<ChannelManager, 'getAccount' | 'getActiveChannel' | 'on' | 'off'>;
+type Channels = Pick<ChannelManager, 'getAccount' | 'getActiveChannel'> & Pick<EventEmitter, 'on' | 'off'>;
 
 function firstPart(body: string) {
   const end = limits.TELEGRAM_PART_LENGTH;
@@ -33,7 +34,7 @@ export class RoleReportDelivery {
       CREATE TABLE IF NOT EXISTS role_report_binding(role TEXT PRIMARY KEY, target TEXT, generation TEXT);
       CREATE TABLE IF NOT EXISTS role_report_outbox(
         report TEXT PRIMARY KEY, target TEXT, generation TEXT, role TEXT, body TEXT, state TEXT,
-        receipts TEXT DEFAULT '[]', retry_at INTEGER DEFAULT 0);
+        followup_run TEXT, receipts TEXT DEFAULT '[]', retry_at INTEGER DEFAULT 0);
       CREATE INDEX IF NOT EXISTS role_report_queue ON role_report_outbox(state,target);
     `);
   }
@@ -117,20 +118,34 @@ export class RoleReportDelivery {
     }).immediate();
   }
 
-  owns(report: string) {
-    return !!this.db.prepare('SELECT 1 FROM role_report_outbox WHERE report=?').get(report);
+  generation(role: string) {
+    return this.binding(role)?.generation ?? null;
   }
 
-  settle(role: string, report: string, decision: RoleWakeDecision, raw: string) {
-    if (decision !== 'report' || !this.binding(role)) return;
+  // A user can continue working in the wake session. Only the wake owns its completion.
+  noteFollowup(session: string, run: string) {
+    try { this.db.prepare('UPDATE role_report_outbox SET followup_run=? WHERE report=?').run(run, session); }
+    catch { log.warn('Follow-up routing unavailable'); }
+  }
+
+  owns(report: string, run?: string) {
+    const row = this.db.prepare('SELECT followup_run FROM role_report_outbox WHERE report=?').get(report) as
+      { followup_run: string | null } | undefined;
+    return !!row && (!run || row.followup_run !== run);
+  }
+
+  settle(role: string, report: string, decision: RoleWakeDecision, raw: string, generation = this.generation(role)) {
+    if (decision !== 'report' || !generation) return;
     const { text, technicalDetails } = presentReplyBody(raw, 'en', { protocol: 'wake' });
     const tags = raw.match(/<decision\b[^>]*>[\s\S]*?<\/decision\s*>/gi);
     if (tags?.length !== 1 || !technicalDetails?.includes(tags[0]) || text.includes(tags[0])
       || !/^<decision>\s*report\s*<\/decision>$/i.test(tags[0]) || !text.trim()) return;
     this.db.transaction(() => {
       const b = this.binding(role);
-      if (!b) return;
+      if (b?.generation !== generation) return;
       if (this.configured(b.account, b.chat) !== b.target) return;
+      const active = this.channels.getActiveChannel(b.account);
+      if (active?.status === 'connected' && !this.adapter(b)) return;
       const added = this.db.prepare(`INSERT OR IGNORE INTO role_report_outbox(report,target,generation,role,body,state)
         VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, guardOutboundText(text).text);
       if (!added.changes) return;

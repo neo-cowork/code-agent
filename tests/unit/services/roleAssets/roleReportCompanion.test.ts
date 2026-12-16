@@ -48,7 +48,7 @@ it('createApp holds early completion and suppresses late duplicate for Telegram,
     const push = new CompanionPushOutbox(db, gateway, { wrapKey: loadPushWrapKeySync(dir) });
     expect(push.register('device', { provider: 'apns', token: 'device-token-aaaaaaaa', environment: 'production' }).kind).toBe('registered');
     const publish = router.mock.calls[0][0].publishCompanionEvent;
-    const finish = beginReportRouting('report');
+    const finish = beginReportRouting('report', 'editor');
     publish?.('report', 'agent_complete', { event: {} });
     expect(push.rowsFor('device')).toEqual([]);
     settleReport('editor', 'report', 'report', 'Full brief.\n<decision>report</decision>');
@@ -60,6 +60,10 @@ it('createApp holds early completion and suppresses late duplicate for Telegram,
     publish?.('ordinary', 'agent_complete', { event: {} });
     await vi.waitFor(() => expect(db.prepare('SELECT session_id,state FROM companion_push_outbox').all()).toEqual([{ session_id: 'ordinary', state: 'sent' }]));
     expect(send).toHaveBeenCalledTimes(1);
+    publish?.('report', 'run_started', { runId: 'next', event: {} });
+    publish?.('report', 'agent_complete', { runId: 'next', event: {} });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
   } finally {
     await stop?.();
     installReportDelivery();

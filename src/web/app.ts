@@ -72,7 +72,7 @@ import { CompanionGateway } from '../host/services/companion/CompanionGateway';
 import { companionApnsOutboxTransport } from '../host/services/companion/companionApnsProvider';
 import { CompanionPushOutbox, loadPushWrapKeySync } from '../host/services/companion/CompanionPushOutbox';
 import { desktopPresence } from '../host/services/companion/desktopPresence';
-import { routeCompletion } from '../host/services/roleAssets/roleReportRouting';
+import { reportDelivery, routeCompletion } from '../host/services/roleAssets/roleReportRouting';
 import { projectCompanionEvent } from '../host/services/companion/projectCompanionEvent';
 import { CompanionApprovalService } from '../host/services/companion/CompanionApprovalService';
 import { CompanionQuestionService } from '../host/services/companion/CompanionQuestionService';
@@ -437,8 +437,12 @@ export function createApp(deps: CreateAppDeps): express.Express {
         },
         onPublish: event => {
           const send = () => { services.push?.enqueue(event); void services.push?.flush(); };
-          if (event.kind === 'agent_complete' && event.sessionId) routeCompletion(event.sessionId, send);
-          else send();
+          const run = typeof event.payload.runId === 'string' ? event.payload.runId : undefined;
+          if (event.kind === 'agent_complete' && event.sessionId) return routeCompletion(event.sessionId, send, run);
+          if (run && event.sessionId && (event.kind === 'run_started' || (event.kind === 'message' && event.payload.role === 'user'))) {
+            reportDelivery()?.noteFollowup(event.sessionId, run);
+          }
+          send();
         },
         onRevoke: deviceId => { services.push?.forgetDevice(deviceId); services.relay?.revoke(deviceId); companionRelayAccount?.revoke(deviceId); },
         // 结算链留痕（N-MOBILE-SEND-RESULT-LOST）：submit 结论/settle 迁移/publish/启动回收。
