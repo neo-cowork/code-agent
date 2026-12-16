@@ -600,6 +600,21 @@ describe('leading question subheads and Markdown body leads', () => {
     expect(sent).toContain('已完成迁移');
   });
 
+  it('keeps a colon conclusion before a question about next steps', async () => {
+    const statement = '**结论：支付接口已完成迁移**';
+    const question = '**下一步做什么？**';
+    const input = [title, statement, question, '明天安排验收。'].join('\n\n') + tail;
+    await checkReply(input, [title, statement, question].join('\n\n'));
+  });
+
+  it.each([
+    ['separate paragraphs', '\n\n', '**第一节：支付接口**'],
+    ['mixed lines', '\n', '__第12章:支付接口__'],
+  ])('skips a numbered section after a question in %s', async (_name, separator, section) => {
+    const input = [title, '**本周完成了什么？**', section, point].join(separator) + tail;
+    await checkReply(input, `${title}\n\n${point}`);
+  });
+
   it.each(['**第一节：支付接口**', '**第一节:支付接口**'])('treats %s as a section label before a question subhead', async (section) => {
     const question = '**本周完成了什么？**';
     const sent = await checkReply(`${title}\n\n${section}\n\n${question}\n\n${point}${tail}`, `${title}\n\n${point}`);
