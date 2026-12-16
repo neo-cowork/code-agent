@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PolicyEngine, resetPolicyEngine, type PolicyRequest } from '../../../src/host/permissions/policyEngine';
-import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 
 const ROOT_DELETE_ROWS = [
   'rm -rf /',
@@ -18,6 +18,8 @@ const LEGACY_ROOT_DELETE_ROWS = [
   'rm -rf /',
   'rm -r -f /',
   'sudo rm -rf /',
+  'env env env env env rm -rf /',
+  'env --bogus rm -rf /',
 ];
 
 function bashRequest(command: string): PolicyRequest {
@@ -64,6 +66,7 @@ describe('block-rm-rf-root rm flag spellings', () => {
     'echo ok; rm -r --force /',
     'cd /tmp && sudo rm -rf /',
     '(rm -rf /) && df -h /',
+    'echo ok; env env env env env rm -rf /',
   ])('compound command with rm root target %s stays denied', (command) => {
     const request = bashRequest(command);
 
@@ -75,12 +78,22 @@ describe('block-rm-rf-root rm flag spellings', () => {
   it.each([
     'rm -rf ./build && df -h /',
     '(rm -rf ./build) && df -h /',
+    'env env env env env rm -rf ./build && df -h /',
     'echo rm -rf; rm -v /',
   ])('compound command without an rm root target %s is not hard-denied', (command) => {
     const request = bashRequest(command);
 
     expect(engine.matchHardDenyRule(request)).toBeNull();
     expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
+  });
+
+  it('wrapper-depth parse failure stays hard-denied in bypassPermissions mode', () => {
+    expect(getPermissionModeManager().setMode('bypassPermissions', true)).toBe(true);
+    const request = bashRequest('env env env env env rm -rf /');
+
+    expect(engine.evaluate(request).action).toBe('deny');
+    expect(engine.evaluate(request).matchedRule?.id).toBe('block-rm-rf-root');
+    expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
   });
 
   it('rm -rf /tmp/x is not hard-denied by the root rule', () => {

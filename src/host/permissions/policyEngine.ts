@@ -33,12 +33,19 @@ function hasBareRmRootEnding(command: string): boolean {
   return beforeWhitespace.length !== beforeRoot.length && beforeWhitespace.endsWith('rm');
 }
 
+function rmFlaggedInvocationEndsAtRoot(words: readonly string[]): boolean {
+  if (words.at(-1) !== '/') return false;
+  const invocation = quote([...words]);
+  return hasRmRecursiveOrForce(invocation) || hasBareRmRootEnding(invocation);
+}
+
 function hasRmRootTarget(command: string): boolean {
-  return parseShellCommand(command).executions.some((execution) => {
-    if (execution.args.at(-1) !== '/') return false;
-    const invocation = quote([execution.program, ...execution.args]);
-    return hasRmRecursiveOrForce(invocation) || hasBareRmRootEnding(invocation);
-  });
+  const parsed = parseShellCommand(command);
+  if (parsed.executions.some((execution) => rmFlaggedInvocationEndsAtRoot([execution.program, ...execution.args]))) {
+    return true;
+  }
+  if (!parsed.parsingFailed) return false;
+  return parsed.segments.some((segment) => rmFlaggedInvocationEndsAtRoot(segment.words));
 }
 
 // ----------------------------------------------------------------------------
