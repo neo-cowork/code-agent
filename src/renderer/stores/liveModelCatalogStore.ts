@@ -111,7 +111,7 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
   syncProviderOnOpen: async (target) => {
     const dedupeKey = `${target.provider}|${target.connectionKey}`;
     const existingFlight = inFlightOpenSync.get(dedupeKey);
-    if (existingFlight) {
+    if (existingFlight && get().entries[target.provider]?.connectionKey === target.connectionKey) {
       return existingFlight;
     }
 
