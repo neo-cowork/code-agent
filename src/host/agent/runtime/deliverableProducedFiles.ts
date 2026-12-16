@@ -202,7 +202,6 @@ export function verifyRequestedWrites(
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
   const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
-  let hasSource = false;
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
     const workspace = realpathSync(root) + sep;
@@ -216,12 +215,14 @@ export function verifyRequestedWrites(
 
     const files = [...candidates.values()].map(({ path }) => ({ path, name: basename(path).normalize('NFC') }))
       .sort((a, b) => b.name.length - a.name.length);
-    const matched = new Set<string>();
     const fallback = plan?.normalize('NFC') ?? '';
     const mentioned = request.normalize('NFC') + '\n' + fallback;
     let sources: string[] | undefined;
     let named = false;
-    for (const text of new Set([request.normalize('NFC'), fallback])) {
+    // Each text maps its mentions to written files or untouched old sources.
+    const [asked, planned] = [request.normalize('NFC'), fallback].map((text) => {
+      const found = new Set<string>();
+      let complete = true;
       for (const match of text.matchAll(new RegExp(suffix + '\\b', 'gi'))) {
         named = true;
         const prefix = text.slice(0, match.index + match[0].length);
@@ -239,7 +240,7 @@ export function verifyRequestedWrites(
         };
         const file = files.find(({ path, name }) => matches(path, name));
         if (file) {
-          matched.add(file.path);
+          found.add(file.path);
           continue;
         }
         // An old input can account for a mention but can never be returned as an output.
@@ -247,19 +248,28 @@ export function verifyRequestedWrites(
           .filter((entry) => entry.isFile() && fileType.test(entry.name) && mentioned.includes(entry.name.normalize('NFC'))
             && statSync(resolve(root, entry.name)).mtimeMs < since)
           .map((entry) => entry.name.normalize('NFC'));
-        if (sources.some((source) => matches(resolve(root, source), source))) {
-          hasSource = true;
+        const source = sources.find((name) => matches(resolve(root, name), name));
+        if (source) {
+          found.add(resolve(root, source));
           continue;
         }
         const joined = text !== fallback && files.find(({ path, name }) => matches(path, name, fallback));
-        if (!joined) return [];
-        matched.add(joined.path);
+        if (joined) found.add(joined.path);
+        else complete = false;
       }
-      // A rewritten input alone cannot preempt the plan's output check.
-      if (matched.size && !hasSource) break;
+      return { found, complete };
+    });
+    if (!asked.complete) return [];
+    // One written file named by the request settles it unless the plan also names that file.
+    const [only] = asked.found;
+    if (asked.found.size === 1 && candidates.has(only) && !planned.found.has(only)) {
+      return [...candidates.values()].filter(({ path }) => path === only);
     }
-    if (matched.size) return [...candidates.values()].filter(({ path }) => matched.has(path));
-    return named ? [] : [...candidates.values()];
+    if (!planned.complete) return [];
+    // List plan-only outputs so rewritten inputs stay out; otherwise keep in-place edits.
+    const extra = [...planned.found].filter((path) => candidates.has(path) && !asked.found.has(path));
+    const listed = new Set(extra.length ? extra : [...asked.found, ...planned.found]);
+    return named ? [...candidates.values()].filter(({ path }) => listed.has(path)) : [...candidates.values()];
   } catch {
     return [];
   }

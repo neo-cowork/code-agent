@@ -630,6 +630,10 @@ describe('delegated empty final file receipt', () => {
     ['in-place edit', 'Edit and save the image camera-front.jpg in place.', 'camera-front.jpg'],
     ['replaced input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
     ['untouched inputs', cameraRequest, 'camera-product-showcase.png'],
+    ['all inputs replaced, showcase absent', cameraRequest],
+    ['all inputs replaced', cameraRequest],
+    ['single input replaced, showcase absent', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['in-place edit of three inputs', 'Edit and save the images camera-front.jpg, camera-back.jpg and camera-top.jpg in place.', 'camera-front.jpg'],
     ['extra ancestor', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/final/camera.png'],
     ['missing ancestor', 'Save the image to draft/final/camera.png.', 'draft/final/camera.png', 'final/camera.png'],
     ['nested duplicates', 'Save the image to final/camera.png.', 'final/camera.png'],
@@ -654,14 +658,18 @@ describe('delegated empty final file receipt', () => {
   ] as [string, string, string?, string?][])('camera %s', async (scenario, request, filename, written) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
     request = request.replace('WORKSPACE', host.workspace).replace('ROOTNAME', basename(host.workspace));
-    for (const view of ['front', 'back', 'top']) stageSource(`camera-${view}.jpg`);
+    const cameraInputs = ['front', 'back', 'top'].map((view) => `camera-${view}.jpg`);
+    cameraInputs.forEach(stageSource);
+    const inputs = scenario.startsWith('single input') ? ['camera.jpg']
+      : scenario.startsWith('all inputs') || scenario.endsWith('three inputs') ? cameraInputs : [];
+    inputs.forEach(stageSource);
     const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
     const target = written ?? (scenario === 'input only' ? 'camera-front.jpg'
       : scenario === 'wrapped literal truncated' ? '结果.png'
         : scenario.includes('unrelated') ? 'draft.png' : name);
     const path = join(host.workspace, target);
     mkdirSync(dirname(path), { recursive: true });
-    const rewrite = scenario === 'rewritten input' || scenario === 'in-place edit';
+    const rewrite = scenario === 'rewritten input' || scenario.startsWith('in-place edit');
     const timestamp = rewrite ? Math.floor(statSync(path).birthtimeMs) + 1 : Date.now() - 100;
     const absent = scenario.endsWith('absent');
     const stale = scenario === 'wrapped stale';
@@ -677,7 +685,16 @@ describe('delegated empty final file receipt', () => {
       if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
       expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
     }
-    const plan = csv || scenario === 'in-place edit' || scenario === 'wrapped unnamed' ? request
+    // Inputs are edited in place or replaced by renaming a new file over them.
+    for (const input of inputs) {
+      const file = join(host.workspace, input);
+      const temp = rewrite ? file : file + '.tmp';
+      writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+      if (temp !== file) renameSync(temp, file);
+      expect(statSync(file).birthtimeMs < timestamp).toBe(rewrite);
+    }
+    const plan = csv || scenario.startsWith('in-place edit') || scenario === 'wrapped unnamed' ? request
+      : scenario.startsWith('single input') ? 'Input image: camera.jpg. Save the generated showcase image as showcase.png.'
       : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
@@ -690,6 +707,15 @@ describe('delegated empty final file receipt', () => {
         },
       }] },
     ];
+    for (const [index, input] of inputs.entries()) {
+      const file = join(host.workspace, input);
+      host.toolMessages.push(
+        { id: `input-call-${index}`, role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: `input-${index}`, name: tool, arguments: { output_path: input } }] },
+        { id: `input-result-${index}`, role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: `input-${index}`, success: true, metadata: { outputPath: file } }] },
+      );
+    }
     if (scenario === 'both directories' || scenario === 'nested duplicates') {
       const draft = join(host.workspace, 'draft', scenario === 'nested duplicates' ? name : 'camera.png');
       mkdirSync(dirname(draft), { recursive: true });
@@ -712,10 +738,13 @@ describe('delegated empty final file receipt', () => {
       expect(projection.stored.outputRefs).toEqual([]);
       return;
     }
+    const outputs = scenario === 'in-place edit of three inputs' ? inputs.map((input) => join(host.workspace, input)) : [path];
     expect(projection.row.status).toBe('completed');
-    expect(projection.event).toMatchObject({ type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } } });
-    expect(projection.stored.outputRefs).toHaveLength(1);
-    expect(projection.stored.outputRefs).toMatchObject([{ path, label: basename(name) }]);
+    expect(projection.event).toMatchObject({ type: 'task_completed', data: {
+      requestedWrite: { outcome: 'written_this_run', files: outputs.map((file) => ({ path: file })) },
+    } });
+    expect(projection.stored.outputRefs).toHaveLength(outputs.length);
+    expect(projection.stored.outputRefs).toMatchObject(outputs.map((file) => ({ path: file, label: basename(file) })));
     expect(projection.headline).toContain('已完成');
     expect(projection.parentChat).toContain(basename(name));
     expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
