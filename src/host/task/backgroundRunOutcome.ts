@@ -236,7 +236,9 @@ export function resolveBackgroundRunTerminal(input: {
     : parsed.outcome;
   // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
   // 做成了就认标记里的说明，再没有就认那句原因；没做成时说明只进详情，不当失败句（自称做成的话会误导）。
-  const markerNote = parsed.text ? '' : removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '');
+  // 一步都没成功做过的，标记里的自述不可信：真机见过命令没跑、整段输出是编的，还自称 done。
+  const didWork = messages.some((message) => message.toolResults?.some((result) => result.success));
+  const markerNote = didWork && !parsed.text ? removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '') : '';
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
@@ -259,7 +261,7 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
-    return { type: 'task_completed', data: { ...reportField, conclusion: text || markerNote || outcome?.reason || undefined, ...(outcome ? { outcome } : {}) } };
+    return { type: 'task_completed', data: { ...reportField, conclusion: text || markerNote || (didWork ? outcome?.reason : undefined), ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)

@@ -79,15 +79,24 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(terminal(`intro\n${M}{"status":"failed"}\nbody`)).toEqual({ type: 'task_completed', data: { conclusion: 'intro\nbody' } });
   });
   it('说明全写在标记里、正文留空时，照样把说明交给用户', () => {
-    expect(terminal(`${M}{"status":"done","reason":"三步都成功","otherWork":"虚拟环境已建好，导入成功。"}`))
+    const worked: Message[] = [{ id: 't', role: 'tool', content: '', timestamp: 1, toolResults: [{ toolCallId: 'c', success: true, output: 'ok' }] }];
+    const report = (finalText: string, messages = worked) => resolveBackgroundRunTerminal({
+      messages, finalText, artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(report(`${M}{"status":"done","reason":"三步都成功","otherWork":"虚拟环境已建好，导入成功。"}`))
       .toMatchObject({ type: 'task_completed', data: { conclusion: '虚拟环境已建好，导入成功。', outcome: { status: 'done' } } });
-    expect(terminal(`${M}{"status":"done","reason":"文件已生成"}`)).toMatchObject({ type: 'task_completed', data: { conclusion: '文件已生成' } });
+    expect(report(`${M}{"status":"done","reason":"文件已生成"}`)).toMatchObject({ type: 'task_completed', data: { conclusion: '文件已生成' } });
     // 有正文时以正文为准；没做完的仍是没做完，说明进详情
-    expect(terminal(`${M}{"status":"done","otherWork":"标记里的"}\n正文`)).toMatchObject({ data: { conclusion: '正文' } });
-    const partial = terminal(`${M}{"status":"partial","reason":"第三步没成","otherWork":"前两步已完成"}`);
-    expect(partial).toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('前两步已完成') } });
+    expect(report(`${M}{"status":"done","otherWork":"标记里的"}\n正文`)).toMatchObject({ data: { conclusion: '正文' } });
+    expect(report(`${M}{"status":"partial","reason":"第三步没成","otherWork":"前两步已完成"}`))
+      .toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('前两步已完成') } });
     // 什么都没说的，不替它编
-    expect(terminal(`${M}{"status":"done"}`).data).not.toHaveProperty('conclusion', expect.any(String));
+    expect(report(`${M}{"status":"done"}`).data).not.toHaveProperty('conclusion', expect.any(String));
+    // 一步都没做成过，自称做完也不认：命令没跑、输出是编的
+    const failedOnly: Message[] = [{ ...worked[0], toolResults: [{ toolCallId: 'c', success: false, error: 'x' }] }];
+    for (const messages of [noTools, failedOnly]) {
+      expect(JSON.stringify(report(`${M}{"status":"done","reason":"已拿到完整输出","otherWork":"开始整理... 整理完成！"}`, messages).data.conclusion ?? '')).toBe('""');
+    }
   });
 
   it('文件没写成、标记里却自称做成时，失败句不能是那句自称', () => {
