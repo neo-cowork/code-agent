@@ -1,7 +1,8 @@
 // 浏览器已交给用户之后，下一轮模型 first-byte timeout 必须走生产 startBackgroundTask
 // 和真指挥台，收成「等你接手」，而不是 task_error。没有活着的接管停靠时仍按失败收。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Message } from '../../../../src/shared/contract';
+import { classifyAgentError } from '../../../../src/shared/utils/agentErrorClassification';
+import type { AgentEvent, Message } from '../../../../src/shared/contract';
 
 const harness = vi.hoisted(() => {
   const parkMessages: Message[] = [
@@ -11,11 +12,12 @@ const harness = vi.hoisted(() => {
       { toolCallId: 'fill', success: false, metadata: { code: 'SECRET_REF_ORIGIN_MISMATCH', surfaceSessionState: 'waiting_human' } },
     ] },
   ];
-  return { messages: [] as Message[], parkMessages };
+  return { fault: '', park: () => {}, messages: [] as Message[], parkMessages };
 });
 
 vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
+    constructor(private readonly deps: { onEvent(event: AgentEvent): Promise<void> }) {}
     setSessionId(): void {}
     setMessages(messages: Message[]): void { harness.messages = messages; }
     setWorkingDirectory(): void {}
@@ -25,7 +27,10 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
     async cancel(): Promise<void> {}
     async sendMessage(): Promise<void> {
       harness.messages = harness.parkMessages;
-      throw new Error('Provider API first-byte timeout (30000ms)');
+      await this.deps.onEvent({ type: 'error', data: { message: harness.fault, code: 'RUN_FAILED' } });
+      await this.deps.onEvent({ type: 'error', data: { message: harness.fault } });
+      harness.park();
+      throw new Error(harness.fault);
     }
   },
 }));
@@ -94,8 +99,10 @@ describe('parked browser handoff survives a model timeout', () => {
     retract.mockRestore();
   });
 
-  async function runTimeout(sessionId: string, serviceKey: string, registerPark: boolean) {
+  async function runTimeout(sessionId: string, serviceKey: string, registerPark: boolean, fault = 'Provider API first-byte timeout (30000ms)') {
     const manager = new TaskManager();
+    harness.fault = fault;
+    const errors: AgentEvent[] = [];
     manager.initialize({
       configService: {
         getSettings: () => ({}),
@@ -103,7 +110,7 @@ describe('parked browser handoff survives a model timeout', () => {
         getServiceApiKey: () => '',
         isDevModeAutoApproveEnabled: () => false,
       } as never,
-      onAgentEvent: () => {},
+      onAgentEvent: (_, event) => { if (event.type === 'error') errors.push(event); },
     });
     const events: TaskManagerEvent[] = [];
     manager.on('event', (event: TaskManagerEvent) => { events.push(event); });
@@ -116,7 +123,8 @@ describe('parked browser handoff survives a model timeout', () => {
     const registry = getKeptBrowserRegistry();
     let taskId = '';
     try {
-      if (registerPark) {
+      harness.park = () => {
+        if (!registerPark) return;
         parks.push({ sessionId, serviceKey });
         registry.register({
           conversationId: sessionId,
@@ -126,7 +134,7 @@ describe('parked browser handoff survives a model timeout', () => {
           reason: 'takeover',
           browserService: { listTabs: () => [{}] },
         });
-      }
+      };
       const spawned = await center.spawn(spawnInput(sessionId));
       if (spawned.outcome !== 'started') throw new Error(`unexpected admission ${spawned.outcome}`);
       taskId = spawned.task.id;
@@ -134,12 +142,25 @@ describe('parked browser handoff survives a model timeout', () => {
         const task = center.list(sessionId).find((item) => item.id === taskId);
         expect(task?.status === 'completed' || task?.status === 'failed').toBe(true);
       });
-      return { events, center, wake, taskId };
+      return { events, center, wake, taskId, errors };
     } finally {
       if (taskId) clearSessionCommandTaskMarker(taskId);
       center.dispose();
     }
   }
+
+  it.each([
+    ['first-byte timeout', 'Provider API first-byte timeout (30000ms)', 'network'],
+    ['HTTP 502', 'Bad Gateway', 'generic'],
+  ])('%s before registration reaches chat only without a live takeover', async (_, fault, category) => {
+    const failed = await runTimeout('no-park', 'unused', false, fault);
+    expect(failed.events.map(event => event.type)).toContain('task_error');
+    expect(failed.errors.map(event => event.data)).toEqual([{ message: fault, code: 'RUN_FAILED' }, { message: fault }]);
+    expect(failed.errors.map(event => classifyAgentError(event.data)?.category)).toEqual([category, category]);
+    const waiting = await runTimeout('late-park', 'late-browser', true, fault);
+    expect(waiting.events.map(event => event.type)).toContain('task_waiting_for_user');
+    expect(waiting.errors).toEqual([]);
+  });
 
   it('emits task_waiting_for_user and projects the handoff after first-byte timeout', async () => {
     const sessionId = 'park-timeout-with-park';

@@ -28,6 +28,7 @@ import { getSessionTitlePlaceholder } from '../../../../utils/sessionTitlePlaceh
 import { CronCloudCreateNotice } from '../../cron/CronCloudCreateNotice';
 import { useScheduleEstimateHistory } from '../../cron/useScheduleEstimateHistory';
 import { buildScheduleConfirmRows } from './scheduleConfirm';
+import { ScheduleConfirmConnectorPrecheck } from './ScheduleConfirmConnectorPrecheck';
 
 import { CronPreapprovalReview, useCronPreapprovalReview } from '../../cron/CronPreapprovalReview';
 
@@ -427,6 +428,10 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             </div>
           </div>
         ))}
+
+        {draft.input.schedule.type !== 'event' && (
+          <ScheduleConfirmConnectorPrecheck draft={draft} />
+        )}
 
         {onDraftChange && action.type === 'agent' && (
           <CronChangeTracking
