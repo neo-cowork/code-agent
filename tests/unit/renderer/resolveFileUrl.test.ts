@@ -10,10 +10,11 @@ vi.mock('../../../src/renderer/api/transport', () => ({
 
 import { resolveFileUrl, resolveScreenshotUrl } from '../../../src/renderer/utils/resolveFileUrl';
 
-function stubWindow(protocol: string, token?: string) {
+function stubWindow(protocol: string, token?: string, dataDir?: string | null) {
   vi.stubGlobal('window', {
     location: { protocol },
     __CODE_AGENT_TOKEN__: token,
+    __CODE_AGENT_DATA_DIR__: dataDir,
   });
 }
 
@@ -84,16 +85,55 @@ describe('resolveFileUrl', () => {
   });
 
   it.each([
-    '~/.code-agent-dev2/tool-screenshots/session/screenshot_123.png',
-    '/custom-data/tool-screenshots/session/screenshot_123.png',
-  ])('lets the server classify captures under runtime data directories (%s)', (filePath) => {
+    '/Users/linchen/.code-agent-dev2/cache/preview-formats/heic/heic-01.jpg',
+    '/Users/linchen/.code-agent-dev3/cache/preview-formats/office/pages/page-01.jpg',
+  ])('routes dev-slot data-dir images to /api/screenshot in web mode (%s)', (filePath) => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
 
     const resolved = resolveFileUrl(filePath);
     const params = new URLSearchParams(resolved.split('?')[1]);
 
-    expect(resolved).toMatch(/^\/api\/workspace\/file\?/);
+    expect(resolved.startsWith('/api/screenshot?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('routes images under the injected custom data dir to /api/screenshot in web mode', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/Users/linchen/neo-data');
+
+    const filePath = '/Users/linchen/neo-data/cache/preview-formats/heic/heic-01.jpg';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/screenshot?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('does not treat a sibling whose name only extends the injected data dir as inside it', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/Users/linchen/neo-data');
+
+    const filePath = '/Users/linchen/neo-data2/cache/preview-formats/heic/heic-01.jpg';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it('routes chat upload copies under the injected custom data dir to /api/workspace/file', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token', '/Users/linchen/neo-data');
+
+    const filePath = '/Users/linchen/neo-data/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4';
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
     expect(params.get('path')).toBe(filePath);
     expect(params.get('token')).toBe('test-token');
   });
