@@ -707,6 +707,54 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.leftoverPaths).toBeUndefined();
   });
 
+  it.each([
+    ['I1 short-circuited fallback', () => `test -s ${file} || rm -f ${file}`],
+    ['I1 short-circuited conjunction', () => `test ! -s ${file} && unlink ${file}; true`],
+    ['I1 compound rebuild', () => `rm -f ${file} && npm run build`],
+    ['I1 conditional body', () => `if test ! -s ${file}; then rm -f ${file}; fi`],
+    ['I2 Python comment', () => `python3 -c 'print(1) # os.unlink("${file}")'`],
+    ['I2 Python string', () => `python3 -c "print(\\"os.unlink('${file}')\\")"`],
+    ['I2 Node template', () => `node -e 'console.log(\`fs.unlinkSync("${file}")\`)'`],
+    ['I2 Node comments', () => `node -e '/* fs.unlinkSync("${file}") */ // fs.rmSync("${file}")'`],
+  ])('keeps completed for %s', async (_label, command) => {
+    const row = await runWeb({ success: true, output: '' }, undefined, false, command());
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it('I3 isolates child cd from the following parent unlink', async () => {
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(join(workspace, 'sub', 'b'), 'keep');
+    const row = await runWeb({ success: true, output: '' }, undefined, false, "bash -c 'cd sub && unlink a'; unlink b");
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it.each(['', '-P'])('I4 find %s -type f preserves symlinks', async (mode) => {
+    const link = join(outside, 'link');
+    await symlink(file, link);
+    const row = await runWeb({ success: true, output: '' }, undefined, false, `find ${mode} ${link} -type f -delete`);
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it('I3 keeps real child and parent targets in separate scopes', async () => {
+    const child = join(workspace, 'sub', 'a');
+    const parent = join(workspace, 'b');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(child, 'x');
+    await writeFile(parent, 'x');
+    const row = await runWeb(classifierRefusal, undefined, false, "bash -c 'cd sub && unlink a'; unlink b");
+    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [realpathSync(child), realpathSync(parent)] });
+  });
+
+  it.each(['-H', '-L'])('I4 find %s follows a command-line link to a regular file', async (mode) => {
+    const link = join(outside, 'link');
+    await symlink(file, link);
+    const row = await runWeb(classifierRefusal, undefined, false, `find ${mode} ${link} -type f -delete`);
+    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [link] });
+  });
+
   it('settles DELETE_INCOMPLETE when inline python or node delete fails behind a trailing status echo', async () => {
     const pyRow = await runWeb(
       { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
