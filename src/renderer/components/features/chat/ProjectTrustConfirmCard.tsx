@@ -25,11 +25,14 @@ type Confirmation = { confirmed?: boolean; reason?: string; code?: string; folde
 function failureReason(error: unknown, reasons: object, fallback?: string) {
   if (error && typeof error === 'object') {
     const { reason, code } = error as Confirmation;
-    for (const value of [reason, code]) {
-      if (typeof value !== 'string') continue;
-      const key = value.toLowerCase().replace(/^project_trust_confirm_/, '');
-      if (Object.hasOwn(reasons, key)) return key;
+    if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason;
+    // projectTrust route errors and the shared serverErrors middleware use different codes.
+    switch (code) {
+      case 'PROJECT_TRUST_CONFIRM_INVALID_BODY': return 'invalid_body';
+      case 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND': return 'session_not_found';
+      case 'INTERNAL_SERVER_ERROR': return 'server_error';
     }
+    if (typeof code === 'string' && /^HTTP_4\d{2}$/.test(code)) return 'request_rejected';
   }
   return fallback;
 }

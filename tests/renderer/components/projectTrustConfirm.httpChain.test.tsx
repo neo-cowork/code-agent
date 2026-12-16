@@ -72,13 +72,23 @@ describe('project trust confirmation over HTTP', () => {
   it.each([
     ['unknown rejection', () => Response.json({ confirmed: false, reason: 'unknown' }), copy.failed],
     ['known rejection', () => Response.json({ confirmed: false, reason: 'not_trusted' }), copy.reasons.not_trusted],
-    ['session 404', () => Response.json({ code: 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND' }, { status: 404 }), copy.reasons.request_failed],
-    ['mapped code', () => Response.json({ code: 'PROJECT_NOT_FOUND' }, { status: 404 }), copy.reasons.project_not_found],
+    ['missing session ID', () => Response.json({
+      error: 'sessionId is required', code: 'PROJECT_TRUST_CONFIRM_INVALID_BODY',
+    }, { status: 400 }), 'Conversation details are missing. Reopen the conversation and try again.'],
+    ['session 404', () => Response.json({
+      error: 'Session not found', code: 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND',
+    }, { status: 404 }), 'Neo could not find this conversation or its project. Reopen the conversation from the project.'],
+    ['server error', () => Response.json({
+      error: 'Local server request failed', code: 'INTERNAL_SERVER_ERROR',
+    }, { status: 500 }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
+    ['HTTP rejection', () => Response.json({ code: 'HTTP_403' }, { status: 403 }), 'Neo rejected the confirmation request. Refresh the page and try again.'],
+    ['uncoded 500', () => Response.json({ error: 'Internal error' }, { status: 500 }), copy.reasons.request_failed],
     ['network error', () => { throw new TypeError('Failed to fetch'); }, copy.reasons.request_failed],
   ] as const)('keeps retry available after %s', async (_, response, expected) => {
     confirmResponse = response;
     fireEvent.click(button());
     await screen.findByText(expected);
+    expect(screen.getByTestId('project-trust-confirm').textContent).toBe(expected + copy.button);
     expect(button().disabled).toBe(false);
     expect(requests).toEqual([confirmRequest]);
     confirmResponse = success;
