@@ -133,9 +133,10 @@ describe('误删可恢复', () => {
     server?.markBackground();
     fs.rmSync(at('报告.txt'));
     const probe = await guardFolder(dir, session); // 触发一次对比，后台那条当场落记录
+    await probe?.finish();
     const [record] = await listLostFiles(session);
     fs.rmSync(at('素材/图.bin'));
-    await Promise.all([restoreLostFiles(session, record.id), server?.finish(), probe?.finish()]);
+    await Promise.all([restoreLostFiles(session, record.id), server?.finish()]);
     expect(read('报告.txt')).toBe('原稿');
     const files = (await listLostFiles(session)).flatMap((item) => item.files);
     expect(files.find((file) => file.path === '报告.txt')?.restored).toBe(true);
@@ -150,6 +151,12 @@ describe('误删可恢复', () => {
     expect(read('报告.txt')).toBe('原稿');
     await restoreLostFiles(session, record.id);
     expect(read('报告.txt')).toBe('重新生成的');
+  });
+
+  it('恢复后又被命令改掉，还能再找回来', async () => {
+    await run(() => write('报告.txt', '脚本版'));
+    await restoreLostFiles(session, (await listLostFiles(session))[0].id);
+    expect(await run(() => write('报告.txt', '又一版'))).toEqual(['overwritten 报告.txt', 'overwritten 报告.txt']);
   });
 
   it('目录一时读不了不算被删', async () => {
