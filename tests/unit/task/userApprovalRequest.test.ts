@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { APPROVAL_REQUEST_JUDGE } from '../../../src/shared/constants/sessionCommandCenter';
 
-const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false, session: {} as { memoryMode?: string; suppressedMemoryEntryIds?: string[] } | null }));
+const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], memoryIndex: null as string | null, memoryHits: [] as string[] | null, systemPrompt: null as string | null, root: '', trusted: true, broken: false, seedQuery: {} as object, session: {} as { memoryMode?: string; suppressedMemoryEntryIds?: string[] } | null }));
 const quickTask = vi.hoisted(() => vi.fn());
-const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
+const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content, entryId: content })) } } : null);
 // 和真函数一样：默认把读取失败当成没有，要求抛错时才抛
 const readPack = (options: { throwOnError?: boolean; projectPath?: string; excludeEntryIds?: string[] }, items: string[]) => {
   expect(options.projectPath).toBe(`${sources.root}/working`);
@@ -18,6 +18,10 @@ const readPack = (options: { throwOnError?: boolean; projectPath?: string; exclu
 vi.mock('../../../src/host/model/quickModel', () => ({ quickTask }));
 vi.mock('../../../src/host/utils/seedMemoryInjector', () => ({
   buildPackedManualPreferences: async (options: Parameters<typeof readPack>[0]) => readPack(options, sources.preferences),
+  buildPackedSeedMemory: async (options: { query: string; projectPath: string; excludeEntryIds: string[] }) => {
+    sources.seedQuery = options;
+    return sources.memoryHits && { block: '', packed: { items: sources.memoryHits.filter((id) => !options.excludeEntryIds.includes(id)) } };
+  },
   buildPackedUserDirectives: async (options: Parameters<typeof readPack>[0]) => readPack(options, sources.directives),
 }));
 vi.mock('../../../src/host/context/agentsDiscovery', () => ({ discoverAgentFilesCached: async (dir: string) => ({ files: (dir === `${sources.root}/project` ? sources.files : []).map((content) => ({ content })) }) }));
@@ -39,7 +43,7 @@ const ask = (messages: Message[]) => userWantsApproval(messages, '运行整理�
 describe('userWantsApproval', () => {
   beforeEach(() => {
     stop = new AbortController();
-    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false, session: {} });
+    Object.assign(sources, { preferences: [], directives: [], files: [], memoryIndex: null, memoryHits: [], systemPrompt: null, root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false, session: {} });
     for (const dir of ['user', 'project/config']) mkdirSync(path.join(sources.root, dir), { recursive: true });
     quickTask.mockReset().mockResolvedValue({ success: true, content: 'NOT_ASKED\n' });
   });
@@ -80,6 +84,26 @@ describe('userWantsApproval', () => {
     expect(quickTask).not.toHaveBeenCalled();
   });
 
+  it('看不全时只采信「要求过」：用过工具、有命中的记忆或记忆读不出来', async () => {
+    const judge = async (history: Message[]) => {
+      quickTask.mockResolvedValueOnce({ success: true, content: 'NOT_ASKED' }).mockResolvedValueOnce({ success: true, content: 'ASKED' });
+      return [await ask(history), await ask(history)];
+    };
+    const called = (name: string) => [request(), say('assistant', '', { toolCalls: [{ id: 't', name, arguments: {} }] })];
+    expect(await judge(called('Read'))).toEqual([undefined, true]);
+    expect(sources.seedQuery).toMatchObject({ query: '运行 python3 整理.py', projectPath: `${sources.root}/working`, sessionId: 's1' });
+    expect(await judge(called('delegate_task'))).toEqual([false, true]);
+    for (const memoryHits of [['记忆子'], null]) {
+      sources.memoryHits = memoryHits;
+      expect(await judge([request()])).toEqual([undefined, true]);
+    }
+    // 已经给过判断器的偏好、用户单独排除的条目，不算另外命中
+    Object.assign(sources, { memoryHits: ['偏好甲', '记忆丑'], preferences: ['偏好甲'], session: { suppressedMemoryEntryIds: ['记忆丑'] } });
+    expect(await judge([request()])).toEqual([false, true]);
+    Object.assign(sources, { memoryHits: ['记忆子'], session: { memoryMode: 'off' } });
+    expect(await judge([request()])).toEqual([false, true]);
+  });
+
   it('本任务关了记忆：偏好、规则、记忆索引都不发给模型；单独排除的条目也不发', async () => {
     Object.assign(sources, { preferences: ['偏好甲', '偏好辛'], directives: ['规则乙', '规则壬'], files: ['说明丙'], memoryIndex: '记忆己' });
     sources.session = { memoryMode: 'off' };
@@ -98,11 +122,12 @@ describe('userWantsApproval', () => {
     Object.assign(sources, { preferences: ['偏好甲'], directives: ['规则乙'], files: ['说明丙'], memoryIndex: '记忆己', systemPrompt: '提示庚' });
     writeFileSync(path.join(sources.root, 'user/SOUL.md'), '人格丁');
     writeFileSync(path.join(sources.root, 'project/config/PROFILE.md'), '档案戊');
-    await ask([say('user', '早先的话'), say('assistant', '要先让你批准吗？'), say('user', '好'), say('user', '隐藏内容', { isMeta: true }), say('user', '撤回内容', { visibility: 'rewound' })]);
+    await ask([say('user', '早先的话'), say('assistant', '要先让你批准吗？'), say('user', '好'), say('user', '隐藏内容', { isMeta: true }), say('user', '撤回内容', { visibility: 'rewound' }), say('user', '转交内容', { metadata: { relayedInput: { taskId: 't1' } } as Message['metadata'] }), request()]);
     const [prompt, , signal] = quickTask.mock.calls[0];
     for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '记忆己', '提示庚一', '提示庚二', '提示庚三', '早先的话', '要先让你批准吗？', '"user":"好"', '"task":"运行整理脚本的任务说明"']) expect(prompt).toContain(text);
     expect(prompt).not.toContain('隐藏内容');
     expect(prompt).not.toContain('撤回内容');
+    expect(prompt).not.toContain('转交内容');
     expect(signal.aborted).toBe(false);
     stop.abort(); // 用户点停止，正在进行的判断跟着停
     expect(signal.aborted).toBe(true);
