@@ -2,7 +2,7 @@
 // 存到工作文件夹之外也按文件夹记。删除和往外发不在承诺里，仍逐次问；
 // 命令想写到文件夹外，走原有的沙盒扩权卡。
 import path from 'node:path';
-import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
+import { isKnownToolPath, resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { resolveOsSandboxDecision, type OsSandboxPermissionMode } from '../sandbox/osSandboxPolicy';
 import { isForbiddenWriteNameUnderRoot } from '../sandbox/sensitivePaths';
 import { containWriteFenceWorkspaceRoot, isGuardedProjectWrite, isOsWriteFenceAvailable } from '../sandbox/writeFence';
@@ -27,7 +27,7 @@ const DOWNLOAD_RISK: Record<string, RegExp> = {
   git: /^-[cu]|^--(?:config|upload-pack|template)(?:=|$)|^ext::/,
 };
 // 能和下载写在同一条命令里的本地整理动作；脚本解释器不在内，整条命令联网时它也能联网。
-const LOCAL_STEPS = new Set(['cd', 'mkdir', 'ls', 'echo', 'printf', 'pwd', 'cat', 'head', 'tail', 'wc', 'file', 'test', '[', 'true', 'date', 'cp', 'mv', 'unzip', 'gunzip', 'tar', 'shasum', 'md5']);
+const LOCAL_STEPS = new Set(['cd', 'mkdir', 'ls', 'echo', 'printf', 'pwd', 'cat', 'head', 'tail', 'wc', 'file', 'which', 'test', '[', 'true', 'date', 'cp', 'mv', 'unzip', 'gunzip', 'tar', 'shasum', 'md5']);
 const TAR_RUNS = /^--(?:to-command|checkpoint|use-compress|info-script|new-volume|rsh|rmt)|^-?[a-zA-Z]*[IF]/;
 // 命令里点名了 .env（含内联脚本里的）：里面通常是密钥。脚本文件里的读取由严沙盒禁读。
 const NAMES_ENV_FILE = /(?<![\w.-])\.env(?!\.(?:example|sample|template)\b)(?:\.[\w-]+)*(?![\w-])/;
@@ -35,13 +35,18 @@ const PROJECT_META = /(?:^|[/=])\.(?:git|husky|code-agent|agents|codex|claude)(?
 
 function isDownload({ program, args }: ShellExecution): boolean {
   const name = programName(program);
+  if (/^python[\d.]*$/.test(name) && args[0] === '-m') {
+    // python3 -m pip install … 就是 pip install …；建虚拟环境常和它写在一起
+    return args[1] === 'venv' || (args[1] === 'pip' && isDownload({ program: 'pip', args: args.slice(2) } as ShellExecution));
+  }
+  if (name === 'source' || name === '.') return args.length === 1 && /(?:^|\/)\.?v?env\/bin\/activate$/.test(args[0]);
   if (args.some((arg) => DOWNLOAD_RISK[name]?.test(arg) || PROJECT_META.test(arg))) return false;
   return name === 'curl' || name === 'wget' || Boolean(INSTALLS[name]?.test(args[0] ?? ''));
 }
 
 function onlyDownloads(command: string, executions: readonly ShellExecution[]): boolean {
   return !/\$\(|`|[<>]\(/.test(command)
-    && executions.every((execution) => execution.wrappers.length === 0 && !execution.environmentAssignments?.length
+    && executions.every((execution) => execution.wrappers.length === 0 && isKnownToolPath(execution.program) && !execution.environmentAssignments?.length
       && (isDownload(execution) || (LOCAL_STEPS.has(programName(execution.program))
         && !execution.args.some((arg) => PROJECT_META.test(arg) || (programName(execution.program) === 'tar' && TAR_RUNS.test(arg))))));
 }

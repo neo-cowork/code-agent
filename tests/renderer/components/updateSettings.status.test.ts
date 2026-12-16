@@ -769,7 +769,7 @@ describe('UpdateSettings status visibility', () => {
       repairActions: [
         {
           kind: 'clear-webserver-port',
-          label: '清理 webServer 端口',
+          label: '退出占用端口的程序',
           reason: 'healthcheck 未确认当前壳进程',
         },
         {
@@ -853,7 +853,7 @@ describe('UpdateSettings status visibility', () => {
     });
     expect(rows).toContainEqual({
       label: updateText.desktopShell.diagnosticLabels.repairActions,
-      value: '清理 webServer 端口 · 禁用 hot renderer',
+      value: '退出占用端口的程序 · 禁用 hot renderer',
     });
     expect(rows).toContainEqual({ label: updateText.desktopShell.diagnosticLabels.systemPermissions, value: '0 granted · 1 needs_restart · 1 wrong_bundle_id' });
     expect(rows).toContainEqual({
@@ -861,6 +861,23 @@ describe('UpdateSettings status visibility', () => {
       value: 'wrong_bundle_id · required · open_microphone_settings_for_current_bundle · bundle com.linchen.code-agent.dev',
     });
     expect(rows.map((row) => row.value).join('\n')).not.toContain('tauri-');
+  });
+
+  it.each([
+    ['zh', updateText, '退出占用端口的程序'],
+    ['en', en.settings.update, 'Quit the program using the port'],
+  ] as const)('localizes the occupied-port repair action in %s without a shell command', (_locale, text, expected) => {
+    const rows = getDesktopShellDiagnosticRows(desktopShellDiagnostics({
+      repairActions: [{
+        kind: 'clear-webserver-port',
+        label: '清理 webServer 端口',
+        reason: 'localhost:8180 healthcheck 未确认当前壳进程',
+      }],
+    }), text);
+
+    const row = rows.find((entry) => entry.label === text.desktopShell.diagnosticLabels.repairActions);
+    expect(row?.value).toBe(expected);
+    expect(row?.value).not.toMatch(/lsof|xargs|kill|webServer|healthcheck/);
   });
 
   it('detects renderer bundle changes that need a page refresh', () => {

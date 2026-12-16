@@ -669,7 +669,7 @@ const CLIP_BLUEPRINTS: readonly ClipBlueprint[] = [
   },
 ];
 
-function synthesizeSegmentToPcm16(tmpDir: string, tag: string, text: string): Buffer {
+export function synthesizeSegmentToPcm16(tmpDir: string, tag: string, text: string): Buffer {
   const aiffPath = path.join(tmpDir, `${tag}.aiff`);
   const wavPath = path.join(tmpDir, `${tag}.wav`);
   execFileSync('say', ['-v', 'Tingting', '-o', aiffPath, text]);
