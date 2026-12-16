@@ -104,7 +104,7 @@ export async function projectTerminalResult(
   if (task.screenshotReport) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {
-      id: `session-window-analysis-${task.id}`, role: 'assistant', content: task.screenshotReport,
+      id: `session-window-analysis-${task.id}`, role: 'assistant', content: task.screenshotReport.content,
       timestamp: Date.now(), ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
     });
     return;

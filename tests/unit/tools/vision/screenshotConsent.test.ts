@@ -145,6 +145,26 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).not.toHaveBeenCalled();
   });
 
+  it('honors a notification exclusion without treating it as a cancellation', async () => {
+    const request = '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。';
+    const reply = (suffix: string) => screenshotDisclosureResponse({
+      turn: { runUserPrompt: request + suffix, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
+      control: {},
+    } as unknown as RuntimeContext, [{ name: 'delegate_task' }]);
+    expect((await reply('不要截图。'))?.type).toBe('text');
+    expect((await reply('不要把系统通知当成 Neo 任务栏内容。不要再截图。'))?.type).toBe('text');
+    expect((await reply('不要把系统通知当成 Neo 任务栏内容。'))?.type).toBe('tool_use');
+    expect(h.wire).not.toHaveBeenCalled();
+  });
+
+  it('returns actionable host guidance for an ambiguous window before any send', async () => {
+    const result = await run(async () => allow, { windowName: 'Other' });
+    expect(result.ok).toBe(false);
+    expect(h.wire).not.toHaveBeenCalled();
+    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: result.meta }))
+      .toContain('Leave just one Agent Neo window visible');
+  });
+
   it('sends zero images while waiting and after decline', async () => {
     const decision = Promise.withResolvers<typeof deny>();
     const ask = vi.fn(() => decision.promise);
