@@ -397,7 +397,7 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
       calendar_create_event: { attendees: ['a@example.com'] },
       calendar_update_event: { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' },
       mail_draft: { subject: 'Weekly update', to: ['alice@acme.org'], content: 'Draft body' },
-      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2026-12-16 10:00' },
+      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: `${new Date().getFullYear() + 1}-01-15 10:00` },
       reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
     };
     const params = paramsByTool[toolName] ?? {};
