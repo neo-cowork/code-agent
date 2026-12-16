@@ -318,7 +318,7 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     { name: 'certifies an unreadable editor from a page that changed after typing', before: 'Compose', status: 'done_verified' },
     { name: 'does not certify an unreadable editor from copy that was already shown', before: 'Comment posted', status: 'stalled' },
   ])('$name', async ({ before, status }) => {
-    const editor = { ...button('tref_editor', 'Comment', 10), tag: 'div', role: 'textbox', text: '', ariaLabel: 'Comment', selectorHint: undefined };
+    const editor = { ...button('tref_editor', 'Comment', 10), tag: 'div', role: 'textbox', text: '', ariaLabel: 'Comment', selectorHint: '#editor' };
     const compose = snapshot('Discussion', [editor, button('tref_post', 'Post', 60)], URL);
     const posted = snapshot('Discussion', [button('tref_reply', 'Reply', 10)], URL);
     posted.snapshot.headings.push({ level: 2, text: 'Comment posted' });
