@@ -52,8 +52,8 @@ const legacyLines: Record<string, string[]> = {
   "src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts": ["const TOOL_OR_SHELL_WORD_PATTERN = /\\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\\b/i;"],
   // Photo archive plugin comments describe connector execution.
   "src/host/plugins/builtin/photoArchive/index.ts": ["// - src/host/connectors/native/photos.ts — Photos.app osascript connector", "// - 'shell' — 调用 photos connector 的 osascript 和 vision-tagger 子进程"],
-  // Existing named-window screenshot tool uses AppleScript window lookup.
-  "src/host/tools/vision/screenshot.ts": ["command = `screencapture -l$(osascript -e 'tell app \"${windowName}\" to id of window 1') \"${outputPath}\"`;"],
+  // Named-window lookup now passes a fixed Quartz query and a separate name argument.
+  "src/host/tools/vision/windowCapture.ts": ["const { stdout } = await run('osascript', ['-l', 'JavaScript', '-e', lookup, '--', name]);"],
   // Comment describing existing coordinate consumers; no execution.
   "src/host/tools/vision/coordinateTransform.ts": ["// 而 osascript / cliclick / CGEvent 执行器吃的是\"逻辑屏幕点\"（pointWidth × pointHeight）。"],
   // Existing desktop platform action executes AppleScript.
