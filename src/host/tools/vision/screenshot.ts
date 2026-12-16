@@ -10,7 +10,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
 import * as fs from 'fs';
-import { analyzeImageWithVisionDetailed } from '../../services/desktop/visionAnalysisService';
+import { analyzeImageWithVisionDetailed, type VisionAnalysisResult } from '../../services/desktop/visionAnalysisService';
 import { getComputerSurface } from '../../services/desktop/computerSurface';
 import { persistBrowserComputerProofFromResult } from '../../session/browserComputerProofStore';
 import {
@@ -130,6 +130,8 @@ function withScreenshotProof(
 export const screenshotTool: Tool = {
   name: 'screenshot',
   description: `Capture a screenshot of the screen or a specific window, with optional AI analysis.
+
+Built-in analysis (analyze=true) sends the image to a vision provider after one-time approval. Use the host approval and result for the actual recipient, never infer it from the chat model. Respect a decline and do not retry through other tools.
 
 IMPORTANT — visibility caveat: by default the assistant only gets back a file path. The image bytes are NOT injected into the conversation. To actually see what's on screen you must either:
   (a) call this tool with analyze=true (and optionally a prompt), or
@@ -303,6 +305,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
 
       // 如果启用分析，进行视觉分析
       let analysis: string | null = null;
+      let approvedRecipient: Extract<VisionAnalysisResult, { ok: true }>['approvedRecipient'];
       // 分析图像的尺寸记账（供下游坐标变换把图像坐标换算回逻辑屏幕点）
       let visionDims: {
         originalWidth: number | null;
@@ -353,6 +356,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
               analysisRequested: true,
               analysis: null,
               visionAnalysis: analysisResult,
+              ...(analysisResult.attemptedRecipient ? { attemptedRecipient: analysisResult.attemptedRecipient } : {}),
               cannotObserveScreen: true,
               originalWidth: analysisResult.originalWidth,
               originalHeight: analysisResult.originalHeight,
@@ -368,7 +372,8 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         }
 
         analysis = analysisResult.analysis;
-        const recipient = analysisResult.approvedRecipient;
+        approvedRecipient = analysisResult.approvedRecipient;
+        const recipient = approvedRecipient;
         if (recipient) {
           output += `\nNeo showed the screenshot recipient and received one-time user approval before sending: ${recipient.provider} / ${recipient.model} at ${recipient.origin}.`;
         }
@@ -402,6 +407,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
           size: stats.size,
           target,
           windowName,
+          ...(approvedRecipient ? { approvedRecipient } : {}),
           analyzed: !!analysis,
           analysisRequested: !!analyze,
           analysis,

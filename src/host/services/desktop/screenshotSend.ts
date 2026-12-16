@@ -10,17 +10,23 @@ export interface ScreenshotConsent {
   toolCallId?: string;
 }
 
+export function resolveScreenshotRecipient(candidate: ModelConfig) {
+  const { provider, model } = candidate;
+  const baseUrl = resolveProviderBaseUrl(candidate);
+  const endpoint = new URL(baseUrl);
+  if (!provider || !model || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+    || endpoint.search || endpoint.hash) return null;
+  return { provider, model, baseUrl, endpoint };
+}
+
 // Capture immutable values before waiting for the user. Never hand the adapter
 // a grant that can be replayed on a retry, redirect or a different base URL.
 export async function approveScreenshot(
   consent: ScreenshotConsent, candidate: ModelConfig, image: string,
 ) {
-  const { provider, model } = candidate;
-  const baseUrl = resolveProviderBaseUrl(candidate);
-  const endpoint = new URL(baseUrl);
-  if (consent.signal?.aborted || !provider || !model || !image
-    || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
-    || endpoint.search || endpoint.hash) return null;
+  const route = resolveScreenshotRecipient(candidate);
+  if (consent.signal?.aborted || !image || !route) return null;
+  const { provider, model, baseUrl, endpoint } = route;
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
   const config = { ...candidate, baseUrl, maxTokens: Math.min(candidate.maxTokens || 2048, 2048) };

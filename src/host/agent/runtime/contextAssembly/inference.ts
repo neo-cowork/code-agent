@@ -1,3 +1,4 @@
+import { screenshotDisclosureResponse } from '../screenshotDisclosure';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
@@ -400,6 +401,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
   }
   tools = dedupeToolDefinitions(tools);
+  const disclosure = await screenshotDisclosureResponse(ctx.runtime, tools);
+  if (disclosure) return { ...disclosure, runtimeDiagnostics: { visibleToolNames: tools.map(t => t.name) } };
   // 前缀稳定（P1 request shape）：工具表按 name 字节序稳定排序，消除 registry 插入
   // 顺序 / MCP 连接时序带来的排序漂移——工具 schema 在 provider 侧位于可缓存前缀，
   // 顺序抖动等于打掉整个 prompt cache。排序对两条推理路径（aiSdk / modelRouter）生效。
