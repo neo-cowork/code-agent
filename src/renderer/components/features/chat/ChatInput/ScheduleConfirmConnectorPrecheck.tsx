@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check } from 'lucide-react';
 import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
 import {
-  explicitNativeConnectorIntent,
+  explicitSchedulePrecheckConnectorIntent,
   type NativeConnectorIntentId,
 } from '@shared/nativeConnectorIntent';
 import { Button } from '../../../primitives/Button';
@@ -210,7 +210,7 @@ function ScheduleConfirmConnectorPrecheckBody({ draft, matchedIds }: InnerProps)
 
 export const ScheduleConfirmConnectorPrecheck: React.FC<{ draft: PendingScheduleDraft }> = ({ draft }) => {
   const matchedIds = useMemo(
-    () => explicitNativeConnectorIntent(draft.description, true),
+    () => explicitSchedulePrecheckConnectorIntent(draft.description),
     [draft.description],
   );
   if (matchedIds.length === 0) return null;

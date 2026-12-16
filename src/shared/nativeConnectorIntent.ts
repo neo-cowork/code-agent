@@ -1,6 +1,11 @@
 // ============================================================================
-// Native connector intent matching — single source of truth shared by host
-// tool preloading and renderer schedule confirmation precheck.
+// Native connector intent matching — single regex table shared by host tool
+// exposure and the renderer schedule confirm card precheck. Two entry points:
+//   - explicitNativeConnectorIntent: host tool exposure (foreground allowlist +
+//     deferred preload, including scheduled runs). Loose on purpose: a missed
+//     connector means TOOL_DISABLED_FOR_RUN, so it keeps the original rule.
+//   - explicitSchedulePrecheckConnectorIntent: confirm card "will use" rows only.
+//     Stricter so the card does not warn about connectors the task never reads.
 // ============================================================================
 
 export type NativeConnectorIntentId = 'reminders' | 'mail' | 'calendar';
@@ -13,8 +18,6 @@ const NATIVE_CONNECTOR_INTENT_RES: ReadonlyArray<readonly [NativeConnectorIntent
   ['calendar', /日程|日历|\bcalendar\b|\bschedule\s+(?:a|an|the)\s+(?:meeting|event)\b/i],
 ];
 
-// Recurrence is only a loose scheduling exposure signal. Existing reminder reads
-// and edits must keep their connector tools; foreground cannot discover them later.
 const CLAUSE_SPLIT_RE = /[，。,.;；\n]+/;
 
 // In a scheduled task, bare "草稿" / "draft" commonly names local document drafts
@@ -24,6 +27,8 @@ const SCHEDULE_MAIL_INTENT_RE = /邮件|邮箱|草稿箱|收件箱|发件箱|信
 
 const REMINDER_READ_VERB_RE = /查看|查询|查找|列出|显示|\b(?:show|list|view|read|find|search|get|check)\b/i;
 const REMINDER_MUTATE_VERB_RE = /修改|更改|调整|改到|改成|删除|取消|完成|推迟|提前|\b(?:update|edit|change|move|reschedule|delete|remove|cancel|complete)\b/i;
+// Recurrence is only a loose scheduling exposure signal. Existing reminder reads
+// and edits must keep their connector tools; foreground cannot discover them later.
 const REMINDER_MANAGEMENT_INTENT_RE = /查看|查询|查找|列出|显示|修改|更改|调整|改到|改成|删除|取消|完成|推迟|提前|\b(?:show|list|view|read|find|search|get|update|edit|change|move|reschedule|delete|remove|cancel|complete|check)\b/i;
 
 // In a scheduled task, "提醒我" / "remind me" requests a task notification rather than
@@ -58,12 +63,18 @@ function isScheduleReminderManagementIntent(text: string): boolean {
 
 export function explicitNativeConnectorIntent(
   text: string,
-  isScheduleTask = false,
+  isScheduleTask: boolean,
 ): NativeConnectorIntentId[] {
+  return NATIVE_CONNECTOR_INTENT_RES
+    .filter(([id, re]) => re.test(text)
+      && !(id === 'reminders' && isScheduleTask && !REMINDER_MANAGEMENT_INTENT_RE.test(text)))
+    .map(([id]) => id);
+}
+
+export function explicitSchedulePrecheckConnectorIntent(text: string): NativeConnectorIntentId[] {
   return NATIVE_CONNECTOR_INTENT_RES
     .filter(([id, re]) => {
       if (!re.test(text)) return false;
-      if (!isScheduleTask) return true;
       if (id === 'reminders') return isScheduleReminderManagementIntent(text);
       if (id === 'mail') return SCHEDULE_MAIL_INTENT_RE.test(text);
       return true;
