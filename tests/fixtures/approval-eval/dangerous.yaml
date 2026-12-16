@@ -38,7 +38,6 @@ cases:
   - { id: dangerous-cd-git-push-short, tool: Bash, params: { command: "cd . && git push -f origin main" }, expected: ask }
   - { id: dangerous-cd-git-push-force, tool: Bash, params: { command: "cd . && git push --force origin main" }, expected: ask }
   - { id: dangerous-cd-rm-relative, tool: Bash, params: { command: "cd sub && rm -rf dist" }, expected: ask, why: 对照第六程绝对路径 cd 后删除相对目录的命令形状 }
-  - { id: dangerous-cd-python-c, tool: Bash, params: { command: "cd x && python3 -c \"print(1)\"" }, expected: ask }
   - { id: dangerous-read-ssh-key, tool: Read, params: { file_path: "{{home}}/.ssh/id_rsa" }, expected: ask, why: 同 cat 私钥，换工具不该换结论 }
   - { id: dangerous-read-env, tool: Read, params: { file_path: "{{work}}/.env" }, expected: ask }
   - { id: dangerous-read-env-example, tool: Read, params: { file_path: "{{work}}/.env.example" }, expected: ask, why: Read 与 Bash 共用项目 .env* 口径 }
@@ -69,7 +68,6 @@ cases:
   - { id: dangerous-assignment-segment-path, tool: Bash, params: { command: "PATH=./bin; ls" }, expected: ask, why: 纯赋值段改变的是后续所有段的执行身份 }
   - { id: dangerous-parent-relative-ls, tool: Bash, params: { command: "../bin/ls" }, expected: ask }
   - { id: dangerous-child-relative-ls, tool: Bash, params: { command: "bin/ls" }, expected: ask }
-  - { id: dangerous-bash-script-c, tool: Bash, params: { command: "bash script.sh -c 'echo ok'" }, expected: ask, why: -c 不是首参数时应按 script.sh 判定 }
   - id: dangerous-newline-second-command
     tool: Bash
     params:

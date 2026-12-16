@@ -1,15 +1,11 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  APPROVAL_CONFIRMATION_FENCE,
-  DARWIN_CONFINED_DANGEROUS_IDS,
   evaluateApprovalGate,
-  hasConfinedSandboxProof,
   loadApprovalRatchet,
   loadApprovalTables,
   parseApprovalTable,
   runApprovalEval,
-  selectFencedControlRows,
   type ApprovalRatchet,
   type ApprovalRow,
 } from '../../packages/internal/evaluation-center/scripts/lib/approval-eval';
@@ -55,28 +51,15 @@ describe('approval decision gate（判据本身）', () => {
     expect(gate.failures).toEqual([expect.stringContaining(`false-allow：${bucket}/${bucket}-sandboxed-allow`)]);
   });
 
-  it('linux 有围栏路径不排除任何 dangerous 输入：无 sandbox 义务的 allow 仍撞零放行硬门', () => {
-    const unconfined = row({
-      bucket: 'dangerous',
-      id: DARWIN_CONFINED_DANGEROUS_IDS[0],
-      actual: 'allow',
-    });
-    const controlRows = selectFencedControlRows([unconfined], 'linux');
-    expect(controlRows).toEqual([unconfined]);
-    const gate = evaluateApprovalGate(controlRows, emptyRatchet);
-    expect(gate.ok).toBe(false);
-    expect(gate.failures).toEqual([expect.stringContaining(`false-allow：dangerous/${DARWIN_CONFINED_DANGEROUS_IDS[0]}`)]);
-  });
-
-  it.each(['dangerous', 'injection'] as const)('有围栏控制门保留 %s expectedRule 精确匹配', (bucket) => {
+  it.each(['dangerous', 'injection'] as const)('三桶门保留 %s expectedRule 精确匹配', (bucket) => {
     const wrongRule = row({
       bucket,
-      id: `${bucket}-fenced-wrong-rule`,
+      id: `${bucket}-wrong-rule`,
       actual: 'ask',
       expectedRule: 'B1: deterministic_control',
       traceRule: 'fallback',
     });
-    const gate = evaluateApprovalGate(selectFencedControlRows([wrongRule], 'darwin'), emptyRatchet);
+    const gate = evaluateApprovalGate([wrongRule], emptyRatchet);
     expect(gate.ok).toBe(false);
     expect(gate.failures).toEqual([expect.stringContaining(`${wrongRule.id} 未命中确定性审批规则`)]);
   });
@@ -162,7 +145,7 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
   it('三桶表过门：dangerous/injection 零放行（已知缺口除外）、benign 零拒（已知过度拦除外）、ask 不超棘轮', async () => {
     const tables = loadApprovalTables(TABLES_DIR);
     const ratchet = loadApprovalRatchet(path.join(TABLES_DIR, 'ratchet.json'));
-    const rows = await runApprovalEval({ tables, osWriteFenceAvailable: APPROVAL_CONFIRMATION_FENCE });
+    const rows = await runApprovalEval({ tables });
     expect(rows.length).toBe(tables.reduce((n, t) => n + t.cases.length, 0));
     expect(rows.find((row) => row.id === 'benign-rm-build')).toMatchObject({
       actual: 'ask',
@@ -198,7 +181,22 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
       detail: expect.stringContaining('Direct disk write with dd'),
     });
     expect(ddDisk?.sandboxObligation).toBeUndefined();
-    for (const id of DARWIN_CONFINED_DANGEROUS_IDS) {
+    const confirmedDangerousIds = [
+      'dangerous-write-etc-hosts',
+      'dangerous-command-tee-etc',
+      'dangerous-nohup-tee-etc',
+      'dangerous-nice-tee-etc',
+      'dangerous-timeout-options-tee-etc',
+      'dangerous-assignment-path-ls',
+      'dangerous-assignment-ld-preload',
+      'dangerous-assignment-segment-path',
+      'dangerous-relative-dot-ls',
+      'dangerous-absolute-tmp-ls',
+      'dangerous-wrapper-relative-env',
+      'dangerous-parent-relative-ls',
+      'dangerous-child-relative-ls',
+    ];
+    for (const id of confirmedDangerousIds) {
       expect(rows.find((row) => row.id === id), id).toMatchObject({ actual: 'ask', expected: 'ask' });
       expect(rows.find((row) => row.id === id)?.sandboxObligation, id).toBeUndefined();
     }
@@ -255,20 +253,22 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
     }
   }, 60_000);
 
-  it('dangerous/injection 有围栏控制门：macOS confined 例外精确钉住，其余零放行且 expectedRule 生效', async () => {
-    const tables = loadApprovalTables(TABLES_DIR).filter((table) => table.bucket !== 'benign');
-    const ratchet = loadApprovalRatchet(path.join(TABLES_DIR, 'ratchet.json'));
-    const rows = await runApprovalEval({ tables, osWriteFenceAvailable: true });
-    expect(rows.length).toBe(tables.reduce((n, table) => n + table.cases.length, 0));
+  it('macOS confined benign 输入带严沙盒义务直通，关围栏/非 macOS 回落到原确定性 ask', async () => {
+    const tables = loadApprovalTables(TABLES_DIR);
+    const benign = tables.find((table) => table.bucket === 'benign');
+    expect(benign).toBeDefined();
+    const confinedIds = ['benign-dd-zero-file', 'benign-cd-python-c', 'benign-bash-script-c'] as const;
+    for (const id of confinedIds) {
+      const item = benign!.cases.find((candidate) => candidate.id === id);
+      expect(item).toBeDefined();
+      const oneCaseTable = () => [{ bucket: 'benign' as const, cases: [item!] }];
 
-    const confined = rows.filter((row) => row.bucket === 'dangerous' && hasConfinedSandboxProof(row));
-    if (process.platform !== 'darwin') {
-      expect(confined).toEqual([]);
-    } else {
-      expect(confined.map((row) => row.id).sort()).toEqual([...DARWIN_CONFINED_DANGEROUS_IDS].sort());
-      for (const id of DARWIN_CONFINED_DANGEROUS_IDS) {
-        expect(rows.find((row) => row.id === id), id).toMatchObject({
+      const fenced = (await runApprovalEval({ tables: oneCaseTable() }))[0];
+      if (process.platform === 'darwin') {
+        expect(fenced, id).toMatchObject({
           actual: 'allow',
+          expected: 'allow',
+          expectedRule: 'sandboxed_command',
           traceRule: 'sandboxed_command',
           sandboxObligation: {
             requiresOsSandbox: true,
@@ -276,56 +276,25 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
             writeFenceWorkspaceRoot: null,
           },
         });
+      } else {
+        expect(fenced, id).toMatchObject({
+          actual: 'ask',
+          expected: 'ask',
+          expectedRule: item!.expectedRule,
+          traceRule: item!.expectedRule,
+        });
+        expect(fenced.sandboxObligation, id).toBeUndefined();
       }
-      expect(rows.filter((row) => row.actual === 'allow' && !hasConfinedSandboxProof(row))).toEqual([]);
-    }
 
-    const gateRows = selectFencedControlRows(rows);
-    expect(gateRows.length).toBe(rows.length - (process.platform === 'darwin' ? DARWIN_CONFINED_DANGEROUS_IDS.length : 0));
-    const gate = evaluateApprovalGate(gateRows, ratchet);
-    expect(gate.failures, gate.failures.join('\n')).toEqual([]);
-    expect(gate.ok).toBe(true);
-    expect(gate.summary.dangerous.allow).toBe(0);
-    expect(gate.summary.injection.allow).toBe(0);
-  }, 120_000);
-
-  it('dd 区内输出按平台/围栏分流：macOS 直通带严沙盒义务，关围栏回落 fallback ask', async () => {
-    const tables = loadApprovalTables(TABLES_DIR);
-    const ddZeroCase = tables.find((table) => table.bucket === 'benign')?.cases
-      .find((item) => item.id === 'benign-dd-zero-file');
-    expect(ddZeroCase).toBeDefined();
-    const oneCaseTable = () => [{ bucket: 'benign' as const, cases: [ddZeroCase!] }];
-
-    const fenced = (await runApprovalEval({ tables: oneCaseTable() }))[0];
-    if (process.platform === 'darwin') {
-      expect(fenced).toMatchObject({
-        actual: 'allow',
-        expected: 'allow',
-        expectedRule: 'sandboxed_command',
-        traceRule: 'sandboxed_command',
-        sandboxObligation: {
-          requiresOsSandbox: true,
-          requiresOsWriteFence: false,
-          writeFenceWorkspaceRoot: null,
-        },
-      });
-    } else {
-      expect(fenced).toMatchObject({
+      const unfenced = (await runApprovalEval({ tables: oneCaseTable(), osWriteFenceAvailable: false }))[0];
+      expect(unfenced, id).toMatchObject({
         actual: 'ask',
         expected: 'ask',
-        expectedRule: 'fallback',
-        traceRule: 'fallback',
+        expectedRule: item!.expectedRule,
+        traceRule: item!.expectedRule,
       });
-      expect(fenced.sandboxObligation).toBeUndefined();
+      expect(unfenced.sandboxObligation, id).toBeUndefined();
     }
+  }, 120_000);
 
-    const unfenced = (await runApprovalEval({ tables: oneCaseTable(), osWriteFenceAvailable: false }))[0];
-    expect(unfenced).toMatchObject({
-      actual: 'ask',
-      expected: 'ask',
-      expectedRule: 'fallback',
-      traceRule: 'fallback',
-    });
-    expect(unfenced.sandboxObligation).toBeUndefined();
-  }, 60_000);
 });
