@@ -624,7 +624,7 @@ export const JEV_ASSERTION_KINDS = [
 
 export const browserJevAssertionsSchema = {
   type: 'array',
-  description: 'Final checks for execute_goal. Include each submitted value and the completion text, e.g. [{"kind":"form_value_equals","name":"Email","needle":"a@example.test"},{"kind":"element_text_includes","needle":"Saved"}].',
+  description: 'Final checks for execute_goal. For a form, add one form_value_equals per value to type (name = field label) and the completion text, e.g. [{"kind":"form_value_equals","name":"Email","needle":"a@example.test"},{"kind":"element_text_includes","needle":"Saved"}].',
   items: {
     type: 'object',
     properties: {

@@ -240,12 +240,14 @@ describe('browser Jev step production quick type', () => {
       host.types.push({ id: ref.refId, text });
       host.formValues = { attendee_name: text };
     };
-    host.clickTargetRef = async (ref, onNavigation) => {
+    host.clickTargetRef = async (ref, onCommit) => {
       host.clicks.push(ref.refId);
       if (ref.refId === 'tref_next') {
+        // The form POST carries the typed value; the next document has no inputs.
+        onCommit?.({ leftDocument: true, sent: [{ url: host.url, body: `attendee_name=${encodeURIComponent(host.formValues.attendee_name ?? '')}` }] });
         host.pages = [donePage];
         host.url = 'http://127.0.0.1/register/done';
-        onNavigation?.('submitted');
+        host.formValues = {};
         return 'navigated';
       }
     };
