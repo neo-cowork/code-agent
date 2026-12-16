@@ -396,12 +396,12 @@ it('conservatively bills omitted qwen input audio before cap admission', async (
   omitQwenInputAudio = true;
   expect((await run([...one('qwen:neo:form:1'), ...allow]))[0].success).toBe(true);
   const bill = journal().find(row => row.service === 'qwen');
-  expect(bill.usage).toEqual({ audioIn: 5, audioOut: 10, visualAndText: 405, textOut: 10 });
-  expect(bill.cny).toBeCloseTo(0.0027415, 8);
   sessions.length = 0;
   const seed = ['--cell', 'seed:neo:form:2', '--cap-cny', '0.8027', '--init-ledger', ...allow];
   await expect(run(seed)).rejects.toThrow('cap exceeded');
   expect(sessions).toHaveLength(0);
+  expect(bill.usage).toEqual({ audioIn: 5, audioOut: 10, visualAndText: 405, textOut: 10 });
+  expect(bill.cny).toBeCloseTo(0.0027415, 8);
   expect((await run([...one('seed:neo:form:2'), ...allow]))[0].success).toBe(true);
   expect(sessions).toHaveLength(1);
   console.log('omitted input audio bill', JSON.stringify(bill), 'cap 0.8027 disconnected then funded seed connected');
