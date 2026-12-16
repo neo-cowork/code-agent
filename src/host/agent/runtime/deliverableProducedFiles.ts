@@ -11,8 +11,8 @@
 // 收尾核对和 Bash 沿用成品发现规则，最终回复挂卡还可纳入工作区内的过程材料。
 // ============================================================================
 
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, resolve, sep } from 'node:path';
 import type { Message, ToolResult } from '../../../shared/contract';
 import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
@@ -182,91 +182,66 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
   return false;
 }
 
-const ZH_TARGET_MODIFIER = '(?:(?:输出|导出|保存|生成|创建|制作|合成|写入|目标|结果|交付|产物)(?:的|到|至)?)';
-const ZH_FILE_LABEL = `(?:${ZH_TARGET_MODIFIER}?(?:文件(?:名称?|路径)|路径)(?:为|是)?|${ZH_TARGET_MODIFIER}文件(?:(?:为|是)|(?=[\\s"'「『：:\\x60]))|(?<![\\s"'「『：:(（、\\x60])${ZH_TARGET_MODIFIER}文件(?=[a-z0-9_./\\\\]))`;
-const ZH_VERB_CUE = '(?:(?:输出|导出|文件|图片|表格|报告|文档)?名称(?:为|是)|(?:文件)?名为|名字(?:为|是|叫)|重?命名为?|取名为?|另存为|保存[为到至]|存[为到至]|写入[到至]|写[到至]|(?:生成|合成|制作|创建)为|转成|转为|转换成|转换为|导出[为到至]|输出[为到至])';
-const ZH_BARE_VERB = '(?:保存|写入|生成|合成|制作|创建|导出|输出)';
-const ZH_DESTINATION_START = `(?:${ZH_FILE_LABEL}|${ZH_VERB_CUE}|(?<![\\s"'「『：:(（、\\x60])${ZH_BARE_VERB}|(?<![:"'「『：\\x60])${ZH_BARE_VERB}(?=[\\s"'「『：:\\x60a-z0-9_./\\\\]))`;
-const ZH_CLAUSE_CUE = new RegExp(
-  `${ZH_TARGET_MODIFIER}?(?:文件(?:名称?|路径)(?:为|是)?|路径(?:为|是)?)|${ZH_TARGET_MODIFIER}文件(?:为|是)?|${ZH_VERB_CUE}|${ZH_BARE_VERB}`,
-  'g',
-);
-const ZH_NEGATION_OR_SOURCE_PREFIX = /(?:(?:不要|请勿|不用|无需|不需要|别|勿|禁止|不得|不可|不能|切勿)(?:再|去)?\s*|(?:源|原|原始|输入|参考|示例|模板|旧|既有|现有)(?:的)?)$/;
-const ZH_BRIDGE_DISQUALIFIER = /(?:不要|请勿|不用|无需|不需要|禁止|不得|不可|不能|切勿|读取|查看|打开|参照|参见|详见|来自|源于|基于|根据|按照|保留|不变|不动|不(?:要|可|得|能)?(?:修改|覆盖|删除|改动))/;
-const IMMEDIATE_SOURCE_CUE = /(?:\b(?:from|read|reading|using|use|input|source|original|reference|existing|current|old|sample|template|convert|turn)\b|读取|查看|打开|把|将|从|(?:^|请|先|再|只|仅|都|全|改|换|使|采|利|调)用|输入|来源|使用(?!说明|指南|手册|报告)|利用|通过|(?<!常|意|可|预)见|参见|详见|参考|参照|基于|根据|按照|(?:源|原|原始|输入|参考|示例|模板|旧|既有|现有)(?:的)?(?:文件|图片|图像|图|表格|文档|数据)?(?:名称?|路径)?(?:为|是)?)$/i;
-const EN_EXPLICIT_TARGET = /(?<!\b(?:input|source|original|reference|existing|current|old|previous|sample|template)\s)\b(?:(?:output|target|destination|result|generated|exported|saved)(?:\s+(?:file(?:\s*name|\s*path)?|path|name))?|file\s*name|filepath|file\s*path)(?:\s+(?:is|to\s+create))?$/i;
-const EN_REDIRECT_TARGET = /(?<!\b(?:do\s+not|don't|never|not|without|avoid|refer|according|compared|similar|prior|due|up|point|link|related|such|same|well|known)\s)\b(?:named|called|into|to|as)(?:\s+(?:a|an|the|new|final|target|output|csv|xlsx|excel|docx|pptx|pdf|png|jpg|jpeg|image|audio|html|zip|file|document|report|spreadsheet|workbook|presentation|deliverable)){0,4}$/i;
-const EN_VERB_CUE = /\b(?:write|produce|create|make|generate|save|export|render|build)\b/gi;
-const EN_VERB_DISQUALIFIER_PREFIX = /\b(?:do\s+not|don't|never|not|without|avoid|existing|current|original|old|previous|input|source|reference|sample|template)\s*$/i;
-const EN_BRIDGE_DISQUALIFIER = /\b(?:is|are|was|were|be|been|has|have|had|must|should|will|would|can|could|may|might|do|does|did|not|never|from|using|use|with|without|of|in|on|at|by|via|per|for|about|regarding|based|according|read|reading|keep|keeping|modify|modifying|touch|touching|overwrite|overwriting|see|check|input|source|original|reference|existing)\b/i;
-
-function isDestinationPrefix(prefix: string): boolean {
-  const clause = (prefix.split(/[。！？!?；;\n，,]/).pop() ?? '').trim();
-  if (!clause || IMMEDIATE_SOURCE_CUE.test(clause)) return false;
-  for (const cue of clause.matchAll(ZH_CLAUSE_CUE)) {
-    const before = clause.slice(0, cue.index);
-    const bridge = clause.slice(cue.index + cue[0].length);
-    if (ZH_NEGATION_OR_SOURCE_PREFIX.test(before)) continue;
-    if (/^[a-z0-9_\u4e00-\u9fff\s、/-]{0,30}$/i.test(bridge) && !ZH_BRIDGE_DISQUALIFIER.test(bridge)) return true;
-  }
-  if (EN_EXPLICIT_TARGET.test(clause) || EN_REDIRECT_TARGET.test(clause)) return true;
-  for (const cue of clause.matchAll(EN_VERB_CUE)) {
-    const before = clause.slice(0, cue.index);
-    const bridge = clause.slice(cue.index + cue[0].length);
-    if (EN_VERB_DISQUALIFIER_PREFIX.test(before)) continue;
-    if (/^(?:\s+[a-z0-9_-]+){0,6}$/i.test(bridge) && !EN_BRIDGE_DISQUALIFIER.test(bridge)) return true;
-  }
-  return false;
+// Match the literal names of verified files, never infer a filename from prose.
+// A suffix inside a longer word is ambiguous, including adjoining Han characters.
+function coversName(prefix: string, name: string, plan = ''): boolean {
+  if (!prefix.endsWith(name)) return false;
+  const before = prefix.slice(0, -name.length);
+  if (/[\w.-]$/.test(before) && /^[\w.-]/.test(name)) return false;
+  if (!/\p{Script=Han}$/u.test(before) || !/^\p{Script=Han}/u.test(name)) return true;
+  // For joined Han text require an independent, delimited mention in the plan.
+  if (/^\p{Script=Han}\./u.test(name)) return false;
+  const index = plan.indexOf(name);
+  return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
 }
 
-// Select the destination before inspecting tool results. In particular, a
-// successful write to the input of "convert a.csv to b.csv" proves nothing.
-function outputNames(text: string, format: string): string[] {
-  const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
-  // Consume compound labels and separators together so the following token stays
-  // literal, even when its first characters also form a verb (文件名： 输出结果.png).
-  const start = String.raw`(?:${ZH_DESTINATION_START}[\s"'「『：:\x60]*|^|(?<=[\s"'「『：:(（、，,\x60]))`;
-  const file = String.raw`((?:[a-z]:(?=[\\/]))?[^\s"'「」『』【】《》<>()（），、,：:。！？!?；;\x60]+\.(?:${extensions[format] ?? format}))`;
-  const names = new RegExp(String.raw`${start}${file}(?=$|[\s"'」』】》>,，。！？!?；;:：(（)）、\x60]|\.(?:\s|$))`, 'gi');
-  const targets: string[] = [];
-  let previousEnd = -1;
-  for (const match of text.matchAll(names)) {
-    const end = match.index + match[0].length;
-    const stripped = text.slice(0, end - match[1].length).replace(/[\s"'「『：:\x60]+$/, '');
-    const prefix = /^[)）]/.test(text.slice(end)) ? stripped.replace(/[（(]+$/, '') : stripped;
-    const continuation = previousEnd >= 0 && /^[\s,，、]*(?:and|or|和|及|以及|与)?[\s,，、]*$/i.test(text.slice(previousEnd, match.index));
-    if (/^\s*(?:转成|转为|转换成|转换为|导出为|导出到|合成为|合并为|\b(?:to|into)\b)/i.test(text.slice(end))) continue;
-    if (!continuation && !isDestinationPrefix(prefix)) continue;
-    targets.push(match[1]);
-    previousEnd = end;
-  }
-  return targets;
-}
-
-// Only successful producer paths count here. A reply link, a matching basename in
-// another directory, or the broad none-produced signal alone cannot close a task.
 export function verifyRequestedWrites(
   request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
 ): { path: string; sizeBytes: number }[] {
-  if (!since) return [];
-  const explicit = outputNames(request, format);
-  const targets = explicit.length || !plan ? explicit : outputNames(plan, format);
-  const written = new Set(paths.map((path) => resolve(root, path).normalize('NFC')));
-  const verified = new Map<string, number>();
-  for (const target of targets) {
-    // A plan may supply an omitted name, but cannot promote a source in the request.
-    if (!explicit.length && request.includes(target)) return [];
-    const path = resolve(root, target).normalize('NFC');
-    if (verified.has(path)) continue;
-    if (!written.has(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') return [];
-    try {
-      if (!realpathSync(path).startsWith(realpathSync(root) + sep)) return [];
-      const info = statSync(path);
-      if (!info.isFile() || !info.size || info.mtimeMs < since) return [];
-      verified.set(path, info.size);
-    } catch {
-      return [];
+  if (!since || !paths.length) return [];
+  const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+  const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
+  const fileType = new RegExp(suffix + '$', 'i');
+  const candidates = new Map<string, { path: string; sizeBytes: number }>();
+  try {
+    const workspace = realpathSync(root) + sep;
+    for (const path of new Set(paths.map((value) => resolve(root, value)))) {
+      if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
+      candidates.set(basename(path).normalize('NFC'), { path, sizeBytes: info.size });
     }
+    if (!candidates.size) return [];
+
+    const names = [...candidates.keys()].sort((a, b) => b.length - a.length);
+    const fallback = plan?.normalize('NFC') ?? '';
+    const mentioned = request.normalize('NFC') + '\n' + fallback;
+    let sources: string[] | undefined;
+    let named = false;
+    for (const text of new Set([request.normalize('NFC'), fallback])) {
+      const matched = new Set<string>();
+      for (const match of text.matchAll(new RegExp(suffix + '\\b', 'gi'))) {
+        named = true;
+        const prefix = text.slice(0, match.index + match[0].length);
+        const name = names.find((key) => coversName(prefix, key));
+        if (name) {
+          matched.add(name);
+          continue;
+        }
+        // An old input can account for a mention but can never be returned as an output.
+        sources ??= readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && fileType.test(entry.name) && mentioned.includes(entry.name.normalize('NFC'))
+            && statSync(resolve(root, entry.name)).mtimeMs < since)
+          .map((entry) => entry.name.normalize('NFC'));
+        if (sources.some((source) => coversName(prefix, source))) continue;
+        const joined = text !== fallback && names.find((key) => coversName(prefix, key, fallback));
+        if (!joined) return [];
+        matched.add(joined);
+      }
+      if (matched.size) return [...candidates.values()].filter(({ path }) => matched.has(basename(path).normalize('NFC')));
+    }
+    return named ? [] : [...candidates.values()];
+  } catch {
+    return [];
   }
-  return Array.from(verified, ([path, sizeBytes]) => ({ path, sizeBytes }));
 }

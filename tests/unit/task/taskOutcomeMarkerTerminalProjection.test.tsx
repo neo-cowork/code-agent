@@ -583,6 +583,12 @@ describe('a thrown error text that carries the marker, on the foreground and the
 });
 
 describe('delegated empty final file receipt', () => {
+  function stageSource(name: string) {
+    const path = join(host.workspace, name);
+    writeFileSync(path, 'source');
+    utimesSync(path, 1, 1);
+  }
+
   const cameraRequest = '用 camera-front.jpg、camera-back.jpg、camera-top.jpg 按这个顺序当图1、图2、图3，合成一张相机商品展示图：图1的正面放中间最大，图2的背面放左边、图3的顶面放右边，都小一些，浅灰色摄影棚背景，光线统一，机身细节和文字保持原样。出图只提交一条描述，总共只要 1 张，花费不超过 0.5 元。';
   const cameraPlan = [
     '在工作目录下有三张相机照片：', '- camera-front.jpg（相机正面）', '- camera-back.jpg（相机背面）', '- camera-top.jpg（相机顶面）',
@@ -595,6 +601,14 @@ describe('delegated empty final file receipt', () => {
   const outputFilenameRequest = '请生成相机商品展示图，输出文件名为camera-product-showcase.png。';
   const literalRequest = '请生成相机商品展示图，文件名： 输出结果.png。';
   it.each([
+    ['wrapped brackets', '请生成相机商品展示图，文件名：相机展示图【终稿】.png。', '相机展示图【终稿】.png'],
+    ['wrapped quotes', '请生成相机商品展示图，文件名：相机 "正面" 图.png。', '相机 "正面" 图.png'],
+    ['wrapped suffix', '请生成相机商品展示图，文件名：相机图.png。', '相机图.png', '图.png'],
+    ['wrapped suffix plan', '请生成相机商品展示图，文件名：相机图.png。', '相机图.png', '图.png'],
+    ['wrapped NFC', '请生成相机商品展示图，文件名：cafe\u0301.png。', 'café.png'],
+    ['wrapped stale', labelledRequest],
+    ['wrapped convert source', 'convert a.csv to b.csv', 'b.csv', 'a.csv'],
+    ['wrapped unnamed', 'Generate a PNG image.'],
     ['plan', cameraRequest],
     ['wrapped literal', literalRequest],
     ['wrapped literal truncated', literalRequest],
@@ -620,32 +634,40 @@ describe('delegated empty final file receipt', () => {
     ['inline name unrelated', inlineNameRequest],
     ['output filename absent', outputFilenameRequest],
     ['output filename unrelated', outputFilenameRequest],
-  ])('camera %s', async (scenario, request) => {
+  ] as [string, string, string?, string?][])('camera %s', async (scenario, request, filename, written) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
     const timestamp = Date.now() - 100;
-    const name = scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png';
-    const target = scenario === 'input only' ? 'camera-front.jpg'
+    for (const view of ['front', 'back', 'top']) stageSource(`camera-${view}.jpg`);
+    const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
+    const target = written ?? (scenario === 'input only' ? 'camera-front.jpg'
       : scenario === 'wrapped literal truncated' ? '结果.png'
-        : scenario.includes('unrelated') ? 'draft.png' : name;
+        : scenario.includes('unrelated') ? 'draft.png' : name);
     const path = join(host.workspace, target);
     const absent = scenario.endsWith('absent');
-    if (!absent) copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
-    const plan = cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : name);
+    const stale = scenario === 'wrapped stale';
+    const csv = target.endsWith('.csv');
+    const tool = csv ? 'Write' : 'image_generate';
+    if (csv) writeFileSync(path, 'owner\nAlex\n');
+    else if (stale) stageSource(target);
+    else if (!absent && scenario !== 'input only') copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
+    const plan = csv || scenario === 'wrapped unnamed' ? request
+      : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
       { id: 'request', role: 'user', content, timestamp },
       { id: 'call', role: 'assistant', content: '', timestamp,
-        toolCalls: [{ id: 'image', name: 'image_generate', arguments: { output_path: target } }] },
+        toolCalls: [{ id: 'image', name: tool, arguments: csv ? { file_path: path } : { output_path: target } }] },
       { id: 'result', role: 'tool', content: '', timestamp, toolResults: [{
         toolCallId: 'image', success: true, metadata: {
-          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: target, path, mimeType: 'image/png' },
+          outputPath: path, artifact: { kind: csv ? 'text' : 'image', sourceTool: tool, name: target, path, mimeType: csv ? 'text/csv' : 'image/png' },
         },
       }] },
     ];
-    const delivered = !absent && target === name;
+    const delivered = !absent && !stale && target === name;
     const projection = await project('', delivered ? 'completed' : 'failed', delivered);
     expect(host.final).toMatchObject({ role: 'assistant', content: '' });
     if (!delivered) {
+      expect(projection.row.status).toBe('failed');
       expect(projection.event.data).not.toHaveProperty('requestedWrite');
       expect(projection.parentChat).toContain('重试');
       expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
@@ -666,6 +688,7 @@ describe('delegated empty final file receipt', () => {
   it('projects both requested CSVs, excluding the source and unrelated output', async () => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-multiple-'));
     const timestamp = Date.now() - 100;
+    stageSource('notes.csv');
     const content = `Export notes.csv to actions.csv and owners.csv. Output file: ${join(host.workspace, 'actions.csv')}`;
     host.toolMessages = [{ id: 'request', role: 'user', content, timestamp }];
     for (const name of ['actions.csv', 'draft.csv', 'owners.csv']) {
@@ -701,7 +724,9 @@ describe('delegated empty final file receipt', () => {
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
     if (scenario !== 'absent') {
       writeFileSync(path, scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n');
-      if (scenario === 'stale') utimesSync(path, 1, 1);
+      // A mentioned input is a pre-turn file. The conversion case instead
+      // overwrites the source this turn and leaves the named destination missing.
+      if (scenario === 'stale' || (sourceRequests[scenario] && scenario !== 'source only')) utimesSync(path, 1, 1);
       const tool = scenario === 'generic' ? 'Read' : 'Write';
       host.toolMessages.push({
         id: 'call', role: 'assistant', content: '', timestamp,
