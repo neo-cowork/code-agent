@@ -761,4 +761,127 @@ describe('custom provider names in the route chip fallback sentence', () => {
       ? '原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 自定义模型服务/vision-model 完成当前任务。'
       : 'The original model deepseek/deepseek-v4-flash lacks image understanding, so Custom provider/vision-model took over this task.');
   });
+
+  it.each(['zh', 'en'] as const)('ignores Chinese host strategySummary when a %s fallback row lacks a parseable fallback source', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const unparseableSource = {
+      ...baseDecision,
+      requestedProvider: 'custom-provider',
+      requestedModel: 'relay-model',
+      resolvedProvider: 'custom-provider-2',
+      resolvedModel: 'relay-text',
+      reason: 'fallback-availability' as const,
+      fallbackFrom: null,
+      strategySummary: '用户指定模型，未做自动切换。',
+    };
+    const { container, titles, chip, details } = renderChip(unparseableSource);
+    const expected = language === 'zh'
+      ? '自定义模型服务/relay-model -> River Service/relay-text'
+      : 'Custom provider/relay-model -> River Service/relay-text';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+    expect(chip.title).not.toBe(unparseableSource.strategySummary);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+    if (language === 'en') {
+      expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+      expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+    }
+
+    const trailingSlashLegacy = {
+      ...unparseableSource,
+      fallbackFrom: 'custom-provider/',
+      strategySummary: '原模型 custom-provider/ 不可用，切到 custom-provider-2/relay-text 完成当前任务。',
+    };
+    cleanup();
+    const slashRender = renderChip(trailingSlashLegacy);
+    const expectedSlash = language === 'zh'
+      ? '本轮从 自定义模型服务 切到 River Service/relay-text 完成当前任务。'
+      : 'This task switched from Custom provider to River Service/relay-text.';
+    expect(slashRender.chip.title).toBe(expectedSlash);
+    expect(slashRender.details.firstElementChild?.textContent).toBe(expectedSlash);
+    expect(slashRender.container.textContent).not.toMatch(/custom-/i);
+    if (language === 'en') {
+      expect(slashRender.chip.title).not.toMatch(/[\u3400-\u9fff]/);
+    }
+  });
+
+  it('localizes non-fallback route chip summaries in English without leaking Chinese host prose or raw custom IDs', () => {
+    useAppStore.setState({ language: 'en', providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const nonFallbackCases = [
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'custom-provider',
+          resolvedModel: 'relay-text',
+          reason: 'user-selected' as const,
+          costPolicy: 'user-locked' as const,
+          strategySummary: '用户指定模型，未做自动切换。',
+        },
+        expected: 'Used your selected model without automatic switching.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-alias',
+          resolvedProvider: 'custom-provider-2',
+          resolvedModel: 'relay-text',
+          reason: 'user-selected' as const,
+          strategySummary: '用户指定模型，未做自动切换。',
+        },
+        expected: 'Used your selected model River Service/relay-text (requested Custom provider/relay-alias).',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'xiaomi',
+          requestedModel: 'neohorse-1.5-flash-preview',
+          resolvedProvider: 'xiaomi',
+          resolvedModel: 'neohorse-1.5-flash-preview',
+          reason: 'strategy-main' as const,
+          strategySummary: '任务策略选择主模型，平衡速度和质量。',
+        },
+        expected: 'Task strategy selected the main model to balance speed and quality.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'xiaomi',
+          resolvedModel: 'neohorse-1.5-flash-preview',
+          reason: 'simple-task-free' as const,
+          strategySummary: '识别为简单任务，按量计费下切到快模型降低成本和延迟。',
+        },
+        expected: 'Detected a simple task and switched to a fast model under pay-as-you-go billing to reduce cost and latency.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider-2',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'custom-provider-2',
+          resolvedModel: 'relay-text',
+          reason: 'billing-gate-skip' as const,
+          billingMode: 'unknown' as const,
+          strategySummary: '识别为简单任务，但 provider 计费方式未知，保守沿用主任务模型。',
+        },
+        expected: 'Detected a simple task and kept the main model because the billing mode is unknown.',
+      },
+    ];
+
+    for (const { decision, expected } of nonFallbackCases) {
+      cleanup();
+      const { container, titles, chip, details } = renderChip(decision);
+      expect(chip.title).toBe(expected);
+      expect(details.firstElementChild?.textContent).toBe(expected);
+      expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+      expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+      expect(container.textContent).not.toMatch(/custom-/i);
+      expect(titles).not.toMatch(/custom-/i);
+    }
+  });
 });
