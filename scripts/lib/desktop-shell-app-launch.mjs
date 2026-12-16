@@ -47,6 +47,53 @@ export function listPortListeners(port) {
   }
 }
 
+function resolvePackagedRuntimePaths(appPath) {
+  const resourcesRoot = path.join(appPath, 'Contents', 'Resources');
+  const legacyRoot = path.join(resourcesRoot, '_up_');
+  const root = fs.existsSync(legacyRoot) && fs.statSync(legacyRoot).isDirectory() ? legacyRoot : resourcesRoot;
+  return {
+    scriptPath: path.join(root, 'dist', 'web', 'webServer.cjs'),
+    bundledNodePath: path.join(root, 'dist', 'bundled-node', 'bin', 'node'),
+  };
+}
+
+function commandStartsWithPath(command, candidate) {
+  if (!command.startsWith(candidate)) return false;
+  const next = command[candidate.length];
+  return next === undefined || /\s/.test(next);
+}
+
+function executableBasename(token) {
+  return token.split(/[\\/]/).pop() ?? token;
+}
+
+function consumeNodeExecutable(command, bundledNodePath) {
+  const trimmed = command.trimStart();
+  if (commandStartsWithPath(trimmed, bundledNodePath)) {
+    return trimmed.slice(bundledNodePath.length).trimStart();
+  }
+  const firstToken = trimmed.split(/\s+/, 1)[0] ?? '';
+  const basename = executableBasename(firstToken).toLowerCase();
+  if (basename !== 'node' && basename !== 'node.exe') return null;
+  return trimmed.slice(firstToken.length).trimStart();
+}
+
+function readProcessCommandLine(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function isVerifiedPackagedWebServerListener(pid, runtimePaths) {
+  const command = readProcessCommandLine(pid);
+  if (!command) return false;
+  const rest = consumeNodeExecutable(command, runtimePaths.bundledNodePath);
+  if (!rest || rest.startsWith('-')) return false;
+  return commandStartsWithPath(rest, runtimePaths.scriptPath);
+}
+
 export function launchApp(appPath, dataDir, port) {
   if (process.platform !== 'darwin') {
     throw new Error('desktop-shell packaged smoke can only launch a .app on macOS');
@@ -73,8 +120,9 @@ export function launchApp(appPath, dataDir, port) {
 export async function reclaimLaunchedApp(launched) {
   const current = listAppPids(launched.appPath);
   const targets = new Set([...current].filter((pid) => !launched.preexistingPids.has(pid)));
+  const runtimePaths = resolvePackagedRuntimePaths(launched.appPath);
   for (const pid of listPortListeners(launched.port)) {
-    if (!launched.preexistingPids.has(pid)) targets.add(pid);
+    if (!launched.preexistingPids.has(pid) && isVerifiedPackagedWebServerListener(pid, runtimePaths)) targets.add(pid);
   }
   targets.delete(process.pid);
   const send = (sig) => {

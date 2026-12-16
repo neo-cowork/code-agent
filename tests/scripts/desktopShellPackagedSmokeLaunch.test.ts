@@ -71,6 +71,31 @@ describe.skipIf(!isDarwin)('desktop-shell-packaged-smoke launches via LaunchServ
     }
   });
 
+
+  it('(d) teardown reclaims a verified packaged webServer listener but leaves a lookalike foreign listener alone', async () => {
+    const env = setup();
+    const verified = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const foreign = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const exited = (child: typeof verified) => child.exitCode !== null || child.signalCode !== null;
+    try {
+      const resourcesRoot = path.join(env.app, 'Contents', 'Resources');
+      const scriptPath = path.join(resourcesRoot, 'dist', 'web', 'webServer.cjs');
+      const bundledNodePath = path.join(resourcesRoot, 'dist', 'bundled-node', 'bin', 'node');
+      write(path.join(env.bin, 'lsof'), `#!/bin/sh\nif [ -f "${env.openFlag}" ] && [ "$1" = "-ti" ]; then\nprintf '%s\n%s\n' "${verified.pid}" "${foreign.pid}"\nexit 0\nfi\nexit 1\n`);
+      write(path.join(env.bin, 'ps'), `#!/bin/sh\nif [ "$1" = "-axo" ]; then\nexit 0\nfi\nif [ "$1" = "-p" ]; then\ncase "$2" in\n${verified.pid}) printf '%s\n' "${bundledNodePath} ${scriptPath}" ;;\n${foreign.pid}) printf '%s\n' "node ${scriptPath}.bak" ;;\nesac\nfi\nexit 0\n`);
+
+      runSmoke(env, []);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      expect(exited(verified)).toBe(true);
+      expect(exited(foreign)).toBe(false);
+    } finally {
+      verified.kill('SIGKILL');
+      foreign.kill('SIGKILL');
+      fs.rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+
   it('(c) --keep-running reclaims nothing', async () => {
     const env = setup();
     const fresh = spawn('sleep', ['60'], { stdio: 'ignore' });
