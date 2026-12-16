@@ -69,6 +69,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
 }): EarlyFirstStepTranscriptOutcome {
   const { isSessionLive, session, candidateId, candidate, text, stage, assistantSaying, speakerMismatch } = input;
   const trimmed = text.trim();
+  if (stage === 'partial' && candidate.finalReceived) return { suppressResponse: false };
   if (trimmed) candidate.latestTranscriptText = trimmed;
   if (stage === 'final') candidate.finalReceived = true;
 
@@ -85,6 +86,17 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
     || candidate.earlyOpenRetracted
     || (retraction === 'stop' && hasPriorEarlyOpen)
   )) {
+    // Cumulative deltas can still extend "cancel" into "cancel my meeting".
+    // Abort speculative work now, but only a final stop can silence this turn.
+    if (stage === 'partial' && retraction === 'stop') {
+      void dispatchVoiceIntent({
+        kind: 'retract_early_first_step',
+        utteranceId: candidateId,
+        mode: 'cancel_pending',
+        fallbackToRecent: !candidate.earlyOpenDispatched && !candidate.earlyOpenJudging,
+      });
+      return { suppressResponse: false };
+    }
     candidate.earlyOpenRetracted = true;
     candidate.earlyOpenRetractionMode = retraction;
     const isFollowUpStop = retraction === 'stop' && !candidate.earlyOpenDispatched && !candidate.earlyOpenJudging;
@@ -113,10 +125,17 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
   //    ("Open Calendar" -> "Open Notes"), became ambiguous ("Open Calendar or Notes"),
   //    or was removed entirely ("What time is it?"), cancel any superseded pending work.
   if (candidate.earlyOpenDispatched && !candidate.earlyOpenRetracted && candidate.earlyOpenActionKey && trimmed) {
-    const stillUnambiguouslyMatchesTarget =
-      latestCandidates.length === 1
-      && canonicalEarlyActionKey(latestCandidates[0].action) === candidate.earlyOpenActionKey;
-    if (!stillUnambiguouslyMatchesTarget) {
+    const retainsTarget = latestCandidates.some(
+      ({ action }) => canonicalEarlyActionKey(action) === candidate.earlyOpenActionKey,
+    );
+    // A choice suspends speculation, but doesn't supersede either option.
+    // An additional requested open leaves the original approval/dedup intact.
+    const offersChoice = /\bor\b|\u6216\u8005|\u8fd8\u662f/i.test(trimmed);
+    if (retainsTarget ? offersChoice : stage === 'partial') {
+      void dispatchVoiceIntent({
+        kind: 'retract_early_first_step', utteranceId: candidateId, mode: 'cancel_pending',
+      });
+    } else if (!retainsTarget) {
       candidate.earlyOpenRetracted = true;
       candidate.earlyOpenRetractionMode = 'replace';
       void dispatchVoiceIntent({

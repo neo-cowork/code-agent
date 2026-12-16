@@ -1526,6 +1526,71 @@ describe('Voice early first-step open (production path)', () => {
     expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['Open Calendar', 'Open Calendar, cancel', "Open Calendar, cancel my three o'clock meeting"],
+    ['打开日历', '打开日历，取消', '打开日历，取消下午三点的会'],
+  ])('releases a provisional cancellation when %s continues into a meeting request', async (first, prefix, final) => {
+    harness.permissionBehavior = 'allow';
+    const { onEvent, onToolCall } = await startCall();
+    const candidateId = 'utt-meeting';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', text: first, done: false, candidateId });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(harness.toolCalls).toHaveLength(1);
+    onEvent({ type: 'user.transcript', text: prefix, done: false, candidateId });
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 600 });
+    onEvent({ type: 'user.transcript', text: final, done: true, candidateId });
+    await flushMicrotasks();
+    expect.soft(harness.upstreamRespond).toHaveBeenCalledTimes(1);
+    expect.soft(harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'))).toHaveLength(0);
+    onEvent({ type: 'response.created', responseId: 'resp-meeting' });
+    await onToolCall({
+      callId: 'call-meeting', responseId: 'resp-meeting', name: 'delegate_task', origin: 'function_call',
+      arguments: JSON.stringify({
+        title: 'Cancel meeting', short_name: '取消会议', prompt: final,
+        lane_key: 'meeting', submission_key: 'sub-meeting',
+      }),
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(harness.toolCalls).toHaveLength(1);
+  });
+
+  it.each(['pending', 'completed'] as const)('keeps %s Notes when Calendar is added', async (phase) => {
+    harness.permissionBehavior = phase === 'pending' ? 'pending' : 'allow';
+    const { onEvent, onToolCall } = await startCall();
+    const candidateId = 'utt-both';
+    const responseId = 'resp-both';
+    const text = 'Open Notes and open Calendar';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId });
+    await vi.advanceTimersByTimeAsync(100);
+    const approve = harness.pendingPermissionResolvers[0];
+    expect(harness.toolCalls).toHaveLength(phase === 'pending' ? 0 : 1);
+    onEvent({ type: 'user.transcript', text, done: false, candidateId });
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 600 });
+    onEvent({ type: 'user.transcript', text, done: true, candidateId });
+    await flushMicrotasks();
+    onEvent({ type: 'response.created', responseId });
+    const delegate = (key: string, prompt: string) => onToolCall({
+      callId: 'call-' + key, responseId, name: 'delegate_task', origin: 'function_call',
+      arguments: JSON.stringify({ title: prompt, short_name: key, prompt, lane_key: key, submission_key: 'sub-' + key }),
+    });
+    const notes = await delegate('notes', 'Open Notes');
+    expect.soft(notes).toContain(phase === 'pending' ? 'waiting for approval' : 'already open.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+    if (phase === 'pending') {
+      approve({ approved: true, approvalSource: 'user' });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect.soft(harness.toolCalls).toHaveLength(1);
+    await delegate('cal', 'Open Calendar');
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+    await delegate('list', 'List recent documents in Notes');
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
   it('cancels pending Calendar on trailing stop ("Open Calendar, stop.") even after late approval', async () => {
     harness.permissionBehavior = 'pending';
     const { onEvent } = await startCall();

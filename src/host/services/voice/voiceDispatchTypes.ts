@@ -49,7 +49,7 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       kind: 'retract_early_first_step';
       utteranceId: string;
       turnId?: string;
-      mode: EarlyFirstStepRetractionKind;
+      mode: EarlyFirstStepRetractionKind | 'cancel_pending';
       fallbackToRecent?: boolean;
     }
   /**

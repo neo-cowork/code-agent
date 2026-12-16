@@ -3,7 +3,7 @@ import { createLogger } from '../infra/logger';
 import { getConfigService } from '../core/configService';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
-import type { LedgerState } from './voiceDispatchTypes';
+import type { LedgerState, VoiceIntent } from './voiceDispatchTypes';
 import { VoiceFirstStepClock } from './voiceFirstStepClock';
 import { resolveNarrationSpeaker } from './voiceNarration';
 import { abortBoundedBackgroundTool } from '../../task/boundedBackgroundTool';
@@ -281,8 +281,9 @@ export async function dispatchEarlyFirstStepIntent(
     }),
   );
 
+  const isCancelled = () => record.retracted || record.status === 'cancelled';
   await deps.ensureListener(state);
-  if (record.retracted || state.emit === null) {
+  if (isCancelled() || state.emit === null) {
     record.status = 'cancelled';
     state.firstStepClocks.delete(workItemId);
     state.pendingStartedAtById.delete(workItemId);
@@ -312,6 +313,10 @@ export async function dispatchEarlyFirstStepIntent(
 
   try {
     const tm = await getVoiceTaskManager();
+    if (isCancelled()) {
+      deps.settle(state, workItemId, 'cancelled');
+      return 'EARLY_FIRST_STEP_CANCELLED';
+    }
     if (typeof tm.executeBoundedBackgroundTool !== 'function') {
       record.status = 'failed';
       state.firstStepClocks.delete(workItemId);
@@ -329,7 +334,7 @@ export async function dispatchEarlyFirstStepIntent(
     });
 
     const started = result.metadata?.executionStarted === true;
-    const cancelled = record.retracted || result.metadata?.cancelled === true;
+    const cancelled = isCancelled() || result.metadata?.cancelled === true;
 
     if (started && result.success) {
       record.status = 'completed';
@@ -369,15 +374,41 @@ export async function dispatchEarlyFirstStepIntent(
   }
 }
 
+async function cancelPendingOpen(state: LedgerState, record: EarlyFirstStepRecord): Promise<void> {
+  if (
+    record.status === 'provisional'
+    || record.status === 'awaiting_approval'
+    || record.status === 'running'
+  ) {
+    record.status = 'cancelled';
+    abortBoundedBackgroundTool(record.workItemId);
+    const clock = state.firstStepClocks.get(record.workItemId);
+    if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(record.workItemId);
+    try {
+      const tm = state.taskManagerRef ?? await getVoiceTaskManager();
+      await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId);
+    } catch (error) {
+      logger.warn('failed to cancel pending early first step', {
+        workItemId: record.workItemId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
 export async function retractEarlyFirstStepIntent(
   state: LedgerState,
-  intent: {
-    utteranceId: string;
-    turnId?: string;
-    mode: EarlyFirstStepRetractionKind;
-    fallbackToRecent?: boolean;
-  },
+  intent: Extract<VoiceIntent, { kind: 'retract_early_first_step' }>,
 ): Promise<string> {
+  const direct = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
+  if (intent.mode === 'cancel_pending') {
+    // No retracted ledger entry, delegate suppression or acknowledgment on a prefix.
+    if (direct) await cancelPendingOpen(state, direct);
+    else if (intent.fallbackToRecent) {
+      await Promise.all([...state.earlyFirstStep.recordsByUtterance.values()].map(record => cancelPendingOpen(state, record)));
+    }
+    return 'EARLY_FIRST_STEP_CANCELLED';
+  }
   const previous = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
   state.earlyFirstStep.retractedUtterances.set(intent.utteranceId, {
     mode: intent.mode,
@@ -385,7 +416,6 @@ export async function retractEarlyFirstStepIntent(
   });
 
   const targets: EarlyFirstStepRecord[] = [];
-  const direct = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
   if (direct) targets.push(direct);
 
   if (intent.mode === 'stop') {
@@ -420,25 +450,7 @@ export async function retractEarlyFirstStepIntent(
     if (intent.mode === 'stop') {
       record.suppressFinalDelegate = true;
     }
-    if (
-      record.status === 'provisional'
-      || record.status === 'awaiting_approval'
-      || record.status === 'running'
-    ) {
-      record.status = 'cancelled';
-      abortBoundedBackgroundTool(record.workItemId);
-      const clock = state.firstStepClocks.get(record.workItemId);
-      if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(record.workItemId);
-      try {
-        const tm = state.taskManagerRef ?? await getVoiceTaskManager();
-        await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId);
-      } catch (error) {
-        logger.warn('failed to cancel pending early first step', {
-          workItemId: record.workItemId,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    await cancelPendingOpen(state, record);
     if (!ackAnchor && !record.retractionAcknowledged) {
       ackAnchor = record;
     }
