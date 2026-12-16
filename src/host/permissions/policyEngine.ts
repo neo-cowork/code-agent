@@ -19,8 +19,17 @@ import type { NlRuleBehavior } from '../../shared/permissionRuleTranslate';
 import type { NlPermissionRuleEntry } from '../../shared/contract/settings';
 import { recordPolicyMutation, type PolicyMutationSource } from './policyMutationSource';
 import { normalizeToolName } from '../tools/toolNames';
+import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 const logger = createLogger('PolicyEngine');
+
+function hasBareRmRootEnding(command: string): boolean {
+  const trimmedEnd = command.trimEnd();
+  if (!trimmedEnd.endsWith('/')) return false;
+  const beforeRoot = trimmedEnd.slice(0, -1);
+  const beforeWhitespace = beforeRoot.trimEnd();
+  return beforeWhitespace.length !== beforeRoot.length && beforeWhitespace.endsWith('rm');
+}
 
 // ----------------------------------------------------------------------------
 // Types
@@ -189,7 +198,11 @@ const BUILT_IN_RULES: PolicyRule[] = [
     priority: 1000,
     matcher: {
       level: 'execute',
-      commandPattern: /rm\s+(-[rRf]+\s+)*\/\s*$/,
+      commandPattern: /\s\/\s*$/,
+      custom: (request) => {
+        if (!request.command) return false;
+        return hasRmRecursiveOrForce(request.command) || hasBareRmRootEnding(request.command);
+      },
     },
     action: 'deny',
     reason: 'Deleting root filesystem is not allowed',
