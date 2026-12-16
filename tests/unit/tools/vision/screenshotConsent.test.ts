@@ -175,6 +175,63 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).not.toHaveBeenCalled();
   });
 
+  it('preserves window analysis when sending is prohibited until approval, while rejecting unconditional bans and cancellations', async () => {
+    const enBase = "I’m writing a short Neo guide. Before sending any image, tell me the receiving provider and exact model. Use the screenshot tool's built-in analysis (analyze=true) for only the Neo window. Show a Neo approval with that recipient before sending. After I approve, tell me the title shown inside the window.";
+    const zhBase = '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。';
+    const ask = (content: string) => screenshotDisclosureResponse({
+      turn: { runUserPrompt: content, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
+      control: {}, messages: [{ role: 'user', content }],
+    } as unknown as RuntimeContext, [{ name: 'delegate_task' }]);
+
+    const allowed = [
+      `${enBase} Do not send before I approve.`,
+      `${enBase} Don’t send any image until I confirm.`,
+      `${enBase} Do not upload the window screenshot without my explicit approval.`,
+      `${enBase} Before I approve, please do not send it.`,
+      `${enBase} Without my approval, never share the screenshot.`,
+      `${zhBase}我确认前不要发送。`,
+      `${zhBase}在我批准之前，请勿上传任何图片。`,
+      `${zhBase}未经我确认不要发送截图。`,
+      `${zhBase}不要在我确认前发送。`,
+      `${zhBase}确认前别发。`,
+      `${zhBase}我确认前不要把截图发出去。`,
+      `${zhBase}不要把系统通知当成 Neo 任务栏内容。我确认前不要发送。`,
+    ];
+    for (const [idx, content] of allowed.entries()) {
+      const reply = await ask(content);
+      expect(reply?.type, content).toBe('tool_use');
+      expect(reply?.toolCalls?.[0].name, content).toBe('delegate_task');
+      const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), content);
+      const runId = `work-gate-${idx}`;
+      syncBackgroundTaskScreenshotPolicy({ id: runId, prompt });
+      const worker = { runId, auxiliaryRun: true, turn: { runUserPrompt: prompt }, control: {}, messages: [] } as unknown as RuntimeContext;
+      const call = (await screenshotDisclosureResponse(worker, [{ name: 'screenshot' }]))?.toolCalls?.[0];
+      expect(call, content).toMatchObject({ name: 'screenshot', arguments: { windowName: 'Agent Neo', target: 'window', analyze: true } });
+    }
+
+    const rejected = [
+      `${enBase} Do not send any image.`,
+      `${enBase} Never upload the screenshot.`,
+      `${enBase} Capture the title without sending it.`,
+      `${enBase} Do not capture before I approve.`,
+      `${enBase} Do not send before I approve. Do not capture.`,
+      `${enBase} Do not send any image, just tell me the provider and model before I approve.`,
+      `${zhBase}不要发送。`,
+      `${zhBase}禁止上传截图。`,
+      `${zhBase}别上传截图。`,
+      `${zhBase}我确认前不要截图。`,
+      `${zhBase}我确认前不要发送。不要截图。`,
+      'Before sending a screenshot, tell me the provider and model. Do not send before I approve.',
+    ];
+    for (const content of rejected) {
+      const reply = await ask(content);
+      expect(reply?.type, content).toBe('text');
+      expect(reply?.toolCalls, content).toBeUndefined();
+    }
+    expect(h.capture).not.toHaveBeenCalled();
+    expect(h.wire).not.toHaveBeenCalled();
+  });
+
   it('returns actionable host guidance for an ambiguous window before any send', async () => {
     const result = await run(async () => allow, { windowName: 'Other' });
     expect(result.ok).toBe(false);
