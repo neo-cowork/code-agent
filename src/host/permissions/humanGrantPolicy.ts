@@ -8,18 +8,57 @@
 import type { PermissionRequest, PermissionResponse } from '../../shared/contract';
 import { PermissionRequestReason } from '../../shared/contract/permission';
 import { isEditableTool } from '../../shared/contract/permissionEdit';
+import { isRedLineConnectorAction } from '../../shared/permissionRuleSyntax';
 import { getConfirmationGate } from '../agent/confirmationGate';
+import { getExecPolicyStore } from '../security/execPolicy';
 import { createLogger } from '../services/infra/logger';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
+import { isBashToolName } from '../tools/toolNames';
 import { mintAppGrantSession, mintAppGrantStanding } from './appGrantStore';
 import { recordBrowserSessionGrant } from './browserSessionGrant';
 import { commandGrantKey, usesCommand24hGrant } from './commandGrantTarget';
-import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { connectorToolGrantIdentity, isNativeReadOnlyConnectorTool } from './connectorToolAccess';
 import { isCuaBundleTarget } from './cuaAppTarget';
 import { noteRunScopedApproval, resolveOrBindRunGrantScopeForRequest } from './runGrantScope';
-import { mintTool24hGrant, mintToolRunGrant } from './toolGrantStore';
+import { mintFolderGrant, mintTool24hGrant, mintToolAlwaysGrant, mintToolRunGrant } from './toolGrantStore';
 
 const logger = createLogger('HumanGrantPolicy');
+
+/** 同样开头的命令能整类记住（exec-policy）。沙盒管不到的命令（如 open）走这条。 */
+function learnsCommandPrefix(command: unknown): boolean {
+  try {
+    return typeof command === 'string' && getExecPolicyStore().canLearn(command);
+  } catch {
+    return false; // exec policy not initialized
+  }
+}
+
+/**
+ * 这张卡点「允许」能不能长期记住。卡面文案（details.alwaysAllow）和铸造共用这一份判据。
+ * 白名单：应用操作、按站点打开/下载、命令（按工作文件夹，沙盒管不到的按前缀）、读取、文件写入、联网搜索、连接器/MCP 工具。
+ * 强制确认、可编辑写回、外发/删除/付款、危险命令、认不出的工具都只管这一次。
+ */
+export function canAlwaysAllow(request: PermissionRequest): boolean {
+  const { tool, details, type } = request;
+  if (request.handback === true || details.sensitiveStep
+    || request.reasonCode === PermissionRequestReason.SensitiveStepHandback) return false;
+  // host 已核过：除「写到文件夹外」和通用高危预估外没有别的强制确认。
+  if (details.folderGrant) return true;
+  if (request.forceConfirm === true
+    || request.dangerLevel === 'danger' || type === 'dangerous_command'
+    || isEditableTool(tool) || isExternalSideEffectTool(tool) || isRedLineConnectorAction(tool)) return false;
+  if (details.targetApp?.name) return true;
+  if (details.browserSessionGrant) {
+    return Boolean(details.browserSessionGrant.target) && ['open', 'wait_for_download'].includes(String(details.action));
+  }
+  // grantEligible：询问时没有任何强制确认，记住的授权下次真能放行。
+  if (details.grantEligible !== true) return false;
+  if (isBashToolName(tool)) {
+    return learnsCommandPrefix(details.command);
+  }
+  return type === 'file_read' || type === 'file_write' || type === 'file_edit'
+    || tool === 'WebSearch' || tool.startsWith('mcp__') || isNativeReadOnlyConnectorTool(tool, details.action);
+}
 
 /** 真人点的会话/始终/两档工具授权。带 targetApp 时只记该应用，不记工具级放行。
  * plain allow 不记。allow_run/allow_24h 铸进 toolGrantStore。终端和进程的 24h 档
@@ -84,6 +123,11 @@ export function recordHumanGrant(
     else getConfirmationGate().recordApproval(request.sessionId, request.tool);
   } else if (response === 'allow_standing' && app?.name) {
     mintAppGrantStanding(app, undefined, undefined, cuaBundleBound);
+  } else if (response === 'allow_standing') {
+    // 外发工具的长期授权仍只归 automation；按前缀记的命令由 exec-policy 落盘。
+    if (!canAlwaysAllow(request)) return;
+    if (request.details.folderGrant) mintFolderGrant(request.tool, request.details.folderGrant, now);
+    else if (!isBashToolName(request.tool)) mintToolAlwaysGrant(identity.tool, identity.target, now);
   } else if (response === 'allow_run' && !app?.name) {
     // run 档没有会话就无处归属（重启恢复/无会话应答）：不落任何记忆，warn 留痕，
     // 下一次同类调用照常询问——fail-safe 而非静默放大成全局。

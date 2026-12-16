@@ -38,6 +38,8 @@ describe('buildStandingRefreshJobInput（payload 形状）', () => {
     expect(input.enabled).toBe(true);
     expect(input.tags).toContain('artifact-refresh');
     expect(input.name).toBe('Refresh weekly-report.html');
+    expect(buildStandingRefreshJobInput(REF, '/tmp', 'zh').name).toBe('更新 weekly-report.html');
+    expect(buildStandingRefreshJobInput(REF, '/tmp', 'en').name).toBe('Refresh weekly-report.html');
   });
 
   it('metadata.artifactRefresh 完整在场（path/instruction/cadence）', () => {

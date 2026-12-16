@@ -7,6 +7,7 @@ const snapshot = z.array(z.object({
   runId: z.string(),
   queuePosition: z.number().int().positive(),
   ahead: z.number().int().nonnegative(),
+  estimatedStartAt: z.number().int().positive().optional(),
 }));
 
 export type CloudQueueSnapshot = z.infer<typeof snapshot>;
