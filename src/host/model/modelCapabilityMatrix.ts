@@ -1,4 +1,5 @@
 import type { ModelProvider } from '../../shared/contract/model';
+import { isDynamicCustomProviderId } from '../../shared/modelRuntime';
 
 export interface ModelCapabilityMatrixEntry {
   protocol: 'chat-completions' | 'responses' | 'anthropic-messages';
@@ -11,6 +12,8 @@ export interface ModelCapabilityMatrixEntry {
     noStreamOptions?: true;
     /** The relay can stop early when the model repeats reasoning delimiters. */
     describeThinkTags?: true;
+    /** Collapse multiple chat-completions system messages into one when upstream channels reject repeated system turns. */
+    singleSystemMessage?: true;
   };
   /**
    * ADR-068 D1 断流续接能力分档（2026-09-14 核查，逐家附官方来源）。只有官方文档证实的
@@ -104,7 +107,16 @@ const MATRIX: ModelCapabilityMatrix = {
   },
   xiaomi: {
     models: {
-      'neohorse-1.5-flash-preview': { requestCompat: { describeThinkTags: true } },
+      'neohorse-1.5-flash-preview': {
+        requestCompat: { describeThinkTags: true, singleSystemMessage: true },
+      },
+    },
+  },
+  custom: {
+    models: {
+      'neohorse-1.5-flash-preview': {
+        requestCompat: { describeThinkTags: true, singleSystemMessage: true },
+      },
     },
   },
   'custom-tokenrhythm': {
@@ -113,6 +125,9 @@ const MATRIX: ModelCapabilityMatrix = {
       // 不可想当然继承官方。2026-11-15 复测：中继对该模型带 web_search 返回 400
       // RESPONSES_FEATURE_NOT_SUPPORTED（去掉即 200），故不挂内置搜索，联网走 Neo 自带搜索工具。
       'deepseek-v4-flash-0731': { protocol: 'responses', search: { mode: 'none' } },
+      'neohorse-1.5-flash-preview': {
+        requestCompat: { describeThinkTags: true, singleSystemMessage: true },
+      },
     },
   },
   claude: {
@@ -138,6 +153,9 @@ const MATRIX: ModelCapabilityMatrix = {
 
 export function resolveModelCapabilities(provider: ModelProvider, modelId: string): ModelCapabilityMatrixEntry {
   const entry = MATRIX[provider];
+  const dynamicCustomModelEntry = isDynamicCustomProviderId(provider)
+    ? MATRIX.custom?.models?.[modelId]
+    : undefined;
   return {
     protocol: 'chat-completions',
     search: { mode: 'none' },
@@ -146,6 +164,7 @@ export function resolveModelCapabilities(provider: ModelProvider, modelId: strin
     streamResume: { mode: 'unknown' },
     responsesAtApiRoot: false,
     ...entry?.default,
+    ...dynamicCustomModelEntry,
     ...entry?.models?.[modelId],
   };
 }
