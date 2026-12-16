@@ -326,10 +326,19 @@ describe('设置 → 记忆：Knowledge Inbox 与诊断分区（自 KnowledgeMem
       }),
     );
 
-    expect(html).toContain('Injection Trace');
-    expect(html).toContain('memory_index');
-    expect(html).toContain('已注入');
-    expect(html).toContain('未注入');
+    expect(html).toContain('对话中用到的记忆');
+    expect(html).not.toContain('Injection Trace');
+    expect(html).toContain('记忆目录');
+    expect(html).not.toContain('memory_index');
+    expect(html).not.toContain('seed-memory');
+    expect(html).toContain('对话提到相关内容');
+    expect(html).not.toContain('memory_intent');
+    expect(html).not.toContain('session_start_error');
+    expect(html).toContain('120 字符');
+    expect(html).not.toContain('chars');
+    expect(html).toContain('已带上');
+    expect(html).toContain('未带上');
+    expect(html.replace(/<[^>]+>/g, ' ')).not.toMatch(/injection|注入/i);
     expect(html).not.toContain('Stored Memories');
   });
 });
