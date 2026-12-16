@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getSessionMessagesProjection } from '../../../src/web/helpers/webSessionStore';
 import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,8 +144,8 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
     await rm(workspace, { recursive: true, force: true });
   });
 
-  async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' | 'limit' | 'cancel' | 'foreground' = 'resolve') {
-    setDbAvailable(true);
+  async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' | 'limit' | 'cancel' | 'foreground' = 'resolve', persistent = true) {
+    setDbAvailable(persistent);
     const backgrounded = Promise.withResolvers<void>();
     let capturedRunId: string | undefined;
     vi.mocked(createRunToolExecutor).mockImplementation((runContext) => {
@@ -162,6 +163,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
         onEvent({ type: 'message', data: callMsg });
         onEvent({ type: 'message', data: toolMsg });
         await backgrounded.promise;
+        if (!persistent) onEvent({ type: 'stream_chunk', data: { content: 'Login page open' } });
         if (mode === 'cancel') onEvent({ type: 'agent_cancelled', data: null });
         if (mode !== 'throw') onEvent({
           type: 'error',
@@ -226,6 +228,17 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
     expect.soft(body).not.toContain('event: error');
     expect.soft(publishCompanionEvent).not.toHaveBeenCalledWith(sessionId, 'error', expect.anything());
     expect(storedMessages.some(msg => msg.metadata?.agentError)).toBe(false);
+  });
+
+  it('web catch commits the handoff turn without failure metadata when DB storage is unavailable', async () => {
+    const { row } = await runWebTerminalError(false, 'emit-throw', false);
+    expect(row?.completionMessage).toBe(BACKGROUND_TASK_BROWSER_TAKEOVER);
+    const messages = getSessionMessagesProjection(sessionId);
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'user', content: '删掉旧文件并登录' }),
+      expect.objectContaining({ role: 'assistant', content: 'Login page open' }),
+    ]));
+    expect(messages?.some(message => message.metadata?.agentError)).toBe(false);
   });
 
   it('web foreground catch keeps the 502 even when a browser park is live', async () => {
