@@ -1,7 +1,8 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
+import { BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../../shared/constants';
 import { parseShellCommand, type ShellExecution } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
@@ -24,6 +25,8 @@ const POWERSHELL_DELETE_PROGRAMS = new Set(['remove-item', 'ri', 'del', 'erase',
 const POWERSHELL_PATH_PARAM = /^-(?:pa(?:th)?|lit(?:eralpath)?)(?::(.*))?$/i;
 const POWERSHELL_VALUE_PARAM = /^-(?:filter|include|exclude|stream|credential|erroraction|warningaction|informationaction|progressaction|errorvariable|outvariable|pipelinevariable|warningvariable|informationvariable|ea|wa|ev|ov|pv|wv)$/i;
 const INLINE_DELETE_LITERAL = /\b(?:os\.(?:unlink|remove|rmdir)|shutil\.rmtree|(?:fs\.)?(?:promises\.)?(?:unlink|rm|rmdir)(?:Sync)?)\s*\(\s*(['"])([^'"\\]+)\1|\bPath\s*\(\s*(['"])([^'"\\]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/g;
+const INLINE_MUTATION_OR_EXEC = /\b(?:open|write|writelines|write_text|write_bytes|mkdir|makedirs|mkdirSync|writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|copy|copy2|copyfile|copyFile|copyFileSync|copytree|move|rename|renameSync|replace|touch|symlink|symlinkSync|link|linkSync|subprocess|system|popen|spawn|spawnSync|execFile|execSync)\b/;
+const MAX_FIND_WALK_ENTRIES = 1000;
 
 interface ExtractedDeleteTargets {
   targets: string[];
@@ -99,8 +102,82 @@ function hasShortOrLongFlag(args: readonly string[], shortChar: string, longName
   return false;
 }
 
-function extractFindDeleteTargets(args: readonly string[], cwd: string | undefined): string[] {
-  if (!args.includes('-delete')) return [];
+function matchesFindType(kind: 'file' | 'dir' | 'symlink', typeFilter: string | undefined): boolean {
+  if (!typeFilter) return true;
+  if (typeFilter === 'f') return kind === 'file';
+  if (typeFilter === 'd') return kind === 'dir';
+  if (typeFilter === 'l') return kind === 'symlink';
+  return false;
+}
+
+function statKind(filePath: string): 'file' | 'dir' | 'symlink' | null {
+  try {
+    const stat = lstatSync(filePath, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (stat.isSymbolicLink()) return 'symlink';
+    if (stat.isDirectory()) return 'dir';
+    if (stat.isFile()) return 'file';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function findMatchingLiteralDescendants(
+  roots: readonly string[],
+  namePattern: string,
+  minDepth: number,
+  maxDepth: number | undefined,
+  typeFilter: string | undefined,
+): string[] {
+  const matches: string[] = [];
+  let visited = 0;
+
+  for (const root of roots) {
+    const rootKind = statKind(root);
+    if (!rootKind) continue;
+    if (minDepth === 0 && (maxDepth === undefined || maxDepth >= 0)
+      && path.basename(root) === namePattern && matchesFindType(rootKind, typeFilter)) {
+      matches.push(root);
+      if (matches.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) return matches;
+    }
+    if (rootKind !== 'dir' || (maxDepth !== undefined && maxDepth <= 0)) continue;
+
+    const stack: Array<{ dirPath: string; depth: number }> = [{ dirPath: root, depth: 0 }];
+    while (stack.length > 0 && visited < MAX_FIND_WALK_ENTRIES && matches.length < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
+      const current = stack.pop();
+      if (!current) break;
+      let entries;
+      try {
+        entries = readdirSync(current.dirPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const childDepth = current.depth + 1;
+      for (const entry of entries) {
+        if (visited >= MAX_FIND_WALK_ENTRIES || matches.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) break;
+        visited += 1;
+        const kind = entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : null;
+        if (!kind) continue;
+        const childPath = path.join(current.dirPath, entry.name);
+        if (childDepth >= minDepth && (maxDepth === undefined || childDepth <= maxDepth)
+          && entry.name === namePattern && matchesFindType(kind, typeFilter)) {
+          matches.push(childPath);
+        }
+        if (kind === 'dir' && (maxDepth === undefined || childDepth < maxDepth)) {
+          stack.push({ dirPath: childPath, depth: childDepth });
+        }
+      }
+    }
+  }
+  return matches;
+}
+
+function extractFindDeleteTargets(
+  args: readonly string[],
+  cwd: string | undefined,
+): { targets: string[]; directoryOnly: boolean } {
+  if (!args.includes('-delete')) return { targets: [], directoryOnly: false };
   let index = 0;
   const startingPaths: string[] = [];
   while (index < args.length) {
@@ -126,9 +203,10 @@ function extractFindDeleteTargets(args: readonly string[], cwd: string | undefin
     startingPaths.push(arg);
     index += 1;
   }
-  if (startingPaths.length === 0) return [];
+  if (startingPaths.length === 0) return { targets: [], directoryOnly: false };
 
-  let maxdepth: string | undefined;
+  let maxDepth: number | undefined;
+  let minDepth = 0;
   let typeFilter: string | undefined;
   let namePattern: string | undefined;
   let hasOtherFilter = false;
@@ -137,7 +215,15 @@ function extractFindDeleteTargets(args: readonly string[], cwd: string | undefin
     const token = args[index];
     if (FIND_SAFE_EXPRESSION_FLAGS.has(token)) continue;
     if (token === '-maxdepth' && index + 1 < args.length) {
-      maxdepth = args[++index];
+      const raw = args[++index];
+      if (!/^\d+$/.test(raw)) { hasOtherFilter = true; continue; }
+      maxDepth = Number(raw);
+      continue;
+    }
+    if (token === '-mindepth' && index + 1 < args.length) {
+      const raw = args[++index];
+      if (!/^\d+$/.test(raw)) { hasOtherFilter = true; continue; }
+      minDepth = Number(raw);
       continue;
     }
     if (token === '-type' && index + 1 < args.length) {
@@ -150,45 +236,33 @@ function extractFindDeleteTargets(args: readonly string[], cwd: string | undefin
     }
     hasOtherFilter = true;
   }
-  if (hasOtherFilter) return [];
+  if (hasOtherFilter) return { targets: [], directoryOnly: false };
 
   const resolvedRoots = startingPaths
     .map((entry) => resolveLiteralPath(entry, cwd))
     .filter((entry): entry is string => Boolean(entry));
-  if (resolvedRoots.length === 0) return [];
+  if (resolvedRoots.length === 0) return { targets: [], directoryOnly: false };
 
-  if (!namePattern && !typeFilter && (maxdepth === undefined || maxdepth === '0')) {
-    return resolvedRoots;
+  if (!namePattern && !typeFilter && minDepth === 0 && (maxDepth === undefined || maxDepth === 0)) {
+    return { targets: resolvedRoots, directoryOnly: false };
   }
-  if (!namePattern && typeFilter === 'f' && (maxdepth === undefined || maxdepth === '0')) {
-    return resolvedRoots.filter((entry) => {
-      try {
-        const stat = lstatSync(entry, { throwIfNoEntry: false });
-        return Boolean(stat?.isFile() || stat?.isSymbolicLink());
-      } catch {
-        return false;
-      }
-    });
+  if (!namePattern && typeFilter === 'f' && minDepth === 0 && (maxDepth === undefined || maxDepth === 0)) {
+    return {
+      targets: resolvedRoots.filter((entry) => {
+        const kind = statKind(entry);
+        return kind === 'file' || kind === 'symlink';
+      }),
+      directoryOnly: false,
+    };
   }
   if (namePattern && !/[*?[\]/]/.test(namePattern)
-    && (typeFilter === undefined || typeFilter === 'f')
-    && (maxdepth === undefined || maxdepth === '1')) {
-    const resolved: string[] = [];
-    for (const root of resolvedRoots) {
-      try {
-        const stat = lstatSync(root, { throwIfNoEntry: false });
-        if (stat?.isDirectory()) {
-          resolved.push(path.join(root, namePattern));
-        } else if (path.basename(root) === namePattern) {
-          resolved.push(root);
-        }
-      } catch {
-        // Ignore unreadable roots.
-      }
-    }
-    return resolved;
+    && (typeFilter === undefined || ['f', 'd', 'l'].includes(typeFilter))) {
+    return {
+      targets: findMatchingLiteralDescendants(resolvedRoots, namePattern, minDepth, maxDepth, typeFilter),
+      directoryOnly: typeFilter === 'd',
+    };
   }
-  return [];
+  return { targets: [], directoryOnly: false };
 }
 
 function extractPowerShellDeleteTargets(args: readonly string[], cwd: string | undefined): string[] {
@@ -230,11 +304,13 @@ function extractInlineScriptDeleteTargets(
   program: string,
   args: readonly string[],
   cwd: string | undefined,
+  callFailed: boolean,
 ): string[] {
   const flag = program === 'node' ? ['-e', '--eval'] : ['-c'];
   const flagIndex = args.findIndex((arg) => flag.includes(arg));
   const script = flagIndex >= 0 ? args[flagIndex + 1] : undefined;
   if (!script) return [];
+  if (!callFailed && INLINE_MUTATION_OR_EXEC.test(script)) return [];
   const resolved: string[] = [];
   for (const match of script.matchAll(INLINE_DELETE_LITERAL)) {
     const candidate = match[2] ?? match[4];
@@ -327,7 +403,8 @@ function extractTargetsFromExecution(
   }
   if (program === 'find') {
     if (!args.includes('-delete')) return { isDeleteCommand: false, targets: [], directoryOnly: false };
-    return { isDeleteCommand: true, targets: extractFindDeleteTargets(args, cwd), directoryOnly: false };
+    const found = extractFindDeleteTargets(args, cwd);
+    return { isDeleteCommand: true, targets: found.targets, directoryOnly: found.directoryOnly };
   }
   if (POWERSHELL_DELETE_PROGRAMS.has(program)) {
     if (program === 'ri' && process.platform !== 'win32'
@@ -337,8 +414,8 @@ function extractTargetsFromExecution(
     const targets = extractPowerShellDeleteTargets(args, cwd);
     return { isDeleteCommand: targets.length > 0, targets, directoryOnly: false };
   }
-  if (callFailed && (program === 'python' || program === 'python3' || program === 'node')) {
-    const targets = extractInlineScriptDeleteTargets(program, args, cwd);
+  if (program === 'python' || program === 'python3' || program === 'node') {
+    const targets = extractInlineScriptDeleteTargets(program, args, cwd, callFailed);
     return { isDeleteCommand: targets.length > 0, targets, directoryOnly: false };
   }
   return { isDeleteCommand: false, targets: [], directoryOnly: false };
