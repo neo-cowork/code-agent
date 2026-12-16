@@ -304,7 +304,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     settingsCapabilityFocus: null,
   }),
   openCapabilitySettingsTarget: (focus) => {
+    const preservedScheduleDraft = focus.source === 'schedule-confirm'
+      ? useScheduleSettingsDraftStore.getState().draft
+      : null;
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
+    if (preservedScheduleDraft) {
+      useScheduleSettingsDraftStore.getState().stashDraft(preservedScheduleDraft);
+    }
     set({
       settingsModelFocus: null,
       settingsMemoryFocus: null,
