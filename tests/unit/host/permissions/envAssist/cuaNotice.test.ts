@@ -177,8 +177,8 @@ describe('② act on a cua notice uses the helper bridge only', () => {
     expect(post).toHaveBeenLastCalledWith('/v1/guide/hide');
   });
   it.each([
-    ['the helper bundle is missing', async () => null, async () => ({ opened: true }), 0],
-    ['the shell fails', async () => '/A/Helper.app', async () => { throw new Error('bridge_unreachable'); }, 1],
+    ['the helper bundle is missing', async (): Promise<string | null> => null, async (): Promise<unknown> => ({ opened: true }), 0],
+    ['the shell fails', async (): Promise<string | null> => '/A/Helper.app', async (): Promise<unknown> => { throw new Error('bridge_unreachable'); }, 1],
   ] as const)('drag panel: plain Settings opens when %s', async (_why, appDir, reply, posts) => {
     const post = vi.fn(reply);
     const { act, open } = await setup(false, 'screenCapture', undefined, createShellPermissionGuide({ post } as never, appDir));
