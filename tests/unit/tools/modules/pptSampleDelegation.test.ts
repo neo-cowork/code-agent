@@ -60,8 +60,25 @@ it.each([
   vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
   const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
   messages.getMessages.mockResolvedValue([first,
-    { role: 'assistant', toolCalls: [{ id: 'style', name: 'AskUserQuestion', arguments: { options: ['corporate', 'minimal', 'bold-editorial'] } }] },
-    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal' }] },
+    {
+      role: 'assistant',
+      toolCalls: [{
+        id: 'style',
+        name: 'AskUserQuestion',
+        arguments: {
+          questions: [{
+            header: '风格',
+            question: '请选择 PPT 风格',
+            options: [
+              { label: 'corporate', description: '商务浅底蓝强调' },
+              { label: 'minimal(推荐)', description: '极简白底深色强调' },
+              { label: 'bold-editorial', description: '深底琥珀强调' },
+            ],
+          }],
+        },
+      }],
+    },
+    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
     { role: 'user', content, id: 'next' }]);
   await executeDelegateTask(args, { ...ctx, sourceMessageId: 'next' }, allow);
   const input = spawn.mock.calls[0][0];
@@ -90,3 +107,40 @@ it.each([
     await executeDelegateTask(args, ctx, allow);
     expect(center.list('chat')[0].prompt).toContain(args.prompt);
   });
+
+it('keeps non-PPT sibling delegations and duplicate preview targets off the PPT sample plan', async () => {
+  const multiRequest = `帮我同时做 Q4 预算 Excel 表，并${request}`;
+  messages.getMessages.mockResolvedValue([{ ...first, content: multiRequest }]);
+  const center = getSessionCommandCenter();
+  const excelArgs = {
+    title: '制作预算表',
+    short_name: '预算表',
+    lane_key: 'budget-xlsx',
+    submission_key: 'budget-1',
+    prompt: '生成 Q4 预算 Excel 文件 budget.xlsx，后续供季度汇报 PPT 使用',
+    confirm_before_run: true,
+  };
+  expect((await executeDelegateTask(excelArgs, ctx, allow)).ok).toBe(true);
+  expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
+  const [excelTask, pptTask] = center.list('chat');
+  expect(excelTask.options?.pptSample).toBeUndefined();
+  expect(excelTask.prompt).toContain(excelArgs.prompt);
+  expect(excelTask.prompt).not.toContain('theme-samples.mjs');
+  expect(pptTask.options?.pptSample?.stage).toBe('preview');
+  expect(pptTask.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
+
+  vi.spyOn(center, 'list').mockReturnValue([excelTask, { ...pptTask, status: 'running' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: pptTask });
+  expect((await executeDelegateTask({
+    ...args,
+    title: '补充风格参考',
+    short_name: '参考图',
+    lane_key: 'slides-extra',
+    submission_key: 'second',
+    prompt: '整理额外封面参考',
+  }, ctx, allow)).ok).toBe(true);
+  const secondInput = spawn.mock.calls[0][0];
+  expect(secondInput.options?.pptSample).toBeUndefined();
+  expect(secondInput.prompt).toContain('整理额外封面参考');
+  expect(secondInput.prompt).not.toContain('theme-samples.mjs');
+});

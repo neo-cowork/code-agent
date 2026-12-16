@@ -12,6 +12,23 @@ export type PptSampleJob =
   | { stage: 'preview'; directory: string }
   | { stage: 'compose'; directory: string; theme: Theme };
 
+interface PptSampleTarget {
+  title: string;
+  shortName: string;
+  laneKey: string;
+  submissionKey: string;
+  prompt: string;
+}
+
+const pptTargetPattern = /pptx?|powerpoint|slides?|deck|presentation|演示|幻灯片|样张|风格|主题|预览|封面|preview|sample|theme|frontend-slides|corporate|minimal|bold-editorial/i;
+const nonPptDeliverablePattern = /\b(?:excel|xlsx?|csv|spreadsheet|workbook|word|docx|email|mail)\b|电子表格|预算表|工作簿|数据表|邮件/i;
+
+function matchesPptTarget(target: PptSampleTarget): boolean {
+  const header = `${target.title} ${target.shortName} ${target.laneKey}`;
+  if (nonPptDeliverablePattern.test(header) && !pptTargetPattern.test(header)) return false;
+  return pptTargetPattern.test(`${header} ${target.prompt}`);
+}
+
 const themeDecisionPattern = /(?:选[定择]了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/gi;
 const pendingChoicePrefix = /(?:(?<!不)(?:再|然后|之后|随后|稍后|待会儿?|等会儿?)\s*(?:来|去|才|自己|亲自|由我|让我|慢慢)?|(?<!不)(?:是否|要不要|能不能|还没|尚未|未|不确定|考虑(?:要不要)?|纠结(?:要不要)?)\s*|\b(?:not(?:\s+yet)?|haven't|hasn't|didn't|whether|before|then|will)\s+)$/i;
 const alternativeChoiceSuffix = /^(?:\s*(?:(?:的)?(?:风格|主题|样式|样张|版本)|(?:style|theme|sample)\b))?\s*(?:还是|或者?|\/|vs\.?|\bor\b|、\s*(?:corporate|minimal|bold-editorial|blueprint)\b|,\s*(?:corporate|minimal|bold-editorial|blueprint)\b[^.!?\n]*\b(?:or|vs)\b|(?:和|与|跟|\band\b)\s*(?:corporate|minimal|bold-editorial|blueprint)\b|等(?:风格|主题|哪))/i;
@@ -47,13 +64,20 @@ function selectedTheme(history: Message[]): Theme | undefined {
     /^(ask_user_question|AskUserQuestion)$/.test(c.name) && themes.every(t => JSON.stringify(c.arguments).includes(t)));
   if (!call) return;
   const answer = history.flatMap(m => m.toolResults ?? []).find(r => r.toolCallId === call.id && r.success);
-  const label = answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1];
-  return themes.find(t => label === t || label?.startsWith(t + ' ') || label?.startsWith(t + '（'));
+  const label = answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1]?.trim().toLowerCase();
+  return themes.find(t => label === t || (label?.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))));
 }
 
 export function pptSampleJob(
-  request: string, sourceId: string, messages: Message[], scope: WorkspaceScope, tasks: () => SessionCommandTask[],
+  request: string,
+  sourceId: string,
+  messages: Message[],
+  scope: WorkspaceScope,
+  tasks: () => SessionCommandTask[],
+  target: PptSampleTarget,
 ): PptSampleJob | undefined {
+  if (!matchesPptTarget(target)) return;
+  const list = tasks();
   let job: PptSampleJob;
   if (previewRequest(request)) {
     const suffix = createHash('sha256').update(sourceId).digest('hex').slice(0, 12);
@@ -67,7 +91,7 @@ export function pptSampleJob(
     const compose = /合成|生成|compose|build/i.test(action) && /pptx?|幻灯片|deck/i.test(action)
       && !/不要|不用|取消|停止|don't|cancel|stop/i.test(action);
     if (!resume && !compose) return;
-    const previous = tasks().at(-1);
+    const previous = list.findLast(t => t.options?.pptSample !== undefined);
     const preview = previous?.options?.pptSample;
     if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
     const start = messages.findIndex(m => m.id === previous.approvalQuoteMessageId);
@@ -80,6 +104,10 @@ export function pptSampleJob(
     job = { stage: 'compose', directory: preview.directory, theme };
   }
   const dir = job.directory;
+  if (list.some(t => t.options?.pptSample?.stage === job.stage
+    && t.options.pptSample.directory === dir
+    && t.submissionKey !== target.submissionKey
+    && t.status !== 'failed' && t.status !== 'cancelled')) return;
   if (path.dirname(dir) !== scope.primaryRoot || /[<>\r\n]/.test(dir)) return;
   for (const candidate of [dir, path.join(dir, 'slides.json'), path.join(dir, 'theme-samples'),
     ...themes.map(t => samplePath(dir, t)), outputPath(dir)]) {
