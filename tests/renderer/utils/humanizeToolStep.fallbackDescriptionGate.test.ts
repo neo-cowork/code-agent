@@ -90,6 +90,20 @@ describe('humanizeToolStep host fallback descriptions', () => {
     expect(output).not.toBe(fallback);
   });
 
+  it('removes overlapping argument values independently of argument order', () => {
+    const overlappingArgs = [
+      { action: 'type', text: '备忘', targetApp: '备忘录' },
+      { action: 'type', targetApp: '备忘录', text: '备忘' },
+    ];
+    for (const args of overlappingArgs) {
+      const fallback = generateFallbackShortDescription('computer_use', args);
+      expect(fallback).toBe('type in 备忘录');
+      const output = humanizeToolStep('computer_use', args, zh, fallback, 'completed');
+      expect(output).toBe('操作了电脑 · 备忘录');
+      expect(output).not.toBe(fallback);
+    }
+  });
+
   it('keeps the English UI output unchanged', () => {
     const expectedEn: Record<string, string> = {
       Bash: 'Ran a command',
