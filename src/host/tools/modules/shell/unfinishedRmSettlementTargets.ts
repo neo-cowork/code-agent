@@ -1,9 +1,10 @@
-import { lstatSync, readdirSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
 import { BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../../shared/constants';
-import { parseShellCommand, type ShellExecution } from '../../../security/commandParse';
+import { parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
+import { shellScript } from '../../../security/shellOptions';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
@@ -115,9 +116,9 @@ function matchesFindType(kind: 'file' | 'dir' | 'symlink', typeFilter: string | 
   return false;
 }
 
-function statKind(filePath: string): 'file' | 'dir' | 'symlink' | null {
+function statKind(filePath: string, follow = false): 'file' | 'dir' | 'symlink' | null {
   try {
-    const stat = lstatSync(filePath, { throwIfNoEntry: false });
+    const stat = (follow ? statSync : lstatSync)(filePath, { throwIfNoEntry: false });
     if (!stat) return null;
     if (stat.isSymbolicLink()) return 'symlink';
     if (stat.isDirectory()) return 'dir';
@@ -134,19 +135,23 @@ function findMatchingLiteralDescendants(
   minDepth: number,
   maxDepth: number | undefined,
   typeFilter: string | undefined,
+  linkMode: string,
 ): string[] {
   const matches: string[] = [];
   let visited = 0;
 
   for (const root of roots) {
-    const rootKind = statKind(root.path);
+    const physicalKind = statKind(root.path);
+    const rootKind = physicalKind === 'symlink' && linkMode !== '-P'
+      ? statKind(root.path, true) ?? physicalKind : physicalKind;
     if (!rootKind) continue;
     if (!root.isDot && minDepth === 0 && (maxDepth === undefined || maxDepth >= 0)
       && path.basename(root.path) === namePattern && matchesFindType(rootKind, typeFilter)) {
       matches.push(root.path);
       if (matches.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) return matches;
     }
-    if (rootKind !== 'dir' || (maxDepth !== undefined && maxDepth <= 0)) continue;
+    // Following a link for a type test never authorizes walking its destination.
+    if (physicalKind !== 'dir' || (maxDepth !== undefined && maxDepth <= 0)) continue;
 
     const stack: Array<{ dirPath: string; depth: number }> = [{ dirPath: root.path, depth: 0 }];
     while (stack.length > 0 && visited < MAX_FIND_WALK_ENTRIES && matches.length < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
@@ -166,7 +171,9 @@ function findMatchingLiteralDescendants(
         if (!kind) continue;
         const childPath = path.join(current.dirPath, entry.name);
         if (childDepth >= minDepth && (maxDepth === undefined || childDepth <= maxDepth)
-          && entry.name === namePattern && matchesFindType(kind, typeFilter)) {
+          && entry.name === namePattern && (kind === 'symlink' && linkMode === '-L'
+            ? matchesFindType(statKind(childPath, true) ?? 'symlink', typeFilter)
+            : matchesFindType(kind, typeFilter))) {
           matches.push(childPath);
         }
         if (kind === 'dir' && (maxDepth === undefined || childDepth < maxDepth)) {
@@ -184,6 +191,7 @@ function extractFindDeleteTargets(
 ): { targets: string[]; directoryOnly: boolean } {
   if (!args.includes('-delete')) return { targets: [], directoryOnly: false };
   let index = 0;
+  let linkMode = '-P';
   const startingPaths: string[] = [];
   while (index < args.length) {
     const arg = args[index];
@@ -196,6 +204,7 @@ function extractFindDeleteTargets(
       index += 2;
       continue;
     }
+    if (/^-[HLP]$/.test(arg)) linkMode = arg;
     if (/^-(?:[HLPEXxds]|O\d*)$/.test(arg)) {
       index += 1;
       continue;
@@ -263,17 +272,14 @@ function extractFindDeleteTargets(
       targets: resolvedRoots
         .filter((entry) => !entry.isDot)
         .map((entry) => entry.path)
-        .filter((entry) => {
-          const kind = statKind(entry);
-          return kind === 'file' || kind === 'symlink';
-        }),
+        .filter((entry) => statKind(entry, linkMode !== '-P') === 'file'),
       directoryOnly: false,
     };
   }
   if (namePattern && !/[*?[\]/]/.test(namePattern)
     && (typeFilter === undefined || ['f', 'd', 'l'].includes(typeFilter))) {
     return {
-      targets: findMatchingLiteralDescendants(resolvedRoots, namePattern, minDepth, maxDepth, typeFilter),
+      targets: findMatchingLiteralDescendants(resolvedRoots, namePattern, minDepth, maxDepth, typeFilter, linkMode),
       directoryOnly: typeFilter === 'd',
     };
   }
@@ -315,11 +321,14 @@ function extractPowerShellDeleteTargets(args: readonly string[], cwd: string | u
   return resolved;
 }
 
-function stripInlineScriptStrings(script: string): string {
-  // Replace quoted string bodies with empty quotes so file names like `old-report-cache-open.tmp`
-  // or `copy.tmp` inside string literals never trigger the mutation/exec identifier guard.
-  // Template literals with `${...}` interpolation are kept unstripped so embedded expressions stay inspected.
-  return script.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`/g, '""');
+// Keep source offsets so only calls starting in code can supply a literal operand.
+// Scan strings and comments together: quotes inside comments and comment markers
+// inside strings must not change where the next code token starts.
+function maskInlineLiterals(script: string, node: boolean): string {
+  const nonCode = node
+    ? /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`/g
+    : /#[^\r\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
+  return script.replace(nonCode, (token) => ' '.repeat(token.length));
 }
 
 function extractInlineScriptDeleteTargets(
@@ -332,9 +341,11 @@ function extractInlineScriptDeleteTargets(
   const flagIndex = args.findIndex((arg) => flag.includes(arg));
   const script = flagIndex >= 0 ? args[flagIndex + 1] : undefined;
   if (!script) return [];
-  if (!callFailed && INLINE_MUTATION_OR_EXEC.test(stripInlineScriptStrings(script))) return [];
+  const code = maskInlineLiterals(script, program === 'node');
+  if (!callFailed && INLINE_MUTATION_OR_EXEC.test(code)) return [];
   const resolved: string[] = [];
   for (const match of script.matchAll(INLINE_DELETE_LITERAL)) {
+    if (code[match.index] === ' ') continue;
     const candidate = match[2] ?? match[4];
     const target = candidate ? resolveLiteralPath(candidate, cwd) : undefined;
     if (target) resolved.push(target);
@@ -473,13 +484,74 @@ function normalizeExecutionWords(
   return { program, args: expandedArgs, skip: false };
 }
 
+// A successful shell result says nothing about a short-circuited operand.
+// Keep unconditional commands and known-success prefixes (including cd into
+// an existing directory). Do not infer a test's earlier result from later files.
+function* settlementExecutions(
+  parsed: ParsedShellCommand,
+  cwd: string | undefined,
+  loopItems = new Map<string, string[]>(),
+): Generator<{ program: string; args: string[]; cwd: string | undefined; conditional?: boolean }> {
+  let conditionalDepth = 0;
+  let skipNext = false;
+  let cursor = 0;
+  for (const segment of parsed.segments) {
+    const { words, terminator } = segment;
+    if (words.every((word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))) continue;
+    const execution = parsed.executions[cursor++];
+    if (!execution) return;
+
+    // The parser flattens -c scripts. Consume their complete span, then walk
+    // their own separators with a private cwd and loop bindings.
+    const shell = execution.wrappers.find((word) => /^(bash|sh|zsh|dash)$/.test(programBaseName(word)));
+    let child: ParsedShellCommand | undefined;
+    if (shell) {
+      const position = words.indexOf(shell);
+      const script = position >= 0 ? shellScript(words.slice(position + 1)) : null;
+      if (!script || !('command' in script)) return;
+      child = parseShellCommand(script.command);
+      if (!child.executions.length) return;
+      cursor += child.executions.length - 1;
+    }
+
+    const keyword = words[0];
+    if (keyword === 'if') conditionalDepth++;
+    const skipped = skipNext || conditionalDepth > 0;
+    if (keyword === 'fi' && conditionalDepth > 0) conditionalDepth--;
+    skipNext = terminator === '||' || terminator === '&&';
+    // Even an uncertain branch may recreate an earlier target. Keep the
+    // mixed-command guard active without collecting conditional deletes.
+    if (skipped) {
+      const { program, args, skip } = normalizeExecutionWords(execution, new Map(loopItems));
+      if (!skip && !READ_ONLY_PROBES.has(program)) yield { program, args, cwd, conditional: true };
+      continue;
+    }
+    if (child) {
+      yield* settlementExecutions(child, cwd, new Map(loopItems));
+      continue;
+    }
+
+    const { program, args, skip } = normalizeExecutionWords(execution, loopItems);
+    if (skip) continue;
+    if (program === 'cd') {
+      if (terminator === ';' || terminator === '&&' || terminator === '\n') {
+        const nextDir = args.find((arg) => !arg.startsWith('-'));
+        cwd = nextDir ? resolveDirectoryPath(nextDir, cwd) : undefined;
+        if (cwd && statKind(cwd, true) === 'dir') skipNext = false;
+      }
+      continue;
+    }
+    if (terminator === '&&' && (program === 'true' || program === ':')) skipNext = false;
+    yield { program, args, cwd };
+  }
+}
+
 function extractDeleteCommandTargets(
-  command: string,
+  parsed: ParsedShellCommand,
   cwd: string,
   callFailed: boolean,
   executionStarted: boolean,
 ): ExtractedDeleteTargets {
-  const parsed = parseShellCommand(command);
   const nonNullWrites = parsed.writeTargets.filter(
     (target) => !(target.source === 'redirect' && target.path === '/dev/null'),
   );
@@ -493,36 +565,20 @@ function extractDeleteCommandTargets(
     return { targets: [], directoryOnly: false };
   }
 
-  let effectiveCwd: string | undefined = cwd;
-  const loopItems = new Map<string, string[]>();
   const collected = new Set<string>();
   let sawAnyDelete = false;
   let allDeletesAreDirectoryOnly = true;
 
-  for (let index = 0; index < parsed.executions.length; index += 1) {
-    const execution = parsed.executions[index];
-    const normalized = normalizeExecutionWords(execution, loopItems);
-    if (normalized.skip) continue;
-
-    if (normalized.program === 'cd') {
-      const segmentTerminator = parsed.segments.length === parsed.executions.length
-        ? parsed.segments[index]?.terminator
-        : ';';
-      if (segmentTerminator === ';' || segmentTerminator === '&&' || segmentTerminator === '\n') {
-        const nextDir = normalized.args.find((arg) => !arg.startsWith('-'));
-        effectiveCwd = nextDir ? resolveDirectoryPath(nextDir, effectiveCwd) : undefined;
-      }
-      continue;
-    }
-
-    const extracted = extractTargetsFromExecution(normalized.program, normalized.args, effectiveCwd, callFailed);
+  for (const step of settlementExecutions(parsed, cwd)) {
+    const extracted = extractTargetsFromExecution(step.program, step.args, step.cwd, callFailed);
     if (extracted.isDeleteCommand) {
+      if (step.conditional) continue;
       sawAnyDelete = true;
       if (!extracted.directoryOnly) allDeletesAreDirectoryOnly = false;
       for (const target of extracted.targets) collected.add(target);
       continue;
     }
-    if (READ_ONLY_PROBES.has(normalized.program)) continue;
+    if (READ_ONLY_PROBES.has(step.program)) continue;
     if (requirePureDelete) return { targets: [], directoryOnly: false };
   }
 
@@ -561,12 +617,15 @@ export function recordUnfinishedRmSettlementTargets(
   const callFailed = result.success === false;
   const executionStarted = (result.metadata as { executionStarted?: unknown } | undefined)?.executionStarted !== false;
 
-  const approvedRm = /\brm\b/.test(command)
+  const parsed = parseShellCommand(command);
+  const conditional = parsed.segments.some(({ terminator, words }) =>
+    terminator === '&&' || terminator === '||' || words[0] === 'if');
+  const approvedRm = !conditional && /\brm\b/.test(command)
     ? extractApprovedRmTargets(command.replace(RM_OPTION_WORDS, '$1$2'), cwd).targets
     : undefined;
   const general = approvedRm?.length
     ? { targets: approvedRm, directoryOnly: false }
-    : extractDeleteCommandTargets(command, cwd, callFailed, executionStarted);
+    : extractDeleteCommandTargets(parsed, cwd, callFailed, executionStarted);
 
   if (general.targets.length > 0) {
     recordApprovedRmSettlementTargets(sessionId, runId, general.targets, 'unfinished_rm', {
