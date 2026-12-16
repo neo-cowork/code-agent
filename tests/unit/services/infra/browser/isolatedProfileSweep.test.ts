@@ -60,6 +60,8 @@ afterEach(async () => {
 
 describe('isolated profile sweep', () => {
   it('reclaims 120 crash leftovers and keeps only occupied live-pid profiles', async () => {
+    const fixedNow = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
     for (let i = 0; i < 120; i++) await profile(`stale-${i}`, i % 2 ? deadLock() : undefined);
     await profile('occupied', `${os.hostname()}-${live.pid}`);
     const before = execFileSync('du', ['-sk', root], { encoding: 'utf8' }).trim().split(/\s/)[0];
@@ -68,7 +70,8 @@ describe('isolated profile sweep', () => {
     console.log(`fixture | direct dirs | du -sk (KiB)\nbefore | 121 | ${before}\nafter | ${(await fs.readdir(root)).length} | ${after}`);
     console.log(summary());
     expect(await fs.readdir(root)).toEqual(['occupied']);
-    expect(summary()).toBe('Isolated profile sweep removed=120 freedBytes=491520 skippedLive=1 skippedYoung=0 skippedOther=0 failed=0');
+    // measure() sums stat.size (logical bytes: 4096 per fixture profile), not filesystem blocks.
+    expect(summary()).toBe(`Isolated profile sweep removed=120 freedBytes=${120 * 4096} skippedLive=1 skippedYoung=0 skippedOther=0 failed=0`);
     expect(Number(after)).toBeLessThan(Number(before));
   });
   it.each(['headless-shell', 'windows-lockfile'])('20-minute-old unmarked %s profile is kept by the legacy grace', async (shape) => {
@@ -161,16 +164,20 @@ describe('isolated profile sweep', () => {
     expect(summary()).toContain('skippedOther=1');
   });
   it('mixed 100+ leftovers preserve live young foreign and outside entries with exact counts', async () => {
+    const fixedNow = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
     for (let i = 0; i < 101; i++) await profile(`stale-${i}`, i % 2 ? deadLock() : undefined);
     await profile('live', `${os.hostname()}-${live.pid}`);
-    await profile('young', undefined, true);
+    const youngDir = await profile('young', undefined, true);
+    await fs.utimes(youngDir, old, new Date(fixedNow));
     await profile('foreign', `foreign-${os.hostname()}-${deadPid}`);
     const outside = path.join(tmpDir, 'outside');
     await fs.mkdir(outside);
     await fs.symlink(outside, path.join(root, 'outside-link'));
     await sweep();
     expect((await fs.readdir(root)).sort()).toEqual(['foreign', 'live', 'outside-link', 'young']);
-    expect(summary()).toBe('Isolated profile sweep removed=101 freedBytes=413696 skippedLive=1 skippedYoung=1 skippedOther=2 failed=0');
+    // measure() sums stat.size (logical bytes: 4096 per fixture profile), not filesystem blocks.
+    expect(summary()).toBe(`Isolated profile sweep removed=101 freedBytes=${101 * 4096} skippedLive=1 skippedYoung=1 skippedOther=2 failed=0`);
     expect((await fs.stat(outside)).isDirectory()).toBe(true);
   });
   it('current session kept even with old mtime and no lock', async () => {
