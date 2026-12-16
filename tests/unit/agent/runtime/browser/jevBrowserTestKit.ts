@@ -170,7 +170,7 @@ export async function runLoop(
     mutate?: 'done1' | 'empty-window';
     jevBudgetUsd?: number;
   },
-  ctx: ToolContext = context(),
+  ctx: Parameters<NonNullable<ReturnType<typeof resolveBrowserJevStep>>['run']>[1] = context(),
   extra?: { quickType?: ((prompt: string) => Promise<string | JevTypeValueMiss>) | null },
 ) {
   vi.stubEnv('CODE_AGENT_BROWSER_JEV_STEP', '1');
