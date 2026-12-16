@@ -12,6 +12,8 @@
 // 桥缺席时抛错，让 startPromotedChannelRun 的 catch settle failed 并留痕。
 // ============================================================================
 
+import { CloudBudgetError } from '../../host/services/cloudRun/cloudBudget';
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
 import type { ChannelAccountStatus } from '../../shared/contract/channel';
 import { isTerminalCloudRunState } from '../../shared/contract/cloudRun';
@@ -94,6 +96,7 @@ export function wireChannelCloudRun(input: {
         // The reclaim a platform redelivery's admission performs: one wins, the other finds the row claimed.
         reclaimed = ledger.reclaimChannelRun(runId);
       } catch (error) {
+        if (error instanceof CloudBudgetError) void bridge.notifyCloudBudget(payload, error.block);
         logger.warn('[CloudRun] Interrupted channel run could not be reclaimed; leaving it to redelivery', {
           runId,
           error: error instanceof Error ? error.message : String(error),
@@ -143,6 +146,13 @@ export function wireChannelCloudRun(input: {
           listener(accountId);
         }
       });
+    },
+    onChannelBudgetBlocked: (record: CloudRunRecord, block: CloudBudgetBlock) => {
+      try {
+        void getChannelAgentBridge()?.notifyCloudBudget(decodeChannelCloudRunPayload(record.requestJson), block);
+      } catch {
+        logger.warn('[CloudRun] Cannot decode blocked channel delivery', { runId: record.runId });
+      }
     },
     canPromoteChannelRun: (record: CloudRunRecord, readyAccountId?: string): boolean => {
       // Invalid payloads and absent executors take the ordinary failure path.

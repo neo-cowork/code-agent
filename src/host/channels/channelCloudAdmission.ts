@@ -8,6 +8,9 @@
 // 完全不经过这里，通道行为一行不改。
 // ============================================================================
 
+import { CloudBudgetError } from '../services/cloudRun/cloudBudget';
+import { cloudBudgetReason } from '../../shared/i18n/cloudBudget';
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
 import { randomUUID } from 'node:crypto';
 import type { ChannelAttachment, ChannelMessage } from '../../shared/contract/channel';
 import { CloudRunAccountRequiredError } from '../../shared/contract/cloudRun';
@@ -192,6 +195,16 @@ async function safeReply(
   }
 }
 
+export function replyCloudBudget(
+  surface: ChannelBridgeCloudSurface,
+  accountId: string,
+  message: ChannelMessage,
+  block: CloudBudgetBlock,
+): Promise<void> {
+  const language = surface.locale() === 'en-US' ? 'en' : 'zh';
+  return safeReply(surface, accountId, message, cloudBudgetReason(block, language));
+}
+
 /**
  * processIngressMessage 的云端分支：admit → 按裁决分流。
  * 任何错误都在这里收口（错误摘要回帖 + 标记失败），绝不回落本地直跑。
@@ -262,7 +275,7 @@ export async function admitChannelIngressThroughCloud(
       // Keep the session lock while waiting for the reply from the promoted run.
       const state = await port.waitForSettled(decision.runId);
       if (!isUnexecutedTerminalState(state)) {
-        markParts(decision.kind === 'queued' || state === 'succeeded');
+        markParts(state !== 'failed' && (decision.kind === 'queued' || state === 'succeeded'));
         return;
       }
       if (retried) {
@@ -273,6 +286,11 @@ export async function admitChannelIngressThroughCloud(
       retried = true;
     }
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      await replyCloudBudget(surface, accountId, message, error.block);
+      markParts(false);
+      return;
+    }
     if (error instanceof CloudRunAccountRequiredError) {
       // 云端账号没就绪：一条白话回复，绝不回落本地直跑（ADR-087 S4B fail-closed）。
       logger.warn('[ChannelCloud] account required; replying and refusing to run locally', {
@@ -337,10 +355,13 @@ export async function runChannelCloudTurn(
         throw new Error('CHANNEL_EXECUTION_NOT_BOUND');
       }
     } catch {
+      const block: CloudBudgetBlock = { code: 'CLOUD_USAGE_UNAVAILABLE', limit: null, resetAt: null };
       logger.error('[ChannelCloud] Refusing unmetered turn', {
+        code: block.code,
         runId, reason: port ? 'execution_binding_failed' : 'cloud_port_missing',
       });
-      throw new Error('CLOUD_USAGE_UNAVAILABLE');
+      await replyCloudBudget(surface, accountId, message, block);
+      return false;
     }
     logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
     ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, executionRunId, payload.overflowSenderId);

@@ -95,7 +95,7 @@ export class CloudRunLedger {
   }
 
   private readonly budget: CloudBudget;
-  private readonly blocked = new Map<string, CloudBudgetBlock>();
+  private readonly blocked = new Map<string, { runId?: string; block: CloudBudgetBlock }>();
   private readonly resets = new Map<string, NodeJS.Timeout>();
   private resume?: (account: string) => void;
 
@@ -244,18 +244,32 @@ export class CloudRunLedger {
     return this.repository.listQueuedAccountIds();
   }
 
-  promoteNext(accountId: string, canPromote: (record: CloudRunRecord) => boolean = () => true): CloudRunRecord | null {
+  promoteNext(
+    accountId: string,
+    canPromote: (record: CloudRunRecord) => boolean = () => true,
+    onBlocked?: (record: CloudRunRecord, block: CloudBudgetBlock) => void,
+  ): CloudRunRecord | null {
+    let candidate: CloudRunRecord | undefined;
     let promoted;
     try {
-      promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), canPromote);
+      promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), record => {
+        if (!canPromote(record)) return false;
+        candidate = record;
+        return true;
+      });
     } catch (error) {
       if (!(error instanceof CloudBudgetError)) throw error;
-      this.blocked.set(accountId, error.block);
+      const previous = this.blocked.get(accountId);
+      this.blocked.set(accountId, { runId: candidate?.runId, block: error.block });
       const delay = (error.block.resetAt ?? 0) - this.clock();
       if (this.resume && delay > 0 && !this.resets.has(accountId)) {
         this.resets.set(accountId, setTimeout(() => this.reconsider(accountId), delay).unref());
       }
       this.notifyQueue();
+      // Notify outside the transaction, once per blocked candidate and reason.
+      if (candidate && (previous?.runId !== candidate.runId || previous.block.code !== error.block.code)) {
+        onBlocked?.(candidate, error.block);
+      }
       return null;
     }
     if (!promoted) return null;
@@ -374,7 +388,7 @@ export class CloudRunLedger {
     const accountId = this.resolveAccountId();
     if (!accountId) return [];
     const rows = this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT, this.canPromoteForProjection);
-    const budgetBlock = this.blocked.get(accountId);
+    const budgetBlock = this.blocked.get(accountId)?.block;
     return budgetBlock ? rows.map(row => ({ ...row, estimatedStartAt: undefined, budgetBlock })) : rows;
   }
 

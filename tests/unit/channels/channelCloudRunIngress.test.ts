@@ -333,6 +333,66 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     }
   });
 
+  describe.each(['zh-CN', 'en-US'] as const)('channel refusal %s', locale => {
+    beforeEach(() => {
+      const settings = vi.spyOn(configService, 'getSettings').mockReturnValue({
+        model: {}, ui: { language: locale === 'en-US' ? 'en' : 'zh' },
+      });
+      return () => { settings.mockRestore(); };
+    });
+
+    it.each(['inline', 'promoted', 'reclaimed'])('localizes %s binding failure', async route => {
+      db.exec(`CREATE TRIGGER refuse_binding BEFORE UPDATE OF execution_run_id ON cloud_runs
+        BEGIN SELECT RAISE(IGNORE); END`);
+      const message = createMessage('binding-' + route, 'binding-' + route);
+      if (route === 'inline') await startRecoveryIngress(message);
+      else {
+        const runId = route === 'promoted' ? seedQueuedDelivery(message).runId : seedRunningTurn(message, 'binding');
+        await sweepWithChannelDown();
+        reconnect();
+        await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('failed'));
+      }
+      expectReply();
+    });
+
+    describe.each(['inline', 'promotion', 'reconnect'])('%s', route => {
+      it.each(['limit', 'unavailable'])('localizes %s', async fault => {
+        const message = createMessage('deny-' + route, 'deny-' + route);
+        const { resetAt } = ledger.saveBudget('acct_a', 1);
+        if (route === 'reconnect') {
+          seedRunningTurn(message, 'reconnect');
+          await sweepWithChannelDown();
+        }
+        const busy = route === 'promotion' ? seedQueuedDelivery(message) : null;
+        const id = ledger.listInFlightRuns()[0]?.runId ?? occupySlot('paid');
+        ledger.bindExecutionRunId(id, 'paid-turn');
+        ledger.recordUsage('paid-turn', {
+          provider: 'openai', model: 'gpt-4o', inputTokens: 0, outputTokens: 100000, timestamp: Date.now(),
+        });
+        if (fault === 'unavailable') db.exec('DELETE FROM cloud_usage');
+        if (busy) {
+          for (const row of ledger.listInFlightRuns()) ledger.transition(row.runId, 'succeeded');
+          expect(ledger.getRun(busy.runId)?.state).toBe('queued');
+        } else if (route === 'reconnect') reconnect();
+        else await startRecoveryIngress(message);
+        expectReply(fault === 'limit' ? resetAt : undefined);
+      });
+    });
+
+    function expectReply(resetAt?: number) {
+      const reset = resetAt && new Date(resetAt).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+      const expected = locale === 'en-US'
+        ? reset ? `This account has reached its daily cloud limit of $1. It resets on ${reset}.`
+          : 'Cloud spending is temporarily unavailable. New cloud tasks are paused. Try again later.'
+        : reset ? `此账户已达到每日云端上限 1 美元，将于 ${reset} 重置。`
+          : '暂时无法核对云端用量，已暂停启动新的云端任务。请稍后重试。';
+      expect(allTurns()).toHaveLength(0);
+      expect(channelManager.sendErrorResponse).not.toHaveBeenCalled();
+      expect(sendText.mock.calls).toEqual([[expected]]);
+      expect(sendText.mock.calls[0][0]).not.toMatch(/CLOUD_BUDGET_REACHED|CLOUD_USAGE_UNAVAILABLE/);
+    }
+  });
+
   it('channel budget: refuses inference when SQLite ignores the execution binding', async () => {
     db.exec(`CREATE TRIGGER refuse_binding BEFORE UPDATE OF execution_run_id ON cloud_runs
       BEGIN SELECT RAISE(IGNORE); END`);

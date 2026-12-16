@@ -1,3 +1,4 @@
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
 import { CloudBudgetError } from '../../host/services/cloudRun/cloudBudget';
 import { cloudBudgetReason } from '../../shared/i18n/cloudBudget';
 import { getHostUiLocale } from '../../host/config/hostUiLocale';
@@ -56,6 +57,7 @@ interface CloudRunRuntimeDeps {
    * 通道入站接线（IngressPipeline）是另一张单。
    */
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
+  onChannelBudgetBlocked?: (record: CloudRunRecord, block: CloudBudgetBlock) => void;
   canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
   onChannelReady?: (listener: (accountId: string) => void) => void;
   /** A channel row the startup sweep interrupted; the channel wiring reclaims it once its channel is back. */
@@ -222,10 +224,13 @@ export class CloudRunRouteRuntime {
       }
       return ready;
     };
-    let promoted = this.ledger().promoteNext(accountId, canPromote);
+    const promote = () => this.ledger().promoteNext(accountId, canPromote, (record, block) => {
+      if (record.trigger === 'channel') this.deps.onChannelBudgetBlocked?.(record, block);
+    });
+    let promoted = promote();
     while (promoted) {
       this.startPromoted(promoted);
-      promoted = this.ledger().promoteNext(accountId, canPromote);
+      promoted = promote();
     }
   }
 
