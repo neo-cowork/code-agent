@@ -194,6 +194,7 @@ export interface RoleWakeLedgerBasisCounts {
 
 /** roles IPC wakeLedgerRecent 的一行。reason 是已知原因码，或模型写下的第一句。 */
 export interface RoleWakeLedgerRecentRow {
+  preflightUnreadable?: true;
   at: number;
   decision: RoleWakeLedgerStoredDecision;
   reason: string;

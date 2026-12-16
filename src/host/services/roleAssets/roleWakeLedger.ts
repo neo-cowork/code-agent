@@ -17,6 +17,7 @@ export interface WakeLedgerStoredRow {
   decision: Exclude<RoleWakeDecision, 'silence'> | 'silent' | 'suppressed_duplicate' | 'skipped_no_delta';
   reason: string;
   basisIds: string[];
+  preflightUnreadable?: true;
   fallbackDecision?: true;
   duplicateOf?: string;
   firstReportedAt?: number;
@@ -29,6 +30,7 @@ interface WakeLedgerDecision {
   summary?: string;
   silenceReason?: 'excluded_topic' | 'no_products' | 'no_delta';
   /** Keeps the host's all-sources-unreadable diagnostic visible. */
+  preflightUnreadable?: true;
   preserveReport?: boolean;
 }
 
@@ -98,6 +100,7 @@ export async function recordWakeDecision(
     reason: input.silenceReason ?? reason?.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/)?.[0]
       ?? (reason || (fallbackDecision ? 'missing_decision' : rowReason(input.decision))),
     basisIds: parseBasisIds(input.finalOutput ?? ''),
+    ...(input.preflightUnreadable ? { preflightUnreadable: true } : {}),
     ...(fallbackDecision ? { fallbackDecision: true } : {}),
   };
 

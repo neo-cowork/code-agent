@@ -175,7 +175,8 @@ export const expertZh = {
       roleWakeLabel: '角色唤醒',
       roleWakeWeeklyTitle: '过去 7 天',
       roleWakeWeeklyCounts: '查了 {wakes} 轮 · 报了 {reports} 条 · 压下重复 {suppressed} 条',
-      roleWakeSkipped: '跳过 {skipped} 次',
+      roleWakeSkipped: '无新增跳过 {skipped} 次',
+      roleWakeUnreadable: '巡检前未能读取全部来源，下次会再检查',
       roleWakeWeeklyUnavailable: '暂时无法读取唤醒统计',
       roleWakeDuplicate: '{at} 未重复推送，已于 {firstReportedAt} 报告',
       roleWakeDecision: {
@@ -566,7 +567,8 @@ export const expertEn: typeof expertZh = {
       roleWakeLabel: 'Role wake',
       roleWakeWeeklyTitle: 'Last 7 days',
       roleWakeWeeklyCounts: 'Checked: {wakes} · Reported: {reports} · Duplicates withheld: {suppressed}',
-      roleWakeSkipped: 'Skipped: {skipped}',
+      roleWakeSkipped: 'Skipped: {skipped} (no changes)',
+      roleWakeUnreadable: 'Some sources could not be read before this run. They will be checked again.',
       roleWakeWeeklyUnavailable: 'Wake counts are temporarily unavailable',
       roleWakeDuplicate: 'Duplicate withheld on {at}. Already reported on {firstReportedAt}.',
       roleWakeDecision: {

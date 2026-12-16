@@ -60,7 +60,7 @@ export interface WakeSkipTexts {
   nameLanguage: 'zh' | 'en';
 }
 
-function connectorLostDisplayNames(ids: readonly string[], language: 'zh' | 'en'): string[] {
+export function connectorLostDisplayNames(ids: readonly string[], language: 'zh' | 'en'): string[] {
   const names: string[] = [];
   for (const id of ids) {
     const descriptor = CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === id);

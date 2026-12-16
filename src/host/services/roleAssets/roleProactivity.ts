@@ -470,7 +470,8 @@ export async function wakeRole(
 
     const committedDecision = await recordDecision({
       decision, finalOutput, rationale: parsedRationale.rationale, summary,
-      preserveReport: parsedDecision === 'silence',
+      preserveReport: parsedDecision === 'silence' || preflight?.unreadable,
+      ...(preflight?.unreadable ? { preflightUnreadable: true } : {}),
       ...(excluded ? { silenceReason: 'excluded_topic' } : {}),
     });
     if (committedDecision !== decision) summary = '';

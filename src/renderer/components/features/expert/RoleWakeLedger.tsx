@@ -142,7 +142,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
   const decisionSentence = (row: RoleWakeLedgerRecentRow): string => row.decision === 'skipped_no_delta'
     ? roleCopy.roleWakeDecision.skipped_no_delta : [
     roleCopy.roleWakeDecision[row.decision],
-    reasonSentence(row),
+    row.preflightUnreadable ? roleCopy.roleWakeUnreadable : reasonSentence(row),
     newBasisSentence(row.newBasis),
   ].filter(Boolean).join(' · ');
   return (

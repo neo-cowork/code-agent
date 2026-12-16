@@ -262,6 +262,8 @@ describe('cadence input checkpoints through wakeRole', () => {
     await run();
     fixture.mail++;
     for (fixture.failure of ['partial', 'ETIMEDOUT']) expect((await run()).sessionId).toBe('check');
+    const { readRecentWakeDecisions } = await import('../../../../src/host/services/roleAssets/roleWakeLedgerRecent');
+    expect((await readRecentWakeDecisions(role)).at(-1)).toMatchObject({ preflightUnreadable: true });
     fixture.failure = 'not_authorized';
     expect((await run()).skipReason).toBe('connector_lost:mail');
     fixture.failure = '';

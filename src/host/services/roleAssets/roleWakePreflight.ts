@@ -27,6 +27,7 @@ interface Inputs {
 interface Preflight {
   skipReason?: string;
   unverified?: boolean;
+  unreadable?: boolean;
   commit?: (output: string, messages: Message[]) => Promise<void>;
 }
 
@@ -47,7 +48,15 @@ async function mayRead(roleId: string, tool: string, filePath?: string) {
 async function products(roleId: string, root: string, entries: string[]) {
   const stamps = [];
   for (const line of entries) {
-    const ref = parseRoleHistoryLine(line)?.artifactRef;
+    const entry = parseRoleHistoryLine(line);
+    if (!entry) return;
+    const ref = entry.artifactRef;
+    // Summary-only write-backs have no file. Track the immutable history text
+    // without treating a missing product reference as a readable path.
+    if (ref === '-' && entry.artifactLabel === entry.summary) {
+      stamps.push([line]);
+      continue;
+    }
     if (!ref || ref === '-') return;
     const file = path.resolve(root, ref);
     if (!file.startsWith(root + path.sep) || !(await mayRead(roleId, 'Read', file))) return;
@@ -60,7 +69,7 @@ async function products(roleId: string, root: string, entries: string[]) {
   return stamps;
 }
 
-type Observation = { kind: 'unknown' | 'lost' } | { kind: 'read'; stamp: string };
+type Observation = { kind: 'unknown' | 'lost' | 'unreadable' } | { kind: 'read'; stamp: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -92,7 +101,7 @@ async function observe(roleId: string, id: string, tools: string[]): Promise<Obs
     )) return unknown;
     if (mail) {
       const sync = await connector.execute('sync_before_read', {});
-      if ((sync.data as { ok?: boolean } | null)?.ok !== true) return unknown;
+      if ((sync.data as { ok?: boolean } | null)?.ok !== true) return { kind: 'unreadable' };
     }
     const result = mail
       ? await connector.execute('list_messages', { mailbox: 'INBOX', limit })
@@ -111,7 +120,7 @@ async function observe(roleId: string, id: string, tools: string[]): Promise<Obs
     const code = (error as { code?: string })?.code;
     if (code === 'not_authorized' || isAppleEventsDenied(error)) return { kind: 'lost' };
     logger.warn('Wake connector read failed', { id, code });
-    return unknown;
+    return { kind: 'unreadable' };
   }
 }
 
@@ -119,7 +128,7 @@ async function boundedRead(roleId: string, id: string, tools: string[]): Promise
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([observe(roleId, id, tools), new Promise<Observation>(resolve => {
-      timer = setTimeout(() => resolve({ kind: 'unknown' }), policy.WAKE_OBSERVE_TIMEOUT_MS);
+      timer = setTimeout(() => resolve({ kind: 'unreadable' }), policy.WAKE_OBSERVE_TIMEOUT_MS);
     })]);
   } finally {
     clearTimeout(timer);
@@ -166,12 +175,13 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
     const reads = await Promise.all(ids.map(id => boundedRead(roleId, id ?? '', declaredWakeTools)));
     const lost = ids.filter((_, i) => reads[i].kind === 'lost');
     if (lost.length) return { skipReason: 'connector_lost:' + lost.join(',') };
+    if (reads.some(read => read.kind === 'unreadable')) return { ...unknown, unreadable: true };
     if (input.incomplete || reads.some(read => read.kind !== 'read') || cli.kind !== 'none' || sources.unsupported) return unknown;
     if (!workspacePath || (!productEntries.length && !ids.length)) return {};
     const root = await fs.realpath(workspacePath);
     if (productEntries.length && declaredWakeTools.length && !declaredWakeTools.some(name => name.toLowerCase() === 'read')) return unknown;
     const stamps = await products(roleId, root, productEntries);
-    if (!stamps) return unknown;
+    if (!stamps || (!ids.length && stamps.every(stamp => stamp.length === 1))) return unknown;
     const hash = digest([roleId, root, config, declaredWakeTools, stamps, ids, reads]);
     const file = path.join(getRoleDir(roleId), 'wake-inputs-' + getProjectKey(workspacePath) + '.json');
     const at = Date.now();

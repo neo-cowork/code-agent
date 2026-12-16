@@ -55,6 +55,7 @@ function projectRow(row: WakeLedgerStoredRow, previousBasis: string[] | null): R
   const recent: RoleWakeLedgerRecentRow = {
     at: row.at,
     decision: row.decision,
+    ...(row.preflightUnreadable === true ? { preflightUnreadable: true } : {}),
     reason: transportReason(row.reason),
     newBasis: previousBasis === null ? { mail: 0, calendar: 0 } : countNewBasis(basisIdsOf(row), previousBasis),
   };
