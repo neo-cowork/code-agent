@@ -1,3 +1,4 @@
+import { pptSampleJob, pptSamplePlan, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -217,22 +218,27 @@ export async function executeDelegateTask(
     };
   }
 
+  let pptSample: PptSampleJob | undefined;
   let originalRequest: string | undefined;
   if (ctx.sourceMessageId) {
     try {
-      const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
+      const messages = await getSessionManager().getMessages(session);
+      const source = messages.find((message) => message.id === ctx.sourceMessageId);
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
+        if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
+          pptSample = pptSampleJob(originalRequest, source.id, messages, workspaceScope, () => getSessionCommandCenter().list(session));
+        }
       }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
   }
-  let plan = prompt;
-  if (!isDelegatedTaskPrompt(prompt)) {
+  let plan = pptSample ? pptSamplePlan(pptSample) : prompt;
+  if (!pptSample && !isDelegatedTaskPrompt(prompt)) {
     // The host handoff writes its own kept-window paragraph; a model-written plan needs the note here.
     // Dynamic: loading the registry initializes the browser pool.
     const { getKeptBrowserRegistry } = await import('../../../services/surfaceExecution/keptBrowserRegistry');
@@ -275,7 +281,7 @@ export async function executeDelegateTask(
     shortName,
     laneKey,
     submissionKey,
-    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
+    prompt: !pptSample && isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull,
     ...(options.pendingDraftPath ? { pendingDraftPath: options.pendingDraftPath } : {}),
@@ -283,7 +289,8 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
-      displayContent: delegatedPlanText(prompt),
+      ...(pptSample ? { pptSample } : {}),
+      displayContent: pptSample ? title : delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
@@ -297,6 +304,11 @@ export async function executeDelegateTask(
   };
   const includeTaskIds = options.includeTaskIds === true;
   const result = await getSessionCommandCenter().spawn(spawnInput);
+  if (pptSample && result.outcome !== 'requires_choice') {
+    ctx.logger.info('PPT delegation', {
+      taskId: result.task.id, stage: pptSample.stage, theme: pptSample.stage === 'compose' ? pptSample.theme : undefined,
+    });
+  }
   if (result.outcome === 'requires_choice') {
     const choiceResult = await resolveOverflowChoiceInHost(spawnInput, result.active, ctx, includeTaskIds, onProgress);
     onProgress?.({ stage: 'completing', percent: 100 });

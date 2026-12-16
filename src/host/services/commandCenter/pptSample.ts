@@ -1,0 +1,108 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import type { Message } from '../../../shared/contract';
+import type { WorkspaceScope } from '../../../shared/contract/project';
+import { resolveWorkspacePath } from '../../runtime/workspaceScope';
+import { FRONTEND_SLIDES_BUILTIN_SKILLS } from '../skills/builtinFrontendSlides';
+import type { SessionCommandTask } from './sessionCommandCenter';
+
+const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
+type Theme = typeof themes[number];
+export type PptSampleJob =
+  | { stage: 'preview'; directory: string }
+  | { stage: 'compose'; directory: string; theme: Theme };
+
+function previewRequest(text: string): boolean {
+  return /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
+    && /样张|风格预览|主题预览|style samples|theme previews/i.test(text)
+    && /先|选|挑|before|first|choose|pick/i.test(text)
+    && !/不用|不要|无需|跳过|直接做|你定|just do it|skip|without|corporate|minimal|bold-editorial|blueprint/i.test(text);
+}
+
+function selectedTheme(history: Message[]): Theme | undefined {
+  const call = history.flatMap(m => m.role === 'assistant' ? m.toolCalls ?? [] : []).findLast(c =>
+    /^(ask_user_question|AskUserQuestion)$/.test(c.name) && themes.every(t => JSON.stringify(c.arguments).includes(t)));
+  if (!call) return;
+  const answer = history.flatMap(m => m.toolResults ?? []).find(r => r.toolCallId === call.id && r.success);
+  const label = answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1];
+  return themes.find(t => label === t || label?.startsWith(t + ' ') || label?.startsWith(t + '（'));
+}
+
+export function pptSampleJob(
+  request: string, sourceId: string, messages: Message[], scope: WorkspaceScope, tasks: () => SessionCommandTask[],
+): PptSampleJob | undefined {
+  let job: PptSampleJob;
+  if (previewRequest(request)) {
+    const suffix = createHash('sha256').update(sourceId).digest('hex').slice(0, 12);
+    job = { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
+  } else {
+    // ChatInput wraps !send labels in the user's option confirmation.
+    const action = request.match(/^我选择了建议项：『([^』]+)』。请按该选项的语义继续/)?.[1]
+      ?? request.match(/^I selected the suggested option: "([^"]+)"\. Please continue/)?.[1]
+      ?? request.trim();
+    const resume = /^(?:继续|continue)[。！!.]?$/i.test(action);
+    const compose = /合成|生成|compose|build/i.test(action) && /pptx?|幻灯片|deck/i.test(action)
+      && !/不要|不用|取消|停止|don't|cancel|stop/i.test(action);
+    if (!resume && !compose) return;
+    const previous = tasks().at(-1);
+    const preview = previous?.options?.pptSample;
+    if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
+    const start = messages.findIndex(m => m.id === previous.approvalQuoteMessageId);
+    const end = messages.findIndex(m => m.id === sourceId);
+    if (start < 0 || end <= start) return;
+    const history = messages.slice(start + 1, end).filter(m => m.visibility !== 'rewound');
+    if (history.some(m => m.role === 'user' && !m.isMeta)) return;
+    const theme = selectedTheme(history);
+    if (!theme || themes.some(t => t !== theme && action.toLowerCase().includes(t))) return;
+    job = { stage: 'compose', directory: preview.directory, theme };
+  }
+  const dir = job.directory;
+  if (path.dirname(dir) !== scope.primaryRoot || /[<>\r\n]/.test(dir)) return;
+  for (const candidate of [dir, path.join(dir, 'slides.json'), path.join(dir, 'theme-samples'),
+    ...themes.map(t => samplePath(dir, t)), outputPath(dir)]) {
+    if (resolveWorkspacePath(scope, candidate, 'read_write')?.canonicalPath !== candidate) return;
+  }
+  return job;
+}
+
+function samplePath(dir: string, theme: Theme): string {
+  return path.join(dir, 'theme-samples', theme + '.png');
+}
+
+function outputPath(dir: string): string {
+  return path.join(dir, path.basename(dir) + '.pptx');
+}
+
+function images(dir: string): string {
+  return themes.map(t => `![${t}](<${samplePath(dir, t)}>)`).join('\n\n');
+}
+
+function quote(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+export function pptSamplePlan(job: PptSampleJob): string {
+  const base = FRONTEND_SLIDES_BUILTIN_SKILLS[0].basePath;
+  if (!base) return FRONTEND_SLIDES_BUILTIN_SKILLS[0].promptContent;
+  const dir = job.directory;
+  const command = (script: string) => `node ${quote(path.join(base, 'scripts', script))} ${quote(dir)}`;
+  const limits = 'Use only the packaged frontend-slides workflow below. No environment probes, custom scripts, image generation, questions or retries. Report errors honestly.';
+  if (job.stage === 'compose') {
+    return [limits, 'Keep slides.json unchanged. Run exactly this Bash command once:',
+      command('merge-to-pptx-hybrid.mjs') + ' --text-only --theme ' + job.theme,
+      `On success return [PPTX](<${outputPath(dir)}>) and backgrounds were skipped.`].join('\n');
+  }
+  return [limits, 'Preview only. Do not compose the final deck.',
+    `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language. Use placeholders for unknown figures. JSON array, sequential index from 1, layout "cover" first, then "content". Slide 2 must have a real content title and three short substantive bullets. Each slide has index, layout, title, subtitle, bullets (string array), footnote.`,
+    'After Write succeeds run exactly this Bash command once:',
+    command('theme-samples.mjs'),
+    'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)].join('\n');
+}
+
+export function pptSampleReport(task: SessionCommandTask): string {
+  const job = task.options?.pptSample;
+  if (!job || task.resultDisplayText !== undefined) return '';
+  if (job.stage === 'compose') return `\nDeliver the completed ${job.theme} deck as a Markdown file link with angle brackets. Do not ask again.`;
+  if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
+  return `\nShow these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended). Preserve angle brackets. After selection omit file paths and only confirm and offer [用 <theme> 合成整套 PPT](!send) with the chosen theme substituted.\n${images(job.directory)}`;
+}
