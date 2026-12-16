@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import type { QueuedInput, RetractQueuedInputResult } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { useCloudQueueStore } from '../../../../stores/cloudQueueStore';
 import { useCloudQueueEtaTime } from '../../../../hooks/useCloudQueueEtaTime';
 import { toast } from '../../../../hooks/useToast';
@@ -31,6 +32,7 @@ export function QueuedInputTray({
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
+  const workspace = useSessionStore(state => state.sessions.find(session => session.id === sessionId)?.workingDirectory);
   const queueEntry = useCloudQueueStore(state => sessionId ? state.entries.get(sessionId) : undefined);
   const queueEta = useCloudQueueEtaTime(queueEntry?.estimatedStartAt);
   const copy = t.waitingInputTray;
@@ -147,6 +149,12 @@ export function QueuedInputTray({
       {!collapsed && (
         <div className="border-t border-zinc-800/80">
           {items.map((item) => {
+            const content = stripAppshotBlocks(item.envelope.content);
+            const preview = item.origin === 'delegation' && workspace && workspace.length > 1
+              ? content.replaceAll(workspace + '/', './').replaceAll(workspace + '\\', '.\\')
+              : content;
+            const denial = item.pausedReason === 'CLOUD_BUDGET_REACHED' ? copy.cloudLimit
+              : item.pausedReason === 'CLOUD_USAGE_UNAVAILABLE' ? copy.cloudMeter : undefined;
             const paused = item.pausedReason !== null || item.status === 'failed';
             return (
               <div
@@ -169,7 +177,8 @@ export function QueuedInputTray({
                   </span>
                 )}
                 <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                  {stripAppshotBlocks(item.envelope.content)}
+                  {denial && <span className="mr-2 text-badge-warning">{denial}</span>}
+                  {preview}
                 </span>
                 <div
                   className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
