@@ -331,9 +331,9 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
-  /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   desktopVerification?: 'unverified';
   desktopEvidence?: { writeId: string; readId: string };
+  /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };

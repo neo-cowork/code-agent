@@ -95,9 +95,10 @@ export async function projectTerminalResult(
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
   const resultMessage = buildSessionTaskResultMessage(
-      { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
-      status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
-    );
+    { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification,
+      browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+    status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
+  );
   await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
   if (task.desktopVerification && status === 'completed') {
     const { getTaskManager } = await import('../../task/TaskManager');

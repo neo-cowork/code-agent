@@ -11,7 +11,12 @@ function record(value: unknown): Record<string, unknown> {
 
 function target(call: ToolCall, result: ToolResult) {
   const structured = record(result.metadata?.mcpStructuredContent);
-  const sources = [call.arguments, structured, record(structured.window), record(structured.target), result.metadata];
+  let output: Record<string, unknown> = {};
+  if (typeof result.output === 'string' && result.output.trimStart().startsWith('{')) {
+    try { output = record(JSON.parse(result.output)); } catch { /* Truncated or plain text. */ }
+  }
+  const sources = [call.arguments, result.metadata, structured, record(structured.window), record(structured.target),
+    output, record(output.window), record(output.target)];
   const ids = new Set<unknown>();
   const pids = new Set<unknown>();
   for (const source of sources) {
@@ -37,16 +42,14 @@ interface DesktopWrite {
 export function desktopWrite(messages: readonly Message[]): DesktopWrite | undefined {
   const calls = new Map<string, ToolCall>();
   let write: DesktopWrite | undefined;
-  for (const message of messages) {
+  const start = messages.findLastIndex(message => message.role === 'user' && message.visibility !== 'rewound');
+  for (let index = start + 1; index < messages.length; index++) {
+    const message = messages[index];
     if (message.visibility === 'rewound') continue;
-    if (message.role === 'user' && message.metadata?.relayedInput?.source !== 'delegated-task') {
-      calls.clear();
-      write = undefined;
-    }
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
-      if (!call?.name.startsWith(prefix)) continue;
+      if (!call?.name?.startsWith(prefix)) continue;
       calls.delete(call.id);
       const name = call.name.slice(prefix.length);
       if (!CUA_READONLY_TOOLS.has(name)) {
@@ -57,7 +60,8 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (!write?.window || !observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
       const seen = target(call, result);
       if (seen?.id !== write.window.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
-      const text = result.output?.trim();
+      if (typeof result.output !== 'string' || result.metadata?.code === 'SENSITIVE_STEP_HANDBACK') continue;
+      const text = result.output.trim();
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
       write.observation = { id: call.id, text };
     }
@@ -69,7 +73,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
   if (!tool.toolResults?.some(result => result.success) || !messages.at(-1)?.toolCalls?.some(call => call.name.startsWith(prefix))) return;
   const observation = desktopWrite([...messages, tool])?.observation;
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
-  if (!result || result.metadata?.modelGuidance) return;
+  if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
     `If this confirms the last desktop change, describe the visible effect in your final answer, including a concrete exact quote from this state (4–160 characters). Append <!--neo-look:${result.toolCallId}|exact quote--> on its own line. If uncertain omit the comment and say you cannot confirm.` };
 }

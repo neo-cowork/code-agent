@@ -102,8 +102,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
-  /** Public result when the model result carries private execution details. */
-  resultDisplayText?: string;
+  resultDisplayText?: string; // Public result when the model result carries private execution details.
   desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;

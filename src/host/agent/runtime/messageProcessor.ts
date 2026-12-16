@@ -447,10 +447,6 @@ export class MessageProcessor {
     }
 
     const desktop = prepareDesktopClose(this.ctx, response.content || '');
-    if (desktop.reminder) {
-      this.contextAssembly.injectSystemMessage(desktop.reminder, 'desktop-claim-guard');
-      return 'continue';
-    }
     const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(desktop.content);
     const handoffTail = extractHandoffProposalTail(strippedRawContent);
     const roleOpenStrip = stripRoleOpenLinkTail(handoffTail.cleanedContent, collectProposedRoleIds(this.ctx.messages));
@@ -466,12 +462,13 @@ export class MessageProcessor {
       iterations,
       hasDesktopEvidence: hasAppshotEvidence,
     });
-    if (desktopClaimGate.action === 'retry') {
+    const desktopReminder = desktop.reminder ?? desktopClaimGate.repairPrompt;
+    if (desktopReminder) {
       logger.warn('[DesktopActionClaimGate] retrying text response without desktop tool evidence', {
-        reason: desktopClaimGate.reason,
+        reason: desktopClaimGate.reason ?? 'missing_window_observation',
         sessionId: this.ctx.sessionId,
       });
-      this.contextAssembly.injectSystemMessage(desktopClaimGate.repairPrompt, 'desktop-claim-guard');
+      this.contextAssembly.injectSystemMessage(desktopReminder, 'desktop-claim-guard');
       return 'continue';
     }
 

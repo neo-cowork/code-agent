@@ -78,6 +78,16 @@ import { applySessionsMigrations, applyTelemetryTurnsMigrations } from '../../..
 import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import { getConfigService } from '../../../src/host/services/core/configService';
+import { languages } from '../../../src/renderer/i18n';
+import { finalizeSessionTaskStatus } from '../../../src/renderer/utils/sessionTaskStatusFinalize';
+import { formatSessionTaskOutput } from '../../../src/renderer/utils/sessionTaskPresentation';
+import { bindToolGrantDatabase } from '../../../src/host/permissions/toolGrantStore';
+import { getMCPClient } from '../../../src/host/mcp/mcpClient';
+import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { gateCuaBudget, resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
+import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
+import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
@@ -156,6 +166,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   let config: ConfigService;
   let plugins: PluginRegistry;
   let requests: SeenRequest[];
+  // Respond only to the registered in-process TextEdit fixture. Never persist grants.
+  const live: Message[] = [];
+  let driverFixture = false;
   let pendingCall: { match: (request: SeenRequest) => boolean; call: ToolCall } | undefined;
   const builtOrchestrators: AgentOrchestrator[] = [];
   const messageRowExists = (id: string): boolean =>
@@ -199,6 +212,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     } as Session);
 
     requests = [];
+    live.length = 0;
+    driverFixture = false;
     pendingCall = undefined;
     vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages: ModelMessage[], tools: ToolDefinition[]) => {
       const request: SeenRequest = { tools: (tools ?? []).map((tool) => tool.name), text: JSON.stringify(messages) };
@@ -219,7 +234,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
-    getTaskManager().initialize({ configService: config, onAgentEvent: () => {} });
+    getTaskManager().initialize({ configService: config, onAgentEvent: (session, event) => {
+      if (driverFixture && event.type === 'message') live.push(event.data);
+      if (driverFixture && event.type === 'permission_request' && !event.data.resolved && event.data.tool?.startsWith('mcp__cua-driver__')) {
+        setImmediate(() => getTaskManager().handlePermissionResponse(session, event.data.id, 'allow'));
+      }
+    } });
 
     // 插件页确认安装 = 落安装状态 + PluginRegistry.installBuiltinCapability 激活（同一个入口）
     resetProtocolRegistry();
@@ -266,11 +286,17 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     resetTaskManager();
     resetBackgroundTaskLedgerForTest();
     vi.restoreAllMocks(); vi.unstubAllEnvs();
+    if (driverFixture) bindToolGrantDatabase(null, true);
     db.close(); rmSync(root, { recursive: true, force: true });
   }, RUN_TIMEOUT_MS);
 
   async function runMainTurn(prompt: string): Promise<void> {
-    const orchestrator = new AgentOrchestrator({ configService: config, hasApprovalUi: () => false, getHomeDir: () => root, onEvent: () => {} });
+    const orchestrator = new AgentOrchestrator({ configService: config, hasApprovalUi: () => false, getHomeDir: () => root, onEvent: event => {
+      if (driverFixture && event.type === 'message') live.push(event.data);
+      if (driverFixture && event.type === 'permission_request' && !event.data.resolved && event.data.tool?.startsWith('mcp__cua-driver__')) {
+        queueMicrotask(() => orchestrator.handlePermissionResponse(event.data.id, 'allow'));
+      }
+    } });
     builtOrchestrators.push(orchestrator);
     orchestrator.setSessionId(SESSION_ID);
     orchestrator.setWorkingDirectory(workspace, { syncWorkspaceServices: false });
@@ -287,7 +313,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const allow = vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true });
     // delegate_task 工具的真 handler：前台模型「交给后台」走的就是它（主机同轮交接也调它）
     const result = await executeDelegateTask({
-      title: '看看开着哪些应用', short_name: '截屏', lane_key: 'screen', submission_key: `screen-${sourceMessageId}`, prompt,
+      title: sourceMessageId === 'text-user' ? 'Center the line' : '看看开着哪些应用',
+      short_name: sourceMessageId === 'text-user' ? (getConfigService().getSettings().ui.language === 'en' ? 'Line' : '居中') : '截屏', lane_key: 'screen', submission_key: `screen-${sourceMessageId}`, prompt,
     }, ctx, allow);
     expect(result.ok).toBe(true);
   }
@@ -296,6 +323,150 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const issuedAt = requests.findIndex((request) => request.issued === issuedTool);
     return issuedAt < 0 ? undefined : requests.slice(issuedAt + 1).find((request) => request.text.includes('"role":"tool"') || request.text.includes(issuedTool));
   };
+
+  it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
+    'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
+    const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
+    const bg = scenario.startsWith('background');
+    const language = scenario === 'background en' ? 'en' : 'zh';
+    const settings = config.getSettings();
+    settings.ui.language = language;
+    vi.spyOn(getConfigService(), 'getSettings').mockReturnValue(settings);
+    const target = { pid: 101, window_id: 47 };
+    const read = 'get_window_state';
+    const steps: (ToolCall | string)[] = [];
+    const call = (id: string, name: string, args: Record<string, unknown> = target) =>
+      steps.push({ id, name: 'mcp__cua-driver__' + name, arguments: args });
+    call('before', read);
+    call('write', 'click', ['unknown', 'result target'].includes(scenario) ? { pid: 101 } : target);
+    const seen = ['result target', 'already observed', 'missing declaration', 'wrong quote', 'wrong receipt'].includes(scenario);
+    const confirm = 'Weekly progress is centered';
+    const answer = confirm + '.\n<!--neo-look:after|' + confirm + '-->';
+    if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
+    if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
+    if (scenario === 'failed read') call('failed', read);
+    if (scenario === 'bookkeeping') {
+      call('apps', 'list_apps');
+      call('windows', 'list_windows');
+      call('end', 'end_session');
+    }
+    const follow = scenario.endsWith('follow-up');
+    const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
+    if (expected) steps.push('Done.');
+    if (follow || scenario === 'inconclusive') call('after', read);
+    steps.push(scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
+      : scenario === 'wrong receipt' ? answer.replace('after|', 'before|')
+      : (seen && scenario !== 'missing declaration') || follow ? answer : 'I tried to center the line.');
+    addUserMessage('text-user', prompt);
+    bindToolGrantDatabase(db, true);
+    driverFixture = true;
+    const expectedIds = steps.flatMap(step => typeof step === 'string' || (scenario === 'hand-back' && step.id === 'write') ? [] : [step.id]);
+    const order: string[] = [];
+    let atLimit = false;
+    const key = SESSION_ID;
+    vi.stubEnv('CODE_AGENT_CUA_BUDGET', '1');
+    vi.stubEnv('CODE_AGENT_CU_LOCK_PATH', path.join(root, 'fixture.lock'));
+    let state = 'Weekly progress is left aligned';
+    const client = getMCPClient();
+    await client.registerInProcessServer({
+      name: 'cua-driver',
+      listTools: async () => ['get_window_state', 'click', 'list_apps', 'list_windows', 'end_session'].map(name => ({
+        name, serverName: 'cua-driver', description: 'TextEdit', inputSchema: { type: 'object' },
+      })),
+      listResources: async () => [], listPrompts: async () => [], readResource: async () => '', getPrompt: async () => '',
+      callTool: async (tool, args, id) => {
+        if (id.startsWith('cua-app-target:')) return { toolCallId: id, success: true, output: JSON.stringify({
+          apps: [{ pid: 101, name: 'TextEdit', bundle_id: 'com.apple.TextEdit' }],
+          windows: [{ ...target, app_name: 'TextEdit' }, { ...target, window_id: 48, app_name: 'TextEdit' }],
+        }) };
+        order.push([id, tool, args.pid, args.window_id, 'allowed'].join('/'));
+        if (id === 'write') atLimit = Boolean(gateCuaBudget('click', key));
+        if (id === 'failed' || (scenario === 'failed write' && id === 'write')) return { toolCallId: id, success: false, error: 'Action failed' };
+        if (id === 'write') state = scenario === 'inconclusive' ? 'Weekly progress' : confirm;
+        if (scenario === 'empty read' && id === 'after') return { toolCallId: id, success: true, output: '' };
+        return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : 'AXTextArea ' + state,
+          ...(scenario === 'result target' ? { metadata: { mcpStructuredContent: target } } : {}),
+          ...(scenario === 'conflicting target' && id === 'after' ? { metadata: { mcpStructuredContent: { window_id: 48 } } } : {}),
+        };
+      },
+    });
+    const original = ToolExecutor.prototype.execute;
+    if (scenario === 'hand-back' || scenario === 'forced') vi.spyOn(ToolExecutor.prototype, 'execute').mockImplementation(async function(this: ToolExecutor, name, args, options) {
+      if (options.currentToolCallId === 'write') {
+        if (scenario === 'forced') options.forceFinalResponse?.('budget');
+        else {
+          const receipt = sensitiveStepHandbackResolution({ kind: 'password' }, 'done_by_user');
+          return { success: true, output: receipt.result, metadata: receipt.metadata };
+        }
+      }
+      return original.call(this, name, args, options);
+    });
+    let reminders = 0;
+    let guidance = false;
+    let calls = 0;
+    const count = steps.length - Number(scenario === 'forced');
+    vi.mocked(ModelRouter.prototype.inference).mockImplementation(async messages => {
+      const request = JSON.stringify(messages);
+      reminders = Math.max(reminders, request.split('Look at the same window after').length - 1);
+      guidance ||= request.includes('neo-look:after');
+      if (scenario === 'cancel' && calls === 2) void builtOrchestrators.at(-1)?.cancel();
+      calls++;
+      const step = steps.shift() ?? 'Finished.';
+      if (typeof step === 'string') return { type: 'text', content: step, finishReason: 'stop' } as never;
+      return { type: 'tool_use', toolCalls: [step], finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
+    });
+    if (bg) {
+      await delegate(prompt, 'text-user');
+      await vi.waitFor(() => {
+        const id = getSessionCommandCenter().list(SESSION_ID)[0]?.id;
+        expect(messageRowExists('session-task-result-' + id)).toBe(true);
+        if (!follow) expect(messageRowExists('session-desktop-check-' + id)).toBe(true);
+      }, { timeout: SETTLE_TIMEOUT_MS });
+    } else await runMainTurn(prompt);
+    await client.disconnect('cua-driver');
+    const messages = repo().getMessages(SESSION_ID);
+    const result = messages.find(message => message.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult;
+    const terminal = bg ? result : resolveRunTerminalConclusion(messages);
+    const reply = messages.filter(m => m.role === 'assistant' && !m.toolCalls?.length).at(-1);
+    console.info('TextEdit', JSON.stringify({ scenario, order, atLimit, reminders, calls, terminal, reply: reply?.content }));
+    expect(reminders, 'direct-close reminder count').toBe(Number(expected));
+    if (follow || seen) expect(guidance).toBe(true);
+    if (!bg) expect(calls).toBe(count);
+    expect(order.map(entry => entry.split('/')[0])).toEqual(expectedIds);
+    expect(messages.flatMap(message => message.toolCalls ?? []).some(call => call.name === 'AskUserQuestion')).toBe(false);
+    expect(messages.some(message => message.content === 'Done.')).toBe(false);
+    if (!bg && scenario !== 'hand-back') expect(atLimit).toBe(true);
+    resetCuaBudget(key);
+    if (scenario === 'cancel') {
+      expect(reply?.content).toBe('[cancelled]');
+      expect(terminal).toEqual({ status: 'completed' });
+      return;
+    }
+    expect(terminal?.status).toBe(scenario === 'failed write' ? 'error' : 'completed');
+    const uncertain = !follow && !['result target', 'already observed', 'failed write', 'hand-back'].includes(scenario);
+    expect(terminal?.desktopVerification).toBe(uncertain ? 'unverified' : undefined);
+    expect(JSON.stringify(reply)).not.toContain('neo-look');
+    if (follow || scenario === 'already observed') expect(bg ? result?.summary : reply?.content).toContain(confirm);
+    if (bg && uncertain) {
+      const poll: ToolCall = { id: 'status', name: 'task_status', arguments: {}, result: {
+        toolCallId: 'status', success: true, output: 'status', metadata: { sessionTask: {
+          outcome: 'status', tasks: [{ status: 'running', shortName: result?.shortName }],
+        } },
+      } };
+      const row: Message = { role: 'assistant', content: '', toolCalls: [poll], id: 'poll', timestamp: 0 };
+      const card = finalizeSessionTaskStatus(poll, [row, ...messages]);
+      const text = formatSessionTaskOutput(card.result?.metadata, '', languages[language]);
+      expect(text).toContain(language === 'en' ? 'Unverified' : '未核对');
+      expect(result?.summary).toContain(language === 'en' ? 'could not confirm' : '未能在原窗口');
+      expect(text + result?.summary).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
+      const liveCard = finalizeSessionTaskStatus(poll, [row, ...live]);
+      expect(formatSessionTaskOutput(liveCard.result?.metadata, '', languages[language])).toEqual(text);
+      expect(reply?.content).toBe(language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。');
+      expect(live.some(message => message.content === reply?.content)).toBe(true);
+      console.info('Rendered', language, text, reply?.content);
+    }
+    if (uncertain) expect(bg ? result?.summary : reply?.content).toMatch(/未能在原窗口|could not confirm/);
+  }, RUN_TIMEOUT_MS);
 
   it('主链：模型直接调还没加载的 screenshot → 当轮自愈加载并执行，截图落进会话目录', async () => {
     const prompt = '看看现在开着哪些应用，列给我';
