@@ -170,7 +170,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       .map((change) => [change.filePath, change]),
   ), [deliverableDiffPaths, turn]);
   const hasStreamInterruption = useMemo(() => turn.nodes.some((node) => (
-    !isBareInterruptionNode(node) && !isSealedStoppedDispatch(node) && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
+    !isBareInterruptionNode(node)
+    && !isSealedStoppedDispatch(node)
+    && node.metadata?.streamInterruptionReason !== 'user'
+    && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
   )), [turn.nodes]);
   const voiceDispatch = useMemo(() => {
     for (const node of turn.nodes) {
