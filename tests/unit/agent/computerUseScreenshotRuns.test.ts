@@ -162,28 +162,50 @@ interface SeenRequest { tools: string[]; text: string; issued?: string }
 describe('desktop receipt', () => {
   const receipt = { writeId: 'write', readId: 'after' };
   const write = { id: 'write', window: { id: 47, pid: 101 }, priorState: '标题左对齐' };
+  const review = (text: string, visible = text, declaration: string | undefined = text, ids = receipt) =>
+    desktopReceiptPolicy.review({ ...write, observation: { id: 'after', text } }, ids, visible, declaration);
   it.each([
-    '无法确认标题已居中', '标题是否已居中仍待确认', '标题居中效果仍待复核', '标题可能已居中', '标题似乎居中了',
-    'Unsure whether the title is centered', 'Title alignment to be confirmed', 'The title appears centered',
-    'Title centering pending review', 'Title should be centered now', 'Cannot confirm Weekly progress is centered',
-    '标题的对齐状态未知', 'Title alignment unknown', 'Title alignment pending verification', '不清楚标题是否居中',
-    'Title centering is confirmed would change', 'The title is centered？', '标题居中需确认',
-    'Title alignment: ＴＢＤ', 'Title alignment to   be centered', 'Title alignment confirmed',
-  ])('rejects %s even with matching IDs', text => {
-    const observed = { ...write, observation: { id: 'after', text } };
-    expect(desktopReceiptPolicy.accepts(observed, receipt, text, text)).toBe(false);
-    expect(desktopReceiptPolicy.accepts(observed, receipt, text)).toBe(false);
+    // Every case from earlier rounds.
+    ['无法确认标题已居中', 'hedge'], ['标题是否已居中仍待确认', 'hedge'], ['标题居中效果仍待复核', 'hedge'],
+    ['Unsure whether the title is centered', 'hedge'], ['Title alignment to be confirmed', 'hedge'],
+    ['标题可能已居中', 'hedge'], ['标题似乎居中了', 'hedge'], ['The title appears centered', 'hedge'],
+    ['Title centering pending review', 'hedge'], ['Title should be centered now', 'hedge'],
+    ['Cannot confirm Weekly progress is centered', 'hedge'], ['标题的对齐状态未知', 'hedge'], ['Title alignment unknown', 'hedge'],
+    ['Title alignment pending verification', 'hedge'], ['不清楚标题是否居中', 'hedge'], ['Title centering is confirmed would change', 'hedge'],
+    ['The title is centered？', 'hedge'], ['标题居中需确认', 'hedge'], ['Title alignment: ＴＢＤ', 'shape'],
+    ['Title alignment to   be centered', 'hedge'], ['Title alignment confirmed', 'hedge'],
+    // This round.
+    ['标题居中与否难以判断', 'hedge'], ['标题居中情况存疑', 'hedge'], ['看不出标题是否居中', 'hedge'],
+    ['Hard to tell if the title is centered', 'hedge'],
+    // No hedge word, but no affirmative anchor either.
+    ['标题对齐情况如下', 'affirmative'], ['Title alignment observed', 'affirmative'], ['标题位于页面中央', 'affirmative'],
+    // Anchored, but each rejected only by 难 or 判断.
+    ['标题已居中难说', 'hedge'], ['凭判断标题已居中', 'hedge'],
+    // Anchored, unlisted qualifier: the closed grammar rejects the extra tail.
+    ['The title is centered on paper', 'affirmative'], ['标题已居中纯属个人推断', 'affirmative'],
+    // Too long, more than one clause, or an alternative.
+    ['标题已居中，正文未变', 'shape'], ['标题已居中或右对齐', 'shape'], ['The title is centered or right aligned', 'shape'],
+    ['The first line of the weekly progress report in this document is centered', 'shape'],
+    ['标题' + '甲'.repeat(37) + '已居中', 'shape'],
+    // Affirmative, but the state the write started from.
+    ['标题已左对齐', 'unchanged'],
+  ])('rejects %s (%s) even with matching IDs', (text, rule) => {
+    expect(review(text)).toBe(rule);
+    expect(review(text, text, undefined)).toBe(rule);
   });
   it.each([
     ['无法确认标题已居中', '标题已居中'],
     ['标题已居中', '标题左对齐'],
   ])('requires the whole observation and visible statement (%s, %s)', (text, visible) => {
-    expect(desktopReceiptPolicy.accepts({ ...write, observation: { id: 'after', text } }, receipt, visible, '标题已居中')).toBe(false);
+    expect(review(text, visible, '标题已居中')).toBe('statement');
   });
-  it.each(['标题已居中显示', '标题位于页面中央', 'The title is centered', 'The heading is now centered'])('accepts %s', text => {
-    const observed = { ...write, observation: { id: 'after', text } };
-    expect(desktopReceiptPolicy.accepts(observed, receipt, text, text)).toBe(true);
-    expect(desktopReceiptPolicy.accepts(observed, receipt, text)).toBe(true);
+  it('requires the read that followed the last write', () => {
+    expect(review('标题已居中', '标题已居中', '标题已居中', { writeId: 'write', readId: 'before' })).toBe('source');
+  });
+  it.each(['标题已居中显示', '标题现在是居中的', 'The title is centered', 'The title is now centered', '标题已居中', 'Weekly progress is centered'])('accepts %s', text => {
+    expect(review(text)).toBe('confirmed');
+    expect(review(text, text + (/\p{Script=Han}/u.test(text) ? '。' : '.'))).toBe('confirmed');
+    expect(review(text, text, undefined)).toBe('confirmed');
   });
 });
 
@@ -356,6 +378,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
     'review zh context', 'background review zh context', 'review en context', 'background review en context',
+    'hard zh context', 'background hard zh context', 'observed en context', 'background observed en context',
     'pending zh context', 'background pending zh context', 'unsure en context', 'background unsure en context',
     'unknown zh context', 'background unknown en context', 'pending en context', 'unsure zh context',
     'suffix context', 'qualified context', 'full zh context', 'full en context', 'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
@@ -380,6 +403,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const statements: Record<string, string> = {
       'review zh context': '标题居中效果仍待复核',
       'review en context': 'Title alignment to be confirmed',
+      'hard zh context': '标题居中与否难以判断',
+      'observed en context': 'Title alignment observed',
       'full zh context': '无法确认标题已居中',
       'full en context': 'Cannot confirm Weekly progress is centered',
       'pending zh context': '标题是否已居中仍待确认',

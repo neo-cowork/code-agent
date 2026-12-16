@@ -9,6 +9,9 @@ import { parseCronRunDigest } from '../../../shared/cronRunDigest';
 import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
 import { desktopWrite } from '../../task/desktopVerification';
 import type { RuntimeContext } from './runtimeContext';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('DesktopSettlement');
 
 export function hasAppshot(message?: Message): boolean {
   return Boolean((message?.content && hasDesktopAppshotBlock(message.content)) ||
@@ -29,11 +32,13 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     const report = extractTaskOutcome(message.content);
     const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([^\r\n]{4,160})-->\s*$/.exec(raw);
     const [, readId, quote] = declaration ?? [];
-    if (declaration && raw.indexOf('<!--neo-look') === raw.lastIndexOf('<!--neo-look')
-      && desktopReceiptPolicy.accepts(write, { writeId: write.id, readId }, report.text, quote)) {
+    const verdict = !declaration || raw.indexOf('<!--neo-look') !== raw.lastIndexOf('<!--neo-look') ? 'declaration'
+      : desktopReceiptPolicy.review(write, { writeId: write.id, readId }, report.text, quote);
+    if (verdict === 'confirmed') {
       message.metadata = { ...message.metadata, desktopEvidence: { writeId: write.id, readId } };
       return;
     }
+    logger.warn('Desktop result left unverified', { rule: verdict, writeId: write.id, readId: write.observation?.id });
     message.metadata = { ...message.metadata, desktopVerification: 'unverified' };
     const warning = desktopVerification[getHostUiLocale()].explanation;
     // Keep structured failure/cron signals intact, but never publish an unsupported success claim.
