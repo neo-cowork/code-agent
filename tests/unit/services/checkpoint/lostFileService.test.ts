@@ -1,15 +1,16 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lost-files-')));
-const owned = vi.hoisted(() => ({ paths: new Set<string>() }));
+const owned = vi.hoisted(() => ({ rows: new Map<string, { file_existed: number; post_write_digest: string; created_at: number }>() }));
 vi.mock('../../../../src/host/platform/appPaths', () => ({ getUserDataPath: () => path.join(base, 'data') }));
 vi.mock('../../../../src/host/services/core', () => ({
   getDatabase: () => ({
     isReady: true,
-    getDb: () => ({ prepare: () => ({ get: (_session: string, real: string) => (owned.paths.has(real) ? { 1: 1 } : undefined) }) }),
+    getDb: () => ({ prepare: () => ({ all: (_session: string, real: string) => (owned.rows.has(real) ? [owned.rows.get(real)] : []) }) }),
   }),
 }));
 
@@ -40,7 +41,7 @@ beforeEach(() => {
   count += 1;
   session = `s${count}`;
   dir = path.join(base, `work${count}`);
-  owned.paths.clear();
+  owned.rows.clear();
   write('报告.txt', '原稿');
   write('素材/图.bin', '\u0000\u0001binary');
 });
@@ -95,8 +96,15 @@ describe('误删可恢复', () => {
   it('后台命令只认删除；编辑工具经手的文件不重复提示', async () => {
     expect(await run(() => write('报告.txt', '后台期间有人改了'), true)).toEqual([]);
     expect(await run(() => fs.rmSync(at('素材/图.bin')), true)).toEqual(['deleted 素材/图.bin']);
-    owned.paths.add(at('报告.txt'));
+    const wrote = (text: string, created_at = 1) => owned.rows.set(at('报告.txt'), {
+      file_existed: 0, created_at, post_write_digest: `sha256:${createHash('sha256').update(text).digest('hex')}`,
+    });
+    wrote(read('报告.txt'));
     expect(await run(() => fs.rmSync(at('报告.txt')))).toEqual(['deleted 素材/图.bin']);
+    // Neo 新建、用户后来亲手改过的，重新受保护
+    wrote('Neo 写的');
+    write('报告.txt', '用户改过');
+    expect(await run(() => fs.rmSync(at('报告.txt')))).toEqual(['deleted 素材/图.bin', 'deleted 报告.txt'].sort());
   });
 
   it('两条命令同时跑，先跑完的不会把另一条弄丢的漏掉', async () => {
@@ -106,6 +114,48 @@ describe('误删可恢复', () => {
     await quick?.finish();
     await slow?.finish();
     expect(await lost()).toEqual(['deleted 报告.txt']);
+  });
+
+  it('后台命令还开着时，前台命令删的归前台那条，当场就能恢复；恢复出来的文件继续受保护', async () => {
+    const server = await guardFolder(dir, 'other-session');
+    server?.markBackground();
+    expect(await run(() => fs.rmSync(at('报告.txt')))).toEqual(['deleted 报告.txt']);
+    expect(await listLostFiles('other-session')).toEqual([]);
+    const [record] = await listLostFiles(session);
+    await restoreLostFiles(session, record.id);
+    expect(await run(() => fs.rmSync(at('报告.txt')))).toHaveLength(2);
+    await server?.finish();
+    expect(await listLostFiles('other-session')).toEqual([]);
+  });
+
+  it('恢复和命令收尾撞在一起不会互相卡死，也不会冲掉已恢复的状态', async () => {
+    const server = await guardFolder(dir, session);
+    server?.markBackground();
+    fs.rmSync(at('报告.txt'));
+    const probe = await guardFolder(dir, session); // 触发一次对比，后台那条当场落记录
+    const [record] = await listLostFiles(session);
+    fs.rmSync(at('素材/图.bin'));
+    await Promise.all([restoreLostFiles(session, record.id), server?.finish(), probe?.finish()]);
+    expect(read('报告.txt')).toBe('原稿');
+    const files = (await listLostFiles(session)).flatMap((item) => item.files);
+    expect(files.find((file) => file.path === '报告.txt')?.restored).toBe(true);
+    expect(files.some((file) => file.path === '素材/图.bin')).toBe(true);
+  });
+
+  it('删掉后又重新生成的，恢复时新的那份留着，能换回来', async () => {
+    await run(() => fs.rmSync(at('报告.txt')));
+    write('报告.txt', '重新生成的');
+    const [record] = await listLostFiles(session);
+    expect((await restoreLostFiles(session, record.id)).record?.files[0]).toMatchObject({ kind: 'deleted', restored: true, swappable: true });
+    expect(read('报告.txt')).toBe('原稿');
+    await restoreLostFiles(session, record.id);
+    expect(read('报告.txt')).toBe('重新生成的');
+  });
+
+  it('目录一时读不了不算被删', async () => {
+    expect(await run(() => fs.chmodSync(at('素材'), 0o000))).toEqual([]);
+    fs.chmodSync(at('素材'), 0o755);
+    expect(await run(() => fs.rmSync(at('素材/图.bin')))).toEqual(['deleted 素材/图.bin']);
   });
 
   it('别的对话拿不到也恢复不了；目标换成指向外面的链接时不写出去', async () => {

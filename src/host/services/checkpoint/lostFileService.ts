@@ -4,7 +4,7 @@
 // 第一次整份克隆，之后只补变过的文件。任何一步失败都不影响命令本身，只记日志。
 // ============================================================================
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import { constants as fsConstants, type Stats } from 'fs';
 import * as path from 'path';
@@ -26,6 +26,8 @@ const REBUILDABLE_IN_REPO = new Set(['dist', 'build', 'out', 'target', 'coverage
 type LossKind = LostFileRecord['files'][number]['kind'];
 interface Entry { stamp: string; size: number }
 interface Run {
+  id: string;
+  root: string;
   sessionId: string;
   startedAt: number;
   dir: string;
@@ -52,6 +54,7 @@ export interface LostFileGuard {
 }
 
 const mirrors = new Map<string, Mirror>();
+let recordWrites: Promise<unknown> = Promise.resolve();
 let swept = false;
 
 const baseDir = () => path.join(getUserDataPath(), 'lost-files');
@@ -108,26 +111,54 @@ async function sameContent(left: string, right: string): Promise<boolean> {
   }
 }
 
-/** 本轮里 Edit/Write 经手的文件有自己的撤销，且新建的就是 Neo 的产物，都不算命令弄丢的。 */
-function ownedByFileTools(run: Run, mirror: Mirror, file: string): boolean {
+/** 编辑工具经手的文件有自己的撤销；它新建的、之后没人动过的文件是 Neo 的产物。都不算命令弄丢的。 */
+async function ownedByFileTools(run: Run, mirror: Mirror, file: string): Promise<boolean> {
   const database = getDatabase();
   const db = database.isReady ? database.getDb() : null;
-  return Boolean(db?.prepare(
-    'SELECT 1 FROM file_checkpoints WHERE session_id = ? AND file_path IN (?, ?) AND uncertain_target = 0 AND (file_existed = 0 OR created_at >= ?) LIMIT 1',
-  ).get(run.sessionId, path.join(mirror.root, file), path.join(mirror.givenRoot, file), run.startedAt));
+  const rows = (db?.prepare(
+    'SELECT file_existed, post_write_digest, created_at FROM file_checkpoints WHERE session_id = ? AND file_path IN (?, ?) AND uncertain_target = 0',
+  ).all(run.sessionId, path.join(mirror.root, file), path.join(mirror.givenRoot, file)) ?? []) as Array<{
+    file_existed: number; post_write_digest: string | null; created_at: number;
+  }>;
+  if (rows.some((row) => row.created_at >= run.startedAt)) return true;
+  if (!rows.some((row) => row.file_existed === 0)) return false;
+  const digest = `sha256:${createHash('sha256').update(await fs.readFile(path.join(mirror.dir, file))).digest('hex')}`;
+  return rows.some((row) => row.post_write_digest === digest);
 }
 
-/** 让克隆跟上文件夹现状；有命令在跑时，不见了或变了的原有文件把旧版本留进那条命令的记录。 */
-async function sync(mirror: Mirror, now: Map<string, Entry>): Promise<void> {
+/** 一发现就写盘：命令还没收尾时进程退出，旧版本也找得回来。已恢复过的状态不动。 */
+async function saveRecord(run: Run): Promise<void> {
+  const next = recordWrites.then(async () => {
+    const record = await readRecord(run.id) ?? { id: run.id, sessionId: run.sessionId, createdAt: run.startedAt, root: run.root, files: [] };
+    const known = new Set(record.files.map((file) => file.path));
+    for (const [file, kind] of run.losses) if (!known.has(file)) record.files.push({ path: file, kind, restored: false });
+    await fs.writeFile(path.join(run.dir, 'record.json'), JSON.stringify(record));
+  });
+  recordWrites = next.catch(() => undefined);
+  await next;
+}
+
+/**
+ * 让克隆跟上文件夹现状；有命令在跑时，不见了或变了的原有文件把旧版本留进那条命令的记录。
+ * 同时有几条命令时分不清是谁动的：先算前台的，再算后台的；同类里正在收尾的优先，其次最近开始的。
+ */
+async function sync(mirror: Mirror, now: Map<string, Entry>, finishing?: Run): Promise<void> {
   const added = [...now.keys()].filter((file) => !mirror.entries.has(file));
-  const runs = [...mirror.runs];
+  const runs = [...mirror.runs].reverse().sort((a, b) => (
+    Number(a.deletionsOnly) - Number(b.deletionsOnly) || Number(b === finishing) - Number(a === finishing)
+  ));
   const kept = new Set<string>();
+  const touched = new Set<Run>();
   for (const [file, before] of mirror.entries) {
     const after = now.get(file);
     if (after?.stamp === before.stamp) continue;
     const old = path.join(mirror.dir, file);
-    if (after ? after.size === before.size && await sameContent(old, path.join(mirror.root, file)) : false) continue;
+    const live = path.join(mirror.root, file);
+    if (after?.size === before.size && await sameContent(old, live)) continue;
     if (!after) {
+      // 没列出来不等于被删：可能目录一时读不了，或 iCloud 把它移出了本机
+      const gone = await fs.lstat(live).then(() => false, (error: unknown) => ['ENOENT', 'ENOTDIR'].includes(errorCode(error) ?? ''));
+      if (!gone) { now.set(file, before); continue; }
       // 换了位置或名字的不算删除
       let movedTo: string | undefined;
       for (const [other, entry] of now) {
@@ -141,15 +172,17 @@ async function sync(mirror: Mirror, now: Map<string, Entry>): Promise<void> {
       }
     }
     const kind: LossKind = after ? 'overwritten' : 'deleted';
-    const run = mirror.neoMade.has(file) ? undefined : runs.find((candidate) => (
-      (kind === 'deleted' || !candidate.deletionsOnly) && !candidate.losses.has(file)
-      && !ownedByFileTools(candidate, mirror, file)
-    ));
+    let run: Run | undefined;
+    if (!mirror.neoMade.has(file)) {
+      run = runs.find((candidate) => (kind === 'deleted' || !candidate.deletionsOnly) && !candidate.losses.has(file));
+      if (run && await ownedByFileTools(run, mirror, file)) run = undefined;
+    }
     if (run) {
       const saved = path.join(run.dir, 'files', file);
       await fs.mkdir(path.dirname(saved), { recursive: true });
       await fs.rename(old, saved);
       run.losses.set(file, kind);
+      touched.add(run);
       // 原件已留底，之后这一版是命令写的
       if (after) mirror.neoMade.add(file);
     } else {
@@ -158,7 +191,10 @@ async function sync(mirror: Mirror, now: Map<string, Entry>): Promise<void> {
       await fs.rm(old, { force: true });
     }
   }
+  for (const run of touched) await saveRecord(run);
   if (runs.length > 0) for (const file of added) if (!kept.has(file)) mirror.neoMade.add(file);
+  // 命令产出了成千上万个文件：新的不再留底，别让前台等着克隆；下条命令开始时会因超上限放弃整个文件夹
+  if (now.size > MAX_FILES) for (const file of added) now.delete(file);
   await Promise.all([...now].map(async ([file, entry]) => {
     if (mirror.entries.get(file)?.stamp === entry.stamp) return;
     // 克隆不下来（没权限、刚好被删）就当这个文件没留底
@@ -221,7 +257,7 @@ export async function guardFolder(rootPath: string, sessionId: string): Promise<
     }
     const guarded = mirror;
     const id = randomUUID();
-    const run: Run = { sessionId, startedAt: Date.now(), dir: path.join(recordsDir(), id), losses: new Map(), deletionsOnly: false };
+    const run: Run = { id, root, sessionId, startedAt: Date.now(), dir: path.join(recordsDir(), id), losses: new Map(), deletionsOnly: false };
     clearTimeout(guarded.idle);
     const ready = await enqueue(guarded, async () => {
       const now = await listFiles(root, MAX_FILES);
@@ -240,15 +276,8 @@ export async function guardFolder(rootPath: string, sessionId: string): Promise<
       try {
         await enqueue(guarded, async () => {
           const now = await listFiles(root);
-          if (now) await sync(guarded, now);
+          if (now) await sync(guarded, now, run);
         });
-        if (run.losses.size > 0) {
-          const record: LostFileRecord = {
-            id, sessionId, createdAt: run.startedAt, root,
-            files: [...run.losses].map(([file, kind]) => ({ path: file, kind, restored: false })),
-          };
-          await fs.writeFile(path.join(run.dir, 'record.json'), JSON.stringify(record));
-        }
       } catch (error) {
         logger.warn('Lost file check failed', { error: String(error) });
       } finally {
@@ -297,16 +326,25 @@ async function resolveTarget(root: string, file: string): Promise<string> {
   return target;
 }
 
-/**
- * 把旧版本放回原处。原处现在有文件时两份对调，现在这份留在记录里，再调一次就换回来，
- * 所以不会丢掉后来的改动。
- */
-export async function restoreLostFiles(sessionId: string, id: string): Promise<RestoreLostFilesResult> {
+/** 恢复出来的是原有文件：正好有命令在跑时，别把它当成命令新建的。 */
+async function protectRestored(root: string, file: string): Promise<void> {
+  const mirror = mirrors.get(root);
+  if (!mirror) return;
+  await enqueue(mirror, async () => {
+    const target = path.join(root, file);
+    const stat = await fs.lstat(target);
+    await clone(target, path.join(mirror.dir, file));
+    mirror.entries.set(file, { stamp: stampOf(stat), size: stat.size });
+    mirror.neoMade.delete(file);
+  });
+}
+
+async function restoreRecord(sessionId: string, id: string): Promise<RestoreLostFilesResult> {
   const record = await readRecord(id);
   if (record?.sessionId !== sessionId) return { record: null, failed: [] };
   const pending = record.files.filter((file) => !file.restored);
   const failed: string[] = [];
-  for (const file of pending.length > 0 ? pending : record.files.filter(({ kind }) => kind === 'overwritten')) {
+  for (const file of pending.length > 0 ? pending : record.files.filter(({ swappable }) => swappable)) {
     const saved = path.join(recordsDir(), id, 'files', file.path);
     const spare = `${saved}.${randomUUID()}`;
     try {
@@ -319,6 +357,7 @@ export async function restoreLostFiles(sessionId: string, id: string): Promise<R
       await fs.rename(staged, target);
       if (current) await fs.rename(spare, saved);
       file.restored = pending.length > 0;
+      file.swappable = Boolean(current);
     } catch (error) {
       failed.push(file.path);
       await fs.rm(spare, { force: true }).catch(() => undefined);
@@ -327,4 +366,21 @@ export async function restoreLostFiles(sessionId: string, id: string): Promise<R
   }
   await fs.writeFile(path.join(recordsDir(), id, 'record.json'), JSON.stringify(record));
   return { record, failed };
+}
+
+/**
+ * 把旧版本放回原处。原处现在有文件时两份对调，现在这份留在记录里，再调一次就换回来，
+ * 所以不会丢掉后来的改动。
+ */
+export async function restoreLostFiles(sessionId: string, id: string): Promise<RestoreLostFilesResult> {
+  const next = recordWrites.then(() => restoreRecord(sessionId, id));
+  recordWrites = next.catch(() => undefined);
+  const result = await next;
+  // 放在记录写完之后：命令收尾时是先占克隆队列再写记录，反着等会互相卡死
+  for (const file of result.record?.files ?? []) {
+    if (result.record && !result.failed.includes(file.path)) {
+      await protectRestored(result.record.root, file.path).catch((error) => logger.warn('Restored file not guarded', { error: String(error) }));
+    }
+  }
+  return result;
 }

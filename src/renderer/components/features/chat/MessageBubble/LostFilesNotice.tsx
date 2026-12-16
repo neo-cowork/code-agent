@@ -19,9 +19,11 @@ interface LostFilesNoticeProps {
   nextTurnStartTime?: number;
   /** 还在跑时不查，跑完查一次。 */
   running: boolean;
+  /** 这一轮的节点数：后台任务晚收尾时会多出节点，跟着再查一次。 */
+  revision?: number;
 }
 
-export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, startTime, nextTurnStartTime, running }) => {
+export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, startTime, nextTurnStartTime, running, revision }) => {
   const { t } = useI18n();
   const [records, setRecords] = useState<LostFileRecord[]>([]);
   const [busy, setBusy] = useState(false);
@@ -39,24 +41,23 @@ export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, sta
       }
     })();
     return () => { cancelled = true; };
-  }, [nextTurnStartTime, running, sessionId, startTime]);
+  }, [nextTurnStartTime, revision, running, sessionId, startTime]);
 
   const restore = useCallback(async () => {
     setBusy(true);
     let failed = 0;
     try {
-      const next: LostFileRecord[] = [];
-      const partial = records.some((record) => record.files.some((file) => !file.restored));
-      for (const record of records) {
-        // 还有没恢复的就只处理它们；全恢复过再点是换回改后的版本
-        if (partial && record.files.every((file) => file.restored)) { next.push(record); continue; }
+      const next = new Map(records.map((record) => [record.id, record]));
+      const unrestored = records.filter((record) => record.files.some((file) => !file.restored));
+      // 同一个文件可能先后留过两版：恢复从晚到早，最后落在最早的原件上；换回时顺序相反
+      for (const record of unrestored.length > 0 ? [...unrestored].reverse() : records) {
         const result = await ipcService.invokeDomain<RestoreLostFilesResult>(
           IPC_DOMAINS.SESSION, 'restoreLostFiles', { sessionId, recordId: record.id },
         );
         failed += result.record ? result.failed.length : record.files.length;
-        next.push(result.record ?? record);
+        if (result.record) next.set(record.id, result.record);
       }
-      setRecords(next);
+      setRecords([...next.values()]);
       if (failed > 0) toast.error(interpolatePlural(t.turnDiff.lostRestoreFailed, failed));
     } catch (error) {
       toast.error(t.turnDiff.undoToastFailed.replace('{message}', error instanceof Error ? error.message : String(error)));
@@ -65,11 +66,13 @@ export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, sta
     }
   }, [records, sessionId, t]);
 
-  const files = records.flatMap((record) => record.files);
-  if (files.length === 0) return null;
+  const allFiles = records.flatMap((record) => record.files.map((file) => ({ ...file, key: `${record.root}/${file.path}` })));
+  if (allFiles.length === 0) return null;
+  const files = [...new Map(allFiles.map((file) => [file.key, file])).values()];
   const deleted = files.filter((file) => file.kind === 'deleted').length;
   const overwritten = files.length - deleted;
-  const allRestored = files.every((file) => file.restored);
+  const allRestored = allFiles.every((file) => file.restored);
+  const canSwapBack = allFiles.some((file) => file.swappable);
 
   return (
     <div data-testid="lost-files-notice" className="mt-2 rounded-lg border border-zinc-700 bg-zinc-900/40 px-3 py-2">
@@ -86,7 +89,7 @@ export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, sta
             {t.turnDiff.lostRestored}
           </span>
         )}
-        {(!allRestored || overwritten > 0) && (
+        {(!allRestored || canSwapBack) && (
           <button
             type="button"
             onClick={() => void restore()}
@@ -100,7 +103,7 @@ export const LostFilesNotice: React.FC<LostFilesNoticeProps> = ({ sessionId, sta
       </div>
       <ul className="mt-1 space-y-0.5">
         {files.slice(0, SHOWN_FILES).map((file) => (
-          <li key={file.path} title={formatDisplayPath(file.path)} className="truncate font-mono text-[11px] text-zinc-400">
+          <li key={file.key} title={formatDisplayPath(file.path)} className="truncate font-mono text-[11px] text-zinc-400">
             {formatDisplayPath(file.path, 56)}
             {deleted > 0 && overwritten > 0 && (
               <span className="ml-2 font-sans text-zinc-500">{file.kind === 'deleted' ? t.turnDiff.lostKindDeleted : t.turnDiff.lostKindChanged}</span>

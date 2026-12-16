@@ -48,7 +48,7 @@ describe('LostFilesNotice', () => {
     await show();
     expect(screen.getByText('删了 1 个文件，改了 1 个原有文件')).toBeTruthy();
     expect(screen.getByText('合同.docx').textContent).toContain('已删');
-    const restored = record({ files: record().files.map((file) => ({ ...file, restored: true })) });
+    const restored = record({ files: record().files.map((file) => ({ ...file, restored: true, swappable: file.kind === 'overwritten' })) });
     invokeDomain.mockResolvedValueOnce({ record: restored, failed: [] });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })); });
     expect(invokeDomain).toHaveBeenLastCalledWith('domain:session', 'restoreLostFiles', { sessionId: 's', recordId: 'r1' });
@@ -65,5 +65,17 @@ describe('LostFilesNotice', () => {
     invokeDomain.mockResolvedValueOnce({ record: record({ files: [{ ...files[0], restored: true }] }), failed: [] });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })); });
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('同一个文件留过两版：只数一个，恢复从晚到早，换回从早到晚', async () => {
+    const version = (id: string, restored: boolean) => record({ id, files: [{ path: 'F', kind: 'overwritten', restored, swappable: restored }] });
+    invokeDomain.mockImplementation(async (_domain: string, action: string, payload: { recordId: string }) => (
+      action === 'listLostFiles' ? [version('早', false), version('晚', false)] : { record: version(payload.recordId, true), failed: [] }
+    ));
+    await show();
+    expect(screen.getByText('改了 1 个原有文件')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '换回改后的版本' })); });
+    expect(invokeDomain.mock.calls.slice(1).map(([, , payload]) => payload.recordId)).toEqual(['晚', '早', '早', '晚']);
   });
 });

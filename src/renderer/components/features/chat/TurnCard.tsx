@@ -521,6 +521,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             startTime={turn.startTime}
             nextTurnStartTime={nextTurnStartTime}
             running={Boolean(isLastTurn) && turnActive}
+            revision={turn.nodes.length}
           />
         )}
         {/* 评价对象是这一轮的回答，所以位置在整轮最后——挂在正文节点里会插在答案和

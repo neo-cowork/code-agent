@@ -399,13 +399,17 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       cleanup?.();
     };
     // 没逐条问过用户的命令：运行前给文件夹留底，结束后对比，误删误改可以在对话里恢复
-    let lostFiles: LostFileGuard | undefined;
+    let lostFiles: LostFileGuard[] = [];
     const guardLostFiles = async () => {
-      if (ctx.requiresOsSandbox === true) lostFiles = await guardFolder(canonicalWorkspace ?? workingDirectory, ctx.sessionId);
+      if (ctx.requiresOsSandbox !== true) return;
+      const scopeRoots = ctx.workspaceScope?.roots.filter((root) => root.access === 'read_write').map((root) => root.path);
+      const roots = [...new Set(scopeRoots?.length ? scopeRoots : [canonicalWorkspace ?? workingDirectory])];
+      lostFiles = (await Promise.all(roots.map((root) => guardFolder(root, ctx.sessionId)))).filter((guard) => guard !== undefined);
     };
+    const finishLostFiles = () => Promise.all(lostFiles.map((guard) => guard.finish()));
     const settleCommand = () => {
       cleanupSandbox();
-      void lostFiles?.finish();
+      void finishLostFiles();
     };
     const applySandbox = (
       cmd: string,
@@ -534,7 +538,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         };
       }
       await guardLostFiles();
-      lostFiles?.markBackground();
+      lostFiles.forEach((guard) => guard.markBackground());
       let result: ReturnType<typeof createPtySession>;
       try {
         result = createPtySession({
@@ -688,7 +692,7 @@ Use process_kill to terminate the session.`;
         };
       }
       await guardLostFiles();
-      lostFiles?.markBackground();
+      lostFiles.forEach((guard) => guard.markBackground());
       let result: ReturnType<typeof startBackgroundTask>;
       try {
         result = startBackgroundTask(sandboxed.command, workingDirectory, shortTier ? timeout : (typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : BASH.BACKGROUND_MAX_RUNTIME), {
@@ -970,7 +974,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
 
       if (foregroundResult.handover) {
         handedOver = true;
-        lostFiles?.markBackground();
+        lostFiles.forEach((guard) => guard.markBackground());
         const handover = foregroundResult.handover;
         const preview = handover.preview || '(no output yet)';
         return {
@@ -1123,7 +1127,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       // PTY/后台路径把 cleanup 交给执行器的退出回调；这里只收前台路径。
       if (!handedOver) {
         cleanupSandbox();
-        await lostFiles?.finish();
+        await finishLostFiles();
       }
     }
   }

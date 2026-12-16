@@ -41,7 +41,13 @@ export interface LostFileRecord {
   /** 命令开始的时间，对话里按它归到对应的一轮。 */
   createdAt: number;
   root: string;
-  files: Array<{ path: string; kind: 'deleted' | 'overwritten'; restored: boolean }>;
+  files: Array<{
+    path: string;
+    kind: 'deleted' | 'overwritten';
+    restored: boolean;
+    /** 恢复时原处有另一份文件，它留在记录里，可以换回去。 */
+    swappable?: boolean;
+  }>;
 }
 
 export interface RestoreLostFilesResult {
