@@ -278,6 +278,11 @@ describe('CronWebhookLinkCard 主按钮文案（成功 / 失败无重试 / 失�
   ];
 
   for (const { lang, closeLabel, doneLabel } of locales) {
+    it(`[${lang}] common.close 与 webhook.cardDone 分别使用关闭和保存确认文案`, () => {
+      expect(closeLabel).toBe(lang === 'zh' ? '关闭' : 'Close');
+      expect(doneLabel).toBe(lang === 'zh' ? '我已保存好' : 'I have saved it');
+    });
+
     it(`[${lang}] 成功态（有 url 无 failure）显示 cardDone，点击触发 onDone`, () => {
       useAppStore.setState({ language: lang });
       const onDone = vi.fn();
