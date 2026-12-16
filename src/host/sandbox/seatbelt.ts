@@ -273,6 +273,8 @@ const CONFINED_NETWORK_MACH_SERVICES = [
   'com.apple.networkd',
   'com.apple.ocspd',
   'com.apple.trustd.agent',
+  // 系统自带 curl 靠它验证证书，缺了所有 https 下载都报 60。
+  'com.apple.TrustEvaluationAgent',
   'com.apple.SystemConfiguration.DNSConfiguration',
   'com.apple.SystemConfiguration.configd',
 ];
