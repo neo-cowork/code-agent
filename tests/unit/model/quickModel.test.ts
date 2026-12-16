@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, QUICK_MODEL_AUTH_BLACKLIST_MS } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, INFERENCE_TIMEOUTS, MODEL_API_ENDPOINTS, QUICK_MODEL_AUTH_BLACKLIST_MS } from '../../../src/shared/constants';
 
 const { getConfigServiceMock, loggerErrorMock, loggerInfoMock } = vi.hoisted(() => ({
   getConfigServiceMock: vi.fn(),
@@ -27,7 +27,8 @@ import {
   quickTask,
   resetQuickModel,
 } from '../../../src/host/model/quickModel';
-import { runWithMemoryModelOverride } from '../../../src/host/model/memoryModelOverrideScope';
+import { runWithMemoryModelOverride, runWithQuickModelSignal } from '../../../src/host/model/memoryModelOverrideScope';
+import { setProviderConcurrencyOverrides } from '../../../src/host/model/concurrencyLimiter';
 
 /** 构造一个 configService mock，可指定哪些 provider 有 key */
 function mockConfig(opts: {
@@ -53,6 +54,15 @@ function mockConfig(opts: {
     getApiKey: (p: string) => keys[p],
     getZhipuOfficialKey: () => opts.zhipuOfficialKey ?? keys.zhipu,
   });
+}
+
+function quickJsonResponse(content: string): Response {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify({ choices: [{ message: { content } }] }),
+  } as Response;
 }
 
 function mockFetchOnce(content: string) {
@@ -406,14 +416,236 @@ describe('thinking 模型回落时自动关闭思考', () => {
     expect(body.temperature).toBe(0.1);
   });
 
-  it('passes the caller abort signal through to fetch', async () => {
+  it('combines caller cancellation into the fetch signal instead of dropping the fallback timeout', async () => {
     mockConfig({ keys: { zhipu: 'zk' } });
     const fetchMock = mockFetchOnce('ok');
     const controller = new AbortController();
 
     await quickTask('hi', 32, controller.signal);
 
-    expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+    const fetchSignal = fetchMock.mock.calls[0][1].signal as AbortSignal;
+    expect(fetchSignal).not.toBe(controller.signal);
+    expect(fetchSignal.aborted).toBe(false);
+    controller.abort(new Error('user cancelled'));
+    expect(fetchSignal.aborted).toBe(true);
+  });
+
+  it('aborts the in-flight fetch when the fallback timeout fires behind a caller-supplied signal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      let observedSignal: AbortSignal | undefined;
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => {
+        const signal = init?.signal ?? undefined;
+        observedSignal = signal;
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const caller = new AbortController();
+      const pending = quickTask('jev fill', 64, caller.signal);
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+      });
+      expect(observedSignal).toBeDefined();
+      expect(observedSignal?.aborted).toBe(true);
+      expect(observedSignal?.reason).toBeInstanceOf(Error);
+      expect((observedSignal?.reason as Error).message).toContain(`timed out after ${INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS}ms`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an interactive quickTask on the primary lane instead of queuing behind background memoryTask work', async () => {
+    setProviderConcurrencyOverrides({
+      xiaomi: { maxConcurrent: 3, minIntervalMs: 0 },
+    });
+    mockConfig({
+      memory: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      keys: { xiaomi: 'xk' },
+    });
+
+    type PendingFetch = {
+      init?: RequestInit;
+      resolve: (response: Response) => void;
+      reject: (error: unknown) => void;
+    };
+    const pendingFetches: PendingFetch[] = [];
+    const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      pendingFetches.push({ init, resolve, reject });
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const memoryController = new AbortController();
+    const interactiveController = new AbortController();
+    let memoryPending: Promise<unknown> = Promise.resolve();
+    let interactivePending: Promise<unknown> = Promise.resolve();
+    try {
+      memoryPending = memoryTask('memory consolidation', 512, memoryController.signal);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), { timeout: 200, interval: 5 });
+
+      interactivePending = quickTask('jev fill', 64, interactiveController.signal);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2), { timeout: 200, interval: 5 });
+
+      pendingFetches[1].resolve(quickJsonResponse('typed value'));
+      await expect(interactivePending).resolves.toMatchObject({ success: true, content: 'typed value' });
+
+      pendingFetches[0].resolve(quickJsonResponse('memory plan'));
+      await expect(memoryPending).resolves.toMatchObject({ success: true, content: 'memory plan' });
+    } finally {
+      memoryController.abort(new Error('test cleanup'));
+      interactiveController.abort(new Error('test cleanup'));
+      await Promise.allSettled([memoryPending, interactivePending]);
+      setProviderConcurrencyOverrides({});
+    }
+  });
+
+  it('enforces default request timeout and releases the provider limiter slot when no caller signal is passed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      let settledResult: Awaited<ReturnType<typeof quickTask>> | undefined;
+      const pending = quickTask('generate follow-up suggestions').then((r) => {
+        settledResult = r;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+
+      expect(settledResult).toBeDefined();
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain(`timed out after ${INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS}ms`);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('classifies default timeout while queued in limiter.acquire as transport_error instead of limiter_unavailable', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const heldControllers = Array.from({ length: 3 }, () => new AbortController());
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const blockers = heldControllers.map((c, idx) => quickTask(`blocker-${idx}`, 32, c.signal, { lane: 'background' }));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      const queued = quickTask('queued-without-signal', undefined, undefined, { lane: 'background' });
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+
+      const res = await queued;
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain(`timed out after ${INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS}ms`);
+
+      for (const c of heldControllers) c.abort();
+      await Promise.allSettled(blockers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles an already-aborted signal on a non-limiter provider without invoking fetch or leaking unhandled rejections', async () => {
+    mockConfig({
+      fast: { provider: 'openai', model: 'gpt-4o-mini' },
+      code: { provider: 'openai', model: 'gpt-4o-mini' },
+      keys: { openai: 'ok' },
+      providers: { openai: { enabled: true, baseUrl: 'https://test.local/v1' } },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const fetchMock = vi.fn(() => Promise.reject(new Error('AbortError')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const controller = new AbortController();
+      controller.abort(new Error('user cancelled'));
+      const res = await quickTask('jev fill', 64, controller.signal);
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(res).toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+        attempts: 1,
+      });
+      expect(res.error).toContain('user cancelled');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('still enforces the fallback timeout and releases the slot when a non-timed caller signal never aborts, and honors runWithQuickModelSignal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockConfig({
+        fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        code: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+        keys: { xiaomi: 'xk' },
+      });
+      const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const nonAbortingController = new AbortController();
+      const pendingQuick = quickTask('jev fill', 64, nonAbortingController.signal);
+      await vi.advanceTimersByTimeAsync(INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS);
+      await expect(pendingQuick).resolves.toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+      });
+
+      const ambientController = new AbortController();
+      const pendingMemory = runWithQuickModelSignal(ambientController.signal, () => memoryTask('judge session', 2048));
+      await vi.advanceTimersByTimeAsync(1_000);
+      ambientController.abort(new Error('Conversation judgment timed out'));
+      await expect(pendingMemory).resolves.toMatchObject({
+        success: false,
+        failureReason: 'transport_error',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

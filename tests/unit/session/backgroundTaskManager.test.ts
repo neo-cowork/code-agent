@@ -292,6 +292,35 @@ describe('background notification locale', () => {
     await getBackgroundTaskManager().markFailed('english-failure');
     expect(getBackgroundTaskManager().getAllTasks().find((task) => task.sessionId === 'english-failure')?.completionMessage).toBe('Task failed');
   });
+
+  it.each([
+    ['en', 'Weekly report', 'Task failed - Weekly report', 'Task failed: Access was refused — missing permission or a login'],
+    ['zh', '周报', '任务失败 - 周报', '任务失败: 未认证或登录已过期'],
+  ] as const)('delivers the %s Chinese auth failure without leaking Han script in English', async (language, title, expectedTitle, expectedBody) => {
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    notificationService.clearRecentNotifications();
+    try {
+      locale.language = language;
+      sessionManagerState.getSession.mockResolvedValue({ id: 'session-1', title });
+      notifyState.notifyTaskComplete.mockImplementationOnce((data, options) => notificationService.notifyTaskComplete(data, options));
+      await backgroundSession('session-1');
+      await getBackgroundTaskManager().markFailed('session-1', '未认证或登录已过期');
+
+      const notice = notificationService.getRecentNotifications().at(-1);
+      expect(notice?.title).toBe(expectedTitle);
+      if (language === 'en') {
+        expect(notice?.title).not.toMatch(/\p{Script=Han}/u);
+        expect(notice?.body).not.toMatch(/\p{Script=Han}/u);
+        expect(notice?.body).toContain('Access was refused');
+      } else {
+        expect(notice?.body.startsWith('任务失败: 未认证或登录已过期')).toBe(true);
+      }
+      expect(notice?.body).toBe(expectedBody);
+    } finally {
+      notificationService.clearRecentNotifications();
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('通知读实时会话标题（不吃 moveToBackground 时的快照）', () => {

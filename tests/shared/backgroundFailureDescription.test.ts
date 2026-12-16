@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { backgroundTaskFailureSummary } from '../../src/shared/i18n/backgroundTaskFailureCopy';
 import { describeBackgroundFailure } from '../../src/shared/taskReasonLanguage';
 
 // FB-2786：后台任务把一整段 markdown 报价清单当成失败原因
@@ -106,5 +107,44 @@ describe('describeBackgroundFailure', () => {
 
   it('empty input', () => {
     expect(describeBackgroundFailure('   ', 'zh')).toEqual({ reason: '', category: 'unknown' });
+  });
+
+  it.each([
+    '未认证或登录已过期',
+    '未认证',
+    '登录已过期',
+    '登录过期',
+    '认证失败',
+    '鉴权失败',
+    '令牌已过期',
+  ])('classifies Chinese auth wording %s as permission', (raw) => {
+    expect(describeBackgroundFailure(raw, 'en')).toEqual({
+      reason: '',
+      category: 'permission',
+      detail: raw,
+    });
+  });
+});
+
+describe('backgroundTaskFailureSummary', () => {
+  it('maps Chinese auth errors to the English permission sentence without leaking Han script', () => {
+    expect(backgroundTaskFailureSummary('en', 'failed', '未认证或登录已过期')).toBe(
+      'Task failed: Access was refused — missing permission or a login',
+    );
+  });
+
+  it('falls back to Unknown error for other Chinese reasons in English locale', () => {
+    expect(backgroundTaskFailureSummary('en', 'failed', '文件读不出来，无法继续处理')).toBe(
+      'Task failed: Unknown error',
+    );
+  });
+
+  it('keeps English reasons and Chinese locale outputs unchanged', () => {
+    expect(backgroundTaskFailureSummary('en', 'failed', 'Connection reset by peer')).toBe(
+      'Task failed: Connection reset by peer',
+    );
+    expect(backgroundTaskFailureSummary('zh', 'failed', '未认证或登录已过期')).toBe(
+      '任务失败: 未认证或登录已过期',
+    );
   });
 });

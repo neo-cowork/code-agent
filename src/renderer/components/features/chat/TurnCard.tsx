@@ -28,6 +28,7 @@ import { TraceNodeRenderer } from './TraceNodeRenderer'; import { getFallbackDup
 import { ExpandableContent } from './ExpandableContent';
 import { StreamingIndicator, getRunningSubagentCount, getRunningToolStartTime, getStreamingWaitingReason } from './StreamingIndicator';
 import { TurnDiffSummary } from './MessageBubble/TurnDiffSummary';
+import { LostFilesNotice } from './MessageBubble/LostFilesNotice';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
 import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
@@ -87,6 +88,8 @@ interface TurnCardProps {
   isActiveTurn?: boolean;
   /** 会话最后一轮：操作行（复制/赞/踩/分叉）只在这轮常驻，历史轮 hover 才显示 */
   isLastTurn?: boolean;
+  /** 下一轮对话的开始时间，用来界定哪些命令属于这一轮 */
+  nextTurnStartTime?: number;
   sessionStatus?: RuntimeSessionStatus | null;
   isSessionProcessing?: boolean;
   streamSnapshot?: StreamRecoverySnapshot | null;
@@ -107,6 +110,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   highlightActive,
   isActiveTurn,
   isLastTurn,
+  nextTurnStartTime,
   sessionStatus,
   isSessionProcessing,
   streamSnapshot,
@@ -510,6 +514,15 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
         {!hasStreamInterruption && (
           <TurnDiffSummary turn={turn} excludedFilePaths={deliverableDiffPaths} />
+        )}
+        {sessionId && !turn.standalone && (
+          <LostFilesNotice
+            sessionId={sessionId}
+            startTime={turn.startTime}
+            nextTurnStartTime={nextTurnStartTime}
+            running={Boolean(isLastTurn) && turnActive}
+            revision={turn.nodes.length}
+          />
         )}
         {/* 评价对象是这一轮的回答，所以位置在整轮最后——挂在正文节点里会插在答案和
             它产出的文件卡之间，看起来像在给上面那一句话打分。
