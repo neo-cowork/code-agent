@@ -14,7 +14,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
-import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const ipc = vi.hoisted(() => ({
@@ -34,6 +36,7 @@ vi.mock('../../../src/renderer/hooks/useMcpServerStates', () => ({ useMcpServerS
 import { CronCloudSettingsCard } from '../../../src/renderer/components/features/settings/tabs/CronCloudSettingsCard';
 import { CronJobEditor } from '../../../src/renderer/components/features/cron/CronJobEditor';
 import { CronWebhookLinkBlock } from '../../../src/renderer/components/features/cron/CronWebhookLinkBlock';
+import { CronWebhookLinkCard } from '../../../src/renderer/components/features/cron/CronWebhookLinkCard';
 import { CronHookError } from '../../../src/renderer/services/cronClient';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
@@ -222,6 +225,7 @@ describe('⑤b 编辑器门', () => {
     expect(failure.textContent).toContain('HTTP 502');
     expect(screen.queryByTestId('cron-webhook-url')).toBeNull();
     expect(screen.getByTestId('cron-webhook-retry')).toBeTruthy();
+    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(zh.common.close);
   });
 });
 
@@ -263,7 +267,54 @@ describe('⑤d 详情块', () => {
     const text = (await screen.findByTestId('cron-webhook-failure')).textContent ?? '';
     expect(text).toContain(wc.regenerateFailed);
     expect(text).toContain('HTTP 404');
+    expect(screen.getByTestId('cron-webhook-done').textContent).toBe(zh.common.close);
   });
+});
+
+describe('CronWebhookLinkCard 主按钮文案（成功 / 失败无重试 / 失败可重试）', () => {
+  const locales = [
+    { lang: 'zh' as const, closeLabel: zh.common.close, doneLabel: cronCenterZh.cronCenter.webhook.cardDone },
+    { lang: 'en' as const, closeLabel: en.common.close, doneLabel: cronCenterEn.cronCenter.webhook.cardDone },
+  ];
+
+  for (const { lang, closeLabel, doneLabel } of locales) {
+    it(`[${lang}] 成功态（有 url 无 failure）显示 cardDone，点击触发 onDone`, () => {
+      useAppStore.setState({ language: lang });
+      const onDone = vi.fn();
+      render(<CronWebhookLinkCard url={HOOK_URL_1} onDone={onDone} />);
+
+      const doneBtn = screen.getByTestId('cron-webhook-done');
+      expect(doneBtn.textContent).toBe(doneLabel);
+      expect(screen.queryByTestId('cron-webhook-retry')).toBeNull();
+      fireEvent.click(doneBtn);
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it(`[${lang}] 失败态（无 url、无 onRetry）显示中性关闭文案，无重试按钮，点击触发 onDone`, () => {
+      useAppStore.setState({ language: lang });
+      const onDone = vi.fn();
+      render(<CronWebhookLinkCard failure="Webhook register failed: HTTP 404" onDone={onDone} />);
+
+      const doneBtn = screen.getByTestId('cron-webhook-done');
+      expect(doneBtn.textContent).toBe(closeLabel);
+      expect(screen.queryByTestId('cron-webhook-retry')).toBeNull();
+      fireEvent.click(doneBtn);
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it(`[${lang}] 失败态（无 url、有 onRetry）显示中性关闭文案且保留重试按钮，点击触发 onDone`, () => {
+      useAppStore.setState({ language: lang });
+      const onDone = vi.fn();
+      const onRetry = vi.fn();
+      render(<CronWebhookLinkCard failure="Webhook register failed: HTTP 404" onRetry={onRetry} onDone={onDone} />);
+
+      const doneBtn = screen.getByTestId('cron-webhook-done');
+      expect(doneBtn.textContent).toBe(closeLabel);
+      expect(screen.getByTestId('cron-webhook-retry')).toBeTruthy();
+      fireEvent.click(doneBtn);
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+  }
 });
 
 describe('CronHookError', () => {
