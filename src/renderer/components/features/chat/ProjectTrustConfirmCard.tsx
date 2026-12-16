@@ -20,6 +20,23 @@ import type { TraceNode } from '@shared/contract/trace';
 
 type ConfirmState = 'idle' | 'confirming' | 'sent' | 'failed';
 
+type Confirmation = { confirmed?: boolean; reason?: string; code?: string; folderName?: string };
+
+function failureReason(error: unknown, reasons: object, fallback?: string) {
+  if (error && typeof error === 'object') {
+    const { reason, code } = error as Confirmation;
+    if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason;
+    // projectTrust route errors and the shared serverErrors middleware use different codes.
+    switch (code) {
+      case 'PROJECT_TRUST_CONFIRM_INVALID_BODY': return 'invalid_body';
+      case 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND': return 'session_not_found';
+      case 'INTERNAL_SERVER_ERROR': return 'server_error';
+    }
+    if (typeof code === 'string' && /^HTTP_4\d{2}$/.test(code)) return 'request_rejected';
+  }
+  return fallback;
+}
+
 export function ProjectTrustConfirmCard({ node, sessionId }: {
   node: TraceNode;
   sessionId?: string;
@@ -57,17 +74,20 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     confirming.current = true;
     setState('confirming');
     try {
-      const confirmed = await ipcService.unsafeInvoke<{ confirmed?: boolean; reason?: string; folderName?: string }>(
+      const confirmed = await ipcService.unsafeInvoke<Confirmation>(
         'project:confirm-source-trust',
         { sessionId: anchorSessionId },
       );
-      if (!confirmed?.confirmed) {
-        setFailure(confirmed ?? {});
+      if (confirmed?.confirmed !== true) {
+        setFailure({
+          reason: failureReason(confirmed, copy.reasons, confirmed?.confirmed === false ? undefined : 'request_failed'),
+          folderName: confirmed?.folderName,
+        });
         setState('failed');
         return;
       }
       if (anchorSessionId && useSessionStore.getState().currentSessionId !== anchorSessionId) {
-        setState('failed');
+        setState('idle');
         return;
       }
       // 确认成功：复用既有失败重发路径，原 clientMessageId 原样重发
@@ -84,13 +104,13 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
         sessions.setMessages(sessions.messages.filter((message) => message.id !== messageId));
       }
       setState('sent');
-    } catch {
-      setFailure({});
+    } catch (error) {
+      setFailure({ reason: failureReason(error, copy.reasons, 'request_failed') });
       setState('failed');
     } finally {
       confirming.current = false;
     }
-  }, [anchorSessionId, messageId, retryClientMessageId]);
+  }, [anchorSessionId, copy.reasons, messageId, retryClientMessageId]);
 
   if (state === 'sent') return null;
   // 气泡已经写了「找不到文件夹」这句。首屏只留重新选择，不再把同一句画第二遍，也不给确认按钮。
@@ -108,24 +128,22 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
         >
           {copy.reselect}
         </Button>
-      ) : state === 'failed' ? (
-        <div className="flex flex-col items-start gap-2">
-          <span className="text-[13px] text-text-secondary">{failureText}</span>
-          {canReselect && (
-            <Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>
-              {copy.reselect}
-            </Button>
-          )}
-        </div>
       ) : (
-        <Button
-          size="sm"
-          variant="secondary"
-          loading={state === 'confirming'}
-          onClick={() => void onConfirm()}
-        >
-          {t.turnCard.projectTrustConfirm.button}
-        </Button>
+        <div className="flex flex-col items-start gap-2">
+          {state === 'failed' && (
+            <>
+              <span className="text-[13px] text-text-secondary">{failureText}</span>
+              {canReselect && (
+                <Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>
+                  {copy.reselect}
+                </Button>
+              )}
+            </>
+          )}
+          <Button size="sm" variant="secondary" loading={state === 'confirming'} onClick={() => void onConfirm()}>
+            {copy.button}
+          </Button>
+        </div>
       )}
       {settingsOpen && projectId && (
         <ProjectSettingsDialog

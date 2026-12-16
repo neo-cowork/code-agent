@@ -104,7 +104,7 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
       const label = language === 'zh' ? zhTool : enTool;
       const expectedReason = language === 'zh'
         ? `仅观察模式：已拦下「${label}」，没有真的发出去`
-        : `Observe mode stopped “${label}”; nothing was sent`;
+        : `Observe mode stopped "${label}"; nothing was sent`;
       expect(defaultLine.textContent).toContain(label);
       expect(within(defaultLine).getByText(expectedReason)).toBeTruthy();
       expect(within(details).getByText(expectedReason)).toBeTruthy();
