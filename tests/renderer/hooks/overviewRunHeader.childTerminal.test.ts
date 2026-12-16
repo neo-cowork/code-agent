@@ -46,11 +46,12 @@ describe('task header takes the terminal of the background work this turn handed
   });
   const turn = (turnId: string, nodes: TraceNode[], startTime: number): TraceTurn => ({ turnId, turnNumber: startTime, status: 'completed', startTime, endTime: startTime + 4, nodes });
   const latest = turn('turn-2', [user('u-2', 10), delegate('call_1', 11)], 10);
-  const header = (turns: TraceTurn[], backgroundTasks: LedgerTask[], backgroundChildren = 0) => {
+  const state = (turns: TraceTurn[], backgroundTasks: LedgerTask[], backgroundChildren = 0) => {
     const run = buildRunUiState({ projection: { sessionId: 's', activeTurnIndex: -1, turns }, sessionId: 's', sessionStatus: 'idle', backgroundTasks });
     expect(run.status).toBe('completed');
-    return buildOverviewRunHeaderModel({ run, now: 100, backgroundChildren });
+    return { run, model: buildOverviewRunHeaderModel({ run, now: 100, backgroundChildren }) };
   };
+  const header = (turns: TraceTurn[], backgroundTasks: LedgerTask[], backgroundChildren = 0) => state(turns, backgroundTasks, backgroundChildren).model;
 
   it('① a delegated delete that left the file behind ends the header in delete-incomplete, error tone', () => {
     const model = header([latest], [{ toolCallId: 'call_1', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }]);
@@ -71,13 +72,24 @@ describe('task header takes the terminal of the background work this turn handed
     expect(model?.terminal).not.toBe('completed');
   });
 
-  it('③ running stays as today (live while the child count is live), completed stays completed, an earlier turn does not count', () => {
-    const today = header([latest], []);
-    expect(header([latest], [{ toolCallId: 'call_1', status: 'running' }])).toEqual(today);
+  it('③ a single running delegated task keeps the header live with no child count, then completed switches terminal', () => {
+    const running = state([latest], [{ toolCallId: 'call_1', status: 'running' }]);
+    expect(running.run.delegatedPending).toBe(true);
+    expect(running.model).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
+    expect(buildOverviewRunHeaderModel({ run: running.run, now: 100, backgroundChildren: 0, runtimeSettledIdle: true }))
+      .toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
     expect(header([latest], [{ toolCallId: 'call_1', status: 'running' }], 1)).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
-    expect(header([latest], [{ toolCallId: 'call_1', status: 'completed' }])).toMatchObject({ terminal: 'completed', tone: 'done' });
+    const ended = state([latest], [{ toolCallId: 'call_1', status: 'completed' }]);
+    expect(ended.run.delegatedPending).toBe(false);
+    expect(ended.model).toMatchObject({ terminal: 'completed', tone: 'done', live: false });
+  });
+
+  it('a running task handed off by an earlier turn does not hold the current turn open', () => {
     const earlier = turn('turn-1', [user('u-1', 1), delegate('call_0', 2)], 1);
     const write: TraceNode = { id: 'node-write', type: 'tool_call', content: '', timestamp: 12, toolCall: { id: 'call_w', name: 'Write', args: { file_path: 'notes.md' }, success: true, result: 'ok' } };
+    const current = state([earlier, turn('turn-2', [user('u-2', 10), write], 10)], [{ toolCallId: 'call_0', status: 'running' }]);
+    expect(current.run.delegatedPending).toBe(false);
+    expect(current.model).toMatchObject({ terminal: 'completed', tone: 'done', live: false });
     const failedEarlier = { toolCallId: 'call_0', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } };
     expect(header([earlier, turn('turn-2', [user('u-2', 10), write], 10)], [failedEarlier])).toMatchObject({ terminal: 'completed', tone: 'done' });
   });
@@ -91,6 +103,9 @@ describe('task header takes the terminal of the background work this turn handed
       },
     };
     const turns = [turn('turn-2', [user('u-2', 10), handedOff], 10)];
+    const running = state(turns, [{ toolCallId: 'host-handoff:turn-2', status: 'running' }]);
+    expect(running.run.delegatedPending).toBe(true);
+    expect(running.model).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
     expect(header(turns, [{ toolCallId: 'host-handoff:turn-2', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }]))
       .toMatchObject({ terminal: 'delete-incomplete', tone: 'error' });
     expect(header(turns, [{ toolCallId: 'host-handoff:turn-2', status: 'completed' }])).toMatchObject({ terminal: 'completed', tone: 'done' });
@@ -109,11 +124,16 @@ describe('task header takes the terminal of the background work this turn handed
     expect(header(two, [takeover, { toolCallId: 'call_2', status: 'failed' }])).toMatchObject({ terminal: 'failed-unknown', tone: 'error' });
   });
 
-  it('failed beats cancelled, any still-running sibling waits, and a same-id task of another session is ignored', () => {
+  it('failed beats cancelled, a still-running sibling keeps the header live, and a same-id task of another session is ignored', () => {
     const two = [turn('turn-2', [user('u-2', 10), delegate('call_1', 11), delegate('call_2', 12)], 10)];
     expect(header(two, [{ toolCallId: 'call_1', status: 'cancelled' }, { toolCallId: 'call_2', status: 'failed' }])).toMatchObject({ terminal: 'failed-unknown', status: 'blocked' });
     expect(header(two, [{ toolCallId: 'call_1', status: 'cancelled' }, { toolCallId: 'call_2', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }])).toMatchObject({ terminal: 'delete-incomplete' });
-    expect(header(two, [{ toolCallId: 'call_1', status: 'failed' }, { toolCallId: 'call_2', status: 'running' }])).toMatchObject({ terminal: 'completed', tone: 'done' });
+    const runningSibling = state(two, [{ toolCallId: 'call_1', status: 'failed' }, { toolCallId: 'call_2', status: 'running' }]);
+    expect(runningSibling.run.delegatedPending).toBe(true);
+    expect(runningSibling.model).toMatchObject({ status: 'running', tone: 'live', terminal: null, live: true });
+    const otherSession = state([latest], [{ toolCallId: 'call_1', sessionId: 'other', status: 'running' }]);
+    expect(otherSession.run.delegatedPending).toBe(false);
+    expect(otherSession.model).toMatchObject({ terminal: 'completed', tone: 'done' });
     expect(header([latest], [{ toolCallId: 'call_1', sessionId: 'other', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }])).toMatchObject({ terminal: 'completed' });
   });
 });

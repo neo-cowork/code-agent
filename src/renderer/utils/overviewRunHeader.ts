@@ -89,7 +89,7 @@ export function buildOverviewRunHeaderModel(args: {
   if (!args.run.identity.turnId) return null;
 
   const settledIdle = args.runtimeSettledIdle === true && args.run.endedAt !== undefined;
-  const liveChildren = (args.backgroundChildren ?? 0) > 0;
+  const liveChildren = (args.backgroundChildren ?? 0) > 0 || args.run.delegatedPending === true;
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
     ? args.run.delegatedTerminal : undefined;
