@@ -2,7 +2,7 @@
 // Telegram Channel - Telegram Bot 通道实现 (Long Polling + 代理支持)
 // ============================================================================
 
-import { Bot, type BotConfig, type Context } from 'grammy';
+import { Bot, GrammyError, type BotConfig, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type {
   RequestInfo as NodeFetchRequestInfo,
@@ -24,6 +24,7 @@ import type {
 } from '../../../shared/contract/channel';
 import { createLogger } from '../../services/infra/logger';
 import { BoundedDedupeSet } from '../inboundDedupe';
+import { reportTarget } from './reportTarget';
 import { checkOutboundTarget } from '../outboundAllowlist';
 import { checkInboundAccess } from '../inboundAccess';
 import { isTelegramBotMentioned, type TelegramBotIdentity } from './telegramMentions';
@@ -65,10 +66,10 @@ function toNodeFetchInit(
   };
 }
 
-function createTelegramProxyClient(agent: HttpsProxyAgent<string>): TelegramBotClientOptions {
+function createTelegramClient(agent?: HttpsProxyAgent<string>): TelegramBotClientOptions {
   const proxyFetch: NodeFetch = async (input, init) => {
     const nodeFetch = await loadNodeFetch();
-    return nodeFetch(input, toNodeFetchInit(init, agent));
+    return nodeFetch(input, agent ? toNodeFetchInit(init, agent) : init);
   };
 
   return { fetch: proxyFetch };
@@ -131,12 +132,14 @@ export class TelegramChannel extends BaseChannelPlugin {
       || process.env.HTTPS_PROXY
       || process.env.https_proxy;
 
-    let clientOptions: TelegramBotClientOptions | undefined;
+    // grammY's nested node-fetch v2 checks AbortSignal by constructor name,
+    // which esbuild can rename. Use the same tag-based fetch as proxy connections.
+    let clientOptions = createTelegramClient();
     if (proxyUrl) {
       const agent = new HttpsProxyAgent(proxyUrl);
       // 提供自定义 fetch 确保代理在 Electron 环境中也能工作
       // node-fetch 支持 agent 选项，但 Electron 内置 fetch 不支持
-      clientOptions = createTelegramProxyClient(agent);
+      clientOptions = createTelegramClient(agent);
       logger.info('Using proxy for Telegram', { proxyUrl });
     }
 
@@ -250,7 +253,7 @@ export class TelegramChannel extends BaseChannelPlugin {
     const agent = new HttpsProxyAgent(this.telegramConfig.fallbackProxyUrl);
 
     this.bot = new Bot(this.telegramConfig.botToken, {
-      client: createTelegramProxyClient(agent),
+      client: createTelegramClient(agent),
     });
 
     await this.connect();
@@ -271,6 +274,31 @@ export class TelegramChannel extends BaseChannelPlugin {
     this.lastEditTime.clear();
     for (const timer of this.typingTimers.values()) clearInterval(timer);
     this.typingTimers.clear();
+  }
+
+  // A report part has its own durable claim. Never retry a lost HTTP response as Markdown.
+  matchesReportTarget(chat: string, target: string): boolean {
+    const config = this.telegramConfig;
+    const botId = this.botIdentity().id;
+    return !!config && !!botId && this.status === 'connected'
+      && config.botToken.startsWith(String(botId) + ':') && reportTarget(this.accountId, config, chat) === target;
+  }
+
+  async sendReportPart(chat: string, target: string, text: string) {
+    if (!this.bot || !this.matchesReportTarget(chat, target)) return { state: 'pending' } as const;
+    try {
+      const sent = await this.bot.api.sendMessage(chat, text, { link_preview_options: { is_disabled: true } });
+      if (sent.chat.type !== 'private' || String(sent.chat.id) !== chat || !sent.message_id) {
+        return { state: 'ambiguous' } as const;
+      }
+      return { state: 'sent', messageId: sent.message_id } as const;
+    } catch (error) {
+      if (error instanceof GrammyError) {
+        if (error.error_code === 429) return { state: 'pending', retry: error.parameters.retry_after } as const;
+        if (error.error_code < 500) return { state: 'failed' } as const;
+      }
+      return { state: 'ambiguous' } as const;
+    }
   }
 
   async sendMessage(options: SendMessageOptions): Promise<SendMessageResult> {
