@@ -98,9 +98,15 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
     setCustomAgentMapForTest(new Map());
   });
 
+  const readyMailConnector = {
+    getCachedStatus: () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }),
+    getStatus: async () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }),
+  };
+
   it('connected + no role permission injects <role_mail_permission> on save-draft sendMessage and forbids not-connected wording', async () => {
     registerRole(['calendar']);
     enabledNativeRef.value = ['mail', 'calendar'];
+    mailConnectorRef.value = readyMailConnector;
     const { service, startTask } = createCapturingService();
 
     await service.sendMessage({
@@ -121,6 +127,7 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
   it('connected + no role permission also injects <role_mail_permission> on interruptAndContinue save-draft turn', async () => {
     registerRole(['calendar']);
     enabledNativeRef.value = ['mail'];
+    mailConnectorRef.value = readyMailConnector;
     const { service, interruptAndContinue } = createCapturingService();
 
     await service.interruptAndContinue({
@@ -202,6 +209,22 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
       getCachedStatus: () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
       getStatus: async () => ({ connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] }),
     };
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+
+  it('enabled mail connector missing from ConnectorRegistry fails closed (no block)', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['mail'];
+    mailConnectorRef.value = undefined;
     const { service, startTask } = createCapturingService();
 
     await service.sendMessage({

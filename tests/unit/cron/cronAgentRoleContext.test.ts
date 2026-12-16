@@ -85,10 +85,16 @@ describe('buildCronAgentRunOptions', () => {
   });
 
   describe('role mail permission context (4 connector x role combinations)', () => {
+    const readyMailConnector = {
+      getCachedStatus: () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }),
+      getStatus: async () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }),
+    };
+
     it('connected + no role permission injects <role_mail_permission> and forbids not-connected wording', async () => {
       buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
       runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
       enabledNativeRef.value = ['mail', 'calendar'];
+      mailConnectorRef.value = readyMailConnector;
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
@@ -190,6 +196,31 @@ describe('buildCronAgentRunOptions', () => {
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
       expect(getStatus).toHaveBeenCalledTimes(1);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it('enabled mail connector not registered in ConnectorRegistry fails closed (no block)', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      mailConnectorRef.value = undefined;
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it('enabled mail connector whose getStatus throws fails closed (no block)', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail'];
+      mailConnectorRef.value = {
+        getCachedStatus: () => ({ connected: false, readiness: 'unchecked', capabilities: [] }),
+        getStatus: async () => { throw new Error('probe failed'); },
+      };
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
       expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
     });
 

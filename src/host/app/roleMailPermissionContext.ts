@@ -41,34 +41,38 @@ async function resolveMailConnectorStatus(): Promise<ConnectorStatus | undefined
     const cached = connector.getCachedStatus?.();
     if (cached && cached.readiness !== 'unchecked') return cached;
     // Cold-start unchecked state: run passive non-prompting status check so macOS Automation denial
-    // is detected before we ever claim the mailbox itself is connected.
+    // or non-darwin unavailability is detected before we treat the connector as available.
     return await connector.getStatus();
   } catch {
     return undefined;
   }
 }
 
-function isMailConnectorAvailable(status: ConnectorStatus | undefined): boolean {
-  if (!status) return true;
-  if (status.readiness === 'failed' || status.readiness === 'unavailable') return false;
-  if (status.readiness === undefined && status.connected === false) return false;
-  return true;
+function isMailConnectorReady(status: ConnectorStatus | undefined): boolean {
+  if (!status) return false;
+  // Matches workbenchTurnContext.ts:getConnectorTurnScopeStatus & nativeConnectorIntent.ts:
+  // - connector must be registered and return a valid status (missing/errored fails closed)
+  // - readiness === 'ready' requires connected === true
+  // - readiness === 'unchecked' means enabled in settings and awaiting on-demand probe after restart
+  //   (passive getStatus() already ran above and ruled out 'denied' -> 'failed' and non-darwin -> 'unavailable')
+  // - failed, unavailable, or disconnected without readiness all return false
+  return status.readiness
+    ? status.readiness === 'unchecked' || (status.connected && status.readiness === 'ready')
+    : status.connected;
 }
 
-function shouldInjectRoleMailPermissionContext(
+function roleLacksMailAndConnectorEnabled(
   roleTools: readonly string[] | undefined,
   enabledNative: readonly string[],
-  mailStatus?: ConnectorStatus,
 ): boolean {
   if (!roleTools?.length) return false;
   if (roleTools.some((tool) => tool === 'mail' || tool === 'mail_draft')) return false;
-  if (!enabledNative.includes(MAIL_CONNECTOR_ID)) return false;
-  return isMailConnectorAvailable(mailStatus);
+  return enabledNative.includes(MAIL_CONNECTOR_ID);
 }
 
 /**
  * Returns a turn-system-context block when the mailbox connector is enabled
- * globally (and not failed/unauthorized/unavailable) while the active role
+ * globally and ready/available in ConnectorRegistry while the active role
  * declares a tool list without mail / mail_draft.
  */
 export async function buildRoleMailPermissionContext(input: {
@@ -77,11 +81,11 @@ export async function buildRoleMailPermissionContext(input: {
   source: RoleMailPermissionSource;
 }): Promise<string | null> {
   const enabledNative = readEnabledNativeConnectors();
-  if (!shouldInjectRoleMailPermissionContext(input.roleTools, enabledNative)) {
+  if (!roleLacksMailAndConnectorEnabled(input.roleTools, enabledNative)) {
     return null;
   }
   const mailStatus = await resolveMailConnectorStatus();
-  if (!shouldInjectRoleMailPermissionContext(input.roleTools, enabledNative, mailStatus)) {
+  if (!isMailConnectorReady(mailStatus)) {
     return null;
   }
   logger.info(ROLE_MAIL_PERMISSION_EVENT, {

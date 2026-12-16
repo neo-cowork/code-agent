@@ -2420,7 +2420,9 @@ describe('createAgentRouter', () => {
 
       afterEach(async () => {
         const { setCustomAgentMapForTest } = await import('../../../src/host/agent/agentRegistry');
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
         setCustomAgentMapForTest(new Map());
+        getConnectorRegistry().unregister('mail');
         configServiceMocks.getSettings.mockReturnValue(baseSettings);
       });
 
@@ -2462,6 +2464,15 @@ describe('createAgentRouter', () => {
       });
 
       it('connected + no role permission injects <role_mail_permission> on save-draft turn and forbids not-connected wording', async () => {
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
+        getConnectorRegistry().register({
+          id: 'mail',
+          label: 'Mail',
+          capabilities: ['list_messages'],
+          getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          getStatus: async () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          execute: async () => ({ data: null }),
+        });
         await registerRole(['calendar']);
         configServiceMocks.getSettings.mockReturnValue({
           ...baseSettings,
