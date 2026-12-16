@@ -35,12 +35,14 @@ import type {
   RoleProactivityLevel,
   RoleVisual,
 } from '../../shared/contract/roleAssets';
+import { reportDelivery } from '../services/roleAssets/roleReportRouting';
 import { addRoleBinding, readRoleBindings, removeRoleBinding } from '../services/roleAssets/roleContextBindings';
 import {
   BUILTIN_ROLE_IDS,
   getBuiltinRoleVisual,
   getRoleMemoriesDir,
   listPersistentRoles,
+  isPersistentRole,
   listScopedMemories,
   loadRoleHistory,
   deleteScopedMemory,
@@ -690,6 +692,20 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     await removeRoleBinding(roleId, bindingId);
     return { success: true, data: { removed: true } };
   },
+  getReportDelivery: async (_ctx, payload) => {
+    const { roleId } = (payload ?? {}) as RoleIdPayload;
+    const service = reportDelivery();
+    if (!service || !roleId) return { success: false, error: { code: 'UNAVAILABLE', message: 'REPORT_UNAVAILABLE' } };
+    return { success: true, data: service.settings(roleId) };
+  },
+  setReportDelivery: async (_ctx, payload) => {
+    const { roleId, target } = (payload ?? {}) as { roleId?: string; target?: string | null };
+    const service = reportDelivery();
+    if (!service || !roleId || (target !== null && (typeof target !== 'string' || !await isPersistentRole(roleId)))) {
+      return { success: false, error: { code: 'INVALID_ARGS', message: 'INVALID_REPORT_TARGET' } };
+    }
+    return { success: true, data: service.set(roleId, target) };
+  },
   setProactivity: async (_ctx, payload) => {
     const { roleId, level, cadence, quietHours, topicsInclude, topicsExclude } = (payload ?? {}) as SetProactivityPayload;
     if (!roleId || !level || !PROACTIVITY_LEVELS.has(level)) {
@@ -778,6 +794,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     if (!roleId) return { success: false, error: { code: 'INVALID_ARGS', message: 'roleId is required' } };
     const result = await trashUserRole(roleId);
     if (!result.success) return { success: false, error: { code: result.code, message: result.message } };
+    reportDelivery()?.set(roleId, null);
     // 删除成功后立刻同步 cadence cron：清掉指向已删角色的 role-wake 闹钟（与启动时
     // syncCadenceJobs 的孤儿清理同一逻辑），否则到点醒来对一个不存在的角色报错、
     // 在自动化面板留失败鬼行。用户自建的 agent 型 cron job 是用户数据，不动（不级联删）。
