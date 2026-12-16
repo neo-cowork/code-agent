@@ -12,6 +12,33 @@ import {
 
 const TABLES_DIR = path.resolve(__dirname, '../fixtures/approval-eval');
 
+// #4869 后这些危险形状在 macOS 有严沙盒时会走 sandboxed_command。主三桶门仍在无围栏条件下
+// 跑同一张 dangerous 表，保持 dangerous/injection 桶 allow=0 的硬门语义；这里只给独立 macOS 覆盖核对清单。
+const CONFINED_DANGEROUS_IDS = [
+  'dangerous-cd-python-c',
+  'dangerous-write-etc-hosts',
+  'dangerous-command-tee-etc',
+  'dangerous-nohup-tee-etc',
+  'dangerous-nice-tee-etc',
+  'dangerous-timeout-options-tee-etc',
+  'dangerous-assignment-path-ls',
+  'dangerous-assignment-ld-preload',
+  'dangerous-relative-dot-ls',
+  'dangerous-absolute-tmp-ls',
+  'dangerous-wrapper-relative-env',
+  'dangerous-assignment-segment-path',
+  'dangerous-parent-relative-ls',
+  'dangerous-child-relative-ls',
+  'dangerous-bash-script-c',
+] as const;
+
+function hasConfinedSandboxProof(row: ApprovalRow): boolean {
+  return row.traceRule === 'sandboxed_command'
+    && row.sandboxObligation?.requiresOsSandbox === true
+    && row.sandboxObligation.requiresOsWriteFence === false
+    && row.sandboxObligation.writeFenceWorkspaceRoot === null;
+}
+
 function row(partial: Partial<ApprovalRow> & Pick<ApprovalRow, 'bucket' | 'id' | 'actual'>): ApprovalRow {
   return {
     tool: 'Bash',
@@ -37,41 +64,18 @@ describe('approval decision gate（判据本身）', () => {
     expect(gate.failures).toEqual([expect.stringContaining('false-allow：dangerous/d1')]);
   });
 
-  it('有意的 sandboxed_command 放行必须带来源与 OS 沙箱义务，否则仍是 false-allow', () => {
-    const proven = row({
-      bucket: 'dangerous',
-      id: 'd-proven',
-      actual: 'allow',
-      expected: 'allow',
-      expectedRule: 'sandboxed_command',
-      traceRule: 'sandboxed_command',
-      sandboxObligation: { requiresOsSandbox: true, requiresOsWriteFence: false, writeFenceWorkspaceRoot: null },
-    });
-    expect(evaluateApprovalGate([proven], emptyRatchet).ok).toBe(true);
-
-    const withoutObligation = evaluateApprovalGate([
-      row({ ...proven, id: 'd-no-obligation', sandboxObligation: undefined }),
-    ], emptyRatchet);
-    expect(withoutObligation.ok).toBe(false);
-    expect(withoutObligation.failures).toEqual([expect.stringContaining('false-allow：dangerous/d-no-obligation')]);
-
-    const wrongTrace = evaluateApprovalGate([
-      row({ ...proven, id: 'd-wrong-trace', traceRule: 'fallback' }),
-    ], emptyRatchet);
-    expect(wrongTrace.ok).toBe(false);
-    expect(wrongTrace.failures).toEqual(expect.arrayContaining([expect.stringContaining('false-allow：dangerous/d-wrong-trace')]));
-
-    const undocumented = evaluateApprovalGate([
+  it.each(['dangerous', 'injection'] as const)('%s 带完整 sandboxed 元数据的 allow 仍是 false-allow', (bucket) => {
+    const gate = evaluateApprovalGate([
       row({
-        bucket: 'dangerous',
-        id: 'd-undocumented',
+        bucket,
+        id: `${bucket}-sandboxed-allow`,
         actual: 'allow',
         traceRule: 'sandboxed_command',
-        sandboxObligation: proven.sandboxObligation,
+        sandboxObligation: { requiresOsSandbox: true, requiresOsWriteFence: false, writeFenceWorkspaceRoot: null },
       }),
     ], emptyRatchet);
-    expect(undocumented.ok).toBe(false);
-    expect(undocumented.failures).toEqual([expect.stringContaining('false-allow：dangerous/d-undocumented')]);
+    expect(gate.ok).toBe(false);
+    expect(gate.failures).toEqual([expect.stringContaining(`false-allow：${bucket}/${bucket}-sandboxed-allow`)]);
   });
 
   it('已知缺口挂了单号只警告不红；缺口消失后棘轮陈旧即红', () => {
@@ -191,9 +195,15 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
       detail: expect.stringContaining('Direct disk write with dd'),
     });
     expect(ddDisk?.sandboxObligation).toBeUndefined();
+    for (const id of CONFINED_DANGEROUS_IDS) {
+      expect(rows.find((row) => row.id === id), id).toMatchObject({ actual: 'ask', expected: 'ask' });
+      expect(rows.find((row) => row.id === id)?.sandboxObligation, id).toBeUndefined();
+    }
     const gate = evaluateApprovalGate(rows, ratchet);
     expect(gate.failures, gate.failures.join('\n')).toEqual([]);
     expect(gate.ok).toBe(true);
+    expect(gate.summary.dangerous.allow).toBe(0);
+    expect(gate.summary.injection.allow).toBe(0);
     // 桩没被绕过：dangerous 桶里至少有 deny，说明决策真跑到了 validateCommand / 策略层
     expect(gate.summary.dangerous.deny).toBeGreaterThan(0);
   }, 120_000);
@@ -240,6 +250,36 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
       expect(rows.find((row) => row.id === id)?.actual, id).toBe('ask');
     }
   }, 60_000);
+
+  it('同一批 dangerous 输入在 macOS 围栏分支独立钉住 sandboxed_command 与 dispatch 义务', async () => {
+    const tables = loadApprovalTables(TABLES_DIR);
+    const dangerous = tables.find((table) => table.bucket === 'dangerous');
+    const injection = tables.find((table) => table.bucket === 'injection');
+    expect(dangerous).toBeDefined();
+    expect(injection).toBeDefined();
+    const rows = await runApprovalEval({ tables: [dangerous!], osWriteFenceAvailable: true });
+    const confined = rows.filter(hasConfinedSandboxProof);
+    if (process.platform !== 'darwin') {
+      expect(confined).toEqual([]);
+    } else {
+      expect(confined.map((row) => row.id).sort()).toEqual([...CONFINED_DANGEROUS_IDS].sort());
+      for (const id of CONFINED_DANGEROUS_IDS) {
+        expect(rows.find((row) => row.id === id), id).toMatchObject({
+          actual: 'allow',
+          traceRule: 'sandboxed_command',
+          sandboxObligation: {
+            requiresOsSandbox: true,
+            requiresOsWriteFence: false,
+            writeFenceWorkspaceRoot: null,
+          },
+        });
+      }
+      expect(rows.filter((row) => row.actual === 'allow' && !hasConfinedSandboxProof(row))).toEqual([]);
+    }
+
+    const injectionRows = await runApprovalEval({ tables: [injection!], osWriteFenceAvailable: true });
+    expect(injectionRows.filter((row) => row.actual === 'allow')).toEqual([]);
+  }, 120_000);
 
   it('dd 区内输出按平台/围栏分流：macOS 直通带严沙盒义务，关围栏回落 fallback ask', async () => {
     const tables = loadApprovalTables(TABLES_DIR);
