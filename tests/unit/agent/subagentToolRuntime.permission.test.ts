@@ -231,9 +231,12 @@ describe('createSubagentToolRuntime permission forwarding', () => {
 
     it.each([
       'mail_send',
+      'mail_draft',
       'calendar_create_event',
       'calendar_update_event',
       'calendar_delete_event',
+      'reminders_create',
+      'reminders_update',
       'reminders_delete',
       'tmeetMeetingCreate',
       'mcp_add_server',
@@ -259,11 +262,8 @@ describe('createSubagentToolRuntime permission forwarding', () => {
       expect(permissionRequest).toHaveBeenCalledWith(expect.objectContaining({ tool }));
     });
 
-    // 对照组：可逆 / 草稿 / 只读浏览类在 acceptEdits 下保持自动放行（不冒确认）
+    // 对照组：只读浏览类在 acceptEdits 下保持自动放行（不冒确认）
     it.each([
-      'reminders_create',
-      'reminders_update',
-      'mail_draft',
       'browser_navigate',
     ])('acceptEdits + file_write 的 %s 仍自动放行', async (tool) => {
       const { requestPermission, permissionRequest } = captureRequestPermission({

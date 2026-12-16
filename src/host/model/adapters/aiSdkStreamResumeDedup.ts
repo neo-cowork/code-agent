@@ -11,14 +11,16 @@ const CONTINUATION_HINT = [
 ].join(' ');
 
 /** 已保留文本为空（断流发生在 reasoning 阶段）时不加后缀。前缀部分逐字不变（prompt cache 前提）。 */
-export function withB2ContinuationHint(prompt: AiSdkPromptShape, keptText: string): AiSdkPromptShape {
+export function withB2ContinuationHint(prompt: AiSdkPromptShape, keptText: string, regenerateSnapshot: boolean): AiSdkPromptShape {
   if (!keptText) return prompt;
   return {
     ...prompt,
     messages: [
       ...prompt.messages,
       { role: 'assistant', content: keptText } as AiModelMessage,
-      { role: 'user', content: CONTINUATION_HINT } as AiModelMessage,
+      { role: 'user', content: regenerateSnapshot
+        ? 'The connection broke during a scheduled report. Return a complete standalone final answer from the observations already made. Do not repeat tool calls. Include the entire current state for comparison in one complete <cron_snapshot>...</cron_snapshot> block, not just changes. Follow the original summary and notification rules.'
+        : CONTINUATION_HINT } as AiModelMessage,
     ],
   };
 }

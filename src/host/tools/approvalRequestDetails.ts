@@ -40,6 +40,7 @@ interface ApprovalRequestDetailsInputs {
   options: Pick<ToolContext, 'currentToolCallId'>;
   cuaSensitiveStep: CuaSensitiveStep | null;
   exactCommandTarget: string | null | undefined;
+  folderGrant: string | undefined;
   standingGrantTarget: string | null;
   preAskBlocked: boolean;
   computerApp: ComputerTargetApp | null;
@@ -74,6 +75,7 @@ export async function decorateApprovalRequest(
     options,
     cuaSensitiveStep,
     exactCommandTarget,
+    folderGrant,
     standingGrantTarget,
     preAskBlocked,
     computerApp,
@@ -209,6 +211,8 @@ export async function decorateApprovalRequest(
     permissionRequest.argsFingerprint = survival.argsFingerprint;
     permissionRequest.ledgerFaithful = survival.ledgerFaithful;
   }
+  if (folderGrant === undefined) delete permissionRequest.details.folderGrant;
+  else permissionRequest.details.folderGrant = folderGrant;
   if (exactCommandTarget === undefined) delete permissionRequest.details.commandGrantTarget;
   else permissionRequest.details.commandGrantTarget = exactCommandTarget;
   if (standingGrantTarget) permissionRequest.details.standingGrantTarget = standingGrantTarget;
