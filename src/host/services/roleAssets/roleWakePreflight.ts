@@ -9,7 +9,7 @@ import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure'
 import { createLogger } from '../infra/logger';
 import { getProjectKey, getRoleDir } from './roleAssetPaths';
 import { parseRoleHistoryLine, loadRoleHistory } from './roleAssetService';
-import { lastWakeDateFromHistory, resolveWakeExternalDelta } from './roleWakeFindWork';
+import { lastWakeDateFromHistory, resolveWakeExternalDelta, type ResolvedWakeExternalDelta } from './roleWakeFindWork';
 import { inspectWakeSources } from './roleFirstWake';
 
 const logger = createLogger('RoleWakePreflight');
@@ -230,16 +230,17 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
 
 export async function preflightCadence(
   roleId: string, workspacePath: string | undefined, config: RoleProactivityConfig, declaredWakeTools?: string[],
-) {
+): Promise<Preflight & { externalDelta?: ResolvedWakeExternalDelta; empty: boolean }> {
   let incomplete = false;
   const history = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER, () => { incomplete = true; });
   const productEntries = history.filter(line => !line.includes(policy.WAKE_SESSION_TITLE_PREFIX));
   const sources = await inspectWakeSources(declaredWakeTools);
+  const sourceNames = sources?.names ?? [];
+  // The cost gate comes first: nothing to inspect means silence, whatever the input check could not verify.
+  if (!productEntries.length && !sourceNames.length) return { empty: true };
   const result = await checkInputs({ incomplete, roleId, workspacePath, config, productEntries, sources, declaredWakeTools });
   const externalDelta = result.skipReason ? undefined : await resolveWakeExternalDelta({
-    sourceNames: sources?.names ?? [], roleId, config, hasProducts: productEntries.length > 0,
-    lastWakeDate: lastWakeDateFromHistory(history),
+    sourceNames, roleId, config, hasProducts: productEntries.length > 0, lastWakeDate: lastWakeDateFromHistory(history),
   });
-  const empty = !result.unverified && !productEntries.length && !externalDelta?.sourceNames.length;
-  return { ...result, externalDelta, empty };
+  return { ...result, externalDelta, empty: false };
 }

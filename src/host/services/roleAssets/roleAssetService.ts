@@ -443,8 +443,9 @@ async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onInc
     if (entries.length !== blocks.length) onIncomplete?.();
     const limit = maxEntries ?? ROLE_ASSETS.INJECT_HISTORY_MAX_ENTRIES;
     return entries.slice(-limit);
-  } catch {
-    onIncomplete?.();
+  } catch (error) {
+    // A missing file is a known empty history; any other read failure is not.
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') onIncomplete?.();
     return [];
   }
 }

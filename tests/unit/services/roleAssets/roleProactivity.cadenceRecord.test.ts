@@ -92,10 +92,12 @@ vi.mock('@host/session/sessionEventService', () => ({
 
 // agentRegistry：测试角色无 frontmatter 配置 → 走 settings / 出厂默认
 vi.mock('../../../../src/host/agent/agentRegistry', () => ({
-  resolveAgent: (id: string) => id.startsWith('delivery') ? { tools: ['mail', 'calendar', 'Read'] } : undefined,
+  resolveAgent: (id: string) => id.startsWith('delivery') ? { tools: ['mail', 'calendar', 'Read'] }
+    : id === 'cli-role' ? { tools: ['Read'], connectors: [{ id: 'feishu', level: 'core' }] } : undefined,
 }));
 const fixture = vi.hoisted(() => ({
   enabled: false, mail: 301, size: 1, events: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail',
+  connected: true, inventory: undefined as unknown[] | undefined,
 }));
 vi.mock('../../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
@@ -112,7 +114,7 @@ vi.mock('../../../../src/host/connectors/registry', () => ({
         }
         return { total: fixture.size, ids: Array.from({ length: fixture.size - Number(cut) }, (_, i) => fixture.mail + i) };
       },
-      getStatus: async () => ({ connected: true, readiness: 'ready' }),
+      getStatus: async () => ({ connected: fixture.connected, readiness: fixture.connected ? 'ready' : 'unchecked' }),
       execute: async (action: string, args: { limit: number }) => {
         if (action === 'sync_before_read') throw new Error('refresh requires a mail tool call');
         if (action === 'list_accounts') return { data: [{ name: fixture.account }] };
@@ -132,9 +134,9 @@ vi.mock('../../../../src/host/connectors/registry', () => ({
 }));
 // 能力中心：默认无已连接源（外部增量段不进 prompt；带源行为见 roleWakeFindWork.test.ts）
 vi.mock('../../../../src/host/services/capabilities/capabilityCenterService', () => ({
-  getCapabilityCenterService: () => ({ listCapabilities: async () => ({ items: fixture.enabled ? ['mail', 'calendar'].map(id => ({
+  getCapabilityCenterService: () => ({ listCapabilities: async () => ({ items: fixture.inventory ?? (fixture.enabled ? ['mail', 'calendar'].map(id => ({
     name: id, kind: 'connector', tags: ['native', id], state: { runtime: 'connected' },
-  })) : [] }) }),
+  })) : []) }) }),
 }));
 
 // hooks：RoleWake 事件 fire-and-forget，测试中不关心
@@ -157,6 +159,7 @@ vi.mock('../../../../src/host/cron/cronService', () => ({ getCronService: () => 
 
 import { wakeRole, syncCadenceJobs } from '../../../../src/host/services/roleAssets/roleProactivity';
 import { ensureRoleAssetDirs, appendRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
+import { getRoleHistoryPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 
 const RESEARCHER = '研究员';
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -415,10 +418,51 @@ describe('cadence input checkpoints through wakeRole', () => {
     expect((await run()).skipReason).toBe('no_delta');
   });
 
+  it('treats a missing history file as empty, so the next unchanged cadence skips', async () => {
+    await ensureRoleAssetDirs('delivery-new');
+    await fs.unlink(getRoleHistoryPath('delivery-new'));
+    expect((await run('delivery-new')).sessionId).toBe('check');
+    expect((await run('delivery-new')).skipReason).toBe('no_delta');
+  });
+
   it('reads a completed checkpoint after module restart', async () => {
     await run();
     vi.resetModules();
     const restarted = await import('../../../../src/host/services/roleAssets/roleProactivity');
     expect((await restarted.wakeRole(role, 'cadence', { workspacePath: mockConfigDir.dir })).skipReason).toBe('no_delta');
+  });
+});
+
+describe('cadence wake with no products and no connected source stays silent', () => {
+  const enabledOnly = (id: string) => ({ name: id, kind: 'connector', tags: ['native', id], state: { enable: 'enabled', runtime: 'disconnected' } });
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockConfigDir.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-empty-'));
+    mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'daily' } } };
+    Object.assign(fixture, { enabled: false, connected: true, inventory: undefined, failure: '' });
+    primeWakeRun('report', 'should-not-exist');
+  });
+  afterEach(async () => {
+    Object.assign(fixture, { connected: true, inventory: undefined });
+    await fs.rm(mockConfigDir.dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['a CLI connector that is not connected', 'cli-role', () => undefined],
+    ['a native connector enabled but not connected', 'delivery-idle', () => {
+      Object.assign(fixture, { connected: false, inventory: [enabledOnly('mail')] });
+    }],
+    ['no declared tools', 'blank-role', () => { fixture.inventory = [enabledOnly('reminders')]; }],
+    ['a missing history file', 'fresh-role', async () => { await fs.unlink(getRoleHistoryPath('fresh-role')); }],
+  ])('%s', async (_case, role, arrange) => {
+    await ensureRoleAssetDirs(role);
+    await arrange();
+    const result = await wakeRole(role, 'cadence', { workspacePath: mockConfigDir.dir });
+    expect.soft(mockSessionManager.createSession, 'wake sessions').toHaveBeenCalledTimes(0);
+    expect.soft(mockOrchestrator.sendMessage, 'model calls').toHaveBeenCalledTimes(0);
+    expect(result).toMatchObject({ status: 'completed', decision: 'silence' });
+    const { readRecentWakeDecisions } = await import('../../../../src/host/services/roleAssets/roleWakeLedgerRecent');
+    expect((await readRecentWakeDecisions(role)).at(-1)).toMatchObject({ decision: 'silent', reason: 'no_products' });
+    expect(await fs.readFile(getRoleHistoryPath(role), 'utf8')).toContain('巡检无需行动（履历中没有产物）');
   });
 });
