@@ -17,10 +17,13 @@ function previewRequest(text: string): boolean {
   // hand-drawing or another method while explicitly requesting samples.
   const declinesSamples = /(?:不用|不要|无需|跳过|不需要|别)\s*(?:先)?(?:给我)?(?:看|做|出|展示|渲染|生成|提供)?(?:风格|主题)?(?:样张|预览)/.test(text)
     || /\b(?:skip|without|no)\s+(?:the\s+)?(?:style\s+|theme\s+)?(?:samples?|previews?)\b/i.test(text);
-  return !declinesSamples && /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
+  // A list of candidates is not a choice. Match the decision next to the
+  // theme, so “看过样张，选定 minimal” stays on the direct-to-deck path.
+  const chosenTheme = /(?:选定了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/i.test(text);
+  return !declinesSamples && !chosenTheme && /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
     && /样张|风格预览|主题预览|style samples|theme previews/i.test(text)
     && /先|选|挑|before|first|choose|pick/i.test(text)
-    && !/(?<!不要|不用|无需|别)直接做|你定|just do it|corporate|minimal|bold-editorial|blueprint/i.test(text);
+    && !/(?<!不要|不用|无需|别)直接做|你定|just do it/i.test(text);
 }
 
 function selectedTheme(history: Message[]): Theme | undefined {
