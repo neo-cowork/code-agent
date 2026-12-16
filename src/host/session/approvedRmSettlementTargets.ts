@@ -35,7 +35,7 @@ export function recordApprovedRmSettlementTargets(
   for (const path of paths) {
     try {
       const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat?.isFile()) {
+      if (stat?.isFile() || stat?.isSymbolicLink()) {
         if (otherRunFileCount + targets.files.size < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) targets.files.add(path);
       } else if (stat?.isDirectory() && options?.includeDirectories === true
         && otherRunDirectoryCount + targets.directories.size < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
