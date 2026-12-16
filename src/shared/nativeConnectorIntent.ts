@@ -19,8 +19,8 @@ const CLAUSE_SPLIT_RE = /[，。,.;；\n]+/;
 
 // In a scheduled task, bare "草稿" / "draft" commonly names local document drafts
 // (e.g. "项目文件夹里的合同草稿", "contract draft in the project folder"). Require
-// an explicit mail cue or email-draft action phrase.
-const SCHEDULE_MAIL_INTENT_RE = /邮件|邮箱|草稿箱|收件箱|发件箱|信箱|(?:保存|存|回复)草稿|\be-?mails?\b|\bmail\b|\binbox(?:es)?\b|\bmailbox(?:es)?\b|\b(?:reply\s+draft|draft\s+reply|save\s+(?:a\s+)?draft)\b/i;
+// an explicit mail cue or a reply draft. Saving a draft alone is ambiguous.
+const SCHEDULE_MAIL_INTENT_RE = /邮件|邮箱|草稿箱|收件箱|发件箱|信箱|回复草稿|\be-?mails?\b|\bmail\b|\binbox(?:es)?\b|\bmailbox(?:es)?\b|\b(?:reply\s+draft|draft\s+reply)\b/i;
 
 const REMINDER_READ_VERB_RE = /查看|查询|查找|列出|显示|\b(?:show|list|view|read|find|search|get|check)\b/i;
 const REMINDER_MUTATE_VERB_RE = /修改|更改|调整|改到|改成|删除|取消|完成|推迟|提前|\b(?:update|edit|change|move|reschedule|delete|remove|cancel|complete)\b/i;

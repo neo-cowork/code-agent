@@ -437,6 +437,34 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
     expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it.each([
+    '每天早上9点汇总项目文件夹里的合同，在本地保存草稿。',
+    '每天汇总合同，存草稿到项目文件夹。',
+    'Every morning at 9, summarize the project contracts and save a draft locally.',
+  ])('keeps confirmation enabled without connectors for local saves: %s', (description) => {
+    stubConnectorIpc({ statuses: [] });
+    const { container } = render(
+      <ScheduleConfirmCard draft={makeDraft(description)} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+
+    expect(container.querySelectorAll('[data-schedule-connector-row]')).toHaveLength(0);
+    expect((container.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    '每天早上9点汇总邮箱里的合同，在本地保存草稿。',
+    '每天早上9点整理回复草稿。',
+    'Every morning, save a draft reply in the project folder.',
+  ])('retains explicit mail cues when saving drafts: %s', async (description) => {
+    stubConnectorIpc({ statuses: [] });
+    const { container } = render(
+      <ScheduleConfirmCard draft={makeDraft(description)} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />,
+    );
+
+    await waitFor(() => expect(container.querySelector('[data-schedule-connector-row="mail"]')).not.toBeNull());
+    expect(container.querySelectorAll('[data-schedule-connector-row]')).toHaveLength(1);
+  });
+
   it('renders no connector row for local contract drafts in a project folder', () => {
     mocks.language = 'zh';
     stubConnectorIpc({ statuses: [] });
