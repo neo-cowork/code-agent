@@ -14,7 +14,7 @@ type APIResponse = Awaited<ReturnType<APIRequestContext['post']>>;
 // connectorTokenWrite.ts connectorWritePermissionRequest；dev.ts requestDevToolPermission 广播），
 // 所以卡上的请求形状就是宿主发出的形状。点「允许 / 创建」走真实的应答投递（不是「已在其他设备处理」）；
 // 投递后工具因本隔离环境未启用原生连接器而在连接前退出（NOT_INITIALIZED），不会碰邮件 / 日历 / 提醒事项。
-// 整个用例不点「更多选项与详情」也不点「收起」：每张截图都是该卡的默认形态。
+// 每张截图都是该卡的唯一形态：卡上没有折叠区。
 
 type RendererAgentEvent = AgentEvent & { sessionId?: string };
 
@@ -168,13 +168,12 @@ const COPY = {
     calendar: { calendar: '工作', title: '产品评审' },
     // 展示顺序由 DecisionSlot.priorityOf 决定：可编辑写回卡（提醒、日程）排在邮件草稿前。
     cards: [
-      { tool: 'reminders_create', question: '新建提醒「提交周报」？', remaining: '还有 2 项', approve: /^创建\s*y?$/u, viewMode: 'expanded' },
-      { tool: 'calendar_create_event', question: '创建日历事件「产品评审」？', remaining: '还有 1 项', approve: /^创建\s*y?$/u, viewMode: 'expanded' },
-      { tool: 'mail_draft', question: '保存邮件草稿「本周进度同步」？', remaining: null, approve: /^允许$/u, viewMode: 'compact' },
+      { tool: 'reminders_create', question: '新建提醒「提交周报」？', remaining: '还有 2 项', approve: /^创建\s*y?$/u },
+      { tool: 'calendar_create_event', question: '创建日历事件「产品评审」？', remaining: '还有 1 项', approve: /^创建\s*y?$/u },
+      { tool: 'mail_draft', question: '保存邮件草稿「本周进度同步」？', remaining: null, approve: /^允许$/u },
     ],
     anyRemaining: /还有 \d+ 项/u,
     contentFree: ['允许这次操作？', '允许进行以下操作？', '新建这个提醒？', '创建这个日历事件？'],
-    detailsToggle: '更多选项与详情',
     standingGrants: ['本次任务内允许', '24 小时内允许'],
   },
   en: {
@@ -184,13 +183,12 @@ const COPY = {
     mail: { to: ['alice@acme.com'], subject: 'Weekly progress sync', content: 'Attached is this week’s progress' },
     calendar: { calendar: 'Work', title: 'Product review' },
     cards: [
-      { tool: 'reminders_create', question: 'Create reminder “Submit weekly report”?', remaining: '2 more', approve: /^Create\s*y?$/u, viewMode: 'expanded' },
-      { tool: 'calendar_create_event', question: 'Create calendar event “Product review”?', remaining: '1 more', approve: /^Create\s*y?$/u, viewMode: 'expanded' },
-      { tool: 'mail_draft', question: 'Save an email draft “Weekly progress sync”?', remaining: null, approve: /^Allow$/u, viewMode: 'compact' },
+      { tool: 'reminders_create', question: 'Create reminder “Submit weekly report”?', remaining: '2 more', approve: /^Create\s*y?$/u },
+      { tool: 'calendar_create_event', question: 'Create calendar event “Product review”?', remaining: '1 more', approve: /^Create\s*y?$/u },
+      { tool: 'mail_draft', question: 'Save an email draft “Weekly progress sync”?', remaining: null, approve: /^Allow$/u },
     ],
     anyRemaining: /\b\d+ more\b/u,
     contentFree: ['Allow this operation?', 'Allow the following operation?', 'Create this reminder?', 'Create this calendar event?'],
-    detailsToggle: 'More options & details',
     standingGrants: ['Allow for this task', 'Allow for 24 hours'],
   },
 } as const;
@@ -275,17 +273,11 @@ for (const language of ['zh', 'en'] as const) {
       for (const toolName of RAW_TOOL_NAMES) {
         await expect(card).not.toContainText(toolName);
       }
-      // 默认形态：写回卡（带可编辑字段）默认展开，邮件草稿卡默认收起；本用例从不点展开 / 收起。
-      await expect(card.locator('[data-view-mode]')).toHaveAttribute('data-view-mode', expected.viewMode);
-      if (expected.viewMode === 'compact') {
-        await expect(card.getByRole('button', { name: copy.detailsToggle, exact: true }))
-          .toHaveAttribute('aria-expanded', 'false');
-        for (const grant of copy.standingGrants) {
-          await expect(card).not.toContainText(grant);
-        }
+      for (const grant of copy.standingGrants) {
+        await expect(card).not.toContainText(grant);
       }
       const cardText = (await card.innerText()).replace(/\s+/gu, ' ').trim();
-      console.log(`[compact-walkthrough:${language}] card ${index + 1}/${copy.cards.length} ${expected.tool} view=${expected.viewMode} text="${cardText}"`);
+      console.log(`[compact-walkthrough:${language}] card ${index + 1}/${copy.cards.length} ${expected.tool} text="${cardText}"`);
 
       await page.evaluate(async () => {
         await document.fonts.ready;

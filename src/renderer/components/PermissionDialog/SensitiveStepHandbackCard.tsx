@@ -93,7 +93,6 @@ export const SensitiveStepHandbackCard: React.FC<SensitiveStepHandbackCardProps>
       onConfirm={() => {}}
       onCollapse={onCollapse}
       enterDisabled={phase === 'asking'}
-      viewMode="expanded"
       directActions
       primaryActionId={phase === 'waiting' ? 'continue' : phase === 'asking' ? 'do_it' : undefined}
       onDirectAction={(id) => {

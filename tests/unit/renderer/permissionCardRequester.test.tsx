@@ -64,7 +64,7 @@ describe('PermissionCard requesting helper', () => {
     expect(card.getByTestId('permission-card-header-line').textContent).toBe(requesterLine);
     expect(card.getByText(heading, { exact: true })).toBeDefined();
     expect(card.getByText(question, { exact: true })).toBeDefined();
-    expect(card.getByTestId('user-request-quote').textContent).toContain(userText);
+    expect(card.queryByTestId('user-request-quote')).toBeNull();
   });
 
   it.each([
