@@ -13,10 +13,14 @@ export type PptSampleJob =
   | { stage: 'compose'; directory: string; theme: Theme };
 
 function previewRequest(text: string): boolean {
-  return /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
+  // Negation must apply to the previews themselves. Users can reject covers,
+  // hand-drawing or another method while explicitly requesting samples.
+  const declinesSamples = /(?:不用|不要|无需|跳过|不需要|别)\s*(?:先)?(?:给我)?(?:看|做|出|展示|渲染|生成|提供)?(?:风格|主题)?(?:样张|预览)/.test(text)
+    || /\b(?:skip|without|no)\s+(?:the\s+)?(?:style\s+|theme\s+)?(?:samples?|previews?)\b/i.test(text);
+  return !declinesSamples && /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
     && /样张|风格预览|主题预览|style samples|theme previews/i.test(text)
     && /先|选|挑|before|first|choose|pick/i.test(text)
-    && !/不用|不要|无需|跳过|直接做|你定|just do it|skip|without|corporate|minimal|bold-editorial|blueprint/i.test(text);
+    && !/(?<!不要|不用|无需|别)直接做|你定|just do it|corporate|minimal|bold-editorial|blueprint/i.test(text);
 }
 
 function selectedTheme(history: Message[]): Theme | undefined {
