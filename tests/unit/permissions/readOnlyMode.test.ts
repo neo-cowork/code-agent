@@ -374,12 +374,15 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   });
 
   // 走真实 resolveToolPermissionClassification 档位改写链（仅 classifyPermission 本体 mock 为 ask）：
-  // 这些 permissionLevel:'write' 的出站/不可逆/进程类工具不得被 acceptEdits 升级成自动放行。
+  // 凡是写入其他应用的连接器写工具及出站/不可逆/进程类工具，均不得被 acceptEdits 升级成自动放行。
   it.each([
     'mail_send',
+    'mail_draft',
     'calendar_create_event',
     'calendar_update_event',
     'calendar_delete_event',
+    'reminders_create',
+    'reminders_update',
     'reminders_delete',
     'tmeetMeetingCreate',
     'mcp_add_server',
@@ -390,11 +393,14 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   ])('acceptEdits：%s 照走用户确认，不搭写档免确认便车', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
-    const params = toolName === 'calendar_create_event'
-      ? { attendees: ['a@example.com'] }
-      : toolName === 'calendar_update_event'
-        ? { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' }
-        : {};
+    const paramsByTool: Record<string, Record<string, unknown>> = {
+      calendar_create_event: { attendees: ['a@example.com'] },
+      calendar_update_event: { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' },
+      mail_draft: { subject: 'Weekly update', to: ['alice@acme.org'], content: 'Draft body' },
+      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2099-12-16 10:00' },
+      reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
+    };
+    const params = paramsByTool[toolName] ?? {};
     const result = await executor.execute(toolName, params, {});
     expect(result.success).toBe(true);
     expect(permissionCalls.length).toBe(1);
@@ -413,13 +419,10 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
     expect(permissionCalls[0].tool).toBe('ExcelAutomate');
   });
 
-  // 对照组：可逆 / 草稿 / 只读浏览类在 acceptEdits 下保持免确认（真实分类链，零请求）
+  // 对照组：只读浏览类在 acceptEdits 下保持免确认（真实分类链，零请求）
   it.each([
-    'reminders_create',
-    'reminders_update',
-    'mail_draft',
     'browser_navigate',
-  ])('acceptEdits：%s 保持免确认（可逆/草稿/只读浏览）', async (toolName) => {
+  ])('acceptEdits：%s 保持免确认（只读浏览）', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
     const result = await executor.execute(toolName, {}, {});

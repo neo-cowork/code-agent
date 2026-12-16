@@ -155,8 +155,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     enabled: true,
     warningThreshold: 0.75,
     preserveRecentCount: 10,
-    compactProvider: 'moonshot',
-    compactModel: DEFAULT_MODELS.compact,
     auditEnabled: true,
   },
   appshots: {

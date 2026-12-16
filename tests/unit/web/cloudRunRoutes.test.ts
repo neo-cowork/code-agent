@@ -166,11 +166,14 @@ describe('cloud run HTTP contract', () => {
     expect(third.status).toBe(202);
     const thirdJson = JSON.parse(thirdText);
     expect(thirdJson).toMatchObject({ status: 'queued', queuePosition: 1, ahead: 0 });
+    expect('estimatedStartAt' in thirdJson).toBe(false);
 
     const read = await fetch(`${baseUrl}/api/cloud-runs/${thirdJson.runId}`);
     const readText = await read.text();
     console.log(`RAW GET /cloud-runs/${thirdJson.runId} -> ${read.status} ${readText}`);
-    expect(JSON.parse(readText)).toMatchObject({ state: 'queued', queuePosition: 1, ahead: 0 });
+    const readJson = JSON.parse(readText);
+    expect(readJson).toMatchObject({ state: 'queued', queuePosition: 1, ahead: 0 });
+    expect('estimatedStartAt' in readJson).toBe(false);
 
     accountId = 'acct_b';
     expect((await fetch(`${baseUrl}/api/cloud-runs/${thirdJson.runId}`)).status).toBe(404);
@@ -511,5 +514,134 @@ describe('cloud run HTTP contract', () => {
       expect.stringContaining('Manual inline run threw'),
       expect.objectContaining({ runId: row.run_id, error: 'workspace materialization failed' }),
     );
+  });
+
+  it('includes estimatedStartAt on 202 admission and GET read when 3+ succeeded runs exist, and omits otherwise', async () => {
+    let clockNow = 1_800_000_000_000;
+    const timedLedger = createCloudRunLedger({ db, clock: () => clockNow, accountResolver: () => accountId });
+    const timedRuntime = new CloudRunRouteRuntime({
+      getLedger: () => timedLedger,
+      runRegistry,
+      execute: async () => {},
+      logger,
+    });
+
+    const admitViaRoute = async (sessionId: string, clientMessageId: string) => {
+      let statusCode = 200;
+      let payload: unknown;
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(body: unknown) {
+          payload = body;
+          return this;
+        },
+      } as unknown as ExpressResponse;
+      await handleCloudRunAdmission({
+        body: cloudBody(sessionId, clientMessageId),
+        res,
+        runtime: timedRuntime,
+        runInline: async () => {
+          payload = { status: 'started' };
+        },
+      });
+      return { statusCode, payload: payload as Record<string, unknown> };
+    };
+
+    // Seed 3 succeeded runs of 10m each through the ledger
+    for (let i = 1; i <= 3; i++) {
+      const run = timedLedger.createRun({ sessionId: `seed_${i}`, trigger: 'manual' });
+      timedLedger.transition(run.runId, 'running');
+      clockNow += 600_000;
+      timedLedger.transition(run.runId, 'succeeded');
+    }
+
+    const run1Start = clockNow;
+    await admitViaRoute('live_1', 'live_m1');
+    clockNow += 60_000;
+    await admitViaRoute('live_2', 'live_m2');
+    clockNow += 60_000;
+    const queued = await admitViaRoute('queued_1', 'queued_m1');
+
+    expect(queued.statusCode).toBe(202);
+    expect(queued.payload).toMatchObject({
+      status: 'queued',
+      queuePosition: 1,
+      ahead: 0,
+      estimatedStartAt: run1Start + 600_000,
+    });
+
+    // Verify GET /api/cloud-runs/:runId also exposes the same estimatedStartAt when using timedLedger
+    ledger = timedLedger;
+    const getRes = await fetch(`${baseUrl}/api/cloud-runs/${String(queued.payload.runId)}`);
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toMatchObject({
+      state: 'queued',
+      queuePosition: 1,
+      ahead: 0,
+      estimatedStartAt: run1Start + 600_000,
+    });
+  });
+
+  it('wires canPromoteChannelRun into ledger ETA projection and refreshes on channel ready', async () => {
+    let clockNow = 1_800_000_000_000;
+    let channelReady = false;
+    let fireChannelReady: ((readyAccountId: string) => void) | undefined;
+    const timedLedger = createCloudRunLedger({ db, clock: () => clockNow, accountResolver: () => accountId });
+    const queueNotified = vi.fn();
+    timedLedger.onQueueChange(queueNotified);
+
+    const timedRuntime = new CloudRunRouteRuntime({
+      getLedger: () => timedLedger,
+      runRegistry,
+      execute: async () => {},
+      executeChannelRun: async () => {},
+      canPromoteChannelRun: () => channelReady,
+      onChannelReady: (listener) => {
+        fireChannelReady = listener;
+      },
+      logger,
+    });
+    await timedRuntime.runStartupSweep();
+
+    for (let i = 1; i <= 3; i++) {
+      const run = timedLedger.createRun({ sessionId: `ch_seed_${i}`, trigger: 'manual' });
+      timedLedger.transition(run.runId, 'running');
+      clockNow += 600_000;
+      timedLedger.transition(run.runId, 'succeeded');
+    }
+
+    const r1Start = clockNow;
+    timedLedger.admit({ sessionId: 'live_1', trigger: 'manual', requestJson: JSON.stringify({ prompt: 'a' }) });
+    clockNow += 60_000;
+    const r2Start = clockNow;
+    timedLedger.admit({ sessionId: 'live_2', trigger: 'manual', requestJson: JSON.stringify({ prompt: 'b' }) });
+    clockNow += 60_000;
+
+    const chQueued = timedLedger.admit({
+      sessionId: 'sess_ch_unready',
+      trigger: 'channel',
+      requestJson: JSON.stringify({ prompt: 'c' }),
+      channelDeliveryId: 'deliv_unready_route_1',
+    });
+    const userQueued = timedLedger.admit({
+      sessionId: 'sess_user_behind',
+      trigger: 'manual',
+      requestJson: JSON.stringify({ prompt: 'd' }),
+    });
+
+    expect('estimatedStartAt' in chQueued.position!).toBe(false);
+    expect(userQueued.position?.estimatedStartAt).toBe(r1Start + 600_000);
+
+    queueNotified.mockClear();
+    channelReady = true;
+    fireChannelReady?.('acct_a');
+    expect(queueNotified).toHaveBeenCalled();
+
+    const snap = timedLedger.queuedSnapshot();
+    expect(snap.find((r) => r.runId === chQueued.record.runId)?.estimatedStartAt).toBe(r1Start + 600_000);
+    expect(snap.find((r) => r.runId === userQueued.record.runId)?.estimatedStartAt).toBe(r2Start + 600_000);
   });
 });
