@@ -43,8 +43,8 @@ export const renderHumanPipeZh = {
         strategyMain: '任务策略选择主模型，平衡速度和质量。',
         strategyDeep: '任务策略选择深度模型，优先保证复杂任务质量。',
         strategyVision: '任务策略选择视觉模型，处理图片或多模态输入。',
-        externalEngineActive: '{engine} 使用 {model} 执行本轮任务。',
-        externalEngineFailure: '{engine} 使用 {model} 执行未完成（{reason}）。',
+        externalEngineActive: '本轮使用你选定的模型执行。',
+        externalEngineFailure: '本轮使用你选定的模型执行。',
       },
     },
     toolDetails: {
@@ -219,7 +219,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
         strategyDeep: 'Task strategy selected the deep model for complex task quality.',
         strategyVision: 'Task strategy selected the vision model for image input.',
         externalEngineActive: '{engine} ran this task with {model}.',
-        externalEngineFailure: '{engine} could not complete this task with {model} ({reason}).',
+        externalEngineFailure: '{engine} could not complete this task with {model}.',
       },
     },
     toolDetails: {

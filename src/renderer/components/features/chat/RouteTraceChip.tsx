@@ -192,9 +192,6 @@ type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
 
 type FallbackEndpoint = NonNullable<ModelDecisionEventData['fallbackRoute']>['from'];
 
-const RAW_CUSTOM_PROVIDER_RE = /\bcustom-[a-z0-9_-]*/i;
-const CJK_TEXT_RE = /[\u3400-\u9fff]/;
-
 function replaceTemplateValues(template: string, values: Record<string, string>): string {
   return template.replace(/\{([a-zA-Z]+)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
 }
@@ -276,13 +273,6 @@ function formatFallbackSummary(
   return replaceTemplateValues(template, { from, to, capability: capabilityLabel });
 }
 
-function canUseHostStrategySummary(summary: string | undefined, language: Language): summary is string {
-  if (!summary) return false;
-  if (RAW_CUSTOM_PROVIDER_RE.test(summary)) return false;
-  if (language !== 'zh' && CJK_TEXT_RE.test(summary)) return false;
-  return true;
-}
-
 function formatNonFallbackSummary(
   decision: ModelDecisionEventData,
   copy: RouteTraceCopy,
@@ -297,11 +287,7 @@ function formatNonFallbackSummary(
       || decision.externalEngine.kind;
     const model = decision.externalEngine.model || decision.resolvedModel;
     if (decision.externalEngine.failure) {
-      return replaceTemplateValues(summaries.externalEngineFailure, {
-        engine,
-        model,
-        reason: decision.externalEngine.failure.reason,
-      });
+      return replaceTemplateValues(summaries.externalEngineFailure, { engine, model });
     }
     return replaceTemplateValues(summaries.externalEngineActive, { engine, model });
   }
@@ -356,9 +342,6 @@ function resolveRouteSummary(
   if (isFallbackDecision(decision)) {
     return formatFallbackSummary(decision, copy, language, providerNames, changed)
       ?? (changed ? `${requested} -> ${resolved}` : resolved);
-  }
-  if (canUseHostStrategySummary(decision.strategySummary, language)) {
-    return decision.strategySummary;
   }
   return formatNonFallbackSummary(decision, copy, requested, resolved, changed);
 }

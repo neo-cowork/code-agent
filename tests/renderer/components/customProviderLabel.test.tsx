@@ -806,8 +806,8 @@ describe('custom provider names in the route chip fallback sentence', () => {
     }
   });
 
-  it('localizes non-fallback route chip summaries in English without leaking Chinese host prose or raw custom IDs', () => {
-    useAppStore.setState({ language: 'en', providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+  it.each(['zh', 'en'] as const)('localizes non-fallback route chip summaries in %s from structured fields instead of decision.strategySummary', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
     const nonFallbackCases = [
       {
         decision: {
@@ -820,7 +820,9 @@ describe('custom provider names in the route chip fallback sentence', () => {
           costPolicy: 'user-locked' as const,
           strategySummary: '用户指定模型，未做自动切换。',
         },
-        expected: 'Used your selected model without automatic switching.',
+        expected: language === 'zh'
+          ? '使用用户选定的主任务模型，未做自动切换。'
+          : 'Used your selected model without automatic switching.',
       },
       {
         decision: {
@@ -832,7 +834,9 @@ describe('custom provider names in the route chip fallback sentence', () => {
           reason: 'user-selected' as const,
           strategySummary: '用户指定模型，未做自动切换。',
         },
-        expected: 'Used your selected model River Service/relay-text (requested Custom provider/relay-alias).',
+        expected: language === 'zh'
+          ? '已按你的选择使用 River Service/relay-text（请求 自定义模型服务/relay-alias）。'
+          : 'Used your selected model River Service/relay-text (requested Custom provider/relay-alias).',
       },
       {
         decision: {
@@ -844,7 +848,9 @@ describe('custom provider names in the route chip fallback sentence', () => {
           reason: 'strategy-main' as const,
           strategySummary: '任务策略选择主模型，平衡速度和质量。',
         },
-        expected: 'Task strategy selected the main model to balance speed and quality.',
+        expected: language === 'zh'
+          ? '任务策略选择主模型，平衡速度和质量。'
+          : 'Task strategy selected the main model to balance speed and quality.',
       },
       {
         decision: {
@@ -856,7 +862,9 @@ describe('custom provider names in the route chip fallback sentence', () => {
           reason: 'simple-task-free' as const,
           strategySummary: '识别为简单任务，按量计费下切到快模型降低成本和延迟。',
         },
-        expected: 'Detected a simple task and switched to a fast model under pay-as-you-go billing to reduce cost and latency.',
+        expected: language === 'zh'
+          ? '识别为简单任务，按量计费下切到快模型降低成本和延迟。'
+          : 'Detected a simple task and switched to a fast model under pay-as-you-go billing to reduce cost and latency.',
       },
       {
         decision: {
@@ -869,7 +877,9 @@ describe('custom provider names in the route chip fallback sentence', () => {
           billingMode: 'unknown' as const,
           strategySummary: '识别为简单任务，但 provider 计费方式未知，保守沿用主任务模型。',
         },
-        expected: 'Detected a simple task and kept the main model because the billing mode is unknown.',
+        expected: language === 'zh'
+          ? '识别为简单任务，但服务计费方式未知，保守沿用主任务模型。'
+          : 'Detected a simple task and kept the main model because the billing mode is unknown.',
       },
     ];
 
@@ -878,8 +888,12 @@ describe('custom provider names in the route chip fallback sentence', () => {
       const { container, titles, chip, details } = renderChip(decision);
       expect(chip.title).toBe(expected);
       expect(details.firstElementChild?.textContent).toBe(expected);
-      expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
-      expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+      expect(chip.title).not.toContain('provider 计费方式未知');
+      expect(details.firstElementChild?.textContent ?? '').not.toContain('provider 计费方式未知');
+      if (language === 'en') {
+        expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+        expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+      }
       expect(container.textContent).not.toMatch(/custom-/i);
       expect(titles).not.toMatch(/custom-/i);
     }
