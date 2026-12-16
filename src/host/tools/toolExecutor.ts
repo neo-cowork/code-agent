@@ -721,7 +721,11 @@ export class ToolExecutor {
       trimIdentifierArgs(rawParams, { includeCommand: false }),
     );
     if ('error' in boundParams) {
-      return { success: false, error: boundParams.error, metadata: { code: 'RUN_WORKSPACE_BOUNDARY' } };
+      return {
+        success: false,
+        error: boundParams.error,
+        metadata: { code: 'RUN_WORKSPACE_BOUNDARY' },
+      };
     }
     let params = stripBrowserGrantFields(boundParams.params);
     logger.debug('Executing tool', {
@@ -754,7 +758,10 @@ export class ToolExecutor {
 
     if (!toolDef) {
       logger.debug('Tool not found', { toolName: requestedToolName });
-      return { success: false, error: `Unknown tool: ${requestedToolName}` };
+      return {
+        success: false,
+        error: `Unknown tool: ${requestedToolName}`,
+      };
     }
 
     // Check before approval, caches, locks and dispatch; in-flight calls keep running.

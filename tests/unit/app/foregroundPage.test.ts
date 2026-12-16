@@ -1,4 +1,10 @@
-import { expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { resolveRoleChatToolFace } from '../../../src/host/app/morningBriefSaveDraftTools';
+import * as rolePaths from '../../../src/host/services/roleAssets/roleAssetPaths';
+import { writeRolePersonalization } from '../../../src/host/services/roleAssets/rolePersonalization';
 import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
 import { VOICE_TOOL_DEFINITIONS } from '../../../src/host/services/voice/voiceTools';
@@ -38,4 +44,27 @@ it('keeps the exact standing text and voice lists', () => {
     'task_status', 'get_current_file_summary', 'capture_screen_context', 'delegate_task', 'steer_task',
     'cancel_task', 'get_current_time', 'end_call', 'ignore_turn',
   ]);
+});
+
+it.each([
+  'look at https://example.com and tell me the title',
+  'Please use web_fetch to tell me the title of https://example.com.',
+])('no-sending role keeps only explicitly declared page access for %s', (prompt) => {
+  const dir = mkdtempSync(join(tmpdir(), 'page-role-'));
+  const boundaries = vi.spyOn(rolePaths, 'getRoleBoundariesPath').mockReturnValue(join(dir, 'boundaries.json'));
+  try {
+    const role = 'no-sending';
+    writeRolePersonalization(role, { boundaries: { disallowExternalSending: true } });
+    const base = withSessionCommandCenterBrain(undefined, prompt).allowedToolNames;
+    if (prompt.startsWith('Please')) expect(base).toContain('web_fetch');
+    const resolve = (tools: string[]) => resolveRoleChatToolFace(prompt, base, tools, role, true);
+    expect(resolve(['web_fetch'])).toEqual(['WebFetch']);
+    const inherited = resolve([]);
+    expect(inherited).toBeDefined();
+    expect(inherited).not.toContain('WebFetch');
+    expect(inherited).not.toContain('web_fetch');
+  } finally {
+    boundaries.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

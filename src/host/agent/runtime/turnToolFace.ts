@@ -74,6 +74,9 @@ export function resolveTurnToolFace(input: TurnToolFaceInput): string[] | undefi
   // Subtract LAST. Neither user naming, deferred preload nor a role declaration
   // can undo a role boundary, an unattended send restriction or caller admission.
   const result = [...names.values()].filter((name) => {
+    // A role boundary disables foreground URL binding in the orchestrator.
+    // Never carry an inherited page read across that transition.
+    if (boundary && foreground && name === 'web_fetch') return false;
     const key = canonical(name);
     return (!declaredSet || declaredSet.has(key))
       && (!foreground || !executionTools.has(key))

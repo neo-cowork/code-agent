@@ -797,7 +797,8 @@ export class ToolExecutionEngine {
         toolCall.name,
         toolCall.arguments,
         {
-          runId: this.ctx.runId, turnId: this.ctx.turn.currentTurnId,
+          runId: this.ctx.runId,
+          turnId: this.ctx.turn.currentTurnId,
           sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
           // 审批卡「用户原话」锚点：后台 lane 由 spawn 捕获的发起轮消息覆盖；
           // 缺省由执行层回落 sourceMessageId。
@@ -837,12 +838,11 @@ export class ToolExecutionEngine {
           hookManager: this.ctx.hookManager,
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
-          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds,
+          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,
           forceFinalResponse: this.ctx.control.forceFinalResponse.bind(this.ctx.control),
-          foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
           deniedToolNames: this.ctx.deniedToolNames,
           allowedToolNames: this.ctx.allowedToolNames, foregroundToolFace: this.ctx.foregroundToolFace, requestToolNames: this.ctx.turn.requestToolNames, channelGuest: this.ctx.channelGuest,
           // strict skill 流程面透传：让执行层兜底闸与组装层同一语义（FB-327），
