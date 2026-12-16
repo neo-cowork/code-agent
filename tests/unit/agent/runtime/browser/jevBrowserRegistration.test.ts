@@ -223,6 +223,21 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     expect(result.output).not.toMatch(/low_confidence|fallback|Jev/);
   });
 
+  it('keeps the dialog route in the handback when a dialog opens after a value was sent', async () => {
+    const site = registrationSite();
+    const click = site.host.clickTargetRef.bind(site.host);
+    site.host.clickTargetRef = async (ref, onCommit) => {
+      const navigated = await click(ref, onCommit);
+      site.host.dialog = { pending: true, type: 'confirm' };
+      return navigated;
+    };
+    const { result } = await site.run([...FIELD_CHECKS, TEXT_CHECK]);
+    expect(result.status).toBe('needs_review');
+    expect(result.output).toContain('dialog_pending: hand back to main model handle_dialog approval gate');
+    expect(result.output).toContain('Already sent by this run: Attendee name = Alex Chen');
+    expect(site.registers).toHaveLength(1);
+  });
+
   it('does not certify a wrong value the caller asked to check, even when the server accepts it', async () => {
     const site = registrationSite({ generate: (step) => (step === 1 ? 'alex.chen@example.com' : FIELDS[step][1]) });
     const { result } = await site.run([...FIELD_CHECKS, TEXT_CHECK]);

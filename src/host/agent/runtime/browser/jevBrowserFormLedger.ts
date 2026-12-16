@@ -50,6 +50,7 @@ export function formResultOutput(
   reason: string | undefined,
   ledger: JevFormLedger,
   unconfirmed: unknown,
+  plain: string,
 ): string | undefined {
   const values = ledger.submitted.map((field) => `${field.name} = ${field.value}`).join('; ');
   if (status === 'done_verified' && values) {
@@ -61,8 +62,10 @@ export function formResultOutput(
       + 'Do not submit again. Check the current page and tell the user what it shows and what could not be confirmed.';
   }
   if (status !== 'done_verified' && values) {
-    return `Stopped before the goal was confirmed. Already sent by this run: ${values}. `
+    const sent = `Already sent by this run: ${values}. `
       + 'Do not send these again; check the current page and continue only with the remaining steps.';
+    // needs_review text carries the approval / dialog / takeover route the main model must follow.
+    return status === 'needs_review' ? `${plain} ${sent}` : `Stopped before the goal was confirmed. ${sent}`;
   }
   return undefined;
 }
