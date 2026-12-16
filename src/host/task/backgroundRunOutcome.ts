@@ -42,7 +42,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
     'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
     `收尾要求：你最后一条回复的第一行必须是结局标记 ${OUTCOME_MARKER}{"status":"done|partial|failed","reason":"一句大白话原因"}，下一行起才是写给用户的说明。`,
     'status：done = 交代的事全部做成；partial = 只做成一部分；failed = 没做成（文件不存在、命令失败、缺权限等）。reason 不含命令、路径、错误码。写完回复不等于任务完成，没做成就如实写 failed。',
-    '交回给用户的步骤：用户已亲手完成的步骤算已完成。你没有派发该动作，不得重做或建议重做。宿主会另写交回回执。把你做成的其他事项与读到的结果写进结局 JSON 的 "otherWork":"给用户看的说明"，不提已交回的动作。若另有未完成工作，写 "remainingWork":true，并在 reason 只说哪项没完成。',
+    '只有出现交回给用户的步骤时才适用：用户已亲手完成的步骤算已完成。你没有派发该动作，不得重做或建议重做。宿主会另写交回回执。把你做成的其他事项与读到的结果写进结局 JSON 的 "otherWork":"给用户看的说明"，不提已交回的动作。若另有未完成工作，写 "remainingWork":true，并在 reason 只说哪项没完成。',
     locale === 'en'
       ? 'Write the reason and the note to the user in English.'
       : '结局标记里的 reason 和写给用户的说明都用中文。',
@@ -234,7 +234,11 @@ export function resolveBackgroundRunTerminal(input: {
         && parsed.outcome.reason && handback.isSensitive(parsed.outcome.reason) ? 'done'
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
-  const text = sensitiveStepReport ?? parsed.text;
+  // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
+  // 先认标记里的说明，自报做成时再认那句原因；都没有才算真没留下结论。
+  const markerReport = removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '')
+    || (parsed.outcome?.status === 'done' ? parsed.outcome.reason : undefined);
+  const text = sensitiveStepReport ?? (parsed.text || markerReport);
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
