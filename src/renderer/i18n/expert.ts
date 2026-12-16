@@ -2,6 +2,7 @@
 // 专家面板词条（features/expert）
 // ============================================================================
 
+import { cronWakeCadenceEn, cronWakeCadenceZh } from './cronWakeCadence';
 import { permissionVocabularyEn, permissionVocabularyZh } from './permissionVocabulary';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 
@@ -184,7 +185,7 @@ export const expertZh = {
         silent: '保持沉默',
         suggest: '提出了建议',
         advance: '推进了工作',
-        skipped_no_delta: '跳过：无新增',
+        skipped_no_delta: cronWakeCadenceZh.cronWakeCadence.noDelta,
         suppressed_duplicate: '未重复推送',
       },
       roleWakeReason: {
@@ -576,7 +577,7 @@ export const expertEn: typeof expertZh = {
         silent: 'Stayed quiet',
         suggest: 'Suggested an action',
         advance: 'Moved the work forward',
-        skipped_no_delta: 'Skipped: no changes',
+        skipped_no_delta: cronWakeCadenceEn.cronWakeCadence.noDelta,
         suppressed_duplicate: 'Did not repeat',
       },
       roleWakeReason: {

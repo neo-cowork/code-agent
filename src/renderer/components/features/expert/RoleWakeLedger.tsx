@@ -185,7 +185,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
               quietHours: cc.wakeSkipQuietHours,
               connectorLost: t.cronWakeCadence.connectorLost,
               nameLanguage: language,
-              noDelta: t.expert.roleDetail.roleWakeDecision.skipped_no_delta,
+              noDelta: t.cronWakeCadence.noDelta,
               generic: t.cronWakeCadence.skipGeneric,
             }) : null;
             const costText = !row.execution || skipText
