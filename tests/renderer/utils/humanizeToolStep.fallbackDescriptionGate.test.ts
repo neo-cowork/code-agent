@@ -8,6 +8,7 @@ import { en } from '../../../src/renderer/i18n/en';
 
 const FALLBACK_SOURCE = join(process.cwd(), 'src/host/model/providers/shared.ts');
 const MCP_TOOL_NAME = 'mcp_cua-driver_list_apps';
+const DEFAULT_TOOL_NAME = 'unknown_tool';
 
 const chineseArgs: Record<string, string> = {
   pattern: '中文参数',
@@ -41,6 +42,7 @@ const expectedZh: Record<string, string> = {
   browser_action: '操作了浏览器 · 中文参数',
   computer_use: '操作了电脑 · 中文参数',
   [MCP_TOOL_NAME]: '查看了电脑状态 · 中文参数',
+  [DEFAULT_TOOL_NAME]: '执行了工具操作',
 };
 
 function fallbackSwitchToolNames(): string[] {
@@ -50,7 +52,7 @@ function fallbackSwitchToolNames(): string[] {
   if (start < 0 || end <= start) throw new Error('generateFallbackShortDescription source not found');
   const body = source.slice(start, end);
   const names = [...body.matchAll(/case\s+['"]([^'"]+)['"]\s*:/g)].map((match) => match[1]);
-  return [...new Set([...names, MCP_TOOL_NAME])];
+  return [...new Set([...names, MCP_TOOL_NAME, DEFAULT_TOOL_NAME])];
 }
 
 function withoutArgumentValues(text: string, args: Record<string, string>): string {
@@ -109,6 +111,7 @@ describe('humanizeToolStep host fallback descriptions', () => {
       browser_action: 'Controlled the browser · 中文参数',
       computer_use: 'Controlled the computer · 中文参数',
       [MCP_TOOL_NAME]: 'Use Cua Driver to list apps',
+      [DEFAULT_TOOL_NAME]: 'Ran a tool operation',
     };
     expect(toolNames.slice().sort()).toEqual(Object.keys(expectedEn).sort());
     for (const name of toolNames) {
