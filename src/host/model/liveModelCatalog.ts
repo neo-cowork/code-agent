@@ -439,7 +439,7 @@ async function fetchAndUpdateLiveCatalog(
 
   const finalIds = new Set(finalModels.map((model) => model.id));
   const priorRemoved = (latestEntry?.confirmedRemovedIds ?? []).filter((id) => !finalIds.has(id));
-  const newlyConfirmedRemoved = !shouldHoldUnion && isShorterListing && existingModels !== undefined
+  const newlyConfirmedRemoved = !shouldHoldUnion && existingModels !== undefined
     ? existingModels.filter((model) => !finalIds.has(model.id)).map((model) => model.id)
     : [];
   const confirmedRemovedIds = Array.from(new Set([...priorRemoved, ...newlyConfirmedRemoved]));

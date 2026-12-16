@@ -162,13 +162,15 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
             }
             const stale = Boolean(snapshot.stale);
             const pendingRecheck = Boolean(snapshot.pendingRecheck);
+            const isUnconfirmedEmpty = pendingRecheck && snapshot.models.length === 0;
+            const nextModels = isUnconfirmedEmpty ? latest.models : snapshot.models;
             return {
               entries: {
                 ...state.entries,
                 [target.provider]: {
                   ...latest,
-                  models: snapshot.models,
-                  source: snapshotSource,
+                  models: nextModels,
+                  source: isUnconfirmedEmpty ? latest.source : snapshotSource,
                   stale,
                   pendingRecheck,
                   confirmed: !stale && !pendingRecheck,
@@ -200,13 +202,15 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
           if (result?.success && (result.source === 'live' || result.source === 'cache')) {
             const stale = Boolean(result.stale);
             const pendingRecheck = Boolean(result.pendingRecheck);
+            const isUnconfirmedEmpty = pendingRecheck && result.models.length === 0;
+            const nextModels = isUnconfirmedEmpty ? latest.models : result.models;
             return {
               entries: {
                 ...state.entries,
                 [target.provider]: {
                   ...latest,
-                  models: result.models,
-                  source: result.source,
+                  models: nextModels,
+                  source: isUnconfirmedEmpty ? latest.source : result.source,
                   stale,
                   pendingRecheck,
                   confirmed: !stale && !pendingRecheck,
@@ -301,6 +305,8 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
       const resultSource = result.source;
       const stale = Boolean(result.stale);
       const pendingRecheck = Boolean(result.pendingRecheck);
+      const isUnconfirmedEmpty = pendingRecheck && result.models.length === 0;
+      const retainedBefore = current.models;
       set((state) => {
         const latest = state.entries[target.provider];
         if (latest?.connectionKey !== target.connectionKey || requestSeq < latest.lastAppliedSeq) {
@@ -311,8 +317,8 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
             ...state.entries,
             [target.provider]: {
               ...latest,
-              models: result.models,
-              source: resultSource,
+              models: isUnconfirmedEmpty ? latest.models : result.models,
+              source: isUnconfirmedEmpty ? latest.source : resultSource,
               stale,
               pendingRecheck,
               confirmed: !stale && !pendingRecheck,
@@ -328,6 +334,12 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
           },
         };
       });
+      if (isUnconfirmedEmpty) {
+        return {
+          status: retainedBefore !== null ? 'retained_cache' : 'retained_fallback',
+          count: retainedBefore?.length ?? 0,
+        };
+      }
       return {
         status: stale ? 'retained_cache' : 'updated',
         count: result.models.length,

@@ -70,41 +70,47 @@ export function useModelSettingsLiveCatalog(args: {
 
   const [statusRecord, setStatusRecord] = useState<{ key: string; message: string } | null>(null);
 
-  const latestTargetRef = useRef<{
-    eligible: boolean;
+  const prevSyncStateRef = useRef<{
     provider: ModelConfig['provider'];
-    baseUrl: string;
-    protocol: ModelProviderProtocol;
+    wasEligible: boolean;
     connectionKey: string;
-  }>({
-    eligible: isSavedLiveRefreshMode,
-    provider: config.provider,
-    baseUrl: savedBaseUrl,
-    protocol: savedProtocol,
-    connectionKey: savedConnectionKey,
-  });
-  latestTargetRef.current = {
-    eligible: isSavedLiveRefreshMode,
-    provider: config.provider,
-    baseUrl: savedBaseUrl,
-    protocol: savedProtocol,
-    connectionKey: savedConnectionKey,
-  };
+  } | null>(null);
 
-  // Trigger open-time snapshot + background liveCatalog sync only when settings finish loading
-  // or the user selects a different saved provider (never as a side effect of handleSave on an
-  // initially unsaved provider).
+  // Trigger open-time snapshot + background liveCatalog sync when settings load, when switching
+  // to a saved provider, or when an already-saved provider's connectionKey changes (e.g. after
+  // saving config or setting default model). Do not auto-sync on first-time unsaved -> saved
+  // transitions during initial key save so handleSave flows remain unaffected.
   useEffect(() => {
     if (!settingsLoaded) return;
-    const target = latestTargetRef.current;
-    if (!target.eligible) return;
+    const prev = prevSyncStateRef.current;
+    const providerChanged = prev?.provider !== config.provider;
+    const savedKeyChangedWhileAlreadySaved = Boolean(
+      prev?.provider === config.provider
+      && prev.wasEligible
+      && prev.connectionKey !== savedConnectionKey,
+    );
+    prevSyncStateRef.current = {
+      provider: config.provider,
+      wasEligible: isSavedLiveRefreshMode,
+      connectionKey: savedConnectionKey,
+    };
+    if (!isSavedLiveRefreshMode) return;
+    if (!providerChanged && !savedKeyChangedWhileAlreadySaved) return;
     void syncProviderOnOpen({
-      provider: target.provider,
-      baseUrl: target.baseUrl,
-      protocol: target.protocol,
-      connectionKey: target.connectionKey,
+      provider: config.provider,
+      baseUrl: savedBaseUrl,
+      protocol: savedProtocol,
+      connectionKey: savedConnectionKey,
     });
-  }, [settingsLoaded, config.provider, syncProviderOnOpen]);
+  }, [
+    settingsLoaded,
+    config.provider,
+    isSavedLiveRefreshMode,
+    savedBaseUrl,
+    savedProtocol,
+    savedConnectionKey,
+    syncProviderOnOpen,
+  ]);
 
   const matchingEntry = isSavedLiveRefreshMode
     ? getMatchingLiveCatalogEntry(entries, config.provider, savedConnectionKey)

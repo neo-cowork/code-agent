@@ -793,4 +793,64 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     const cachedConfirmed = await handleDiscoverModels(payload);
     expect(cachedConfirmed.confirmedRemovedIds).toEqual(['mimo-retiring']);
   });
+
+  it('persists confirmedRemovedIds across equal-length and growing replacements and cleans up on reappearance', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T02:00:00.000Z'));
+
+    const responses = [
+      ['mimo-a', 'mimo-b'],
+      ['mimo-b', 'mimo-c'],
+      ['mimo-c', 'mimo-d', 'mimo-e'],
+      ['mimo-a', 'mimo-c', 'mimo-d', 'mimo-e'],
+    ];
+    let idx = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ data: (responses[idx++] ?? []).map((id) => ({ id })) }),
+    );
+
+    const payload = {
+      provider: 'xiaomi',
+      baseUrl: 'https://replace-equal-grow.test/v1',
+      apiKey: 'sk-replace-equal-grow',
+      liveCatalog: true,
+    };
+
+    const primed = await handleDiscoverModels(payload);
+    expect(primed.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-b']);
+    expect(primed.confirmedRemovedIds).toBeUndefined();
+
+    // Equal-length replacement [A, B] -> [B, C]: A is immediately recorded as confirmed removed
+    const replacedEqual = await handleDiscoverModels({ ...payload, forceRefresh: true });
+    expect(replacedEqual.source).toBe('live');
+    expect(replacedEqual.models.map((m) => m.id)).toEqual(['mimo-b', 'mimo-c']);
+    expect(replacedEqual.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    // Fresh cache and snapshotOnly both surface confirmedRemovedIds for a cold renderer reload
+    const freshCache = await handleDiscoverModels(payload);
+    expect(freshCache.source).toBe('cache');
+    expect(freshCache.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    const freshSnapshot = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(freshSnapshot.source).toBe('cache');
+    expect(freshSnapshot.confirmedRemovedIds).toEqual(['mimo-a']);
+
+    // Expired snapshot must NOT claim confirmedRemovedIds (stale protection)
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS + 1000);
+    const staleSnapshot = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(staleSnapshot.stale).toBe(true);
+    expect(staleSnapshot.confirmedRemovedIds).toBeUndefined();
+
+    // Growing replacement [B, C] -> [C, D, E]: B is also recorded as confirmed removed
+    const replacedGrowing = await handleDiscoverModels(payload);
+    expect(replacedGrowing.source).toBe('live');
+    expect(replacedGrowing.models.map((m) => m.id)).toEqual(['mimo-c', 'mimo-d', 'mimo-e']);
+    expect(replacedGrowing.confirmedRemovedIds).toEqual(['mimo-a', 'mimo-b']);
+
+    // Reappearance of A clears A while keeping B removed
+    const reappeared = await handleDiscoverModels({ ...payload, forceRefresh: true });
+    expect(reappeared.source).toBe('live');
+    expect(reappeared.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-c', 'mimo-d', 'mimo-e']);
+    expect(reappeared.confirmedRemovedIds).toEqual(['mimo-b']);
+  });
 });

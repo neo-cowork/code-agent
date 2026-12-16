@@ -670,4 +670,193 @@ describe('ModelSwitcher & ModelSettings live catalog refresh regressions', () =>
     fireEvent.click(trigger);
     expect(screen.queryByTestId('model-retired-notice')).toBeNull();
   });
+
+  it('shows retirement and replacement button in a fresh renderer store when host confirmedRemovedIds records an equal-length replacement [A,B] -> [B,C]', async () => {
+    const settings = makeBaseSettings();
+    const switchCalls: unknown[] = [];
+    const settingsSetCalls: unknown[] = [];
+
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: settings };
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'set') {
+        settingsSetCalls.push(payload);
+        return { success: true, data: settings };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-current', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'switchModel') {
+        switchCalls.push(payload);
+        return { success: true, data: {} };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [makeModel('catalog-spare'), makeModel('catalog-replacement')],
+            latencyMs: 0,
+            source: 'cache',
+            confirmedRemovedIds: ['catalog-current'],
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    // Fresh renderer store has empty seenModelIds (simulating page reload)
+    expect(useLiveModelCatalogStore.getState().entries).toEqual({});
+
+    render(<ModelSwitcher currentModel="catalog-current" />);
+    const trigger = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.triggerAria });
+    fireEvent.click(trigger);
+
+    await waitFor(() => expect(screen.getByTestId('model-retired-banner')).toBeTruthy());
+    expect(screen.getByTestId('model-retired-banner').textContent).toContain('catalog-current');
+    expect(screen.getByTestId('model-retired-choose-button').textContent).toBe(
+      zh.settings.model.models.switcherPanel.chooseAvailableModel,
+    );
+    expect(document.querySelector('[data-model-option-id="catalog-spare"]')).toBeTruthy();
+    expect(document.querySelector('[data-model-option-id="catalog-replacement"]')).toBeTruthy();
+    expect(switchCalls).toHaveLength(0);
+    expect(settingsSetCalls).toHaveLength(0);
+  });
+
+  it('retains existing/fallback models when host returns an initial unconfirmed empty list (pendingRecheck: true)', async () => {
+    const settings = makeBaseSettings();
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: settings };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-current', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [],
+            latencyMs: p.snapshotOnly ? 0 : 6,
+            source: p.snapshotOnly ? 'cache' : 'live',
+            pendingRecheck: true,
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    render(<ModelSwitcher currentModel="catalog-current" />);
+    const trigger = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.triggerAria });
+    fireEvent.click(trigger);
+
+    await waitFor(() => {
+      expect(useLiveModelCatalogStore.getState().entries['custom-loopback']?.pendingRecheck).toBe(true);
+    });
+    // Fallback model from settings must remain selectable (not wiped by unconfirmed empty [])
+    expect(useLiveModelCatalogStore.getState().entries['custom-loopback']?.models).toBeNull();
+    expect(document.querySelector('[data-model-option-id="catalog-current"]')).toBeTruthy();
+    expect(screen.queryByTestId('model-retired-banner')).toBeNull();
+
+    // Explicit refresh returning pendingRecheck empty also keeps fallback and reports retained_fallback
+    const outcome = await useLiveModelCatalogStore.getState().refreshProvider({
+      provider: 'custom-loopback',
+      baseUrl: 'http://127.0.0.1:4999/v1',
+      protocol: 'openai',
+      connectionKey: 'custom-loopback|http://127.0.0.1:4999/v1|openai|1:saved|1000',
+    });
+    expect(outcome.status).toBe('retained_fallback');
+    expect(useLiveModelCatalogStore.getState().entries['custom-loopback']?.models).toBeNull();
+  });
+
+  it('keeps newly discovered live models visible in Model Settings after saving config bumps updatedAt', async () => {
+    useAppStore.setState({ language: 'en' });
+    let currentSettings = makeBaseSettings();
+    const discoverCalls: Array<Record<string, unknown>> = [];
+
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: currentSettings };
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'set') {
+        const patch = payload as { models?: Partial<AppSettings['models']> };
+        const nextProvider = patch.models?.providers?.['custom-loopback'];
+        currentSettings = {
+          ...currentSettings,
+          models: {
+            ...currentSettings.models,
+            ...patch.models,
+            providers: {
+              ...currentSettings.models.providers,
+              ...(nextProvider
+                ? {
+                  'custom-loopback': {
+                    ...currentSettings.models.providers['custom-loopback'],
+                    ...nextProvider,
+                    updatedAt: Date.now() + 5000,
+                  },
+                }
+                : {}),
+            },
+          },
+        } as AppSettings;
+        return { success: true, data: currentSettings };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_thinking_capabilities') {
+        return { success: true, data: { fallback: { mode: 'none' }, models: {} } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        if (p.provider === 'local') {
+          return { success: true, data: { success: false, models: [], latencyMs: 1 } };
+        }
+        discoverCalls.push(p);
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [makeModel('catalog-current'), makeModel('catalog-fresh-saved')],
+            latencyMs: p.snapshotOnly ? 0 : 4,
+            source: p.snapshotOnly ? 'cache' : 'live',
+          },
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    function SettingsHarness() {
+      const [config, setConfig] = useState<ModelConfig>({
+        provider: 'custom-loopback',
+        model: 'catalog-current',
+        temperature: 0.7,
+      });
+      return <ModelSettings config={config} onChange={setConfig} />;
+    }
+
+    const view = render(<SettingsHarness />);
+    await screen.findByTestId('provider-models-refresh');
+    const summary = view.container.querySelector('[data-testid="provider-models-unverified"] > summary')!;
+    fireEvent.click(summary);
+    await waitFor(() => expect(screen.getByText('catalog-fresh-saved')).toBeTruthy());
+
+    // Click "Set default" on catalog-fresh-saved (or save config) which updates settings & updatedAt
+    const callsBeforeSave = discoverCalls.length;
+    const setDefaultButtons = screen.getAllByRole('button', { name: en.settings.model.models.setDefault });
+    fireEvent.click(setDefaultButtons[0]);
+
+    // After settings reload with bumped updatedAt, live catalog re-syncs and keeps catalog-fresh-saved visible
+    await waitFor(() => expect(discoverCalls.length).toBeGreaterThan(callsBeforeSave));
+    await waitFor(() => expect(screen.getByText('catalog-fresh-saved')).toBeTruthy());
+  });
 });
