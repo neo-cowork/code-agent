@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cleanupPortBeforeStandaloneStart, killPortHolder } from '../../../src/web/portCleanup';
+import { killPortHolder } from '../../../src/web/portCleanup';
+import { cleanupPortBeforeStandaloneStart } from '../../../src/web/standalonePortCleanup';
 
 const EXPECTED_ENTRY = '/repo/dist/web/webServer.cjs';
 

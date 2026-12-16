@@ -53,7 +53,7 @@ import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
 import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
 import { kickoffWebStartupServices } from './webStartupServices';
-import { cleanupPortBeforeStandaloneStart } from './portCleanup';
+import { cleanupPortBeforeStandaloneStart } from './standalonePortCleanup';
 import { setDelegationEnqueueSignal } from '../host/services/delegation/delegationEnqueueSignal';
 
 const logger = createLogger('WebServer');
