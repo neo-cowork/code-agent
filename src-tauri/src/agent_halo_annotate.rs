@@ -6,8 +6,8 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{
-    webview::PageLoadEvent, AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    webview::PageLoadEvent, AppHandle, LogicalPosition, LogicalSize, Manager, Position, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 const ANNOTATION_LABEL: &str = "screen-annotation";
@@ -40,8 +40,7 @@ pub(crate) struct PlacedAxRect {
     pub local_y: f64,
     pub local_w: f64,
     pub local_h: f64,
-    pub origin_x: i32,
-    pub origin_y: i32,
+    pub window_origin: Position,
     pub logical_width: f64,
     pub logical_height: f64,
 }
@@ -85,15 +84,21 @@ pub(crate) fn annotation_expired(elapsed_ms: u64, duration_ms: u64) -> bool {
     elapsed_ms >= duration_ms
 }
 
+fn logical_origin(display: &DisplayLayout) -> LogicalPosition<f64> {
+    LogicalPosition::new(
+        display.origin_x as f64 / display.scale,
+        display.origin_y as f64 / display.scale,
+    )
+}
+
 fn display_contains(display: &DisplayLayout, x: f64, y: f64) -> bool {
     if !display.scale.is_finite() || display.scale <= 0.0 {
         return false;
     }
-    let origin_x = display.origin_x as f64 / display.scale;
-    let origin_y = display.origin_y as f64 / display.scale;
+    let origin = logical_origin(display);
     let width = display.width as f64 / display.scale;
     let height = display.height as f64 / display.scale;
-    x >= origin_x && x < origin_x + width && y >= origin_y && y < origin_y + height
+    x >= origin.x && x < origin.x + width && y >= origin.y && y < origin.y + height
 }
 
 /// AX frames are already global logical points. Do not divide them by the primary scale.
@@ -107,14 +112,15 @@ pub(crate) fn place_ax_rect(displays: &[DisplayLayout], rect: AxRect) -> Option<
     let center_x = rect.x + rect.width / 2.0;
     let center_y = rect.y + rect.height / 2.0;
     let display = displays.iter().find(|display| display_contains(display, center_x, center_y))?;
+    // A physical position would be converted using the window's previous monitor scale.
+    let origin = logical_origin(display);
     Some(PlacedAxRect {
         display_id: display.id,
-        local_x: rect.x - display.origin_x as f64 / display.scale,
-        local_y: rect.y - display.origin_y as f64 / display.scale,
+        local_x: rect.x - origin.x,
+        local_y: rect.y - origin.y,
         local_w: rect.width,
         local_h: rect.height,
-        origin_x: display.origin_x,
-        origin_y: display.origin_y,
+        window_origin: Position::Logical(origin),
         logical_width: display.width as f64 / display.scale,
         logical_height: display.height as f64 / display.scale,
     })
@@ -299,7 +305,7 @@ fn draw_mark(window: &WebviewWindow, placed: &PlacedAxRect, caption: &str) -> Re
 }
 
 fn place_window(window: &WebviewWindow, placed: &PlacedAxRect) -> Result<(), String> {
-    window.set_position(PhysicalPosition::new(placed.origin_x, placed.origin_y))
+    window.set_position(placed.window_origin)
         .map_err(|_| "screen annotation unavailable".to_string())?;
     window.set_size(LogicalSize::new(placed.logical_width, placed.logical_height))
         .map_err(|_| "screen annotation unavailable".to_string())?;
@@ -428,8 +434,7 @@ async fn end_annotation_id(app: AppHandle, id: u64) -> Result<(), String> {
             local_y: 0.0,
             local_w: 1.0,
             local_h: 1.0,
-            origin_x: 0,
-            origin_y: 0,
+            window_origin: LogicalPosition::new(0.0, 0.0).into(),
             logical_width: 1.0,
             logical_height: 1.0,
         },
@@ -493,6 +498,21 @@ mod tests {
         assert_close(placed.local_y, 280.0);
         assert_close(placed.local_w, 40.0);
         assert_close(placed.local_h, 40.0);
+        assert_eq!(placed.window_origin, Position::Logical(LogicalPosition::new(1440.0, 0.0)));
+    }
+
+    #[test]
+    fn mixed_scale_window_origin_on_retina_secondary() {
+        let displays = [
+            display(1, 0, 0, 1920, 1080, 1.0),
+            display(2, 3840, -360, 2880, 1800, 2.0),
+        ];
+        let placed = place_ax_rect(&displays, AxRect { x: 2080.0, y: 100.0, width: 40.0, height: 40.0 })
+            .expect("secondary display");
+        assert_eq!(placed.display_id, 2);
+        assert_close(placed.local_x, 160.0);
+        assert_close(placed.local_y, 280.0);
+        assert_eq!(placed.window_origin, Position::Logical(LogicalPosition::new(1920.0, -180.0)));
     }
 
     #[test]
