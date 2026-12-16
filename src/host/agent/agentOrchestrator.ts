@@ -7,9 +7,7 @@ import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 
 import type {
   AgentEvent,
-  Message,
-  MessageAttachment,
-  MessageMetadata,
+  Message, MessageAttachment, MessageMetadata,
   PermissionRequest,
   PermissionResponse,
   ModelConfig,
@@ -1088,6 +1086,7 @@ export class AgentOrchestrator {
       effortLevel: options?.effortLevel ?? automaticEffort,
       neoTag: options?.neoTag,
       goalContract,
+      stoppedListPrefix: options?.stoppedListPrefix,
       goalRecoverySnapshot: options?.goalRecoverySnapshot,
       // 迭代数硬上限（角色主动性醒来等预算受限场景，内部文档 §6）
       maxIterations: options?.maxIterations, completionReportOnly: options?.completionReportOnly,
