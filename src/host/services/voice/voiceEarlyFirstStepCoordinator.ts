@@ -10,6 +10,7 @@ import { abortBoundedBackgroundTool } from '../../task/boundedBackgroundTool';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
 import { recordVoiceWorkEvent } from './voiceTelemetry';
 import {
+  detectEarlyFirstStepRetraction,
   extractEarlyFirstStepCandidates,
   type EarlyFirstStepRetractionKind,
 } from './voiceEarlyFirstStepJev';
@@ -508,16 +509,45 @@ function delegateMatchesEarlyRecord(
   title: string,
   prompt: string,
 ): boolean {
-  const combined = `${title} ${prompt}`;
-  const candidates = extractEarlyFirstStepCandidates(combined);
+  const candidates = [
+    ...extractEarlyFirstStepCandidates(title),
+    ...extractEarlyFirstStepCandidates(prompt),
+  ];
   if (candidates.some((candidate) => canonicalEarlyActionKey(candidate.action) === record.actionKey)) {
     return true;
   }
-  const lower = combined.toLowerCase();
+  const lower = `${title}\n${prompt}`.toLowerCase();
   if (record.action.kind === 'open_application') {
     return lower.includes(record.action.targetApp.toLowerCase());
   }
   return lower.includes(record.action.url.toLowerCase()) || lower.includes(record.label.toLowerCase());
+}
+
+function delegateTargetsSupersededRecord(
+  record: EarlyFirstStepRecord,
+  title: string,
+  prompt: string,
+): boolean {
+  if (!delegateMatchesEarlyRecord(record, title, prompt)) {
+    return false;
+  }
+  const combinedCandidates = [
+    ...extractEarlyFirstStepCandidates(title),
+    ...extractEarlyFirstStepCandidates(prompt),
+  ];
+  const hasReplacementTarget = combinedCandidates.some(
+    (candidate) => canonicalEarlyActionKey(candidate.action) !== record.actionKey,
+  );
+  if (hasReplacementTarget) {
+    return false;
+  }
+  if (
+    detectEarlyFirstStepRetraction(prompt) !== null
+    && !delegateMatchesEarlyRecord(record, title, '')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 type FinalDelegateReconciliation =
@@ -546,6 +576,12 @@ export function reconcileFinalDelegateWithEarlyStep(
     return { decision: 'blocked_retracted', speech: 'I stopped there.' };
   }
   if (record.retracted) {
+    if (delegateTargetsSupersededRecord(record, input.title, input.prompt)) {
+      return {
+        decision: 'blocked_retracted',
+        speech: `Opening ${record.label} was replaced and skipped.`,
+      };
+    }
     return { decision: 'proceed' };
   }
   if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {

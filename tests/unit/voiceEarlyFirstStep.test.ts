@@ -1229,16 +1229,59 @@ describe('Voice early first-step open (production path)', () => {
     expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
 
     // 2) "never mind, open Chrome" / "算了，打开计算器" is a REPLACE (not a full stop).
+    //    Delayed obsolete delegates for the superseded target (Notes) MUST be blocked,
+    //    while the corrected request (Chrome) and later independent turns proceed cleanly.
     harness.upstreamRespond.mockClear();
     onEvent({ type: 'speech.started', candidateId: 'utt-replace-cue' });
     onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId: 'utt-replace-cue' });
     await vi.advanceTimersByTimeAsync(80);
     await flushMicrotasks();
+    const toolCallsAfterNotesEarly = harness.toolCalls.length;
     onEvent({ type: 'user.transcript', text: 'Open Notes, never mind, open Chrome', done: false, candidateId: 'utt-replace-cue' });
     onEvent({ type: 'speech.stopped', candidateId: 'utt-replace-cue', durationMs: 500 });
     onEvent({ type: 'user.transcript', text: 'Open Notes, never mind, open Chrome', done: true, candidateId: 'utt-replace-cue' });
+    onEvent({ type: 'response.created', responseId: 'resp-replace-cue' });
     await flushMicrotasks();
     expect(harness.upstreamRespond).toHaveBeenCalled();
+
+    const obsoleteNotesDelegate = await onToolCall({
+      callId: 'call-obsolete-notes',
+      responseId: 'resp-replace-cue',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Open Notes',
+        short_name: '打开备忘',
+        lane_key: 'notes-old',
+        submission_key: 'sub-notes-old',
+        prompt: 'Open Notes',
+      }),
+      origin: 'function_call',
+    });
+    expect(obsoleteNotesDelegate).toContain('replaced');
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+
+    await onToolCall({
+      callId: 'call-corrected-chrome',
+      responseId: 'resp-replace-cue',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Open Chrome',
+        short_name: '打开浏览器',
+        lane_key: 'chrome-new',
+        submission_key: 'sub-chrome-new',
+        prompt: 'Open Notes, never mind, open Chrome',
+      }),
+      origin: 'function_call',
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(2);
+
+    // Later independent utterance can still open Notes cleanly.
+    onEvent({ type: 'speech.started', candidateId: 'utt-indep-notes' });
+    onEvent({ type: 'user.transcript', text: 'Open Notes', done: false, candidateId: 'utt-indep-notes' });
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-indep-notes', durationMs: 300 });
+    expect(harness.toolCalls.length).toBe(toolCallsAfterNotesEarly + 1);
 
     // 3) Two concurrent pending early opens -> stop cancels BOTH (even with late approvals).
     harness.permissionBehavior = 'pending';
@@ -1481,5 +1524,177 @@ describe('Voice early first-step open (production path)', () => {
       origin: 'function_call',
     });
     expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending Calendar on trailing stop ("Open Calendar, stop.") even after late approval', async () => {
+    harness.permissionBehavior = 'pending';
+    const { onEvent } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-trail-pend' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-trail-pend' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(harness.permissionRequests).toHaveLength(1);
+    const pendingResolvers = [...harness.pendingPermissionResolvers];
+    expect(pendingResolvers).toHaveLength(1);
+
+    onEvent({ type: 'user.transcript', text: 'Open Calendar, stop.', done: false, candidateId: 'utt-trail-pend' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-trail-pend', durationMs: 400 });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar, stop.', done: true, candidateId: 'utt-trail-pend' });
+    await flushMicrotasks();
+
+    // Deliver late approval -> MUST stay cancelled (zero opens).
+    for (const resolve of pendingResolvers) {
+      resolve({ approved: true, approvalSource: 'user' });
+    }
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toEqual([]);
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('leaves a completed Calendar open on trailing stop ("Open Calendar, stop.") with one acknowledgment and no further action', async () => {
+    mintAppGrantSession(SESSION_ID, { name: 'Calendar' }, EPOCH);
+    const { onEvent, onToolCall } = await startCall();
+
+    onEvent({ type: 'speech.started', candidateId: 'utt-trail-done' });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar', done: false, candidateId: 'utt-trail-done' });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(80);
+    await flushMicrotasks();
+    expect(harness.toolCalls).toHaveLength(1);
+
+    onEvent({ type: 'user.transcript', text: 'Open Calendar, stop.', done: false, candidateId: 'utt-trail-done' });
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-trail-done', durationMs: 500 });
+    onEvent({ type: 'user.transcript', text: 'Open Calendar, stop.', done: true, candidateId: 'utt-trail-done' });
+    onEvent({ type: 'response.created', responseId: 'resp-trail-done' });
+    await flushMicrotasks();
+
+    const stopAcks = harness.upstreamInjectItem.mock.calls.filter(
+      ([text]) => String(text).includes('I stopped there.'),
+    );
+    expect(stopAcks).toHaveLength(1);
+    expect(harness.toolCalls).toHaveLength(1);
+    expect(harness.upstreamRespond).not.toHaveBeenCalled();
+
+    const blockedAfterStop = await onToolCall({
+      callId: 'call-trail-done',
+      responseId: 'resp-trail-done',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Calendar follow-on',
+        short_name: '日历后续',
+        lane_key: 'cal-stop',
+        submission_key: 'sub-cal-stop',
+        prompt: 'Open Calendar and schedule a meeting',
+      }),
+      origin: 'function_call',
+    });
+    expect(blockedAfterStop).toBe('I stopped there.');
+    expect(harness.startBackgroundTask).not.toHaveBeenCalled();
+
+    // Non-retraction phrases containing "stop"/"cancel" must NOT false-trigger retraction.
+    expect(detectEarlyFirstStepRetraction('Open Calendar to cancel my meeting')).toBeNull();
+    expect(detectEarlyFirstStepRetraction('Open Calendar, stop the timer.')).toBeNull();
+    expect(detectEarlyFirstStepRetraction('Open Bus Stop')).toBeNull();
+    expect(detectEarlyFirstStepRetraction('Open Calendar, stop, open Notes')).toBe('replace');
+  });
+
+  it('uses originating utterance speech-stop timestamp for ordinary delegate arriving after another turn stops', async () => {
+    const { onEvent, onToolCall } = await startCall();
+
+    // Utterance A finishes at aStop.
+    onEvent({ type: 'speech.started', candidateId: 'utt-ord-A' });
+    vi.advanceTimersByTime(250);
+    const aStop = Date.now();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-ord-A', durationMs: 250 });
+    onEvent({ type: 'user.transcript', text: 'Summarize my Q4 budget', done: true, candidateId: 'utt-ord-A', itemId: 'turn-ord-A' });
+    onEvent({ type: 'response.created', responseId: 'resp-ord-A' });
+    await flushMicrotasks();
+
+    // Utterance B starts and finishes at a later distinct timestamp bStop.
+    vi.advanceTimersByTime(600);
+    onEvent({ type: 'speech.started', candidateId: 'utt-ord-B' });
+    vi.advanceTimersByTime(200);
+    const bStop = Date.now();
+    expect(bStop - aStop).toBe(800);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-ord-B', durationMs: 200 });
+    onEvent({ type: 'user.transcript', text: 'What is two plus two?', done: true, candidateId: 'utt-ord-B', itemId: 'turn-ord-B' });
+    onEvent({ type: 'response.created', responseId: 'resp-ord-B' });
+    await flushMicrotasks();
+
+    // Now A's ordinary delegate arrives via onToolCall bound to resp-ord-A (utterance A) AFTER B stopped!
+    vi.advanceTimersByTime(50);
+    const dispatchTimeA = Date.now();
+    await onToolCall({
+      callId: 'call-ord-A',
+      responseId: 'resp-ord-A',
+      name: 'delegate_task',
+      arguments: JSON.stringify({
+        title: 'Summarize Q4',
+        short_name: '总结预算',
+        lane_key: 'budget-a',
+        submission_key: 'sub-budget-a',
+        prompt: 'Summarize my Q4 budget',
+      }),
+      origin: 'function_call',
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(1);
+    const [[workIdA]] = harness.startBackgroundTask.mock.calls;
+
+    vi.advanceTimersByTime(30);
+    emitAgent(SESSION_ID, { type: 'tool_call_start', data: { id: 'ord-obs-1', name: 'mcp__cua-driver__screenshot', arguments: {} } }, workIdA);
+    vi.advanceTimersByTime(40);
+    emitAgent(SESSION_ID, { type: 'tool_call_end', data: { toolCallId: 'ord-obs-1', success: true, output: 'ok' } }, workIdA);
+    vi.advanceTimersByTime(25);
+    const actionStartA = Date.now();
+    emitAgent(SESSION_ID, { type: 'tool_call_start', data: { id: 'ord-act-1', name: 'mcp__cua-driver__click', arguments: {} } }, workIdA);
+    vi.advanceTimersByTime(15);
+    emitAgent(SESSION_ID, { type: 'tool_call_end', data: { toolCallId: 'ord-act-1', success: true, output: 'ok' } }, workIdA);
+
+    const spansA = firstActionSpans().filter((s) => s.attributes['voice_work.work_item_id'] === workIdA);
+    expect(spansA).toHaveLength(1);
+    expect(spansA[0].attributes).toMatchObject({
+      'voice_work.speech_stopped_at': aStop,
+      'voice_work.speech_to_dispatch_ms': dispatchTimeA - aStop,
+      'voice_work.speech_to_first_action_ms': actionStartA - aStop,
+      'voice_work.observe_ms': 40,
+      'voice_work.think_ms': (actionStartA - aStop) - 40,
+      'voice_work.act_ms': 15,
+      'voice_work.first_action': 'click',
+    });
+    expect(spansA[0].attributes['voice_work.speech_stopped_at']).not.toBe(bStop);
+
+    // An ordinary delegate bound to utterance C (which has NOT stopped yet) must NOT borrow bStop.
+    onEvent({ type: 'speech.started', candidateId: 'utt-ord-C' });
+    vi.advanceTimersByTime(40);
+    await dispatchVoiceIntent({
+      kind: 'delegate_task',
+      title: 'Check report',
+      prompt: 'Check the latest report',
+      laneKey: 'report-c',
+      utteranceId: 'utt-ord-C',
+    });
+    expect(harness.startBackgroundTask).toHaveBeenCalledTimes(2);
+    const workIdC = harness.startBackgroundTask.mock.calls[1][0];
+    vi.advanceTimersByTime(20);
+    const actionStartC = Date.now();
+    emitAgent(SESSION_ID, { type: 'tool_call_start', data: { id: 'ord-act-c', name: 'mcp__cua-driver__click', arguments: {} } }, workIdC);
+    vi.advanceTimersByTime(10);
+    emitAgent(SESSION_ID, { type: 'tool_call_end', data: { toolCallId: 'ord-act-c', success: true, output: 'ok' } }, workIdC);
+    expect(firstActionSpans().filter((s) => s.attributes['voice_work.work_item_id'] === workIdC)).toHaveLength(0);
+
+    vi.advanceTimersByTime(120);
+    const cStop = Date.now();
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-ord-C', durationMs: 190 });
+    const spansC = firstActionSpans().filter((s) => s.attributes['voice_work.work_item_id'] === workIdC);
+    expect(spansC).toHaveLength(1);
+    expect(spansC[0].attributes['voice_work.speech_stopped_at']).toBe(cStop);
+    expect(spansC[0].attributes['voice_work.speech_to_first_action_ms']).toBe(actionStartC - cStop);
+    expect(Number(spansC[0].attributes['voice_work.speech_to_first_action_ms'])).toBeLessThan(0);
+
+    if (process.env.VOICE_EARLY_TRACE === '1') {
+      process.stdout.write(`TRACE_ORDINARY_ORIGIN=${JSON.stringify({ workIdA, aStop, bStop, telemetryA: spansA[0].attributes, workIdC, cStop, telemetryC: spansC[0].attributes })}\n`);
+    }
   });
 });

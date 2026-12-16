@@ -78,7 +78,8 @@ const VAGUE_CANDIDATE_TOKENS = new Set([
 const RETRACTION_STOP_PATTERNS: readonly RegExp[] = [
   /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|hold\s+on[\s,]+stop)\b/i,
   /\b(?:don['’]?t|do\s+not)\s+open\b(?!\s*(?:anything\s+else|something\s+else|others?|the\s+others?))/i,
-  /^\s*(?:actually[\s,]+)?(?:stop|cancel|abort)\s*[.!?]*\s*$/i,
+  /(?:^|[,.;:!?\u2014\u2013\u2026\uff0c\u3002\uff01\uff1f\uff1b\uff1a]\s*)(?:(?:actually|wait|hold\s+on|no|please)[\s,]+)*(?:stop|cancel|abort)(?:\s+(?:it|that|this|now|please))?\s*[.!?\u3002\uff01\uff1f]*\s*$/i,
+  /(?:^|[\uff0c,\u3002.!?\uff01\uff1f;\uff1b\uff1a\u2026]\s*)(?:\u5148)?(?:\u505c\u4e0b|\u505c\u6b62|\u505c\u4e00\u4e0b|\u505c|\u53d6\u6d88)(?:\u5427|\u5440|\u4e86)?\s*[.!?\u3002\uff01\uff1f]*\s*$/,
   /(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])\u7b97\u4e86(?=$|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b]|\u5427|\u505c|\u522b|\u4e0d|\u6539|\u6362)/,
   /(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u5148\u505c\u4e0b|\u522b\u5f00\u4e86|\u53d6\u6d88\u6253\u5f00)/,
   /(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u522b\u6253\u5f00|\u4e0d\u8981\u6253\u5f00|\u4e0d\u7528\u6253\u5f00)(?!\s*(?:\u522b\u7684|\u5176\u4ed6|\u5176\u5b83))/,
@@ -90,7 +91,7 @@ const REPLACEMENT_PATTERNS: readonly RegExp[] = [
 ];
 
 const RETRACTION_CUE_GLOBAL =
-  /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|hold\s+on[\s,]+stop|instead|rather|no[\s,]+(?=open|launch|go\s+to)|actually[\s,]+(?=open|launch|go\s+to))\b|\b(?:don['’]?t|do\s+not)\s+open\b(?!\s*(?:anything\s+else|something\s+else|others?|the\s+others?))|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])\u7b97\u4e86(?=$|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b]|\u5427|\u505c|\u522b|\u4e0d|\u6539|\u6362)|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u5148\u505c\u4e0b|\u522b\u5f00\u4e86|\u53d6\u6d88\u6253\u5f00|\u6539\u6253\u5f00|\u6362\u6210\u6253\u5f00|\u6539\u6210\u6253\u5f00)|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u522b\u6253\u5f00|\u4e0d\u8981\u6253\u5f00|\u4e0d\u7528\u6253\u5f00)(?!\s*(?:\u522b\u7684|\u5176\u4ed6|\u5176\u5b83))/gi;
+  /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|hold\s+on[\s,]+stop|instead|rather|no[\s,]+(?=open|launch|go\s+to)|actually[\s,]+(?=open|launch|go\s+to))\b|\b(?:don['’]?t|do\s+not)\s+open\b(?!\s*(?:anything\s+else|something\s+else|others?|the\s+others?))|(?:^|[,.;:!?\u2014\u2013\u2026\uff0c\u3002\uff01\uff1f\uff1b\uff1a]\s*)(?:(?:actually|wait|hold\s+on|no|please)[\s,]+)*(?:stop|cancel|abort)(?:\s+(?:it|that|this|now|please))?(?=$|[,.;:!?\u2014\u2013\u2026\uff0c\u3002\uff01\uff1f\uff1b\uff1a])|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])\u7b97\u4e86(?=$|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b]|\u5427|\u505c|\u522b|\u4e0d|\u6539|\u6362)|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u5148\u505c\u4e0b|\u522b\u5f00\u4e86|\u53d6\u6d88\u6253\u5f00|\u6539\u6253\u5f00|\u6362\u6210\u6253\u5f00|\u6539\u6210\u6253\u5f00)|(?:^|[\s\uff0c,\u3002.!?\uff01\uff1f;\uff1b])(?:\u522b\u6253\u5f00|\u4e0d\u8981\u6253\u5f00|\u4e0d\u7528\u6253\u5f00)(?!\s*(?:\u522b\u7684|\u5176\u4ed6|\u5176\u5b83))/gi;
 
 function stripTrailingPunctuation(value: string): string {
   return value.replace(/[.,!?;:)\]]+$/, '').trim();

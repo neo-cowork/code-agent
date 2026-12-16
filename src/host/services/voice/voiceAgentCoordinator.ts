@@ -922,8 +922,10 @@ async function startRun(
     return { outcome: 'reused', workItemId: admission.slot.workItemId };
   }
 
-  if (request.speechStoppedAt !== undefined) {
-    state.firstStepClocks.set(workItemId, new VoiceFirstStepClock(request.speechStoppedAt));
+  const speechStoppedAt = request.speechStoppedAt
+    ?? (request.utteranceId ? state.earlyFirstStep.speechStoppedAtByUtterance.get(request.utteranceId) : undefined);
+  if (speechStoppedAt !== undefined || request.utteranceId !== undefined) {
+    state.firstStepClocks.set(workItemId, new VoiceFirstStepClock(speechStoppedAt, request.utteranceId ? { utteranceId: request.utteranceId } : undefined));
   }
   state.runRequests.set(workItemId, request);
   upsert(state, {
@@ -952,7 +954,10 @@ async function delegateTask(state: LedgerState, title: string, prompt: string, s
   const request = normalizeSpawnRequest({ title, prompt, shortName, laneKey, submissionKey, origin });
   if (reconciled.decision === 'allow_with_context') request.earlyStepContext = reconciled.systemNote;
   // Replacement and overflow may defer admission until after another utterance.
-  request.speechStoppedAt = state.speechStoppedAt;
+  request.utteranceId = utteranceId;
+  request.speechStoppedAt = utteranceId
+    ? state.earlyFirstStep.speechStoppedAtByUtterance.get(utteranceId)
+    : state.speechStoppedAt;
   const running = [...state.items.values()].filter((item) => item.status === 'running');
   const laneActive = running.find((item) => (
     item.laneKey === request.laneKey && item.status === 'running'
