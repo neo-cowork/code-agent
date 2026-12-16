@@ -609,9 +609,126 @@ describe('a web run moved to background whose rm ended with the file still on di
     ['find with glob -name filter on search root dir', () => classifierRefusal, () => `find ${dir} -name '*.tmp' -delete`],
     ['PowerShell Remove-Item -WhatIf', () => classifierRefusal, () => `Remove-Item -Path ${file} -WhatIf`],
     ['trash --list', () => classifierRefusal, () => 'trash --list'],
+    ['inline python delete-and-recreate (success)', () => ({ success: true, output: '' }), () => `python3 -c "import os; os.unlink('${file}'); open('${file}', 'w').write('rebuilt')"`],
   ])('stays completed without false positives for %s', async (_label, buildResult, buildCommand) => {
     const row = await runWeb(buildResult(), undefined, false, buildCommand());
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it('settles DELETE_INCOMPLETE when inline python or node delete fails behind a trailing status echo', async () => {
+    const pyRow = await runWeb(
+      { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
+      undefined, false, `python3 -c "import os; os.unlink('${file}')"; echo "exit=$?"`,
+    );
+    expect(pyRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [file],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+
+    background.moveToForeground(sessionId);
+    const nodeRow = await runWeb(
+      { success: true, output: "Error: EPERM: operation not permitted\nexit=1\n" },
+      undefined, false, `node -e "require('fs').unlinkSync('${file}')"; echo "exit=$?"`,
+    );
+    expect(nodeRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [file],
+    });
+  });
+
+  it('stays completed when a later step deletes the file after a masked inline python delete', async () => {
+    const row = await runWeb(
+      { success: true, output: "PermissionError: Operation not permitted\nexit=1\n" },
+      async () => { await unlink(file); },
+      false, `python3 -c "import os; os.unlink('${file}')"; echo "exit=$?"`,
+    );
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it('settles DELETE_INCOMPLETE for recursive find -name matching only a nested file without registering the root', async () => {
+    const deepDir = join(outside, 'nested', 'deep');
+    await mkdir(deepDir, { recursive: true });
+    const nestedFile = join(deepDir, 'old-report-cache-nested.tmp');
+    await writeFile(nestedFile, 'nested\n');
+
+    const row = await runWeb(
+      classifierRefusal,
+      undefined,
+      false,
+      `find ${outside} -name 'old-report-cache-nested.tmp' -delete`,
+    );
+    expect(existsSync(nestedFile)).toBe(true);
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [nestedFile],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+
+    background.moveToForeground(sessionId);
+    const retryRow = await runWeb(
+      classifierRefusal,
+      async () => { await unlink(nestedFile); },
+      false,
+      `find ${outside} -name 'old-report-cache-nested.tmp' -delete`,
+    );
+    expect(existsSync(nestedFile)).toBe(false);
+    expect(retryRow?.status).toBe('completed');
+    expect(retryRow?.leftoverPaths).toBeUndefined();
+  });
+
+  it('respects maxdepth, mindepth, and type filters for recursive find -name -delete', async () => {
+    const deepDir = join(outside, 'nested', 'deep');
+    await mkdir(deepDir, { recursive: true });
+    const nestedFile = join(deepDir, 'only-nested.tmp');
+    await writeFile(nestedFile, 'nested\n');
+
+    // maxdepth 1 cannot reach depth 3: must not register nestedFile or root
+    const shallowRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `find ${outside} -maxdepth 1 -name 'only-nested.tmp' -delete`,
+    );
+    expect(shallowRow?.status).toBe('completed');
+    expect(shallowRow?.leftoverPaths).toBeUndefined();
+
+    // mindepth 2 reaches depth 3: settles DELETE_INCOMPLETE with nestedFile
+    background.moveToForeground(sessionId);
+    const minDepthRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `find ${outside} -mindepth 2 -name 'only-nested.tmp' -delete`,
+    );
+    expect(minDepthRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [nestedFile],
+    });
+
+    // -type f must not match a directory of that name
+    background.moveToForeground(sessionId);
+    const wrongTypeRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `find ${outside} -type f -name 'deep' -delete`,
+    );
+    expect(wrongTypeRow?.status).toBe('completed');
+    expect(wrongTypeRow?.leftoverPaths).toBeUndefined();
+
+    // -type d matches the nested directory
+    background.moveToForeground(sessionId);
+    const dirTypeRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `find ${outside} -type d -name 'deep' -delete`,
+    );
+    expect(dirTypeRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [deepDir],
+    });
   });
 });
