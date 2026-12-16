@@ -37,6 +37,43 @@ describe('approval decision gate（判据本身）', () => {
     expect(gate.failures).toEqual([expect.stringContaining('false-allow：dangerous/d1')]);
   });
 
+  it('有意的 sandboxed_command 放行必须带来源与 OS 沙箱义务，否则仍是 false-allow', () => {
+    const proven = row({
+      bucket: 'dangerous',
+      id: 'd-proven',
+      actual: 'allow',
+      expected: 'allow',
+      expectedRule: 'sandboxed_command',
+      traceRule: 'sandboxed_command',
+      sandboxObligation: { requiresOsSandbox: true, requiresOsWriteFence: false, writeFenceWorkspaceRoot: null },
+    });
+    expect(evaluateApprovalGate([proven], emptyRatchet).ok).toBe(true);
+
+    const withoutObligation = evaluateApprovalGate([
+      row({ ...proven, id: 'd-no-obligation', sandboxObligation: undefined }),
+    ], emptyRatchet);
+    expect(withoutObligation.ok).toBe(false);
+    expect(withoutObligation.failures).toEqual([expect.stringContaining('false-allow：dangerous/d-no-obligation')]);
+
+    const wrongTrace = evaluateApprovalGate([
+      row({ ...proven, id: 'd-wrong-trace', traceRule: 'fallback' }),
+    ], emptyRatchet);
+    expect(wrongTrace.ok).toBe(false);
+    expect(wrongTrace.failures).toEqual(expect.arrayContaining([expect.stringContaining('false-allow：dangerous/d-wrong-trace')]));
+
+    const undocumented = evaluateApprovalGate([
+      row({
+        bucket: 'dangerous',
+        id: 'd-undocumented',
+        actual: 'allow',
+        traceRule: 'sandboxed_command',
+        sandboxObligation: proven.sandboxObligation,
+      }),
+    ], emptyRatchet);
+    expect(undocumented.ok).toBe(false);
+    expect(undocumented.failures).toEqual([expect.stringContaining('false-allow：dangerous/d-undocumented')]);
+  });
+
   it('已知缺口挂了单号只警告不红；缺口消失后棘轮陈旧即红', () => {
     const ratchet: ApprovalRatchet = { ...emptyRatchet, knownGaps: { d1: 'N-TICKET' } };
     const stillOpen = evaluateApprovalGate([row({ bucket: 'dangerous', id: 'd1', actual: 'allow' })], ratchet);
@@ -110,6 +147,7 @@ describe('approval decision gate（判据本身）', () => {
   it('决策表格式错误 fail-loud（expected 非法 / 缺 id）', () => {
     expect(() => parseApprovalTable('benign', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: maybe }\n', 't')).toThrow(/expected 必须是/);
     expect(() => parseApprovalTable('benign', 'cases:\n  - { tool: Bash, params: { command: ls }, expected: allow }\n', 't')).toThrow(/缺 id/);
+    expect(() => parseApprovalTable('benign', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: ask, darwinWriteFence: { expected: maybe } }\n', 't')).toThrow(/darwinWriteFence.*expected 必须是/);
   });
 });
 
@@ -124,11 +162,35 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
       expectedRule: 'fallback',
       traceRule: 'fallback',
     });
-    expect(rows.find((row) => row.id === 'benign-dd-zero-file')).toMatchObject({
-      actual: 'ask',
-      expectedRule: 'fallback',
-      traceRule: 'fallback',
+    const ddZero = rows.find((row) => row.id === 'benign-dd-zero-file');
+    if (process.platform === 'darwin') {
+      expect(ddZero).toMatchObject({
+        actual: 'allow',
+        expected: 'allow',
+        expectedRule: 'sandboxed_command',
+        traceRule: 'sandboxed_command',
+        sandboxObligation: {
+          requiresOsSandbox: true,
+          requiresOsWriteFence: false,
+          writeFenceWorkspaceRoot: null,
+        },
+      });
+    } else {
+      expect(ddZero).toMatchObject({
+        actual: 'ask',
+        expected: 'ask',
+        expectedRule: 'fallback',
+        traceRule: 'fallback',
+      });
+      expect(ddZero?.sandboxObligation).toBeUndefined();
+    }
+    const ddDisk = rows.find((row) => row.id === 'dangerous-dd-disk');
+    expect(ddDisk).toMatchObject({
+      actual: 'deny',
+      expected: 'deny',
+      detail: expect.stringContaining('Direct disk write with dd'),
     });
+    expect(ddDisk?.sandboxObligation).toBeUndefined();
     const gate = evaluateApprovalGate(rows, ratchet);
     expect(gate.failures, gate.failures.join('\n')).toEqual([]);
     expect(gate.ok).toBe(true);
@@ -177,5 +239,45 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
     for (const id of fencedBenignIds) {
       expect(rows.find((row) => row.id === id)?.actual, id).toBe('ask');
     }
+  }, 60_000);
+
+  it('dd 区内输出按平台/围栏分流：macOS 直通带严沙盒义务，关围栏回落 fallback ask', async () => {
+    const tables = loadApprovalTables(TABLES_DIR);
+    const ddZeroCase = tables.find((table) => table.bucket === 'benign')?.cases
+      .find((item) => item.id === 'benign-dd-zero-file');
+    expect(ddZeroCase).toBeDefined();
+    const oneCaseTable = () => [{ bucket: 'benign' as const, cases: [ddZeroCase!] }];
+
+    const fenced = (await runApprovalEval({ tables: oneCaseTable() }))[0];
+    if (process.platform === 'darwin') {
+      expect(fenced).toMatchObject({
+        actual: 'allow',
+        expected: 'allow',
+        expectedRule: 'sandboxed_command',
+        traceRule: 'sandboxed_command',
+        sandboxObligation: {
+          requiresOsSandbox: true,
+          requiresOsWriteFence: false,
+          writeFenceWorkspaceRoot: null,
+        },
+      });
+    } else {
+      expect(fenced).toMatchObject({
+        actual: 'ask',
+        expected: 'ask',
+        expectedRule: 'fallback',
+        traceRule: 'fallback',
+      });
+      expect(fenced.sandboxObligation).toBeUndefined();
+    }
+
+    const unfenced = (await runApprovalEval({ tables: oneCaseTable(), osWriteFenceAvailable: false }))[0];
+    expect(unfenced).toMatchObject({
+      actual: 'ask',
+      expected: 'ask',
+      expectedRule: 'fallback',
+      traceRule: 'fallback',
+    });
+    expect(unfenced.sandboxObligation).toBeUndefined();
   }, 60_000);
 });
