@@ -3710,3 +3710,88 @@ drwxr-xr-x  17 501  20     544 Dec 15 11:04 ..
   "查看技术详情"
 ]
 ```
+## 反向变异
+
+将 `src/renderer/components/features/cron/AutomationReviewInbox.tsx` 的逐事项分档入组（`record.config?.pendingReview?.digest?.triage?.items`）临时回退为按整轮 `recordUrgency(record)` 单行入组，运行回归用例：
+
+Command: `npx vitest run tests/renderer/components/AutomationReviewInbox.test.tsx -t "groups individual items from one run without repeating its mixed summary"`
+
+Raw failing output (fix temporarily reverted):
+
+```text
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/renderer/components/AutomationReviewInbox.test.tsx > AutomationReviewInbox > groups individual items from one run without repeating its mixed summary
+AssertionError: expected [ <div …(1)>…(2)</div> ] to have a length of 2 but got 1
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ tests/renderer/components/AutomationReviewInbox.test.tsx:1035:22
+    1033|     render(<AutomationReviewInbox />);
+    1034|     const sections = await screen.findAllByTestId(/^automation-urgency…
+    1035|     expect(sections).toHaveLength(2);
+       |                      ^
+    1036|     expect(sections[0].textContent).toContain('签合同');
+    1037|     expect(sections[0].textContent).not.toContain('午餐');
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 86 skipped (87)
+   Start at  17:02:46
+   Duration  1.62s (transform 41%, import 28%, environment 27%, tests 2%)
+```
+
+手工恢复 `AutomationReviewInbox.tsx`（`git diff --exit-code` 退出码 0），复跑同一回归用例：
+
+```text
+✓ tests/renderer/components/AutomationReviewInbox.test.tsx (87 tests | 86 skipped) 39ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 86 skipped (87)
+   Start at  17:03:00
+   Duration  2.19s (transform 49%, import 32%, environment 16%, tests 2%, setup 1%)
+```
+
+## 真实运行
+
+- Provider / Model: `xiaomi` / `neohorse-1.5-flash-preview`（`~/.ship/grab/realrun-dev-model` 狗粮路由）
+- Server & run commands:
+  - `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt ~/work/wt/N-CRON-MORNING-TRIAGE-REALRUN --out ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo`
+  - `npx esbuild ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/fixtureSync.ts --bundle --platform=node --format=cjs --target=node24 --external:{better-sqlite3,keytar,playwright,playwright-core,chromium-bidi,sharp,node-pty,@ui-tars/sdk,onnxruntime-node} --alias:electron=./src/web/electronMock.ts --alias:pdfkit=pdfkit/js/pdfkit.standalone.js --outfile=~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo/webServer.source.cjs --log-level=warning`
+  - `node ~/work/fleet-console/mini/bin/neo-realrun.mjs restart --out ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo`
+  - `node ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo/ui.cjs`（Playwright 无头驱动聊天创建、保存紧急判据、手动触发静默控制轮与混合邮件轮，并调用 `node ~/work/fleet-console/mini/bin/neo-realrun.mjs dump --out ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo` 与 `GET /api/dev/notifications`）
+  - `node ~/work/fleet-console/mini/bin/neo-realrun.mjs stop --out ~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/redo`
+
+Raw server model & connector output (`server-5.log`):
+
+```text
+[morning-triage-fixture] registered mail connector
+2026-12-15T19:55:51.807Z INFO [ModelConfigResolver] [模型选择] 用户配置: provider=xiaomi, model=neohorse-1.5-flash-preview, hasApiKey=true
+2026-12-15T19:56:29.624Z INFO [ModelConfigResolver] [模型选择] 用户配置: provider=xiaomi, model=neohorse-1.5-flash-preview, hasApiKey=true
+2026-12-15T19:56:33.996Z DEBUG [AgentLoop] [AgentLoop] Effective model: neohorse-1.5-flash-preview
+  resolvedProvider: 'xiaomi',
+  resolvedModel: 'neohorse-1.5-flash-preview',
+2026-12-15T19:56:39.846Z DEBUG [AgentLoop] [AgentLoop] Effective model: neohorse-1.5-flash-preview
+  resolvedProvider: 'xiaomi',
+```
+
+Raw Run A quiet-control notification output (`GET /api/dev/notifications`, `session_1797362548246_a3f7aa3e`):
+
+```text
+{"ok":true,"notifications":[]}
+```
+
+Raw Run B mixed-triage execution & notification output (`POST /api/domain/cron/triggerJob` + `GET /api/dev/notifications`, `session_1797364589558_7f2e1384`):
+
+```text
+{"success":true,"data":{"id":"46576c52-ed5e-4623-bc89-285624a0e1aa","jobId":"39e5897e-fc5d-444a-bc0f-c8a116a0d8c1","runsOn":"local","status":"completed","scheduledAt":1797364589532,"startedAt":1797364589532,"retryAttempt":0,"sessionId":"session_1797364589558_7f2e1384","result":{"agentType":"default","prompt":"请用中文分诊昨夜未读邮件、即时消息和日历。Fixture Mail 的 INBOX 有待核对的邮件编号 101 和 102。一次并行列出该收件箱并分别读取这两封邮件的正文，仅根据实际返回内容列出今日必办、可以稍后、仅供参考（含收件箱概况），每项一行。今天必须本人处理的才通知，其他放自动化的待过目列表。微信/IM、日历未连接，各写一行未读取：来源。不操作其他应用。","sessionId":"session_1797364589558_7f2e1384","digest":{"summary":"urgency: must_today\n今日必办：签署客户合同并回复客户（邮件 #102），原定今天上午 11:00 前完成，现已过期，需本人立即处理。\n可以稍后：回复同事的下周午餐邀约（邮件 #101），无今日期限。\n仅供参考：邮箱收件箱共 2 封未读，全部已核对，无其他新邮件。\n未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）\n未读取：日历（未连接，可在设置里连接日历后自动纳入分诊）","artifacts":[]},"urgency":"must_today","sourceChatContextReadOnly":true,"flatFee":true},"flatFee":true,"completedAt":1797364608234,"duration":18702}}
+{"ok":true,"notifications":[{"id":"notification_1797364608240_ne6wch","type":"task_complete","sessionId":"session_1797364589558_7f2e1384","title":"任务完成 - [定时] 晨间分诊","body":"定时任务已完成 耗时: 19 秒","createdAt":1797364608242,"delivery":"dry_run"}]}
+```
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
