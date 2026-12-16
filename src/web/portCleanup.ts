@@ -25,19 +25,6 @@ type EntryScan =
 const COMMAND_UNAVAILABLE = '<command unavailable>';
 const COMMAND_LOG_LIMIT = 180;
 
-// Node options that consume the following argv item. Unknown options fail closed:
-// their following value is treated as the script entry, which cannot match Neo's.
-const NODE_OPTIONS_WITH_SEPARATE_VALUE = new Set([
-  '-r',
-  '--require',
-  '--import',
-  '--experimental-loader',
-  '--loader',
-  '--env-file',
-  '--env-file-if-exists',
-  '--watch-path',
-]);
-
 const defaultExec = (file: string, args: string[]): string => (
   execFileSync(file, args, { encoding: 'utf-8' })
 );
@@ -106,31 +93,18 @@ function isNodeExecutable(token: string): boolean {
   return basename === 'node' || basename === 'node.exe' || basename === 'nodejs' || basename === 'nodejs.exe';
 }
 
-function isEvalOrPrintOption(token: string): boolean {
-  return token === '-e' || token === '--eval' || token.startsWith('--eval=')
-    || token === '-p' || token === '--print' || token.startsWith('--print=')
-    || /^-e(?!\d)/.test(token) || /^-p(?!\d)/.test(token);
-}
-
 function scanNodeEntry(command: string): EntryScan {
   const tokens = lexCommand(command);
   if (tokens.length === 0 || !isNodeExecutable(tokens[0].text)) return { kind: 'not-node' };
 
+  // Any option other than the explicit `--` delimiter fails closed. Node has
+  // options whose values are separate argv items; scanning past an unrecognized
+  // one could mistake that value for the script entry.
   let index = 1;
-  while (index < tokens.length) {
-    const token = tokens[index].text;
-    if (token === '--') {
-      index += 1;
-      break;
-    }
-    if (!token.startsWith('-')) break;
-    if (token === '-') return { kind: 'no-entry' };
-    if (isEvalOrPrintOption(token)) return { kind: 'no-entry' };
-    if (NODE_OPTIONS_WITH_SEPARATE_VALUE.has(token)) {
-      index += 2;
-    } else {
-      index += 1;
-    }
+  if (tokens[index]?.text === '--') {
+    index += 1;
+  } else if (tokens[index]?.text.startsWith('-')) {
+    return { kind: 'no-entry' };
   }
 
   if (index >= tokens.length || tokens[index].text === '-') return { kind: 'no-entry' };

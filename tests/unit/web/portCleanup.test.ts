@@ -141,6 +141,29 @@ describe('killPortHolder', () => {
     expect(events.find((event) => event.includes('PID 101'))).toContain('no Node script entry argument');
   });
 
+  it('does not scan through an unrecognized Node option and treat its value as the entry', async () => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n',
+      commands: {
+        101: `node --cpu-prof --cpu-prof-dir ${EXPECTED_ENTRY} server.js`,
+        202: `node ${EXPECTED_ENTRY}`,
+      },
+    }));
+    const log = vi.fn((message: string) => events.push(`log:${message}`));
+
+    await killPortHolder(28_080, {
+      expectedEntry: EXPECTED_ENTRY,
+      exec,
+      log,
+      wait: async () => {},
+    });
+
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 202']);
+    expect(exec).not.toHaveBeenCalledWith('kill', expect.arrayContaining(['101']));
+    expect(events.find((event) => event.includes('PID 101'))).toContain('no Node script entry argument');
+  });
+
   it('accepts a relative launch only when the listener cwd corroborates the expected entry', async () => {
     const events: string[] = [];
     const exec = vi.fn(execEvents(events, {
