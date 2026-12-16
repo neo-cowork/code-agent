@@ -121,7 +121,7 @@ export class FakeHost implements JevBrowserHost {
   }
   async clickTargetRef(
     ref: BrowserTargetRef,
-    _onNavigation?: Parameters<JevBrowserHost['clickTargetRef']>[1],
+    _onCommit?: Parameters<JevBrowserHost['clickTargetRef']>[1],
   ): Promise<void | 'navigated'> {
     this.clicks.push(ref.refId);
     if (ref.refId === 'captcha' || /captcha|not a robot/i.test(ref.name || '')) {
@@ -130,7 +130,7 @@ export class FakeHost implements JevBrowserHost {
   }
   async typeTargetRef(ref: BrowserTargetRef, text: string) { this.types.push({ id: ref.refId, text }); }
   async scroll(direction: 'up' | 'down') { this.scrolls.push(direction); }
-  async pressEnter() {}
+  async pressEnter(_onCommit?: Parameters<JevBrowserHost['pressEnter']>[0]) {}
   async wait() {}
   getDialogState() { return this.dialog; }
   async getFormValues() { return this.formValues; }
