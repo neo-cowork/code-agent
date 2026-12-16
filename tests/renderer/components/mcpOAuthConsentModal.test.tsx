@@ -5,8 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { MCPOAuthConsentRequest } from '../../../src/shared/contract';
 import { MCPOAuthConsentModal } from '../../../src/renderer/components/MCPOAuthConsentModal';
-import { zh } from '../../../src/renderer/i18n/zh';
+import { listOAuthProviderDescriptors } from '../../../src/host/connectors/oauth/providerRegistry';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+// Use the built-in registry without reading a user's saved custom service.
+vi.mock('../../../src/host/connectors/oauth/connectorOAuthStore', () => ({
+  ConnectorOAuthStore: class {
+    descriptor() { return undefined; }
+  },
+}));
 
 const { invokeMock, invokeDomainMock } = vi.hoisted(() => ({
   invokeMock: vi.fn().mockResolvedValue(undefined),
@@ -45,49 +52,93 @@ describe('MCPOAuthConsentModal', () => {
     vi.useRealTimers();
   });
 
-  it('renders the MCP consent field labels in zh', () => {
-    useAppStore.setState({ language: 'zh' });
-    render(<MCPOAuthConsentModal request={makeRequest()} onClose={vi.fn()} />);
+  describe.each(['zh', 'en'] as const)('%s consent', (language) => {
+    const zh = language === 'zh';
+    const separator = zh ? '、' : ', ';
+    const title = zh ? '授权连接服务' : 'Authorize a connected service';
+    const labels = zh
+      ? ['服务', '服务地址', '来源', '要的权限', '登录服务', '登录后返回的地址']
+      : ['Service', 'Service address', 'Added from', 'Access requested', 'Sign-in service', 'Returns to after sign-in'];
+    const read = zh ? '查看内容' : 'View content';
+    const write = zh ? '修改内容' : 'Change content';
+    const other = zh ? '其他来源' : 'Other source';
+    const custom = zh ? '服务方自定义的权限：' : 'Other permissions named by the service: ';
+    const defaultAccess = zh ? '服务方默认权限' : "The service's default access";
 
-    const fields = zh.settings.mcp.oauthConsent.fields;
-    expect(fields.serverUrl).toBe('服务器地址');
-    expect(fields.scope).toBe('授权范围');
-    expect(screen.getByText('服务器地址')).toBeTruthy();
-    expect(screen.getByText('授权范围')).toBeTruthy();
-    expect(screen.getByText(fields.serverUrl)).toBeTruthy();
-    expect(screen.getByText(fields.scope)).toBeTruthy();
-    expect(screen.getByText('https://mcp.example.com/mcp')).toBeTruthy();
-    expect(screen.getByText('repo user:email')).toBeTruthy();
-  });
+    function values(overrides: Partial<MCPOAuthConsentRequest>) {
+      useAppStore.setState({ language });
+      render(<MCPOAuthConsentModal request={makeRequest(overrides)} onClose={vi.fn()} />);
+      const dialog = screen.getByRole('dialog');
+      if (overrides.kind !== 'connector') {
+        expect(within(dialog).getByText(title)).toBeTruthy();
+        expect(Array.from(dialog.querySelectorAll('dt'), node => node.textContent)).toEqual(labels);
+      }
+      return Array.from(dialog.querySelectorAll('dd'), node => node.textContent);
+    }
 
-  it('renders the six required consent fields with literal values', () => {
-    render(<MCPOAuthConsentModal request={makeRequest()} onClose={vi.fn()} />);
+    it.each([
+      ['user', zh ? '你自己添加（所有项目可用）' : 'Added by you (all projects)'],
+      ['project', zh ? '当前项目文件夹里的设置（可能来自他人共享）' : "This project folder's settings (may come from someone else)"],
+      ['builtin', zh ? 'Neo 自带' : 'Built into Neo'],
+      ['cloud', zh ? 'Neo 推荐' : 'Recommended by Neo'],
+      ['local', zh ? '你在当前项目里的私人设置' : 'Your private settings for this project'],
+      ['runtime', zh ? '刚在设置里添加' : 'Just added in Settings'],
+      ['unknown-source', other],
+    ])('shows six exact rows for %s and read write without internal labels', (configSource, expected) => {
+      expect(values({ configSource, scope: 'read write' })).toEqual([
+        'GitHub MCP', 'https://mcp.example.com/mcp', expected, [read, write].join(separator),
+        'https://github.com', '127.0.0.1:49152',
+      ]);
+    });
 
-    expect(screen.getByText('Server')).toBeTruthy();
-    expect(screen.getByText('Canonical URL')).toBeTruthy();
-    expect(screen.getByText('Config source')).toBeTruthy();
-    expect(screen.getByText('Scope')).toBeTruthy();
-    expect(screen.getByText('Authorization server')).toBeTruthy();
-    expect(screen.getByText('Redirect address')).toBeTruthy();
-    expect(screen.getByText('GitHub MCP')).toBeTruthy();
-    expect(screen.getByText('https://mcp.example.com/mcp')).toBeTruthy();
-    expect(screen.getByText('project')).toBeTruthy();
-    expect(screen.getByText('repo user:email')).toBeTruthy();
-    expect(screen.getByText('https://github.com')).toBeTruthy();
-    expect(screen.getByText('127.0.0.1:49152')).toBeTruthy();
-  });
+    it('keeps unknown scope read:jira-work verbatim after a lead-in', () => {
+      expect(values({ scope: 'read:jira-work' })[3]).toBe(custom + 'read:jira-work');
+    });
 
-  it('keeps empty configSource and scope rows visible with placeholders', () => {
-    render(
-      <MCPOAuthConsentModal
-        request={makeRequest({ configSource: undefined, scope: '' })}
-        onClose={vi.fn()}
-      />,
-    );
+    it('groups account scopes, deduplicates phrases and appends unknown tokens verbatim', () => {
+      expect(values({ scope: 'repo  openid\tprofile email read read\nuser:email $& constructor' })[3]).toBe([
+        zh ? '你的账号名称和邮箱' : 'Your account name and email', read,
+        custom + ['repo', 'user:email', '$&', 'constructor'].join(separator),
+      ].join(separator));
+    });
 
-    expect(screen.getByText('Config source')).toBeTruthy();
-    expect(screen.getByText('Scope')).toBeTruthy();
-    expect(screen.getAllByText('-')).toHaveLength(2);
+    it('shows generic source and default access for missing source and empty scope', () => {
+      expect(values({ configSource: undefined, scope: '' }).slice(2, 4)).toEqual([other, defaultAccess]);
+    });
+
+    it('uses generic connector action and default access for blank scope', () => {
+      expect(values({ kind: 'connector', configSource: 'unknown.action', scope: '  ' }).slice(2, 4))
+        .toEqual([zh ? '连接这项服务' : 'Connect this service', defaultAccess]);
+    });
+
+    const calendar = zh ? '查看和管理日历日程' : 'View and manage calendar events';
+    const meeting = zh ? '创建会议' : 'Create meetings';
+    const send = zh ? '以你的身份发消息' : 'Send messages as you';
+    const actions = new Map([
+      ['calendar.events', calendar], ['meeting.create', meeting], ['message.send-as-user', send],
+      ['http.request', zh ? '访问这项服务' : 'Access this service'],
+    ]);
+    const permissions = new Map([
+      ['https://www.googleapis.com/auth/calendar.events', calendar], ['meeting', meeting],
+      ['im:message.send_as_user', send], ['im:message', zh ? '收发消息' : 'Read and send messages'],
+      ['offline_access', zh ? '保持登录' : 'Stay signed in'],
+    ]);
+    const cases = listOAuthProviderDescriptors().flatMap(provider => {
+      const entries = Object.entries(provider.scopes);
+      if (provider.httpRequestScope !== undefined) entries.push(['http.request', provider.httpRequestScope]);
+      return entries;
+    });
+    cases.push(['http.request', '']);
+    it.each(cases)('maps connector action %s and every descriptor permission [%s]', (configSource, scope) => {
+      expect(actions.has(configSource)).toBe(true);
+      const phrases = (scope.match(/\S+/g) ?? []).map(token => {
+        expect(permissions.has(token), token).toBe(true);
+        return permissions.get(token);
+      });
+      expect(values({ kind: 'connector', configSource, scope }).slice(2, 4)).toEqual([
+        actions.get(configSource), [...new Set(phrases)].join(separator) || defaultAccess,
+      ]);
+    });
   });
 
   it('reuses the same consent modal shape for a SaaS connector before browser authorization', () => {
@@ -101,7 +152,7 @@ describe('MCPOAuthConsentModal', () => {
 
     expect(screen.getByText('Confirm sign-in')).toBeTruthy();
     expect(screen.getByText('Service')).toBeTruthy();
-    expect(screen.getByText('Provider default scope')).toBeTruthy();
+    expect(screen.getByText("The service's default access")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm and open browser' })).toBeTruthy();
   });
 
