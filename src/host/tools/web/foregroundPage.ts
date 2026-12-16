@@ -27,7 +27,17 @@ function isPageQuestion(request: string): boolean {
 export function foregroundPageUrl(text: string): string | undefined {
   const links = text.match(/https?:\/\/[^\s<>"'，。！？、；（）]+/giu);
   if (links?.length !== 1 || (text.match(/https?:\/\//gi)?.length ?? 0) !== 1) return;
-  const raw = links[0].replace(/[.,!;)]+$/, '');
+  // An English question mark after the link can be punctuation. Never
+  // remove a question mark inside an existing query or fragment.
+  const link = links[0].replace(/[.,!;)]+$/, '');
+  const candidate = /^[^?#]+\?$/.test(link) && text.trimEnd().endsWith(link)
+    ? link.slice(0, -1) : link;
+  // A Chinese question can immediately follow a bare host. Split only
+  // a known question suffix, never Chinese text in a path or query.
+  const raw = candidate.replace(
+    /^(https?:\/\/[a-z0-9.-]+(?::\d+)?\/?)的(?:网页|页面|文章)?标题(?:是什么呢?|叫什么|是啥)$/i,
+    '$1',
+  );
   if (raw.includes('\\') || text.includes('@') || !/^https?:\/\/[^/]/i.test(raw) || !URL.canParse(raw)) return;
   const url = new URL(raw);
   if (!url.hostname.includes('.') && !url.hostname.includes(':')) return;

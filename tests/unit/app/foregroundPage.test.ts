@@ -9,6 +9,7 @@ it.each([
   'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
   '请问一下，https://example.com 的标题是什么呢？', '想问一下 https://example.com 的标题叫什么？',
   '麻烦你帮我看看 https://example.com 的标题是什么', '能否告诉我 https://example.com 的标题？',
+  '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
   'Could you please tell me the title of https://example.com?',
 ])(
   'desktop adds only web_fetch for %s', (prompt) => {

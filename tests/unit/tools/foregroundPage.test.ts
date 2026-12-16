@@ -27,7 +27,11 @@ afterEach(() => {
 });
 
 describe('foreground page host dispatch', () => {
-  it.each(['https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？'])(
+  it.each([
+    'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
+    '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
+    'Could you please tell me the title of https://example.com?',
+  ])(
     'reads only the supplied page for %s', async (question) => {
       outbound.mockResolvedValue(new Response('<title>Example Domain</title>', { headers: { 'content-type': 'text/html' } }));
       expect((await dispatch('https://example.com/other', question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
@@ -49,6 +53,16 @@ describe('foreground page host dispatch', () => {
       expect(scrapeWithFirecrawl).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps Chinese path and query text and question marks inside a query', async () => {
+    const target = 'https://example.com/文章?text=标题是什么?';
+    const question = '请问 ' + target + ' 的标题是什么？';
+    expect((await dispatch(target.slice(0, -1), question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
+    expect(outbound).not.toHaveBeenCalled();
+    outbound.mockResolvedValue(new Response('Article'));
+    expect((await dispatch(target, question)).success).toBe(true);
+    expect(outbound).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ redirect: 'manual' }));
+  });
 
   it('requires a current request even with a stale allowlist', async () => {
     expect((await dispatch(url, 'Read the link above')).success).toBe(false);
