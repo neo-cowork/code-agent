@@ -51,6 +51,8 @@ import { channelCommandText } from '../../../src/host/channels/channelCommandI18
 import { buildChannelAckText } from '../../../src/host/channels/channelReplyBrevity';
 import { readChannelOverflowTurn } from '../../../src/host/channels/channelOverflowTurn';
 import { getChannelCloudRunPort, setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
+import { observeCloudResponse } from '../../../src/host/services/cloudRun/cloudObservation';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
@@ -269,6 +271,77 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await vi.runOnlyPendingTimersAsync();
   }
 
+  it.each(['inline', 'promoted', 'reclaimed'])('channel budget: combines live and completed %s usage with web spend', async route => {
+    const database = vi.spyOn(getDatabase(), 'getDb').mockReturnValue(db);
+    const finish = holdSubstantiveReply();
+    const message = createMessage(route, 'meter-' + route);
+    const sessionId = 'meter-channel';
+    sharedBindingStore.set({
+      accountId: 'account-1', chatId: route, threadId: '', ingressAuth: 'paired',
+    }, sessionId);
+    ledger.saveBudget('acct_a', 1);
+    const web = (id: string) => runtime.admit({ sessionId: id, prompt: 'work', protocolVersion: 'environment-selection/1' });
+    const post = (id: string | undefined, outputTokens: number) => observeCloudResponse(id,
+      { provider: 'openai', model: 'gpt-4o' }, { usage: { inputTokens: 0, outputTokens } });
+    let pending: Promise<void> | undefined;
+    let bindingAtStart: unknown;
+    const agent = taskManager.getOrCreateCurrentOrchestrator(sessionId);
+    const reply = agent.sendMessage.getMockImplementation()!;
+    agent.sendMessage.mockImplementationOnce(async content => {
+      bindingAtStart = db.prepare("SELECT execution_run_id FROM cloud_runs WHERE \"trigger\"='channel'").pluck().get();
+      await reply(content);
+    });
+    try {
+      if (route === 'reclaimed') {
+        seedRunningTurn(message, sessionId);
+        await sweepWithChannelDown();
+      }
+      const first = await web('meter-web');
+      runtime.bindExecutionRunId(first.record.runId, 'web-execution');
+      post('web-execution', 55000);
+      if (route === 'reclaimed') reconnect();
+      else {
+        const busy = route === 'promoted' ? occupySlot('other') : null;
+        pending = startRecoveryIngress(message);
+        if (busy) {
+          await vi.waitFor(() => expect(ledger.listQueuedAccountIds()).toContain('acct_a'));
+          ledger.transition(busy, 'succeeded');
+        }
+      }
+      await vi.waitFor(() => expect(sendText).toHaveBeenCalledWith('reply:' + message.content));
+      const channel = ledger.listInFlightRuns().find(row => row.trigger === 'channel')!;
+      const queued = (await web('meter-wait')).record;
+      expect(queued.state).toBe('queued');
+      const options = allTurns()[0][2] as { runId?: string };
+      post(options.runId, 60000);
+      ledger.transition(first.record.runId, 'succeeded');
+      await expect(web('fresh-live')).rejects.toThrow('CLOUD_BUDGET_REACHED');
+      expect(bindingAtStart).toEqual(expect.any(String));
+      expect(options.runId).toBe(bindingAtStart);
+      expect(channel.executionRunId).toBe(options.runId);
+      expect(ledger.promoteNext('acct_a')).toBeNull();
+      finish();
+      await vi.waitFor(() => expect(ledger.getRun(channel.runId)?.state).toBe('succeeded'));
+      await expect(web('fresh-completed')).rejects.toThrow('CLOUD_BUDGET_REACHED');
+      expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+      expect(transitionsFor(queued.runId)).toEqual([]);
+      expect(db.prepare('SELECT cost_usd FROM cloud_usage ORDER BY rowid').pluck().all()).toEqual([0.55, 0.6]);
+    } finally {
+      finish();
+      await pending;
+      database.mockRestore();
+    }
+  });
+
+  it('channel budget: refuses inference when SQLite ignores the execution binding', async () => {
+    db.exec(`CREATE TRIGGER refuse_binding BEFORE UPDATE OF execution_run_id ON cloud_runs
+      BEGIN SELECT RAISE(IGNORE); END`);
+    await startRecoveryIngress(createMessage('missing-binding', 'meter-missing'));
+    expect(allTurns()).toHaveLength(0);
+    expect(cloudRunRows(db)).toMatchObject([{ state: 'failed' }]);
+    expect(db.prepare('SELECT COUNT(*) FROM cloud_usage').pluck().get()).toBe(0);
+  });
+
   it('recovers once when the channel reconnects before the startup sweep', async () => {
     const message = createMessage('early', 'om_early');
     const { runId } = seedQueuedDelivery(message);
@@ -384,6 +457,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     ]));
     const runId = cloudRunRows(db)[0].run_id as string;
     expect(allTurns()).toHaveLength(0);
+    expect(ledger.getRun(runId)?.executionRunId).toBeNull();
     expect(completion).not.toHaveBeenCalled();
     expect(sendText).not.toHaveBeenCalled();
     expect(channelManager.sendErrorResponse).not.toHaveBeenCalled();
@@ -465,6 +539,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await ingress(bridge, 'account-1', createMessage('chat-guest', 'om_g', { ingressAuth: 'guest' }));
     expect(cloudRunRows(db)).toHaveLength(0);
     expect(allTurns()).toHaveLength(1);
+    expect(allTurns()[0][2]).not.toHaveProperty('runId');
 
     // 桌面态：无端口，paired 消息也走本地路径。
     setChannelCloudRunPort(null);
@@ -473,6 +548,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await ingress(new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never), 'account-1', createMessage('chat-desktop', 'om_d'));
     expect(cloudRunRows(db)).toHaveLength(0);
     expect(allTurns()).toHaveLength(1);
+    expect(allTurns()[0][2]).not.toHaveProperty('runId');
     expect(sendText).toHaveBeenCalledWith('reply:hello from chat-desktop');
   });
 

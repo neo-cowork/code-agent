@@ -121,6 +121,14 @@ export function wireChannelCloudRun(input: {
     admit: ({ sessionId, channelDeliveryId, requestJson }) =>
       getLedger().admit({ sessionId, trigger: 'channel', channelDeliveryId, requestJson }),
     settle: (runId, state) => settleLedgerRun(getLedger(), runId, state),
+    bindExecutionRunId: (runId, executionRunId) => {
+      const ledger = getLedger();
+      const row = ledger.getRun(runId);
+      if (row?.trigger !== 'channel' || row.state !== 'running' || row.cancelRequestedAt !== null) {
+        throw new Error('CHANNEL_RUN_NOT_EXECUTABLE');
+      }
+      return ledger.bindExecutionRunId(runId, executionRunId).executionRunId;
+    },
     deferUnstarted: (runId) => getLedger().deferUnstartedChannelRun(runId),
     waitForSettled: (runId) => waitForChannelRunSettled(getLedger(), runId),
     ownsInterruptedTurn: (sessionId) => [...interrupted.values()].some((turn) => turn.sessionId === sessionId),

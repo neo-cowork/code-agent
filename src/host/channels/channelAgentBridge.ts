@@ -441,7 +441,8 @@ export class ChannelAgentBridge {
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
       callback: getCloudChannelCallback,
-      turn: (accountId, message, orchestrator, attachments, responseCallback, senderId) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId),
+      turn: (accountId, message, orchestrator, attachments, responseCallback, executionRunId, senderId) =>
+        this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId, executionRunId),
       locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },
       fail: (accountId, message, errorMessage) => this.sendErrorResponse(accountId, message, errorMessage),
@@ -459,6 +460,7 @@ export class ChannelAgentBridge {
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
     senderId?: string,
+    executionRunId?: string,
   ): Promise<boolean> {
     // 收集响应
     let fullResponse = '';
@@ -499,6 +501,7 @@ export class ChannelAgentBridge {
         attachments,
         {
           mode: 'normal',
+          ...(executionRunId ? { runId: executionRunId } : {}),
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
           ...channelOverflowOptions(message, senderId),

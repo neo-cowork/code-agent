@@ -8,6 +8,7 @@
 // 完全不经过这里，通道行为一行不改。
 // ============================================================================
 
+import { randomUUID } from 'node:crypto';
 import type { ChannelAttachment, ChannelMessage } from '../../shared/contract/channel';
 import { CloudRunAccountRequiredError } from '../../shared/contract/cloudRun';
 import { createLogger } from '../services/infra/logger';
@@ -56,6 +57,7 @@ export interface ChannelBridgeCloudSurface {
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
+    executionRunId: string,
     senderId?: string,
   ): Promise<boolean>;
   locale(): InboundAccessLocale;
@@ -304,6 +306,7 @@ export async function runChannelCloudTurn(
   runId: string,
 ): Promise<boolean | null> {
   const { accountId, message } = payload;
+  const port = getChannelCloudRunPort();
   let ok = false;
   let deferred = false;
   try {
@@ -323,14 +326,26 @@ export async function runChannelCloudTurn(
     const responseCallback = surface.callback(accountId, message);
     if (!responseCallback) {
       logger.info('[ChannelCloud] Reply callback unavailable before turn; returning claim', { runId, accountId });
-      getChannelCloudRunPort()?.deferUnstarted(runId);
+      port?.deferUnstarted(runId);
       deferred = true;
       return null;
     }
+    // A bound row is no longer reclaimable. Only bind once the callback is ready.
+    const executionRunId = `run-${randomUUID()}`;
+    try {
+      if (port?.bindExecutionRunId(runId, executionRunId) !== executionRunId) {
+        throw new Error('CHANNEL_EXECUTION_NOT_BOUND');
+      }
+    } catch {
+      logger.error('[ChannelCloud] Refusing unmetered turn', {
+        runId, reason: port ? 'execution_binding_failed' : 'cloud_port_missing',
+      });
+      throw new Error('CLOUD_USAGE_UNAVAILABLE');
+    }
     logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
-    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, payload.overflowSenderId);
+    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, executionRunId, payload.overflowSenderId);
     return ok;
   } finally {
-    if (!deferred) getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');
+    if (!deferred) port?.settle(runId, ok ? 'succeeded' : 'failed');
   }
 }
