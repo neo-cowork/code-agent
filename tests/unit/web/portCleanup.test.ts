@@ -1,39 +1,169 @@
 import { describe, expect, it, vi } from 'vitest';
 import { killPortHolder } from '../../../src/web/portCleanup';
 
+const EXPECTED_ENTRY = '/repo/dist/web/webServer.cjs';
+
+type Exec = (file: string, args: string[]) => string;
+
+function listenerArgs(port: number): string[] {
+  return ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'];
+}
+
+function execEvents(events: string[], handlers: {
+  pids?: string;
+  commands?: Record<string, string>;
+  cwd?: Record<string, string>;
+  throwForPids?: Set<string>;
+}): Exec {
+  return (file, args) => {
+    events.push(`exec:${file}:${args.join(' ')}`);
+    if (file === 'lsof' && args.includes('-sTCP:LISTEN')) {
+      return handlers.pids ?? '';
+    }
+    if (file === 'lsof' && args.includes('-d') && args.includes('cwd')) {
+      const pid = args[args.indexOf('-p') + 1];
+      const cwd = handlers.cwd?.[pid];
+      if (!cwd) throw new Error('cwd unavailable');
+      return `p${pid}\nfcwd\nn${cwd}\n`;
+    }
+    if (file === 'ps') {
+      const pid = args[args.indexOf('-p') + 1];
+      if (handlers.throwForPids?.has(pid)) throw new Error('process exited');
+      return handlers.commands?.[pid] ?? '';
+    }
+    return '';
+  };
+}
+
 describe('killPortHolder', () => {
-  it('kills only other holders and logs each target command before killing', async () => {
+  it('kills only the verified Neo listener in a mixed set and logs every skip', async () => {
     const events: string[] = [];
-    const exec = vi.fn((file: string, args: string[]) => {
-      events.push(`exec:${file}:${args.join(' ')}`);
-      if (file === 'lsof') return '101\n202\n';
-      if (file === 'ps' && args[1] === '101') return 'node dist/web/webServer.cjs';
-      if (file === 'ps' && args[1] === '202') throw new Error('process exited');
-      return '';
-    });
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n303\n404\n999\n202\nnot-a-pid\n',
+      commands: {
+        101: `node ${EXPECTED_ENTRY}`,
+        202: `node server.js ${EXPECTED_ENTRY}`,
+        303: 'postgres -D /var/lib/postgresql/data',
+        404: `node ${EXPECTED_ENTRY}.bak`,
+      },
+    }));
     const log = vi.fn((message: string) => events.push(`log:${message}`));
 
     await killPortHolder(28_080, {
       currentPid: '999',
+      expectedEntry: EXPECTED_ENTRY,
       exec,
       log,
       wait: async () => {},
     });
 
-    expect(log).toHaveBeenCalledWith(
-      '  Killing zombie process on port 28080: PID 101, command: node dist/web/webServer.cjs',
-    );
-    expect(log).toHaveBeenCalledWith(
-      '  Killing zombie process on port 28080: PID 202, command: <command unavailable>',
-    );
-    expect(exec).toHaveBeenLastCalledWith('kill', ['-9', '101', '202']);
-    expect(events).toEqual([
-      'exec:lsof:-ti :28080',
-      'exec:ps:-p 101 -o command=',
-      'log:  Killing zombie process on port 28080: PID 101, command: node dist/web/webServer.cjs',
-      'exec:ps:-p 202 -o command=',
-      'log:  Killing zombie process on port 28080: PID 202, command: <command unavailable>',
-      'exec:kill:-9 101 202',
-    ]);
+    expect(exec).toHaveBeenNthCalledWith(1, 'lsof', listenerArgs(28_080));
+    expect(exec).not.toHaveBeenCalledWith('ps', expect.arrayContaining(['999']));
+    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+    expect(exec).not.toHaveBeenCalledWith('kill', expect.arrayContaining(['202']));
+    expect(exec).not.toHaveBeenCalledWith('kill', expect.arrayContaining(['303']));
+    expect(exec).not.toHaveBeenCalledWith('kill', expect.arrayContaining(['404']));
+
+    for (const pid of ['202', '303', '404']) {
+      const skip = events.find((event) => event.includes(`PID ${pid}`) && event.startsWith('log:'));
+      expect(skip, `missing skip log for ${pid}`).toBeTruthy();
+      expect(skip).toContain('command:');
+      expect(skip).toContain('reason:');
+    }
+    expect(events.find((event) => event.includes('PID 202'))).toContain('not the expected Neo server entry');
+    expect(events.find((event) => event.includes('PID 303'))).toContain('not a Node process');
+    expect(events.find((event) => event.includes('PID 404'))).toContain('not the expected Neo server entry');
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 101']);
+  });
+
+  it('accepts an exact absolute entry in a path with spaces', async () => {
+    const events: string[] = [];
+    const expected = '/tmp/neo app/dist/web/webServer.cjs';
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n',
+      commands: { 101: `node ${expected}` },
+    }));
+
+    await killPortHolder(28_080, {
+      expectedEntry: expected,
+      exec,
+      log: () => {},
+      wait: async () => {},
+    });
+
+    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+  });
+
+  it('accepts a relative launch only when the listener cwd corroborates the expected entry', async () => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n',
+      commands: {
+        101: 'node dist/web/webServer.cjs',
+        202: 'node dist/web/webServer.cjs',
+      },
+      cwd: {
+        101: '/repo',
+        202: '/other-repo',
+      },
+    }));
+    const log = vi.fn();
+
+    await killPortHolder(28_080, {
+      expectedEntry: EXPECTED_ENTRY,
+      exec,
+      log,
+      wait: async () => {},
+    });
+
+    expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 101']);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('PID 202'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('not the expected Neo server entry'));
+  });
+
+  it.each([
+    ['throwing ps', new Set(['101']), undefined],
+    ['empty ps', undefined, ''],
+  ])('%s reports the command unavailable diagnostic and never signals', async (_name, throwForPids, emptyCommand) => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n',
+      commands: { 101: emptyCommand ?? `node ${EXPECTED_ENTRY}` },
+      throwForPids,
+    }));
+    const log = vi.fn((message: string) => events.push(`log:${message}`));
+
+    await killPortHolder(28_080, {
+      expectedEntry: EXPECTED_ENTRY,
+      exec,
+      log,
+      wait: async () => {},
+    });
+
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual([]);
+    expect(events.some((event) => event.includes('<command unavailable>'))).toBe(true);
+    expect(events.some((event) => event.includes('identity unavailable'))).toBe(true);
+  });
+
+  it('does not let a failed probe for one holder authorize signaling another pid', async () => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n',
+      commands: {
+        202: `node ${EXPECTED_ENTRY}`,
+      },
+      throwForPids: new Set(['101']),
+    }));
+
+    await killPortHolder(28_080, {
+      expectedEntry: EXPECTED_ENTRY,
+      exec,
+      log: (message) => events.push(`log:${message}`),
+      wait: async () => {},
+    });
+
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 202']);
+    expect(events.some((event) => event.includes('PID 101') && event.includes('identity unavailable'))).toBe(true);
   });
 });

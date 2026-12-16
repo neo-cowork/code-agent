@@ -1112,7 +1112,7 @@ async function main(): Promise<void> {
   // 被 Tauri spawn 时（有 boot token）壳已在 spawn 前 clear_stale_web_server_port
   // 清过端口（release 路径；debug 仅在无 server 运行时才 spawn），此处 lsof 纯冗余，跳过省 ~35ms。
   if (!process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
-    await killPortHolder(port);
+    await killPortHolder(port, { expectedEntry: process.argv[1] });
   }
   bootMark('killPortHolder');
 
@@ -1170,8 +1170,8 @@ async function main(): Promise<void> {
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`\n  ❌ Port ${port} is still in use after cleanup attempt.`);
-      console.error(`     Run: lsof -ti:${port} | xargs kill -9`);
+      console.error(`\n  ❌ Port ${port} is already in use by another program.`);
+      console.error('     Agent Neo left that program running. Quit that program, then start Agent Neo again.');
       process.exit(1);
     }
     throw err;
