@@ -6,17 +6,8 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
-const standing = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[] }));
-const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
-vi.mock('../../../../src/host/utils/seedMemoryInjector', async (original) => ({
-  ...(await original<typeof import('../../../../src/host/utils/seedMemoryInjector')>()),
-  buildPackedManualPreferences: async () => packed(standing.preferences),
-  buildPackedUserDirectives: async () => packed(standing.directives),
-}));
-vi.mock('../../../../src/host/context/agentsDiscovery', async (original) => ({
-  ...(await original<typeof import('../../../../src/host/context/agentsDiscovery')>()),
-  discoverAgentFilesCached: async () => ({ files: standing.files.map((content) => ({ content })) }),
-}));
+const userMayWantApproval = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userMayWantApproval }));
 
 const scope = createWorkspaceScope('method-project', [{ sourceId: 'project-source', path: '/tmp/method-project', role: 'primary', access: 'read_write' }]);
 const args = {
@@ -89,36 +80,48 @@ describe('delegate_task original requested method', () => {
   });
 });
 
-describe('delegate_task confirm_before_run：模型自己加的不算，用户说过才算', () => {
-  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); Object.assign(standing, { preferences: [], directives: [], files: [] }); });
+describe('delegate_task confirm_before_run：模型自己加的不算，用户要求过才算', () => {
+  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); userMayWantApproval.mockReset(); });
   const request = { id: 'original-request', role: 'user', content: '运行 python3 整理.py，跑完告诉我输出' };
-  const confirmKept = async (load: () => Promise<unknown[]>) => {
-    messages.getMessages.mockImplementation(load);
+  const delegate = async (confirm = true) => {
     const receipt = await executeDelegateTask({
-      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', confirm_before_run: true,
+      title: '运行脚本', short_name: '运行脚本', lane_key: 'confirm', submission_key: 'confirm-1', prompt: '运行 python3 整理.py', ...(confirm ? { confirm_before_run: true } : {}),
     }, ctx, async () => ({ allow: true }));
     expect(receipt.ok).toBe(true);
-    const kept = getSessionCommandCenter().list(ctx.sessionId)[0].options?.confirmBeforeRun === true;
+    const [task] = getSessionCommandCenter().list(ctx.sessionId);
+    const kept = task.options?.confirmBeforeRun === true;
     // 回执跟着实际结果走，不能说「等你批准」却直接跑
     if (receipt.ok) expect(/等你批准后再执行|wait for your approval/.test(receipt.output)).toBe(kept);
-    return kept;
+    return { kept, prompt: task.prompt };
   };
 
-  it('用户没提过：忽略', async () => {
-    expect(await confirmKept(async () => [request])).toBe(false);
+  it.each([[false, '忽略'], [true, '保留先问']])('判断结果为 %s：%s', async (wanted) => {
+    messages.getMessages.mockResolvedValue([request]);
+    userMayWantApproval.mockResolvedValue(wanted);
+    expect((await delegate()).kept).toBe(wanted);
+    expect(userMayWantApproval).toHaveBeenCalledWith([request], ctx.workingDir, ctx.sessionId);
   });
 
-  it.each([
-    ['这句话里说了', async () => [{ ...request, content: '运行 整理.py，运行前先问我' }]],
-    ['早先说过', async () => [{ id: 'earlier', role: 'user', content: '每一步都要我批准' }, request]],
-    ['读不到对话', async () => { throw new Error('db locked'); }],
-    ['当前这句还没存进去', async () => [{ id: 'earlier', role: 'user', content: '整理文件夹' }]],
-  ] as Array<[string, () => Promise<unknown[]>]>)('%s：保留先问', async (_name, load) => {
-    expect(await confirmKept(load)).toBe(true);
+  it('判断出错：保留先问，用户原话照样交给后台', async () => {
+    messages.getMessages.mockResolvedValue([request]);
+    userMayWantApproval.mockRejectedValue(new Error('read failed'));
+    const { kept, prompt } = await delegate();
+    expect(kept).toBe(true);
+    expect(prompt).toContain(request.content);
   });
 
-  it.each(['preferences', 'directives', 'files'] as const)('对话里没说，但写在长期要求里（%s）：保留先问', async (where) => {
-    standing[where] = ['运行命令前先问我'];
-    expect(await confirmKept(async () => [request])).toBe(true);
+  it('读不到对话、当前这句还没存进去：不判断，保留先问', async () => {
+    userMayWantApproval.mockResolvedValue(false);
+    messages.getMessages.mockRejectedValue(new Error('db locked'));
+    expect((await delegate()).kept).toBe(true);
+    resetSessionCommandCenterForTest();
+    messages.getMessages.mockResolvedValue([{ ...request, id: 'earlier' }]);
+    expect((await delegate()).kept).toBe(true);
+  });
+
+  it('模型没加参数时不多调一次模型', async () => {
+    messages.getMessages.mockResolvedValue([request]);
+    expect((await delegate(false)).kept).toBe(false);
+    expect(userMayWantApproval).not.toHaveBeenCalled();
   });
 });

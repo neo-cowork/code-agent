@@ -11,7 +11,8 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
-import { approvalReceipt, loadStandingRequests, userMayWantApproval } from '../../../task/backgroundApproval';
+import { approvalReceipt } from '../../../task/backgroundApproval';
+import { userMayWantApproval } from '../../../task/userApprovalRequest';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -223,16 +224,16 @@ export async function executeDelegateTask(
     try {
       const messages = await getSessionManager().getMessages(session);
       const source = messages.find((message) => message.id === ctx.sourceMessageId);
-      // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
-      if (confirmBeforeRun && source && !userMayWantApproval(messages, await loadStandingRequests(ctx.workingDir, session))) {
-        confirmBeforeRun = false;
-        ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
-      }
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
+      }
+      // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
+      if (confirmBeforeRun && source && !(await userMayWantApproval(messages, ctx.workingDir, session))) {
+        confirmBeforeRun = false;
+        ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
       }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });

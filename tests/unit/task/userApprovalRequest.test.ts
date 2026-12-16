@@ -1,0 +1,85 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '../../../src/shared/contract';
+import { APPROVAL_REQUEST_JUDGE } from '../../../src/shared/constants/sessionCommandCenter';
+
+const sources = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[], root: '', trusted: true, broken: false }));
+const quickTask = vi.hoisted(() => vi.fn());
+const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
+// 和真函数一样：默认把读取失败当成没有，要求抛错时才抛
+const readPack = (options: { throwOnError?: boolean }, items: string[]) => {
+  if (!sources.broken) return packed(items);
+  if (options.throwOnError) throw new Error('db broken');
+  return null;
+};
+vi.mock('../../../src/host/model/quickModel', () => ({ quickTask }));
+vi.mock('../../../src/host/utils/seedMemoryInjector', () => ({
+  buildPackedManualPreferences: async (options: { throwOnError?: boolean }) => readPack(options, sources.preferences),
+  buildPackedUserDirectives: async (options: { throwOnError?: boolean }) => readPack(options, sources.directives),
+}));
+vi.mock('../../../src/host/context/agentsDiscovery', () => ({ discoverAgentFilesCached: async () => ({ files: sources.files.map((content) => ({ content })) }) }));
+vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => `${sources.root}/user`, getProjectConfigDir: (dir: string) => `${dir}/config` }));
+vi.mock('../../../src/host/security/folderTrustService', () => ({ isProjectConfigTrustedSync: () => sources.trusted }));
+import { userMayWantApproval } from '../../../src/host/task/userApprovalRequest';
+
+let seq = 0;
+const say = (role: Message['role'], content: string, extra: Partial<Message> = {}): Message => ({ id: `m${seq += 1}`, role, content, timestamp: seq, ...extra });
+const request = () => say('user', '运行 python3 整理.py');
+const ask = (messages: Message[]) => userMayWantApproval(messages, `${sources.root}/project`, 's1');
+
+describe('userMayWantApproval', () => {
+  beforeEach(() => {
+    Object.assign(sources, { preferences: [], directives: [], files: [], root: mkdtempSync(path.join(tmpdir(), 'approval-request-')), trusted: true, broken: false });
+    for (const dir of ['user', 'project/config']) mkdirSync(path.join(sources.root, dir), { recursive: true });
+    quickTask.mockReset().mockResolvedValue({ success: true, content: 'NOT_ASKED\n' });
+  });
+
+  afterEach(() => rmSync(sources.root, { recursive: true, force: true }));
+
+  it('只有模型明确答「没提过」才算没提过', async () => {
+    expect(await ask([request()])).toBe(false);
+    for (const content of ['ASKED', 'UNSURE', '', undefined, 'NOT_ASKED，因为…', 'not sure']) {
+      quickTask.mockResolvedValueOnce({ success: true, content });
+      expect(await ask([request()])).toBe(true);
+    }
+    quickTask.mockResolvedValueOnce({ success: false, failureReason: 'not_configured', content: 'NOT_ASKED' });
+    expect(await ask([request()])).toBe(true);
+  });
+
+  it.each([
+    ['没有用户的话', () => [say('user', '后台任务已完成', { isMeta: true })]],
+    ['对话压缩过', () => [say('system', '摘要', { compaction: {} as Message['compaction'] }), request()]],
+    ['带附件', () => [{ ...request(), attachments: [{ id: 'a' }] as unknown as Message['attachments'] }]],
+    ['回答过提问卡', () => [request(), say('assistant', '', { toolCalls: [{ id: 'q', name: 'AskUserQuestion', arguments: {} }] })]],
+    ['内容过长', () => [say('user', 'x'.repeat(APPROVAL_REQUEST_JUDGE.MAX_PROMPT_CHARS))]],
+  ])('看不全就不问模型，保留先问：%s', async (_name, build) => {
+    expect(await ask(build())).toBe(true);
+    expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('长期要求读取失败不当成没有：抛给调用方，由它保留先问', async () => {
+    sources.broken = true;
+    await expect(ask([request()])).rejects.toThrow('db broken');
+    sources.broken = false;
+    mkdirSync(path.join(sources.root, 'user/SOUL.md')); // 读目录会失败，且不是「文件不存在」
+    await expect(ask([request()])).rejects.toThrow('EISDIR');
+    expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('模型看得到整段对话和所有长期要求，看不到隐藏和已撤回的消息', async () => {
+    Object.assign(sources, { preferences: ['偏好甲'], directives: ['规则乙'], files: ['说明丙'] });
+    writeFileSync(path.join(sources.root, 'user/SOUL.md'), '人格丁');
+    writeFileSync(path.join(sources.root, 'project/config/PROFILE.md'), '档案戊');
+    await ask([say('user', '早先的话'), say('assistant', '要先让你批准吗？'), say('user', '好'), say('user', '隐藏内容', { isMeta: true }), say('user', '撤回内容', { visibility: 'rewound' })]);
+    const [prompt, , signal] = quickTask.mock.calls[0];
+    for (const text of ['偏好甲', '规则乙', '说明丙', '人格丁', '档案戊', '早先的话', '要先让你批准吗？', '"user":"好"']) expect(prompt).toContain(text);
+    expect(prompt).not.toContain('隐藏内容');
+    expect(prompt).not.toContain('撤回内容');
+    expect(signal).toBeInstanceOf(AbortSignal);
+    sources.trusted = false;
+    await ask([request()]);
+    expect(quickTask.mock.calls[1][0]).not.toContain('档案戊');
+  });
+});
