@@ -413,6 +413,71 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(text).not.toContain(english ? 'image paths or patterns' : '条图片路径或匹配规则');
   });
 
+  it.each(LANGUAGES)('places a temp folder that masking rewrites by its original path, then masks it (%s)', async (language) => {
+    const english = language === 'en';
+    const temp = english ? 'Temporary file: ' : '临时文件：';
+    const uploadRoot = getChatUploadRoots()[0];
+    const secretFolder = '/tmp/sk-vacation/receipt.png';
+    const ask = async (params: Record<string, unknown>, id: string) => {
+      const requests: unknown[] = [];
+      const executor = new ToolExecutor({
+        requestPermission: async (req: unknown) => { requests.push(JSON.parse(JSON.stringify(req))); return false; },
+        workingDirectory: sampleDir,
+        forcePermissionHandler: true,
+      });
+      executor.setAuditEnabled(false);
+      await executor.execute('image_analyze', params, { sessionId: 'session-current' });
+      expect(requests).toHaveLength(1);
+      return toRequest(requests[0] as Record<string, unknown>, id);
+    };
+    const roots = ['/tmp/', os.tmpdir(), fs.realpathSync(os.tmpdir()), uploadRoot, '/project/'];
+    const expectNoSecretOrRoot = ({ text, html }: { text: string; html: string }) => {
+      for (const leak of ['sk-vacation', ...roots]) {
+        expect(text, `card text shows ${leak}`).not.toContain(leak);
+        expect(html, `card markup or title carries ${leak}`).not.toContain(leak);
+      }
+    };
+
+    const batch = renderCard(await ask({
+      paths: [secretFolder, path.join(os.tmpdir(), 'scans', '*.png'), path.join(uploadRoot, '12345678-1234-1234-1234-123456789abc', 'x.png'), '/project/photos/c.png'],
+      filter: 'has a cat',
+    }, 'image-batch-masked'), language);
+    process.stdout.write(`image-batch-masked ${language}: ${batch.text}\n`);
+    expect(batch.text).toContain([
+      `${temp}sk-[REDACTED]/receipt.png`,
+      `${temp}scans/*.png`,
+      `${english ? 'Your uploaded file: ' : '你上传的文件：'}x.png`,
+      './photos/c.png',
+    ].join('\n'));
+    expect(batch.text).toContain(english
+      ? 'Let Neo send these 4 image paths or patterns to the model to read?'
+      : '允许 Neo 把这 4 条图片路径或匹配规则发给模型识别吗？');
+    expectNoSecretOrRoot(batch);
+
+    const single = renderCard(await ask({ path: secretFolder, prompt: 'Total?' }, 'image-one-masked'), language);
+    process.stdout.write(`image-one-masked ${language}: ${single.text}\n`);
+    expect(single.text).toContain(english ? 'Let Neo send receipt.png to the model to read?' : '允许 Neo 把 receipt.png 发给模型识别吗？');
+    expect(single.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
+    expectNoSecretOrRoot(single);
+
+    // No usable host label (names another path, or has a '..' segment): the raw path is still masked.
+    for (const [entry, display] of [
+      [secretFolder, { path: '/tmp/sk-vacation/other.png', kind: 'temp', rest: 'sk-vacation/other.png' }],
+      ['/tmp/sk-vacation/../receipt.png', { path: '/tmp/sk-vacation/../receipt.png', kind: 'temp', rest: 'sk-vacation/../receipt.png' }],
+    ] as const) {
+      const cards = [
+        renderCard(toRequest({ tool: 'image_analyze', type: 'network', details: { paths: [entry], filter: 'has a cat', pathDisplays: [display] } }, 'image-batch-unmatched'), language),
+        renderCard(toRequest({ tool: 'image_analyze', type: 'network', details: { path: entry, prompt: 'Total?', pathDisplay: display } }, 'image-one-unmatched'), language),
+      ];
+      for (const { text, html } of cards) {
+        expect(text).toContain('sk-[REDACTED]/');
+        expect(text).not.toContain(temp);
+        expect(text).not.toContain('sk-vacation');
+        expect(html).not.toContain('sk-vacation');
+      }
+    }
+  });
+
   it('lists every approval-capable entry with its resolved kind and neutral defaults', () => {
     const lines = captured.map((c) => `${c.origin} -> type=${c.request.type} kind=${describeApproval(c.request as never, en, 'en').kind}`);
     process.stdout.write(`approval-capable entries (${captured.length}):\n${lines.join('\n')}\n`);

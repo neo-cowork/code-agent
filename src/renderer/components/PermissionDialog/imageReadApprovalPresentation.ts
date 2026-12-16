@@ -52,7 +52,8 @@ export function hasImageReadSubject(details: {
 
 /**
  * One line per path, each through the single-path pipeline of DetailItem:
- * redact, place word from the host classification, else workspace-relative.
+ * the host place word is matched on the original entry and the result is
+ * redacted; with no match, redact and make it workspace-relative.
  * DetailItem only looks at how the joined value starts, so this runs first.
  */
 export function presentImageBatchPaths(
@@ -61,9 +62,8 @@ export function presentImageBatchPaths(
   pathContext?: ApprovalPathContext,
 ): string {
   return entries.map(({ path, display }) => {
-    const redacted = redactCredentialText(path);
-    const human = humanizeToolPath(redacted, language, display);
-    return human === redacted ? formatFilePath(redacted, pathContext) : human;
+    const human = humanizeToolPath(path, language, display);
+    return human === path ? formatFilePath(redactCredentialText(path), pathContext) : redactCredentialText(human);
   }).join('\n');
 }
 

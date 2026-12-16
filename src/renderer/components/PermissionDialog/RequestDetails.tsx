@@ -576,10 +576,12 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const redactedValue = redactCredentialText(value);
   const hasRedaction = redactedValue !== value;
   const visibleValue = revealed && isCode ? value : redactedValue;
-  const humanPath = isPath ? humanizeToolPath(visibleValue, language === 'en' ? 'en' : 'zh', pathDisplay) : visibleValue;
+  // host 位置词按原值核对（脱敏串对不上 host 结论），换成位置词后再脱敏。
+  const placedPath = isPath ? humanizeToolPath(value, language === 'en' ? 'en' : 'zh', pathDisplay) : value;
   // 审批卡：工作区内 ./相对；宿主真实家目录下 ~/…（未知时不折）；其余完整绝对路径，可见文字与 title 保持同口径。
-  const isPlainPath = isPath && humanPath === visibleValue;
-  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext) : humanPath;
+  const isPlainPath = isPath && placedPath === value;
+  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext)
+    : isPath ? redactCredentialText(placedPath) : visibleValue;
   const rawDisplayValue = fullPathText;
 
   const lines = rawDisplayValue.split('\n');

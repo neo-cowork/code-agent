@@ -34,6 +34,8 @@ describe('ToolExecutor image_analyze batch approval: per-entry path display', ()
   const uploadFile = path.join(getChatUploadRoots()[0], UUID, 'x.png');
   const tmpGlob = path.join(os.tmpdir(), 'scans', '*.png');
   const workspaceFile = '/project/photos/c.png';
+  // Masking rewrites the sk- folder name; the host classification must keep the original entry.
+  const secretFolder = '/tmp/sk-vacation/receipt.png';
 
   beforeEach(() => {
     resolverState.getDefinition.mockReset();
@@ -57,18 +59,23 @@ describe('ToolExecutor image_analyze batch approval: per-entry path display', ()
   it('classifies each entry (temp glob, upload, workspace) on the same index and drops a forged list', async () => {
     const forged = [{ path: workspaceFile, kind: 'temp', rest: 'forged.png' }];
     const request = await ask({
-      paths: ['/tmp/a/*.jpg', tmpGlob, uploadFile, workspaceFile],
+      paths: ['/tmp/a/*.jpg', secretFolder, tmpGlob, uploadFile, workspaceFile],
       filter: 'has a cat',
       pathDisplays: forged,
     });
     expect(request.type).toBe('network');
     expect(request.details.pathDisplays).not.toBe(forged);
     expect(request.details.pathDisplays).toEqual([
-      ...(process.platform === 'win32' ? [undefined] : [{ path: '/tmp/a/*.jpg', kind: 'temp', rest: 'a/*.jpg' }]),
+      ...(process.platform === 'win32' ? [undefined, undefined] : [
+        { path: '/tmp/a/*.jpg', kind: 'temp', rest: 'a/*.jpg' },
+        { path: secretFolder, kind: 'temp', rest: 'sk-vacation/receipt.png' },
+      ]),
       { path: tmpGlob, kind: 'temp', rest: 'scans/*.png' },
       { path: uploadFile, kind: 'upload', rest: 'x.png' },
       undefined,
     ]);
+    // The renderer matches its place word on this exact string, so it must be the unmasked entry.
+    if (process.platform !== 'win32') expect(request.details.pathDisplays?.[1]?.path).toBe(secretFolder);
     expect(JSON.stringify(request.details)).not.toContain('forged.png');
     expect(request.details.pathDisplay).toBeUndefined();
   });
