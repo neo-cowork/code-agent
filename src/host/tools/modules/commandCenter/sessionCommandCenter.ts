@@ -11,7 +11,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
-import { approvalReceipt, userMayWantApproval } from '../../../task/backgroundApproval';
+import { approvalReceipt, loadStandingRequests, userMayWantApproval } from '../../../task/backgroundApproval';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -224,7 +224,7 @@ export async function executeDelegateTask(
       const messages = await getSessionManager().getMessages(session);
       const source = messages.find((message) => message.id === ctx.sourceMessageId);
       // 模型说「用户要先确认」不算数：用户没提过时忽略，照常规权限走（删除、外发等仍逐次问）。
-      if (confirmBeforeRun && source && !userMayWantApproval(messages)) {
+      if (confirmBeforeRun && source && !userMayWantApproval(messages, await loadStandingRequests(ctx.workingDir, session))) {
         confirmBeforeRun = false;
         ctx.logger.info('delegate_task confirm_before_run ignored: the user never asked for it', { sessionId: session, laneKey });
       }

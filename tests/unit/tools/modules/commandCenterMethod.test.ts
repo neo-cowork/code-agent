@@ -6,6 +6,17 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
+const standing = vi.hoisted(() => ({ preferences: [] as string[], directives: [] as string[], files: [] as string[] }));
+const packed = (items: string[]) => (items.length ? { block: '', packed: { items: items.map((content) => ({ content })) } } : null);
+vi.mock('../../../../src/host/utils/seedMemoryInjector', async (original) => ({
+  ...(await original<typeof import('../../../../src/host/utils/seedMemoryInjector')>()),
+  buildPackedManualPreferences: async () => packed(standing.preferences),
+  buildPackedUserDirectives: async () => packed(standing.directives),
+}));
+vi.mock('../../../../src/host/context/agentsDiscovery', async (original) => ({
+  ...(await original<typeof import('../../../../src/host/context/agentsDiscovery')>()),
+  discoverAgentFilesCached: async () => ({ files: standing.files.map((content) => ({ content })) }),
+}));
 
 const scope = createWorkspaceScope('method-project', [{ sourceId: 'project-source', path: '/tmp/method-project', role: 'primary', access: 'read_write' }]);
 const args = {
@@ -79,7 +90,7 @@ describe('delegate_task original requested method', () => {
 });
 
 describe('delegate_task confirm_before_run：模型自己加的不算，用户说过才算', () => {
-  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); });
+  afterEach(() => { resetSessionCommandCenterForTest(); messages.getMessages.mockReset(); Object.assign(standing, { preferences: [], directives: [], files: [] }); });
   const request = { id: 'original-request', role: 'user', content: '运行 python3 整理.py，跑完告诉我输出' };
   const confirmKept = async (load: () => Promise<unknown[]>) => {
     messages.getMessages.mockImplementation(load);
@@ -104,5 +115,10 @@ describe('delegate_task confirm_before_run：模型自己加的不算，用户�
     ['当前这句还没存进去', async () => [{ id: 'earlier', role: 'user', content: '整理文件夹' }]],
   ] as Array<[string, () => Promise<unknown[]>]>)('%s：保留先问', async (_name, load) => {
     expect(await confirmKept(load)).toBe(true);
+  });
+
+  it.each(['preferences', 'directives', 'files'] as const)('对话里没说，但写在长期要求里（%s）：保留先问', async (where) => {
+    standing[where] = ['运行命令前先问我'];
+    expect(await confirmKept(async () => [request])).toBe(true);
   });
 });
