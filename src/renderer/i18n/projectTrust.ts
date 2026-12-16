@@ -44,6 +44,7 @@ export const projectTrustTurnCardZh = {
       update_rejected: '项目设置已发生变化，请检查最新设置后重新确认。',
       verification_failed: '未能核实项目文件夹，请检查文件夹后重新确认。',
       project_not_found: '此项目已不存在，请选择其他项目。',
+      request_failed: '没能连上 Neo 确认这个文件夹，请检查网络后再点一次。',
       nothing_to_confirm: '此项目没有需要确认的文件夹，请检查项目设置。',
     },
 
@@ -70,6 +71,7 @@ export const projectTrustTurnCardEn = {
       update_rejected: 'Project settings have changed. Check the latest settings and confirm again.',
       verification_failed: 'Could not verify the project folder. Check the folder and confirm again.',
       project_not_found: 'This project no longer exists. Choose another project.',
+      request_failed: "Couldn't reach Neo to confirm this folder. Check the connection and click again.",
       nothing_to_confirm: 'This project has no folders to confirm. Check project settings.',
     },
 
