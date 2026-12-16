@@ -428,8 +428,11 @@ describe('contextAssembly inference artifact retry', () => {
       reason: 'fallback-availability',
       fallbackFrom: 'moonshot/kimi-k2.5',
       fallbackKind: 'availability',
+      fallbackRoute: {
+        from: { provider: 'moonshot', model: 'kimi-k2.5' },
+        to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      },
       speedPolicy: 'fallback-recovery',
-      strategySummary: '原模型 moonshot/kimi-k2.5 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。',
       providerHealthSnapshot: {
         provider: 'deepseek',
         status: 'unknown',
@@ -437,6 +440,7 @@ describe('contextAssembly inference artifact retry', () => {
     });
     // 可用性回落不带能力 code，renderer 按「不可用」组句。
     expect(response.runtimeDiagnostics?.modelDecision).not.toHaveProperty('fallbackCapability');
+    expect(response.runtimeDiagnostics?.modelDecision?.strategySummary ?? '').not.toContain('原模型 moonshot');
   });
 
 	  it('emits tool policy when capability fallback disables tools', async () => {
@@ -541,13 +545,17 @@ describe('contextAssembly inference artifact retry', () => {
       fallbackFrom: 'mock/text-only',
       fallbackKind: 'capability',
       fallbackCapability: 'vision',
-      strategySummary: '原模型 mock/text-only 缺少 vision 能力，切到 zhipu/glm-4.5v 完成当前任务。',
+      fallbackRoute: {
+        from: { provider: 'mock', model: 'text-only' },
+        to: { provider: 'zhipu', model: 'glm-4.5v' },
+      },
       providerHealthSnapshot: {
         provider: 'zhipu',
         status: 'unknown',
       },
       toolPolicy: 'disabled-by-model',
     });
+    expect(response.runtimeDiagnostics?.modelDecision?.strategySummary ?? '').not.toContain('原模型 mock');
   });
 
   const MODEL_ID_LEAK = /glm-|mimo-|deepseek-|omni|flash/i;

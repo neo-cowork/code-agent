@@ -135,7 +135,7 @@ describe('applyProposal 三刀：discard 拆分 + per-op 取舍', () => {
 describe('applyProposal 二刀：含付费生成（Layer2）', () => {
   function genDeps(
     result: ProposalApplyResult,
-    genResults: Array<{ ok: boolean; costCny?: number; error?: string }>,
+    genResults: Array<{ ok: boolean; costCny?: number; path?: string; error?: string }>,
     discard: { applied: number; skipped: number } = { applied: 0, skipped: 0 },
   ) {
     const order: string[] = [];
@@ -288,6 +288,35 @@ describe('applyProposal 二刀：含付费生成（Layer2）', () => {
     const p: CanvasOpProposal = { requestId: 'cp-g9', ops: [{ kind: 'moveNode', nodeId: 'a', x: 1, y: 2 }] };
     await applyProposal(p, d);
     expect(d.setBusy).not.toHaveBeenCalled();
+  });
+
+  it('生成成功带 path 时，收集每张图片路径与单张成本到 decision.generatedImages（失败项不混入）', async () => {
+    const d = genDeps(nochange, [
+      { ok: true, path: '/tmp/ws/design/run-1/assets/gen-1.png', costCny: 0.14 },
+      { ok: false, error: '网络超时' },
+      { ok: true, path: '/tmp/ws/design/run-1/assets/gen-2.png', costCny: 0.5 },
+    ]);
+    const p: CanvasOpProposal = {
+      requestId: 'cp-g12',
+      ops: [
+        { kind: 'generateImage', prompt: 'a' },
+        { kind: 'generateImage', prompt: 'b' },
+        { kind: 'generateImage', prompt: 'c' },
+      ],
+    };
+    await applyProposal(p, d);
+    expect(d.respond).toHaveBeenCalledWith({
+      requestId: 'cp-g12',
+      verdict: 'apply',
+      appliedCount: 2,
+      skippedCount: 1,
+      costCny: 0.64,
+      generatedImages: [
+        { path: '/tmp/ws/design/run-1/assets/gen-1.png', costCny: 0.14 },
+        { path: '/tmp/ws/design/run-1/assets/gen-2.png', costCny: 0.5 },
+      ],
+      generateFailure: { count: 1, reason: '网络超时' },
+    });
   });
 });
 

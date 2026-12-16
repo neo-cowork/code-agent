@@ -9,11 +9,17 @@ import type { ChannelMessage } from '../../../src/shared/contract/channel';
 
 type WsStartOptions = {
   onReady?: () => void;
+  eventDispatcher?: {
+    invoke: (data: unknown) => Promise<unknown>;
+  };
 };
 
 const sdkMocks = vi.hoisted(() => ({
   create: vi.fn(),
   reply: vi.fn(),
+  list: vi.fn(),
+  request: vi.fn(),
+  lastEventDispatcher: null as WsStartOptions['eventDispatcher'] | null,
 }));
 
 vi.mock('@larksuiteoapi/node-sdk', async () => {
@@ -21,10 +27,12 @@ vi.mock('@larksuiteoapi/node-sdk', async () => {
     '@larksuiteoapi/node-sdk',
   );
   class Client {
+    request = sdkMocks.request;
     im = {
       message: {
         create: sdkMocks.create,
         reply: sdkMocks.reply,
+        list: sdkMocks.list,
       },
       messageReaction: {
         create: vi.fn().mockResolvedValue({ code: 0, msg: 'ok' }),
@@ -34,6 +42,7 @@ vi.mock('@larksuiteoapi/node-sdk', async () => {
   class WSClient {
     close = vi.fn();
     start = vi.fn(async (opts?: WsStartOptions) => {
+      sdkMocks.lastEventDispatcher = opts?.eventDispatcher ?? null;
       opts?.onReady?.();
     });
   }
@@ -80,6 +89,15 @@ describe('Feishu thread-aware outbound routing', () => {
       msg: 'ok',
       data: { message_id: 'om_replied_1' },
     });
+    sdkMocks.list.mockReset().mockResolvedValue({
+      code: 0,
+      msg: 'ok',
+      data: { items: [] },
+    });
+    sdkMocks.request.mockReset().mockResolvedValue({
+      bot: { open_id: 'ou_test_bot_1' },
+    });
+    sdkMocks.lastEventDispatcher = null;
   });
 
   afterEach(async () => {
@@ -552,5 +570,200 @@ describe('Feishu thread-aware outbound routing', () => {
     expect(res.success).toBe(false);
     expect(sdkMocks.reply).not.toHaveBeenCalled();
     expect(sdkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it('routes unauthorized group topic @-mention reply via im.message.reply instead of leaking to main chat', async () => {
+    const manager = ChannelManager.getInstance();
+    const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const account = await manager.addAccount('Test feishu allowlist', 'feishu', {
+      type: 'feishu',
+      appId: 'cli_test_feishu_unauth_topic',
+      appSecret: 'test-secret-placeholder',
+      useWebSocket: true,
+      groupAccessMode: 'allowlist',
+      inboundAllowlist: [],
+    });
+    createdIds.push(account.id);
+    await manager.connectAccount(account.id);
+    expect(sdkMocks.lastEventDispatcher).not.toBeNull();
+
+    await sdkMocks.lastEventDispatcher!.invoke({
+      schema: '2.0',
+      header: {
+        event_id: 'evt_unauth_topic_1',
+        event_type: 'im.message.receive_v1',
+      },
+      event: {
+        sender: {
+          sender_id: { open_id: 'ou_unpaired_member_1' },
+          sender_type: 'user',
+        },
+        message: {
+          message_id: 'om_unauth_in_topic_1',
+          root_id: '',
+          parent_id: '',
+          thread_id: 'omt_unauth_topic_1',
+          create_time: '1797365227000',
+          chat_id: 'oc_group_unauth_topic',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 help check release items' }),
+          mentions: [
+            {
+              key: '@_user_1',
+              id: { open_id: 'ou_test_bot_1' },
+              name: 'Neo Bot',
+            },
+          ],
+        },
+      },
+    });
+
+    expect(sdkMocks.reply).toHaveBeenCalledTimes(1);
+    expect(sdkMocks.reply).toHaveBeenCalledWith({
+      path: { message_id: 'om_unauth_in_topic_1' },
+      data: {
+        msg_type: 'text',
+        content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
+      },
+    });
+    expect(sdkMocks.create).not.toHaveBeenCalled();
+
+    const routeLog = stderrSpy.mock.calls.find(
+      (call) =>
+        typeof call[0] === 'string' &&
+        call[0].includes('[FeishuChannel]') &&
+        call[0].includes('Sending to ') &&
+        typeof call[1] === 'object' &&
+        call[1] !== null &&
+        (call[1] as { route?: string; threadId?: string }).route === 'thread-reply' &&
+        (call[1] as { threadId?: string }).threadId === 'omt_unauth_topic_1',
+    );
+    expect(routeLog).toBeDefined();
+  });
+
+  it('keeps unauthorized main-timeline group @-mention reply on im.message.create without calling reply', async () => {
+    const manager = ChannelManager.getInstance();
+    const account = await manager.addAccount('Test feishu allowlist main', 'feishu', {
+      type: 'feishu',
+      appId: 'cli_test_feishu_unauth_main',
+      appSecret: 'test-secret-placeholder',
+      useWebSocket: true,
+      groupAccessMode: 'allowlist',
+      inboundAllowlist: [],
+    });
+    createdIds.push(account.id);
+    await manager.connectAccount(account.id);
+    expect(sdkMocks.lastEventDispatcher).not.toBeNull();
+
+    await sdkMocks.lastEventDispatcher!.invoke({
+      schema: '2.0',
+      header: {
+        event_id: 'evt_unauth_main_1',
+        event_type: 'im.message.receive_v1',
+      },
+      event: {
+        sender: {
+          sender_id: { open_id: 'ou_unpaired_member_2' },
+          sender_type: 'user',
+        },
+        message: {
+          message_id: 'om_unauth_in_main_1',
+          root_id: '',
+          parent_id: '',
+          thread_id: '',
+          create_time: '1797365228000',
+          chat_id: 'oc_group_unauth_main',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 ping main timeline' }),
+          mentions: [
+            {
+              key: '@_user_1',
+              id: { open_id: 'ou_test_bot_1' },
+              name: 'Neo Bot',
+            },
+          ],
+        },
+      },
+    });
+
+    expect(sdkMocks.create).toHaveBeenCalledTimes(1);
+    expect(sdkMocks.create).toHaveBeenCalledWith({
+      params: { receive_id_type: 'chat_id' },
+      data: {
+        receive_id: 'oc_group_unauth_main',
+        msg_type: 'text',
+        content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
+      },
+    });
+    expect(sdkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  it('preserves thread_id when raw WebSocket topic payload has empty-string root_id', async () => {
+    const manager = ChannelManager.getInstance();
+    const received: ChannelMessage[] = [];
+    const onMsg = (_accId: string, msg: ChannelMessage) => {
+      received.push(msg);
+    };
+    manager.on('message', onMsg);
+    try {
+      const account = await manager.addAccount('Test feishu paired ws topic', 'feishu', {
+        type: 'feishu',
+        appId: 'cli_test_feishu_paired_ws',
+        appSecret: 'test-secret-placeholder',
+        useWebSocket: true,
+        groupAccessMode: 'allowlist',
+        inboundAllowlist: ['ou_paired_member_1'],
+      });
+      createdIds.push(account.id);
+      await manager.connectAccount(account.id);
+      expect(sdkMocks.lastEventDispatcher).not.toBeNull();
+
+      await sdkMocks.lastEventDispatcher!.invoke({
+        schema: '2.0',
+        header: {
+          event_id: 'evt_paired_ws_topic_1',
+          event_type: 'im.message.receive_v1',
+        },
+        event: {
+          sender: {
+            sender_id: { open_id: 'ou_paired_member_1', user_id: 'Alice' },
+            sender_type: 'user',
+          },
+          message: {
+            message_id: 'om_paired_ws_topic_1',
+            root_id: '',
+            parent_id: '',
+            thread_id: 'omt_ws_empty_root_1',
+            create_time: '1797365229000',
+            chat_id: 'oc_group_paired_ws',
+            chat_type: 'group',
+            message_type: 'text',
+            content: JSON.stringify({ text: '@_user_1 checklist please' }),
+            mentions: [
+              {
+                key: '@_user_1',
+                id: { open_id: 'ou_test_bot_1' },
+                name: 'Neo Bot',
+              },
+            ],
+          },
+        },
+      });
+
+      expect(received).toHaveLength(1);
+      expect(received[0]!.context.threadId).toBe('omt_ws_empty_root_1');
+
+      const callback = manager.getResponseCallback(account.id, received[0]!);
+      expect(callback).not.toBeNull();
+      await callback!.sendText('checklist ready');
+      await manager.sendErrorResponse(account.id, received[0]!, 'transient failure');
+
+      expect(sdkMocks.reply).toHaveBeenCalledTimes(2);
+      expect(sdkMocks.create).not.toHaveBeenCalled();
+    } finally {
+      manager.off('message', onMsg);
+    }
   });
 });

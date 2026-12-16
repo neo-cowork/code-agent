@@ -324,6 +324,9 @@ describe('desktop shell diagnostics aggregator', () => {
       'disable-hot-renderer',
       'rebuild-renderer-cache',
     ]));
+    const clearPortAction = diagnostics.repairActions?.find((action) => action.kind === 'clear-webserver-port');
+    expect(clearPortAction?.command).toBeUndefined();
+    expect(`${clearPortAction?.label ?? ''}${clearPortAction?.reason ?? ''}`).not.toMatch(/lsof|xargs|kill/);
     expect(diagnostics.issues).toContainEqual(expect.objectContaining({
       severity: 'warning',
       code: 'desktop-shell-optional-resource-missing',
