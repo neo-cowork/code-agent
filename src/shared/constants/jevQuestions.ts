@@ -610,6 +610,34 @@ const BROWSER_JEV_STEP_DESCRIPTION_SUFFIX = `
 - assertions: Optional frozen gold assertions for execute_goal
 - jevBudgetUsd: Optional per-task Jev USD budget`;
 
+export const JEV_ASSERTION_KINDS = [
+  'url_includes',
+  'url_equals',
+  'title_includes',
+  'heading_includes',
+  'element_text_includes',
+  'form_value_equals',
+  'element_exists',
+  'download_artifact_present',
+  'url_not_includes',
+] as const;
+
+export const browserJevAssertionsSchema = {
+  type: 'array',
+  description: 'Final checks for execute_goal. For a form, add one form_value_equals per value to type (name = field label) and the completion text, e.g. [{"kind":"form_value_equals","name":"Email","needle":"a@example.test"},{"kind":"element_text_includes","needle":"Saved"}].',
+  items: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: [...JEV_ASSERTION_KINDS] },
+      needle: { type: 'string', description: 'Required except for element_exists.' },
+      name: { type: 'string', description: 'Field label or element name.' },
+      selectorHint: { type: 'string' },
+    },
+    // Keep malformed legacy items reachable by the runtime sanitizer and task extraction.
+    additionalProperties: true,
+  },
+};
+
 /** 开关三态：`=0` 关，`=1` 或未设 = 开（2026-11-03 起默认开）。是否真暴露还要看 Jev 路由。 */
 export function isBrowserJevStepEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.CODE_AGENT_BROWSER_JEV_STEP !== '0';

@@ -8,6 +8,7 @@ import {
   withBrowserJevStepActionEnum,
 } from '../../../../../src/shared/constants/jevQuestions';
 import { browserSchema } from '../../../../../src/host/plugins/builtin/browserControl/browser.schema';
+import { validateToolInputSchema } from '../../../../../src/host/tools/toolSchemaValidator';
 import { BrowserTool } from '../../../../../src/host/tools/vision/BrowserTool';
 
 const PARAMS = ['task', 'assertions', 'jevBudgetUsd'];
@@ -39,6 +40,24 @@ describe('browser execute_goal exposure', () => {
     registerBrowserJevRouteProbe(() => true);
     expect(exposed()).toEqual({ enumHas: true, params: PARAMS, suffix: true });
     expect(BrowserTool.inputSchema).toEqual(browserSchema.inputSchema);
+  });
+
+  it('documents kind and accepts every assertion including locator-only element_exists', () => {
+    registerBrowserJevRouteProbe(() => true);
+    const kinds = [
+      'url_includes', 'url_equals', 'title_includes', 'heading_includes', 'element_text_includes',
+      'form_value_equals', 'element_exists', 'download_artifact_present', 'url_not_includes',
+    ];
+    const schema = BrowserTool.inputSchema;
+    expect(schema.properties?.assertions).toMatchObject({
+      items: { properties: { kind: { enum: kinds } } },
+    });
+    expect(validateToolInputSchema(schema, {
+      action: 'execute_goal', task: 'Save',
+      assertions: kinds.map(kind => kind === 'element_exists'
+        ? { kind, selectorHint: '#save' }
+        : { kind, needle: 'Saved', name: 'Status', id: kind }),
+    })).toEqual([]);
   });
 
   it('=0 + 有路由 → 全部不暴露', () => {

@@ -1,7 +1,7 @@
 // Schema-only file (P0-7 方案 A — single source of truth)
 // Pure type-only — does not pull legacy tool code at import time.
 import type { UntrustedContentToolSchema } from '../../../protocol/tools';
-import { browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../../shared/constants/jevQuestions';
+import { browserJevAssertionsSchema, browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../../shared/constants/jevQuestions';
 
 export const browserSchema: UntrustedContentToolSchema = {
   name: 'Browser',
@@ -210,11 +210,7 @@ ${browserJevStepDescriptionSuffix()}
         type: 'string',
         description: 'Natural-language goal for execute_goal',
       },
-      assertions: {
-        type: 'array',
-        items: { type: 'object', additionalProperties: true },
-        description: 'Optional frozen gold assertions for execute_goal',
-      },
+      assertions: browserJevAssertionsSchema,
       jevBudgetUsd: {
         type: 'number',
         description: 'Optional per-task Jev USD budget for execute_goal',

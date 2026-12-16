@@ -14,7 +14,7 @@ import {
   buildBrowserWorkbenchBlockedResult,
   evaluateBrowserWorkbenchPolicy,
 } from './browserWorkbenchIntent';
-import { browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../shared/constants/jevQuestions';
+import { browserJevAssertionsSchema, browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../shared/constants/jevQuestions';
 
 // Actions from browserActionTool (kept as-is since they don't conflict)
 const BROWSER_ACTION_ACTIONS = [
@@ -273,11 +273,7 @@ ${browserJevStepDescriptionSuffix()}
         type: 'string',
         description: 'Natural-language goal for execute_goal',
       },
-      assertions: {
-        type: 'array',
-        items: { type: 'object', additionalProperties: true },
-        description: 'Optional frozen gold assertions for execute_goal',
-      },
+      assertions: browserJevAssertionsSchema,
       jevBudgetUsd: {
         type: 'number',
         description: 'Optional per-task Jev USD budget for execute_goal',
