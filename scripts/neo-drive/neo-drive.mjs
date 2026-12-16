@@ -81,7 +81,7 @@ export function parseTarget(spec) {
     const i = rest.indexOf(':');
     if (i === -1) return { kind: 'role', role: rest, name: undefined };
     const name = rest.slice(i + 1);
-    // /正则/ 用于按钮名里带快捷键提示等附加文字的情况（如「允许一次 y」写成 role=button:/^允许一次/）
+    // /正则/ 用于按钮名里带快捷键提示等附加文字的情况（如「创建 y」写成 role=button:/^创建/）
     return { kind: 'role', role: rest.slice(0, i), name: asRegex(name) ?? name };
   }
   const text = s.startsWith('text=') ? s.slice(5) : s;

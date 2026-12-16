@@ -1,19 +1,31 @@
 import { create } from 'zustand';
 import type { CloudQueueSnapshot } from '@shared/ipc/schemas/cloudQueue';
 
+interface CloudQueueEntry {
+  position: number;
+  estimatedStartAt?: number;
+}
+
 interface CloudQueueState {
-  positions: ReadonlyMap<string, number>;
+  entries: ReadonlyMap<string, CloudQueueEntry>;
   replace: (snapshot: CloudQueueSnapshot) => void;
 }
 
 export const useCloudQueueStore = create<CloudQueueState>((set) => ({
-  positions: new Map(),
+  entries: new Map(),
   replace(snapshot) {
-    const positions = new Map<string, number>();
+    const entries = new Map<string, CloudQueueEntry>();
     // A session can have several waiting turns. Show the first in FIFO order.
     for (const row of snapshot) {
-      if (!positions.has(row.sessionId)) positions.set(row.sessionId, row.queuePosition);
+      if (!entries.has(row.sessionId)) {
+        entries.set(
+          row.sessionId,
+          row.estimatedStartAt !== undefined
+            ? { position: row.queuePosition, estimatedStartAt: row.estimatedStartAt }
+            : { position: row.queuePosition },
+        );
+      }
     }
-    set({ positions });
+    set({ entries });
   },
 }));

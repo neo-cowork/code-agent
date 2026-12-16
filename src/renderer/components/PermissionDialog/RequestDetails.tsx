@@ -129,7 +129,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -256,7 +256,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         />
       )}
 
-      {details.sandbox && (
+      {/* 沙盒正常生效不用说，只在没有生效时提醒。 */}
+      {details.sandbox && (details.sandbox.degraded || !details.sandbox.applied) && (
         <p
           className={`text-xs leading-5 ${details.sandbox.degraded ? 'text-badge-warning' : 'text-zinc-400'}`}
           data-testid="permission-sandbox-status"
@@ -315,6 +316,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
+            && details.preview.summary !== question
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
