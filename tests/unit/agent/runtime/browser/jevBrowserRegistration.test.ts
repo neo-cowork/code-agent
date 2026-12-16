@@ -303,6 +303,49 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     expect(site.registers).toEqual([]);
   });
 
+  it('finishes a fill-only goal whose other check is static page copy', async () => {
+    const site = registrationSite();
+    const { result } = await site.run(
+      [FIELD_CHECKS[0], { kind: 'title_includes', needle: TITLE }],
+      'Fill Attendee name with Alex Chen. Do not submit the form.',
+    );
+    expect(result.status).toBe('done_verified');
+    expect(site.registers).toEqual([]);
+  });
+
+  it.each([
+    { name: 'certifies an unreadable editor from a page that changed after typing', before: 'Compose', status: 'done_verified' },
+    { name: 'does not certify an unreadable editor from copy that was already shown', before: 'Comment posted', status: 'stalled' },
+  ])('$name', async ({ before, status }) => {
+    const editor = { ...button('tref_editor', 'Comment', 10), tag: 'div', role: 'textbox', text: '', ariaLabel: 'Comment', selectorHint: undefined };
+    const compose = snapshot('Discussion', [editor, button('tref_post', 'Post', 60)], URL);
+    const posted = snapshot('Discussion', [button('tref_reply', 'Reply', 10)], URL);
+    posted.snapshot.headings.push({ level: 2, text: 'Comment posted' });
+    compose.snapshot.headings.push({ level: 2, text: before });
+    const host = new FakeHost([compose]);
+    host.url = URL;
+    host.visibleText = `Discussion\n${before}`;
+    host.typeTargetRef = async (ref, text) => {
+      host.types.push({ id: ref.refId, text });
+    };
+    host.clickTargetRef = async (ref, onCommit) => {
+      host.clicks.push(ref.refId);
+      if (ref.refId !== 'tref_post') return;
+      host.pages = [posted];
+      host.visibleText = 'Discussion\nComment posted\nReply';
+      onCommit?.({ leftDocument: false, sent: [{ url: `${URL}/comments`, body: JSON.stringify({ html: '<p>Thanks</p>' }) }] });
+    };
+    const model = stubSystemOne(() => (host.types.length === 0
+      ? answers({ operation: 'type', target: 'tref_editor' })
+      : host.clicks.length === 0 ? answers({ target: 'tref_post' }) : answers({ operation: 'wait', target: 'no_target' })));
+    const result = await runLoop(host, model, {
+      task: 'Write Thanks in the comment editor and post it',
+      assertions: [{ kind: 'element_text_includes', needle: 'Comment posted' }],
+    }, context(), { quickType: async () => 'Thanks' });
+    expect(result.status).toBe(status);
+    expect(host.clicks.filter((id) => id === 'tref_post')).toHaveLength(1);
+  });
+
   it('falls back to task extraction and warns the dropped count when every check lacks kind', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const site = registrationSite();
