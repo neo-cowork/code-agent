@@ -141,7 +141,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
     await rm(workspace, { recursive: true, force: true });
   });
 
-  async function runWebTerminalError(withApprovedRm: boolean) {
+  async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' = 'resolve') {
     const backgrounded = Promise.withResolvers<void>();
     let capturedRunId: string | undefined;
     vi.mocked(createRunToolExecutor).mockImplementation((runContext) => {
@@ -159,16 +159,19 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
         onEvent({ type: 'message', data: callMsg });
         onEvent({ type: 'message', data: toolMsg });
         await backgrounded.promise;
-        onEvent({ type: 'error', data: { message: 'Provider API HTTP 502', code: 'RUN_FAILED' } });
+        if (mode !== 'throw') onEvent({ type: 'error', data: { message: 'Provider API HTTP 502', code: 'RUN_FAILED' } });
+        if (mode !== 'resolve') throw new Error('Provider API HTTP 502');
       },
       cancel: vi.fn(),
       steer: vi.fn(),
     }) as unknown as ReturnType<typeof createAgentLoop>);
 
     const sessions = getSessionManager();
+    const publishCompanionEvent = vi.fn();
     const app = express();
     app.use(express.json());
     app.use('/api', createAgentRouter({
+      publishCompanionEvent,
       runRegistry: registry,
       pendingLocalToolCalls: new Map(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -193,9 +196,11 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
       await vi.waitFor(() => expect(createAgentLoop).toHaveBeenCalled(), { timeout: 10_000 });
       expect(await background.moveToBackground(sessionId)).toBe(true);
       backgrounded.resolve();
-      expect(await response).toMatchObject({ status: 200, body: expect.stringContaining('event: agent_complete') });
+      const { body } = await response;
+      if (mode === 'resolve') expect(await response).toMatchObject({ status: 200, body: expect.stringContaining('event: agent_complete') });
       await vi.waitFor(() => expect(background.getAllTasks().find((r) => r.sessionId === sessionId)?.status).not.toBe('running'));
       return {
+        body, publishCompanionEvent,
         row: background.getAllTasks().find((r) => r.sessionId === sessionId),
         runId: capturedRunId,
       };
@@ -206,6 +211,23 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
       await response.catch(() => undefined);
     }
   }
+
+  it.each(['throw', 'emit-throw'] as const)('web catch %s keeps a live handoff out of SSE, companion errors and failed turns', async mode => {
+    const { row, body, publishCompanionEvent } = await runWebTerminalError(false, mode);
+    expect(row?.completionMessage).toBe(BACKGROUND_TASK_BROWSER_TAKEOVER);
+    expect.soft(body).not.toContain('event: error');
+    expect.soft(publishCompanionEvent).not.toHaveBeenCalledWith(sessionId, 'error', expect.anything());
+    expect(storedMessages.some(msg => msg.metadata?.agentError)).toBe(false);
+  });
+
+  it('web catch without a park emits and persists a real 502', async () => {
+    getKeptBrowserRegistry().markClosed(sessionId, serviceKey);
+    const { row, body, publishCompanionEvent } = await runWebTerminalError(false, 'emit-throw');
+    expect(row?.status).toBe('failed');
+    expect(body).toContain('event: error');
+    expect(publishCompanionEvent).toHaveBeenCalledWith(sessionId, 'error', expect.anything());
+    expect(storedMessages.some(msg => msg.metadata?.agentError)).toBe(true);
+  });
 
   it('web /api/run try-path terminal error settles failed when approved rm targets were tracked', async () => {
     const { row, runId } = await runWebTerminalError(true);
