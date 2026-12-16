@@ -15,8 +15,12 @@ const ZH_READ = [
 ];
 
 function isPageQuestion(request: string): boolean {
-  const en = request.replace(/^(?:please )?(?:(?:can|could|would) you )?(?:use web_fetch to )?/i, '');
-  const zh = request.replace(/ /g, '').replace(/^(?:请|麻烦)?(?:帮我|你能)?(?:用web_fetch)?/, '');
+  const en = request.replace(/^(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:use web_fetch to )?/i, '');
+  // Consume only leading courtesies, longest first. The entire remaining
+  // question must still match a read-only pattern, including its ending.
+  const zh = request.replace(/ /g, '')
+    .replace(/^(?:(?:想?请问|想问|请教)(?:一下)?|麻烦你?|请你?)/, '')
+    .replace(/^(?:你能|能否|可以|可否|能不能)?(?:帮我)?(?:用web_fetch)?/, '');
   return EN_READ.some(pattern => pattern.test(en)) || ZH_READ.some(pattern => pattern.test(zh));
 }
 

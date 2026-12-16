@@ -27,6 +27,19 @@ afterEach(() => {
 });
 
 describe('foreground page host dispatch', () => {
+  it.each(['https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？'])(
+    'reads only the supplied page for %s', async (question) => {
+      outbound.mockResolvedValue(new Response('<title>Example Domain</title>', { headers: { 'content-type': 'text/html' } }));
+      expect((await dispatch('https://example.com/other', question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
+      expect(outbound).not.toHaveBeenCalled();
+      expect(await dispatch('https://example.com', question)).toMatchObject({
+        success: true, output: expect.stringContaining('Title: Example Domain'),
+      });
+      expect(outbound).toHaveBeenCalledExactlyOnceWith('https://example.com', expect.objectContaining({ redirect: 'manual' }));
+      expect(scrapeWithFirecrawl).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['https://other.example/article?q=one', 'https://example.com/other?q=one', 'https://example.com/article?q=two'])(
     'rejects changed target before outbound work %s', async (target) => {
       outbound.mockResolvedValue(new Response('wrong'));

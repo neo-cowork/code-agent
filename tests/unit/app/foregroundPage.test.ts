@@ -4,7 +4,13 @@ import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegi
 import { VOICE_TOOL_DEFINITIONS } from '../../../src/host/services/voice/voiceTools';
 
 const url = 'https://example.com';
-it.each(['Please use web_fetch to tell me the title of https://example.com.', '总结一下这个网页：https://example.com', 'https://example.com 的标题是什么？'])(
+it.each([
+  'Please use web_fetch to tell me the title of https://example.com.', '总结一下这个网页：https://example.com',
+  'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
+  '请问一下，https://example.com 的标题是什么呢？', '想问一下 https://example.com 的标题叫什么？',
+  '麻烦你帮我看看 https://example.com 的标题是什么', '能否告诉我 https://example.com 的标题？',
+  'Could you please tell me the title of https://example.com?',
+])(
   'desktop adds only web_fetch for %s', (prompt) => {
     const options = withSessionCommandCenterBrain(undefined, prompt);
     expect(options.allowedToolNames).toEqual([...getTextForegroundToolNames(), 'web_fetch']);
@@ -13,6 +19,8 @@ it.each(['Please use web_fetch to tell me the title of https://example.com.', '�
 );
 
 it.each([
+  '请问 https://example.com 的标题是什么，再点击登录', '请问能否调研 https://example.com 和其他网站？',
+  '请问 https://example.com 和 https://example.org 的标题是什么？', '请问 http://localhost/ 的标题是什么？',
   'Click a link on ' + url, 'Fill the form on ' + url, 'Log in to ' + url, 'Render ' + url + ' with JavaScript',
   'Verify this online', 'Research multiple pages starting at ' + url, 'Read ' + url + ' and send a report',
   'Read ' + url + ' and https://example.org', url, 'Read http://localhost/', 'Read http://10.0.0.1/',
