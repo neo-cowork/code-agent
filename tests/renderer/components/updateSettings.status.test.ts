@@ -863,6 +863,23 @@ describe('UpdateSettings status visibility', () => {
     expect(rows.map((row) => row.value).join('\n')).not.toContain('tauri-');
   });
 
+  it.each([
+    ['zh', updateText, '退出占用端口的程序'],
+    ['en', en.settings.update, 'Quit the program using the port'],
+  ] as const)('localizes the occupied-port repair action in %s without a shell command', (_locale, text, expected) => {
+    const rows = getDesktopShellDiagnosticRows(desktopShellDiagnostics({
+      repairActions: [{
+        kind: 'clear-webserver-port',
+        label: '清理 webServer 端口',
+        reason: 'localhost:8180 healthcheck 未确认当前壳进程',
+      }],
+    }), text);
+
+    const row = rows.find((entry) => entry.label === text.desktopShell.diagnosticLabels.repairActions);
+    expect(row?.value).toBe(expected);
+    expect(row?.value).not.toMatch(/lsof|xargs|kill|webServer|healthcheck/);
+  });
+
   it('detects renderer bundle changes that need a page refresh', () => {
     const activeStatus: RendererBundleStatus = {
       schemaVersion: 1,
