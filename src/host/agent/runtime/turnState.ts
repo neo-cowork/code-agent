@@ -39,6 +39,14 @@ const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
  */
 export class TurnState {
   // --- turn/iteration 生命周期 ---
+  private desktopLookRequested = false;
+
+  claimDesktopLook(): boolean {
+    if (this.desktopLookRequested) return false;
+    this.desktopLookRequested = true;
+    return true;
+  }
+
   private _browserBusyResults = 0;
   private _currentTurnId = '';
   private _messageDeltaSeq = 0;
@@ -124,6 +132,7 @@ export class TurnState {
 
   /** run 开始：清 turn 标识与上一轮 run 残留的 advisory 注记，并记下本轮开跑 prompt */
   beginRun(runUserPrompt?: string): void {
+    this.desktopLookRequested = false;
     this._browserBusyResults = 0;
     this._currentTurnId = '';
     this._requestToolNames = undefined;

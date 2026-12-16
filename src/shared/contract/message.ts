@@ -332,6 +332,8 @@ export interface InputRedirectReceiptMetadata {
 
 export interface MessageMetadata {
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
+  desktopVerification?: 'unverified';
+  desktopEvidence?: { writeId: string; readId: string };
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };
@@ -549,6 +551,7 @@ export interface MessageMetadata {
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
+    desktopVerification?: 'unverified';
     source: 'agent-result';
     taskId: string;
     shortName: string;

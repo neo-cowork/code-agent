@@ -35,8 +35,8 @@ import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
 import { generateMessageId } from '../../../shared/utils/id';
-import { getAttachmentId } from '../../../shared/utils/messageAttachments';
-import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
+import { hasAppshot, prepareDesktopClose } from './desktopClose';
+import { guideDesktopObservation } from '../../task/desktopVerification';
 import { getSessionManager } from '../../services';
 import { extractArtifacts } from '../artifactExtractor';
 import { applyDeclareDeliverablesOutcome, recordDeclareDeliverables } from './declareDeliverablesGate';
@@ -446,22 +446,19 @@ export class MessageProcessor {
       }
     }
 
-    const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(response.content || '');
+    const desktop = prepareDesktopClose(this.ctx, response.content || '');
+    if (desktop.reminder) {
+      this.contextAssembly.injectSystemMessage(desktop.reminder, 'desktop-claim-guard');
+      return 'continue';
+    }
+    const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(desktop.content);
     const handoffTail = extractHandoffProposalTail(strippedRawContent);
     const roleOpenStrip = stripRoleOpenLinkTail(handoffTail.cleanedContent, collectProposedRoleIds(this.ctx.messages));
     const strippedContent = roleOpenStrip.content;
     if (roleOpenStrip.removedLine) logger.info('[RoleOpenLinkStrip] dropped stray open-link tail line', { roleId: roleOpenStrip.roleId, length: roleOpenStrip.removedLine.length, sessionId: this.ctx.sessionId });
     const latestUserMessage = [...this.ctx.messages].reverse()
       .find((message) => message.role === 'user' && message.visibility !== 'rewound');
-    const latestUserContent = latestUserMessage?.content;
-    const hasAppshotEvidence =
-      (typeof latestUserContent === 'string' && hasDesktopAppshotBlock(latestUserContent)) ||
-      // 缺 id 的历史附件（持久化/回放脏数据，后台槽会继承主会话历史）必须走
-      // getAttachmentId 兜底——裸 `attachment.id.startsWith` 曾让一条脏附件炸穿
-      // 整轮纯文本收尾（2026-08-07 converter.ts 同型事故；realrun20 07/08 占位
-      // 子代理 `reading 'startsWith'` 失败的落点就是这里）。
-      latestUserMessage?.attachments?.some((attachment) => getAttachmentId(attachment).startsWith('appshot-')) ||
-      false;
+    const hasAppshotEvidence = hasAppshot(latestUserMessage);
     const desktopClaimGate = applyDesktopActionClaimGate({
       recentUserMessages: collectRecentUserTexts(this.ctx.messages),
       assistantContent: strippedContent,
@@ -550,6 +547,7 @@ export class MessageProcessor {
 
     const assistantMessage = this.buildAssistantMessageFromResponse(response, deliverableCheckedContent);
     if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
+    desktop.settle(assistantMessage);
     const finalContent = assistantMessage.content;
     // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
     // 回落静态收尾文案；contentParts 同步收口，防转录层优先读 parts 又拿到裸标记
@@ -884,20 +882,20 @@ export class MessageProcessor {
         })
       : sanitizedResults;
 
-    // 工具结果原样落库：新鲜 observation 是模型下一轮推理的直接依据，
-    // 不得在零上下文压力时预先截断（此前 compressToolResult 300→200 token 的
-    // eager 压缩会把 image_analyze 等大结果砍成 "[truncated]" 存根且无落盘引用，
+    // 保留完整观察结果。
     // 模型看不到完整结果 → 重复调用 + 自述"被截断"）。
     // 超大文本结果统一由管线的窗口派生 L1 toolResultBudget（+ GAP-009 落盘提示）
     // 在 API view 投影时处理；bash/MCP 在工具层已有 30K/50K 字符上限。
     const toolMessage: Message = {
       id: this.contextAssembly.generateId(),
       role: 'tool',
-      content: serializeToolResultsForModel(artifactRepairResults),
+      content: '',
       timestamp: Date.now(),
       toolResults: artifactRepairResults,
       ...(isTerminalWakeNoop ? { isMeta: true } : {}),
     };
+    guideDesktopObservation(this.ctx.messages, toolMessage);
+    toolMessage.content = serializeToolResultsForModel(artifactRepairResults);
     await this.contextAssembly.addAndPersistMessage(toolMessage);
     this.applyDeferredSkillActivations(toolResults);
 

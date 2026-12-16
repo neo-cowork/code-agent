@@ -127,7 +127,7 @@ type BackgroundRunTerminal = (
   | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
-) & { data: { sensitiveStepReport?: string } };
+) & { data: { sensitiveStepReport?: string; desktopVerification?: 'unverified' } };
 
 function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean {
   const callsById = new Map<string, string>();
@@ -276,7 +276,9 @@ export function resolveBackgroundRunTerminal(input: {
     const unverified = !text && account && !completedAnyAction(messages)
       && resolveStoppedTaskOutcome({ status: 'completed', detail: account }).status === 'completed';
     const conclusion = text || (unverified ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account);
-    return { type: 'task_completed', data: { ...reportField, conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
+    return { type: 'task_completed', data: { ...reportField,
+      ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
+      conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
