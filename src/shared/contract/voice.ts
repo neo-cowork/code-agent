@@ -483,6 +483,8 @@ export interface VoiceTransport {
       origin: VoiceToolCallOrigin;
       responseId?: string;
     }) => Promise<string>;
+    /** Side-channel invoked synchronously before onToolCall with the owning responseId. */
+    onToolCallMeta?: (meta: { callId: string; responseId: string }) => void;
   }): Promise<VoiceTransportHandle>;
 }
 

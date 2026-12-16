@@ -424,7 +424,7 @@ async function connectAndBind(
   const clientRef = { current: client };
   let voiceToolsAvailable = VOICE_TOOL_DEFINITIONS.length > 0;
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
-  let latestUserFinal = ''; let latestFinalUtteranceId: string | undefined; const responseUtteranceIds = new Map<string, string>();
+  let latestUserFinal = ''; let latestFinalUtteranceId: string | undefined; const responseUtteranceIds = new Map<string, string>(); const toolCallResponseIds = new Map<string, string>();
   /**
    * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
    *
@@ -760,6 +760,7 @@ async function connectAndBind(
         if (socket.readyState === socket.OPEN) socket.send(frame, { binary: true });
         recorder?.feedDownstream(frame);
       },
+      onToolCallMeta: ({ callId, responseId }) => { toolCallResponseIds.set(callId, responseId); if (toolCallResponseIds.size > 32) { const oldest = toolCallResponseIds.keys().next().value; if (oldest) toolCallResponseIds.delete(oldest); } },
       onToolCall: (call) => {
         if (active?.id === id) active.sayDoGuard.rememberToolCall();
         const ambiguity = detectVoiceReceptionAmbiguity(latestUserFinal);
@@ -771,7 +772,8 @@ async function connectAndBind(
           });
           return Promise.resolve('这句可能还没说完，尚未派发。请只向用户确认完整任务；确认后再调用派活工具。');
         }
-        const originUtteranceId = (call.responseId ? responseUtteranceIds.get(call.responseId) : undefined) ?? latestFinalUtteranceId;
+        const responseId = call.responseId ?? toolCallResponseIds.get(call.callId); toolCallResponseIds.delete(call.callId);
+        const originUtteranceId = (responseId ? responseUtteranceIds.get(responseId) : undefined) ?? latestFinalUtteranceId;
         return executeVoiceTool(call.name, call.arguments, call.origin, originUtteranceId);
       },
     });
