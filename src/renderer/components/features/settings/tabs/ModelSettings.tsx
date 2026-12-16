@@ -15,7 +15,7 @@ import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
 import { resolveProviderLabel, resolveProviderText } from '../../../../i18n/providerDisplay';
 import { Button } from '../../../primitives';
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { AppSettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
+import type { AppSettings, ModelEntrySettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
 import { MODEL, PROVIDER_MODELS, getProviderEndpointForProtocol, PROVIDER_CONCURRENCY_LIMITS } from '@shared/constants';
 import {
   buildProviderInfoFromSettings,
@@ -26,13 +26,11 @@ import {
   isDynamicCustomProviderId,
   normalizeProviderIcon,
   resolveProviderProtocol,
-  validateProviderIcon,
   type RuntimeProviderModel,
 } from '@shared/modelRuntime';
 import { getProviderRuntimeModelsWithLiveCatalog } from '@shared/liveModelCatalogMerge';
 import { createLogger } from '../../../../utils/logger';
 import { toast } from '../../../../hooks/useToast';
-import { saveProviderIconAssetFromDataUrl } from '../../../../utils/providerIconAssets';
 import { getModelTemperatureControl } from '@shared/modelSampling';
 import { resolveConfiguredDefaultProvider } from '@shared/modelDefaults';
 
@@ -42,7 +40,7 @@ const logger = createLogger('ModelSettings');
 // ============================================================================
 
 // Re-export ModelConfig from shared types for consistency
-import type { ModelConfig, ProxyMode } from '@shared/contract';
+import type { ModelConfig } from '@shared/contract';
 import { isWebMode } from '../../../../utils/platform';
 import { WebModeBanner } from '../WebModeBanner';
 import { SettingsPage, SettingsSection } from '../SettingsLayout';
@@ -57,14 +55,15 @@ import {
   buildProviderSavePromotion,
   buildProviderSettingsUpdate,
   createCustomProviderId,
-  describeProviderIconValidationError,
   getModelLabel,
   hasCustomEndpointOverride,
   isProviderIdentityManaged,
+  mergeDiscoveredModelEntry,
   orderProviderManagementRows,
   providerRequiresApiKey,
   resolveModelForProvider,
-  useModelSettingsDiscovery,
+  useKeylessProviderProbes,
+  type DiscoverModelsResult,
   type ProviderConfigMap,
   type ProviderDisplayInfo,
 } from './ModelSettings.helpers';
@@ -83,6 +82,7 @@ import { AddProviderCard } from './AddProviderCard';
 import { useModelSettingsFocus } from './useModelSettingsFocus';
 import { useModelThinkingSettings } from './useModelThinkingSettings';
 import { useModelSettingsLiveCatalog } from './useModelSettingsLiveCatalog';
+import { useModelSettingsProviderHandlers } from './useModelSettingsProviderHandlers';
 export type { ModelConfig };
 
 export interface ModelSettingsProps {
@@ -113,6 +113,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const [providerFormDirty, setProviderFormDirty] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isDoctorOpen, setIsDoctorOpen] = useState(false);
+  const [isDiscovering, setIsDiscovering] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [providerConfigs, setProviderConfigs] = useState<ProviderConfigMap>({});
@@ -261,24 +262,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   );
   const orderedProviderRows = useMemo(() => orderProviderManagementRows(providerRows, defaultSelection.provider), [providerRows, defaultSelection.provider]);
   const selectedProviderRow = providerRows.find((provider) => provider.selected);
-  const {
-    isDiscovering,
-    keylessReachability,
-    handleDiscoverModels,
-  } = useModelSettingsDiscovery({
-    settingsLoaded,
-    config,
-    onChange,
-    providers,
-    providerConfigs,
-    setProviderConfigs,
-    currentEnabledModels,
-    effectiveBaseUrl,
-    effectiveProtocol,
-    hasStoredApiKey,
-    markDirty,
-    modelText,
-  });
   const configuredRows = useMemo(
     () => orderedProviderRows.filter((row) => providerHasKey(row.id)),
     [orderedProviderRows, providerHasKey],
@@ -336,83 +319,27 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     onChange({ ...config, apiKey: value });
   }, [appSettings, config, markDirty, onChange, patchCurrentProviderConfig]);
 
-  const handleBaseUrlChange = useCallback((value: string) => {
-    markDirty();
-    patchCurrentProviderConfig({ baseUrl: value });
-    onChange({ ...config, baseUrl: value });
-  }, [config, markDirty, onChange, patchCurrentProviderConfig]);
-
-  // 并发上限是 per-provider 设置（不属于活动 ModelConfig），只写 providerConfig，
-  // 由 Save 时随 currentProviderConfig 一起持久化到 settings.models.providers。
-  const handleMaxConcurrentChange = useCallback((value: number | undefined) => {
-    markDirty();
-    patchCurrentProviderConfig({ maxConcurrent: value });
-  }, [markDirty, patchCurrentProviderConfig]);
-  const handleProxyModeChange = useCallback((mode: ProxyMode) => {
-    markDirty();
-    patchCurrentProviderConfig({ proxyMode: mode });
-  }, [markDirty, patchCurrentProviderConfig]);
-  const handleCapacityAutoSwitchChange = useCallback((enabled: boolean) => {
-    markDirty();
-    patchCurrentProviderConfig({ capacityAutoSwitch: enabled });
-  }, [markDirty, patchCurrentProviderConfig]);
   const defaultMaxConcurrent = PROVIDER_CONCURRENCY_LIMITS[config.provider]?.maxConcurrent;
-
-  const handleResetOfficialEndpoint = useCallback(() => {
-    if (!registryEndpoint) {
-      return;
-    }
-    markDirty();
-    patchCurrentProviderConfig({ baseUrl: registryEndpoint });
-    onChange({ ...config, baseUrl: registryEndpoint });
-    toast.success(modelText.toast.officialEndpointRestored);
-  }, [config, markDirty, modelText.toast.officialEndpointRestored, onChange, patchCurrentProviderConfig, registryEndpoint]);
-
-  const handleDisplayNameChange = useCallback((value: string) => {
-    if (isProviderIdentityManaged(currentProviderConfig)) {
-      toast.warning(modelText.toast.managedNameWarning);
-      return;
-    }
-    markDirty();
-    patchCurrentProviderConfig({ displayName: value });
-  }, [currentProviderConfig, markDirty, modelText.toast.managedNameWarning, patchCurrentProviderConfig]);
-  const handleProviderIconChange = useCallback((value: string) => {
-    if (isProviderIdentityManaged(currentProviderConfig)) {
-      toast.warning(modelText.toast.managedIconWarning);
-      return;
-    }
-    const result = validateProviderIcon(value);
-    if (!result.valid) {
-      toast.warning(describeProviderIconValidationError(result, modelText.helpers) ?? modelText.toast.invalidIconFallback);
-      return;
-    }
-    markDirty();
-    patchCurrentProviderConfig({ icon: result.normalized });
-  }, [currentProviderConfig, markDirty, modelText.helpers, modelText.toast.invalidIconFallback, modelText.toast.managedIconWarning, patchCurrentProviderConfig]);
-  const handleProviderIconImageUpload = useCallback(async (dataUrl: string) => {
-    const result = await saveProviderIconAssetFromDataUrl({
-      provider: config.provider,
-      dataUrl,
-    });
-    toast.success(modelText.toast.iconSaved);
-    return result.icon;
-  }, [config.provider, modelText.toast.iconSaved]);
-  const handleProviderFavoriteChange = useCallback((favorite: boolean) => {
-    markDirty();
-    patchCurrentProviderConfig({ favorite });
-  }, [markDirty, patchCurrentProviderConfig]);
-
-  const handleProviderProtocolChange = useCallback((protocol: ModelProviderProtocol) => {
-    markDirty();
-    patchCurrentProviderConfig({ protocol });
-    if (config.provider === 'longcat') {
-      const baseUrl = getProviderEndpointForProtocol(config.provider, protocol) || config.baseUrl;
-      patchCurrentProviderConfig({ protocol, baseUrl });
-      onChange({ ...config, protocol, baseUrl });
-      return;
-    }
-    onChange({ ...config, protocol });
-  }, [config, markDirty, onChange, patchCurrentProviderConfig]);
+  const {
+    handleBaseUrlChange,
+    handleMaxConcurrentChange,
+    handleProxyModeChange,
+    handleCapacityAutoSwitchChange,
+    handleResetOfficialEndpoint,
+    handleDisplayNameChange,
+    handleProviderIconChange,
+    handleProviderIconImageUpload,
+    handleProviderFavoriteChange,
+    handleProviderProtocolChange,
+  } = useModelSettingsProviderHandlers({
+    config,
+    onChange,
+    currentProviderConfig,
+    registryEndpoint,
+    markDirty,
+    patchCurrentProviderConfig,
+    modelText,
+  });
 
   const buildCurrentProviderConfigForSave = useCallback((modelId: string) => buildProviderConfigForSave({
     currentProviderConfig,
@@ -629,6 +556,108 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
       setIsTesting(false);
     }
   };
+
+  let setKeylessReachableRef: (providerId: string, reachable: boolean) => void = () => {};
+  const handleDiscoverModels = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent ?? false;
+    if (!effectiveBaseUrl) {
+      if (!silent) toast.warning(modelText.toast.providerAddressRequired);
+      return;
+    }
+    setIsDiscovering(true);
+    try {
+      const result = await ipcService.invokeDomain<DiscoverModelsResult>(
+        IPC_DOMAINS.PROVIDER,
+        'discover_models',
+        { provider: config.provider, apiKey: config.apiKey || '', baseUrl: effectiveBaseUrl, protocol: effectiveProtocol },
+      );
+      if (!providerRequiresApiKey(config.provider)) {
+        setKeylessReachableRef(config.provider, Boolean(result?.success));
+      }
+      if (!result?.success || !result.models.length) {
+        if (!providerRequiresApiKey(config.provider)) {
+          const discoveredAt = Date.now();
+          const unavailableReason = !result?.success
+            ? (result?.error?.message || modelText.toast.modelDiscoveryFailed)
+            : modelText.toast.noModelsReturned;
+          setProviderConfigs((prev) => {
+            const providerConfig = prev[config.provider] ?? { enabled: true };
+            return {
+              ...prev,
+              [config.provider]: {
+                ...providerConfig,
+                enabled: true,
+                available: false,
+                discoveredAt,
+                unavailableReason,
+                apiKeyConfigured: Boolean(providerConfig.apiKey),
+                models: {},
+              },
+            };
+          });
+        }
+        if (!silent) {
+          if (!result?.success) {
+            const detail = result?.error?.suggestion ? `\n${result.error.suggestion}` : '';
+            toast.error(`${result?.error?.message || modelText.toast.modelDiscoveryFailed}${detail}`);
+          } else {
+            toast.warning(modelText.toast.noModelsReturned);
+          }
+        }
+        return;
+      }
+      const hasEnabledModel = currentEnabledModels.length > 0;
+      const discoveredAt = Date.now();
+      const firstDiscovered = result.models[0];
+      setProviderConfigs((prev) => {
+        const providerConfig = prev[config.provider] ?? { enabled: true };
+        const nextModelMap: Record<string, ModelEntrySettings> = { ...providerConfig.models };
+        result.models.forEach((model, index) => {
+          const existing = nextModelMap[model.id];
+          const shouldEnable = existing?.enabled ?? (!hasEnabledModel && index === 0);
+          nextModelMap[model.id] = mergeDiscoveredModelEntry(existing, model, shouldEnable, discoveredAt);
+        });
+        return {
+          ...prev,
+          [config.provider]: {
+            ...providerConfig,
+            enabled: true,
+            ...(!providerRequiresApiKey(config.provider)
+              ? { available: true, discoveredAt, unavailableReason: undefined, apiKeyConfigured: Boolean(providerConfig.apiKey) }
+              : config.apiKey?.trim()
+                ? { apiKey: config.apiKey.trim(), apiKeyConfigured: true }
+                : { apiKeyConfigured: hasStoredApiKey }),
+            baseUrl: effectiveBaseUrl,
+            model: providerConfig.model || config.model || firstDiscovered.id,
+            models: nextModelMap,
+          },
+        };
+      });
+      if (!hasEnabledModel && firstDiscovered) {
+        onChange({ ...config, model: firstDiscovered.id, capabilities: firstDiscovered.capabilities, maxTokens: firstDiscovered.maxTokens ?? config.maxTokens });
+      }
+      if (!silent) {
+        markDirty();
+        toast.success(`${modelText.toast.discoveredModelsPrefix}${result.models.length}${modelText.toast.discoveredModelsSuffix}`);
+      }
+    } catch (error) {
+      if (!silent) toast.error(modelText.toast.modelDiscoveryFailedPrefix + (error instanceof Error ? error.message : modelText.unknownError));
+    } finally {
+      setIsDiscovering(false);
+    }
+  }, [config, currentEnabledModels, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, markDirty, modelText.toast.discoveredModelsPrefix, modelText.toast.discoveredModelsSuffix, modelText.toast.modelDiscoveryFailed, modelText.toast.modelDiscoveryFailedPrefix, modelText.toast.noModelsReturned, modelText.toast.providerAddressRequired, modelText.unknownError, onChange]);
+
+  const { keylessReachability, setKeylessReachable } = useKeylessProviderProbes({
+    settingsLoaded,
+    config,
+    providers,
+    providerConfigs,
+    effectiveBaseUrl,
+    onAutoDiscoverLocal: useCallback(() => {
+      void handleDiscoverModels({ silent: true });
+    }, [handleDiscoverModels]),
+  });
+  setKeylessReachableRef = setKeylessReachable;
 
   const handleAddProvider = useCallback(() => {
     markDirty();
