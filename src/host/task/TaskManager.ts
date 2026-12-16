@@ -48,7 +48,7 @@ import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer, withdrawBackgroundApprovalsForIdleSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { BackgroundDenialTimeout } from './backgroundDenialTimeout';
-import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
+import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion, resolveParkedBrowserTakeoverCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
@@ -325,7 +325,11 @@ export class TaskManager extends EventEmitter {
       }
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         runId,
         error: errorMessage,
@@ -401,7 +405,8 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = error instanceof Error && denial.resolve(error.message);
+        const completion = (error instanceof Error ? denial.resolve(error.message) : undefined)
+          ?? resolveParkedBrowserTakeoverCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
         if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
         else this.emitEvent('task_error', sessionId, { taskId, ...backgroundRunError(error) });
       }
@@ -1084,7 +1089,11 @@ export class TaskManager extends EventEmitter {
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       // 结构化失败标记：message 已被归一成字符串，能救回来的原因只剩生产者带的字段。
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         error: errorMessage,
         ...(failure ? { failure } : {}),

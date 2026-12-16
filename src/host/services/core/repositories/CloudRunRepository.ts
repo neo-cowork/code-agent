@@ -9,6 +9,7 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import type { CloudRunState, CloudRunTrigger } from '../../../../shared/contract/cloudRun';
+import { CLOUD_QUEUE_ETA_SAMPLE_LIMIT, estimateCloudQueueStarts } from './cloudQueueEta';
 
 type SQLiteRow = Record<string, unknown>;
 
@@ -101,6 +102,20 @@ function rowToTransition(row: SQLiteRow): CloudRunTransitionRecord {
     toState: row.to_state as CloudRunState,
     at: Number(row.at),
   };
+}
+
+function resolveFirstRunningAt(
+  state: CloudRunState,
+  createdAt: number,
+  firstFromState: string | null,
+  latestFreshRunningAt: number | null,
+): number | null {
+  // Re-entries into running from a non-in-flight state (queued / interrupted / abandoned)
+  // start a new execution attempt; ignore in-flight pause/resume (waiting-approval / waiting-reconnect).
+  if (latestFreshRunningAt !== null) return latestFreshRunningAt;
+  if (firstFromState === 'running') return createdAt;
+  if (firstFromState === null && state === 'running') return createdAt;
+  return null;
 }
 
 export class CloudRunRepository {
@@ -244,26 +259,167 @@ export class CloudRunRepository {
     return row ? rowToRecord(row) : null;
   }
 
-  getQueuePosition(record: CloudRunRecord): { queuePosition: number; ahead: number } | null {
+  getQueuePosition(
+    record: CloudRunRecord,
+    now: number,
+    maxInFlight: number,
+    canPromote: (candidate: CloudRunRecord) => boolean = () => true,
+  ): { queuePosition: number; ahead: number; estimatedStartAt?: number } | null {
     if (record.state !== 'queued' || record.enqueuedSeq === null) return null;
-    const row = this.db.prepare(
-      `SELECT COUNT(*) AS total FROM cloud_runs
-       WHERE account_id = ? AND state = 'queued' AND enqueued_seq < ?`,
-    ).get(record.accountId, record.enqueuedSeq) as SQLiteRow;
-    const ahead = Number(row.total ?? 0);
-    return { queuePosition: ahead + 1, ahead };
+    const snapshot = this.queuedSnapshot(record.accountId, now, maxInFlight, canPromote);
+    const match = snapshot.find((row) => row.runId === record.runId);
+    if (!match) return null;
+    return match.estimatedStartAt !== undefined
+      ? { queuePosition: match.queuePosition, ahead: match.ahead, estimatedStartAt: match.estimatedStartAt }
+      : { queuePosition: match.queuePosition, ahead: match.ahead };
   }
 
-  queuedSnapshot(accountId: string) {
+  queuedSnapshot(
+    accountId: string,
+    now: number,
+    maxInFlight: number,
+    canPromote: (candidate: CloudRunRecord) => boolean = () => true,
+  ): Array<{ sessionId: string; runId: string; queuePosition: number; ahead: number; estimatedStartAt?: number }> {
     // Rank counts strictly earlier enqueue sequences, just like getQueuePosition.
     const rows = this.db.prepare(
-      `SELECT session_id AS sessionId, run_id AS runId,
+      `SELECT *,
               RANK() OVER (ORDER BY enqueued_seq) AS queuePosition
        FROM cloud_runs
        WHERE account_id = ? AND state = 'queued' AND enqueued_seq IS NOT NULL
        ORDER BY enqueued_seq`,
-    ).all(accountId) as Array<{ sessionId: string; runId: string; queuePosition: number }>;
-    return rows.map(row => ({ ...row, ahead: row.queuePosition - 1 }));
+    ).all(accountId) as Array<SQLiteRow & { queuePosition: number }>;
+    if (rows.length === 0) return [];
+    const queuedRecords = rows.map((row) => ({
+      record: rowToRecord(row),
+      queuePosition: Number(row.queuePosition),
+    }));
+    const estimates = this.estimateQueueStarts(
+      accountId,
+      now,
+      maxInFlight,
+      queuedRecords.map(({ record }) => ({
+        runId: record.runId,
+        sessionId: record.sessionId,
+        promotable: record.requestJson !== null && canPromote(record),
+      })),
+    );
+    return queuedRecords.map(({ record, queuePosition }) => {
+      const estimatedStartAt = estimates.get(record.runId);
+      const base = {
+        sessionId: record.sessionId,
+        runId: record.runId,
+        queuePosition,
+        ahead: queuePosition - 1,
+      };
+      return estimatedStartAt !== undefined ? { ...base, estimatedStartAt } : base;
+    });
+  }
+
+  private estimateQueueStarts(
+    accountId: string,
+    now: number,
+    maxInFlight: number,
+    queuedRows: ReadonlyArray<{ runId: string; sessionId: string; promotable: boolean }>,
+  ): Map<string, number> {
+    const completedRows = this.db.prepare(
+      `SELECT
+         r.created_at AS createdAt,
+         s.at AS succeededAt,
+         (
+           SELECT t.from_state
+           FROM cloud_run_transitions t
+           WHERE t.run_id = r.run_id
+           ORDER BY t.seq ASC
+           LIMIT 1
+         ) AS firstFromState,
+         (
+           SELECT t.at
+           FROM cloud_run_transitions t
+           WHERE t.run_id = r.run_id
+             AND t.to_state = 'running'
+             AND t.from_state NOT IN ('waiting-approval', 'waiting-reconnect')
+           ORDER BY t.seq DESC
+           LIMIT 1
+         ) AS latestFreshRunningAt
+       FROM cloud_runs r
+       JOIN cloud_run_transitions s ON s.seq = (
+         SELECT t.seq
+         FROM cloud_run_transitions t
+         WHERE t.run_id = r.run_id AND t.to_state = 'succeeded'
+         ORDER BY t.seq DESC
+         LIMIT 1
+       )
+       WHERE r.account_id = ? AND r.state = 'succeeded'
+       ORDER BY s.at DESC, s.seq DESC
+       LIMIT ?`,
+    ).all(accountId, CLOUD_QUEUE_ETA_SAMPLE_LIMIT) as Array<{
+      createdAt: number;
+      succeededAt: number;
+      firstFromState: string | null;
+      latestFreshRunningAt: number | null;
+    }>;
+
+    const completedDurationsMs: number[] = [];
+    for (const row of completedRows) {
+      const firstRunningAt = resolveFirstRunningAt(
+        'succeeded',
+        Number(row.createdAt),
+        row.firstFromState,
+        row.latestFreshRunningAt === null ? null : Number(row.latestFreshRunningAt),
+      );
+      if (firstRunningAt !== null) {
+        completedDurationsMs.push(Number(row.succeededAt) - firstRunningAt);
+      }
+    }
+
+    const inFlightRows = this.db.prepare(
+      `SELECT
+         r.session_id AS sessionId,
+         r.state AS state,
+         r.created_at AS createdAt,
+         (
+           SELECT t.from_state
+           FROM cloud_run_transitions t
+           WHERE t.run_id = r.run_id
+           ORDER BY t.seq ASC
+           LIMIT 1
+         ) AS firstFromState,
+         (
+           SELECT t.at
+           FROM cloud_run_transitions t
+           WHERE t.run_id = r.run_id
+             AND t.to_state = 'running'
+             AND t.from_state NOT IN ('waiting-approval', 'waiting-reconnect')
+           ORDER BY t.seq DESC
+           LIMIT 1
+         ) AS latestFreshRunningAt
+       FROM cloud_runs r
+       WHERE r.account_id = ?
+         AND r.state IN ('running', 'waiting-approval', 'waiting-reconnect')`,
+    ).all(accountId) as Array<{
+      sessionId: string;
+      state: CloudRunState;
+      createdAt: number;
+      firstFromState: string | null;
+      latestFreshRunningAt: number | null;
+    }>;
+
+    return estimateCloudQueueStarts({
+      now,
+      maxInFlight,
+      completedDurationsMs,
+      inFlightRuns: inFlightRows.map((row) => ({
+        sessionId: row.sessionId,
+        state: row.state,
+        firstRunningAt: resolveFirstRunningAt(
+          row.state,
+          Number(row.createdAt),
+          row.firstFromState,
+          row.latestFreshRunningAt === null ? null : Number(row.latestFreshRunningAt),
+        ),
+      })),
+      queuedRuns: queuedRows,
+    });
   }
 
   countInFlight(accountId: string): number {

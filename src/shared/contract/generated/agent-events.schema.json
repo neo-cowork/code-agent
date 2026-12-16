@@ -1317,6 +1317,12 @@
                 }
               ]
             },
+            "alwaysAllow": {
+              "type": "boolean"
+            },
+            "folderGrant": {
+              "type": "string"
+            },
             "browserSessionGrant": {
               "type": "object",
               "properties": {
@@ -4856,6 +4862,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "trackChanges": {
+          "type": "boolean"
         }
       },
       "required": [

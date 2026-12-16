@@ -166,7 +166,10 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v208: view_settings no longer covers the start folder (it decides which scheduled tasks load).
 // sys-v209: view_settings / change_setting declare step labels; model-visible wording unchanged.
 // sys-v210: view_settings also covers the design canvas default image and video models.
-export const PROMPT_VERSION = 'sys-v211' as const;
+// sys-v211: the canvas proposal tool says a selected image is used as the reference automatically.
+// sys-v212: schedule_task can suggest change tracking for recurring checks.
+// sys-v213: ProposeCanvasOps asks only on the canvas, not through the permission card; model-visible wording unchanged.
+export const PROMPT_VERSION = 'sys-v213' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
