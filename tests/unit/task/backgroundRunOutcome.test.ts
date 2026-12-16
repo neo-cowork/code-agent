@@ -9,6 +9,7 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
 }));
 
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
+import { resolveStoppedTaskOutcome } from '../../../src/host/services/commandCenter/sessionTaskStopConclusion';
 
 import { getKeptBrowserRegistry } from '../../../src/host/services/surfaceExecution/keptBrowserRegistry';
 import { browserPool } from '../../../src/host/services/infra/browserPool';
@@ -92,12 +93,27 @@ describe('background run marker parsing (via the terminal resolver)', () => {
       .toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('前两步已完成') } });
     // 什么都没说的，不替它编
     expect(report(`${M}{"status":"done"}`).data).not.toHaveProperty('conclusion', expect.any(String));
-    // 一步都没做成过，自称做完也不认：命令没跑、输出是编的
-    const failedOnly: Message[] = [{ ...worked[0], toolResults: [{ toolCallId: 'c', success: false, error: 'x' }] }];
-    for (const messages of [noTools, failedOnly]) {
-      expect(JSON.stringify(report(`${M}{"status":"done","reason":"已拿到完整输出","otherWork":"开始整理... 整理完成！"}`, messages).data))
-        .not.toMatch(/"conclusion"|整理完成/);
+  });
+
+  it('一次实际操作都没成功却自称做完：内容照给，但先标明没核实；如实说没做成的照旧', () => {
+    const call = (name: string, success: boolean): Message[] => [
+      { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c', name, arguments: {} }] },
+      { id: 't', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'c', success }] },
+    ];
+    const run = (messages: Message[], finalText: string, locale: 'zh' | 'en' = 'zh') => resolveBackgroundRunTerminal({
+      messages, finalText, artifactCount: 0, workingDirectory: undefined, locale,
+    });
+    const made = `${M}{"status":"done","reason":"已拿到输出","otherWork":"整理完成！"}`;
+    for (const messages of [noTools, call('Read', false), call('ToolSearch', true), call('sleep_until', true)]) {
+      const result = run(messages, made);
+      expect(result).toMatchObject({ type: 'task_completed', data: { conclusion: '这个任务没有完成任何实际操作，下面是它自己写的内容，请核对：\n\n整理完成！' } });
+      // 下游按措辞判结局时，这句提示不能把任务改判成失败
+      expect(resolveStoppedTaskOutcome({ status: 'completed', detail: (result.data as { conclusion?: string }).conclusion }).status).toBe('completed');
     }
+    expect(run(noTools, made, 'en')).toMatchObject({ data: { conclusion: expect.stringMatching(/^This task did not complete any action/) } });
+    expect(run(call('Read', true), made)).toMatchObject({ data: { conclusion: '整理完成！' } });
+    expect(run(call('Read', false), `${M}{"status":"failed","reason":"没找到文件","otherWork":"找过两个文件夹"}`))
+      .toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('找过两个文件夹') } });
   });
 
   it('文件没写成、标记里却自称做成时，失败句不能是那句自称', () => {

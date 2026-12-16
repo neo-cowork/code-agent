@@ -7,7 +7,8 @@
 
 import type { Message } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import { DECLINED_COMMAND_RECEIPT } from '../../shared/i18n/sessionTaskClosingCopy';
+import { DECLINED_COMMAND_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
+import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -171,6 +172,15 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+/** 有没有一次实际操作成功；搜工具、改清单、挂唤醒不算。 */
+function completedAnyAction(messages: readonly Message[]): boolean {
+  const names = new Map(messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call.name]));
+  return messages.some((message) => message.toolResults?.some(({ success, toolCallId }) => {
+    const name = names.get(toolCallId);
+    return success && name !== 'ToolSearch' && !isPlanningBookkeepingToolName(name);
+  }));
+}
+
 function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
   const pending = new Set<string>();
   let declined = false;
@@ -236,9 +246,7 @@ export function resolveBackgroundRunTerminal(input: {
     : parsed.outcome;
   // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
   // 做成了就认标记里的说明，再没有就认那句原因；没做成时说明只进详情，不当失败句（自称做成的话会误导）。
-  // 一步都没成功做过的，标记里的自述不可信：真机见过命令没跑、整段输出是编的，还自称 done。
-  const didWork = messages.some((message) => message.toolResults?.some((result) => result.success));
-  const markerNote = didWork && !parsed.text ? removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '') : '';
+  const markerNote = parsed.text ? '' : removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '');
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
@@ -261,7 +269,10 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
-    return { type: 'task_completed', data: { ...reportField, conclusion: text || markerNote || (didWork ? outcome?.reason : undefined), ...(outcome ? { outcome } : {}) } };
+    // 真机见过命令没跑、整段输出是编的还自称 done；但按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
+    const account = markerNote || outcome?.reason;
+    const conclusion = text || (account && !completedAnyAction(messages) ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account);
+    return { type: 'task_completed', data: { ...reportField, conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
