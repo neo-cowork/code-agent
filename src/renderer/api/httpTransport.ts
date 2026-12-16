@@ -534,6 +534,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       ...args: Parameters<IpcInvokeHandlers[K]>
     ): Promise<ReturnType<IpcInvokeHandlers[K]>> => {
       const { method, path } = channelToEndpoint(channel);
+      const trustConfirmation = (channel as string) === 'project:confirm-source-trust';
       if (preservesUndeliveredPermissionEnvelope(channel)) permissionSnapshots.forget(args[0]);
 
       // 替换路径参数（如 :id）
@@ -814,6 +815,13 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             throw new PermissionSendFailure(`审批应答发送失败：${httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language: useAppStore.getState().language })}`);
           }
           if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
+          // Keep this action’s error code on its own request, even across concurrent sessions.
+          if (trustConfirmation) {
+            const body = parseJsonValue(errorBody);
+            throw Object.assign(new Error('Project trust confirmation failed'), {
+              code: parseHttpErrorCode(errorBody), reason: getStringField(body, 'reason'),
+            });
+          }
           return normalizeIpcTransportFailure(
             channel,
             response.status,
@@ -865,7 +873,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
+        if (trustConfirmation || err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
         logTransportErrorThrottled(`${channel}:exception`, `[HttpTransport] ${channel} error:`, err);
         recordTransportFailure(channel, null, message);
         // 审批应答的其余传输异常（fetch 拒绝 / token 失效）同样上抛；其余通道照旧坍缩。
