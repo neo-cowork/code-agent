@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { approveScreenshot, type ScreenshotConsent } from './screenshotSend';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -159,7 +160,7 @@ export async function prepareImageForVision(
     };
   }
 
-  const tempPath = path.join(os.tmpdir(), `code-agent-vision-resized-${Date.now()}.png`);
+  const tempPath = path.join(os.tmpdir(), `code-agent-vision-resized-${randomUUID()}.png`);
   try {
     await runSharpStep(() =>
       sharp(imagePath)
@@ -346,18 +347,12 @@ export async function analyzeImageWithVisionDetailed(args: {
       try {
         const response = await Promise.race([
           approval
-            ? import('../../model/adapters/aiSdkAdapter').then(({ inferenceViaAiSdk }) =>
-              inferenceViaAiSdk([{ role: 'user', content: [
-                { type: 'text', text: args.prompt },
-                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: prepared.base64 } },
-              ] }], [], { ...approval.config, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) }, undefined,
-              args.screenshot?.signal ? AbortSignal.any([timeoutController.signal, args.screenshot.signal]) : timeoutController.signal,
-              { disableProviderTransientRetry: true, checkScreenshot: approval.check }))
+            ? approval.send(args.prompt, timeoutController.signal)
             : router.inferenceWithVision(
-            [{ role: 'user', content: args.prompt }],
-            [{ data: prepared.base64, mediaType: 'image/png' }],
-            { ...cfg, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) },
-          ),
+              [{ role: 'user', content: args.prompt }],
+              [{ data: prepared.base64, mediaType: 'image/png' }],
+              { ...cfg, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) },
+            ),
           new Promise<never>((_, reject) => {
             timeoutController.signal.addEventListener('abort', () => {
               reject(new Error('vision_analysis_timeout'));
@@ -392,7 +387,7 @@ export async function analyzeImageWithVisionDetailed(args: {
       } catch (error: unknown) {
         const errMsg = approval ? 'Screenshot analysis request failed' : error instanceof Error ? error.message : String(error);
         lastErr = errMsg;
-        lastAborted = errMsg === 'vision_analysis_timeout' || isAbortError(error);
+        lastAborted = timeoutController.signal.aborted || errMsg === 'vision_analysis_timeout' || isAbortError(error);
         lastFailureReason = lastAborted ? 'timeout' : 'exception';
         logger.warn(lastAborted ? 'Vision candidate timed out, trying next' : 'Vision candidate failed, trying next', {
           source: args.source, provider: cfg.provider, model: cfg.model, error: errMsg,

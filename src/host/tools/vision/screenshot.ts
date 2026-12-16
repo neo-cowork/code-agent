@@ -335,7 +335,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         if (!analysisResult.ok) {
           return withScreenshotProof({
             success: false,
-            error: buildAnalysisFailureMessage({
+            error: analysisResult.reason === 'not_approved' ? analysisResult.error : buildAnalysisFailureMessage({
               outputPath,
               sizeBytes: stats.size,
               target,
