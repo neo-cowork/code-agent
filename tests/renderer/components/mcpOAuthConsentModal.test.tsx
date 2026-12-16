@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import type { MCPConfigScope } from '../../../src/host/mcp/types';
 import type { MCPOAuthConsentRequest } from '../../../src/shared/contract';
 import { MCPOAuthConsentModal } from '../../../src/renderer/components/MCPOAuthConsentModal';
 import { listOAuthProviderDescriptors } from '../../../src/host/connectors/oauth/providerRegistry';
@@ -76,19 +77,29 @@ describe('MCPOAuthConsentModal', () => {
       return Array.from(dialog.querySelectorAll('dd'), node => node.textContent);
     }
 
-    it.each([
-      ['user', zh ? '你自己添加（所有项目可用）' : 'Added by you (all projects)'],
-      ['project', zh ? '当前项目文件夹里的设置（可能来自他人共享）' : "This project folder's settings (may come from someone else)"],
-      ['builtin', zh ? 'Neo 自带' : 'Built into Neo'],
-      ['cloud', zh ? 'Neo 推荐' : 'Recommended by Neo'],
-      ['local', zh ? '你在当前项目里的私人设置' : 'Your private settings for this project'],
-      ['runtime', zh ? '刚在设置里添加' : 'Just added in Settings'],
-      ['unknown-source', other],
-    ])('shows six exact rows for %s and read write without internal labels', (configSource, expected) => {
+    const expectedSources = {
+      user: zh ? '你自己添加（所有项目可用）' : 'Added by you (all projects)',
+      project: zh ? '当前项目文件夹里的设置（可能来自他人共享）' : "This project folder's settings (may come from someone else)",
+      builtin: zh ? 'Neo 自带' : 'Built into Neo',
+      cloud: zh ? 'Neo 推荐' : 'Recommended by Neo',
+      local: zh ? '你在当前项目里的私人设置' : 'Your private settings for this project',
+      runtime: zh ? '刚在设置里添加' : 'Just added in Settings',
+    } satisfies Record<MCPConfigScope, string>;
+
+    function expectSourceRows(configSource: string, expected: string) {
       expect(values({ configSource, scope: 'read write' })).toEqual([
         'GitHub MCP', 'https://mcp.example.com/mcp', expected, [read, write].join(separator),
         'https://github.com', '127.0.0.1:49152',
       ]);
+    }
+
+    it.each(Object.entries(expectedSources))(
+      'shows six exact rows for %s and read write without internal labels',
+      expectSourceRows,
+    );
+
+    it('shows six exact rows with a generic label for unknown-source', () => {
+      expectSourceRows('unknown-source', other);
     });
 
     it('keeps unknown scope read:jira-work verbatim after a lead-in', () => {
