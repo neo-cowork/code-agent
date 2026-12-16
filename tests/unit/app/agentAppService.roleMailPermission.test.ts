@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentRunOptions } from '../../../src/host/research/types';
+
+const SESSION = 'envelope-role-mail-perm-session';
+const ROLE = 'calendar-only-envelope-role';
+
+const enabledNativeRef = vi.hoisted(() => ({ value: [] as string[] }));
+
+vi.mock('../../../src/host/services/roleAssets/rolePackInstallService', () => ({
+  consumeFirstRunStrict: vi.fn(async () => false),
+}));
+vi.mock('../../../src/host/services', () => ({
+  getSessionManager: () => ({
+    getMessages: async () => [],
+    getSession: async () => ({ id: SESSION, messages: [], workingDirectory: '/tmp' }),
+    updateSession: async () => undefined,
+  }),
+}));
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: vi.fn(() => ({
+    getSessionForkWorkspaceScope: vi.fn(() => null),
+  })),
+}));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    getSettings: () => ({
+      connectors: { enabledNative: enabledNativeRef.value },
+      models: { default: 'openai', providers: {}, routing: {} },
+    }),
+  }),
+}));
+
+import { setCustomAgentMapForTest } from '../../../src/host/agent/agentRegistry';
+import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
+
+function registerRole(tools: string[]): void {
+  setCustomAgentMapForTest(new Map([[
+    ROLE,
+    {
+      id: ROLE as never,
+      name: ROLE,
+      description: 'calendar role',
+      prompt: 'calendar prompt',
+      tools,
+      model: 'balanced',
+      maxIterations: 5,
+      readonly: false,
+      source: 'user',
+    },
+  ]]));
+}
+
+function createCapturingService(): {
+  service: AgentAppServiceImpl;
+  startTask: ReturnType<typeof vi.fn>;
+  interruptAndContinue: ReturnType<typeof vi.fn>;
+} {
+  const startTask = vi.fn(async () => undefined);
+  const interruptAndContinue = vi.fn(async () => ({ accepted: true }));
+  const taskManager = {
+    startTask,
+    interruptAndContinue,
+    getSessionStatus: vi.fn(),
+    emitAgentEventForSession: vi.fn(),
+    getOrCreateCurrentOrchestrator: () => ({
+      getWorkingDirectory: () => '/tmp',
+      setWorkingDirectory: () => undefined,
+    }),
+  };
+  const service = new AgentAppServiceImpl(
+    () => taskManager as never,
+    () => null,
+    () => SESSION,
+    vi.fn(),
+  );
+  return { service, startTask, interruptAndContinue };
+}
+
+describe('AgentAppService envelope save-draft role mail permission context', () => {
+  beforeEach(() => {
+    enabledNativeRef.value = [];
+    setCustomAgentMapForTest(new Map());
+  });
+
+  afterEach(() => {
+    setCustomAgentMapForTest(new Map());
+  });
+
+  it('connected + no role permission injects <role_mail_permission> on save-draft sendMessage and forbids not-connected wording', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['mail', 'calendar'];
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    const joined = (runOptions?.turnSystemContext ?? []).join('\n');
+    expect(joined).toContain('<morning_brief_save_draft>');
+    expect(joined).toContain('<role_mail_permission>');
+    expect(joined).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+    expect(joined).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
+    expect(joined).toContain('Never say the mailbox is not connected');
+  });
+
+  it('connected + no role permission also injects <role_mail_permission> on interruptAndContinue save-draft turn', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['mail'];
+    const { service, interruptAndContinue } = createCapturingService();
+
+    await service.interruptAndContinue({
+      content: 'save draft 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = interruptAndContinue.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    const joined = (runOptions?.turnSystemContext ?? []).join('\n');
+    expect(joined).toContain('<role_mail_permission>');
+    expect(joined).toContain('This role has no mail permission, the draft was not saved to the mailbox');
+  });
+
+  it('connector off + role with mail does not inject <role_mail_permission>', async () => {
+    registerRole(['calendar', 'mail']);
+    enabledNativeRef.value = ['calendar'];
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+
+  it('connector off + role without mail (both missing) does not inject <role_mail_permission>', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['calendar'];
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+
+  it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject <role_mail_permission>', async (mailTool) => {
+    registerRole(['calendar', mailTool]);
+    enabledNativeRef.value = ['mail', 'calendar'];
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '存草稿 1',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+
+  it('non-save-draft turn does not inject <role_mail_permission>', async () => {
+    registerRole(['calendar']);
+    enabledNativeRef.value = ['mail'];
+    const { service, startTask } = createCapturingService();
+
+    await service.sendMessage({
+      content: '今天有什么日程',
+      sessionId: SESSION,
+      context: { preferredAgentId: ROLE },
+    } as never);
+
+    const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
+    expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+});

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const buildRoleContextBlock = vi.hoisted(() => vi.fn());
 const runtimeRole = vi.hoisted(() => ({ value: undefined as undefined | { id: string; tools: string[] } }));
 const resolveRoleToolBoundary = vi.hoisted(() => vi.fn());
+const enabledNativeRef = vi.hoisted(() => ({ value: [] as string[] }));
 
 vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
   buildRoleContextBlock,
@@ -14,6 +15,13 @@ vi.mock('../../../src/host/services/roleAssets/rolePersonalization', () => ({
   resolveRoleToolBoundary,
   toRoleBoundaryRunAllowlist: (tools: string[]) => tools.length > 0 ? tools : ['__role_boundary_deny_all__'],
 }));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    getSettings: () => ({
+      connectors: { enabledNative: enabledNativeRef.value },
+    }),
+  }),
+}));
 
 import { buildCronAgentRunOptions } from '../../../src/host/cron/cronAgentRoleContext';
 
@@ -22,6 +30,7 @@ describe('buildCronAgentRunOptions', () => {
     buildRoleContextBlock.mockReset();
     resolveRoleToolBoundary.mockReset().mockReturnValue(null);
     runtimeRole.value = undefined;
+    enabledNativeRef.value = [];
   });
 
   it('returns undefined without a roleId and does not resolve role assets', async () => {
@@ -60,6 +69,67 @@ describe('buildCronAgentRunOptions', () => {
       agentOverrideId: 'mailer',
       turnSystemContext: ['## 常驻边界\n不允许对外发送'],
       allowedToolNames: ['mail_draft'],
+    });
+  });
+
+  describe('role mail permission context (4 connector x role combinations)', () => {
+    it('connected + no role permission injects <role_mail_permission> and forbids not-connected wording', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['mail', 'calendar'];
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(result?.turnSystemContext).toHaveLength(2);
+      const block = result?.turnSystemContext?.[1] ?? '';
+      expect(block).toContain('<role_mail_permission>');
+      expect(block).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
+      expect(block).toContain('Unread: mail — this role has no mail permission (the mailbox itself is connected)');
+      expect(block).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+      expect(block).toContain('This role has no mail permission, the draft was not saved to the mailbox');
+      expect(block).toContain('技能与工具');
+      expect(block).toContain('Skills and tools');
+      expect(block).toContain('Never say the mailbox is not connected');
+    });
+
+    it('connector off + role with mail does not inject <role_mail_permission>', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n邮件助手');
+      runtimeRole.value = { id: 'mail-role', tools: ['mail', 'calendar'] };
+      enabledNativeRef.value = ['calendar'];
+
+      const result = await buildCronAgentRunOptions('mail-role', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手']);
+    });
+
+    it('connector off + role without mail (both missing) keeps old not-connected path with no block', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n日程顾问');
+      runtimeRole.value = { id: 'calendar-only', tools: ['calendar'] };
+      enabledNativeRef.value = ['calendar'];
+
+      const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+    });
+
+    it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject block', async (mailTool) => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n邮件助手');
+      runtimeRole.value = { id: 'mail-role', tools: ['calendar', mailTool] };
+      enabledNativeRef.value = ['mail', 'calendar'];
+
+      const result = await buildCronAgentRunOptions('mail-role', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手']);
+    });
+
+    it('role with no declared tools does not inject <role_mail_permission>', async () => {
+      buildRoleContextBlock.mockResolvedValue('## 角色记忆索引\n通用角色');
+      runtimeRole.value = { id: 'no-tools-role', tools: [] };
+      enabledNativeRef.value = ['mail'];
+
+      const result = await buildCronAgentRunOptions('no-tools-role', '/workspace');
+
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n通用角色']);
     });
   });
 });

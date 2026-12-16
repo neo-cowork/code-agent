@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { buildSaveDraftRoleMailPermissionContext } from '../../host/app/roleMailPermissionContext';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
@@ -1557,6 +1558,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       capabilityContextLines.push(
         ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
       );
+      const roleMailPermissionBlock = buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
+      if (roleMailPermissionBlock) capabilityContextLines.push(roleMailPermissionBlock);
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
         {
