@@ -64,6 +64,7 @@ import {
   orderProviderManagementRows,
   providerRequiresApiKey,
   resolveModelForProvider,
+  useModelSettingsDiscovery,
   type ProviderConfigMap,
   type ProviderDisplayInfo,
 } from './ModelSettings.helpers';
@@ -81,7 +82,6 @@ import { ProviderModelsSection } from './ProviderModelsSection';
 import { AddProviderCard } from './AddProviderCard';
 import { useModelSettingsFocus } from './useModelSettingsFocus';
 import { useModelThinkingSettings } from './useModelThinkingSettings';
-import { useModelSettingsDiscovery } from './useModelSettingsDiscovery';
 import { useModelSettingsLiveCatalog } from './useModelSettingsLiveCatalog';
 export type { ModelConfig };
 
@@ -232,7 +232,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     appSettings,
     config,
     keySaved,
-    hasInputApiKey,
+    hasDraftKeyInput: hasInputApiKey,
     effectiveBaseUrl,
     effectiveProtocol,
     toastText: modelText.toast,

@@ -19,7 +19,7 @@ export function useModelSettingsLiveCatalog(args: {
   appSettings: AppSettings | null;
   config: ModelConfig;
   keySaved: boolean;
-  hasInputApiKey: boolean;
+  hasDraftKeyInput: boolean;
   effectiveBaseUrl: string;
   effectiveProtocol: ModelProviderProtocol;
   toastText: Translations['settings']['model']['toast'];
@@ -35,7 +35,7 @@ export function useModelSettingsLiveCatalog(args: {
     appSettings,
     config,
     keySaved,
-    hasInputApiKey,
+    hasDraftKeyInput,
     effectiveBaseUrl,
     effectiveProtocol,
     toastText,
@@ -63,7 +63,7 @@ export function useModelSettingsLiveCatalog(args: {
     && config.provider !== 'local'
     && keySaved
     && savedBaseUrl
-    && !hasInputApiKey
+    && !hasDraftKeyInput
     && normalizedDraftBaseUrl === savedBaseUrl
     && effectiveProtocol === savedProtocol,
   );
