@@ -32,7 +32,7 @@ export function QueuedInputTray({
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
-  const workspace = useSessionStore(state => state.sessions.find(session => session.id === sessionId)?.workingDirectory);
+  const workspace = useSessionStore(state => state.sessions?.find(session => session.id === sessionId)?.workingDirectory);
   const queueEntry = useCloudQueueStore(state => sessionId ? state.entries.get(sessionId) : undefined);
   const queueEta = useCloudQueueEtaTime(queueEntry?.estimatedStartAt);
   const copy = t.waitingInputTray;
