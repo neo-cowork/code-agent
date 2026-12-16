@@ -29,6 +29,7 @@ it.each(['', '请用 delegate_task 交给后台生成样张。'])('preserves PPT
   const dir = child.options?.pptSample?.directory;
   expect(dir).toMatch(/Q3 report\/slides-[0-9a-f]+$/);
   expect(child.prompt).toContain(dir + '/slides.json');
+  expect(child.prompt).toContain('Do not invent results');
   expect(child.prompt).toContain('Slide 2 must have a real content title');
   expect(child.prompt).toContain(`frontend-slides/scripts/theme-samples.mjs' '${dir}'`);
   expect(child.prompt).not.toContain(args.prompt);
