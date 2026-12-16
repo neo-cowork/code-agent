@@ -490,3 +490,29 @@ describe('diagnoseBashFailure TCC privacy hint', () => {
     expect(run('node x.js', 'error code -10020 at line 1002')).toEqual([]);
   });
 });
+
+describe('diagnoseBashFailure network denial hint', () => {
+  // Captured from a sandboxed `python3 -c 'urllib.request.urlopen("https://example.com")'` and node fetch.
+  it.each([
+    'urllib.error.URLError: <urlopen error [Errno 1] Operation not permitted>',
+    'Error: getaddrinfo ENOTFOUND example.com',
+  ])('a script that cannot reach the network is told how to download first: %s', (stderr) => {
+    const run = (command: string, sandboxed: boolean) => diagnoseBashFailure({ command, stderr, code: 1, sandboxed, platform: 'darwin', env: {} }).join('\n');
+    expect(run('python3 fetch.py', true)).toContain('curl -o');
+    expect(run('python3 fetch.py', true)).not.toContain('工作目录外的写入');
+    expect(run('python3 fetch.py', false)).toBe('');
+    expect(run('curl https://example.com', true)).not.toContain('curl -o');
+  });
+});
+
+it('读 .env 被沙盒拦下时，告诉模型怎么请用户确认', () => {
+  for (const stderr of ['cat: .env: Operation not permitted', "PermissionError: [Errno 1] Operation not permitted: '.env'", "Error: EPERM: operation not permitted, open '/w/.env.local'"]) {
+    expect(diagnoseBashFailure({ command: 'python3 a.py', stderr, code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join(), stderr).toContain('.env 的路径直接写进命令');
+  }
+  expect(diagnoseBashFailure({ command: 'cp a /other/.env', stderr: 'cp: /other/.env: Operation not permitted', code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('沙盒只允许写');
+});
+
+it('依赖安装脚本改不了 .husky 时，提示 --ignore-scripts', () => {
+  const stderr = "Error: EPERM: operation not permitted, mkdir '/w/.husky/_'";
+  expect(diagnoseBashFailure({ command: 'npm install', stderr, code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('--ignore-scripts');
+});

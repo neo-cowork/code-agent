@@ -15,6 +15,7 @@
 import { truncateForOutbound } from '../security/outboundSecretMask';
 import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { memoryTask, type QuickModelResult } from '../model/quickModel';
+import { runWithQuickModelSignal } from '../model/memoryModelOverrideScope';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { readUiLanguage } from '../session/sessionTitleHostPrompt';
@@ -522,9 +523,10 @@ export async function reviewConversationForSkill(input: {
   for (const [index, plan] of plans.entries()) {
     const attempt = index + 1;
     let classified: SkillReviewClassification;
+    const controller = new AbortController();
     try {
       const result = await withTimeout(
-        memoryTask(plan.prompt, plan.maxTokens),
+        runWithQuickModelSignal(controller.signal, () => memoryTask(plan.prompt, plan.maxTokens)),
         SKILL_REVIEW.TIMEOUT_MS,
         'Skill review timed out',
       );
@@ -537,6 +539,8 @@ export async function reviewConversationForSkill(input: {
             reason: 'model_unavailable',
             detail: { rawLength: 0, truncated: false, failureReason: 'transport_error' },
           };
+    } finally {
+      controller.abort();
     }
 
     if ('shouldCreate' in classified) {

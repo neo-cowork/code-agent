@@ -25,6 +25,12 @@ const EN_TASK = 'Every Friday evening, turn the to-dos I noted this week into a 
 const ZH_TASK = '每周五晚上把我这周记下的待办整理成周报，存成 out/weekly-report.md，存好告诉我。';
 
 describe('cron reply language', () => {
+  it('requests localized per-item labels with either triage gate', () => {
+    expect(buildCronAgentPrompt(EN_TASK, undefined, false, undefined, 'urgent')).toContain('Can wait: ');
+    expect(buildCronAgentPrompt(ZH_TASK, undefined, false, undefined, undefined, '紧急')).toContain('可以稍后：');
+    expect(buildCronAgentPrompt(ZH_TASK, undefined, false)).not.toContain('可以稍后：');
+  });
+
   it('an English task asks for an English summary even when the UI is Chinese', () => {
     uiState.language = 'zh';
     expect(resolveCronReplyLanguage(EN_TASK)).toBe('en');

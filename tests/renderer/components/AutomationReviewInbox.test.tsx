@@ -1016,6 +1016,33 @@ describe('AutomationReviewInbox', () => {
     expect(screen.queryByTestId('parked-args-preview')).toBeNull();
   });
 
+  it('groups individual items from one run without repeating its mixed summary', async () => {
+    listPendingReview.mockResolvedValue([
+      makeRecord({ id: 'mixed', title: '晨间分诊', config: { pendingReview: {
+        resultSessionId: 'mixed-run', at: 1700000000000, urgency: 'must_today',
+        digest: { artifactCount: 0, summaryLine: '签合同和午餐', triage: {
+          items: [
+            { urgency: 'can_wait', text: '午餐' },
+            { urgency: 'must_today', text: '签合同' },
+            { urgency: 'can_wait', text: '订座' },
+          ],
+          notes: '未读取：日历',
+        } },
+      } } }),
+    ]);
+    render(<AutomationReviewInbox />);
+    const sections = await screen.findAllByTestId(/^automation-urgency-section-/);
+    expect(sections).toHaveLength(2);
+    expect(sections[0].textContent).toContain('签合同');
+    expect(sections[0].textContent).not.toContain('午餐');
+    expect(sections[1].textContent).toContain('午餐');
+    expect(sections[1].textContent).toContain('订座');
+    expect(sections[1].textContent).not.toContain('签合同');
+    expect(screen.getAllByTestId('automation-review-item')).toHaveLength(3);
+    expect(screen.getAllByText('整轮已过目')).toHaveLength(3);
+    await waitFor(() => expect(sections[0].textContent).toContain('未读取：日历'));
+  });
+
   // 三档分组（N-CRON-INBOX-URGENCY-TIER）
   it('must_today 置顶带角标，fyi 与无档位记录归入 fyi 档', async () => {
     listPendingReview.mockResolvedValue([
