@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import { registerSettingsHandlers } from '../../../src/host/ipc/settings.ipc';
 import { createCloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
-import { observeCloudResponse } from '../../../src/host/services/cloudRun/cloudObservation';
+import { observeCloudRequest, observeCloudResponse } from '../../../src/host/services/cloudRun/cloudObservation';
 import { applyCloudRunLedgerSchema } from '../../../src/host/services/core/database/schemaCloudRunLedger';
 import { createLogger } from '../../../src/host/services/infra/logger';
 
@@ -12,6 +12,46 @@ const getDatabase = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/host/services/core/databaseService', () => ({ getDatabase }));
 
 describe('verified unattended cloud settings', () => {
+  it('reconciles only the interrupted request when its provider returns after cancellation', async () => {
+    const db = new Database(':memory:');
+    try {
+      applyCloudRunLedgerSchema(db, createLogger('test'));
+      const ledger = createCloudRunLedger({ db, accountResolver: () => 'a' });
+      getDatabase.mockReturnValue({ getDb: () => db });
+      ledger.saveBudget('a', 1);
+      const admit = (sessionId: string) => ledger.admit({ trigger: 'manual', sessionId, requestJson: '{}' }).record;
+      const run = admit('original');
+      ledger.bindExecutionRunId(run.runId, 'execution');
+      const route = { provider: 'openai', model: 'gpt-4o' };
+      const usage = (outputTokens: number) => ({ usage: { inputTokens: 0, outputTokens } });
+      const request = () => {
+        const controller = new AbortController();
+        const pending = Promise.withResolvers<ReturnType<typeof usage>>();
+        const result = observeCloudRequest('execution', route, controller.signal, pending.promise);
+        controller.abort();
+        return { result, resolve: pending.resolve };
+      };
+      const first = request();
+      const second = request();
+      ledger.transition(run.runId, 'cancelled');
+      expect(() => admit('waiting')).toThrow('CLOUD_USAGE_UNAVAILABLE');
+      second.resolve(usage(20000));
+      await second.result;
+      expect(() => admit('still-waiting')).toThrow('CLOUD_USAGE_UNAVAILABLE');
+      first.resolve(usage(10000));
+      await first.result;
+      expect(db.prepare('SELECT cost_usd FROM cloud_usage ORDER BY id').pluck().all()).toEqual([0.1, 0.2]);
+      expect(admit('recovered').state).toBe('running');
+      const controller = new AbortController();
+      await observeCloudRequest('execution', route, controller.signal, Promise.resolve(usage(70000)));
+      controller.abort();
+      expect(() => admit('at-limit')).toThrow('CLOUD_BUDGET_REACHED');
+      expect(db.prepare('SELECT expected FROM cloud_budget').pluck().get()).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
+
   it('isolates account writes, rejects stale forms and prices the actual response independently of local config', async () => {
     const db = new Database(':memory:');
     try {

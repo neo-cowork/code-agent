@@ -1,4 +1,4 @@
-import { observeCloudResponse } from '../../../services/cloudRun/cloudObservation';
+import { observeCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
@@ -150,16 +150,15 @@ async function runEngineInference(
     }
   }
 
-  const meter = (response: RouterModelResponse) => {
-    observeCloudResponse(ctx.runtime.runId, effectiveConfig, response);
-    return response;
-  };
+  signal?.throwIfAborted();
+  const meter = (pending: Promise<RouterModelResponse>) =>
+    observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, pending);
   const useAiSdk = process.env.CODE_AGENT_MODEL_ENGINE !== 'legacy'
     && aiSdkSupportsProvider(effectiveConfig.provider, effectiveConfig.model);
   if (useAiSdk) {
     if (adaptedConfig) {
       logger.info(`[AgentLoop] inference engine = aisdk (adaptive: ${config.provider}/${config.model} → ${adaptedConfig.provider}/${adaptedConfig.model})`);
-      return withActualModelIdentity(
+      return meter(withActualModelIdentity(
         inferenceViaAiSdk(requestMessages, tools, adaptedConfig, onStream, signal, options),
         adaptedConfig,
       )
@@ -187,12 +186,12 @@ async function runEngineInference(
             }
             throw fallbackErr;
           });
-        }).then(meter);
+        }));
     }
     logger.debug('[AgentLoop] inference engine = aisdk', { provider: effectiveConfig.provider, model: effectiveConfig.model, streaming: typeof onStream === 'function' && options?.forceNonStreaming !== true });
-    return runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, onStream, signal, options).then(meter);
+    return meter(runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, onStream, signal, options));
   }
-  return ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, onStream, signal, options).then(meter);
+  return meter(ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, onStream, signal, options));
 }
 
 /**
@@ -938,7 +937,6 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         modelMessages.map((m) => ({ role: m.role, content: m.content })),
       );
       if (abortedInputTokens > 0) {
-        observeCloudResponse(ctx.runtime.runId, requestConfigForRetry, {});
         ctx.recordTokenUsage(abortedInputTokens, 0);
       }
       // N-CTXTRUTH: 中断路径是估算口径，清掉可能残留的真源标记

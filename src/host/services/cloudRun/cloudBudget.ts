@@ -82,7 +82,7 @@ export class CloudBudget {
     }).immediate();
   }
 
-  record(executionId: string, usage: TokenUsage): void {
+  record(executionId: string, usage: TokenUsage) {
     const now = this.clock();
     try {
       const run = this.db.prepare('SELECT run_id,account_id FROM cloud_runs WHERE execution_run_id=?')
@@ -95,8 +95,23 @@ export class CloudBudget {
         this.window(run.account_id, now);
         this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
       }).immediate();
-      this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault) VALUES(?,?,?,?)')
+      const { lastInsertRowid } = this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault) VALUES(?,?,?,?)')
         .run(run.run_id, now, cost, fault);
+      // A cancellation can win the race with the provider. Only that same
+      // invocation may complete this observation, even across a window reset.
+      if (fault && usage.source === 'estimated') {
+        return (actual: TokenUsage) => {
+          if (actual.source !== 'provider') return;
+          try {
+            const final = price(actual);
+            this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?
+              WHERE id=? AND run_id=? AND recorded_ms=? AND fault=?`)
+              .run(final.cost, final.fault, lastInsertRowid, run.run_id, now, fault);
+          } catch {
+            log.warn('[CloudRunLedger] late usage write failed', { reason: 'write_failed' });
+          }
+        };
+      }
     } catch {
       log.warn('[CloudRunLedger] usage write failed', { reason: 'write_failed' });
       this.failedExecutions.set(executionId, now);
