@@ -12,7 +12,11 @@ import { designCanvasSessionReminderText } from '../i18n/designCanvasSessionRemi
  * 正文在 src/shared/i18n/designCanvasSessionReminder.ts，中文逐字节不变。
  */
 export function formatDesignCanvasSessionReminder(canvasEmpty: boolean): string {
-  return designCanvasSessionReminderText(canvasEmpty);
+  return [
+    '<system-reminder kind="design-canvas-session">',
+    designCanvasSessionReminderText(canvasEmpty),
+    '</system-reminder>',
+  ].join('\n');
 }
 
 /**

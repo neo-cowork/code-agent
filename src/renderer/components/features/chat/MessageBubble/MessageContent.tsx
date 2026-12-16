@@ -50,7 +50,7 @@ import {
 } from './messageContentParts';
 import { CronRunMessageFrame, useIsCronRunSession } from './CronRunMessageFrame';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
-import { readableHtmlLocalityFeedback } from '@shared/i18n/localityFeedbackMessages';
+import { readableHtmlLocalityFeedback } from '@shared/livePreview/localityFeedback';
 
 /**
  * 把"本地 HTML 文件"的 href 解析成可预览的路径；非本地 HTML 返回 null。

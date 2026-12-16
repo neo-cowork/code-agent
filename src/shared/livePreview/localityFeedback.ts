@@ -11,10 +11,50 @@ import {
   formatPptLocalityFeedback,
   formatSheetLocalityFeedback,
   type LocalityFeedbackLanguage,
+  type UserDataFence,
 } from '../i18n/localityFeedbackMessages';
 import type { PresentationPackageIndexEntry } from '../ooxml/presentationPackageIndex';
 
-export { sanitizeUserData } from '../i18n/localityFeedbackMessages';
+/** 摘录进 <user-data> 前换掉字面闭合标签，否则用户文本能让数据块提前闭合。 */
+export function sanitizeUserData(value: string): string {
+  return value.replace(/<\/user-data>/g, '<\\/user-data>');
+}
+
+const USER_DATA_FENCE: UserDataFence = {
+  open: '<user-data>',
+  close: '</user-data>',
+  sanitize: sanitizeUserData,
+};
+
+const HTML_LOCALITY_BUBBLE_HEADER = '[Local feedback] In the static HTML preview you selected an element in "';
+
+/**
+ * 英文网页定点反馈的气泡只显示选区摘要和用户诉求。
+ * 绝对路径、选择器、数据分隔符和编辑指令仍留在原消息里给模型读。
+ * 中文模板和其他消息原样返回。
+ */
+export function readableHtmlLocalityFeedback(source: string): string {
+  if (!source.startsWith(HTML_LOCALITY_BUBBLE_HEADER)) return source;
+  const nameEnd = source.indexOf('" (file: ', HTML_LOCALITY_BUBBLE_HEADER.length);
+  if (nameEnd < 0) return source;
+  const name = source.slice(HTML_LOCALITY_BUBBLE_HEADER.length, nameEnd);
+  const visibleMark = '\nVisible text: ';
+  const visibleAt = source.indexOf(visibleMark);
+  const dataEnd = source.indexOf(`\n${USER_DATA_FENCE.close}`);
+  if (visibleAt < 0 || dataEnd <= visibleAt) return source;
+  const excerpt = source.slice(visibleAt + visibleMark.length, dataEnd);
+  const requestMark = '\nRequest for this element: ';
+  const requestAt = source.indexOf(requestMark, dataEnd);
+  const instructionAt = requestAt < 0 ? -1 : source.indexOf('\nEdit the HTML file above.', requestAt);
+  if (requestAt < 0 || instructionAt < 0) return source;
+  let request = source.slice(requestAt + requestMark.length, instructionAt);
+  if (request.endsWith('.')) request = request.slice(0, -1);
+  if (!name || !request) return source;
+  const summary = excerpt === '(no visible text)'
+    ? `Selected element in ${name}`
+    : `Selected "${excerpt}" in ${name}`;
+  return `${summary}\n${request}`;
+}
 
 // 定点反馈 loop — 产物锚点 → 消息文本构造器（Phase 2/3：PPT / 表格）
 //
@@ -128,9 +168,9 @@ export function buildLocalityFeedbackMessage(
     case 'sheet':
       return formatSheetLocalityFeedback(language, anchor.filePath, anchor.displayName, anchor.cell, anchor.sheetName, text);
     case 'docx':
-      return formatDocxLocalityFeedback(language, anchor.filePath, anchor.displayName, anchor.paragraphIndex, anchor.text, text);
+      return formatDocxLocalityFeedback(language, anchor.filePath, anchor.displayName, anchor.paragraphIndex, anchor.text, text, USER_DATA_FENCE);
     case 'html':
-      return formatHtmlLocalityFeedback(language, anchor.filePath, anchor.displayName, anchor.selector, anchor.tag, anchor.text, text);
+      return formatHtmlLocalityFeedback(language, anchor.filePath, anchor.displayName, anchor.selector, anchor.tag, anchor.text, text, USER_DATA_FENCE);
   }
 }
 
@@ -166,7 +206,7 @@ export function buildDiffHunkFeedbackMessage(
   feedback: string,
   language: LocalityFeedbackLanguage = 'zh',
 ): string {
-  return formatDiffHunkFeedback(language, target, feedback.trim());
+  return formatDiffHunkFeedback(language, target, feedback.trim(), USER_DATA_FENCE);
 }
 
 /**
@@ -202,6 +242,7 @@ export function buildLocatorFeedbackMessage(
         locator.target.paragraphIndex,
         locator.display.excerpt ?? '',
         text,
+        USER_DATA_FENCE,
       );
   }
 }
