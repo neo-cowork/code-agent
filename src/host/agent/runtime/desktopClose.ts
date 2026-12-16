@@ -20,11 +20,15 @@ function matchesStatement(value: string, quote: string): boolean {
   return value === quote || value === quote + '.' || value === quote + '。';
 }
 
+// An exact quote can itself be a question, a hedge or a pending check.
+// Apply both languages regardless of UI locale or the native role label.
+const inconclusiveZh = /无法|不能|尚未|未能|未(?:知|明|定|确认|确定|核实|核对|验证)|不(?:确定|清楚|明确|详|明|知道|肯定)|是否|能否|有待|待(?:确认|确定|定|核实|核对|验证|检查)|仍需|可能|似乎|或许|也许/;
+const inconclusiveEn = /\b(?:cannot|unable|not|uncertain|unclear|unconfirmed|unverified|unsure|unknown|undetermined|inconclusive|indeterminate|pending|awaiting|whether|maybe|possibly|perhaps|appears|seems|might|may|could|yet|tbd)\b|n['’]t\b/i;
+
 function matchesObservedEffect(text: string, quote: string): boolean {
   const value = text.replace(/^AX(?:TextArea|TextField|StaticText)[ \t]+/, '');
   if (!matchesStatement(value, quote)) return false;
-  // Quoting an explicitly inconclusive statement in full is still insufficient.
-  return !/无法|不能|尚未|未能|未确认|未核实|不确定|可能|似乎|[?？]|\b(?:cannot|unable|not|uncertain|unclear|unconfirmed|unverified|maybe|possibly|appears|seems|might)\b|n['’]t\b/i.test(value);
+  return !/[?？]/.test(value) && !inconclusiveZh.test(value) && !inconclusiveEn.test(value);
 }
 
 export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
