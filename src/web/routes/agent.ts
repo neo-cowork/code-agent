@@ -1045,7 +1045,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     let backgroundRunCancelled = false;
     let takeoverErrors: BrowserTakeoverErrors | undefined;
     const readErrorHandoff = async () => {
-      const takeoverBlocked = backgroundRunCancelled
+      // A live browser alone cannot replace a foreground failure. Only a
+      // running background task has a waiting row to own the handoff.
+      const takeoverBlocked = !takeoverErrors || !getBackgroundTaskManager().isTaskRunning(sessionId)
+        || backgroundRunCancelled
         || runController.backgroundSettlementInput({
           status: 'error',
           errorCode: typeof runController.lastTerminalErrorData?.code === 'string'
@@ -1633,7 +1636,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
       takeoverErrors = new BrowserTakeoverErrors(() => messages.slice(history.length));
       const agentLoop = createAgentLoop(config, (event) => {
-        if (takeoverErrors?.hold(event)) return;
+        if (event.type === 'error' && getBackgroundTaskManager().isTaskRunning(sessionId) && takeoverErrors?.hold(event)) return;
         // Loop failures can be recoverable (context overflow). Forward the error,
         // but only the stored verdict may publish failed progress before completion.
         if (event.type === 'agent_complete' || (event.type === 'task_progress' && event.data.phase === 'failed')) return;
@@ -1811,8 +1814,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
 
       // Some loops emit their failure and return instead of rethrowing.
-      const heldHandoff = takeoverErrors.hasPending && getBackgroundTaskManager().isTaskRunning(sessionId)
-        ? await readErrorHandoff() : undefined;
+      const heldHandoff = takeoverErrors.hasPending ? await readErrorHandoff() : undefined;
       for (const event of takeoverErrors.settle(Boolean(heldHandoff))) {
         runEventCollector.observe(event, runController.emitAgentEvent(event));
       }

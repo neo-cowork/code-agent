@@ -143,7 +143,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
     await rm(workspace, { recursive: true, force: true });
   });
 
-  async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' | 'limit' | 'cancel' = 'resolve') {
+  async function runWebTerminalError(withApprovedRm: boolean, mode: 'resolve' | 'throw' | 'emit-throw' | 'limit' | 'cancel' | 'foreground' = 'resolve') {
     setDbAvailable(true);
     const backgrounded = Promise.withResolvers<void>();
     let capturedRunId: string | undefined;
@@ -202,7 +202,7 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
 
     try {
       await vi.waitFor(() => expect(createAgentLoop).toHaveBeenCalled(), { timeout: 10_000 });
-      expect(await background.moveToBackground(sessionId)).toBe(true);
+      if (mode !== 'foreground') expect(await background.moveToBackground(sessionId)).toBe(true);
       backgrounded.resolve();
       const { body } = await response;
       if (mode === 'resolve') expect(await response).toMatchObject({ status: 200, body: expect.stringContaining('event: agent_complete') });
@@ -226,6 +226,13 @@ describe('approved-rm terminal error does not settle as a parked browser handoff
     expect.soft(body).not.toContain('event: error');
     expect.soft(publishCompanionEvent).not.toHaveBeenCalledWith(sessionId, 'error', expect.anything());
     expect(storedMessages.some(msg => msg.metadata?.agentError)).toBe(false);
+  });
+
+  it('web foreground catch keeps the 502 even when a browser park is live', async () => {
+    const { body, publishCompanionEvent } = await runWebTerminalError(false, 'foreground');
+    expect(body).toContain('event: error');
+    expect(publishCompanionEvent).toHaveBeenCalledWith(sessionId, 'error', expect.anything());
+    expect(storedMessages.some(msg => msg.metadata?.agentError)).toBe(true);
   });
 
   it('web catch without a park emits and persists a real 502', async () => {
