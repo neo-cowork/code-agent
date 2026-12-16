@@ -134,7 +134,8 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
     if (items.length === 0) return '';
     return interpolate(roleCopy.roleWakeNewBasis, { items: items.join(roleCopy.roleWakeNewBasisSeparator) });
   };
-  const decisionSentence = (row: RoleWakeLedgerRecentRow): string => [
+  const decisionSentence = (row: RoleWakeLedgerRecentRow): string => row.decision === 'skipped_no_delta'
+    ? roleCopy.roleWakeDecision.skipped_no_delta : [
     roleCopy.roleWakeDecision[row.decision],
     reasonSentence(row),
     newBasisSentence(row.newBasis),
@@ -145,7 +146,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
       {funnel && funnel !== 'unavailable' && (
         <div className="mb-3 space-y-1 text-xs text-zinc-400">
           <p data-testid="role-wake-weekly-funnel">{roleCopy.roleWakeWeeklyTitle} · {interpolate(roleCopy.roleWakeWeeklyCounts, {
-            wakes: funnel.wakes, reports: funnel.reports, suppressed: funnel.suppressed,
+            wakes: funnel.wakes, reports: funnel.reports, suppressed: funnel.suppressed, skipped: funnel.skipped ?? 0,
           })}</p>
           {funnel.duplicates.length > 0 && (
             <ul className="space-y-1">
@@ -179,6 +180,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
               quietHours: cc.wakeSkipQuietHours,
               connectorLost: t.cronWakeCadence.connectorLost,
               nameLanguage: language,
+              noDelta: t.expert.roleDetail.roleWakeDecision.skipped_no_delta,
               generic: t.cronWakeCadence.skipGeneric,
             }) : null;
             const costText = !row.execution || skipText
@@ -188,7 +190,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
                 : row.execution.flatFee
                   ? cc.costFlatFee
                   : cc.roleWakeNoModel;
-            const value = [row.ledger ? decisionSentence(row.ledger) : '', skipText, costText].filter(Boolean).join(' · ');
+            const value = [row.ledger ? decisionSentence(row.ledger) : '', row.ledger?.decision === 'skipped_no_delta' ? null : skipText, costText].filter(Boolean).join(' · ');
             return (
               <li
                 key={row.key}

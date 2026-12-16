@@ -185,6 +185,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     quietHours: cc.wakeSkipQuietHours,
     connectorLost: t.cronWakeCadence.connectorLost,
     nameLanguage: language,
+    noDelta: t.expert.roleDetail.roleWakeDecision.skipped_no_delta,
     generic: t.cronWakeCadence.skipGeneric,
   });
   const wakeDecision = wakeDecisionOf(execution);

@@ -14,7 +14,7 @@ export interface WakeLedgerStoredRow {
   at: number;
   trigger: RoleWakeTrigger;
   workspaceKey: string | null;
-  decision: Exclude<RoleWakeDecision, 'silence'> | 'silent' | 'suppressed_duplicate';
+  decision: Exclude<RoleWakeDecision, 'silence'> | 'silent' | 'suppressed_duplicate' | 'skipped_no_delta';
   reason: string;
   basisIds: string[];
   fallbackDecision?: true;
@@ -27,7 +27,7 @@ interface WakeLedgerDecision {
   finalOutput?: string;
   rationale?: string;
   summary?: string;
-  silenceReason?: 'excluded_topic' | 'no_products';
+  silenceReason?: 'excluded_topic' | 'no_products' | 'no_delta';
   /** Keeps the host's all-sources-unreadable diagnostic visible. */
   preserveReport?: boolean;
 }
@@ -94,7 +94,7 @@ export async function recordWakeDecision(
     at,
     trigger,
     workspaceKey: workspacePath ? getProjectKey(workspacePath) : null,
-    decision: input.decision === 'silence' ? 'silent' : input.decision,
+    decision: input.silenceReason === 'no_delta' ? 'skipped_no_delta' : input.decision === 'silence' ? 'silent' : input.decision,
     reason: input.silenceReason ?? reason?.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/)?.[0]
       ?? (reason || (fallbackDecision ? 'missing_decision' : rowReason(input.decision))),
     basisIds: parseBasisIds(input.finalOutput ?? ''),
@@ -147,6 +147,10 @@ export async function readRoleWakeFunnel(roleId: string): Promise<RoleWakeFunnel
   const funnel: RoleWakeFunnel = { wakes: 0, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [] };
   for (const row of rows) {
     if (row.at < cutoff) continue;
+    if (row.decision === 'skipped_no_delta') {
+      funnel.skipped = (funnel.skipped ?? 0) + 1;
+      continue;
+    }
     funnel.wakes++;
     if (row.decision === 'report') {
       funnel.reports++;
