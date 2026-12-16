@@ -21,6 +21,28 @@ const chineseArgs: Record<string, string> = {
   filename: '中文参数',
 };
 
+const expectedZh: Record<string, string> = {
+  Bash: '运行了一条命令',
+  bash: '运行了一条命令',
+  Read: '读取了 中文参数',
+  Write: '写入了 中文参数',
+  Edit: '编辑了 中文参数',
+  Glob: '查看了文件夹里的文件',
+  Grep: '搜索了 中文参数',
+  LS: '查看了 中文参数 目录',
+  list_directory: '查看了 中文参数 目录',
+  WebSearch: '搜索了网页 中文参数',
+  WebFetch: '打开了 中文参数',
+  web_fetch: '打开了 中文参数',
+  memory_search: '搜索了记忆',
+  memory_store: '记住了一条信息',
+  todo_write: '更新了待办清单',
+  AskUserQuestion: '向你提了一个问题',
+  browser_action: '操作了浏览器 · 中文参数',
+  computer_use: '操作了电脑 · 中文参数',
+  [MCP_TOOL_NAME]: '在飞书发了一条消息',
+};
+
 function fallbackSwitchToolNames(): string[] {
   const source = readFileSync(FALLBACK_SOURCE, 'utf8');
   const start = source.indexOf('export function generateFallbackShortDescription');
@@ -46,10 +68,12 @@ describe('humanizeToolStep host fallback descriptions', () => {
   const toolNames = fallbackSwitchToolNames();
 
   it('never shows an English fallback template in the zh step row', () => {
+    expect(toolNames.slice().sort()).toEqual(Object.keys(expectedZh).sort());
     for (const name of toolNames) {
       const fallback = generateFallbackShortDescription(name, chineseArgs);
       const output = humanizeToolStep(name, chineseArgs, zh, fallback, 'completed');
       const stripped = withoutArgumentValues(output, chineseArgs);
+      expect.soft(output, `${name}: zh row must use the localized template`).toBe(expectedZh[name]);
       expect.soft(stripped, `${name}: zh row after removing arguments: ${JSON.stringify(output)}`).not.toMatch(/[A-Za-z]{3,}/);
       expect.soft(output, `${name}: zh row must not be the stored fallback sentence`).not.toBe(fallback);
     }
