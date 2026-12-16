@@ -401,7 +401,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = error instanceof Error && denial.resolve(error.message);
+        const completion = error instanceof Error && denial.resolve(error);
         if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
         else this.emitEvent('task_error', sessionId, { taskId, ...backgroundRunError(error) });
       }

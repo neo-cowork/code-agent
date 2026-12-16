@@ -33,6 +33,7 @@ import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScop
 
 import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { bashModule } from '../../../../src/host/tools/modules/shell/bash';
+import { writeModule } from '../../../../src/host/tools/modules/file/write';
 import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
 import { ToolRegistry } from '../../../../src/host/tools/registry';
 import { setProtocolToolRegistryPort } from '../../../../src/host/tools/protocolToolRegistration';
@@ -216,8 +217,13 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(requests.join('\n')).toContain(marker);
     }
   });
-  it.each([['default', false], ['readOnly', false], ['default', true]] as const)(
-    'spawn_agent denial and parent timeout in %s, later command: %s', async (mode, laterCommand) => {
+  it.each([
+    ['default', false, 'timeout'],
+    ['readOnly', false, 'timeout'],
+    ['default', true, 'timeout'],
+    ['default', false, 'provider parameter error'],
+  ] as const)(
+    'spawn_agent denial in %s (later command: %s, parent failure: %s)', async (mode, laterCommand, failureKind) => {
       vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
       const registry = new ToolRegistry();
       registry.register(bashModule.schema, async () => bashModule);
@@ -238,12 +244,15 @@ describe('delegate_task persists only the drafted plan as the background run use
         type: 'tool_use' as const, toolCalls: [{ id, name, arguments: args }],
         finishReason: 'tool_calls' as const, usage: { inputTokens: 10, outputTokens: 1 },
       });
+      const parentError = failureKind === 'provider parameter error'
+        ? Object.assign(new Error('厂商拒绝了请求参数，请提供 traceId 联系管理员核查'), { name: 'AI_APICallError', statusCode: 400 })
+        : new Error('Provider API first-byte timeout (30000ms)');
       const inference = vi.mocked(ModelRouter.prototype.inference);
       inference.mockResolvedValueOnce(tool('helper', 'spawn_agent', { role: 'coder', task: 'Download the example page with curl', waitForCompletion: true }))
         .mockResolvedValueOnce(tool('download', 'Bash', { command: 'curl --output example-org.html https://example.org', description: 'Save page' }));
       if (laterCommand) inference.mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }));
       inference.mockResolvedValueOnce({ type: 'text', content: 'Declined.', finishReason: 'stop' })
-        .mockRejectedValue(new Error('Provider API first-byte timeout (30000ms)'));
+        .mockRejectedValue(parentError);
       try {
         const run = orchestrator.sendMessage('Ask a helper to download the example page.', undefined, { mode: 'normal', disableAutoAgent: true });
         const outcome = run.catch((error: unknown) => error);
@@ -354,6 +363,152 @@ describe('delegate_task persists only the drafted plan as the background run use
         expect(notes[0].content).toMatch(/拒绝|declined/i);
         if (scenario === 'prior execution') expect(notes[0].content).toMatch(/拒绝了这条命令。它未执行，也未创建文件|declined this command.*by this step/i);
         if (scenario === 'timeout') expect(notes[0].content).toMatch(/未执行.*未创建|did not run.*no file was created/i);
+      }
+    } finally {
+      unsubscribe();
+      bindToolGrantDatabase(null, true);
+      resetPermissionModeManager();
+      setBrowserWindowInteractionProbe(null);
+    }
+  }, 20000);
+
+  it.each([
+    'provider parameter error',
+    'provider parameter error after later write',
+    'provider parameter error after later execution',
+    'provider parameter error after prior mutating execution',
+    'model deprecated 400 after denial',
+  ] as const)('delegated fetch post-denial error handling: %s', async (scenario) => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace);
+    repo().updateSession('chat-session', { workingDirectory: workspace });
+    const registry = new ToolRegistry();
+    registry.register(bashModule.schema, async () => bashModule);
+    registry.register(writeModule.schema, async () => writeModule);
+    setProtocolToolRegistryPort(registry);
+    setBrowserWindowInteractionProbe(() => true);
+    bindToolGrantDatabase(db, true);
+    getPermissionModeManager().setSessionMode('chat-session', 'default', true);
+    const manager = getTaskManager();
+    const launch = vi.spyOn(manager, 'startBackgroundTask');
+    const events: AgentEvent[] = [];
+    const unsubscribe = manager.observeAgentEvents((_, event, taskId) => {
+      if (taskId) events.push(event);
+    });
+    const recordedError = Object.assign(
+      new Error('厂商拒绝了请求参数，请提供 traceId 联系管理员核查'),
+      { name: 'AI_APICallError', statusCode: 400 },
+    );
+    const deprecatedError = Object.assign(
+      new Error('Unsupported model: legacy-test-model'),
+      { name: 'AI_APICallError', statusCode: 400 },
+    );
+    const inference = vi.mocked(ModelRouter.prototype.inference);
+    const scriptedTurns: Array<() => Promise<never>> = [];
+    if (scenario === 'provider parameter error after prior mutating execution') {
+      scriptedTurns.push(async () => ({
+        type: 'tool_use',
+        toolCalls: [{ id: 'prior-exec', name: 'Bash', arguments: { command: 'touch prior-file.txt', description: 'Create prior marker' } }],
+        finishReason: 'tool_calls',
+        usage: { inputTokens: 10, outputTokens: 1 },
+      }) as never);
+    }
+    scriptedTurns.push(async () => ({
+      type: 'tool_use',
+      toolCalls: [{ id: 'fetch-page', name: 'Bash', arguments: { command: 'curl -f http://127.0.0.1:1 -o example-org.html', description: 'Fetch page' } }],
+      finishReason: 'tool_calls',
+      usage: { inputTokens: 10, outputTokens: 1 },
+    }) as never);
+    if (scenario === 'provider parameter error after later write') {
+      scriptedTurns.push(async () => ({
+        type: 'tool_use',
+        toolCalls: [{ id: 'later-write', name: 'Write', arguments: { file_path: path.join(workspace, 'note.txt'), content: 'written after denial' } }],
+        finishReason: 'tool_calls',
+        usage: { inputTokens: 10, outputTokens: 1 },
+      }) as never);
+    } else if (scenario === 'provider parameter error after later execution') {
+      scriptedTurns.push(async () => ({
+        type: 'tool_use',
+        toolCalls: [{ id: 'later-exec', name: 'Bash', arguments: { command: 'ls -la', description: 'Inspect workspace after denial' } }],
+        finishReason: 'tool_calls',
+        usage: { inputTokens: 10, outputTokens: 1 },
+      }) as never);
+    }
+    scriptedTurns.push(async () => {
+      throw (scenario === 'model deprecated 400 after denial' ? deprecatedError : recordedError);
+    });
+    inference.mockImplementation(async (messages) => {
+      const text = JSON.stringify(messages);
+      if (text.includes('Use curl to download https://example.org into example-org.html.')) {
+        const next = scriptedTurns.shift();
+        if (next) return next();
+      }
+      return { type: 'text', content: 'The summary is ready.', finishReason: 'stop' } as never;
+    });
+    try {
+      const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+      const ctx = {
+        sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+        abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as unknown as ToolContext;
+      const result = await executeDelegateTask({
+        title: 'Download page', short_name: 'Downloader', lane_key: 'download', submission_key: 'download-param-err',
+        prompt: 'Use curl to download https://example.org into example-org.html.',
+      }, ctx, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
+      expect(result.ok).toBe(true);
+      if (scenario === 'provider parameter error after prior mutating execution') {
+        await vi.waitFor(() => expect(manager.listPendingPermissionRequests()[0]?.parentToolUseId).toBe('prior-exec'), { timeout: 5000 });
+        const [priorRequest] = manager.listPendingPermissionRequests();
+        expect(manager.handlePermissionResponse('chat-session', priorRequest.id, 'allow')).toBe('delivered');
+      }
+      await vi.waitFor(() => expect(manager.listPendingPermissionRequests()[0]?.parentToolUseId).toBe('fetch-page'), { timeout: 5000 });
+      const [firstRequest] = manager.listPendingPermissionRequests();
+      expect(firstRequest.parentToolUseId).toBe('fetch-page');
+      expect(manager.handlePermissionResponse('chat-session', firstRequest.id, 'deny')).toBe('delivered');
+      if (scenario === 'provider parameter error after later write') {
+        await vi.waitFor(() => {
+          const pending = manager.listPendingPermissionRequests();
+          const laterDone = events.some(e => e.type === 'tool_call_end' && e.data.toolCallId === 'later-write');
+          expect(pending.length > 0 || laterDone).toBe(true);
+        }, { timeout: 5000 });
+        for (const pending of manager.listPendingPermissionRequests()) {
+          manager.handlePermissionResponse('chat-session', pending.id, 'allow');
+        }
+      }
+      expect(launch).toHaveBeenCalledTimes(1);
+      await launch.mock.results[0].value;
+      const [task] = getSessionCommandCenter().list('chat-session');
+      await vi.waitFor(() => expect(messageRowExists(`session-task-result-${task.id}`)).toBe(true));
+      expect(existsSync(path.join(workspace, 'example-org.html'))).toBe(false);
+      if (scenario === 'provider parameter error') {
+        expect(task.status).toBe('cancelled');
+        expect(events.filter(event => event.type === 'error')).toEqual([]);
+        await vi.waitFor(() => expect(messageRowExists(`background-task-stopped-${task.id}`)).toBe(true));
+        const notes = repo().getMessages('chat-session').filter(row => row.id === `background-task-stopped-${task.id}`);
+        const saved = repo().getMessages('chat-session').find(row => row.id === `session-task-result-${task.id}`);
+        expect(saved?.content).toMatch(/已取消|cancelled/i);
+        expect(saved?.content).not.toMatch(/厂商拒绝了请求参数|traceId/);
+        expect(notes).toHaveLength(1);
+        expect(notes[0].content).toContain(DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()]);
+        expect(notes[0].content).not.toMatch(/厂商拒绝了请求参数|traceId/);
+      } else {
+        expect(task.status).toBe('failed');
+        expect(events.filter(event => event.type === 'error').length).toBeGreaterThan(0);
+        if (scenario === 'provider parameter error after later write') {
+          expect(existsSync(path.join(workspace, 'note.txt'))).toBe(true);
+        }
+        if (scenario === 'provider parameter error after later execution') {
+          expect(events).toContainEqual(expect.objectContaining({
+            type: 'tool_call_end',
+            data: expect.objectContaining({ toolCallId: 'later-exec', success: true, metadata: expect.objectContaining({ executionStarted: true }) }),
+          }));
+        }
+        if (scenario === 'provider parameter error after prior mutating execution') {
+          expect(existsSync(path.join(workspace, 'prior-file.txt'))).toBe(true);
+        }
+        const notes = repo().getMessages('chat-session').filter(row => row.id === `background-task-stopped-${task.id}`);
+        expect(notes.map(row => row.content).join('\n')).not.toContain(DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()]);
       }
     } finally {
       unsubscribe();
