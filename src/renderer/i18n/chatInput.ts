@@ -404,6 +404,7 @@ export const chatInputZh = {
   },
   waitingInputTray: {
     cloudQueue: '云端排队中（第 {n} 位），轮到会自动开始',
+    cloudQueueWithEta: '云端排队中：排第 {n} 位，预计 {time} 开始',
     title: '排队中 · {count}',
     collapse: '收起',
     expand: '展开',
@@ -882,6 +883,7 @@ export const chatInputEn: typeof chatInputZh = {
   },
   waitingInputTray: {
     cloudQueue: 'Queued in the cloud (position {n}) — starts automatically when its turn comes',
+    cloudQueueWithEta: 'Queued in the cloud: #{n} in line, expected to start around {time}',
     title: 'Lined up · {count}',
     collapse: 'Collapse',
     expand: 'Expand',
