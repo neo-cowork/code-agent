@@ -136,7 +136,7 @@ describe('makeBudgetedGenerate · 预算闸 + 消费', () => {
 describe('autonomousApply · 自动应用编排（注入预算闸 + 回填剩余预算）', () => {
   const emptyLayer1: ProposalApplyResult = { next: {} as never, applied: [], skipped: [], changed: false };
 
-  function setup(env: AutonomyEnvelope) {
+  function setup(env: AutonomyEnvelope, generate?: ProposalControllerDeps['generate']) {
     let current: AutonomyEnvelope | null = env;
     const respondRaw = vi.fn<(d: CanvasProposalDecision) => void>();
     const rawGenerate = vi.fn(async () => ({ ok: true, costCny: 0.14 }));
@@ -147,7 +147,7 @@ describe('autonomousApply · 自动应用编排（注入预算闸 + 回填剩余
       respond: respondRaw,
       genId: (k, i) => `${k}-${i}`,
       now: () => 1,
-      generate: rawGenerate,
+      generate: generate ?? rawGenerate,
       clearHistory: vi.fn(),
       setBusy: vi.fn(),
     };
@@ -172,6 +172,23 @@ describe('autonomousApply · 自动应用编排（注入预算闸 + 回填剩余
     const decision = respondRaw.mock.calls[0][0];
     expect(decision.verdict).toBe('apply');
     expect(decision.autonomy).toEqual({ remainingVariants: 2, remainingCny: expect.closeTo(0.86, 6), exhausted: false });
+  });
+
+  it('分组出图后同一次 respond 回传成图路径、单价和扣费后的自主预算', async () => {
+    const image = { path: '/tmp/ws/design/assets/gen-auto.png', costCny: 0.5 };
+    const grouped = makeGroupedGenerate({
+      getGroupId: () => null,
+      setGroupId: vi.fn(),
+      generate: async () => ({ ok: true, nodeId: 'n1', ...image }),
+    });
+    const { run, respondRaw } = setup(grantEnvelope({ maxVariants: 2, maxCny: 1 }), grouped);
+    await run(proposal([gen()]));
+    expect(respondRaw).toHaveBeenCalledOnce();
+    expect(respondRaw.mock.calls[0][0]).toMatchObject({
+      verdict: 'apply',
+      generatedImages: [image],
+      autonomy: { remainingVariants: 1, remainingCny: 0.5, exhausted: false },
+    });
   });
 
   it('信封已满 → 该张被预算闸跳过(零付费)，respond 标 exhausted', async () => {

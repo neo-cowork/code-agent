@@ -212,6 +212,35 @@ describe('env local date agrees with the system today anchor', () => {
   });
 
   it.each([
+    ['Asia/Shanghai', '2026-12-15T15:59:00Z', '2026-12-15T16:01:00Z'],
+    ['America/Los_Angeles', '2026-12-16T07:59:00Z', '2026-12-16T08:01:00Z'],
+  ])('rolls over at local midnight in %s', (zone, before, after) => {
+    vi.stubEnv('TZ', zone);
+    vi.useFakeTimers();
+    resetEnvironmentBlockCache();
+    const dateLine = () => injectWorkingDirectoryContext('BASE', process.cwd(), false)
+      .split('\n').find(line => line.startsWith("Today's date:"));
+
+    vi.setSystemTime(new Date(before));
+    expect(dateLine()).toBe("Today's date: 2026-12-15");
+    vi.setSystemTime(new Date(after));
+    const next = dateLine();
+    expect(next).toBe("Today's date: 2026-12-16");
+    expect(next).toBe(`Today's date: ${formatTodayAnchor().isoDate}`);
+    expect(formatTodayAnchor(new Date(), undefined, 'en').prompt).toContain('Tomorrow: 2026-12-17');
+  });
+
+  it('keeps same-day bytes stable from 00:01 to 23:58 across UTC midnight', () => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    vi.useFakeTimers();
+    resetEnvironmentBlockCache();
+    vi.setSystemTime(new Date('2026-12-15T16:01:00Z'));
+    const first = injectWorkingDirectoryContext('BASE', process.cwd(), false);
+    vi.setSystemTime(new Date('2026-12-16T15:58:00Z'));
+    expect(injectWorkingDirectoryContext('BASE', process.cwd(), false)).toBe(first);
+  });
+
+  it.each([
     ['Asia/Shanghai', '2026-11-08T16:30:00Z', '2026-11-09', 'UTC+08:00'],
     ['America/Los_Angeles', '2026-11-09T00:30:00Z', '2026-11-08', 'UTC-08:00'],
     ['America/Los_Angeles', '2026-07-09T00:30:00Z', '2026-07-08', 'UTC-07:00'],
