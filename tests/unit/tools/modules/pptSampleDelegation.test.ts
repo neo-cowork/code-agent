@@ -74,6 +74,8 @@ it.each([
   '我已从三张样张中选定 minimal，请合成 8 页 PPTX。',
   '看过样张，我选 minimal，请合成完整 PPTX。',
   '请用 minimal 做 8 页 PPTX，不用先看样张。',
+  '我选择了 minimal 的样张，请合成完整 PPTX。',
+  '帮我做 8 页 PPTX，不用先给我看 corporate、minimal、bold-editorial 三种风格的样张。',
 ])(
   'preserves direct decks and enforces permission and workspace before handoff: %s', async content => {
     const center = getSessionCommandCenter();
