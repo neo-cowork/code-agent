@@ -368,6 +368,10 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         }
 
         analysis = analysisResult.analysis;
+        const recipient = analysisResult.approvedRecipient;
+        if (recipient) {
+          output += `\nNeo showed the screenshot recipient and received one-time user approval before sending: ${recipient.provider} / ${recipient.model} at ${recipient.origin}.`;
+        }
         visionDims = {
           originalWidth: analysisResult.originalWidth,
           originalHeight: analysisResult.originalHeight,

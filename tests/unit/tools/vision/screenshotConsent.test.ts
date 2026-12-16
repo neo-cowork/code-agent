@@ -113,6 +113,7 @@ describe('built-in screenshot delivery', () => {
     const body = JSON.parse(request.data);
     expect(body.model).toBe(first.model);
     expect(body.messages[0].content[1].image_url.url).toBe('data:image/png;base64,' + windowBytes.toString('base64'));
+    expect(JSON.stringify(result)).toContain('one-time user approval before sending: xiaomi / mimo-v2.6-flash at https://first.test');
     expect(JSON.stringify(result)).toContain('Weekly review');
     expect(JSON.stringify(result)).not.toContain('Calendar reminder');
   });
