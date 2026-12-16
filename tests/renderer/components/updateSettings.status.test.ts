@@ -769,7 +769,7 @@ describe('UpdateSettings status visibility', () => {
       repairActions: [
         {
           kind: 'clear-webserver-port',
-          label: '清理 webServer 端口',
+          label: '退出占用端口的程序',
           reason: 'healthcheck 未确认当前壳进程',
         },
         {
@@ -853,7 +853,7 @@ describe('UpdateSettings status visibility', () => {
     });
     expect(rows).toContainEqual({
       label: updateText.desktopShell.diagnosticLabels.repairActions,
-      value: '清理 webServer 端口 · 禁用 hot renderer',
+      value: '退出占用端口的程序 · 禁用 hot renderer',
     });
     expect(rows).toContainEqual({ label: updateText.desktopShell.diagnosticLabels.systemPermissions, value: '0 granted · 1 needs_restart · 1 wrong_bundle_id' });
     expect(rows).toContainEqual({
