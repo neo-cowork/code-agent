@@ -348,7 +348,7 @@ export async function runChannelCloudTurn(
       deferred = true;
       return null;
     }
-    // A bound row is no longer reclaimable. Only bind once the callback is ready.
+    // Only bind once the callback is ready, so a deferred claim stays unbound.
     const executionRunId = `run-${randomUUID()}`;
     try {
       if (port?.bindExecutionRunId(runId, executionRunId) !== executionRunId) {

@@ -798,11 +798,10 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
       'running->interrupted', 'interrupted->running', 'running->succeeded',
     ]);
   });
-  it.each(['cancel requested', 'execution bound'])('leaves an interrupted delivery deduplicated when %s', async (guard) => {
+  it('leaves an interrupted delivery deduplicated when cancel requested', async () => {
     const message = createMessage('guarded', 'om_guarded');
     const runId = await seedInterruptedDelivery(message);
-    if (guard === 'cancel requested') ledger.requestCancel(runId);
-    else ledger.bindExecutionRunId(runId, 'bound-execution');
+    ledger.requestCancel(runId);
     const bridge = new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never);
     const markFailed = vi.spyOn(bridge as unknown as { markMessageFailed: () => void }, 'markMessageFailed');
 
@@ -989,6 +988,56 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_restarted')).toEqual([
       { run_id: runId, trigger: 'channel', state: 'succeeded', channel_delivery_id: 'account-1:om_restarted' },
     ]);
+  });
+
+  it.each(['reconnect', 'redelivery'])('reclaims a bound turn the restart interrupted and answers it once on %s', async (route) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage(`bound-${route}`, `om_bound_${route}`);
+    const sessionId = `bound-session-${route}`;
+    sharedBindingStore.set({ accountId: 'account-1', chatId: message.context.chatId, threadId: '', ingressAuth: 'paired' }, sessionId);
+    // The killed process admitted and bound this turn through production ingress; its model call never returned.
+    taskManager.getOrCreateCurrentOrchestrator(sessionId).sendMessage.mockImplementationOnce(() => new Promise<void>(() => {}));
+    void startRecoveryIngress(message);
+    await vi.waitFor(() => expect(allTurns()).toHaveLength(1));
+    const runId = cloudRunRows(db)[0].run_id as string;
+    const killed = ledger.getRun(runId)!.executionRunId!;
+    expect(ledger.getRun(runId)).toMatchObject({ state: 'running', executionRunId: expect.stringMatching(/^run-/) });
+    const usage = (outputTokens: number) => ({ provider: 'openai', model: 'gpt-4o', inputTokens: 0, outputTokens, timestamp: Date.now() });
+    ledger.recordUsage(killed, usage(10000));
+
+    // Restart: the dead process's orchestrators and in-memory delivery claims are gone.
+    taskManager.orchestrators.clear();
+    sendText.mockClear();
+    const handleMessage = await initializeRestartedBridge();
+    const reclaim = vi.spyOn(ledger, 'reclaimChannelRun');
+    const admit = vi.spyOn(ledger, 'admit');
+    if (route === 'reconnect') await sweepWithChannelDown();
+    else await runtime.runStartupSweep();
+    expect(ledger.getRun(runId)?.state).toBe('interrupted');
+    if (route === 'reconnect') reconnect();
+    else {
+      await handleMessage('account-1', message);
+      await vi.runOnlyPendingTimersAsync();
+    }
+
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    if (route === 'reconnect') expect(reclaim.mock.results[0]?.value).toMatchObject({ runId, state: 'running' });
+    else expect(admit.mock.results[0]?.value).toMatchObject({ duplicate: false, record: { runId, state: 'running' } });
+    const rebound = ledger.getRun(runId)!.executionRunId;
+    expect(rebound).toMatch(/^run-/);
+    expect(rebound).not.toBe(killed);
+    expect((allTurns()[0][2] as { runId?: string }).runId).toBe(rebound);
+    ledger.recordUsage(rebound!, usage(20000));
+    expect(db.prepare('SELECT cost_usd FROM cloud_usage WHERE run_id = ? ORDER BY id').pluck().all(runId)).toEqual([0.1, 0.2]);
+    expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'succeeded']);
+
+    // A later platform retry, even through a fresh bridge after another restart, meets the answered row.
+    await handleMessage('account-1', message);
+    await ingress(new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never), 'account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    expect(allTurns()).toHaveLength(1);
+    expect(sent(`reply:hello from bound-${route}`)).toHaveLength(1);
+    expect(cloudRunRows(db)).toHaveLength(1);
   });
 
   it('re-runs a restart-interrupted turn before the restored Neo session is verified again', async () => {

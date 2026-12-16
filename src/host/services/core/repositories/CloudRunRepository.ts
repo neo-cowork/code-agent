@@ -88,9 +88,12 @@ function rowToRecord(row: SQLiteRow): CloudRunRecord {
   };
 }
 
-/** A channel row that never ran a turn and has no cancellation can be reclaimed (ADR-087 delivery key). */
+/**
+ * A channel row whose turn ended without a reply and has no cancellation can be reclaimed (ADR-087 delivery key),
+ * including one a restart interrupted after its execution was bound. The reclaim clears that dead binding.
+ */
 function isReclaimableChannelRun(record: CloudRunRecord): boolean {
-  return record.trigger === 'channel' && record.executionRunId === null && record.cancelRequestedAt === null
+  return record.trigger === 'channel' && record.cancelRequestedAt === null
     && (record.state === 'interrupted' || record.state === 'abandoned');
 }
 
@@ -232,6 +235,10 @@ export class CloudRunRepository {
        WHERE run_id = ? AND state = ?`,
     ).run(state, enqueuedSeq, now, existing.runId, existing.state);
     if (result.changes !== 1) throw new Error(`Cloud run ${existing.runId} reclaim did not apply`);
+    // Recorded usage stays with the run ID. The reclaiming turn must bind its own execution before inference.
+    if (existing.executionRunId !== null) {
+      this.db.prepare('UPDATE cloud_runs SET execution_run_id = NULL WHERE run_id = ?').run(existing.runId);
+    }
     const reclaimTransition = this.insertTransition({
       runId: existing.runId,
       fromState: existing.state,
