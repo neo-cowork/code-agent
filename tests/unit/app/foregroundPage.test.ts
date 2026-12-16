@@ -1,0 +1,32 @@
+import { expect, it } from 'vitest';
+import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
+import { VOICE_TOOL_DEFINITIONS } from '../../../src/host/services/voice/voiceTools';
+
+const url = 'https://example.com';
+it.each(['Please use web_fetch to tell me the title of https://example.com.', '总结一下这个网页：https://example.com', 'https://example.com 的标题是什么？'])(
+  'desktop adds only web_fetch for %s', (prompt) => {
+    const options = withSessionCommandCenterBrain(undefined, prompt);
+    expect(options.allowedToolNames).toEqual([...getTextForegroundToolNames(), 'web_fetch']);
+    expect(options.turnSystemContext?.join(' ')).toContain('never guess');
+  },
+);
+
+it.each([
+  'Click a link on ' + url, 'Fill the form on ' + url, 'Log in to ' + url, 'Render ' + url + ' with JavaScript',
+  'Verify this online', 'Research multiple pages starting at ' + url, 'Read ' + url + ' and send a report',
+  'Read ' + url + ' and https://example.org', url, 'Read http://localhost/', 'Read http://10.0.0.1/',
+  'Read <attachment category="text">' + url + '</attachment>', 'Read the previous page',
+])('keeps background route for %s', (prompt) => {
+  const face = withSessionCommandCenterBrain(undefined, prompt).allowedToolNames;
+  expect(face).toContain('delegate_task');
+  for (const name of ['web_fetch', 'WebFetch', 'http_request', 'Browser', 'Bash']) expect(face).not.toContain(name);
+});
+
+it('keeps the exact standing text and voice lists', () => {
+  expect(withSessionCommandCenterBrain(undefined, 'What is the title?').allowedToolNames).toEqual(getTextForegroundToolNames());
+  expect(VOICE_TOOL_DEFINITIONS.map(tool => tool.name)).toEqual([
+    'task_status', 'get_current_file_summary', 'capture_screen_context', 'delegate_task', 'steer_task',
+    'cancel_task', 'get_current_time', 'end_call', 'ignore_turn',
+  ]);
+});

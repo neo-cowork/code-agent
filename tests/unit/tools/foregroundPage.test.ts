@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
+import { clearFetchCache, fetchDocument, fetchNativeDocument } from '../../../src/host/tools/web/fetchDocument';
+import { scrapeWithFirecrawl } from '../../../src/host/tools/web/firecrawlClient';
+
+vi.mock('../../../src/host/tools/web/firecrawlClient', () => ({ scrapeWithFirecrawl: vi.fn() }));
+vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({ generateBashDescription: async () => null }));
+
+const url = 'https://example.com/article?q=one';
+const prompt = 'What is the title of ' + url;
+const face = withSessionCommandCenterBrain(undefined, prompt);
+const outbound = vi.fn<typeof fetch>();
+function dispatch(target: string, foregroundUserPrompt = prompt, name = 'web_fetch') {
+  vi.stubGlobal('fetch', outbound);
+  const executor = new ToolExecutor({ workingDirectory: process.cwd(), requestPermission: async () => true });
+  executor.setAuditEnabled(false);
+  return executor.execute(name, { url: target, prompt: 'Title?', ...(name === 'WebFetch' ? { action: 'request', method: 'POST' } : {}) }, {
+    sessionId: 'foreground-page', foregroundToolFace: true, allowedToolNames: face.allowedToolNames, foregroundUserPrompt,
+  });
+}
+
+afterEach(() => {
+  clearFetchCache();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+describe('foreground page host dispatch', () => {
+  it.each(['https://other.example/article?q=one', 'https://example.com/other?q=one', 'https://example.com/article?q=two'])(
+    'rejects changed target before outbound work %s', async (target) => {
+      outbound.mockResolvedValue(new Response('wrong'));
+      const result = await dispatch(target);
+      expect(result.error).toBe('FOREGROUND_PAGE_MISMATCH');
+      expect(outbound).not.toHaveBeenCalled();
+      expect(scrapeWithFirecrawl).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires a current request even with a stale allowlist', async () => {
+    expect((await dispatch(url, 'Read the link above')).success).toBe(false);
+    expect(outbound).not.toHaveBeenCalled();
+  });
+
+  it.each(['WebFetch', 'http_request', 'Browser', 'Bash'])('denies %s including unified request/POST', async (name) => {
+    expect((await dispatch(url, prompt, name)).success).toBe(false);
+    expect(outbound).not.toHaveBeenCalled();
+  });
+
+  it('ignores cached third-party content and reads the checked native page', async () => {
+    vi.stubGlobal('fetch', outbound);
+    vi.mocked(scrapeWithFirecrawl).mockResolvedValueOnce({
+      ok: true, contentType: 'text/markdown', markdown: 'stale', finalUrl: url, statusCode: 200, credentialMode: 'keyless',
+    });
+    expect((await fetchDocument(url)).content).toBe('stale');
+    outbound.mockResolvedValue(new Response('<title>Fresh</title><p>example</p>', { headers: { 'content-type': 'text/html' } }));
+    expect(await dispatch(url)).toMatchObject({ success: true, output: expect.stringContaining('Title: Fresh') });
+    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(scrapeWithFirecrawl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['http://localhost/', 'http://192.168.0.1/'])('blocks initial and redirected %s', async (privateUrl) => {
+    vi.stubGlobal('fetch', outbound);
+    await expect(fetchNativeDocument(privateUrl)).rejects.toThrow('blocked');
+    expect(outbound).not.toHaveBeenCalled();
+    outbound.mockResolvedValue(new Response(null, { status: 302, headers: { location: privateUrl } }));
+    expect((await dispatch(url)).success).toBe(false);
+    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(outbound).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it.each([[503, 'I could not read this page.'], [401, 'This page requires sign-in.']] as const)(
+    'offers background without guessing on HTTP %s', async (status, reason) => {
+      outbound.mockImplementation(async () => new Response('<title>Invented</title>', { status }));
+      const result = await dispatch(url);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe(reason + ' Would you like me to open it in the background?');
+      expect(result.output ?? '').not.toContain('Invented');
+      expect(outbound).toHaveBeenCalled();
+    }, 15000,
+  );
+});
