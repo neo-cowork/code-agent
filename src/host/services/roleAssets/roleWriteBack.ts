@@ -241,6 +241,7 @@ async function judgeWriteBack(input: WriteBackInput): Promise<WriteBackJudgment 
         buildJudgePrompt(input, existingIndex),
         ROLE_ASSETS.WRITE_BACK_MAX_TOKENS,
         controller.signal,
+        { lane: 'background' },
       ),
       ROLE_ASSETS.WRITE_BACK_TIMEOUT_MS,
       'Role write-back judgment timed out',
