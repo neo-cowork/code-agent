@@ -54,6 +54,8 @@ async function run(decide: CanUseToolFn, extra: Record<string, unknown> = {}) {
     workingDir: dir, currentToolCallId: 'call-1', abortSignal: controller.signal,
     logger: { debug: vi.fn() }, emit: vi.fn(),
   } as unknown as ToolContext;
+  // Only native capture is macOS-specific. Sharp must resolve for the actual CI host.
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
   return handler.execute({
     target: 'window', windowName: 'Agent Neo', outputPath: join(dir, 'result.png'), analyze: true, ...extra,
   }, context, (name, ...args) => name === 'screenshot' ? Promise.resolve(allow) : decide(name, ...args));
@@ -62,13 +64,13 @@ async function run(decide: CanUseToolFn, extra: Record<string, unknown> = {}) {
 describe('built-in screenshot delivery', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    Object.defineProperty(process, 'platform', { value: 'darwin' });
     controller = new AbortController();
     dir = mkdtempSync(join(tmpdir(), 'vision-test-'));
     windowBytes = await sharp(Buffer.from('<svg width="640" height="360"><text x="20" y="80">Weekly review</text></svg>')).png().toBuffer();
     const desktop = await sharp(Buffer.from('<svg width="960" height="540"><text x="700" y="80">SYSTEM NOTIFICATION — Calendar reminder</text></svg>'))
       .composite([{ input: windowBytes, left: 40, top: 40 }]).png().toBuffer();
     h.capture.mockImplementation((cmd, args) => {
+      Object.defineProperty(process, 'platform', { value: platform });
       if (cmd === 'osascript') return { stdout: args.at(-1) === 'Agent Neo' ? '7342' : '' };
       writeFileSync(args.at(-1), args.includes('-l7342') ? windowBytes : desktop);
     });
