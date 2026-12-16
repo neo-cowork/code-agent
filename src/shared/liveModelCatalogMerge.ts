@@ -40,7 +40,7 @@ export interface LiveCatalogTarget {
   connectionKey: string;
 }
 
-export interface LiveCatalogConfirmedSnapshot {
+interface LiveCatalogConfirmedSnapshot {
   models: readonly LiveCatalogModelSnapshot[] | null;
   confirmed: boolean;
   seenModelIds: readonly string[];

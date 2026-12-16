@@ -23,7 +23,7 @@ import {
 } from './modelSwitcherHelpers';
 import { formatModelSwitcherLabel } from './modelSwitcherTooltips';
 
-export interface GroupedModelPickerSection extends Omit<RuntimeModelOptionGroup, 'options'> {
+interface GroupedModelPickerSection extends Omit<RuntimeModelOptionGroup, 'options'> {
   billingSummary: ReturnType<typeof import('./modelSwitcherHelpers').buildProviderBillingSummary>;
   healthSummary: ReturnType<typeof import('./modelSwitcherHelpers').buildProviderHealthSummary>;
   options: Array<{

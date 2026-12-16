@@ -12,7 +12,7 @@ import {
 } from '../../stores/liveModelCatalogStore';
 import { QUICK_SWITCH_PROVIDERS } from './modelSwitcherHelpers';
 
-export interface RetiredCurrentModelInfo {
+interface RetiredCurrentModelInfo {
   provider: ModelProvider;
   model: string;
 }

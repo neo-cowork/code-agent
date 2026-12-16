@@ -6,7 +6,7 @@ import type {
 } from '@shared/liveModelCatalogMerge';
 import ipcService from '../services/ipcService';
 
-export interface LiveDiscoverModelsResult {
+interface LiveDiscoverModelsResult {
   success: boolean;
   models: LiveCatalogModelSnapshot[];
   latencyMs: number;
@@ -17,7 +17,7 @@ export interface LiveDiscoverModelsResult {
   confirmedRemovedIds?: string[];
 }
 
-export interface LiveCatalogProviderEntry {
+interface LiveCatalogProviderEntry {
   connectionKey: string;
   models: LiveCatalogModelSnapshot[] | null;
   source: 'live' | 'cache' | null;
@@ -32,7 +32,7 @@ export interface LiveCatalogProviderEntry {
   hasNonSnapshotResult: boolean;
 }
 
-export interface LiveCatalogRefreshOutcome {
+interface LiveCatalogRefreshOutcome {
   status: 'updated' | 'retained_cache' | 'retained_fallback' | 'superseded';
   count: number;
   errorMessage?: string;
