@@ -380,7 +380,11 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         if (outcome.status !== 'granted' && deps.available()) {
           return answer({ status: await deps.open(pane) ? 'opened' : 'not_available', outcome }, 'helper');
         }
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome }), 'helper');
+        if (grant === 'already_running' && outcome.status !== 'granted') {
+          return answer({ status: 'not_available', outcome }, 'helper');
+        }
+        const status = grant === 'requested' || grant === 'already_running' ? 'checked' : grant;
+        return answer(await settle(deps, notice, { status, outcome }), 'helper');
       }
       if (request.actionKind === 'request_grant' && isCalendarNotice(notice)) {
         // Same exit as the reminder switch and the connector page: one click token, one dialog, then poll for the answer.
