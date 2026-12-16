@@ -67,13 +67,29 @@ export function resolveChannelReplyLimit(configured: unknown): number {
     : CHANNEL_REPLY_CHAR_LIMIT_DEFAULT;
 }
 
+// 结构上像一个小标题行：只用于判断上一行是不是在带下一级小节，不参与正文/标题终判。
+function looksLikeStructuralHeading(line: string): boolean {
+  const trimmed = line.trim();
+  return isMarkdownHeading(trimmed) || boldOnlyInner(trimmed) !== undefined;
+}
+
+function isHeadingOnlyLine(line: string, index: number, followedByHeading: boolean): boolean {
+  const trimmed = line.trim();
+  return isMarkdownHeading(trimmed)
+    || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed, true, followedByHeading)) !== undefined;
+}
+
 // 首段只看标题格式，不用长度或标点猜测标题。后续段仍需区分加粗的正文句子。
-function isHeadingOnlyParagraph(paragraph: string, index: number): boolean {
+function isHeadingOnlyParagraph(paragraph: string, index: number, followingLines: string[] = []): boolean {
   const trimmed = paragraph.trim();
-  if (trimmed.includes('\n')) {
-    return trimmed.split('\n').every((line, offset) => isHeadingOnlyParagraph(line, index + offset));
+  if (!trimmed.includes('\n')) {
+    return isHeadingOnlyLine(trimmed, index, !!followingLines[0] && looksLikeStructuralHeading(followingLines[0]));
   }
-  return isMarkdownHeading(trimmed) || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed, true)) !== undefined;
+  const lines = trimmed.split('\n');
+  return lines.every((line, offset) => {
+    const next = lines[offset + 1] ?? followingLines[0] ?? '';
+    return isHeadingOnlyLine(line, index + offset, !!next && looksLikeStructuralHeading(next));
+  });
 }
 
 /** 1–6 个 # 加空白起头的 Markdown 标题行 */
@@ -94,20 +110,24 @@ function boldOnlyInner(line: string): string | undefined {
   return /[^\s*_]/.test(inner) && !inner.includes(marker) ? inner : undefined;
 }
 
-/** 子句或句末标点（版本号里的点不算）：带逗号、分号、全角冒号或句末标点的加粗行是正文，不是标题 */
-const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?：]|\.(?:\s|$)/;
+/** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
+const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
 const INTERNAL_COLON = /[：:]/;
+const CJK_IDEOGRAPH = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
 
-function boldHeadingInner(line: string, leading = false): string | undefined {
+function boldHeadingInner(line: string, leading = false, followedByHeading = false): string | undefined {
   const rawInner = boldOnlyInner(line);
   if (rawInner === undefined) return undefined;
   const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
   // 只在正文之前允许一个收尾问号。带内部冒号的问句仍按正文处理。
   const check = leading && !INTERNAL_COLON.test(inner) ? inner.replace(/[？?]\s*$/, '') : inner;
-  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(check) ? undefined : inner;
+  if (CLAUSE_OR_SENTENCE_PUNCTUATION.test(check)) return undefined;
+  // 中文冒号说明直接接正文时是内容（两种冒号同规）；后面再跟结构小标题时，它本身仍是节标题。
+  if (leading && !followedByHeading && INTERNAL_COLON.test(inner) && CJK_IDEOGRAPH.test(inner)) return undefined;
+  return inner;
 }
 
 // 正文之后仍保留带内部冒号的加粗说明。
@@ -184,7 +204,8 @@ function skipLeadingHeadingLines(body: string): string {
   while (rest) {
     const newline = rest.indexOf('\n');
     const line = newline >= 0 ? rest.slice(0, newline) : rest;
-    if (!isHeadingOnlyParagraph(line, 1)) return skipped ? rest : body;
+    const following = newline >= 0 ? rest.slice(newline + 1).split('\n') : [];
+    if (!isHeadingOnlyParagraph(line, 1, following)) return skipped ? rest : body;
     if (newline < 0) return body;
     rest = rest.slice(newline + 1);
     skipped = true;
@@ -243,7 +264,9 @@ export function softLimitChannelReply(text: string, limit: number): string {
     keptWidth = nextWidth;
   }
   // 首个正文段前的标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
-  const firstBodyIndex = paragraphs.findIndex((paragraph, index) => !isHeadingOnlyParagraph(paragraph, index));
+  const paragraphLines = paragraphs.map(paragraph => paragraph.split('\n'));
+  const firstBodyIndex = paragraphs.findIndex((paragraph, index) =>
+    !isHeadingOnlyParagraph(paragraph, index, paragraphLines.slice(index + 1).flat()));
   if (kept.length < paragraphs.length) {
     while (kept.length > 0) {
       const last = kept.length - 1;

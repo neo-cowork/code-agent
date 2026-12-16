@@ -590,6 +590,31 @@ describe('leading question subheads and Markdown body leads', () => {
   });
 
   it.each([
+    ['fullwidth colon, separate paragraph', '**结论：支付接口已完成迁移**', '\n\n'],
+    ['ASCII colon, separate paragraph', '**结论:支付接口已完成迁移**', '\n\n'],
+    ['fullwidth colon, single newline', '**结论：支付接口已完成迁移**', '\n'],
+    ['ASCII colon, single newline', '**结论:支付接口已完成迁移**', '\n'],
+  ])('keeps a bold explanatory statement with %s', async (_name, statement, paragraphBreak) => {
+    const sent = await checkReply(`${title}\n\n${statement}${paragraphBreak}${tail}`, `${title}\n\n${statement}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it.each(['**第一节：支付接口**', '**第一节:支付接口**'])('treats %s as a section label before a question subhead', async (section) => {
+    const question = '**本周完成了什么？**';
+    const sent = await checkReply(`${title}\n\n${section}\n\n${question}\n\n${point}${tail}`, `${title}\n\n${point}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it.each(['**第一节：支付接口**', '**第一节:支付接口**'])('skips %s in a single-newline heading stack', async (section) => {
+    const question = '**本周完成了什么？**';
+    const sent = await checkReply(`${title}\n${section}\n${question}\n${point}${tail}`, `${title}\n\n${point}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it.each([
     ['blank line before the mixed paragraph', `${title}\n\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
     ['single newlines throughout', `${title}\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
   ])('skips a leading question heading in a mixed paragraph: %s', async (_name, input) => {
