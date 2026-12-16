@@ -124,6 +124,7 @@ function scanNodeEntry(command: string): EntryScan {
       break;
     }
     if (!token.startsWith('-')) break;
+    if (token === '-') return { kind: 'no-entry' };
     if (isEvalOrPrintOption(token)) return { kind: 'no-entry' };
     if (NODE_OPTIONS_WITH_SEPARATE_VALUE.has(token)) {
       index += 2;
@@ -132,7 +133,7 @@ function scanNodeEntry(command: string): EntryScan {
     }
   }
 
-  if (index >= tokens.length) return { kind: 'no-entry' };
+  if (index >= tokens.length || tokens[index].text === '-') return { kind: 'no-entry' };
   return { kind: 'entry', rest: command.slice(tokens[index].start) };
 }
 

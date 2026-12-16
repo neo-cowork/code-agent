@@ -117,6 +117,30 @@ describe('killPortHolder', () => {
     expect(exec).toHaveBeenCalledWith('kill', ['-9', '101']);
   });
 
+  it('does not mistake an argument to a stdin script for the Neo entry', async () => {
+    const events: string[] = [];
+    const exec = vi.fn(execEvents(events, {
+      pids: '101\n202\n',
+      commands: {
+        101: `node - ${EXPECTED_ENTRY}`,
+        202: `node ${EXPECTED_ENTRY}`,
+      },
+    }));
+    const log = vi.fn((message: string) => events.push(`log:${message}`));
+
+    await killPortHolder(28_080, {
+      expectedEntry: EXPECTED_ENTRY,
+      exec,
+      log,
+      wait: async () => {},
+    });
+
+    expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 202']);
+    expect(exec).not.toHaveBeenCalledWith('kill', expect.arrayContaining(['101']));
+    expect(events.some((event) => event.includes('PID 101') && event.includes('reason:'))).toBe(true);
+    expect(events.find((event) => event.includes('PID 101'))).toContain('no Node script entry argument');
+  });
+
   it('accepts a relative launch only when the listener cwd corroborates the expected entry', async () => {
     const events: string[] = [];
     const exec = vi.fn(execEvents(events, {
