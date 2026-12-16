@@ -136,7 +136,7 @@ mod imp {
     const GUIDE_TIMEOUT: Duration = Duration::from_secs(300);
     /// NSFloatingWindowLevel：盖在设置窗口上，但低于系统授权弹窗。
     const FLOATING_WINDOW_LEVEL: isize = 3;
-    const ICON_SIZE: f64 = 52.0;
+    const ICON_SIZE: f64 = 64.0;
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// 每次 show / hide 加一；旧的跟随线程发现不是自己这一代就退出，保证同时只有一条浮条。
@@ -338,6 +338,10 @@ mod imp {
                 return;
             };
             panel.setFrameOrigin(NSPoint::new(x, y));
+            // 系统图标是异步加载的，首帧可能只有占位框；跟随时重画，图标一到就换上。
+            if let Some(content) = panel.contentView() {
+                content.subviews().iter().for_each(|view| view.setNeedsDisplay(true));
+            }
             if !panel.isVisible() {
                 panel.orderFrontRegardless();
             }
@@ -408,13 +412,13 @@ mod imp {
 
         let path = NSString::from_str(&bundle.to_string_lossy());
         let icon = NSWorkspace::sharedWorkspace().iconForFile(&path);
-        let icon_frame = rect(18.0, (PANEL_HEIGHT - ICON_SIZE) / 2.0, ICON_SIZE, ICON_SIZE);
+        let icon_frame = rect(14.0, (PANEL_HEIGHT - ICON_SIZE) / 2.0, ICON_SIZE, ICON_SIZE);
         icon.setSize(icon_frame.size);
         let icon_view = NSImageView::imageViewWithImage(&icon, mtm);
         icon_view.setFrame(icon_frame);
         background.addSubview(&icon_view);
 
-        let text_x = icon_frame.origin.x + ICON_SIZE + 14.0;
+        let text_x = icon_frame.origin.x + ICON_SIZE + 10.0;
         let text_width = PANEL_WIDTH - text_x - 40.0;
         background.addSubview(&label(mtm, copy.title, &NSFont::boldSystemFontOfSize(14.0), &NSColor::labelColor(), rect(text_x, 50.0, text_width, 20.0)));
         background.addSubview(&label(mtm, copy.detail, &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor(), rect(text_x, 14.0, text_width, 32.0)));
