@@ -1040,7 +1040,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // try 块内装配（那里才有 runModelConfig/history/userMsg 这些块内 const），
     // catch 里调用：引擎失败在 finalize 后会再抛，try 的 commitTurn 被跳过，
     // 不补 commit 失败就只活在内存事件里，刷新后「无回复也无失败提示」。
-    let commitFailedTurn: ((fallbackMessage: string) => Promise<void>) | null = null;
+    // 交接时传 null，保留本轮消息和投影，不附加失败信息。
+    let commitThrownTurn: ((fallbackMessage: string | null) => Promise<void>) | null = null;
     // runEventCollector 是 try 块内 const，catch 读不到。取消事件在这里留一笔，抛错收线时不把取消改成接管。
     let backgroundRunCancelled = false;
     let takeoverErrors: BrowserTakeoverErrors | undefined;
@@ -1768,11 +1769,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
       // 失败收口的 commit 装配点：此后任何一步抛错（含 agentLoop.run），catch 里都能
       // 用这组块内 const 补落失败终态。
-      commitFailedTurn = async (fallbackMessage: string) => {
+      commitThrownTurn = async (fallbackMessage) => {
         // 守卫放闭包内：catch 里只能引用外层名字（runEventCollector 等都是 try 块内 const，
         // 在 catch 侧求值是编译错/ReferenceError）。取消轮不落（用户主动停，不算失败）。
         if (runEventCollector.runCancelled || turnCommitted) return;
-        const terminalFailure = buildTurnTerminalFailure({
+        const terminalFailure = fallbackMessage === null ? null : buildTurnTerminalFailure({
           errorData: runController.lastTerminalErrorData,
           fallbackMessage,
           modelId: runModelConfig.model,
@@ -1979,6 +1980,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const thrownTakeoverKey = await readErrorHandoff();
       for (const event of takeoverErrors?.settle(Boolean(thrownTakeoverKey)) ?? []) runController.emitAgentEvent(event);
       if (thrownTakeoverKey) {
+        try {
+          await commitThrownTurn?.(null);
+        } catch (commitError) {
+          logger.warn('[AgentRouter] Failed to commit handoff turn:', (commitError as Error).message);
+        }
         cloudRunTerminalState = 'succeeded';
         await runController.updateSessionStatus('completed');
         await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId,
@@ -2013,9 +2019,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 刷新后「无回复也无失败提示」。放在 publish/emit 之后：失败通知先走，
       // 落库（真 DB，可能慢）不许拖住手机错误推送（FB-193 只保一条，没保时延）。
       // 取消轮不落（用户主动停，不算失败）。
-      if (commitFailedTurn) {
+      if (commitThrownTurn) {
         try {
-          await commitFailedTurn(message);
+          await commitThrownTurn(message);
         } catch (commitError) {
           logger.warn('[AgentRouter] Failed to commit failed turn:', (commitError as Error).message);
         }
