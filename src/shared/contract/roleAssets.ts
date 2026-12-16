@@ -325,3 +325,8 @@ export interface RolePanelDetail {
   /** 自建角色没有出厂定义；云包 registry 不可用时保留入口但禁用。 */
   restore?: { available: boolean; disabledReason?: string };
 }
+
+export interface RoleReportSettings {
+  selected: string | null;
+  destinations: Array<{ value: string; label: string }>;
+}
