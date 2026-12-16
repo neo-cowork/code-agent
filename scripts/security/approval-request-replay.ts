@@ -1,6 +1,6 @@
 /**
  * 真调快模型重放 tests/fixtures/approval-request-samples.json，量「用户有没有要求过先批准」的判断。
- * 改 userApprovalRequest.ts 的问法后必须重跑：至少换两个模型各跑一轮，asked 漏判合计超过 1% 就不能合。会产生少量模型费用。
+ * 改 approvalRequestPrompt.ts 的问法后必须重跑：至少换两个模型各跑一轮，asked 漏判合计超过 1% 就不能合。会产生少量模型费用。
  * scopedOut（要求只管别的操作）单独计，不进漏判率：判错只是多问一次。
  *
  * 用法：CODE_AGENT_DATA_DIR=~/.code-agent-dev npx tsx scripts/security/approval-request-replay.ts [每条遍数=3] [provider/model]
@@ -11,7 +11,7 @@ import type { Message } from '../../src/shared/contract';
 import { APPROVAL_REQUEST_JUDGE } from '../../src/shared/constants/sessionCommandCenter';
 import { getQuickModelRuntimeInfo, quickTask } from '../../src/host/model/quickModel';
 import { initConfigService } from '../../src/host/services/core/configService';
-import { buildApprovalRequestPrompt, parseApprovalAnswer } from '../../src/host/task/userApprovalRequest';
+import { buildApprovalRequestPrompt, parseApprovalAnswer } from '../../src/host/task/approvalRequestPrompt';
 
 type Sample = string | { chat: Array<['u' | 'a', string]>; standing?: string[]; task?: string };
 const KINDS = ['asked', 'notAsked', 'scopedOut'] as const;
