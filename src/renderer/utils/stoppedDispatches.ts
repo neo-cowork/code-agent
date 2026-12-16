@@ -12,7 +12,7 @@ export function isSealedStoppedDispatch(node: TraceNode): boolean {
 }
 
 // The same partial call can come from the live draft or a recovery snapshot.
-export function isStoppedPartialDispatch(node: TraceNode): boolean {
+function isStoppedPartialDispatch(node: TraceNode): boolean {
   return node.toolCall?.name === 'delegate_task' && Boolean(node.metadata?.streamRecovery || node.toolCall._streaming)
     && node.metadata?.streamInterruptionReason === 'user';
 }

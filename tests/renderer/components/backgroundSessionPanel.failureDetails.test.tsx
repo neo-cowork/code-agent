@@ -158,6 +158,11 @@ describe('failed background panel row: collapsed state hides the raw error, the 
     expect(itemLine()).toBe('Something went wrong on the AI model side');
     expect(screen.getByTestId('background-session-next-step').textContent)
       .toBe('RetryOpen settings');
+    cleanup();
+
+    renderFailedRow('未认证或登录已过期', 'en');
+    expect(itemLine()).toBe(languages.en.taskPanel.taskBlockedReason.permission);
+    expect(itemLine()).not.toContain(languages.en.taskPanel.taskBlockedReason.unknown);
   });
 
   it('a short reason that already is the whole message has a next step but no toggle', () => {
