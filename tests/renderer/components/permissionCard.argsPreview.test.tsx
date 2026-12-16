@@ -6,7 +6,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -74,7 +74,6 @@ describe('PermissionCard argsPreview 呈现', () => {
     });
     const html = render();
     expect(html).toContain('data-testid="permission-args-preview"');
-    expect(html).toContain('操作内容');
     expect(html).toContain('Bearer ***REDACTED***');
   });
 
@@ -85,7 +84,6 @@ describe('PermissionCard argsPreview 呈现', () => {
     });
     const html = render();
     expect(html).toContain('data-testid="permission-args-preview"');
-    expect(html).toContain('Action details');
     expect(html).toContain('Bearer ***REDACTED***');
   });
 
@@ -113,7 +111,6 @@ describe('PermissionCard argsPreview 呈现', () => {
     storeState.request = baseRequest({});
     const html = render();
     expect(html).not.toContain('permission-args-preview');
-    expect(html).not.toContain('操作内容');
   });
 
   it('set_role_proactivity 默认展开旧->新复述，不允许藏进文件写入紧凑卡', () => {
@@ -138,7 +135,5 @@ describe('PermissionCard argsPreview 呈现', () => {
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
-import { useSurfaceExecutionStore } from '../../../src/renderer/stores/surfaceExecutionStore';
+import { selectActiveBrowserSurfaceSessionV1, useSurfaceExecutionStore } from '../../../src/renderer/stores/surfaceExecutionStore';
 import type { SurfaceConversationSnapshotV1 } from '../../../src/shared/contract/surfaceExecution';
 import type { useWorkbenchBrowserSession } from '../../../src/renderer/hooks/useWorkbenchBrowserSession';
 import type { LiveAgentPointerState } from '../../../src/renderer/hooks/useLiveAgentPointer';
@@ -22,11 +22,12 @@ const openHttpLinkInRailAsync = vi.fn(async (_input: unknown) => ({
 const closeUserBrowserLinkRun = vi.fn(async (..._args: unknown[]) => undefined);
 const controlUserBrowserHistory = vi.fn(async (..._args: unknown[]) => null);
 const dispatchUserBrowserInput = vi.fn(async (_input: unknown) => null);
-const requestBrowserHumanTakeover = vi.fn(async (_input: unknown): Promise<void> => undefined);
+let latestSnapshot: SurfaceConversationSnapshotV1;
+const controlSession = vi.fn(async (_input: unknown) => ({ snapshot: latestSnapshot }));
 
-vi.mock('../../../src/renderer/hooks/requestBrowserHumanTakeover', () => ({
-  requestBrowserHumanTakeover: (input: unknown) => requestBrowserHumanTakeover(input),
-  confirmLiveBrowserInterrupt: async (input: { confirmStagePreempt: () => void }) => input.confirmStagePreempt(),
+vi.mock('../../../src/renderer/services/surfaceExecutionClient', async (original) => ({
+  ...await original<Record<string, unknown>>(),
+  controlSurfaceExecutionSession: (input: unknown) => controlSession(input),
 }));
 
 const setUserBrowserViewport = vi.fn(async (_input: unknown) => null);
@@ -86,7 +87,7 @@ function buildBrowserSessionState(overrides: Partial<BrowserSessionState> = {}):
 }
 
 /** 种一条活跃 agent browser surface（与地址栏抢占测试同源）。 */
-function seedActiveAgentSession(agentId: string): void {
+function seedActiveAgentSession(agentId: string, state: 'running' | 'waiting_human' = 'running', withLink = false): void {
   const snapshot: SurfaceConversationSnapshotV1 = {
     version: 1,
     conversationId: 'session-a',
@@ -115,7 +116,7 @@ function seedActiveAgentSession(agentId: string): void {
             successorObservation: false,
           },
         },
-        state: 'running',
+        state,
         activeTarget: {
           kind: 'browser',
           browserInstanceId: 'browser-1',
@@ -132,20 +133,53 @@ function seedActiveAgentSession(agentId: string): void {
       events: [],
       evidence: [],
       outputs: [],
-      availableControls: [],
+      availableControls: state === 'running' ? ['takeover'] : ['resume'],
       source: 'live',
       writable: true,
       updatedAt: 2_000,
     }],
     updatedAt: 2_000,
   };
-  useSurfaceExecutionStore.getState().setNativeSnapshot('session-a', snapshot);
+  if (withLink) {
+    const agent = snapshot.sessions[0]!;
+    snapshot.sessions.push({
+      ...agent,
+      session: {
+        ...agent.session, agentId: 'user-browser-link', sessionId: 'surface-user',
+        runId: 'run-user', state: 'running', heartbeatAt: 3_000,
+      },
+      availableControls: ['takeover'],
+      updatedAt: 3_000,
+    });
+    snapshot.updatedAt = 3_000;
+  }
+  latestSnapshot = snapshot;
+  expect(useSurfaceExecutionStore.getState().setNativeSnapshot('session-a', snapshot)).toBe('applied');
+}
+
+function renderSharedPage(state: 'running' | 'waiting_human' = 'running') {
+  seedActiveAgentSession('agent-a', state, true);
+  const displayed = selectActiveBrowserSurfaceSessionV1(useSurfaceExecutionStore.getState().sessionsByScope, 'session-a');
+  expect(displayed?.session.sessionId).toBe('surface-user');
+  browserSessionState = buildBrowserSessionState({ browserSurfaceSessionId: displayed!.session.sessionId });
+  render(<BrowserAgentWindow />);
+  const stage = screen.getByTestId('browser-agent-window-stage');
+  vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+    width: 640, height: 360, top: 0, left: 0, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}),
+  });
+  return () => fireEvent.click(stage, { clientX: 100, clientY: 100, button: 0, detail: 1 });
+}
+
+function expectOnlyAgentTakeover() {
+  expect(controlSession.mock.calls).toEqual([[
+    { version: 1, conversationId: 'session-a', surfaceSessionId: 'surface-agent', action: 'takeover' },
+  ]]);
 }
 
 describe('BrowserAgentWindow 画面交互透传（P1）', () => {
   beforeEach(() => {
     dispatchUserBrowserInput.mockReset().mockResolvedValue(null);
-    requestBrowserHumanTakeover.mockReset().mockResolvedValue(undefined);
+    controlSession.mockReset().mockImplementation(async () => ({ snapshot: latestSnapshot }));
     openHttpLinkInRailAsync.mockClear();
     setUserBrowserViewport.mockClear();
     useAppStore.setState({
@@ -184,6 +218,7 @@ describe('BrowserAgentWindow 画面交互透传（P1）', () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   it('用户空闲时点击画面会 dispatch click', async () => {
+    seedActiveAgentSession('user-browser-link');
     render(<BrowserAgentWindow />);
     const stage = screen.getByTestId('browser-agent-window-stage');
     // mock 布局尺寸：jsdom getBoundingClientRect 默认 0
@@ -280,6 +315,59 @@ describe('BrowserAgentWindow 画面交互透传（P1）', () => {
     await waitFor(() => expect(dispatchUserBrowserInput).toHaveBeenCalled());
   });
 
+  it('running click with newer user link takes over only the agent before dispatch', async () => {
+    const clickStage = renderSharedPage();
+    clickStage();
+    expect(screen.getByText('中断当前浏览任务？')).toBeTruthy();
+    expect(controlSession).not.toHaveBeenCalled();
+    expect(dispatchUserBrowserInput).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('中断并操作'));
+    await waitFor(() => expect(dispatchUserBrowserInput).toHaveBeenCalledTimes(1));
+    expectOnlyAgentTakeover();
+    expect(controlSession).toHaveBeenCalledBefore(dispatchUserBrowserInput);
+    expect(dispatchUserBrowserInput).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ kind: 'click', x: 200, y: 200 }),
+    }));
+  });
+
+  it('cancel with newer user link drops the queued click', async () => {
+    const clickStage = renderSharedPage();
+    clickStage();
+    expect(screen.getByText('中断当前浏览任务？')).toBeTruthy();
+    fireEvent.click(screen.getByText('取消'));
+    await act(async () => undefined);
+    expect(screen.queryByText('中断当前浏览任务？')).toBeNull();
+    expect(controlSession).not.toHaveBeenCalled();
+    expect(dispatchUserBrowserInput).not.toHaveBeenCalled();
+  });
+
+  it('waiting_human with newer user link allows direct input until running resumes', async () => {
+    const clickStage = renderSharedPage('waiting_human');
+    clickStage();
+    await waitFor(() => expect(dispatchUserBrowserInput).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('中断当前浏览任务？')).toBeNull();
+    expect(controlSession).not.toHaveBeenCalled();
+    act(() => seedActiveAgentSession('agent-a', 'running', true));
+    clickStage();
+    expect(screen.getByText('中断当前浏览任务？')).toBeTruthy();
+    expect(dispatchUserBrowserInput).toHaveBeenCalledTimes(1);
+    expect(controlSession).not.toHaveBeenCalled();
+  });
+
+  it('address confirmation with newer user link takes over only the agent before navigating', async () => {
+    renderSharedPage();
+    const address = screen.getByTestId('browser-agent-window-address-input');
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: 'https://example.org/' } });
+    fireEvent.keyDown(address, { key: 'Enter' });
+    expect(openHttpLinkInRailAsync).not.toHaveBeenCalled();
+    expect(controlSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('中断并打开'));
+    await waitFor(() => expect(openHttpLinkInRailAsync).toHaveBeenCalledTimes(1));
+    expectOnlyAgentTakeover();
+    expect(controlSession).toHaveBeenCalledBefore(openHttpLinkInRailAsync);
+  });
+
   // R4 F3：pointer 拖过阈值应 dispatch drag，且帧 img 禁原生拖图
   it('拖拽超过阈值时 dispatch drag，且 live frame 禁止 draggable', async () => {
     render(<BrowserAgentWindow />);
@@ -352,14 +440,17 @@ describe('BrowserAgentWindow 画面交互透传（P1）', () => {
     seedActiveAgentSession('agent-a');
     browserSessionState = buildBrowserSessionState({ browserSurfaceSessionId: 'surface-agent' });
     let release!: () => void;
-    requestBrowserHumanTakeover.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    controlSession.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { snapshot: latestSnapshot };
+    });
     render(<BrowserAgentWindow />);
     const stage = screen.getByTestId('browser-agent-window-stage');
     stage.focus();
     for (const key of 'bring-id') fireEvent.keyDown(stage, { key });
     expect(dispatchUserBrowserInput).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('中断并操作'));
-    await waitFor(() => expect(requestBrowserHumanTakeover).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(controlSession).toHaveBeenCalledTimes(1));
     expect(dispatchUserBrowserInput).not.toHaveBeenCalled();
     fireEvent.keyDown(stage, { key: '!' });
     await act(async () => release());

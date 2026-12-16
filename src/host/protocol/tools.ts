@@ -216,6 +216,8 @@ export interface ToolContext {
    * Bash must wrap; wrap failure is SANDBOX_UNAVAILABLE, never a naked run.
    */
   readonly requiresOsWriteFence?: boolean;
+  /** 按文件夹授权免确认的命令：必须真的关进沙盒，关不进去就不执行。 */
+  readonly requiresOsSandbox?: boolean;
   /** Canonical workspaceRoot the classifier used for the in-zone check. */
   readonly writeFenceWorkspaceRoot?: string;
   /** Host roots denied by the same OS sandbox profile (eval may provide one). */

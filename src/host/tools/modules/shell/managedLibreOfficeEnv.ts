@@ -327,7 +327,11 @@ export function applyManagedLibreOffice(
   const managedPath = managedLibreOfficePath(managedRoot);
   // Nothing to add unless the managed copy is (or is about to be) what answers the command.
   if (bareMissing.length + fixedMissing.length === 0
-    && !(fs.existsSync(managedPath) && bare.length > 0 && bare.every((word) => (pathLookup(env.PATH, word) ?? '').startsWith(`${managedRoot}${path.sep}`)))) return null;
+    && !(fs.existsSync(managedPath) && bare.length > 0 && bare.every((word) => (pathLookup(env.PATH, word) ?? '').startsWith(`${managedRoot}${path.sep}`)))) {
+    // 用户自己装的 LibreOffice 同样在沙箱里启动，不给这两个位置就起不来、转换无声失败。
+    prepareLibreOfficeEnv(env, logger);
+    return null;
+  }
 
   if (fs.existsSync(managedPath) && fixedMissing.length === 0) {
     const managedDir = path.dirname(managedPath);
