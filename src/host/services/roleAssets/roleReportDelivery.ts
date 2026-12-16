@@ -129,7 +129,8 @@ export class RoleReportDelivery {
       || !/^<decision>\s*report\s*<\/decision>$/i.test(tags[0]) || !text.trim()) return;
     this.db.transaction(() => {
       const b = this.binding(role);
-      if (this.configured(b.account, b.chat) !== b?.target) return;
+      if (!b) return;
+      if (this.configured(b.account, b.chat) !== b.target) return;
       const added = this.db.prepare(`INSERT OR IGNORE INTO role_report_outbox(report,target,generation,role,body,state)
         VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, guardOutboundText(text).text);
       if (!added.changes) return;
