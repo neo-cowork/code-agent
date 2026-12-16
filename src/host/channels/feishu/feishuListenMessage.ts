@@ -14,6 +14,7 @@ import {
   type FeishuParentRead,
 } from './feishuInboundContext';
 import { sanitizeFeishuInboundMessage } from './feishuPrivacy';
+import { resolveFeishuSenderName } from './feishuSenderName';
 
 export interface FeishuListenMessageInput {
   client: unknown;
@@ -64,12 +65,20 @@ export async function buildFeishuListenChannelMessage(
     botOpenId: input.botOpenId,
   });
 
+  const senderName = await resolveFeishuSenderName({
+    client: input.client,
+    openId: input.sender.sender_id.open_id,
+    userId: input.sender.sender_id.user_id,
+    chatId: input.msg.chat_id,
+    chatType: input.msg.chat_type,
+  });
+
   return sanitizeFeishuInboundMessage({
     id: input.msg.message_id,
     channelId: input.accountId,
     sender: {
       id: input.sender.sender_id.open_id,
-      name: input.sender.sender_id.user_id || input.sender.sender_id.open_id,
+      name: senderName,
       isBot: input.sender.sender_type === 'bot',
     },
     context: {

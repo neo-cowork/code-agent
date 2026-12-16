@@ -48,6 +48,7 @@ let disconnectDuringArk = false;
 let coordinateOnly = false;
 let omitQwenInputAudio = false;
 let gui = 0;
+let guiActions = 1;
 let app = 'Notes';
 const approvals: string[][] = [];
 const requests: string[] = [];
@@ -91,7 +92,7 @@ const server = createServer(async (req, res) => {
       for (const client of ws.clients) client.terminate();
       return;
     }
-    const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : gui++ ? 'DONE' :
+    const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : ++gui > guiActions ? 'DONE' :
       '<seed:tool_call><function name="click"><parameter name="point" string="true"><point>500 500</point></parameter></function></seed:tool_call>';
     res.end(JSON.stringify({ usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [{ message: { content } }] }));
   }
@@ -188,6 +189,7 @@ beforeAll(async () => {
 beforeEach(() => {
   out = mkdtempSync(join(root, 'run-'));
   sessions.length = requests.length = clicks.length = approvals.length = gui = 0;
+  guiActions = 1;
   action = 'click';
   target = 'Submit';
   probability = 0.9;
@@ -295,6 +297,24 @@ it('GUI clicks a screenshot-bound point and invoices both requests', async () =>
   expect(journal().filter(r => r.service === 'ark')).toHaveLength(2);
   console.log('bills', JSON.stringify(journal().filter(r => r.kind === 'call')));
 });
+
+it.each(['resolve', 'seed-gui'])('%s keeps the ear dispatch time before executor planning', async mode => {
+  target = 'something'; // Force the judge path in resolve.
+  guiActions = 2;
+  const [result] = await run([...one('qwen:' + mode + ':form:1'), ...allow]);
+  expect(result.success).toBe(true);
+  const dispatch = events().trim().split('\n').map(line => JSON.parse(line)).find(row => row.goal);
+  const [first, next] = result.steps;
+  console.log('dispatch timing', mode, JSON.stringify({ dispatch, steps: result.steps }));
+  expect(first.frameCapturedAt).toBe(dispatch.captured);
+  expect(first.commandReadyAt).toBe(dispatch.ready);
+  expect(first.execStartAt).toBeGreaterThanOrEqual(dispatch.ready);
+  if (mode === 'seed-gui') {
+    expect(next.frameCapturedAt).toBeGreaterThanOrEqual(first.execEndAt);
+    expect(next.commandReadyAt).toBeGreaterThanOrEqual(next.frameCapturedAt);
+    expect(next.commandReadyAt).toBeLessThanOrEqual(next.execStartAt);
+  }
+}, 90000);
 
 it('expired adapter state returns stale_state through handler.execute', async () => {
   let time = Date.now();
