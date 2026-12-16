@@ -75,7 +75,8 @@ describe('ToolExecutor image_analyze batch approval: per-entry path display', ()
       undefined,
     ]);
     // The renderer matches its place word on this exact string, so it must be the unmasked entry.
-    if (process.platform !== 'win32') expect(request.details.pathDisplays?.[1]?.path).toBe(secretFolder);
+    const displays = request.details.pathDisplays as Array<{ path: string } | undefined>;
+    if (process.platform !== 'win32') expect(displays[1]?.path).toBe(secretFolder);
     expect(JSON.stringify(request.details)).not.toContain('forged.png');
     expect(request.details.pathDisplay).toBeUndefined();
   });
