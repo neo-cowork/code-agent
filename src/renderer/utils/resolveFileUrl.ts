@@ -3,6 +3,9 @@ import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
 import { devSlotFromDataDirName } from '../../shared/devSlot';
 import { CHAT_UPLOAD_SUBDIR_NAME } from '../../shared/constants/chatUploads';
 
+// Match the image formats accepted by handleScreenshot in web/helpers/upload.ts.
+const SCREENSHOT_IMAGE_EXTENSION = /\.(jpg|jpeg|png|webp|gif)$/i;
+
 function getBrowserAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
   const token = (window as unknown as Record<string, unknown>).__CODE_AGENT_TOKEN__;
@@ -79,7 +82,7 @@ export function resolveFileUrl(filePath: string): string {
     const dataDirRelativePath = neoDataDirRelativePath(normalized);
     // 聊天上传副本（<数据目录>/uploads）含视频/音频等非图片，必须走通用 workspace 文件路由，截图路由只认图片。
     const isChatUploadCopy = dataDirRelativePath?.split('/')[0] === CHAT_UPLOAD_SUBDIR_NAME;
-    if (!isChatUploadCopy && dataDirRelativePath !== null) {
+    if (!isChatUploadCopy && dataDirRelativePath !== null && SCREENSHOT_IMAGE_EXTENSION.test(normalized)) {
       return resolveScreenshotUrl(filePath);
     }
 
