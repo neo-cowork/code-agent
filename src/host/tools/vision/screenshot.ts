@@ -5,6 +5,7 @@
 // ============================================================================
 
 import type { Tool, ToolContext, ToolExecutionResult } from '../types';
+import { captureNamedWindow } from './windowCapture';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
@@ -222,14 +223,22 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
+    let capture: Awaited<ReturnType<typeof captureNamedWindow>> | undefined;
     try {
+      if (target === 'window' || params.windowName !== undefined) {
+        if (process.platform === 'darwin' && typeof windowName === 'string' && windowName.trim() && !region) {
+          capture = await captureNamedWindow(windowName.trim()).catch(() => undefined);
+        }
+        if (!capture) {
+          return { success: false, error: 'Cannot verify the window. Specify a unique visible app or window title on macOS without a screen region.' };
+        }
+        fs.copyFileSync(capture.file, outputPath);
+      }
       // macOS screenshot command
-      if (process.platform === 'darwin') {
+      else if (process.platform === 'darwin') {
         let command: string;
 
-        if (target === 'window' && windowName) {
-          command = `screencapture -l$(osascript -e 'tell app "${windowName}" to id of window 1') "${outputPath}"`;
-        } else if (region) {
+        if (region) {
           // Capture specific region
           command = `screencapture -R${region.x},${region.y},${region.width},${region.height} "${outputPath}"`;
         } else {
@@ -311,9 +320,15 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         const displayInfo = await getComputerSurface().getDisplayInfo().catch(() => null);
 
         const analysisResult = await analyzeImageWithVisionDetailed({
-          imagePath: outputPath,
+          imagePath: capture?.file ?? outputPath,
           prompt: analysisPrompt,
           source: 'screenshot',
+          screenshot: {
+            requestPermission: context.requestPermission,
+            signal: context.abortSignal,
+            scope: capture ? 'window' : region ? 'region' : 'screen',
+            toolCallId: context.currentToolCallId,
+          },
           scaleFactorHint: displayInfo?.backingScaleFactor,
         });
 
@@ -410,6 +425,8 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         error: `Failed to capture screenshot: ${message}\n${formatScreenshotFailureCause(cause)}`,
         metadata: { failureCause: cause.kind },
       };
+    } finally {
+      await capture?.cleanup();
     }
   },
 };

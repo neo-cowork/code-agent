@@ -34,6 +34,11 @@ export const decisionCardZh = {
       requestedByBackgroundTaskGeneric: '来自：后台任务',
       questionUncertainWriteTarget: '这条命令说不清会写到哪个文件，而你设过禁止写入的路径。',
       questionDangerousCommand: '允许执行这条危险命令？',
+      screenshotSend: {
+        window: '允许将这张窗口截图发送给 {recipient} 分析一次吗？',
+        region: '允许将这张区域截图发送给 {recipient} 分析一次吗？',
+        screen: '允许将这张全屏截图发送给 {recipient} 分析一次吗？',
+      },
       questionNetwork: '允许访问 {target}？',
       questionConnectorWrite: 'Neo 将以你的{connector}身份写入，允许吗？',
       connectorWriteContent: '请求内容',
@@ -458,6 +463,11 @@ export const decisionCardEn: typeof decisionCardZh = {
       requestedByBackgroundTaskGeneric: 'From: a background task',
       questionUncertainWriteTarget: 'This command does not say which file it will write, and you have denied write paths.',
       questionDangerousCommand: 'Allow running this dangerous command?',
+      screenshotSend: {
+        window: 'Send this window screenshot once to {recipient} for analysis?',
+        region: 'Send this region screenshot once to {recipient} for analysis?',
+        screen: 'Send this full-screen screenshot once to {recipient} for analysis?',
+      },
       questionNetwork: 'Allow accessing {target}?',
       questionConnectorWrite: 'Neo will write to {connector} as you. Allow?',
       connectorWriteContent: 'Request content',

@@ -1,3 +1,4 @@
+import { approveScreenshot, type ScreenshotConsent } from './screenshotSend';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -14,6 +15,7 @@ const logger = createLogger('VisionAnalysisService');
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type VisionAnalysisFailureReason =
+  | 'not_approved'
   | 'missing_api_key'
   | 'http_error'
   | 'timeout'
@@ -255,6 +257,7 @@ export async function analyzeImageWithVisionDetailed(args: {
   imagePath: string;
   prompt: string;
   source: string;
+  screenshot?: ScreenshotConsent;
   timeoutMs?: number;
   /** 实测 backingScaleFactor（Phase 2 传入）；缺省用 VISION_IMAGE.FALLBACK_SCALE_FACTOR */
   scaleFactorHint?: number;
@@ -328,11 +331,29 @@ export async function analyzeImageWithVisionDetailed(args: {
     // 逐个候选尝试，首个成功即返回；全失败则带可执行引导返回
     for (const cfg of candidates) {
       lastModel = cfg.model;
+      const approval = args.screenshot
+        ? await approveScreenshot(args.screenshot, cfg, prepared.base64).catch(() => null)
+        : null;
+      if ((args.screenshot || args.source === 'screenshot') && !approval) {
+        return {
+          ok: false, analysis: null, reason: 'not_approved', model: cfg.model, retryable: false,
+          error: 'Screenshot analysis was not authorized. Keep the capture local. Do not retry or send it through another tool.',
+          ...prepared.dims,
+        };
+      }
       const timeoutController = new AbortController();
       const timeoutHandle = setTimeout(() => timeoutController.abort(), timeoutMs);
       try {
         const response = await Promise.race([
-          router.inferenceWithVision(
+          approval
+            ? import('../../model/adapters/aiSdkAdapter').then(({ inferenceViaAiSdk }) =>
+              inferenceViaAiSdk([{ role: 'user', content: [
+                { type: 'text', text: args.prompt },
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: prepared.base64 } },
+              ] }], [], { ...approval.config, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) }, undefined,
+              args.screenshot?.signal ? AbortSignal.any([timeoutController.signal, args.screenshot.signal]) : timeoutController.signal,
+              { disableProviderTransientRetry: true, checkScreenshot: approval.check }))
+            : router.inferenceWithVision(
             [{ role: 'user', content: args.prompt }],
             [{ data: prepared.base64, mediaType: 'image/png' }],
             { ...cfg, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) },
@@ -369,7 +390,7 @@ export async function analyzeImageWithVisionDetailed(args: {
           ...prepared.dims,
         };
       } catch (error: unknown) {
-        const errMsg = error instanceof Error ? error.message : String(error);
+        const errMsg = approval ? 'Screenshot analysis request failed' : error instanceof Error ? error.message : String(error);
         lastErr = errMsg;
         lastAborted = errMsg === 'vision_analysis_timeout' || isAbortError(error);
         lastFailureReason = lastAborted ? 'timeout' : 'exception';

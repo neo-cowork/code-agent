@@ -166,11 +166,15 @@ function resolveProviderRequest(config: ModelConfig): ProviderRequest {
 }
 
 // ── provider 解析：优先专用包（专用包能处理 thinking 回传等坑，通用 openai-compatible 不行）──
+type ScreenshotGuard = { checkScreenshot?: (url: string, body: unknown) => void };
+
 function resolveModel(
   config: ModelConfig,
   req: ProviderRequest,
-  options?: { searchEnabled?: boolean; streamResumeEndpointPath?: string },
+  options?: ScreenshotGuard & { searchEnabled?: boolean; streamResumeEndpointPath?: string },
 ): LanguageModel {
+  const makeFetch = (transform?: Parameters<typeof makeAiSdkFetch>[1], dropRejectedReasoningEffort = false) =>
+    makeAiSdkFetch(config.provider, transform, { dropRejectedReasoningEffort, checkScreenshot: options?.checkScreenshot });
   switch (config.provider) {
     case 'deepseek':
       // deepseek 不走 default case 的 createOpenAICompatible，vendorCompat 的
@@ -183,16 +187,16 @@ function resolveModel(
         baseURL: options?.streamResumeEndpointPath
           ? withEndpointPath(req.baseURL ?? MODEL_API_ENDPOINTS.deepseek, options.streamResumeEndpointPath)
           : req.baseURL,
-        fetch: makeAiSdkFetch(config.provider, buildVendorCompatSettings(config, options).transformRequestBody),
+        fetch: makeFetch(buildVendorCompatSettings(config, options).transformRequestBody),
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
       // /v1beta，与 provider 期望一致；国际端点经 aiSdkFetch 的 getHttpsAgent 走代理。
-      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeFetch() })(config.model);
     case 'openrouter':
       // 官方 provider 自带 OpenRouter 推荐 headers + tool schema normalize（替掉 legacy 的
       // normalizeJsonSchema 手搓）。HTTP-Referer/X-Title 是 OpenRouter 应用署名约定，沿用 legacy 值。
@@ -200,7 +204,7 @@ function resolveModel(
         apiKey: req.apiKey,
         baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.openrouter,
         headers: { 'HTTP-Referer': 'https://code-agent.app', 'X-Title': 'Agent Neo' },
-        fetch: makeAiSdkFetch(config.provider),
+        fetch: makeFetch(),
       })(config.model);
     default: {
       if (!req.baseURL) {
@@ -211,7 +215,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -222,7 +226,7 @@ function resolveModel(
         apiKey: req.apiKey,
         // transformRequestBody is applied inside the fetch wrapper (it is not a
         // native createOpenAICompatible option); includeUsage/headers are native.
-        fetch: makeAiSdkFetch(config.provider, vendor.transformRequestBody, { dropRejectedReasoningEffort: true }),
+        fetch: makeFetch(vendor.transformRequestBody, true),
         ...vendor,
       })(config.model);
     }
@@ -580,7 +584,7 @@ export async function inferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
   // 可逆出云密钥掩码（N-PROMPT-SECRET-MASK）：与 ModelRouter._callProvider 同一模块同一
   // 语义——开关开时出云掩码、流式/回包还原；掩码失败 fail-closed 上抛（SDK 不被调用，
@@ -628,7 +632,7 @@ async function runInferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
   const requestConfig: ModelConfig = options?.reasoningEffort
     ? { ...config, reasoningEffort: options.reasoningEffort } as ModelConfig
