@@ -240,7 +240,10 @@ export class BudgetService {
   /**
    * Record token usage from an API call
    */
-  recordUsage(usage: TokenUsage, scopedCostRecorder?: ScopedCostRecorder): void {
+  recordUsage(usage: TokenUsage, scopedCostRecorder?: ScopedCostRecorder, executionId?: string): void {
+    if (executionId && getDatabase().getDb()) {
+      getDatabase().getCloudRunLedger().recordUsage(executionId, usage);
+    }
     // eval 的单 case hard cap 独立于全局 budget 开关：即使用户关闭全局告警，
     // case 声明的上限仍必须 fail-closed，不能退化成只显示估算。
     const cost = this.calculateCost(usage);

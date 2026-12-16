@@ -119,7 +119,10 @@ function resolveFirstRunningAt(
 }
 
 export class CloudRunRepository {
-  constructor(private db: BetterSqlite3.Database) {}
+  constructor(
+    private db: BetterSqlite3.Database,
+    private checkBudget: (account: string, operation: string) => void,
+  ) {}
 
   insertRun(input: InsertCloudRunInput): CloudRunRecord {
     this.db.prepare(
@@ -170,6 +173,7 @@ export class CloudRunRepository {
         const existing = this.findByClientMessage(input.accountId, input.sessionId, input.clientMessageId);
         if (existing) return { record: existing, duplicate: true };
       }
+      this.checkBudget(input.accountId, 'admit');
       const record = this.insertRun({
         ...input,
         ...this.admissionSlot(input.accountId, input.sessionId, input.maxInFlight),
@@ -221,6 +225,7 @@ export class CloudRunRepository {
     record: CloudRunRecord;
     reclaimTransition: CloudRunTransitionRecord;
   } {
+    this.checkBudget(existing.accountId, 'reclaim');
     const { state, enqueuedSeq } = this.admissionSlot(existing.accountId, existing.sessionId, maxInFlight);
     const result = this.db.prepare(
       `UPDATE cloud_runs SET state = ?, enqueued_seq = ?, updated_at = ?
@@ -498,6 +503,7 @@ export class CloudRunRepository {
            LIMIT 1`,
         ).get(accountId, candidate.sessionId, candidate.runId, candidate.enqueuedSeq);
         if (sessionConflict || !canPromote(candidate)) continue;
+        this.checkBudget(accountId, 'promoteNext');
         const transition = this.applyTransitionInTransaction({
           runId: candidate.runId,
           fromState: 'queued',

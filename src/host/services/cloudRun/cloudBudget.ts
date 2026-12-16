@@ -1,0 +1,139 @@
+import type Database from 'better-sqlite3';
+import {
+  CLOUD_UNATTENDED_DEFAULT_USD, CLOUD_UNATTENDED_UNLIMITED, CLOUD_UNATTENDED_WINDOW_MS as DAY,
+} from '../../../shared/constants/cloudRun';
+import { computeUsageCostUsd, getCuratedModelPricing } from '../../../shared/constants/pricing';
+import { resolveModelPrice } from '../../../shared/pricing/resolveModelPrice';
+import type { CloudBudgetBlock, CloudBudgetSetting } from '../../../shared/contract/cloudBudget';
+import type { TokenUsage } from '../core/budgetService';
+import { createLogger } from '../infra/logger';
+
+const log = createLogger('CloudRunLedger');
+type WindowRow = { limit_usd: number; start_ms: number; expected: number; fault: string | null };
+
+export class CloudBudgetError extends Error {
+  constructor(readonly block: CloudBudgetBlock, readonly reason: string) {
+    super(block.code);
+  }
+}
+
+function price(usage: TokenUsage) {
+  const { provider, model } = usage;
+  const resolved = resolveModelPrice(provider, model);
+  if (resolved.inputPerMTok === undefined || resolved.outputPerMTok === undefined) {
+    return { cost: null, fault: 'unpriced' };
+  }
+  const pricing = getCuratedModelPricing(provider, model) ?? {
+    input: resolved.inputPerMTok, output: resolved.outputPerMTok,
+  };
+  const counts = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheCreationTokens ?? 0];
+  const cost = computeUsageCostUsd(pricing, usage);
+  if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(cost)
+    || (usage.source === 'estimated' && (pricing.input || pricing.output))) {
+    return { cost: null, fault: 'incomplete' };
+  }
+  return { cost, fault: null };
+}
+
+export class CloudBudget {
+  private readonly failed = new Map<string, number>();
+
+  constructor(private db: Database.Database, private clock: () => number) {}
+
+  private window(account: string, now: number): WindowRow {
+    const row = this.db.prepare('SELECT * FROM cloud_budget WHERE account_id=?').get(account) as WindowRow | undefined;
+    if (!row) {
+      // Never infer ownership of old session usage. A pre-meter execution in the
+      // current day leaves coverage unknown until the next period.
+      const legacy = this.db.prepare(`SELECT 1 FROM cloud_runs WHERE account_id=? AND
+        execution_run_id IS NOT NULL AND updated_at > ? LIMIT 1`).get(account, now - DAY);
+      const fault = legacy ? 'missing' : null;
+      this.db.prepare('INSERT INTO cloud_budget(account_id,limit_usd,start_ms,fault) VALUES(?,?,?,?)')
+        .run(account, CLOUD_UNATTENDED_DEFAULT_USD, now, fault);
+      return { limit_usd: CLOUD_UNATTENDED_DEFAULT_USD, start_ms: now, expected: 0, fault };
+    }
+    if (!Number.isFinite(row.limit_usd) || row.limit_usd < 0 || !Number.isSafeInteger(row.start_ms)) {
+      throw new Error('invalid budget');
+    }
+    if (now >= row.start_ms + DAY) {
+      row.start_ms += Math.floor((now - row.start_ms) / DAY) * DAY;
+      row.expected = 0;
+      row.fault = null;
+      this.db.prepare('UPDATE cloud_budget SET start_ms=?,expected=0,fault=NULL WHERE account_id=?')
+        .run(row.start_ms, account);
+    }
+    return row;
+  }
+
+  setting(accountId: string, limit?: number): CloudBudgetSetting {
+    return this.db.transaction(() => {
+      const row = this.window(accountId, this.clock());
+      if (limit !== undefined) {
+        if (!Number.isFinite(limit) || limit < 0) throw new Error('INVALID_CLOUD_LIMIT');
+        this.db.prepare('UPDATE cloud_budget SET limit_usd=? WHERE account_id=?').run(limit, accountId);
+      }
+      return { accountId, limit: limit ?? row.limit_usd, resetAt: row.start_ms + DAY };
+    }).immediate();
+  }
+
+  record(executionId: string, usage: TokenUsage): void {
+    const now = this.clock();
+    let account: string | undefined;
+    try {
+      const run = this.db.prepare('SELECT run_id,account_id FROM cloud_runs WHERE execution_run_id=?')
+        .get(executionId) as { run_id: string; account_id: string } | undefined;
+      if (!run) return; // Local turn, even when the session previously ran in cloud.
+      account = run.account_id;
+      const { cost, fault } = price(usage);
+      // Commit the observation count first. A crash or failed append between
+      // commits leaves a durable gap, never a successful zero reading.
+      this.db.transaction(() => {
+        this.window(run.account_id, now);
+        this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
+      }).immediate();
+      this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault) VALUES(?,?,?,?)')
+        .run(run.run_id, now, cost, fault);
+    } catch {
+      log.warn('[CloudRunLedger] usage write failed', { reason: 'write_failed' });
+      if (account) {
+        this.failed.set(account, now);
+        try {
+          this.db.prepare("UPDATE cloud_budget SET fault='write_failed' WHERE account_id=?").run(account);
+        } catch { /* Retain the in-process failure when storage itself is unavailable. */ }
+      }
+    }
+  }
+
+  check(account: string, operation: string): void {
+    let limit: number | null = null;
+    let resetAt: number | null = null;
+    let reason: string | null = null;
+    try {
+      const now = this.clock();
+      const row = this.window(account, now);
+      limit = row.limit_usd;
+      if (limit === CLOUD_UNATTENDED_UNLIMITED) return;
+      resetAt = row.start_ms + DAY;
+      const totals = this.db.prepare(`SELECT COUNT(*) AS n, SUM(u.cost_usd) AS spent,
+        COUNT(u.cost_usd) AS priced, MAX(u.fault) AS fault, MAX(u.recorded_ms) AS latest
+        FROM cloud_usage u JOIN cloud_runs r ON r.run_id=u.run_id
+        WHERE r.account_id=? AND u.recorded_ms>=?`).get(account, row.start_ms) as
+          { n: number; spent: number | null; priced: number; fault: string | null; latest: number | null } | undefined;
+      if (!totals) reason = 'missing';
+      else if (now < row.start_ms || (totals.latest ?? now) > now) reason = 'stale';
+      else if ((this.failed.get(account) ?? -Infinity) >= row.start_ms) reason = 'write_failed';
+      else if (row.fault || totals.fault) reason = row.fault || totals.fault;
+      else if (totals.n !== row.expected || totals.priced !== totals.n
+        || (totals.n && !Number.isFinite(totals.spent))) reason = 'incomplete';
+      else if (Number((totals.spent ?? 0).toPrecision(15)) >= limit) reason = 'limit_reached';
+    } catch {
+      reason = 'read_failed';
+    }
+    if (!reason) return;
+    const block: CloudBudgetBlock = {
+      code: reason === 'limit_reached' ? 'CLOUD_BUDGET_REACHED' : 'CLOUD_USAGE_UNAVAILABLE', limit, resetAt,
+    };
+    log.warn('[CloudRunLedger] budget denied', { operation, reason, ...block });
+    throw new CloudBudgetError(block, reason);
+  }
+}
