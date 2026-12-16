@@ -13,6 +13,7 @@ export interface ScreenshotConsent {
 export function resolveScreenshotRecipient(candidate: ModelConfig) {
   const { provider, model } = candidate;
   const baseUrl = resolveProviderBaseUrl(candidate);
+  if (!URL.canParse(baseUrl)) return null;
   const endpoint = new URL(baseUrl);
   if (!provider || !model || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
     || endpoint.search || endpoint.hash) return null;
@@ -25,7 +26,8 @@ export async function approveScreenshot(
   consent: ScreenshotConsent, candidate: ModelConfig, image: string,
 ) {
   const route = resolveScreenshotRecipient(candidate);
-  if (consent.signal?.aborted || !image || !route) return null;
+  if (!route) return 'unverified_destination' as const;
+  if (consent.signal?.aborted || !image) return null;
   const { provider, model, baseUrl, endpoint } = route;
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
