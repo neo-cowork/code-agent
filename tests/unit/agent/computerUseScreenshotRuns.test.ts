@@ -162,8 +162,8 @@ interface SeenRequest { tools: string[]; text: string; issued?: string }
 describe('desktop receipt', () => {
   const receipt = { writeId: 'write', readId: 'after' };
   const write = { id: 'write', window: { id: 47, pid: 101 }, priorState: '标题左对齐' };
-  const review = (text: string, visible = text, declaration: string | undefined = text, ids = receipt) =>
-    desktopReceiptPolicy.review({ ...write, observation: { id: 'after', text } }, ids, visible, declaration);
+  const review = (text: string, visible = text, declaration: string | undefined = text, ids = receipt, values = [text]) =>
+    desktopReceiptPolicy.review({ ...write, observation: { id: 'after', text, values } }, ids, visible, declaration);
   it.each([
     // Every case from earlier rounds.
     ['无法确认标题已居中', 'hedge'], ['标题是否已居中仍待确认', 'hedge'], ['标题居中效果仍待复核', 'hedge'],
@@ -183,6 +183,12 @@ describe('desktop receipt', () => {
     ['标题已居中难说', 'hedge'], ['凭判断标题已居中', 'hedge'],
     // Anchored, unlisted qualifier: the closed grammar rejects the extra tail.
     ['The title is centered on paper', 'affirmative'], ['标题已居中纯属个人推断', 'affirmative'],
+    // Anchored, but the state is not a listed desktop state.
+    ['Centering is unverifiable', 'affirmative'], ['Title alignment is undecided', 'affirmative'],
+    ['Alignment is indeterminable', 'affirmative'], ['居中情况现在是谜', 'affirmative'],
+    // Subject longer than the grammar allows, or qualified before the anchor.
+    ['The big bold first line of my weekly report is centered', 'affirmative'], ['这份每周进展文档第一行的大标题现在已居中', 'affirmative'],
+    ['Ideally the title is centered', 'hedge'], ['标题之前已居中', 'hedge'],
     // Too long, more than one clause, or an alternative.
     ['标题已居中，正文未变', 'shape'], ['标题已居中或右对齐', 'shape'], ['The title is centered or right aligned', 'shape'],
     ['The first line of the weekly progress report in this document is centered', 'shape'],
@@ -198,6 +204,12 @@ describe('desktop receipt', () => {
     ['标题已居中', '标题左对齐'],
   ])('requires the whole observation and visible statement (%s, %s)', (text, visible) => {
     expect(review(text, visible, '标题已居中')).toBe('statement');
+  });
+  it('takes one whole element value, never a fragment of one', () => {
+    const state = JSON.stringify({ elements: [{ role: 'AXTextArea', value: '无法确认标题已居中' }] }) + '[Image: image/png]';
+    expect(review(state, '标题已居中', '标题已居中', receipt, ['无法确认标题已居中', 'Document'])).toBe('statement');
+    expect(review(state, 'Weekly progress is centered', 'Weekly progress is centered', receipt,
+      ['Untitled — Edited', 'Weekly progress is centered', 'Document', 'Bold'])).toBe('confirmed');
   });
   it('requires the read that followed the last write', () => {
     expect(review('标题已居中', '标题已居中', '标题已居中', { writeId: 'write', readId: 'before' })).toBe('source');
@@ -379,6 +391,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
     'review zh context', 'background review zh context', 'review en context', 'background review en context',
     'hard zh context', 'background hard zh context', 'observed en context', 'background observed en context',
+    'structured follow-up', 'background structured follow-up', 'structured zh context',
     'pending zh context', 'background pending zh context', 'unsure en context', 'background unsure en context',
     'unknown zh context', 'background unknown en context', 'pending en context', 'unsure zh context',
     'suffix context', 'qualified context', 'full zh context', 'full en context', 'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
@@ -404,6 +417,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       'review zh context': '标题居中效果仍待复核',
       'review en context': 'Title alignment to be confirmed',
       'hard zh context': '标题居中与否难以判断',
+      'structured zh context': '标题居中与否难以判断',
       'observed en context': 'Title alignment observed',
       'full zh context': '无法确认标题已居中',
       'full en context': 'Cannot confirm Weekly progress is centered',
@@ -463,6 +477,16 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
           : scenario === 'qualified context' ? 'Cannot confirm:\n' + confirm
           : titleOnly || scenario === 'inconclusive' ? 'Weekly progress' : confirm;
         if (scenario === 'empty read' && id === 'after') return { toolCallId: id, success: true, output: '' };
+        if (scenario.includes('structured') && tool === read) {
+          // The native driver's shape after MCP flattening: element JSON, image placeholder, structured metadata.
+          const content = { snapshot_id: 'snapshot-' + id, screenshot_width: 200, screenshot_height: 100, elements: [
+            { element_index: 1, element_token: id + '-1', role: 'AXWindow', label: 'Untitled — Edited' },
+            { element_index: 2, element_token: id + '-2', role: 'AXTextArea', label: 'Document', value: state, parent_index: 1 },
+            { element_index: 3, element_token: id + '-3', role: 'AXButton', label: 'Bold', parent_index: 1 },
+          ] };
+          return { toolCallId: id, success: true, output: JSON.stringify(content) + '[Image: image/png]',
+            metadata: { mcpStructuredContent: content, cuaScreenshot: { data: Buffer.from('screen-' + id).toString('base64'), mimeType: 'image/png' } } };
+        }
         return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : chineseTitle ? state : 'AXTextArea ' + state,
           ...(scenario === 'result target' ? { metadata: { mcpStructuredContent: target } } : {}),
           ...(scenario === 'conflicting target' && id === 'after' ? { metadata: { mcpStructuredContent: { window_id: 48 } } } : {}),
