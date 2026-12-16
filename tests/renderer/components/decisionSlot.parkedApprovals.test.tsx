@@ -126,7 +126,6 @@ describe('DecisionSlot persisted decisions after restart', () => {
     expect(api.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, response, SESSION);
     // The host mirror has not polled yet: answering moves the live request into history atomically.
     expect(screen.queryByTestId('parked-approval-card')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     expect(screen.getByTestId('permission-card').textContent).toContain('second-export.csv');
     await act(async () => { await refreshParkedApprovals(); });
     expect(screen.queryByTestId('parked-approval-card')).toBeNull();

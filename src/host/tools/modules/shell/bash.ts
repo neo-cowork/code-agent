@@ -47,6 +47,7 @@ import { truncateMiddleErrorAware } from '../../../utils/truncate';
 import { spillToolResultArchive, buildSpillNotice } from '../../../utils/toolResultSpill';
 import { checkCommandPolicy } from './commandPolicy';
 import { rewriteBashCommand } from './rtkRewriter';
+import { isRepositoryDownload } from '../../../permissions/folderGrant';
 import { getPermissionModeManager } from '../../../permissions/modes';
 import { resolveEffectiveSessionMode } from '../../../permissions/runPolicySnapshot';
 import { getSandboxManager, resolveSandboxNetworkPolicy, wrapCommandForSandbox } from '../../../sandbox';
@@ -311,6 +312,12 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       multiRoot: (ctx.workspaceScope?.roots.length ?? 0) > 1,
       sandboxAvailable: getSandboxManager().isAvailable(),
     });
+    if (ctx.requiresOsSandbox === true) {
+      if (!sandboxDecision.sandboxed) {
+        return { ok: false, error: 'This command was allowed only inside the OS sandbox, which is unavailable', code: 'SANDBOX_UNAVAILABLE' };
+      }
+      sandboxDecision = { ...sandboxDecision, degradeIfUnavailable: false };
+    }
 
     const permit = await canUseTool(schema.name, args);
     if (!permit.allow) {
@@ -445,6 +452,8 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
             ...(process.env.CODE_AGENT_EVAL_REAL_ROOT ? [process.env.CODE_AGENT_EVAL_REAL_ROOT] : []),
           ],
           allowNetwork,
+          confined: ctx.requiresOsSandbox === true,
+          confinedRepositoryDownload: ctx.requiresOsSandbox === true && isRepositoryDownload(cmd),
         });
         sandboxCleanup = wrapped.cleanup;
         sandboxDecision = {

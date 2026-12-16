@@ -914,8 +914,12 @@ async function streamViaAiSdk(params: {
     }
     let b2Dedup: B2DedupGate | null = null;
     if (b2KeptText && !accResumedFromBreakpoint) {
-      attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText);
-      b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
+      // Cron reads only the final segment. Continuing or trimming a repeated prefix
+      // across a snapshot boundary would strand the opening tag in the partial.
+      const regenerateSnapshot = /<cron_snapshot/i.test(b2KeptText)
+        && textOf(messages.findLast(message => message.role === 'user')?.content).includes('<cron_snapshot>...</cron_snapshot>');
+      attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText, regenerateSnapshot);
+      if (!regenerateSnapshot) b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
         const log = reason === 'restated-trimmed' ? logger.info : logger.warn;
         log.call(logger, `[AiSdkAdapter] B2 续答开头去重 reason=${reason} commonChars=${commonChars} keptChars=${keptChars}${reason === 'restated-trimmed' ? ` trimmedChars=${commonChars}` : ''}`);
       });

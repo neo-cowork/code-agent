@@ -32,11 +32,10 @@ function consumeToken(token: ClickToken, now: () => number): boolean {
 }
 
 /** cua-helper identity: exactly one bridge call per fresh click token; the shell bridge is never touched. */
-export async function requestHelperGrant(token: ClickToken, bridge: CuaHelperGrantBridge | null, now: () => number = Date.now): Promise<'requested' | 'rejected' | 'not_available'> {
+export async function requestHelperGrant(token: ClickToken, bridge: CuaHelperGrantBridge | null, now: () => number = Date.now): Promise<'requested' | 'already_running' | 'rejected' | 'not_available'> {
   if (!consumeToken(token, now)) return 'rejected';
   if (!bridge) return 'not_available';
-  try { await bridge.requestHelperGrant(); } catch { return 'not_available'; }
-  return 'requested';
+  try { return await bridge.requestHelperGrant(); } catch { return 'not_available'; }
 }
 
 export async function requestGrant(token: ClickToken, target: GrantTarget, bridge: PromptingBridge | null, now: () => number = Date.now): Promise<'requested' | 'rejected' | 'not_available'> {

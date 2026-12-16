@@ -3,11 +3,11 @@
 // N-FIX-COMMAND-CENTER-SURFACE-NO-SELFWAKE-TOOLS：自唤醒审批卡说人话。
 // 修前是通用兜底卡：「需要你确认 / 允许进行以下操作？」，展开后两行都叫「详情」，露 PT2H /
 // 2026-12-05T09:00:00-08:00，wake_on 不写等哪个自动化。这里走宿主 ConfirmationGate.buildPreview
-// 造请求、渲染整张 PermissionCard（中英文），点开「更多选项与详情」后核对全文。
+// 造请求、渲染整张 PermissionCard（中英文），核对全文。
 // ============================================================================
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { ConfirmationGate } from '../../../src/host/agent/confirmationGate';
 import { describeApproval } from '../../../src/renderer/components/PermissionDialog/describeApproval';
@@ -81,13 +81,11 @@ function hostShaped(tool: string, params: Record<string, unknown>): PermissionRe
   } as PermissionRequest;
 }
 
-/** 渲染整张卡、点开「更多选项与详情」，返回展开后的全文。 */
+/** 渲染整张卡，返回全文。 */
 function expandedCardText(request: PermissionRequest, language: 'zh' | 'en'): string {
   state.language = language;
   state.request = request;
   const { container } = render(<PermissionCard />);
-  const t = language === 'zh' ? zh : en;
-  fireEvent.click(screen.getByRole('button', { name: t.decisionCard.permission.moreOptionsDetails }));
   return container.textContent ?? '';
 }
 
