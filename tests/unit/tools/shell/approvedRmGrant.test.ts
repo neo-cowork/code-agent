@@ -14,6 +14,7 @@ import { resolveCanonicalRunPath } from '../../../../src/host/runtime/runContext
 import { approvedSingleFileRmGrantForToolApproval } from '../../../../src/host/tools/shell/approvedRmGrant';
 import { isApprovedRmVerifyProbe } from '../../../../src/host/tools/shell/approvedRmVerifyProbe';
 import { createSanitizedEnv } from '../../../../src/host/utils/sanitizeEnv';
+import { isOsWriteFenceAvailable } from '../../../../src/host/sandbox/writeFence';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import { getToolResolver } from '../../../../src/host/tools/dispatch/toolResolver';
 import { getDecisionHistory, resetDecisionHistory } from '../../../../src/host/security/decisionHistory';
@@ -737,15 +738,15 @@ describe('approved rm production approval boundary', () => {
         expect(isApprovedRmVerifyProbe(`for p in ${files[0]} "$HOME/${name}"; do test -e "$p"; done`, cwd, batchSession)).toBe(false);
         expect(isApprovedRmVerifyProbe(`test -e ${files[0]} && ls "${'$'}{HOME}/${name}"`, cwd, batchSession)).toBe(false);
 
-        // Production entry ToolExecutor.execute must still ask permission for the cross-grant probe
+        // Production entry: the cross-grant probe gets no rm-verify pass; it runs as an ordinary sandbox-only command
         const executor = new ToolExecutor({
           workingDirectory: cwd,
           requestPermission,
         });
         const crossBatchCmd = `for p in ${files[0]} ~/${name}; do test -e "$p"; done`;
         await executor.execute('Bash', { command: crossBatchCmd }, { sessionId: batchSession });
-        expect(requestPermission).toHaveBeenCalledTimes(1);
         const reasons = getDecisionHistory().getAll().map((entry) => entry.reason);
+        expect(requestPermission).toHaveBeenCalledTimes(process.platform === 'darwin' && isOsWriteFenceAvailable() ? 0 : 1);
         expect(reasons).not.toContain('approved-rm-verify-probe');
       } finally {
         getDefSpy.mockRestore();

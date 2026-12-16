@@ -1318,6 +1318,12 @@
                 }
               ]
             },
+            "alwaysAllow": {
+              "type": "boolean"
+            },
+            "folderGrant": {
+              "type": "string"
+            },
             "browserSessionGrant": {
               "type": "object",
               "properties": {

@@ -37,6 +37,7 @@ const CronDomainRequestSchema = z.object({
     'registerWebhookHook',
     'rotateWebhookHook',
     'ensureCloudStream',
+    'saveArtifactRefresh',
     'setEventActionMode',
     'triggerJob',
     'updateJob',

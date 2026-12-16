@@ -9,7 +9,7 @@
 // 而 forceConfirm 该有的职责（不许「会话/始终」这类常驻授权）两种情况下都保住。
 
 import React from 'react';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -100,7 +100,7 @@ describe('PermissionCard 危险度与强制确认分离', () => {
     expect(html.match(/>危险</gu)).toHaveLength(1);
   });
 
-  it('普通写文件（既不危险也不强制）保留常驻授权入口', () => {
+  it('普通写文件（既不危险也不强制）也只有两个按钮', () => {
     const html = render({
       id: 'req-4',
       tool: 'Write',
@@ -110,14 +110,13 @@ describe('PermissionCard 危险度与强制确认分离', () => {
     });
 
     expect(html).not.toContain(DANGER_COPY);
-    for (const label of STANDING_GRANTS) expect(html).toContain(label);
+    for (const label of STANDING_GRANTS) expect(html).not.toContain(label);
+    expect(html.match(/<button/gu)).toHaveLength(2);
   });
 });
 
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }
