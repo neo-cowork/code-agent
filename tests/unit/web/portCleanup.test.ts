@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { killPortHolder } from '../../../src/web/portCleanup';
+import { cleanupPortBeforeStandaloneStart, killPortHolder } from '../../../src/web/portCleanup';
 
 const EXPECTED_ENTRY = '/repo/dist/web/webServer.cjs';
 
@@ -165,5 +165,32 @@ describe('killPortHolder', () => {
 
     expect(events.filter((event) => event.startsWith('exec:kill:'))).toEqual(['exec:kill:-9 202']);
     expect(events.some((event) => event.includes('PID 101') && event.includes('identity unavailable'))).toBe(true);
+  });
+});
+
+describe('cleanupPortBeforeStandaloneStart', () => {
+  it('skips the port probe entirely when the desktop shell boot token is present', async () => {
+    const exec = vi.fn(() => {
+      throw new Error('cleanup must not probe the port');
+    });
+
+    const attempted = await cleanupPortBeforeStandaloneStart(28_080, EXPECTED_ENTRY, {
+      CODE_AGENT_TAURI_BOOT_TOKEN: 'boot-token',
+    } as NodeJS.ProcessEnv, { exec });
+
+    expect(attempted).toBe(false);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('runs the listener probe for standalone startup without the boot token', async () => {
+    const exec = vi.fn(() => '');
+
+    const attempted = await cleanupPortBeforeStandaloneStart(28_080, EXPECTED_ENTRY, {} as NodeJS.ProcessEnv, {
+      exec,
+      wait: async () => {},
+    });
+
+    expect(attempted).toBe(true);
+    expect(exec).toHaveBeenCalledWith('lsof', listenerArgs(28_080));
   });
 });

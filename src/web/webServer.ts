@@ -53,7 +53,7 @@ import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
 import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
 import { kickoffWebStartupServices } from './webStartupServices';
-import { killPortHolder } from './portCleanup';
+import { cleanupPortBeforeStandaloneStart } from './portCleanup';
 import { setDelegationEnqueueSignal } from '../host/services/delegation/delegationEnqueueSignal';
 
 const logger = createLogger('WebServer');
@@ -1111,9 +1111,7 @@ async function main(): Promise<void> {
   // 这一步必须早于服务初始化，否则新壳进程 healthcheck 会先撞到旧 boot token。
   // 被 Tauri spawn 时（有 boot token）壳已在 spawn 前 clear_stale_web_server_port
   // 清过端口（release 路径；debug 仅在无 server 运行时才 spawn），此处 lsof 纯冗余，跳过省 ~35ms。
-  if (!process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
-    await killPortHolder(port, { expectedEntry: process.argv[1] });
-  }
+  await cleanupPortBeforeStandaloneStart(port, process.argv[1], process.env);
   bootMark('killPortHolder');
 
   // 1. 初始化后端服务

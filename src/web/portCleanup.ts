@@ -249,6 +249,18 @@ function logSkipped(port: number, pid: string, command: string, reason: string, 
   log(`  Skipping process on port ${port}: PID ${pid}, command: ${command}, reason: ${reason}`);
 }
 
+/** Run standalone pre-start cleanup unless the verified desktop shell already owns it. */
+export async function cleanupPortBeforeStandaloneStart(
+  port: number,
+  expectedEntry: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  options: Omit<PortCleanupOptions, 'expectedEntry'> = {},
+): Promise<boolean> {
+  if (env.CODE_AGENT_TAURI_BOOT_TOKEN) return false;
+  await killPortHolder(port, { ...options, expectedEntry });
+  return true;
+}
+
 /** Kill only verified leftover Neo webServer listeners on the target port. */
 export async function killPortHolder(port: number, {
   currentPid = process.pid.toString(),
