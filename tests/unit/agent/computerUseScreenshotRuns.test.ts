@@ -325,6 +325,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   };
 
   it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
+    'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
@@ -339,7 +340,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       steps.push({ id, name: 'mcp__cua-driver__' + name, arguments: args });
     call('before', read);
     call('write', 'click', ['unknown', 'result target'].includes(scenario) ? { pid: 101 } : target);
-    const seen = ['result target', 'already observed', 'missing declaration', 'wrong quote', 'wrong receipt'].includes(scenario);
+    const titleOnly = scenario.endsWith('title only');
+    const seen = scenario.endsWith('wrong receipt') || ['result target', 'already observed', 'missing declaration', 'wrong quote'].includes(scenario);
     const confirm = 'Weekly progress is centered';
     const answer = confirm + '.\n<!--neo-look:after|' + confirm + '-->';
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
@@ -353,9 +355,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const follow = scenario.endsWith('follow-up');
     const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
     if (expected) steps.push('Done.');
-    if (follow || scenario === 'inconclusive') call('after', read);
+    if (follow || titleOnly || scenario === 'inconclusive') call('after', read);
     steps.push(scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
-      : scenario === 'wrong receipt' ? answer.replace('after|', 'before|')
+      : scenario.endsWith('repeated success') ? confirm + '.'
+      : titleOnly ? confirm + '.\n<!--neo-look:after|Weekly progress-->'
+      : scenario.endsWith('wrong receipt') ? answer.replace('after|', 'before|')
       : (seen && scenario !== 'missing declaration') || follow ? answer : 'I tried to center the line.');
     addUserMessage('text-user', prompt);
     bindToolGrantDatabase(db, true);
@@ -382,7 +386,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         order.push([id, tool, args.pid, args.window_id, 'allowed'].join('/'));
         if (id === 'write') atLimit = Boolean(gateCuaBudget('click', key));
         if (id === 'failed' || (scenario === 'failed write' && id === 'write')) return { toolCallId: id, success: false, error: 'Action failed' };
-        if (id === 'write') state = scenario === 'inconclusive' ? 'Weekly progress' : confirm;
+        if (id === 'write') state = titleOnly || scenario === 'inconclusive' ? 'Weekly progress' : confirm;
         if (scenario === 'empty read' && id === 'after') return { toolCallId: id, success: true, output: '' };
         return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : 'AXTextArea ' + state,
           ...(scenario === 'result target' ? { metadata: { mcpStructuredContent: target } } : {}),
@@ -447,6 +451,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     expect(terminal?.desktopVerification).toBe(uncertain ? 'unverified' : undefined);
     expect(JSON.stringify(reply)).not.toContain('neo-look');
     if (follow || scenario === 'already observed') expect(bg ? result?.summary : reply?.content).toContain(confirm);
+    if (uncertain) {
+      expect(reply?.content).not.toContain(confirm);
+      expect(result?.summary ?? '').not.toContain(confirm);
+      expect(messages.filter(m => m.role === 'assistant').some(m => m.content.includes(confirm))).toBe(false);
+    }
     if (bg && uncertain) {
       const poll: ToolCall = { id: 'status', name: 'task_status', arguments: {}, result: {
         toolCallId: 'status', success: true, output: 'status', metadata: { sessionTask: {

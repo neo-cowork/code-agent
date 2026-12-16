@@ -4,6 +4,7 @@ import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
 import { stripDesktopDeclaration } from '../../../shared/modelMarkupStrip';
 import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { parseCronRunDigest } from '../../../shared/cronRunDigest';
 import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
 import { desktopWrite } from '../../task/desktopVerification';
 import type { RuntimeContext } from './runtimeContext';
@@ -25,17 +26,25 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
   return { content, reminder, settle(message: Message) {
     if (content !== raw) message.contentParts = [{ type: 'text', text: message.content }];
     if (!write) return;
+    const report = extractTaskOutcome(message.content);
     const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([^\r\n]{4,160})-->\s*$/.exec(raw);
     const [, readId, quote] = declaration ?? [];
     if (observation && declaration && raw.indexOf('<!--neo-look') === raw.lastIndexOf('<!--neo-look')
       && readId === observation.id && quote.trim().length >= 4 && !quote.includes('-->')
-      && observation.text.includes(quote) && extractTaskOutcome(message.content).text.includes(quote)) {
+      && observation.text.includes(quote) && !write.priorState?.includes(quote)
+      && (report.text === quote || report.text === quote + '.' || report.text === quote + '。')) {
       message.metadata = { ...message.metadata, desktopEvidence: { writeId: write.id, readId } };
       return;
     }
     message.metadata = { ...message.metadata, desktopVerification: 'unverified' };
     const warning = desktopVerification[getHostUiLocale()].explanation;
-    if (!message.content.includes(warning)) message.content = [message.content, warning].filter(Boolean).join('\n\n');
+    // Keep structured failure/cron signals intact, but never publish an unsupported success claim.
+    if ((report.outcome && report.outcome.status !== 'done') || parseCronRunDigest(message.content).notDone) {
+      message.content = [message.content, warning].join('\n\n');
+    } else {
+      const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
+      message.content = marker ? marker + '\n' + warning : warning;
+    }
     message.contentParts = [{ type: 'text', text: message.content }];
   } };
 }

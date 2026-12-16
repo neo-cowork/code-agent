@@ -35,12 +35,14 @@ function target(call: ToolCall, result: ToolResult) {
 interface DesktopWrite {
   id: string;
   window: ReturnType<typeof target>;
+  priorState?: string;
   observation?: { id: string; text: string };
 }
 
 // Results, not the assistant's proposed batch order, establish execution order.
 export function desktopWrite(messages: readonly Message[]): DesktopWrite | undefined {
   const calls = new Map<string, ToolCall>();
+  const states = new Map<number, string>();
   let write: DesktopWrite | undefined;
   const start = messages.findLastIndex(message => message.role === 'user' && message.visibility !== 'rewound');
   for (let index = start + 1; index < messages.length; index++) {
@@ -53,16 +55,19 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       calls.delete(call.id);
       const name = call.name.slice(prefix.length);
       if (!CUA_READONLY_TOOLS.has(name)) {
+        const window = target(call, result);
         write = result.success && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK' && !result.metadata?.cancellationReason
-          ? { id: call.id, window: target(call, result) } : undefined;
+          ? { id: call.id, window, priorState: window && states.get(window.id) } : undefined;
         continue;
       }
-      if (!write?.window || !observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
+      if (!observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
       const seen = target(call, result);
-      if (seen?.id !== write.window.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
+      if (!seen) continue;
       if (typeof result.output !== 'string' || result.metadata?.code === 'SENSITIVE_STEP_HANDBACK') continue;
       const text = result.output.trim();
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
+      states.set(seen.id, text);
+      if (seen.id !== write?.window?.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
       write.observation = { id: call.id, text };
     }
   }
@@ -75,7 +80,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
   if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
-    `If this confirms the last desktop change, describe the visible effect in your final answer, including a concrete exact quote from this state (4–160 characters). Append <!--neo-look:${result.toolCallId}|exact quote--> on its own line. If uncertain omit the comment and say you cannot confirm.` };
+    `If this confirms the last desktop change, use one exact, user-readable statement of the changed effect from this state (4–160 characters) as your entire visible answer. A title, tool name or unchanged text is not evidence. Append <!--neo-look:${result.toolCallId}|exact quote--> on its own line. If uncertain omit the comment and say you cannot confirm.` };
 }
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {
