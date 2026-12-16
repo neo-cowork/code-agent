@@ -95,20 +95,21 @@ vi.mock('../../../../src/host/agent/agentRegistry', () => ({
   resolveAgent: (id: string) => id.startsWith('delivery') ? { tools: ['mail', 'calendar', 'Read'] } : undefined,
 }));
 const fixture = vi.hoisted(() => ({
-  enabled: false, mail: 301, title: 'Friday delivery', failure: '', account: 'Fixture Mail',
+  enabled: false, mail: 301, size: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail',
 }));
 vi.mock('../../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
     get: () => ({
       getStatus: async () => ({ connected: true, readiness: 'ready' }),
-      execute: async (action: string) => {
+      execute: async (action: string, args: { limit: number }) => {
         if (action === 'sync_before_read') throw new Error('refresh requires a mail tool call');
         if (action === 'list_accounts') return { data: [{ name: fixture.account }] };
         if (action === 'list_calendars') return { data: ['Delivery'] };
         if (action === 'list_events') return { data: [{ uid: 'cal-301', title: fixture.title, startAtMs: 1, endAtMs: 2 }] };
+        if (fixture.failure === 'short-prefix') return { data: Array.from({ length: args.limit > 100 ? 99 : 100 }, (_, i) => ({ id: fixture.mail + i })) };
         if (fixture.failure === 'partial') return { data: [], partial: true };
         if (fixture.failure) throw Object.assign(new Error('read failed'), { code: fixture.failure });
-        return { data: [{ id: fixture.mail }] };
+        return { data: Array.from({ length: Math.min(args.limit, fixture.size) }, (_, i) => ({ id: fixture.mail + i })) };
       },
     }),
   }),
@@ -220,7 +221,7 @@ describe('cadence input checkpoints through wakeRole', () => {
     vi.clearAllMocks();
     mockConfigDir.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-inputs-'));
     mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'daily' } } };
-    Object.assign(fixture, { enabled: true, mail: 301, title: 'Friday delivery', failure: '', account: 'Fixture Mail' });
+    Object.assign(fixture, { enabled: true, mail: 301, size: 1, title: 'Friday delivery', failure: '', account: 'Fixture Mail' });
     await fs.writeFile(path.join(mockConfigDir.dir, 'delivery-notes.md'), 'Delivery is Friday; no action today.');
     await appendRoleHistory(role, {
       date: TODAY, artifactLabel: 'Delivery notes', artifactRef: 'delivery-notes.md', summary: 'Delivery is Friday; no action today.',
@@ -258,6 +259,30 @@ describe('cadence input checkpoints through wakeRole', () => {
     expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(3);
   });
 
+  it.each([100, 351])('covers a full inbox of %i before skipping; a new deadline wakes the model', async size => {
+    fixture.size = size;
+    expect((await run()).sessionId).toBe('check');
+    mockOrchestrator.sendMessage.mockClear();
+    mockSessionManager.createSession.mockClear();
+    const quiet = await run();
+    expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+    expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+    expect(quiet.skipReason).toBe('no_delta');
+    fixture.size++;
+    expect((await run()).sessionId).toBe('check');
+    expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
+    expect((await run()).skipReason).toBe('no_delta');
+  });
+
+  it.each(['partial', 'short-prefix'])('keeps the full checkpoint after %s', async failure => {
+    fixture.size = 351;
+    await run();
+    fixture.failure = failure;
+    expect((await run()).sessionId).toBe('check');
+    fixture.failure = '';
+    expect((await run()).skipReason).toBe('no_delta');
+  });
+
   it('retains unaccounted mail on partial reads, timeout and failed runs', async () => {
     await run();
     fixture.mail++;
@@ -291,11 +316,11 @@ describe('cadence input checkpoints through wakeRole', () => {
     const folder = getRoleDir(role);
     const file = path.join(folder, (await fs.readdir(folder)).find(name => name.startsWith('wake-inputs-')) ?? 'missing');
     const cursor = JSON.parse(await fs.readFile(file, 'utf8')) as { hash: string };
-    await fs.writeFile(file, JSON.stringify({ hash: cursor.hash, at: 1 }));
+    await fs.writeFile(file, JSON.stringify({ ...cursor, at: 1 }));
     expect((await run()).sessionId).toBe('check');
     await fs.unlink(file);
     expect((await run()).sessionId).toBe('check');
-    await fs.writeFile(file, JSON.stringify({ hash: cursor.hash, at: Date.now(), pending: 'interrupted' }));
+    await fs.writeFile(file, JSON.stringify({ ...cursor, at: Date.now(), pending: 'interrupted' }));
     expect((await run()).sessionId).toBe('check');
   });
 

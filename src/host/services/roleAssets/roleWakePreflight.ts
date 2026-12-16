@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { ROLE_PROACTIVITY as policy } from '../../../shared/constants';
 import type { Message } from '../../../shared/contract/message';
 import type { RoleProactivityConfig } from '../../../shared/contract/roleAssets';
+import { mailEventKey } from '../../cron/mailEventKey';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
 import { createLogger } from '../infra/logger';
 import { getProjectKey, getRoleDir } from './roleAssetPaths';
@@ -69,7 +70,7 @@ async function products(roleId: string, root: string, entries: string[]) {
   return stamps;
 }
 
-type Observation = { kind: 'unknown' | 'lost' | 'unreadable' } | { kind: 'read'; stamp: string };
+type Observation = { kind: 'unknown' | 'lost' | 'unreadable' } | { kind: 'read'; stamp: string; seenKeys?: string[]; accounts?: string[] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -79,7 +80,29 @@ function complete(data: unknown): data is Record<string, unknown>[] {
   return Array.isArray(data) && data.length < limit && data.every(isRecord);
 }
 
-async function observe(roleId: string, id: string, tools: string[]): Promise<Observation> {
+// Native Mail exposes a prefix, not an offset. Grow a full prefix until a
+// short response proves coverage. A capped or inconsistent prefix is unknown.
+async function inboxKeys(account: string, signal: AbortSignal, list: (size: number) => Promise<unknown>) {
+  let previous: string[] = [];
+  for (let probe = 0; probe < policy.WAKE_MAIL_MAX_PROBES && !signal.aborted; probe++) {
+    const size = limit * 2 ** probe;
+    const result = await list(size);
+    if (!isRecord(result) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return;
+    const rows = result.data;
+    if (!Array.isArray(rows) || rows.length > size) return;
+    const keys: string[] = [];
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id <= 0
+        || (row.account != null && row.account !== account) || (row.mailbox != null && row.mailbox !== 'INBOX')) return;
+      keys.push(digest(mailEventKey(account, 'INBOX', row.id)));
+    }
+    if (new Set(keys).size !== keys.length || previous.some((key, i) => keys[i] !== key)) return;
+    if (keys.length < size) return keys;
+    previous = keys;
+  }
+}
+
+async function observe(roleId: string, id: string, tools: string[], signal: AbortSignal): Promise<Observation> {
   const unknown = { kind: 'unknown' } as const;
   if ((id !== 'mail' && id !== 'calendar') || !tools.includes(id)) return unknown;
   const { isNativeReadOnlyConnectorTool } = await import('../../permissions/connectorToolAccess');
@@ -101,17 +124,23 @@ async function observe(roleId: string, id: string, tools: string[]): Promise<Obs
     )) return unknown;
     // Like the cron poller, read the local list. Only the approved mail tool
     // owns account refresh; the preflight must never initiate it.
-    const result = mail
-      ? await connector.execute('list_messages', { mailbox: 'INBOX', limit })
-      : await connector.execute('list_events', { limit });
+    if ('partial' in binding || 'truncated' in binding || 'hasMore' in binding) return unknown;
+    if (mail) {
+      const accounts = binding.data.map((item: { name: string }) => String(item.name)).sort();
+      if (new Set(accounts).size !== accounts.length) return unknown;
+      const seenKeys: string[] = [];
+      for (const account of accounts) {
+        const keys = await inboxKeys(account, signal, size => connector.execute('list_messages', {
+          account, mailbox: 'INBOX', limit: size, scan_limit: size,
+        }));
+        if (!keys) return unknown;
+        seenKeys.push(...keys);
+      }
+      return { kind: 'read', stamp: digest([id, accounts, 'INBOX']), seenKeys, accounts };
+    }
+    const result = await connector.execute('list_events', { limit });
     const rows = result.data;
     if (!complete(rows) || 'partial' in result || 'truncated' in result || 'hasMore' in result) return unknown;
-    if (mail) {
-      if (rows.some(row => typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id <= 0)) return unknown;
-      const ids = rows.map(row => digest([row.account, row.mailbox, row.id, row.receivedAtMs])).sort();
-      if (new Set(ids).size !== ids.length) return unknown;
-      return { kind: 'read', stamp: digest([id, binding.data, ids]) };
-    }
     if (rows.some(row => typeof row.uid !== 'string' || !row.uid || !Number.isFinite(row.startAtMs) || !Number.isFinite(row.endAtMs))) return unknown;
     return { kind: 'read', stamp: digest([id, binding.data, rows.map(digest).sort()]) };
   } catch (error) {
@@ -123,12 +152,14 @@ async function observe(roleId: string, id: string, tools: string[]): Promise<Obs
 }
 
 async function boundedRead(roleId: string, id: string, tools: string[]): Promise<Observation> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([observe(roleId, id, tools), new Promise<Observation>(resolve => {
+    return await Promise.race([observe(roleId, id, tools, controller.signal), new Promise<Observation>(resolve => {
       timer = setTimeout(() => resolve({ kind: 'unreadable' }), policy.WAKE_OBSERVE_TIMEOUT_MS);
     })]);
   } finally {
+    controller.abort();
     clearTimeout(timer);
   }
 }
@@ -136,7 +167,7 @@ async function boundedRead(roleId: string, id: string, tools: string[]): Promise
 // Serialize checkpoint replacement only. Model work can overlap. The latest attempt
 // owns the pending token, so a stalled older completion cannot overwrite its cursor.
 const writes = new Map<string, Promise<void>>();
-type Checkpoint = { at?: number; hash?: string; pending?: string };
+type Checkpoint = { at?: number; hash?: string; seenKeys?: string[]; pending?: string };
 async function update(file: string, change: (state: Checkpoint) => object | undefined) {
   const write = (writes.get(file) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const raw = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -180,13 +211,17 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
     if (productEntries.length && declaredWakeTools.length && !declaredWakeTools.some(name => name.toLowerCase() === 'read')) return unknown;
     const stamps = await products(roleId, root, productEntries);
     if (!stamps || (!ids.length && stamps.every(stamp => stamp.length === 1))) return unknown;
-    const hash = digest([roleId, root, config, declaredWakeTools, stamps, ids, reads]);
+    const seenKeys = reads.flatMap(read => read.kind === 'read' ? read.seenKeys ?? [] : []);
+    const bindings = reads.map(read => read.kind === 'read' && read.stamp);
+    const hash = digest([roleId, root, config, declaredWakeTools, stamps, ids, bindings]);
     const file = path.join(getRoleDir(roleId), 'wake-inputs-' + getProjectKey(workspacePath) + '.json');
     const at = Date.now();
     const pending = randomUUID();
     let unchanged = false;
     await update(file, state => {
-      unchanged = !state.pending && state.hash === hash && typeof state.at === 'number'
+      const known = new Set(state.seenKeys);
+      unchanged = Array.isArray(state.seenKeys) && known.size === seenKeys.length && seenKeys.every(key => known.has(key))
+        && !state.pending && state.hash === hash && typeof state.at === 'number'
         && state.at <= at && at - state.at < policy.WAKE_CHECKPOINT_TTL_MS;
       if (!unchanged) return { ...state, pending };
     });
@@ -197,11 +232,17 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
         const results = messages.flatMap(m => m.toolResults ?? []);
         if (results.some(result => !result.success)) return;
         const calls = messages.flatMap(m => m.toolCalls ?? []);
-        if (!ids.every(id => calls.some(call => call.name === id
-          && call.arguments.action === (id === 'mail' ? 'list_messages' : 'list_events')
-          && (id !== 'mail' || String(call.arguments.mailbox ?? 'INBOX').toUpperCase() === 'INBOX')
-          && results.some(result => result.toolCallId === call.id && result.success)))) return;
-        await update(file, state => state.pending === pending ? { at, hash } : undefined)
+        const successful = calls.filter(call => results.some(result => result.toolCallId === call.id && result.success));
+        if (!ids.every((id, i) => {
+          const read = reads[i];
+          if (read.kind !== 'read') return false;
+          if (id === 'calendar') return successful.some(call => call.name === id && call.arguments.action === 'list_events');
+          return read.accounts?.every(account => successful.some(call => call.name === 'mail'
+            && call.arguments.action === 'list_messages' && !call.arguments.query
+            && String(call.arguments.mailbox ?? 'INBOX').toUpperCase() === 'INBOX'
+            && (!call.arguments.account || call.arguments.account === account)));
+        })) return;
+        await update(file, state => state.pending === pending ? { at, hash, seenKeys } : undefined)
           .catch(() => logger.warn('Wake checkpoint write failed', { roleId }));
       },
     };
