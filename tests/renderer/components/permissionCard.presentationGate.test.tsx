@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
 
@@ -865,7 +865,5 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }

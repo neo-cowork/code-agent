@@ -23,6 +23,7 @@ import {
 } from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
 import { useCloudQueueStore } from '../../../stores/cloudQueueStore';
+import { useCloudQueueEtaTime } from '../../../hooks/useCloudQueueEtaTime';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
 import {
@@ -192,8 +193,9 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const localizedStatusLabel =
     status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
-  const position = useCloudQueueStore(state => state.positions.get(session.id));
-  const showQueue = position && !isRunning && status.kind !== 'approval';
+  const queueEntry = useCloudQueueStore(state => state.entries.get(session.id));
+  const showQueue = queueEntry && !isRunning && status.kind !== 'approval';
+  const queueEta = useCloudQueueEtaTime(showQueue ? queueEntry.estimatedStartAt : undefined);
   const takeover = status.outcomeKey === 'waiting-user-action';
   // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
   const cronRunStatusLabel = !isRenaming && !isRunning
@@ -238,7 +240,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       <IconButton
         variant="ghost"
         size="sm"
-        className="shrink-0"
+        className={isSelected && !multiSelectMode ? 'shrink-0 bg-zinc-700/60' : 'shrink-0'}
+        aria-current={isSelected && !multiSelectMode ? 'true' : undefined}
         data-session-id={session.id}
         data-testid={`sidebar-session-${session.id}`}
         aria-label={label}
@@ -386,7 +389,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             )}
             {showQueue && (
               <div className="truncate text-[11px] text-text-secondary" data-testid="sidebar-session-cloud-queue">
-                {s.cloudQueue.replace('{n}', String(position))}
+                {(queueEta ? s.cloudQueueWithEta.replace('{time}', queueEta) : s.cloudQueue)
+                  .replace('{n}', String(queueEntry.position))}
               </div>
             )}
             {!showQueue && status.kind !== 'approval' && importSourceLabel && (

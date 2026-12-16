@@ -134,6 +134,8 @@ const cloudRunLedgerStub = {
   bindExecutionRunId: vi.fn(),
   getRun: vi.fn(() => null),
   onTransition: vi.fn(),
+  setPromotionEligibility: vi.fn(),
+  refreshQueueProjection: vi.fn(),
 };
 const mockQueuedInputEnqueue = vi.spyOn(QueuedInputRepository.prototype, 'enqueue')
   .mockImplementation(() => undefined);

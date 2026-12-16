@@ -75,6 +75,8 @@ Only image generation is supported here (no video / no editing of existing image
   },
   category: 'planning',
   permissionLevel: 'execute',
+  // 画布确认条（带报价）就是这个工具的审批；外层再弹一张权限卡等于同一件事问两遍。
+  requiresPermission: false,
   accesses: [
     { kind: 'readwrite', expression: 'resource(design, canvas)' },
   ],

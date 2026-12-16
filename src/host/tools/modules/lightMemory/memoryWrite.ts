@@ -38,15 +38,12 @@ import {
 } from '../../../memory/directiveMemoryConfirmation';
 import { DIRECTIVE_MEMORY_WRITE_NO_GRANT_ERROR } from '../../../memory/directiveMemoryMessages';
 import {
-  writeScopedMemory,
-  readScopedMemory,
   archiveScopedMemory,
   type ScopedMemoryTarget,
 } from '../../../services/roleAssets/roleAssetService';
 
-import { getProjectKey } from '../../../services/roleAssets/roleAssetPaths';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
-import { journalScopedMemoryChange } from '../../../memory/scopedMemoryJournal';
+import { writeScopedMemoryWithGuard } from '../../../memory/scopedManualGuard';
 
 const VALID_TYPES = ['directive', 'user', 'feedback', 'project', 'people', 'reference', 'skill'] as const;
 type MemoryType = (typeof VALID_TYPES)[number];
@@ -226,21 +223,85 @@ async function executeScopedWrite(
     };
   }
 
-  const before = await readScopedMemory(target, filename);
-  // 写入 + 索引维护都在 roleAssetService 内完成（已带 sensitive guard）
-  const filePath = await writeScopedMemory(target, { filename, name, description, content });
-  const entryId = target.scope === 'role'
-    ? `role:${target.roleId}:${filename}`
-    : `project:${getProjectKey(target.workspacePath ?? ctx.workingDir)}:${filename}`;
-  try {
-    journalScopedMemoryChange(entryId, before, await fs.readFile(filePath, 'utf-8'), resolveJournalContext(ctx.sessionId, 'unknown'));
-  } catch (error) {
-    ctx.logger.warn('Scoped memory journal append failed (memory write kept)', {
-      entryId,
-      reason: error instanceof Error ? error.message : String(error),
+  const result = await writeScopedMemoryWithGuard({
+    target,
+    entry: { filename, name, description, content },
+    journal: resolveJournalContext(ctx.sessionId, 'unknown'),
+    onJournalError: (entryId, error) => {
+      ctx.logger.warn('Scoped memory journal append failed (memory write kept)', {
+        entryId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  if (result.outcome === 'skipped-equivalent') {
+    const artifact = await createFileArtifact(result.filePath, schema.name, ctx, {
+      kind: 'text',
+      mimeType: 'text/markdown',
+      metadata: {
+        action: 'write',
+        outcome: result.outcome,
+        filename,
+        path: result.filePath,
+        scope: target.scope,
+        description,
+      },
     });
+    return {
+      ok: true,
+      output: `Memory unchanged: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory already matches this content; kept unchanged.`,
+      meta: {
+        action: 'write',
+        outcome: result.outcome,
+        filename,
+        path: result.filePath,
+        scope: target.scope,
+        description,
+        artifact,
+      },
+    };
   }
 
+  if (result.outcome === 'diverted-to-candidate' || result.outcome === 'skipped-known' || result.outcome === 'skipped-closed') {
+    const candidatePath = result.candidatePath ?? result.filePath;
+    const artifact = await createFileArtifact(candidatePath, schema.name, ctx, {
+      kind: 'text',
+      mimeType: 'text/markdown',
+      metadata: {
+        action: 'write',
+        outcome: result.outcome,
+        filename,
+        path: candidatePath,
+        targetPath: result.filePath,
+        candidateEntryId: result.candidateEntryId,
+        scope: target.scope,
+        description,
+      },
+    });
+    const output = result.outcome === 'diverted-to-candidate'
+      ? `Memory suggestion saved for review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active; conflicting update is pending review.`
+      : result.outcome === 'skipped-known'
+        ? `Memory suggestion already pending review: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active.`
+        : `Memory update skipped: ${filename}\n- Scope: ${target.scope}\n- Existing manually edited memory was kept active; this suggestion was already reviewed and remains closed.`;
+    return {
+      ok: true,
+      output,
+      meta: {
+        action: 'write',
+        outcome: result.outcome,
+        filename,
+        path: candidatePath,
+        targetPath: result.filePath,
+        candidateEntryId: result.candidateEntryId,
+        scope: target.scope,
+        description,
+        artifact,
+      },
+    };
+  }
+
+  const filePath = result.filePath;
   const artifact = await createFileArtifact(filePath, schema.name, ctx, {
     kind: 'text',
     mimeType: 'text/markdown',
