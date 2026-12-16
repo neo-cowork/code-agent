@@ -42,6 +42,52 @@ function rawLs(target: string): string {
   return `${listed.stdout}${listed.stderr}`.trim();
 }
 
+suite('按文件夹授权的命令关在真沙盒里', () => {
+  it('脚本能写当前文件夹，写不到外面', async () => {
+    getProtocolRegistry();
+    resetPermissionModeManager();
+    getPermissionModeManager().setMode('default', true);
+    const folder = mkdtempSync(join(tmpdir(), 'neo-folder-grant-'));
+    const outside = mkdtempSync(join(homedir(), '.neo-folder-grant-outside-'));
+    try {
+      const run = async (target: string) => (await bashModule.createHandler()).execute(
+        { command: `python3 -c ${shellQuote(`open(${JSON.stringify(target)}, "w").write("x")`)}` },
+        {
+          sessionId: 'folder-grant-seatbelt', workingDir: folder, workspace: folder, requiresOsSandbox: true,
+          abortSignal: new AbortController().signal, policyEnforcer: null, emit: () => undefined,
+          logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+        } as unknown as ToolContext,
+        (async (_tool, _args, reason) => (reason ? { allow: false, reason: 'no escalation in this test' } : { allow: true })) as CanUseToolFn,
+      );
+      await run(join(folder, 'inside.txt'));
+      await run(join(outside, 'outside.txt'));
+      // 严沙盒：没单独问过的脚本连当前文件夹里的 .git 也写不了
+      mkdirSync(join(folder, '.git'));
+      await run(join(folder, '.git', 'config'));
+      expect(existsSync(join(folder, '.git', 'config'))).toBe(false);
+      expect(existsSync(join(folder, 'inside.txt'))).toBe(true);
+      expect(existsSync(join(outside, 'outside.txt'))).toBe(false);
+    } finally {
+      for (const directory of [folder, outside]) rmSync(directory, { recursive: true, force: true });
+      resetPermissionModeManager();
+    }
+  });
+});
+
+suite('沙盒并发', () => {
+  it('30 条命令同时启动都能跑，互相不删对方的沙盒配置', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'neo-sandbox-parallel-'));
+    const wrapped = Array.from({ length: 30 }, () => getSandboxManager().wrapCommand('echo ok', { workingDirectory: folder }));
+    try {
+      const outputs = wrapped.map(({ command }) => spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' }).stdout.trim());
+      expect(outputs).toEqual(wrapped.map(() => 'ok'));
+    } finally {
+      for (const { cleanup } of wrapped) cleanup();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
 suite('approved rm uses a real seatbelt literal grant', () => {
   let workspace: string;
   let slashTmpRoot: string;

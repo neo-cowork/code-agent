@@ -6,8 +6,10 @@ const sendMock = vi.hoisted(() => vi.fn());
 const getAllWindowsMock = vi.hoisted(() => vi.fn());
 const hasInteractiveRendererMock = vi.hoisted(() => vi.fn());
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
+const estop = vi.hoisted(() => ({ active: false }));
 const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
+vi.mock('../../../../../src/host/security/emergencyStop', () => ({ isEmergencyStopActive: () => estop.active }));
 vi.mock('../../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui }) }),
 }));
@@ -41,11 +43,11 @@ function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   return { sessionId: 's1', workingDir: '/tmp', abortSignal: ctrl.signal, logger: makeLogger(), emit: vi.fn(), ...overrides } as unknown as ToolContext;
 }
 const allowAll: CanUseToolFn = async () => ({ allow: true });
-const denyAll: CanUseToolFn = async () => ({ allow: false, reason: 'blocked' });
 const validOps = [{ kind: 'addConnector', fromNodeId: 'a', toNodeId: 'b', label: '下一步' }];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  estop.active = false;
   ui.language = 'zh';
   getAllWindowsMock.mockReturnValue([]);
   hasInteractiveRendererMock.mockReturnValue(false);
@@ -56,6 +58,7 @@ describe('schema', () => {
     expect(proposeCanvasOpsModule.schema.name).toBe('ProposeCanvasOps');
     expect(proposeCanvasOpsModule.schema.category).toBe('planning');
     expect(proposeCanvasOpsModule.schema.permissionLevel).toBe('execute');
+    expect(proposeCanvasOpsModule.schema.requiresPermission).toBe(false);
     expect(proposeCanvasOpsModule.schema.inputSchema.required).toEqual(['ops']);
     const opSchema = proposeCanvasOpsModule.schema.inputSchema.properties!.ops!.items!;
     expect(opSchema.required).toEqual(['kind', 'intent', 'source', 'affectedNodes']);
@@ -164,11 +167,21 @@ describe('校验', () => {
     }
   });
 
-  it('canUseTool 拒绝 → PERMISSION_DENIED', async () => {
+  it('急停中 → ESTOP，不发确认', async () => {
+    estop.active = true;
     const h = await proposeCanvasOpsModule.createHandler();
-    const r = await h.execute({ ops: validOps }, makeCtx(), denyAll);
+    const r = await h.execute({ ops: validOps }, makeCtx(), allowAll);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe('PERMISSION_DENIED');
+    if (!r.ok) expect(r.code).toBe('ESTOP');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('画布上的确认就是唯一一问：不再经 canUseTool 弹权限卡', async () => {
+    const ask = vi.fn<CanUseToolFn>(async () => ({ allow: false, reason: 'blocked' }));
+    const h = await proposeCanvasOpsModule.createHandler();
+    const r = await h.execute({ ops: validOps }, makeCtx(), ask);
+    expect(ask).not.toHaveBeenCalled();
+    expect(r.ok).toBe(true);
   });
 
   it('已 abort → ABORTED', async () => {

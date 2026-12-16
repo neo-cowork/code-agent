@@ -48,6 +48,10 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   }),
 }));
 
+// 只测沙盒直通之前的判断链：关掉「沙盒里的普通命令不问」，它由 tests/unit/permissions/folderGrant.test.ts 覆盖。
+vi.mock('../../../src/host/permissions/folderGrant', async (original) => ({
+  ...await original<typeof import('../../../src/host/permissions/folderGrant')>(), commandFolder: () => undefined,
+}));
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
 import { buildUnattendedDegradeFeedback } from '../../../src/host/agent/unattendedApprovalTerminal';
 import { resetDecisionHistory, getDecisionHistory } from '../../../src/host/security/decisionHistory';

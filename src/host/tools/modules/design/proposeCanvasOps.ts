@@ -23,6 +23,9 @@ import { normalizeProposal } from '../../../../shared/contract/canvasProposal';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
 import { AppWindow, ipcHost } from '../../../platform';
 import { createLogger } from '../../../services/infra/logger';
+import { isEmergencyStopActive } from '../../../security/emergencyStop';
+import { getLocale } from '../../../platform/appPaths';
+import { emergencyStopMessage } from '../../../../shared/i18n/emergencyStop';
 import { INTERACTION_TIMEOUTS } from '../../../../shared/constants';
 import { estimateImageCostCny, formatCny } from '../../../../shared/media/imageCost';
 import { proposeCanvasOpsSchema as schema } from './proposeCanvasOps.schema';
@@ -99,7 +102,6 @@ export function computeProposalTimeoutMs(ops: CanvasOpProposal['ops']): number {
 export async function executeProposeCanvasOps(
   args: Record<string, unknown>,
   ctx: ToolContext,
-  canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
   // 校验 + 归一化（剥离破坏性/破损 op，防越权）。
@@ -114,9 +116,9 @@ export async function executeProposeCanvasOps(
     };
   }
 
-  const permit = await canUseTool(schema.name, args);
-  if (!permit.allow) {
-    return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
+  // 审批在画布确认条上做，外层权限闸不覆盖这个工具，急停要自己看。
+  if (isEmergencyStopActive()) {
+    return { ok: false, error: emergencyStopMessage(getLocale()), code: 'ESTOP' };
   }
   if (ctx.abortSignal.aborted) {
     return { ok: false, error: 'aborted', code: 'ABORTED' };
@@ -228,10 +230,10 @@ class ProposeCanvasOpsHandler implements ToolHandler<Record<string, unknown>, st
   async execute(
     args: Record<string, unknown>,
     ctx: ToolContext,
-    canUseTool: CanUseToolFn,
+    _canUseTool: CanUseToolFn,
     onProgress?: ToolProgressFn,
   ): Promise<ToolResult<string>> {
-    return executeProposeCanvasOps(args, ctx, canUseTool, onProgress);
+    return executeProposeCanvasOps(args, ctx, onProgress);
   }
 }
 
