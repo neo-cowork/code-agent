@@ -71,7 +71,7 @@ import {
   readInjectionFeedback,
 } from '../../../src/host/memory/memoryInjectionFeedback';
 import { createManualMemoryEntry } from '../../../src/host/memory/memoryEntryCreate';
-import { buildPackedManualPreferences, buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
+import { buildPackedManualPreferences, buildPackedSeedMemory, buildPackedUserDirectives, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
 import { memoryReadModule } from '../../../src/host/tools/modules/lightMemory/memoryRead';
 import { memorySearchModule } from '../../../src/host/tools/modules/lightMemory/memorySearch';
@@ -380,6 +380,14 @@ describe('memoryUsageEviction（seed 注入用量淘汰）', () => {
     // kept 在场证明打包本身成功了，flagged 缺席不是「整体为空」的假绿
     expect(ids).toContain(kept.entry.id);
     expect(ids).not.toContain(flagged.entry.id);
+  });
+
+  it('手写偏好和长期规则读取失败：默认当成没有，throwOnError 时抛给调用方', async () => {
+    dbHolder.current = null;
+    for (const build of [buildPackedManualPreferences, buildPackedUserDirectives]) {
+      await expect(build({})).resolves.toBeNull();
+      await expect(build({ throwOnError: true })).rejects.toThrow('Database not initialized');
+    }
   });
 
   it('④ 用量扫描出错时 fail-open：注入照常进行，不淘汰任何条目', async () => {
