@@ -954,7 +954,8 @@ export class ToolExecutor {
     // + 上报——真库实测那类"多余字段"里 84% 是我们自己没剥干净的 `_meta`（#985），
     // 硬拒等于把内部 bug 的代价转嫁成用户看见的工具报错。
     const schemaIssues = validateToolInputSchema(toolDef.inputSchema, params);
-    const blockingIssues = schemaIssues.filter((issue) => issue.category !== 'additional_property');
+    const blockingIssues = schemaIssues.filter((issue) => issue.category !== 'additional_property'
+      && !(executionToolName === 'mail_send' && issue.category === 'missing_required' && issue.field_path === 'to'));
     if (blockingIssues.length > 0) {
       logger.warn('Tool call failed schema validation', { toolName: executionToolName, requestedToolName, issues: blockingIssues });
       return {

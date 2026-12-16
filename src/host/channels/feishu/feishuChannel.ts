@@ -53,6 +53,7 @@ import { checkInboundAccess, type InboundAccessDecision } from '../inboundAccess
 import { hasChannelListenBinding } from '../channelListenRegistry';
 import { OVERFLOW_QUEUE_REPLY_MAX_CHARS } from '../../../shared/constants/sessionCommandCenter';
 import { buildFeishuListenChannelMessage } from './feishuListenMessage';
+import { resolveFeishuSenderName } from './feishuSenderName';
 import { inboundAccessText } from '../inboundAccessI18n';
 import type { InboundPairingRequest } from '../inboundPairingService';
 import { CHANNEL_INGRESS } from '../../../shared/constants';
@@ -975,13 +976,21 @@ export class FeishuChannel extends BaseChannelPlugin {
         botOpenId,
       });
 
+      const senderName = await resolveFeishuSenderName({
+        client: this.client,
+        openId: sender.sender_id.open_id,
+        userId: sender.sender_id.user_id,
+        chatId: msg.chat_id,
+        chatType: msg.chat_type,
+      });
+
       // 构建统一消息格式
       const channelMessage: ChannelMessage = sanitizeFeishuInboundMessage({
         id: msg.message_id,
         channelId: this._accountId,
         sender: {
           id: sender.sender_id.open_id,
-          name: sender.sender_id.user_id || sender.sender_id.open_id,
+          name: senderName,
           isBot: sender.sender_type === 'bot',
         },
         context: {

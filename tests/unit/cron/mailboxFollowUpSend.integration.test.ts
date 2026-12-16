@@ -12,9 +12,9 @@ import type { MailboxConnectionSettings } from '../../../src/shared/contract/set
 
 vi.unmock('better-sqlite3');
 
-const ADDRESS = 'self@example.com';
-const INITIATOR = 'buyer@example.com';
-const SUPPLIER = 'supplier@example.invalid';
+const ADDRESS = 'self@acme-mail.com';
+const INITIATOR = 'buyer@acme-mail.com';
+const SUPPLIER = 'supplier@acme-mail.com';
 const DRAFT = 'Please send the revised quote by Friday.';
 const SESSION_ID = 'follow-up-send-session';
 const CODE = 'hermetic-auth-code';

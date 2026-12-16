@@ -239,8 +239,9 @@ export function getTextForegroundToolNamesForPrompt(
   const extras: string[] = [];
   if (!designCanvasActive && foregroundPageUrl(prompt)) extras.push('web_fetch');
   // 本会话开着设计画布：inference 会把画布工具提进工具表，这里不放行就会被 run policy 又剔掉。
+  // 同时放行只读的 image_analyze（deferredToolPreload 按 allowlist 预载），让画布出图后模型能看图核验。
   // 只提议不落地——改画布要用户在画布上批准，视频和付费配图另有费用确认。
-  if (designCanvasActive) extras.push(...DESIGN_CANVAS_TOOL_NAMES);
+  if (designCanvasActive) extras.push(...DESIGN_CANVAS_TOOL_NAMES, 'image_analyze');
   if (isEnglishDeliverableRequest(prompt)) {
     extras.push('declare_deliverables');
   }
