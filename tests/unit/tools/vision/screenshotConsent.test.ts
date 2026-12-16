@@ -129,6 +129,29 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).toHaveBeenCalledTimes(1);
   });
 
+  it('requires a new decision for the next provider before sending there', async () => {
+    h.wire.mockRejectedValueOnce(new Error('first failed'));
+    const approvals: string[] = [];
+    const result = await run(async (_, details) => {
+      approvals.push(details.url + ' sends=' + h.wire.mock.calls.length);
+      return allow;
+    });
+    expect(approvals).toEqual(['https://first.test sends=0', 'https://second.test sends=1']);
+    expect(result.ok).toBe(true);
+    expect(h.wire.mock.calls.map(([req]) => [req.url, JSON.parse(req.data).model])).toEqual([
+      [first.baseUrl + '/chat/completions', first.model],
+      [second.baseUrl + '/chat/completions', second.model],
+    ]);
+  });
+
+  it('does not send or advance to a fallback for an indeterminate endpoint', async () => {
+    h.candidates.mockReturnValue([{ ...first, baseUrl: 'invalid' }, second]);
+    const ask = vi.fn(async () => allow);
+    expect((await run(ask)).ok).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+    expect(h.wire).toHaveBeenCalledTimes(0);
+  });
+
   it('fails closed on unknown, cancelled and automatic decisions', async () => {
     await run(async () => ({ allow: true }));
     await run(async () => ({ allow: true, approvalSource: 'dev-auto-approve' }));

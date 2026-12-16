@@ -23,6 +23,7 @@ export async function approveScreenshot(
     || endpoint.search || endpoint.hash) return null;
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
+  const config = { ...candidate, baseUrl, maxTokens: Math.min(candidate.maxTokens || 2048, 2048) };
   const approved = await consent.requestPermission({
     type: 'network', tool: 'screenshot.analyze', forceConfirm: true, dangerLevel: 'warning',
     reason: `Send this ${consent.scope} screenshot once to ${provider} / ${model} at ${endpoint.host} for analysis?`,
@@ -30,19 +31,30 @@ export async function approveScreenshot(
   });
   if (approved !== true || consent.signal?.aborted) return null;
   let used = false;
+  function checkScreenshot(url: string, body: unknown) {
+    const destination = new URL(url);
+    const payload = typeof body === 'string' ? JSON.parse(body) : null;
+    const modelMatches = payload?.model === model || (provider === 'gemini'
+      && !payload?.model && destination.pathname.endsWith('/models/' + model + ':generateContent'));
+    if (used || consent.signal?.aborted || destination.origin !== endpoint.origin
+      || !url.startsWith(baseUrl + '/') || !modelMatches
+      || typeof body !== 'string' || !body.includes(image)) {
+      throw new Error('Screenshot request does not match approval');
+    }
+    used = true;
+  }
+
+  // The normal chat router can change provider/model. Use its SDK transport
+  // directly with the preflight candidate and keep the standard secret mask.
   return {
-    config: { ...candidate, provider, model, baseUrl },
-    check(url: string, body: unknown) {
-      const destination = new URL(url);
-      const payload = typeof body === 'string' ? JSON.parse(body) : null;
-      const modelMatches = payload?.model === model || (provider === 'gemini'
-        && !payload?.model && destination.pathname.endsWith('/models/' + model + ':generateContent'));
-      if (used || consent.signal?.aborted || destination.origin !== endpoint.origin
-        || !url.startsWith(baseUrl + '/') || !modelMatches
-        || typeof body !== 'string' || !body.includes(image)) {
-        throw new Error('Screenshot request does not match approval');
-      }
-      used = true;
+    async send(prompt: string, timeout: AbortSignal) {
+      const { inferenceViaAiSdk } = await import('../../model/adapters/aiSdkAdapter');
+      const signal = consent.signal ? AbortSignal.any([timeout, consent.signal]) : timeout;
+      signal.throwIfAborted();
+      return inferenceViaAiSdk([{ role: 'user', content: [
+        { type: 'text', text: prompt },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
+      ] }], [], config, undefined, signal, { disableProviderTransientRetry: true, checkScreenshot });
     },
   };
 }
