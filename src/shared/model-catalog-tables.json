@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -732,9 +732,9 @@
       "cacheRead": 0.018
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.613616,
-      "output": 1.5075,
-      "cacheRead": 0.22
+      "input": 0.888188,
+      "output": 1.5082,
+      "cacheRead": 0.2
     },
     "sonar-pro": {
       "input": 3,
