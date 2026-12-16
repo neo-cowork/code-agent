@@ -369,6 +369,7 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetPermissionModeManager();
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -394,11 +395,15 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   ])('acceptEdits：%s 照走用户确认，不搭写档免确认便车', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
+    if (toolName === 'reminders_create') {
+      // Keep the local reminder in the future so validation reaches the approval check.
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T10:00:00') });
+    }
     const paramsByTool: Record<string, Record<string, unknown>> = {
       calendar_create_event: { attendees: ['a@example.com'] },
       calendar_update_event: { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' },
       mail_draft: { subject: 'Weekly update', to: ['alice@acme.org'], content: 'Draft body' },
-      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2026-12-16 10:00' },
+      reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2099-12-16 10:00' },
       reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
     };
     const params = paramsByTool[toolName] ?? {};
