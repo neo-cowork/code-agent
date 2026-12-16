@@ -85,7 +85,8 @@ export function wakeSkipReasonText(info: WakeSkipInfo, texts: WakeSkipTexts): st
     case 'connector_lost': {
       const names = connectorLostDisplayNames(info.connectorIds ?? [], texts.nameLanguage);
       if (names.length === 0) return null;
-      const joined = names.join(texts.nameLanguage === 'en' ? ', ' : '、');
+      const nameJoiner = { zh: '、', en: ', ' } as const;
+      const joined = names.join(nameJoiner[texts.nameLanguage]);
       return texts.connectorLost.replace('{names}', joined);
     }
   }

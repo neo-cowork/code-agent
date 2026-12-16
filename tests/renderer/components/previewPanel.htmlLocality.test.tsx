@@ -181,6 +181,33 @@ describe('StaticHtmlPreview 圈选与反馈', () => {
     expect(postMessage).toHaveBeenLastCalledWith({ type: 'neo-preview-clear' }, '*');
   });
 
+  it('wraps feedback controls cleanly at narrow widths and submits via Send button click', async () => {
+    const iframeRef = React.createRef<HTMLIFrameElement>();
+    render(previewElement(iframeRef));
+    const iframe = iframeRef.current!;
+    await waitForPreviewFrameLoad(iframe);
+    fireEvent.click(screen.getByRole('button', { name: '圈选' }));
+    replyFromFrame(iframe, selectedButton);
+
+    const input = await screen.findByPlaceholderText(feedbackInput);
+    const sendButton = screen.getByRole('button', { name: '发送' });
+    const clearButton = screen.getByRole('button', { name: '取消选中' });
+    const outerRow = clearButton.parentElement;
+    const barRoot = input.parentElement?.parentElement;
+
+    expect(outerRow?.className).toContain('flex-wrap');
+    expect(barRoot?.className).toContain('flex-wrap');
+    expect(input.className).toContain('min-w-0');
+    expect(sendButton.className).toContain('shrink-0');
+    expect(sendButton.className).toContain('whitespace-nowrap');
+    expect(clearButton.className).toContain('shrink-0');
+    expect(clearButton.className).toContain('whitespace-nowrap');
+
+    fireEvent.change(input, { target: { value: '改成深蓝色' } });
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+  });
+
   it('clears on deselect, mode reset, and srcdoc replacement and ignores the retired frame', () => {
     const iframeRef = React.createRef<HTMLIFrameElement>();
     const { rerender } = render(previewElement(iframeRef));
