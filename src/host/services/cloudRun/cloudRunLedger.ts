@@ -13,6 +13,9 @@
 // 在暖图里，反向注册不新增任何边；没绑定时一律拒绝创建（fail-closed）。
 // ============================================================================
 
+import { CloudBudget, CloudBudgetError } from './cloudBudget';
+import type { CloudBudgetBlock } from '../../../shared/contract/cloudBudget';
+import type { TokenUsage } from '../core/budgetService';
 import { randomUUID } from 'node:crypto';
 import type BetterSqlite3 from 'better-sqlite3';
 import {
@@ -85,9 +88,39 @@ export class CloudRunLedger {
   private canPromoteForProjection: (record: CloudRunRecord) => boolean = () => true;
 
   constructor(deps: CloudRunLedgerDeps) {
-    this.repository = new CloudRunRepository(deps.db);
+    this.budget = new CloudBudget(deps.db, deps.clock ?? Date.now);
+    this.repository = new CloudRunRepository(deps.db, (account, operation) => this.budget.check(account, operation));
     this.accountResolver = deps.accountResolver ?? defaultAccountResolver;
     this.clock = deps.clock ?? Date.now;
+  }
+
+  private readonly budget: CloudBudget;
+  private readonly blocked = new Map<string, { runId?: string; block: CloudBudgetBlock }>();
+  private readonly resets = new Map<string, NodeJS.Timeout>();
+  private resume?: (account: string) => void;
+
+  recordUsage(executionId: string, usage: TokenUsage): void {
+    this.budget.record(executionId, usage);
+  }
+
+  getBudget() {
+    return this.budget.setting(this.requireAccountId());
+  }
+
+  saveBudget(expectedAccount: string, limit: number) {
+    const account = this.requireAccountId();
+    if (account !== expectedAccount) throw new CloudRunAccountRequiredError();
+    const saved = this.budget.setting(account, limit);
+    this.reconsider(account);
+    return saved;
+  }
+
+  private reconsider(account: string): void {
+    clearTimeout(this.resets.get(account));
+    this.resets.delete(account);
+    this.blocked.delete(account);
+    this.resume?.(account);
+    this.notifyQueue();
   }
 
   /** 无已验证账户即抛 CloudRunAccountRequiredError（稳定码 CLOUD_RUN_ACCOUNT_REQUIRED），一行不落。 */
@@ -211,9 +244,36 @@ export class CloudRunLedger {
     return this.repository.listQueuedAccountIds();
   }
 
-  promoteNext(accountId: string, canPromote: (record: CloudRunRecord) => boolean = () => true): CloudRunRecord | null {
-    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), canPromote);
+  promoteNext(
+    accountId: string,
+    canPromote: (record: CloudRunRecord) => boolean = () => true,
+    onBlocked?: (record: CloudRunRecord, block: CloudBudgetBlock) => void,
+  ): CloudRunRecord | null {
+    let candidate: CloudRunRecord | undefined;
+    let promoted;
+    try {
+      promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), record => {
+        if (!canPromote(record)) return false;
+        candidate = record;
+        return true;
+      });
+    } catch (error) {
+      if (!(error instanceof CloudBudgetError)) throw error;
+      const previous = this.blocked.get(accountId);
+      this.blocked.set(accountId, { runId: candidate?.runId, block: error.block });
+      const delay = (error.block.resetAt ?? 0) - this.clock();
+      if (this.resume && delay > 0 && !this.resets.has(accountId)) {
+        this.resets.set(accountId, setTimeout(() => this.reconsider(accountId), delay).unref());
+      }
+      this.notifyQueue();
+      // Notify outside the transaction, once per blocked candidate and reason.
+      if (candidate && (previous?.runId !== candidate.runId || previous.block.code !== error.block.code)) {
+        onBlocked?.(candidate, error.block);
+      }
+      return null;
+    }
     if (!promoted) return null;
+    this.blocked.delete(accountId);
     this.notify(promoted.transition);
     return promoted.record;
   }
@@ -311,7 +371,11 @@ export class CloudRunLedger {
   }
 
   /** 注册与 promoteNext 一致的准入就绪判定，使 ETA 模拟跳过回调未就绪的通道行。 */
-  setPromotionEligibility(predicate: (record: CloudRunRecord) => boolean): void {
+  setPromotionEligibility(
+    predicate: (record: CloudRunRecord) => boolean,
+    resume?: (account: string) => void,
+  ): void {
+    this.resume = resume;
     this.canPromoteForProjection = predicate;
   }
 
@@ -322,9 +386,10 @@ export class CloudRunLedger {
 
   queuedSnapshot() {
     const accountId = this.resolveAccountId();
-    return accountId
-      ? this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT, this.canPromoteForProjection)
-      : [];
+    if (!accountId) return [];
+    const rows = this.repository.queuedSnapshot(accountId, this.clock(), CLOUD_RUN_MAX_IN_FLIGHT, this.canPromoteForProjection);
+    const budgetBlock = this.blocked.get(accountId)?.block;
+    return budgetBlock ? rows.map(row => ({ ...row, estimatedStartAt: undefined, budgetBlock })) : rows;
   }
 
   private notifyQueue(): void {

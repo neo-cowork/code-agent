@@ -3,6 +3,7 @@ import type { CloudQueueSnapshot } from '@shared/ipc/schemas/cloudQueue';
 
 interface CloudQueueEntry {
   position: number;
+  budgetBlock?: CloudQueueSnapshot[number]['budgetBlock'];
   estimatedStartAt?: number;
 }
 
@@ -20,7 +21,7 @@ export const useCloudQueueStore = create<CloudQueueState>((set) => ({
       if (!entries.has(row.sessionId)) {
         entries.set(
           row.sessionId,
-          row.estimatedStartAt !== undefined
+          row.budgetBlock ? { position: row.queuePosition, budgetBlock: row.budgetBlock } : row.estimatedStartAt !== undefined
             ? { position: row.queuePosition, estimatedStartAt: row.estimatedStartAt }
             : { position: row.queuePosition },
         );

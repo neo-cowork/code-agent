@@ -29,6 +29,7 @@ interface DelegationReceiptOutput {
 
 export interface DelegationPresentation {
   state: DelegationReceiptState;
+  budgetBlock?: import('@shared/contract/cloudBudget').CloudBudgetBlock;
   cloudQueuePosition?: number;
   queuedAhead?: number;
   outcomeKey?: OutcomeKey;
@@ -333,7 +334,8 @@ function derivePresentation(
     const delegationReceipt = parseDelegateSessionReceipt(toolCall.result);
     if (!delegationReceipt || !t) return null;
     return {
-      state: delegationReceipt.cloudQueuePosition ? 'queued' : delegationReceipt.awaitingStart ? 'awaitingStart' : 'completed',
+      budgetBlock: delegationReceipt.budgetBlock,
+      state: delegationReceipt.budgetBlock ? 'failed' : delegationReceipt.cloudQueuePosition ? 'queued' : delegationReceipt.awaitingStart ? 'awaitingStart' : 'completed',
       cloudQueuePosition: delegationReceipt.cloudQueuePosition,
       queuedAhead: delegationReceipt.queuedAhead,
       title: humanizeToolStep(toolCall.name, toolCall.arguments, t, undefined, 'completed', undefined, { delegationReceipt }),
