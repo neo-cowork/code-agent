@@ -4,6 +4,7 @@ import { broadcastToRenderer } from '../platform/windowBridge';
 import { getDatabase } from '../services/core/databaseService';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { minimumIntervalSecondsForLocation } from './cronExecutionPolicy';
+import { countTrailingCronFailures } from './cronFailurePolicy';
 import {
   normalizeCronExecutionRow,
   parseCronExecutionTrigger,
@@ -308,6 +309,11 @@ export function loadCronExecutionsByJob(jobId: string, limit: number): CronJobEx
     console.warn('[CronService] Failed to load executions from database:', error);
     return [];
   }
+}
+
+/** 停用判定的连败窗口读执行历史库：重启后内存尾部为空，SQLite 才是权威源。 */
+export function countPersistedTrailingCronFailures(jobId: string, limit = 100): number {
+  return countTrailingCronFailures(loadCronExecutionsByJob(jobId, limit));
 }
 
 /** 跨任务执行流（自动化页「运行记录」tab）：全部任务的执行按时间倒序。DB 是权威源。 */
