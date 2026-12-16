@@ -10,7 +10,7 @@ const lookup = `
 ObjC.import('CoreGraphics')
 function run(argv) {
   const name = argv[0].toLowerCase()
-  const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17, 0))
+  const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
     .filter(w => w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0)
   const owned = windows.filter(w => w.kCGWindowOwnerName.toLowerCase() === name)
   const matches = owned.length ? owned : windows.filter(w => (w.kCGWindowName || '').toLowerCase() === name)
