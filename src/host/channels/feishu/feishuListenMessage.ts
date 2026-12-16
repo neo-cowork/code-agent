@@ -75,7 +75,7 @@ export async function buildFeishuListenChannelMessage(
     context: {
       chatId: input.msg.chat_id,
       chatType: input.msg.chat_type,
-      threadId: input.msg.root_id ?? input.msg.thread_id,
+      threadId: input.msg.root_id?.trim() || input.msg.thread_id?.trim() || undefined,
       replyToMessageId: input.msg.parent_id,
     },
     content: assembled.content,

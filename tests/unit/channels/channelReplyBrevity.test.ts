@@ -527,3 +527,180 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
     expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`**Weekly Update**\n\n${items[0]}\n${items[1]}\n\n${EN_NOTE}`);
   });
 });
+
+describe('leading question subheads and Markdown body leads', () => {
+  const tail = '数据'.repeat(300);
+  const title = '**本周进展**';
+  const longTitle = `# ${'标'.repeat(147)}`;
+  const halfTitle = `# ${'标'.repeat(74)}`;
+  const point = '支付接口已完成迁移。';
+  const note = CHANNEL_REPLY_FULL_TEXT_NOTE;
+
+  async function checkReply(input: string, expected: string) {
+    const limited = softLimitChannelReply(input, 150);
+    const { sendText } = await runSync(input);
+    const sent = (sendText.mock.calls.at(-1) as unknown[])[0] as string;
+    for (const text of [limited, sent]) {
+      expect(text).toBe(`${expected}\n\n${note}`);
+      expect(text).not.toMatch(/^\s*(?:\*{2,3}|__)\s*$/m);
+      for (const marker of ['**', '__']) expect((text.split(marker).length - 1) % 2).toBe(0);
+      expect(text.endsWith(note)).toBe(true);
+    }
+    return sent;
+  }
+
+  it.each(['**本周完成了什么？**', '**What shipped this week?**', '__本周完成了什么？__',
+    '**本周完成了什么？**：', '__What shipped this week?:__',
+  ])('carries the body past %s', async (subhead) => {
+    const sent = await checkReply(`${title}\n\n${subhead}\n\n${point}${tail}`, `${title}\n\n${point}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it('keeps a question after real body', async () => {
+    const kept = '结论先行。\n\n**要续签吗？**';
+    await checkReply(`${kept}\n\n${tail}`, kept);
+  });
+
+  it.each(['确认，继续吗？', '确认；继续吗？', '完成。继续吗？', '完成！继续吗？',
+    'Done, ready?', 'Done; ready?', 'Done. Ready?', 'Done! Ready?', 'Ready??', '确认：继续吗？',
+  ])('keeps bold body with other punctuation: %s', (line) => {
+    const kept = `${title}\n\n**${line}**`;
+    expect(softLimitChannelReply(`${kept}\n\n${tail}`, 150)).toBe(`${kept}\n\n${note}`);
+  });
+
+  it.each(['**', '__', '***'])('makes room for a body opening with %s', async (marker) => {
+    const body = `${marker}支付接口${marker}已完成迁移。`;
+    const sent = await checkReply(`${longTitle}\n\n${body}${tail}`, `${halfTitle}\n\n${body}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it('carries the body after single-newline question headings', async () => {
+    await checkReply(`${title}\n**本周完成了什么？**\n\n${point}${tail}`, `${title}\n\n${point}`);
+    const mixed = `${title}\n**支付接口**已完成迁移。`;
+    await checkReply(`${mixed}\n\n${tail}`, mixed);
+  });
+
+  it('retains a short bold explanatory statement with a fullwidth internal colon', async () => {
+    const statement = '**结论：支付接口已完成迁移**';
+    const sent = await checkReply(`${title}\n\n${statement}\n\n${tail}`, `${title}\n\n${statement}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it.each([
+    ['fullwidth colon, separate paragraph', '**结论：支付接口已完成迁移**', '\n\n'],
+    ['ASCII colon, separate paragraph', '**结论:支付接口已完成迁移**', '\n\n'],
+    ['fullwidth colon, single newline', '**结论：支付接口已完成迁移**', '\n'],
+    ['ASCII colon, single newline', '**结论:支付接口已完成迁移**', '\n'],
+  ])('keeps a bold explanatory statement with %s', async (_name, statement, paragraphBreak) => {
+    const sent = await checkReply(`${title}\n\n${statement}${paragraphBreak}${tail}`, `${title}\n\n${statement}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it('keeps a colon conclusion before a question about next steps', async () => {
+    const statement = '**结论：支付接口已完成迁移**';
+    const question = '**下一步做什么？**';
+    const input = [title, statement, question, '明天安排验收。'].join('\n\n') + tail;
+    await checkReply(input, [title, statement, question].join('\n\n'));
+  });
+
+  it.each([
+    ['separate paragraphs', '\n\n', '**第一节：支付接口**'],
+    ['mixed lines', '\n', '__第12章:支付接口__'],
+  ])('skips a numbered section after a question in %s', async (_name, separator, section) => {
+    const input = [title, '**本周完成了什么？**', section, point].join(separator) + tail;
+    await checkReply(input, `${title}\n\n${point}`);
+  });
+
+  it.each(['**第一节：支付接口**', '**第一节:支付接口**'])('treats %s as a section label before a question subhead', async (section) => {
+    const question = '**本周完成了什么？**';
+    const sent = await checkReply(`${title}\n\n${section}\n\n${question}\n\n${point}${tail}`, `${title}\n\n${point}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it.each(['**第一节：支付接口**', '**第一节:支付接口**'])('skips %s in a single-newline heading stack', async (section) => {
+    const question = '**本周完成了什么？**';
+    const sent = await checkReply(`${title}\n${section}\n${question}\n${point}${tail}`, `${title}\n\n${point}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移。');
+  });
+
+  it('does not treat a following bold body sentence as structural context', async () => {
+    const statement = '**结论:支付接口已完成迁移**';
+    const bodySentence = '**请今天确认验收。**';
+    const sent = await checkReply(`${title}\n\n${statement}\n${bodySentence}\n${tail}`, `${title}\n\n${statement}\n${bodySentence}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it.each([
+    ['blank line before the mixed paragraph', `${title}\n\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
+    ['single newlines throughout', `${title}\n**本周完成了什么？**\n支付接口已完成迁移${tail}`],
+  ])('skips a leading question heading in a mixed paragraph: %s', async (_name, input) => {
+    const lead = `支付接口已完成迁移${'数据'.repeat(67)}`;
+    const sent = await checkReply(input, `${title}\n\n${lead}`);
+    expect(sent).toContain('支付接口');
+    expect(sent).toContain('已完成迁移');
+  });
+
+  it.each(['***', '__'])('keeps the full %s closing delimiter after a sentence', async (marker) => {
+    const sentence = `${marker}${point}${marker}`;
+    await checkReply(`${longTitle}\n\n${sentence}${tail}`, `${halfTitle}\n\n${sentence}`);
+  });
+
+  it('keeps literal glob and identifier characters alongside emphasis', () => {
+    const sentence = '检查 src/**/*.ts 和 config__prod 的 **支付接口**。';
+    expect(softLimitChannelReply(`${title}\n\n${sentence}${tail}`, 150)).toBe(`${title}\n\n${sentence}\n\n${note}`);
+  });
+
+  it('preserves numbers and skips a standalone list marker before a long body', () => {
+    const intro = '测'.repeat(148);
+    expect(softLimitChannelReply(`${intro}\n42\n${tail}`, 150)).toBe(`${intro}\n42\n\n${note}`);
+    expect(softLimitChannelReply(`${longTitle}\n\n1.\n${tail}`, 150)).toBe(`${halfTitle}\n\n${'数据'.repeat(37)}\n\n${note}`);
+  });
+
+  it('balances an inline span cut on the last line of a single paragraph', () => {
+    const intro = '测'.repeat(147);
+    expect(softLimitChannelReply(`${intro}\n**支付接口**${tail}`, 150)).toBe(`${intro}\n支\n\n${note}`);
+  });
+
+  it('skips an empty marker paragraph before the body', async () => {
+    await checkReply(`${title}\n\n***\n\n${point}${tail}`, `${title}\n\n${point}`);
+  });
+
+  it('skips an isolated marker line without dropping numeric content', () => {
+    expect(softLimitChannelReply(`${title}\n\n__\n42\n\n${tail}`, 150)).toBe(`${title}\n\n42\n\n${note}`);
+  });
+
+  it('does not slice a marker-only last line from a long first paragraph', () => {
+    const intro = '测'.repeat(148);
+    expect(softLimitChannelReply(`${intro}\n**支付接口**${tail}`, 150)).toBe(`${intro}\n\n${note}`);
+  });
+
+  it('keeps the point when a Markdown heading and its body share a paragraph', () => {
+    expect(softLimitChannelReply(`${longTitle}\n**支付接口**已完成迁移。${tail}`, 150))
+      .toBe(`${halfTitle}\n\n**支付接口**已完成迁移。\n\n${note}`);
+  });
+
+  it.each(['- **', '1. __', '***', '### '])('rejects a partial prefix %s', (prefix) => {
+    const heading = `# ${'标'.repeat(148 - Math.ceil(prefix.length / 2))}`;
+    const body = `${prefix}${point}`;
+    expect(softLimitChannelReply(`${heading}\n\n${body}${tail}`, 150)).toContain(point);
+  });
+
+  it.each(['**', '__'])('balances %s at the retry width and sentence cuts', (marker) => {
+    for (const body of [
+      `${marker}${'测'.repeat(100)}${marker}后续${tail}`,
+      `${marker}${point}${tail}${marker}后续`,
+      `${'测'.repeat(73)}${marker}更多${marker}${tail}`,
+    ]) {
+      const limited = softLimitChannelReply(`${longTitle}标\n\n${body}`, 150);
+      expect(limited).toContain(body.replaceAll(marker, '').slice(0, 10));
+      expect((limited.split(marker).length - 1) % 2).toBe(0);
+    }
+  });
+});
