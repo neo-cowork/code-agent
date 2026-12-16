@@ -41,7 +41,6 @@ import {
   pageFingerprint,
   quotedFillNeedles,
   sanitizeJevOverrides,
-  stripUrlQuerySecrets,
   visibleHeadings,
   type JevPageAssertion,
 } from './jevBrowserAssertions';
@@ -532,7 +531,7 @@ async function runJevBrowserStepLoop(
         retriedFirstCapture = true;
         const readyState = await deps.host.waitForLoad();
         (context.logger ?? logger).warn('browser jev empty first capture', {
-          url: stripUrlQuerySecrets(captured.snapshot.url),
+          url: captured.snapshot.url.split(/[?#]/)[0],
           readyState,
           interactiveCount: captured.snapshot.interactiveElements.length,
         });

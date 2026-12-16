@@ -108,10 +108,16 @@ describe('createManagedJevBrowserHost', () => {
 
   it('waits for load and reports the initial readyState', async () => {
     const service = makeTracedService();
-    const page = { evaluate: async () => 'loading', waitForLoadState: vi.fn(async () => undefined) };
-    service.getActiveTab = vi.fn(() => ({ id: 'tab', url: 'about:blank', title: '', page }));
+    const page = {
+      url: () => 'http://127.0.0.1/register/1',
+      evaluate: async () => 'loading',
+      waitForURL: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+    };
+    service.getActiveTab = vi.fn(() => ({ id: 'tab', url: page.url(), title: '', page }));
     const host = createManagedJevBrowserHost(service as unknown as BrowserService);
     await expect(host.waitForLoad()).resolves.toBe('loading');
+    expect(page.waitForURL).not.toHaveBeenCalled();
     expect(page.waitForLoadState).toHaveBeenCalledWith('load', expect.any(Object));
   });
 

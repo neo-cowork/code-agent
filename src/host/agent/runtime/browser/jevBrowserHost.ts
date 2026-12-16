@@ -33,7 +33,7 @@ export interface JevBrowserHost {
   launch(): Promise<void>;
   navigate(url: string): Promise<void>;
   currentUrl(): string;
-  /** Waits for the load event; returns document.readyState from before the wait. */
+  /** Waits for the page to start loading and fire load; returns document.readyState from before the wait. */
   waitForLoad(): Promise<string>;
   capture(): Promise<JevCapturedSnapshot>;
   clickTargetRef(targetRef: BrowserTargetRef, onCommit?: JevCommitListener): Promise<void | 'navigated'>;
@@ -256,6 +256,10 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       const page = service.getActiveTab()?.page;
       if (!page) return 'unavailable';
       const state = await page.evaluate(() => document.readyState).catch(() => 'unknown');
+      // A tab that launch() just opened stays on about:blank until its page starts loading.
+      if (page.url() === 'about:blank') {
+        await page.waitForURL((url) => url.href !== 'about:blank', { timeout: INNER_ACTION_TIMEOUT_MS }).catch(() => undefined);
+      }
       await page.waitForLoadState('load', { timeout: INNER_ACTION_TIMEOUT_MS }).catch(() => undefined);
       return state;
     },
