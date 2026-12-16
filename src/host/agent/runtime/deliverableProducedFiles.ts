@@ -202,6 +202,7 @@ export function verifyRequestedWrites(
   const extensions: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
   const suffix = String.raw`\.(?:${extensions[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
+  const created = new Set<string>();
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
     const workspace = realpathSync(root) + sep;
@@ -209,23 +210,33 @@ export function verifyRequestedWrites(
       if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
       const info = statSync(path, { throwIfNoEntry: false });
       if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
-      candidates.set(basename(path).normalize('NFC'), { path, sizeBytes: info.size });
+      if (info.birthtimeMs >= since) created.add(path);
+      candidates.set(path, { path, sizeBytes: info.size });
     }
     if (!candidates.size) return [];
 
-    const names = [...candidates.keys()].sort((a, b) => b.length - a.length);
+    const files = [...candidates.values()].map(({ path }) => ({ path, name: basename(path).normalize('NFC') }))
+      .sort((a, b) => b.name.length - a.name.length);
+    const matched = new Set<string>();
     const fallback = plan?.normalize('NFC') ?? '';
     const mentioned = request.normalize('NFC') + '\n' + fallback;
     let sources: string[] | undefined;
     let named = false;
     for (const text of new Set([request.normalize('NFC'), fallback])) {
-      const matched = new Set<string>();
       for (const match of text.matchAll(new RegExp(suffix + '\\b', 'gi'))) {
         named = true;
         const prefix = text.slice(0, match.index + match[0].length);
-        const name = names.find((key) => coversName(prefix, key));
-        if (name) {
-          matched.add(name);
+        const matches = (path: string, name: string, context = '') => {
+          if (!coversName(prefix, name, context)) return false;
+          const before = prefix.slice(0, -name.length);
+          if (!/[/\\]$/.test(before)) return true;
+          const parent = before.slice(0, -1).split(/[/\\\s"'「」：:]/u).pop();
+          const directory = resolve(path, '..');
+          return parent === '.' ? directory === resolve(root) : parent === basename(directory).normalize('NFC');
+        };
+        const file = files.find(({ path, name }) => matches(path, name));
+        if (file) {
+          matched.add(file.path);
           continue;
         }
         // An old input can account for a mention but can never be returned as an output.
@@ -233,13 +244,15 @@ export function verifyRequestedWrites(
           .filter((entry) => entry.isFile() && fileType.test(entry.name) && mentioned.includes(entry.name.normalize('NFC'))
             && statSync(resolve(root, entry.name)).mtimeMs < since)
           .map((entry) => entry.name.normalize('NFC'));
-        if (sources.some((source) => coversName(prefix, source))) continue;
-        const joined = text !== fallback && names.find((key) => coversName(prefix, key, fallback));
+        if (sources.some((source) => matches(resolve(root, source), source))) continue;
+        const joined = text !== fallback && files.find(({ path, name }) => matches(path, name, fallback));
         if (!joined) return [];
-        matched.add(joined);
+        matched.add(joined.path);
       }
-      if (matched.size) return [...candidates.values()].filter(({ path }) => matched.has(basename(path).normalize('NFC')));
+      // A rewritten input alone cannot preempt the plan's output check.
+      if ([...matched].some((path) => created.has(path))) break;
     }
+    if (matched.size) return [...candidates.values()].filter(({ path }) => matched.has(path));
     return named ? [] : [...candidates.values()];
   } catch {
     return [];

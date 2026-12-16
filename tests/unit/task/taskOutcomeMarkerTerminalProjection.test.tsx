@@ -10,9 +10,9 @@
 // 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
 // ============================================================================
 
-import { copyFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -626,6 +626,14 @@ describe('delegated empty final file receipt', () => {
     ['wrapped explicit over plan', labelledRequest],
     ['wrapped adjacent label', '请生成相机商品展示图，文件名camera-product-showcase.png。'],
     ['wrapped source label', '请生成相机商品展示图，输入文件名：camera-front.jpg，保存为camera-product-showcase.png。'],
+    ['rewritten input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
+    ['in-place edit', 'Edit and save the image camera-front.jpg in place.', 'camera-front.jpg'],
+    ['wrong directory', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/camera.png'],
+    ['right directory', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['both directories', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['backslash directory', 'Save the image to final\\camera.png.', 'final/camera.png', 'draft/camera.png'],
+    ['relative root', 'Save the image to ./camera.png.', 'camera.png'],
+    ['absolute path', 'Save the image to WORKSPACE/final/camera.png.', 'final/camera.png'],
     ['input only', cameraRequest],
     ['unrelated image', cameraRequest],
     ['label absent', labelledRequest],
@@ -636,21 +644,29 @@ describe('delegated empty final file receipt', () => {
     ['output filename unrelated', outputFilenameRequest],
   ] as [string, string, string?, string?][])('camera %s', async (scenario, request, filename, written) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
-    const timestamp = Date.now() - 100;
+    request = request.replace('WORKSPACE', host.workspace);
     for (const view of ['front', 'back', 'top']) stageSource(`camera-${view}.jpg`);
     const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
     const target = written ?? (scenario === 'input only' ? 'camera-front.jpg'
       : scenario === 'wrapped literal truncated' ? '结果.png'
         : scenario.includes('unrelated') ? 'draft.png' : name);
     const path = join(host.workspace, target);
+    mkdirSync(dirname(path), { recursive: true });
+    const rewrite = scenario === 'rewritten input' || scenario === 'in-place edit';
+    const timestamp = rewrite ? Math.floor(statSync(path).birthtimeMs) + 1 : Date.now() - 100;
     const absent = scenario.endsWith('absent');
     const stale = scenario === 'wrapped stale';
     const csv = target.endsWith('.csv');
     const tool = csv ? 'Write' : 'image_generate';
     if (csv) writeFileSync(path, 'owner\nAlex\n');
     else if (stale) stageSource(target);
-    else if (!absent && scenario !== 'input only') copyFileSync(join(process.cwd(), 'resources/icon.png'), path);
-    const plan = csv || scenario === 'wrapped unnamed' ? request
+    else if (!absent && scenario !== 'input only') {
+      // copyFileSync can preserve the icon's old birthtime on macOS.
+      writeFileSync(path, readFileSync(join(process.cwd(), 'resources/icon.png')));
+      if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
+      expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
+    }
+    const plan = csv || scenario === 'in-place edit' || scenario === 'wrapped unnamed' ? request
       : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped explicit over plan' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
     const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
     host.toolMessages = [
@@ -663,6 +679,17 @@ describe('delegated empty final file receipt', () => {
         },
       }] },
     ];
+    if (scenario === 'both directories') {
+      const draft = join(host.workspace, 'draft', 'camera.png');
+      mkdirSync(dirname(draft));
+      copyFileSync(path, draft);
+      host.toolMessages.push(
+        { id: 'draft-call', role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: 'draft', name: tool, arguments: { output_path: draft } }] },
+        { id: 'draft-result', role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: 'draft', success: true, metadata: { outputPath: draft } }] },
+      );
+    }
     const delivered = !absent && !stale && target === name;
     const projection = await project('', delivered ? 'completed' : 'failed', delivered);
     expect(host.final).toMatchObject({ role: 'assistant', content: '' });
@@ -677,9 +704,9 @@ describe('delegated empty final file receipt', () => {
     expect(projection.row.status).toBe('completed');
     expect(projection.event).toMatchObject({ type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } } });
     expect(projection.stored.outputRefs).toHaveLength(1);
-    expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
+    expect(projection.stored.outputRefs).toMatchObject([{ path, label: basename(name) }]);
     expect(projection.headline).toContain('已完成');
-    expect(projection.parentChat).toContain(name);
+    expect(projection.parentChat).toContain(basename(name));
     expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
     expect(projection.stopNote).toBeUndefined();
     expect(projection.stopNoteBlock).toBeUndefined();
