@@ -784,12 +784,14 @@ export class ChannelManager extends EventEmitter {
       );
     } else {
       // 通用回调
+      const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
       callback = {
         sendText: async (content: string) => {
           return channel.sendMessage({
             chatId: message.context.chatId,
             content,
             replyToMessageId: message.id,
+            threadId: outboundThreadId,
           });
         },
       };

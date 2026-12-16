@@ -55,11 +55,13 @@ export function decideProposalHandling(
   return 'auto';
 }
 
+type GenerateResult = { ok: boolean; costCny?: number; path?: string; nodeId?: string; error?: string };
+
 export interface BudgetedGenerateDeps {
   /** 该生成 op 的预估 ¥（renderer 查价表，付费前闸用）。 */
   estimateCost: (op: ProposeGenerateImageOp) => number;
   /** 真出图原语（不含预算逻辑）。 */
-  rawGenerate: (op: ProposeGenerateImageOp) => Promise<{ ok: boolean; costCny?: number; error?: string }>;
+  rawGenerate: (op: ProposeGenerateImageOp) => Promise<GenerateResult>;
   /** 取当前活跃信封（每张前重取，反映前序消费）。 */
   getEnvelope: () => AutonomyEnvelope | null;
   /** 消费后持久化新信封。 */
@@ -73,7 +75,7 @@ export interface BudgetedGenerateDeps {
  */
 export function makeBudgetedGenerate(
   deps: BudgetedGenerateDeps,
-): (op: ProposeGenerateImageOp) => Promise<{ ok: boolean; costCny?: number; error?: string }> {
+): (op: ProposeGenerateImageOp) => Promise<GenerateResult> {
   return async (op) => {
     const env = deps.getEnvelope();
     if (!env) return { ok: false }; // 防御：自动路径不该在无信封时到这
@@ -97,8 +99,8 @@ export function makeBudgetedGenerate(
 export function makeGroupedGenerate(deps: {
   getGroupId: () => string | null;
   setGroupId: (id: string) => void;
-  generate: (op: ProposeGenerateImageOp, opts?: { parentId?: string }) => Promise<{ ok: boolean; costCny?: number; nodeId?: string; error?: string }>;
-}): (op: ProposeGenerateImageOp) => Promise<{ ok: boolean; costCny?: number; nodeId?: string; error?: string }> {
+  generate: (op: ProposeGenerateImageOp, opts?: { parentId?: string }) => Promise<GenerateResult>;
+}): (op: ProposeGenerateImageOp) => Promise<GenerateResult> {
   return async (op) => {
     const gid = deps.getGroupId();
     const r = await deps.generate(op, gid ? { parentId: gid } : undefined);
