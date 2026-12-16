@@ -64,7 +64,9 @@ describe('session waiting detail', () => {
     { backgroundTasks: [{ id: 'background', sessionId: 'target', status: 'waiting_input' } as Task] },
     { durableWaitingApprovalSessionIds: new Set(['target']) },
   ])('preserves other needs-input sources without matching another session: %j', (sources) => {
-    expect(getSessionWaitingDetail('target', sources)).toEqual({ kind: 'other' });
+    const kind = sources.pendingUserQuestionsBySessionId ? 'question' : sources.backgroundTasks ? 'background' : 'other';
+    expect(getSessionWaitingDetail('target', sources)).toEqual({ kind });
+    expect(hasNeedsInputForSession('target', sources)).toBe(true);
     expect(getSessionWaitingDetail('other', sources)).toBeUndefined();
   });
 

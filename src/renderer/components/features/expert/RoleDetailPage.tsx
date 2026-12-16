@@ -40,6 +40,7 @@ import { resolveSessionConnectorIds } from "@shared/contract/expertConnectors";
 import { RoleIcon } from "../shared/RoleIcon";
 import { getRoleAvatarAsset } from "./roleAvatarAssets";
 import { SettingsSection } from "../settings/SettingsLayout";
+import { RoleReportControl } from "./RoleReportControl";
 import { RoleWakeLedger } from "./RoleWakeLedger";
 import { RoleBindingsSection } from "../settings/tabs/RoleBindingsSection";
 import { RoleMemoryActions } from "./RoleMemoryActions";
@@ -903,6 +904,7 @@ export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
                   current={detail.proactivity ?? { level: "silent" }}
                   onChanged={loadDetail}
                 />
+                <RoleReportControl key={roleId} roleId={roleId} />
                 <QuietHoursEditor
                   roleId={roleId}
                   current={detail.proactivity ?? { level: "silent" }}
