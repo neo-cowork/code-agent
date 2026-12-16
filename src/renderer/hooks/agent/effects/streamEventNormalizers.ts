@@ -13,6 +13,7 @@ import type {
   ModelDecisionEventData,
   ModelDecisionReason,
   ModelExternalEngineSnapshot,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -335,6 +336,21 @@ function normalizeModelProviderIdentity(value: unknown): ModelProviderIdentity |
     ...(transportLabel ? { transportLabel } : {}),
     ...(endpoint ? { endpoint } : {}),
   };
+}
+
+function normalizeFallbackEndpoint(value: unknown): ModelFallbackRoute['from'] | undefined {
+  if (!isRecord(value)) return undefined;
+  const provider = getStringField(value, 'provider');
+  if (!provider) return undefined;
+  const model = getStringField(value, 'model');
+  return { provider, ...(model ? { model } : {}) };
+}
+
+function normalizeModelFallbackRoute(value: unknown): ModelFallbackRoute | undefined {
+  if (!isRecord(value)) return undefined;
+  const from = normalizeFallbackEndpoint(value.from);
+  const to = normalizeFallbackEndpoint(value.to);
+  return from && to ? { from, to } : undefined;
 }
 
 function normalizeExternalEngineReliability(value: unknown): AgentEngineReliability | undefined {
@@ -870,6 +886,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
   }
 
   const fallbackKind = getEnumField(data, 'fallbackKind', MODEL_FALLBACK_KINDS);
+  const fallbackRoute = normalizeModelFallbackRoute(data.fallbackRoute);
   const fallbackCapability = getStringField(data, 'fallbackCapability');
   const strategySummary = getStringField(data, 'strategySummary');
   const complexityScore = getNumberField(data, 'complexityScore');
@@ -895,6 +912,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
     ...(getNumberField(data, 'timestamp') !== undefined ? { timestamp: getNumberField(data, 'timestamp') } : {}),
     ...(fallbackKind ? { fallbackKind } : {}),
+    ...(fallbackRoute ? { fallbackRoute } : {}),
     ...(fallbackCapability ? { fallbackCapability } : {}),
     ...(strategySummary ? { strategySummary } : {}),
     ...(complexityScore !== undefined ? { complexityScore } : {}),

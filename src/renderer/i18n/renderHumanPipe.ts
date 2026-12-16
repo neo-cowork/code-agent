@@ -21,6 +21,7 @@ export const renderHumanPipeZh = {
       },
       fallbackUnavailable: '原模型 {from} 不可用，切到 {to} 完成当前任务。',
       fallbackCapability: '原模型 {from} 缺少{capability}能力，切到 {to} 完成当前任务。',
+      fallbackSwitch: '本轮从 {from} 切到 {to} 完成当前任务。',
       fallbackCapabilities: {
         vision: '视觉',
         reasoning: '推理',
@@ -176,6 +177,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       },
       fallbackUnavailable: 'The original model {from} was unavailable, so {to} took over this task.',
       fallbackCapability: 'The original model {from} lacks {capability}, so {to} took over this task.',
+      fallbackSwitch: 'This task switched from {from} to {to}.',
       fallbackCapabilities: {
         vision: 'image understanding',
         reasoning: 'deep reasoning',
