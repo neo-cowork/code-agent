@@ -67,7 +67,7 @@ import { getChannelManager } from '../channels/channelManager';
 import {
   deleteCronJob,
   deleteSettledCloudGhostExecutions,
-  loadCronExecutionStatus, loadCloudManualExecutionId, countPersistedTrailingCronFailures,
+  loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
   loadCronLastRunAt,
   loadRecentCronExecutions,
@@ -84,6 +84,7 @@ import { rearmCronRunLimit, settleCronRunLimit } from './cronRunLimit';
 import {
   adoptFailedAgentSession,
   classifyCronFailure,
+  countPersistedTrailingCronFailures,
   cronRetryBackoffMs,
   CronFailureNoticeGate, cronDisableReasonForFailure,
   notifyCronAgentExecution,
