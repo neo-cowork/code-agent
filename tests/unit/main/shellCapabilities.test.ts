@@ -38,6 +38,7 @@ describe('shell capabilities', () => {
     ['domain:provider', 'save_realtime_voice_provider'],
     ['domain:provider', 'test_realtime_voice_provider'],
     ['domain:memory', 'memoryEntryUpdate'],
+    ['domain:session', 'restoreLostFiles'],
     ['domain:session', 'restoreWorkspaceFilesAtCheckpoint'],
     ['domain:session', 'turnCheckout'],
     ['domain:session', 'turnRedo'],
