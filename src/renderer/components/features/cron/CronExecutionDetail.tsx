@@ -309,10 +309,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </div>
         </div>
         {execution.trigger?.kind === 'event' && (
-          // 事件 run 的触发源标签（N-TRIGGER-CONNECTOR-MAIL）：channel = 通道消息，connector:mail = 邮件。
+          // 事件 run 的触发源标签（N-TRIGGER-CONNECTOR-MAIL）：channel = 通道消息，connector:mail = 邮件，webhook = Webhook。
           <Info
             label={cc.execTriggerSource}
-            value={execution.trigger.source === 'connector' ? cc.triggerSourceMail : cc.triggerSourceChannel}
+            value={execution.trigger.source === 'connector' ? cc.triggerSourceMail : execution.trigger.source === 'webhook' ? t.triggerSourceWebhook : cc.triggerSourceChannel}
             testId="cron-exec-trigger-source"
           />
         )}
