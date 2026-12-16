@@ -6,8 +6,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -178,7 +178,8 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     expect(spawned.outcome).toBe('started');
     await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0), { timeout: 10_000 });
     await manager.whenAgentEventsSettled(sessionId);
-    const [task] = center.list(sessionId);
+    const task = center.list(sessionId).find((item) => item.id === (spawned.outcome === 'started' ? spawned.task.id : ''))
+      ?? center.list(sessionId)[0];
     return { task, row: getBackgroundTaskLedger().getTask(task.id) };
   }
 
@@ -267,6 +268,96 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
     );
+  });
+
+  it('delegated task: refused find . -name -delete settles DELETE_INCOMPLETE with only matching nested file', async () => {
+    const nestedDir = join(workspace, 'nested', 'deep');
+    await mkdir(nestedDir, { recursive: true });
+    const nestedFile = join(nestedDir, 'old-report-cache.tmp');
+    const unrelatedFile = join(nestedDir, 'keep-report.tmp');
+    await writeFile(nestedFile, 'cache\n');
+    await writeFile(unrelatedFile, 'keep\n');
+    const canonicalNestedFile = realpathSync(nestedFile);
+    await chmod(nestedDir, 0o555);
+
+    const requestedIds: string[] = [];
+    const unobservePerm = manager.observeAgentEvents((_id, event: AgentEvent) => {
+      if (event.type === 'permission_request' && event.data?.id) {
+        const requestId = event.data.id;
+        requestedIds.push(requestId);
+        setTimeout(() => {
+          manager.handlePermissionResponse(sessionId, requestId, 'allow');
+        }, 0);
+      }
+    });
+    try {
+      const { task, row } = await runDelegated(
+        async () => notDeleted,
+        `find . -name 'old-report-cache.tmp' -delete`,
+      );
+      expect(requestedIds).toHaveLength(1);
+      expect(rmResults).toHaveLength(1);
+      expect(String(rmResults[0]?.output ?? rmResults[0]?.error ?? '')).toMatch(/Permission denied|Operation not permitted/i);
+      expect(existsSync(nestedFile)).toBe(true);
+      expect(existsSync(unrelatedFile)).toBe(true);
+      expect(task.status).toBe('failed');
+      expect(task.leftoverPaths).toEqual([canonicalNestedFile]);
+      expect(row).toMatchObject({
+        status: 'failed',
+        leftoverPaths: [canonicalNestedFile],
+        failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+      });
+      await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+      expect(notices).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
+        { force: true },
+      );
+    } finally {
+      await chmod(nestedDir, 0o755).catch(() => undefined);
+      unobservePerm();
+    }
+  });
+
+  it('delegated task: find . -name -delete settles completed once the matching nested file is removed', async () => {
+    const nestedDir = join(workspace, 'nested', 'deep');
+    await mkdir(nestedDir, { recursive: true });
+    const nestedFile = join(nestedDir, 'old-report-cache.tmp');
+    const unrelatedFile = join(nestedDir, 'keep-report.tmp');
+    await writeFile(nestedFile, 'cache\n');
+    await writeFile(unrelatedFile, 'keep\n');
+    await chmod(nestedDir, 0o555);
+
+    const requestedIds: string[] = [];
+    const unobservePerm = manager.observeAgentEvents((_id, event: AgentEvent) => {
+      if (event.type === 'permission_request' && event.data?.id) {
+        const requestId = event.data.id;
+        requestedIds.push(requestId);
+        setTimeout(() => {
+          manager.handlePermissionResponse(sessionId, requestId, 'allow');
+        }, 0);
+      }
+    });
+    try {
+      const { task, row } = await runDelegated(
+        async () => {
+          await chmod(nestedDir, 0o755);
+          await unlink(nestedFile);
+          return deleted;
+        },
+        `find . -name 'old-report-cache.tmp' -delete`,
+      );
+      expect(requestedIds).toHaveLength(1);
+      expect(existsSync(nestedFile)).toBe(false);
+      expect(existsSync(unrelatedFile)).toBe(true);
+      expect(task.status).toBe('completed');
+      expect(task.leftoverPaths).toBeUndefined();
+      expect(row?.status).toBe('completed');
+      await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+      expect(notices.mock.calls[0]?.[0].succeeded).not.toBe(false);
+    } finally {
+      await chmod(nestedDir, 0o755).catch(() => undefined);
+      unobservePerm();
+    }
   });
 
   it('delegated task: stays completed when a later step really deleted the paths', async () => {
@@ -774,5 +865,84 @@ describe('a web run moved to background whose rm ended with the file still on di
       completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
       leftoverPaths: [deepDir],
     });
+  });
+
+  it('resolves literal dot search root for find . -name -delete while keeping filters and never registering cwd', async () => {
+    const deepDir = join(workspace, 'nested', 'deep');
+    await mkdir(deepDir, { recursive: true });
+    const nestedFile = join(deepDir, 'old-report-cache.tmp');
+    const unrelatedFile = join(deepDir, 'keep-report.tmp');
+    await writeFile(nestedFile, 'nested\n');
+    await writeFile(unrelatedFile, 'keep\n');
+    const canonicalNestedFile = realpathSync(nestedFile);
+
+    const row = await runWeb(
+      classifierRefusal,
+      undefined,
+      false,
+      `find . -name 'old-report-cache.tmp' -delete`,
+    );
+    expect(existsSync(nestedFile)).toBe(true);
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [canonicalNestedFile],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+
+    // Traversal filters still apply with `.` root
+    background.moveToForeground(sessionId);
+    const shallowRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `find . -maxdepth 1 -name 'old-report-cache.tmp' -delete`,
+    );
+    expect(shallowRow?.status).toBe('completed');
+    expect(shallowRow?.leftoverPaths).toBeUndefined();
+
+    // `find . -delete` must not register cwd itself as a leftover target
+    background.moveToForeground(sessionId);
+    const bareDotRow = await runWeb(
+      classifierRefusal, undefined, false,
+      'find . -delete',
+    );
+    expect(bareDotRow?.status).toBe('completed');
+    expect(bareDotRow?.leftoverPaths).toBeUndefined();
+
+    // Siblings: `cd . && find . -name ...` and `git -C . rm ...` keep effective cwd
+    background.moveToForeground(sessionId);
+    const cdDotRow = await runWeb(
+      classifierRefusal, undefined, false,
+      `cd . && find . -name 'old-report-cache.tmp' -delete`,
+    );
+    expect(cdDotRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [canonicalNestedFile],
+    });
+
+    background.moveToForeground(sessionId);
+    const gitDotRow = await runWeb(
+      classifierRefusal, undefined, false,
+      'git -C . rm nested/deep/old-report-cache.tmp',
+    );
+    expect(gitDotRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [canonicalNestedFile],
+    });
+
+    // Control: completes once the matching file is actually deleted
+    background.moveToForeground(sessionId);
+    const retryRow = await runWeb(
+      classifierRefusal,
+      async () => { await unlink(nestedFile); },
+      false,
+      `find . -name 'old-report-cache.tmp' -delete`,
+    );
+    expect(existsSync(nestedFile)).toBe(false);
+    expect(existsSync(unrelatedFile)).toBe(true);
+    expect(retryRow?.status).toBe('completed');
+    expect(retryRow?.leftoverPaths).toBeUndefined();
   });
 });
