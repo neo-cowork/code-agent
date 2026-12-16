@@ -935,4 +935,184 @@ describe('ModelSwitcher & ModelSettings live catalog refresh regressions', () =>
     expect(document.querySelector('[data-model-option-id="catalog-baseline-only"]')).toBeTruthy();
     expect(document.querySelector('[data-model-option-id="catalog-disabled"]')).toBeNull();
   });
+
+  it('dismisses configuration prompt when an enabled custom provider with all saved models disabled discovers a new enabled model, while keeping disabled and unconfigured guards', async () => {
+    const disabledOnlySettings = makeBaseSettings({
+      default: 'custom-loopback',
+      providers: {
+        'custom-loopback': {
+          enabled: true,
+          displayName: 'Loopback Gateway',
+          protocol: 'openai',
+          baseUrl: 'http://127.0.0.1:4999/v1',
+          apiKeyConfigured: true,
+          apiKeySource: 'saved',
+          model: 'catalog-disabled',
+          updatedAt: 1000,
+          models: {
+            'catalog-disabled': { enabled: false, label: 'catalog-disabled' },
+          },
+        },
+      },
+    });
+    const switchCalls: Array<Record<string, unknown>> = [];
+    const settingsWrites: Array<Record<string, unknown>> = [];
+    let resolveLiveDiscover!: (models: ReturnType<typeof makeModel>[]) => void;
+
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: disabledOnlySettings };
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'set') {
+        settingsWrites.push(payload as Record<string, unknown>);
+        return { success: true, data: disabledOnlySettings };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-disabled', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'switchModel') {
+        switchCalls.push(payload as Record<string, unknown>);
+        return { success: true, data: {} };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        if (p.snapshotOnly) {
+          return { success: true, data: { success: false, models: [], latencyMs: 0 } };
+        }
+        const models = await new Promise<ReturnType<typeof makeModel>[]>((resolve) => {
+          resolveLiveDiscover = resolve;
+        });
+        return {
+          success: true,
+          data: {
+            success: true,
+            models,
+            latencyMs: 5,
+            source: 'live',
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    const view = render(<ModelSwitcher currentModel="catalog-disabled" />);
+    const trigger = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.configureModel });
+    fireEvent.click(trigger);
+
+    // Before live response arrives, configuration prompt is shown
+    expect(await screen.findByText(zh.settings.model.models.switcherPanel.noModelTitle)).toBeTruthy();
+
+    // Release live response containing the disabled ID plus a newly enabled ID
+    resolveLiveDiscover([makeModel('catalog-disabled'), makeModel('catalog-new')]);
+
+    // Prompt is dismissed in the open picker; new model is selectable while disabled model remains hidden
+    await waitFor(() => {
+      expect(screen.queryByText(zh.settings.model.models.switcherPanel.noModelTitle)).toBeNull();
+      expect(document.querySelector('[data-model-option-id="catalog-new"]')).toBeTruthy();
+    });
+    expect(document.querySelector('[data-model-option-id="catalog-disabled"]')).toBeNull();
+
+    // Selecting the newly discovered row switches the session override without writing settings
+    const newOption = document.querySelector<HTMLButtonElement>('[data-model-option-id="catalog-new"]')!;
+    fireEvent.click(newOption);
+    await waitFor(() => expect(switchCalls).toHaveLength(1));
+    expect(switchCalls[0]).toEqual({
+      sessionId: 'session-live-1',
+      provider: 'custom-loopback',
+      model: 'catalog-new',
+      adaptive: false,
+    });
+    expect(settingsWrites).toHaveLength(0);
+    view.unmount();
+
+    // Guard check 1: returning ONLY the explicitly disabled ID keeps the configuration prompt
+    useLiveModelCatalogStore.setState({ entries: {} });
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: disabledOnlySettings };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-disabled', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [makeModel('catalog-disabled')],
+            latencyMs: p.snapshotOnly ? 0 : 4,
+            source: p.snapshotOnly ? 'cache' : 'live',
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    const viewDisabledOnly = render(<ModelSwitcher currentModel="catalog-disabled" />);
+    const trigger2 = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.configureModel });
+    fireEvent.click(trigger2);
+    await waitFor(() => {
+      expect(useLiveModelCatalogStore.getState().entries['custom-loopback']?.models).toHaveLength(1);
+    });
+    expect(screen.getByText(zh.settings.model.models.switcherPanel.noModelTitle)).toBeTruthy();
+    expect(document.querySelector('[data-model-option-id="catalog-disabled"]')).toBeNull();
+    viewDisabledOnly.unmount();
+
+    // Guard check 2: unconfigured provider (no API key) stays blocked on configuration prompt
+    useLiveModelCatalogStore.setState({ entries: {} });
+    const unconfiguredSettings = makeBaseSettings({
+      default: 'custom-loopback',
+      providers: {
+        'custom-loopback': {
+          enabled: true,
+          displayName: 'Loopback Gateway',
+          protocol: 'openai',
+          baseUrl: 'http://127.0.0.1:4999/v1',
+          apiKeyConfigured: false,
+          model: 'catalog-disabled',
+          updatedAt: 1000,
+          models: {
+            'catalog-disabled': { enabled: false, label: 'catalog-disabled' },
+          },
+        },
+      },
+    });
+    let discoverCount = 0;
+    installDomainBridge(async (domain, action) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: unconfiguredSettings };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-disabled', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        discoverCount += 1;
+        return { success: true, data: { success: true, models: [makeModel('catalog-new')], latencyMs: 1, source: 'live' } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    render(<ModelSwitcher currentModel="catalog-disabled" />);
+    const trigger3 = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.configureModel });
+    fireEvent.click(trigger3);
+    expect(await screen.findByText(zh.settings.model.models.switcherPanel.noModelTitle)).toBeTruthy();
+    expect(discoverCount).toBe(0);
+    expect(document.querySelector('[data-model-option-id="catalog-new"]')).toBeNull();
+  });
 });

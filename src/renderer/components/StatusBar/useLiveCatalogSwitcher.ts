@@ -25,7 +25,6 @@ export function useLiveCatalogSwitcher(args: {
   displayProvider: ModelProvider;
   displayModel: string;
   engineKind: AgentEngineKind;
-  showModelSettingsPrompt: boolean;
   overrideAdaptive: boolean;
 }): {
   liveModelsByProvider: Partial<Record<string, LiveCatalogModelOverlay>>;
@@ -39,7 +38,6 @@ export function useLiveCatalogSwitcher(args: {
     displayProvider,
     displayModel,
     engineKind,
-    showModelSettingsPrompt,
     overrideAdaptive,
   } = args;
 
@@ -77,7 +75,6 @@ export function useLiveCatalogSwitcher(args: {
   const retiredCurrentModel = useMemo<RetiredCurrentModelInfo | null>(() => {
     if (
       engineKind !== 'native'
-      || showModelSettingsPrompt
       || overrideAdaptive
       || !modelSettings
       || !displayProvider
@@ -103,7 +100,6 @@ export function useLiveCatalogSwitcher(args: {
     entries,
     modelSettings,
     overrideAdaptive,
-    showModelSettingsPrompt,
   ]);
 
   return { liveModelsByProvider, retiredCurrentModel };

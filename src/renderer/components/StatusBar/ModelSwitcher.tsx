@@ -214,18 +214,9 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     ].filter(Boolean))) as ModelProvider[],
     [defaultProvider, overrideProvider],
   );
-  const nativeHasConfiguredModels = useMemo(
-    () => hasConfiguredRuntimeModels(modelSettings),
-    [modelSettings],
-  );
-  const showModelSettingsPrompt = shouldShowModelSettingsPrompt(
-    engine.kind,
-    modelSettings,
-    nativeHasConfiguredModels,
-  );
   const displayModel = overrideModel || hostModel?.model || currentModel;
   const displayProvider = overrideProvider || hostModel?.provider || defaultProvider;
-  const { liveModelsByProvider, retiredCurrentModel } = useLiveCatalogSwitcher({
+  const { liveModelsByProvider, retiredCurrentModel: rawRetiredCurrentModel } = useLiveCatalogSwitcher({
     open,
     settingsLoaded,
     modelSettings,
@@ -233,9 +224,18 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     displayProvider,
     displayModel,
     engineKind: engine.kind,
-    showModelSettingsPrompt,
     overrideAdaptive,
   });
+  const nativeHasConfiguredModels = useMemo(
+    () => hasConfiguredRuntimeModels(modelSettings, { liveModelsByProvider }),
+    [liveModelsByProvider, modelSettings],
+  );
+  const showModelSettingsPrompt = shouldShowModelSettingsPrompt(
+    engine.kind,
+    modelSettings,
+    nativeHasConfiguredModels,
+  );
+  const retiredCurrentModel = showModelSettingsPrompt ? null : rawRetiredCurrentModel;
   const modelOptions = useMemo(
     () => buildRuntimeModelOptions(modelSettings, QUICK_SWITCH_PROVIDERS, {
       includeDisabledProviders: modelProviderInclusions,

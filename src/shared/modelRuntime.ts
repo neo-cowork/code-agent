@@ -911,9 +911,11 @@ export function buildRuntimeModelOptions(
   );
 }
 
-export function hasConfiguredRuntimeModels(settings?: AppSettings | null): boolean {
+export function hasConfiguredRuntimeModels(
+  settings?: AppSettings | null, options?: { liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>> },
+): boolean {
   if (!settings) return false;
-  return buildRuntimeModelOptions(settings).length > 0;
+  return buildRuntimeModelOptions(settings, DEFAULT_SWITCHER_PROVIDERS, options).length > 0;
 }
 
 export function hasConfiguredRuntimeProvider(
