@@ -18,6 +18,6 @@ describe('createShellPermissionGuide', () => {
 
   it('a shell that cannot close the panel never breaks the grant', async () => {
     const post = vi.fn(async () => { throw new Error('bridge_unreachable'); });
-    await expect(createShellPermissionGuide({ post } as never).hide()).resolves.toBeUndefined();
+    await expect(createShellPermissionGuide({ post } as never).hide('accessibility')).resolves.toBeUndefined();
   });
 });

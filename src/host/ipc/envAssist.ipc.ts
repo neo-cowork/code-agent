@@ -162,6 +162,8 @@ function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane:
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
 
+/** Each helper permission has its own Settings pane. */
+const helperPane = (target?: string) => target === 'helperScreen' ? 'screenCapture' as const : 'accessibility' as const;
 const isHelperNotice = (notice: EnvAssistNotice): boolean => notice.target?.id.startsWith('helper') === true;
 
 /** Settings with the drag panel when the shell offers it, plain Settings otherwise. */
@@ -173,7 +175,7 @@ async function openPane(deps: EnvAssistDependencies, notice: EnvAssistNotice, pa
 /** Every probe that reads granted closes the card, whether the grant came from the button or from System Settings. */
 async function settle<T extends EnvAssistActResult>(deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T): Promise<T> {
   if (result.outcome?.status !== 'granted') return result;
-  if (isHelperNotice(notice)) void deps.guide?.hide();
+  if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
   // The grant itself already happened; a failed write-back must not turn the click into an error.
   try { await (deps.resolve ?? resolveEnvAssistNotice)(notice); } catch (error) {
     logger.warn('Env-assist notice resolve failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
@@ -532,13 +534,13 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
   // Computer-control helper permissions resume on the helper's own passive state (never prompts, never connects).
   if (isHelperEnvBlocker(block)) {
-    const pane = block.target === 'helperScreen' ? 'screenCapture' : 'accessibility';
+    const pane = helperPane(block.target);
     const probe = cuaHelperProbe(readCuaHelperPermissionState, pane);
     const client = resolveShellBridgeClientFromEnv();
     return async () => {
       const { status } = await probe();
       // The run continues without the card being touched again, so the drag panel is closed here too.
-      if (status === 'granted' && client) void createShellPermissionGuide(client).hide();
+      if (status === 'granted' && client) void createShellPermissionGuide(client).hide(pane);
       return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
     };
   }

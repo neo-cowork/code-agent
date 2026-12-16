@@ -135,7 +135,7 @@ mod imp {
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
     use tauri::AppHandle;
@@ -162,6 +162,7 @@ mod imp {
     static DRAGGING: AtomicBool = AtomicBool::new(false);
     /// 宿主确认助手已授权的那一代浮条。
     static FINISHED: AtomicU64 = AtomicU64::new(0);
+    static SHOWN_PANE: AtomicU8 = AtomicU8::new(u8::MAX);
 
     struct Guide {
         generation: u64,
@@ -192,11 +193,10 @@ mod imp {
             None => std::env::current_exe().ok().and_then(|exe| enclosing_app_bundle(&exe)),
         };
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        SHOWN_PANE.store(pane as u8, Ordering::SeqCst);
+        // 旧浮条从这里起没人跟随了，先收掉；后面任何一步提前返回都不会留它在屏幕上。
+        close_panel();
         open_settings(pane)?;
-        if own_app && own_app_granted(pane) {
-            close_panel();
-            return Ok(());
-        }
         let Some(bundle) = bundle else {
             eprintln!("[permission_guide] not running from an .app bundle, drag panel skipped");
             return Ok(());
@@ -208,8 +208,11 @@ mod imp {
         Ok(())
     }
 
-    /// 宿主查到助手已授权：显示绿勾后收起。没有浮条时什么也不做。
-    pub fn finish() {
+    /// 宿主查到助手的这一项已授权：显示绿勾后收起。当前浮条指的是另一项权限时不动它。
+    pub fn finish(pane: Pane) {
+        if SHOWN_PANE.load(Ordering::SeqCst) != pane as u8 {
+            return;
+        }
         FINISHED.store(GENERATION.load(Ordering::SeqCst), Ordering::SeqCst);
     }
 
@@ -243,6 +246,10 @@ mod imp {
     }
 
     fn follow(generation: u64, pane: Pane, own_app: bool, bundle: &Path) {
+        // 已经授权过就只开设置页。放在这个线程里查：录屏要起一个探针进程，不能卡住点按钮的那次调用。
+        if own_app && own_app_granted(pane) {
+            return;
+        }
         let started = Instant::now();
         let mut settings_seen = false;
         let mut last_check = Instant::now();

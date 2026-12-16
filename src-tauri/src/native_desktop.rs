@@ -645,7 +645,7 @@ fn probe_accessibility_permission() -> NativePermissionStatus {
 
 #[cfg(target_os = "macos")]
 fn probe_screen_capture_permission() -> NativePermissionStatus {
-    // Call CGPreflightScreenCaptureAccess() directly via FFI — checks THIS process's TCC record
+    // Own preflight first, then a fresh process: this one keeps reading a stale "denied" after a mid-run grant.
     let bundle_id = current_bundle_id();
     let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
     if granted {
@@ -1534,7 +1534,7 @@ fn capture_screenshot_to_path(output_path: &PathBuf, silent: bool) -> Result<Scr
 
     #[cfg(target_os = "macos")]
     {
-        // Check permission via FFI — runs in THIS process so TCC checks the correct app bundle.
+        // Checks this app bundle's own grant (see check_screen_capture for why a second process may answer).
         let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
         if !granted {
             // First time this session: trigger the system permission dialog via CGRequestScreenCaptureAccess().

@@ -37,8 +37,8 @@ mod imp {
         fn show_guide(&self, pane: crate::permission_guide::Pane, app_path: Option<&str>) -> Result<(), String> {
             crate::permission_guide::show(pane, app_path)
         }
-        fn hide_guide(&self) {
-            crate::permission_guide::finish();
+        fn hide_guide(&self, pane: crate::permission_guide::Pane) {
+            crate::permission_guide::finish(pane);
         }
         // EventKit calendar routes live in env_assist_bridge_calendar.rs; defaults are the real native calls.
         fn passive_calendar(&self) -> Result<i64, String> {
@@ -128,6 +128,12 @@ mod imp {
         pane: String,
         #[serde(rename = "appPath")]
         app_path: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct GuideHideRequest {
+        pane: String,
     }
 
     pub(super) fn make_bridge_token() -> Result<String, String> {
@@ -559,10 +565,14 @@ mod imp {
                         .map(|()| serde_json::json!({ "opened": true }))
                         .map_err(native_err)
                 }),
-            "/v1/guide/hide" => parse_empty_or_empty_object(&body).map_err(|_| bad_body()).map(|()| {
-                handlers.hide_guide();
-                serde_json::json!({ "hidden": true })
-            }),
+            "/v1/guide/hide" => serde_json::from_slice::<GuideHideRequest>(&body)
+                .ok()
+                .and_then(|request| crate::permission_guide::Pane::parse(&request.pane))
+                .ok_or_else(bad_body)
+                .map(|pane| {
+                    handlers.hide_guide(pane);
+                    serde_json::json!({ "hidden": true })
+                }),
             "/v1/passive/calendar" | "/v1/grant/calendar" | "/v1/read/calendar-events" | "/v1/read/calendars"
             | "/v1/read/calendar-items" | "/v1/read/calendar-event" | "/v1/write/calendar-event" => {
                 super::calendar::route(path, &body, handlers)
@@ -724,8 +734,8 @@ mod imp {
                 self.guide_calls.lock().unwrap().push(format!("{pane:?}:{}", app_path.unwrap_or("own")));
                 Ok(())
             }
-            fn hide_guide(&self) {
-                self.guide_calls.lock().unwrap().push("hide".into());
+            fn hide_guide(&self, pane: crate::permission_guide::Pane) {
+                self.guide_calls.lock().unwrap().push(format!("hide {pane:?}"));
             }
         }
 
@@ -785,10 +795,11 @@ mod imp {
             for bad in ["{}", r#"{"pane":"filesAndFolders"}"#, r#"{"pane":"screenCapture","extra":1}"#] {
                 assert_eq!(post("/v1/guide/show", bad), 400, "{bad}");
             }
-            assert_eq!(post("/v1/guide/hide", "{}"), 200);
+            assert_eq!(post("/v1/guide/hide", "{}"), 400);
+            assert_eq!(post("/v1/guide/hide", r#"{"pane":"accessibility"}"#), 200);
             assert_eq!(
                 *fake.guide_calls.lock().unwrap(),
-                ["ScreenCapture:own", "Accessibility:/A/Helper.app", "hide"]
+                ["ScreenCapture:own", "Accessibility:/A/Helper.app", "hide Accessibility"]
             );
             assert_eq!(fake.grant_calls.load(Ordering::SeqCst), 0);
         }

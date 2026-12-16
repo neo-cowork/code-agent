@@ -174,7 +174,7 @@ describe('② act on a cua notice uses the helper bridge only', () => {
 
     mocks.structured = { accessibility: true, screen_recording: true };
     await handler!({} as never, { action: 'recheck', payload: { noticeId: notice.id } });
-    expect(post).toHaveBeenLastCalledWith('/v1/guide/hide');
+    expect(post).toHaveBeenLastCalledWith('/v1/guide/hide', { pane: 'screenCapture' });
   });
   it.each([
     ['the helper bundle is missing', async (): Promise<string | null> => null, async (): Promise<unknown> => ({ opened: true }), 0],

@@ -14,8 +14,8 @@ const GUIDE_PANES = new Set(['accessibility', 'screenCapture']);
 export interface PermissionGuide {
   /** True when the shell opened the pane; false means the caller opens plain Settings. */
   show(pane: string, identity: 'neo' | 'helper'): Promise<boolean>;
-  /** Only the host can read the helper's grant, so it closes the panel; the shell closes Neo's own by itself. */
-  hide(): Promise<void>;
+  /** Only the host can read the helper's grant, so it closes that pane's panel; the shell closes Neo's own by itself. */
+  hide(pane: string): Promise<void>;
 }
 
 export function createShellPermissionGuide(
@@ -39,9 +39,9 @@ export function createShellPermissionGuide(
         return false;
       }
     },
-    async hide() {
-      try { await client.post('/v1/guide/hide'); } catch (error) {
-        logger.warn('permission_guide:hide_failed', { error: error instanceof Error ? error.message : String(error) });
+    async hide(pane) {
+      try { await client.post('/v1/guide/hide', { pane }); } catch (error) {
+        logger.warn('permission_guide:hide_failed', { pane, error: error instanceof Error ? error.message : String(error) });
       }
     },
   };
