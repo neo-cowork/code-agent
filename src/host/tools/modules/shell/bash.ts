@@ -41,6 +41,7 @@ import { extractBashFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { findChangedOfficeFiles, snapshotOfficeFiles } from './newOfficeFiles';
+import { guardFolder, type LostFileGuard } from '../../../services/checkpoint/lostFileService';
 import { createEvalSafeShellEnv } from './evalSafeShellEnv';
 import { parkMissingRuntime } from '../../../agent/runtime/runtimeMissingTurn';
 import { truncateMiddleErrorAware } from '../../../utils/truncate';
@@ -397,6 +398,15 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       sandboxCleanup = undefined;
       cleanup?.();
     };
+    // 没逐条问过用户的命令：运行前给文件夹留底，结束后对比，误删误改可以在对话里恢复
+    let lostFiles: LostFileGuard | undefined;
+    const guardLostFiles = async () => {
+      if (ctx.requiresOsSandbox === true) lostFiles = await guardFolder(canonicalWorkspace ?? workingDirectory, ctx.sessionId);
+    };
+    const settleCommand = () => {
+      cleanupSandbox();
+      void lostFiles?.finish();
+    };
     const applySandbox = (
       cmd: string,
       allowNetwork: boolean,
@@ -523,6 +533,8 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
+      await guardLostFiles();
+      lostFiles?.markBackground();
       let result: ReturnType<typeof createPtySession>;
       try {
         result = createPtySession({
@@ -540,10 +552,10 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           // process.env UNDER the passed env) — so never inherit.
           inheritProcessEnv: false,
           sandboxed: sandboxDecision.sandboxed, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
-          ...(sandboxCleanup ? { onExit: cleanupSandbox } : {}),
+          ...(sandboxCleanup ? { onExit: settleCommand } : {}),
         });
       } catch (error) {
-        cleanupSandbox();
+        settleCommand();
         return {
           ok: false,
           error: `Failed to create PTY session: ${error instanceof Error ? error.message : String(error)}`,
@@ -552,7 +564,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       }
 
       if (!result.success) {
-        cleanupSandbox();
+        settleCommand();
         return {
           ok: false,
           error: result.error || 'Failed to create PTY session',
@@ -675,6 +687,8 @@ Use process_kill to terminate the session.`;
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
+      await guardLostFiles();
+      lostFiles?.markBackground();
       let result: ReturnType<typeof startBackgroundTask>;
       try {
         result = startBackgroundTask(sandboxed.command, workingDirectory, shortTier ? timeout : (typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : BASH.BACKGROUND_MAX_RUNTIME), {
@@ -682,10 +696,10 @@ Use process_kill to terminate the session.`;
           toolCallId: ctx.currentToolCallId, ownerAgentId: ctx.agentId, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
           env: childEnv.env,
           sandboxed: sandboxDecision.sandboxed,
-          ...(sandboxCleanup ? { onExit: cleanupSandbox } : {}),
+          ...(sandboxCleanup ? { onExit: settleCommand } : {}),
         });
       } catch (error) {
-        cleanupSandbox();
+        settleCommand();
         return {
           ok: false,
           error: `Failed to start background task: ${error instanceof Error ? error.message : String(error)}`,
@@ -693,7 +707,7 @@ Use process_kill to terminate the session.`;
         };
       }
       if (!result.success) {
-        cleanupSandbox();
+        settleCommand();
         const message = result.error || 'Failed to start background task';
         const diagnostics = diagnoseBashFailure({
           command: normalizedCommand,
@@ -846,7 +860,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
             sessionId: ctx.sessionId,
             toolCallId: ctx.currentToolCallId, ownerAgentId: ctx.agentId, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
             sandboxed: sandboxDecision.sandboxed,
-            onExit: cleanupSandbox,
+            onExit: settleCommand,
             stdout,
             stderr,
             startedAt,
@@ -950,11 +964,13 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       const descriptionPromise = generateBashDescription(normalizedCommand).catch(() => null);
 
       const officeBefore = await snapshotOfficeFiles(workingDirectory).catch(() => null);
+      await guardLostFiles();
       const commandStartedAt = Date.now();
       const foregroundResult = await runForegroundAttempt();
 
       if (foregroundResult.handover) {
         handedOver = true;
+        lostFiles?.markBackground();
         const handover = foregroundResult.handover;
         const preview = handover.preview || '(no output yet)';
         return {
@@ -1105,7 +1121,10 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       };
     } finally {
       // PTY/后台路径把 cleanup 交给执行器的退出回调；这里只收前台路径。
-      if (!handedOver) cleanupSandbox();
+      if (!handedOver) {
+        cleanupSandbox();
+        await lostFiles?.finish();
+      }
     }
   }
 }

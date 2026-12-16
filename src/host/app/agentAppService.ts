@@ -15,6 +15,8 @@ import type {
   SessionMarkdownExport,
   SessionLogExport,
   PromptRewindResult,
+  LostFileRecord,
+  RestoreLostFilesResult,
   RestoreWorkspaceFilesAtCheckpointRequest,
   RestoreWorkspaceFilesAtCheckpointResult,
   SessionListQueryOptions,
@@ -1325,6 +1327,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
 
   async rewindConversation(params: RewindConversationRequest): Promise<RewindConversationResult> {
     return this.sessionHistory.rewindConversation(params);
+  }
+
+  async listLostFiles(sessionId: string): Promise<LostFileRecord[]> {
+    return this.sessionHistory.listLostFiles(sessionId);
+  }
+
+  async restoreLostFiles(params: { sessionId: string; recordId: string }): Promise<RestoreLostFilesResult> {
+    return this.sessionHistory.restoreLostFiles(params);
   }
 
   async restoreWorkspaceFilesAtCheckpoint(
