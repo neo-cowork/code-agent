@@ -14,6 +14,7 @@ export interface LiveDiscoverModelsResult {
   source?: 'live' | 'cache' | 'builtin';
   stale?: boolean;
   pendingRecheck?: boolean;
+  confirmedRemovedIds?: string[];
 }
 
 export interface LiveCatalogProviderEntry {
@@ -24,6 +25,7 @@ export interface LiveCatalogProviderEntry {
   pendingRecheck: boolean;
   confirmed: boolean;
   seenModelIds: string[];
+  confirmedRemovedIds: string[];
   refreshing: boolean;
   loading: boolean;
   lastAppliedSeq: number;
@@ -54,6 +56,7 @@ function createEmptyEntry(connectionKey: string, initialSeq: number): LiveCatalo
     pendingRecheck: false,
     confirmed: false,
     seenModelIds: [],
+    confirmedRemovedIds: [],
     refreshing: false,
     loading: false,
     lastAppliedSeq: initialSeq,
@@ -169,6 +172,9 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
                   pendingRecheck,
                   confirmed: !stale && !pendingRecheck,
                   seenModelIds: mergeSeenModelIds(latest.seenModelIds, snapshot.models),
+                  confirmedRemovedIds: !stale && !pendingRecheck && Array.isArray(snapshot.confirmedRemovedIds)
+                    ? snapshot.confirmedRemovedIds
+                    : latest.confirmedRemovedIds,
                 },
               },
             };
@@ -204,6 +210,9 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
                   pendingRecheck,
                   confirmed: !stale && !pendingRecheck,
                   seenModelIds: mergeSeenModelIds(latest.seenModelIds, result.models),
+                  confirmedRemovedIds: !stale && !pendingRecheck
+                    ? (Array.isArray(result.confirmedRemovedIds) ? result.confirmedRemovedIds : [])
+                    : latest.confirmedRemovedIds,
                   loading: false,
                   lastAppliedSeq: requestSeq,
                   hasNonSnapshotResult: true,
@@ -306,6 +315,9 @@ export const useLiveModelCatalogStore = create<LiveModelCatalogStoreState>((set,
               pendingRecheck,
               confirmed: !stale && !pendingRecheck,
               seenModelIds: mergeSeenModelIds(latest.seenModelIds, result.models),
+              confirmedRemovedIds: !stale && !pendingRecheck
+                ? (Array.isArray(result.confirmedRemovedIds) ? result.confirmedRemovedIds : [])
+                : latest.confirmedRemovedIds,
               refreshing: false,
               loading: false,
               lastAppliedSeq: requestSeq,

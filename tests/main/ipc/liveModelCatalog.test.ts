@@ -772,18 +772,25 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS);
     const firstShort = await handleDiscoverModels(payload);
     expect(firstShort.pendingRecheck).toBe(true);
+    expect(firstShort.confirmedRemovedIds).toBeUndefined();
     expect(firstShort.models.map((m) => m.id)).toEqual(['mimo-keep', 'mimo-retiring']);
 
     const cachedDuringRecheck = await handleDiscoverModels(payload);
     expect(cachedDuringRecheck.source).toBe('cache');
     expect(cachedDuringRecheck.pendingRecheck).toBe(true);
+    expect(cachedDuringRecheck.confirmedRemovedIds).toBeUndefined();
 
     const snapshotDuringRecheck = await handleDiscoverModels({ ...payload, snapshotOnly: true });
     expect(snapshotDuringRecheck.pendingRecheck).toBe(true);
+    expect(snapshotDuringRecheck.confirmedRemovedIds).toBeUndefined();
 
     vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS);
     const confirmedShort = await handleDiscoverModels(payload);
     expect(confirmedShort.pendingRecheck).toBeUndefined();
+    expect(confirmedShort.confirmedRemovedIds).toEqual(['mimo-retiring']);
     expect(confirmedShort.models.map((m) => m.id)).toEqual(['mimo-keep']);
+
+    const cachedConfirmed = await handleDiscoverModels(payload);
+    expect(cachedConfirmed.confirmedRemovedIds).toEqual(['mimo-retiring']);
   });
 });

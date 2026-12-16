@@ -54,6 +54,7 @@ interface LiveCatalogCacheEntry {
   holdUntil: number;
   recheckAt: number;
   lastError?: TestConnectionResult['error'];
+  confirmedRemovedIds?: string[];
 }
 
 interface LiveCatalogDiskStore {
@@ -436,6 +437,13 @@ async function fetchAndUpdateLiveCatalog(
       : afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS)
     : 0;
 
+  const finalIds = new Set(finalModels.map((model) => model.id));
+  const priorRemoved = (latestEntry?.confirmedRemovedIds ?? []).filter((id) => !finalIds.has(id));
+  const newlyConfirmedRemoved = !shouldHoldUnion && isShorterListing && existingModels !== undefined
+    ? existingModels.filter((model) => !finalIds.has(model.id)).map((model) => model.id)
+    : [];
+  const confirmedRemovedIds = Array.from(new Set([...priorRemoved, ...newlyConfirmedRemoved]));
+
   latestStore.entries[cacheKey] = {
     stamp,
     models: finalModels,
@@ -443,6 +451,7 @@ async function fetchAndUpdateLiveCatalog(
     failureCount: 0,
     holdUntil: 0,
     recheckAt: nextRecheckAt,
+    ...(confirmedRemovedIds.length > 0 ? { confirmedRemovedIds } : {}),
   };
   writeDiskStore(latestStore);
   latestSuccessSeq.set(flightKey, requestSeq);
@@ -453,6 +462,7 @@ async function fetchAndUpdateLiveCatalog(
     latencyMs: liveResult.latencyMs,
     source: 'live',
     ...(nextRecheckAt > 0 ? { pendingRecheck: true } : {}),
+    ...(nextRecheckAt === 0 && confirmedRemovedIds.length > 0 ? { confirmedRemovedIds } : {}),
   };
 }
 
@@ -470,6 +480,7 @@ function readSnapshotOnlyResult(
   }
   const isExpired = now - entry.fetchedAt >= LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS;
   const isHeld = entry.holdUntil > now;
+  const isConfirmed = !isExpired && !isHeld && entry.recheckAt === 0;
   return {
     success: true,
     models: entry.models,
@@ -477,6 +488,7 @@ function readSnapshotOnlyResult(
     source: 'cache',
     ...(isExpired || isHeld ? { stale: true } : {}),
     ...(entry.recheckAt > 0 ? { pendingRecheck: true } : {}),
+    ...(isConfirmed && entry.confirmedRemovedIds?.length ? { confirmedRemovedIds: entry.confirmedRemovedIds } : {}),
     ...(isHeld && entry.lastError ? { error: entry.lastError } : {}),
   };
 }
@@ -582,6 +594,7 @@ export async function discoverLiveModelCatalog(
         models: entry.models,
         latencyMs: 0,
         source: 'cache',
+        ...(entry.confirmedRemovedIds?.length ? { confirmedRemovedIds: entry.confirmedRemovedIds } : {}),
       };
     }
   }

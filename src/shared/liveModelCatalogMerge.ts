@@ -44,6 +44,7 @@ export interface LiveCatalogConfirmedSnapshot {
   models: readonly LiveCatalogModelSnapshot[] | null;
   confirmed: boolean;
   seenModelIds: readonly string[];
+  confirmedRemovedIds?: readonly string[];
 }
 
 export function buildSavedProviderConnectionKey(
@@ -143,12 +144,9 @@ export function getProviderRuntimeModelsWithLiveCatalog(
 
 export function isCurrentModelConfirmedRetired(args: {
   displayModel: string;
-  providerConfig?: Partial<ModelProviderSettings> | null;
   snapshot?: LiveCatalogConfirmedSnapshot | null;
-  baselineModelIds?: ReadonlySet<string>;
-  hasExplicitSelection?: boolean;
 }): boolean {
-  const { displayModel, providerConfig, snapshot, baselineModelIds, hasExplicitSelection } = args;
+  const { displayModel, snapshot } = args;
   if (!displayModel || !snapshot || !snapshot.confirmed || snapshot.models === null) {
     return false;
   }
@@ -157,8 +155,6 @@ export function isCurrentModelConfirmedRetired(args: {
   }
   return (
     snapshot.seenModelIds.includes(displayModel)
-    || Boolean(baselineModelIds?.has(displayModel))
-    || providerConfig?.model === displayModel
-    || Boolean(hasExplicitSelection)
+    || Boolean(snapshot.confirmedRemovedIds?.includes(displayModel))
   );
 }

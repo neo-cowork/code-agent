@@ -628,4 +628,46 @@ describe('ModelSwitcher & ModelSettings live catalog refresh regressions', () =>
     });
     expect(dirtyReports.every((flag) => flag === false)).toBe(true);
   });
+
+  it('does not show a false retirement notice for an active model that was never previously listed in the host live snapshot', async () => {
+    const settings = makeBaseSettings();
+    installDomainBridge(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return { success: true, data: settings };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getModelOverride') return { success: true, data: null };
+      if (domain === IPC_DOMAINS.SESSION && action === 'getEffectiveModel') {
+        return { success: true, data: { provider: 'custom-loopback', model: 'catalog-current', adaptive: false } };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'discover_models') {
+        const p = payload as Record<string, unknown>;
+        if (p.snapshotOnly) {
+          return { success: true, data: { success: false, models: [], latencyMs: 0, source: 'cache' } };
+        }
+        return {
+          success: true,
+          data: {
+            success: true,
+            models: [makeModel('catalog-spare')],
+            latencyMs: 5,
+            source: 'live',
+          },
+        };
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'getHealthStatus') return { success: true, data: {} };
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'get_search_capabilities') {
+        return { success: true, data: { modelsByProvider: {}, externalSearchAvailable: false } };
+      }
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listSources') return { success: true, data: [] };
+      if (domain === IPC_DOMAINS.AGENT_ENGINE && action === 'listModels') return { success: true, data: { catalog: null } };
+      return { success: true, data: {} };
+    });
+
+    render(<ModelSwitcher currentModel="catalog-current" />);
+    const trigger = await screen.findByRole('button', { name: zh.settings.model.models.switcherPanel.triggerAria });
+    fireEvent.click(trigger);
+
+    await waitFor(() => expect(document.querySelector('[data-model-option-id="catalog-spare"]')).toBeTruthy());
+    expect(screen.queryByTestId('model-retired-banner')).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.queryByTestId('model-retired-notice')).toBeNull();
+  });
 });

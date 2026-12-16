@@ -85,6 +85,8 @@ export interface DiscoverModelsResult {
   stale?: boolean;
   /** True when a shorter or empty listing is still inside the host recheck window. */
   pendingRecheck?: boolean;
+  /** Model IDs previously cached for this connection and confirmed absent after recheck. */
+  confirmedRemovedIds?: string[];
 }
 
 export function getModelThinkingCapabilityCatalog(providerId: string): ModelThinkingCapabilityCatalog {

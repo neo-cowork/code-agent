@@ -2,10 +2,6 @@ import { useEffect, useMemo } from 'react';
 import type { AppSettings, ModelProvider } from '@shared/contract';
 import type { AgentEngineKind } from '@shared/contract/agentEngine';
 import {
-  buildProviderInfoFromSettings,
-  getProviderRuntimeModels,
-} from '@shared/modelRuntime';
-import {
   isCurrentModelConfirmedRetired,
   resolveEligibleLiveCatalogTargets,
   type LiveCatalogModelSnapshot,
@@ -31,7 +27,6 @@ export function useLiveCatalogSwitcher(args: {
   engineKind: AgentEngineKind;
   showModelSettingsPrompt: boolean;
   overrideAdaptive: boolean;
-  overrideModel: string | null;
 }): {
   liveModelsByProvider: Partial<Record<string, readonly LiveCatalogModelSnapshot[]>>;
   retiredCurrentModel: RetiredCurrentModelInfo | null;
@@ -46,7 +41,6 @@ export function useLiveCatalogSwitcher(args: {
     engineKind,
     showModelSettingsPrompt,
     overrideAdaptive,
-    overrideModel,
   } = args;
 
   const entries = useLiveModelCatalogStore((state) => state.entries);
@@ -93,17 +87,9 @@ export function useLiveCatalogSwitcher(args: {
     const entry = getMatchingLiveCatalogEntry(entries, displayProvider, target.connectionKey);
     if (!entry) return null;
 
-    const providerConfig = modelSettings.models?.providers?.[displayProvider];
-    const providerInfo = buildProviderInfoFromSettings(displayProvider, providerConfig);
-    const baselineModelIds = new Set(
-      getProviderRuntimeModels(providerInfo, providerConfig).map((model) => model.id),
-    );
     const retired = isCurrentModelConfirmedRetired({
       displayModel,
-      providerConfig,
       snapshot: entry,
-      baselineModelIds,
-      hasExplicitSelection: overrideModel === displayModel,
     });
     return retired ? { provider: displayProvider, model: displayModel } : null;
   }, [
@@ -114,7 +100,6 @@ export function useLiveCatalogSwitcher(args: {
     entries,
     modelSettings,
     overrideAdaptive,
-    overrideModel,
     showModelSettingsPrompt,
   ]);
 

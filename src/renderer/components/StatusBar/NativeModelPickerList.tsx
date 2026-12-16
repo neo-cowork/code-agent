@@ -71,7 +71,7 @@ export function RetiredModelInlineNotice({
     <div
       role="status"
       data-testid="model-retired-notice"
-      className="mr-2 inline-flex min-w-0 max-w-[340px] items-center gap-1.5 rounded border border-badge-warning/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-badge-warning"
+      className="mr-2 inline-flex min-w-0 max-w-[440px] items-center gap-1.5 rounded border border-badge-warning/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-badge-warning"
     >
       <span className="truncate">
         {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}

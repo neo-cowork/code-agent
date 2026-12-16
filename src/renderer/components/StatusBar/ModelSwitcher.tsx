@@ -235,7 +235,6 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     engineKind: engine.kind,
     showModelSettingsPrompt,
     overrideAdaptive,
-    overrideModel,
   });
   const modelOptions = useMemo(
     () => buildRuntimeModelOptions(modelSettings, QUICK_SWITCH_PROVIDERS, {
