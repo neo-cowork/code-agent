@@ -31,15 +31,15 @@ function consentValues(request: MCPOAuthConsentRequest, copy: Translations['sett
     ? lookup(copy.actions, request.configSource) ?? copy.otherAction
     : lookup(copy.sources, request.configSource) ?? copy.otherSource;
   const known = new Set<string>();
-  const unknown: string[] = [];
+  let hasUnknown = false;
   for (const token of request.scope.match(/\S+/g) ?? []) {
     const phrase = lookup(copy.scopes, token);
     if (phrase) known.add(phrase);
-    else unknown.push(token);
+    else hasUnknown = true;
   }
   const permissions = [...known];
-  if (unknown.length) {
-    permissions.push(copy.otherPermissions.replace('{list}', () => unknown.join(copy.separator)));
+  if (hasUnknown) {
+    permissions.push(copy.otherPermissions);
   }
   return { source, scope: permissions.join(copy.separator) || copy.defaultAccess };
 }
