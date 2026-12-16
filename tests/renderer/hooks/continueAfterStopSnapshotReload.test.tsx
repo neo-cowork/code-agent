@@ -3,6 +3,8 @@
 // same-tab Stop -> Continue rerun through the production renderer path: useAgent (stream effects,
 // 150 ms flush timers, snapshot reload handler), the App-level useMemoryEvents listener,
 // sessionStore.switchSession, ChatView's projectContinuedChat and TraceNodeRenderer.
+import { MessageProcessor } from '../../../src/host/agent/runtime/messageProcessor';
+import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import React from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -282,5 +284,79 @@ describe('Continue rerun after Stop: forced reloads never re-append streamed tex
     }
     // Same element: the commit swaps the saved row in without remounting the bubble.
     expect(document.querySelector('.select-text')).toBe(bubble);
+  });
+
+  function completion(prefix?: string) {
+    const saved: Message[] = [];
+    const events: Array<{ type: string; data: unknown }> = [];
+    const ctx = {
+      messages: [USER, PARKED], sessionId: SESSION_ID, stoppedListPrefix: prefix,
+      turn: { currentTurnId: TURN_ID, toolsUsedInTurn: [] }, control: {}, stats: { totalToolCallCount: 0 },
+      artifact: ArtifactState.forTest(), turnQualityState: {}, contextHealth: {}, modelConfig: SESSION.modelConfig,
+      nudgeManager: { runNudgeChecks: vi.fn(), runOutputValidation: vi.fn(), getModifiedFiles: () => new Set() },
+      onEvent: (event: typeof events[number]) => events.push(event),
+    };
+    const assembly = {
+      generateId: () => FINAL.id, stripInternalFormatMimicry: (text: string) => text,
+      addAndPersistMessage: async (message: Message) => { saved.push(structuredClone(message)); },
+      updateContextHealth: vi.fn(),
+    };
+    const processor = new MessageProcessor(ctx as never, assembly as never, {
+      emitTaskProgress: vi.fn(), emitTaskComplete: vi.fn(), tryParseTodosFromResponse: vi.fn(),
+    } as never, {} as never);
+    return { processor, saved, events };
+  }
+
+  it.each([
+    ['prose', 'The meeting is ready.'],
+    ['shorter list', '1. New item.\n2. Another item.'],
+    ['skipped ordinal', FINAL.content.replace('\n11. ', '\n12. ')],
+    ['ordinary run', FINAL.content],
+  ])('leaves the response intact for %s', async (kind, content) => {
+    const { processor, saved } = completion(kind === 'ordinary run' ? undefined : PARKED.content.split('[cancelled]')[0].trim());
+    await processor.handleTextResponse({ type: 'text', content, finishReason: 'stop' }, true, 1, false, { endSpan: vi.fn() });
+    expect(saved.map(row => row.content)).toEqual([content]);
+  });
+
+  it('persists and emits the zh10 stopped wording and exact new tail through a fresh load', async () => {
+    const prefix = PARKED.content.replace(/\s*\[cancelled\]$/, '').trim();
+    const expected = prefix + FINAL.content.slice(FINAL.content.indexOf('\n11. '));
+    expect(prefix.split('\n')).toHaveLength(10);
+    expect(prefix.split('\n')[9]).toBe('10. Buy or brew coffee, tea, and water in quantities');
+    const { processor, saved, events } = completion(prefix);
+    mountProduction();
+    await startRerun();
+    for (const [index, frame] of fixture.deltas.entries()) {
+      await advanceTo(frame.at);
+      await act(async () => { delta(index, frame.deltaSeq === 2367); });
+    }
+    await advanceTo(fixture.commitAt);
+    expect(await processor.handleTextResponse({
+      type: 'text', content: FINAL.content, contentParts: [{ type: 'text', text: FINAL.content }], finishReason: 'stop',
+    }, true, 1, false, { endSpan: vi.fn() })).toBe('break');
+    expect(saved).toHaveLength(1);
+    expect(saved[0].content).toBe(expected);
+    expect(saved[0].contentParts).toEqual([{ type: 'text', text: expected }]);
+    expect(events.filter(e => ['message', 'turn_end'].includes(e.type))).toEqual([
+      { type: 'message', data: saved[0] }, { type: 'turn_end', data: { turnId: TURN_ID } },
+    ]);
+    await act(async () => {
+      for (const event of events) {
+        emit(event.type, event.data);
+        if (event.type === 'message') emit('message_snapshot', {
+          role: 'assistant', turnId: TURN_ID, messageId: saved[0].id, content: saved[0].content, isFinal: true,
+        });
+      }
+      emit('agent_complete', null);
+    });
+    expect(displayed()).toEqual([expected]);
+    expect(expected.split('\n').map(line => parseInt(line, 10))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    m.useSessionStore.setState({ messages: [], currentSessionId: null });
+    invoke.mockImplementation(async (domain: string, action: string) =>
+      domain === IPC_DOMAINS.SESSION && action === 'load'
+        ? { success: true, data: { ...SESSION, messages: [USER, PARKED, ...saved], todos: [], streamSnapshot: null } }
+        : { success: true, data: [] });
+    await act(async () => { await m.useSessionStore.getState().switchSession(SESSION_ID, { force: true }); });
+    expect(displayed()).toEqual([expected]);
   });
 });
