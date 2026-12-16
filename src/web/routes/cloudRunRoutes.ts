@@ -1,3 +1,6 @@
+import { CloudBudgetError } from '../../host/services/cloudRun/cloudBudget';
+import { cloudBudgetReason } from '../../shared/i18n/cloudBudget';
+import { getHostUiLocale } from '../../host/config/hostUiLocale';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
 
@@ -151,6 +154,7 @@ export class CloudRunRouteRuntime {
     const ledger = this.deps.getLedger();
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
+      ledger.onBudgetResume(account => this.promoteAccount(account, 'budget'));
       ledger.setPromotionEligibility((record) =>
         record.trigger !== 'channel' || !this.deps.executeChannelRun
           ? true
@@ -409,6 +413,11 @@ export async function admitDelegatedTurn(input: {
     }
     return 'ran';
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      input.logger.warn('[CloudRun] admitDelegatedTurn denied', { code: error.block.code });
+      reportCloudAdmission(id, { kind: 'blocked', block: error.block });
+      throw error;
+    }
     reportCloudAdmission(id, { kind: 'unknown' });
     if (error instanceof CloudRunAccountRequiredError) {
       input.logger.warn('[CloudRun] Delegated delivery to cloud-marked session refused: no verified account (fail-closed)', {
@@ -449,6 +458,12 @@ export async function handleCloudRunAdmission(input: {
       throw error;
     }
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      input.res.status(error.block.code === 'CLOUD_BUDGET_REACHED' ? 429 : 503).json({
+        ...error.block, error: cloudBudgetReason(error.block, getHostUiLocale()),
+      });
+      return;
+    }
     if (error instanceof CloudRunAccountRequiredError) {
       sendAccountRequired(input.res);
       return;

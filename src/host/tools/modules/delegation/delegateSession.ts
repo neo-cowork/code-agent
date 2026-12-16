@@ -78,6 +78,15 @@ async function deliveryReceipt(runtime: ReturnType<typeof getDelegationToolRunti
   if (!cloud || input.runStatus || (replay && replay.record.state !== 'queued')) return successfulOutput(input);
 
   const report = await wait;
+  if (report?.kind === 'blocked') {
+    const payload = {
+      delegationId: input.delegationId, target: input.targetName, status: 'aborted', budgetBlock: report.block,
+      message: report.block.code === 'CLOUD_BUDGET_REACHED'
+        ? 'The cloud task did not start. The daily cloud budget was reached. Ask the user to adjust it in Settings or retry after reset. Do not retry automatically.'
+        : 'The cloud task did not start because spending cannot be checked. Ask the user to retry later. Do not retry automatically.',
+    };
+    return { ok: true, output: JSON.stringify(payload), meta: payload };
+  }
   if (report?.kind === 'direct' || report?.kind === 'started') return successfulOutput(input);
   const position = report?.kind === 'queued' ? report : replay?.position;
   return successfulOutput(input, position ?? 'waiting');

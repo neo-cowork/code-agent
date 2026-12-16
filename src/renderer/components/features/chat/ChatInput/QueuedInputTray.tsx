@@ -1,3 +1,4 @@
+import { CloudBudgetNotice } from '../CloudBudgetNotice';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import type { QueuedInput, RetractQueuedInputResult } from '@shared/contract/queuedInput';
@@ -116,7 +117,7 @@ export function QueuedInputTray({
     }
   }, [copy.editFailed, refresh]);
 
-  const marker = queueEntry && (
+  const marker = queueEntry?.budgetBlock ? <CloudBudgetNotice block={queueEntry.budgetBlock} /> : queueEntry && (
     <div role="status" className="px-3 py-2 text-xs text-text-secondary" data-testid="cloud-queue-position">
       {(queueEta ? copy.cloudQueueWithEta.replace('{time}', queueEta) : copy.cloudQueue)
         .replace('{n}', String(queueEntry.position))}

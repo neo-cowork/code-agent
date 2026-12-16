@@ -1,3 +1,4 @@
+import { cloudBudgetBlockSchema } from '@shared/ipc/schemas/cloudQueue';
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
@@ -476,6 +477,7 @@ export function usableBashDescription(
 
 /** Read only the successful, model-visible receipt; never expose bookkeeping or args. */
 export function parseDelegateSessionReceipt(result?: { success?: boolean; output?: unknown }): {
+  budgetBlock?: import('@shared/contract/cloudBudget').CloudBudgetBlock;
   target?: string; reused: boolean; queuedAhead?: number; cloudQueuePosition?: number; awaitingStart?: boolean;
 } | undefined {
   if (result?.success !== true || typeof result.output !== 'string') return undefined;
@@ -488,6 +490,7 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
     if (typeof receipt.delegationId !== 'string' || !receipt.delegationId || typeof receipt.status !== 'string') return undefined;
     return {
       target: typeof receipt.target === 'string' ? takePreview(receipt.target) || undefined : undefined,
+      budgetBlock: cloudBudgetBlockSchema.safeParse(receipt.budgetBlock).data,
       reused: receipt.reused === true,
       awaitingStart: receipt.awaitingStart === true,
       cloudQueuePosition: typeof receipt.cloudQueuePosition === 'number' && Number.isSafeInteger(receipt.cloudQueuePosition)
@@ -570,6 +573,7 @@ function buildToolStep(
     const receipt = status === 'completed' ? renderContext.delegationReceipt : undefined;
     const copy = h.delegateSession;
     const target = receipt?.target ? copy.target.replace('{target}', receipt.target) : copy.targetFallback;
+    if (receipt?.budgetBlock) return target;
     if (receipt?.reused) return receipt.target ? `${copy.reused} · ${target}` : copy.reused;
     const action = args?.action;
     const template = action === 'delegate_existing' || action === 'create_new' || action === 'correct'
