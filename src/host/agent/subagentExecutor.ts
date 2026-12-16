@@ -640,7 +640,7 @@ export class SubagentExecutor {
               effectiveSignal,
             )
         ).finally(markRequestEnd);
-        observeCloudResponse(executionRunId, context.modelConfig, response);
+        observeCloudResponse(executionRunId, context.modelConfig, response, providerMessages);
         const inferenceDuration = Date.now() - inferenceStartedAt;
         markProgress();
 

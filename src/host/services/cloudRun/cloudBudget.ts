@@ -28,8 +28,10 @@ function price(usage: TokenUsage) {
   };
   const counts = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheCreationTokens ?? 0];
   const cost = computeUsageCostUsd(pricing, usage);
+  // A stop or a missing usage block is priced from what was sent and streamed. Only an
+  // estimate with nothing to estimate from cannot stand in for a paid request.
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(cost)
-    || (usage.source === 'estimated' && (pricing.input || pricing.output))) {
+    || (usage.source === 'estimated' && !usage.inputTokens && !usage.outputTokens && (pricing.input || pricing.output))) {
     return { cost: null, fault: 'incomplete' };
   }
   return { cost, fault: null };
@@ -97,15 +99,14 @@ export class CloudBudget {
       }).immediate();
       const { lastInsertRowid } = this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault) VALUES(?,?,?,?)')
         .run(run.run_id, now, cost, fault);
-      // A cancellation can win the race with the provider. Only that same
-      // invocation may complete this observation, even across a window reset.
-      if (fault && usage.source === 'estimated') {
+      // A cancellation can win the race with the provider. Only that same invocation
+      // may replace its estimate, even across a window reset.
+      if (usage.source === 'estimated') {
         return (actual: TokenUsage) => {
-          if (actual.source !== 'provider') return;
           try {
             const final = price(actual);
             this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?
-              WHERE id=? AND run_id=? AND recorded_ms=? AND fault=?`)
+              WHERE id=? AND run_id=? AND recorded_ms=? AND fault IS ?`)
               .run(final.cost, final.fault, lastInsertRowid, run.run_id, now, fault);
           } catch {
             log.warn('[CloudRunLedger] late usage write failed', { reason: 'write_failed' });

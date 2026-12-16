@@ -282,7 +282,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     ledger.saveBudget('acct_a', 1);
     const web = (id: string) => runtime.admit({ sessionId: id, prompt: 'work', protocolVersion: 'environment-selection/1' });
     const post = (id: string | undefined, outputTokens: number) => observeCloudResponse(id,
-      { provider: 'openai', model: 'gpt-4o' }, { usage: { inputTokens: 0, outputTokens } });
+      { provider: 'openai', model: 'gpt-4o' }, { usage: { inputTokens: 0, outputTokens } }, []);
     let pending: Promise<void> | undefined;
     let bindingAtStart: unknown;
     const agent = taskManager.getOrCreateCurrentOrchestrator(sessionId);
