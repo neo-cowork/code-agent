@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LIVE_MODEL_CATALOG_TIMEOUTS } from '../../../src/shared/constants';
+import { IMAGE_PRICING_CNY } from '../../../src/shared/constants/pricing';
+import { REALTIME_VOICE_PROVIDER_PROFILES } from '../../../src/shared/constants/realtimeVoiceProviders';
+import { IMAGE_MODELS } from '../../../src/shared/constants/visualModels';
 import { handleDiscoverModels } from '../../../src/host/ipc/provider.ipc';
 
 const CACHE_FILE_NAME = 'live-model-catalog.json';
@@ -478,6 +481,46 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(cachedResult.source).toBe('cache');
     expect(cachedResult.models.map((m) => m.id)).toEqual(['hy4']);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  const openaiCalls = ['gpt-realtime-2.1', 'gpt-realtime-2.1-mini'];
+  const qwenCalls = ['qwen3.5-omni-flash-realtime', 'qwen3-omni-flash-realtime'];
+
+  it.each([
+    { provider: 'openai', excluded: openaiCalls, chat: ['gpt-5.5'] },
+    { provider: 'qwen', excluded: qwenCalls, chat: ['qwen3.8-omni-flash', 'qwen-vl-max'] },
+    { provider: 'custom-relay', excluded: [...openaiCalls, ...qwenCalls], chat: ['hy4'] },
+    {
+      provider: 'custom-registry',
+      excluded: [
+        ...Object.values(REALTIME_VOICE_PROVIDER_PROFILES).flatMap(profile => [
+          ...profile.models.map(model => model.id), profile.transcriptionModel,
+        ]),
+        ...IMAGE_MODELS.map(model => model.id),
+        ...Object.keys(IMAGE_PRICING_CNY).filter(id => id !== 'default'),
+        'qwen-image-max', 'qwen-image-edit-max', 'qwen3-tts-flash',
+        'qwen3-asr-flash-realtime', 'text-embedding-v4',
+      ],
+      chat: ['hy4'],
+    },
+  ])('filters realtime and other non-chat models for $provider on live and cached reads', async ({
+    provider, excluded, chat,
+  }) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ data: [...excluded, ...chat].map(id => ({ id })) }),
+    );
+    const payload = {
+      provider,
+      baseUrl: 'https://catalog.test/v1',
+      apiKey: 'test-catalog',
+      liveCatalog: true,
+      ...(provider.startsWith('custom-') ? { includeAllModels: true } : {}),
+    };
+    const live = await handleDiscoverModels(payload);
+    const cached = await handleDiscoverModels(payload);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect([live.source, cached.source]).toEqual(['live', 'cache']);
+    expect([live, cached].map(result => result.models.map(model => model.id))).toEqual([chat, chat]);
   });
 
   it('isolates includeAllModels cache entries and trims whitespace baseUrl consistently', async () => {

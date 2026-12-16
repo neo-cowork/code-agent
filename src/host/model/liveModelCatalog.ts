@@ -35,7 +35,7 @@ const CACHE_SCHEMA_VERSION = 1;
 const MAX_BACKOFF_EXPONENT = 10;
 
 const NON_CHAT_MODEL_ID_PATTERN =
-  /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
+  /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|realtime|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
 
 const KNOWN_NON_CHAT_MODEL_IDS = new Set<string>([
   QWEN_OMNI_REALTIME_TRANSCRIPTION_MODEL.toLowerCase(),
