@@ -1,0 +1,39 @@
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isPrivateOrLocalHost } from '../../security/ssrfGuard';
+
+// Match the whole request around a single link. A read verb anywhere in a
+// longer instruction is insufficient (e.g. "read it and submit the form").
+const EN_READ = [
+  /^(?:read|fetch|summari[sz]e|explain|translate)(?: (?:this|the))?(?: (?:web ?page|article|link|url))? ?@(?: (?:for me|in (?:english|chinese)))?$/i,
+  /^(?:what does @ say|what is @ about|@ (?:what is|what's) (?:its |the )?(?:page )?title)$/i,
+  /^(?:(?:read|fetch) @ (?:and )?)?(?:(?:tell|give|show) me|what(?: is|'s)|find|extract)(?: the| its| this page's)? (?:page |article )?(?:title|headline|author|date|summary|main points|publication date)(?: (?:of|from|on|at|for) (?:this page )?@)?$/i,
+];
+const ZH_READ = [
+  /^(?:阅读|读一下|读读|读|看看|看一下|总结一下|总结|概括|翻译)(?:这个|这篇|该)?(?:网页|页面|链接|文章)?@(?:的)?(?:内容|主要内容|要点)?$/,
+  /^(?:阅读|读一下|读|看看|看一下|总结|提取|获取|告诉我)?(?:这个|这篇|该)?(?:网页|页面|链接|文章)?@(?:的|这篇文章|这个页面)?(?:网页|页面|文章)?(?:标题|作者|摘要|要点|发布时间|主要内容|讲了什么|说了什么)(?:是什么呢?|叫什么|是多少|是啥|有哪些)?$/,
+  /^(?:总结|概括|读一下|看一下|提取|告诉我)(?:这个)?(?:网页|页面|文章)?的?(?:标题|作者|内容|摘要|要点)@$/,
+];
+
+function isPageQuestion(request: string): boolean {
+  const en = request.replace(/^(?:please )?(?:(?:can|could|would) you )?(?:use web_fetch to )?/i, '');
+  const zh = request.replace(/ /g, '').replace(/^(?:请|麻烦)?(?:帮我|你能)?(?:用web_fetch)?/, '');
+  return EN_READ.some(pattern => pattern.test(en)) || ZH_READ.some(pattern => pattern.test(zh));
+}
+
+export function foregroundPageUrl(text: string): string | undefined {
+  const links = text.match(/https?:\/\/[^\s<>"'，。！？、；（）]+/giu);
+  if (links?.length !== 1 || (text.match(/https?:\/\//gi)?.length ?? 0) !== 1) return;
+  const raw = links[0].replace(/[.,!;)]+$/, '');
+  if (raw.includes('\\') || text.includes('@') || !/^https?:\/\/[^/]/i.test(raw) || !URL.canParse(raw)) return;
+  const url = new URL(raw);
+  if (!url.hostname.includes('.') && !url.hostname.includes(':')) return;
+  if (isPrivateOrLocalHost(url.hostname) || /\.(?:internal|local|lan)\.?$/i.test(url.hostname)) return;
+  const request = text.replace(raw, '@').trim().replace(/[。！？?!.,]+$/, '')
+    .replace(/[,，:：]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return isPageQuestion(request) ? url.href : undefined;
+}
+
+export function matchesForegroundPage(prompt: string | undefined, target: unknown): boolean {
+  return !!prompt && typeof target === 'string' && URL.canParse(target)
+    && foregroundPageUrl(extractUserRequest(prompt)) === new URL(target).href;
+}
