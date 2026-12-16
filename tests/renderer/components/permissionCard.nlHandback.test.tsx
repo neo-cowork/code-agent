@@ -2,7 +2,7 @@
 // ============================================================================
 // N-PERM-NL-RULES-K2 × 精简审批卡面
 // ----------------------------------------------------------------------------
-// 普通审批卡的详情里有「本次任务 / 24 小时内都允许」这类常驻授权入口。
+// 普通审批卡是「允许 / 不允许」，handback 卡是自己的两条出路。
 // 「交回我亲手做」的卡只有两个出路（我做完了 / 让 Neo 做这一次），不能出现这些入口。
 // ============================================================================
 import React from 'react';
@@ -64,18 +64,16 @@ function commandRequest(handback: boolean): PermissionRequest {
 }
 
 describe('交回我亲手做的审批卡不出常驻授权入口', () => {
-  it('对照：同一条命令的普通卡，详情里有常驻授权入口', () => {
+  it('对照：同一条命令的普通卡是「不允许 / 允许」两个按钮', () => {
     state.request = commandRequest(false);
     render(<PermissionCard />);
-    const secondary = screen.getByTestId('permission-secondary-choices');
-    expect(secondary.querySelectorAll('button').length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['不允许', '允许']);
     expect(screen.queryByTestId('handback-note')).toBeNull();
   });
 
   it('handback 卡：只有两个出路，没有常驻授权入口', () => {
     state.request = commandRequest(true);
     const { container } = render(<PermissionCard />);
-    expect(screen.queryByTestId('permission-secondary-choices')).toBeNull();
     expect(screen.getByTestId('handback-note').textContent).toBe(NL_RULE_K2_TEXT.card.note);
     const labels = Array.from(container.querySelectorAll('button')).map((button) => button.textContent ?? '');
     expect(labels.some((label) => label.includes(NL_RULE_K2_TEXT.card.userDidIt))).toBe(true);

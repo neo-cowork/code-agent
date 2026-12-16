@@ -36,8 +36,13 @@ export class QuotaWaitSuspendError extends Error {
   readonly dueAt: number;
   readonly waitMs: number;
 
-  constructor(dueAt: number, waitMs: number) {
-    super('quota_wait_suspend');
+  constructor(
+    dueAt: number,
+    waitMs: number,
+    readonly failureCategory?: 'rate_limit' | 'quota' | 'billing' | 'transient_5xx',
+    cause?: unknown,
+  ) {
+    super('quota_wait_suspend', { cause });
     this.name = 'QuotaWaitSuspendError';
     this.dueAt = dueAt;
     this.waitMs = waitMs;

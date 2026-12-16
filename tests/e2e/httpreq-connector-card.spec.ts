@@ -70,9 +70,9 @@ async function clearSessions(request: APIRequestContext, token: string): Promise
   }
 }
 
-/** 「初始化 Neo」跳过不落盘（firstRunDialogs.ts 头注）；弹窗 title 硬编码 zh，按钮文案随语言。 */
+/** 「初始化 Neo」跳过不落盘（firstRunDialogs.ts 头注）；弹窗标题和按钮文案都随语言。 */
 async function dismissOnboarding(page: Page, skipLabel: string): Promise<void> {
-  const onboarding = page.getByRole('dialog', { name: '初始化 Neo' });
+  const onboarding = page.getByRole('dialog', { name: /初始化 Neo|Set up Neo/i });
   await onboarding.waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
   if (await onboarding.isVisible().catch(() => false)) {
     await onboarding.getByRole('button', { name: skipLabel }).click();
@@ -168,14 +168,7 @@ for (const language of ['zh', 'en'] as const) {
     // 首载 auto-resume 与新会话的 switchSession 有一次性的 reconcile 抖动（卡可能瞬时空、
     // 随即回来）——断言统一给足重试窗口，穿过抖动期。
     await expect(permissionCard).toBeVisible({ timeout: 15_000 });
-    // 卡面保留身份问句；方法路径和隐私边界在详情中披露，放行前仍可查看。
     await expect(permissionCard).toContainText(copy.question, { timeout: 15_000 });
-    await expect(permissionCard).not.toContainText('POST /open-apis/im/v1/messages');
-    const detailsToggle = permissionCard.getByRole('button', {
-      name: language === 'zh' ? '更多选项与详情' : 'More options & details', exact: true,
-    });
-    await expect(detailsToggle).toHaveAttribute('aria-expanded', 'false');
-    await detailsToggle.click();
     await expect(permissionCard).toContainText('POST /open-apis/im/v1/messages', { timeout: 15_000 });
     await expect(permissionCard).toContainText(copy.boundary, { timeout: 15_000 });
     // 展开请求内容：消息正文可见（截图存证，证据落 test-results 产物目录）。

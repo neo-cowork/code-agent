@@ -39,6 +39,8 @@ export function normalizePermissionRequest(
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,
       approvedBeforeRestart: request.details.approvedBeforeRestart,
+      alwaysAllow: request.details.alwaysAllow,
+      folderGrant: request.details.folderGrant,
       filePath: request.details.path,
       command: request.details.command,
       url: request.details.url,

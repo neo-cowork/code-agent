@@ -285,6 +285,7 @@ export const cronCenterZh = {
       extraParametersDisclosure: '高级：附加参数（可选）',
       extraParametersHint: '填写 JSON 对象，为任务传入额外参数。没有附加参数时保持空白或 {} 即可。',
       extraParametersExample: '示例：{"channel":"feishu"}',
+      trackChanges: { label: '记住上次看到哪', hint: '首次运行时记下结果，下次对比有哪些变化。' },
       extraParametersInputLabel: '附加参数（JSON）',
       unknownAgentTypeDescription: '这是已有设置，除非你主动选择其他类型，否则会保留原值。',
       agentTypes: {
@@ -398,7 +399,7 @@ export const cronCenterZh = {
     inboxTitle: '{count} 条待过目',
     inboxAllClear: '都过目完了 ✓',
     inboxOpenResult: '查看结果',
-    inboxMarkDone: '已过目',
+    inboxMarkDone: '已过目', inboxMarkRunDone: '整轮已过目',
     inboxDigestArtifacts: { one: '{count} 个产物', other: '{count} 个产物' },
     inboxDigestExpand: '展开',
     inboxDigestCollapse: '收起',
@@ -803,6 +804,7 @@ export const cronCenterEn: typeof cronCenterZh = {
       extraParametersDisclosure: 'Advanced: extra parameters (optional)',
       extraParametersHint: 'Enter a JSON object to pass extra parameters to the task. Leave it blank or use {} when none are needed.',
       extraParametersExample: 'Example: {"channel":"feishu"}',
+      trackChanges: { label: 'Remember what I saw last time', hint: 'Save the first result and compare it with the next check.' },
       extraParametersInputLabel: 'Extra parameters (JSON)',
       unknownAgentTypeDescription: 'This is an existing setting and stays unchanged unless you choose another type.',
       agentTypes: {
@@ -914,7 +916,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     inboxTitle: '{count} to review',
     inboxAllClear: 'All reviewed ✓',
     inboxOpenResult: 'View result',
-    inboxMarkDone: 'Done',
+    inboxMarkDone: 'Done', inboxMarkRunDone: 'Mark run reviewed',
     inboxDigestArtifacts: { one: '{count} artifact', other: '{count} artifacts' },
     inboxDigestExpand: 'Expand',
     inboxDigestCollapse: 'Collapse',

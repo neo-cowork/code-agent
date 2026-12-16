@@ -489,9 +489,10 @@ export class ClaudeProvider implements Provider {
       });
     }
 
+    const requestModel = config.model || 'claude-sonnet-4-6';
     const requestBody: Record<string, unknown> = {
-      model: config.model || 'claude-sonnet-4-6',
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || 'claude-sonnet-4-6'),
+      model: requestModel,
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(requestModel),
       messages: convertToClaudeMessages(otherMessages),
     };
 

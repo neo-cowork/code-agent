@@ -59,9 +59,9 @@ function getSidebarCronRunFoldingDecision({
   return {
     ...(taskId ? { taskId } : {}),
     isLatest,
-    // 展开时旧运行从原时间位置拿掉，改挂到该任务最新一行下面。
-    // 收起时当前正在看的那次旧运行仍留在原位，避免把打开的会话藏掉。
-    shouldHide: Boolean(canFold && (expanded || currentSessionId !== session.id)),
+    // 定时任务历史已迁至「自动化」，侧栏一个定时任务只占一行、只代表最近一次运行：
+    // 从「自动化」打开旧会话时也不再弹出第二行。心跳/节奏仍走本地折叠，收起时保留已打开旧运行。
+    shouldHide: Boolean(canFold && (usesCronCenterHistory(session) || expanded || currentSessionId !== session.id)),
   };
 }
 
@@ -92,7 +92,7 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
     const taskId = getSidebarCronTaskId(session);
     const aggregate = taskId ? args.aggregatesByTaskId?.[taskId] : undefined;
     // Recovery sorting can put the active run above the cap and its latest sibling below it.
-    if (aggregate && usesCronCenterHistory(session) && isRunningCron(session) && session.id !== args.currentSessionId) {
+    if (aggregate && usesCronCenterHistory(session) && isRunningCron(session)) {
       activeTaskAnchors.add(aggregate.latestSessionId);
     }
     const decision = getSidebarCronRunFoldingDecision({
@@ -106,14 +106,13 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
     if (!decision.shouldHide) flat.push(session);
   }
   const currentIndex = flat.findIndex((session) => session.id === args.currentSessionId);
-  // 当前会话是展开任务的旧运行时已不在 flat 里（缩进挂到该任务最新行下），
-  // cap 的保护点改落在那条最新行上；否则回落 rowCap 会把最新行连同
-  // 缩进旧行（含当前会话）和 xN 开关一起截掉。
+  // 当前会话是展开任务或已迁至「自动化」历史的旧运行时已不在 flat 里，
+  // cap 的保护点改落在那条最新行上；否则回落 rowCap 会把最新行截掉。
   let anchorIndex = currentIndex;
   if (anchorIndex === -1 && args.currentSessionId) {
     const currentSession = args.sessions.find((session) => session.id === args.currentSessionId);
     const currentTaskId = currentSession ? getSidebarCronTaskId(currentSession) : undefined;
-    const latestSessionId = currentTaskId && args.expandedTaskIds.has(currentTaskId)
+    const latestSessionId = currentSession && currentTaskId && (usesCronCenterHistory(currentSession) || args.expandedTaskIds.has(currentTaskId))
       ? args.aggregatesByTaskId?.[currentTaskId]?.latestSessionId
       : undefined;
     if (latestSessionId) anchorIndex = flat.findIndex((session) => session.id === latestSessionId);

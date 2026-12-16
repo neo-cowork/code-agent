@@ -4,7 +4,7 @@
 // ============================================================================
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -60,13 +60,12 @@ function render(language: 'zh' | 'en', request: ContractPermissionRequest): stri
   return renderToStaticMarkup(React.createElement(PermissionCard));
 }
 
-// 读取范围不是删除/覆盖/外发，卡面不放；点开「更多选项与详情」后必须在。
+// 读取范围必须直接在卡上。
 function renderExpanded(language: 'zh' | 'en', request: ContractPermissionRequest): string {
   cleanup();
   storeState.language = language;
   storeState.request = request;
   const { container } = mount(React.createElement(PermissionCard));
-  fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
   return container.innerHTML;
 }
 
@@ -116,10 +115,13 @@ describe('日历只读审批卡', () => {
     expect(en).not.toContain('Review the task and scope below');
   });
 
-  it('通用请求带参数预览：保留「请确认下面的…」（zh + en）', () => {
-    const zh = text(render('zh', req({ tool: 'mystery_tool', type: 'command', details: {}, argsPreview: 'q=1' })));
-    expect(zh).toContain('请确认下面的任务和操作范围');
-    const en = text(render('en', req({ tool: 'mystery_tool', type: 'command', details: {}, argsPreview: 'q=1' })));
-    expect(en).toContain('Review the task and scope below before approving.');
+  it('通用请求带参数预览：参数直接在问句里，不加套话（zh + en）', () => {
+    const request = req({ tool: 'mystery_tool', type: 'command', details: {}, argsPreview: 'q=1' });
+    const zh = text(render('zh', request));
+    expect(zh).toContain('q=1');
+    expect(zh).not.toContain('请确认下面的任务和操作范围');
+    const en = text(render('en', request));
+    expect(en).toContain('q=1');
+    expect(en).not.toContain('Review the task and scope below');
   });
 });

@@ -50,10 +50,6 @@ export async function executeProposeSlidesOps(
   const illustrate = args.illustrate === true;
   const maxImages = typeof args.maxImages === 'number' && args.maxImages > 0 ? Math.round(args.maxImages) : undefined;
 
-  const permit = await canUseTool(schema.name, args);
-  if (!permit.allow) {
-    return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
-  }
   if (ctx.abortSignal.aborted) {
     return { ok: false, error: 'aborted', code: 'ABORTED' };
   }
@@ -98,6 +94,14 @@ export async function executeProposeSlidesOps(
       }
     } else {
       imageModel = undefined; // 无可配图内容页 → 退回纯大纲，不付费
+    }
+  }
+
+  // 出过报价确认就不再问第二遍；免费大纲（含没有可配图页的）仍走普通权限。
+  if (confirmedImageCount === undefined) {
+    const permit = await canUseTool(schema.name, args);
+    if (!permit.allow) {
+      return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
     }
   }
 

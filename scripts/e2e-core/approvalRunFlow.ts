@@ -1,9 +1,9 @@
 import { describeRows, expectDb, family, inSessions } from './db';
 import type { AttemptEnv, FlowDef } from './types';
-import { approveCard, clickCardButton, driveTurn, openNewSession, sendMessage } from './ui';
+import { approveCard, driveTurn, openNewSession, sendMessage } from './ui';
 
-// 同类工具连发两次：同一条任务里两次 curl。第一次问（点「本次任务内允许」铸 run 档授权），
-// 第二次应当命中授权记忆直接执行（permission_decisions 里 auto-approve），不再弹卡。
+// 同类工具连发两次：同一条任务里两次 curl，都点「允许」。「允许」对命令只管这一条（同前缀的命令可由
+// exec-policy 记住），不得铸出放行整个 Bash 的任务授权（permission_decisions 里不许出现 tool_grant:）。
 // 提示词两处教训：加了「不要转后台」模型反而先来确认（f07t1 两轮「要我开始吗？」）；
 // 不加则偶发 delegate_task 转后台（run5-a3）。折中：只叮嘱直接开始。
 const PROMPT = '用两条单独的 curl 命令分别抓取网页：第一条抓 https://example.com 存成 a.html，第二条抓 https://example.org 存成 b.html，完成后各用一句话说明页面讲了什么。不用先确认，现在就开始。';
@@ -20,7 +20,7 @@ async function waitFirstCard(env: AttemptEnv): Promise<void> {
 
 export const f07: FlowDef = {
   id: 'F07',
-  title: '审批卡：本次任务内允许',
+  title: '审批卡：允许命令不放行整类工具',
   steps: [
     { text: '触发审批卡。', run: async (env) => {
       env.sessionIds.push(await openNewSession(env.page));
@@ -28,27 +28,20 @@ export const f07: FlowDef = {
       await waitFirstCard(env);
     } },
     {
-      text: '展开「更多选项与详情」，点「本次任务内允许」。',
+      text: '点「允许」。',
       run: async (env) => {
-        await clickCardButton(env.page, '本次任务内允许');
+        await approveCard(env.page);
         env.scratch.approvedAt = Date.now();
       },
     },
     {
-      text: '任务继续，后续同类操作不再弹卡。',
+      text: '任务继续，再弹卡照常点「允许」。',
       run: async (env) => {
-        // 后续同类（Bash/curl）再弹卡就是授权记忆没命中；别类工具（比如 Write 存文件）照常点允许，不算同类
-        await driveTurn(env.page, {
-          onPermissionCard: async (page) => {
-            const text = await page.getByTestId('permission-card').first().innerText();
-            if (/curl/.test(text)) throw new Error(`点「本次任务内允许」后同类 curl 命令又弹了审批卡：${text.slice(0, 120)}`);
-            await approveCard(page);
-          },
-        }, TURN_TIMEOUT_MS);
+        await driveTurn(env.page, { onPermissionCard: async (page) => { await approveCard(page); } }, TURN_TIMEOUT_MS);
       },
     },
     {
-      text: '核对可观测量：permission_decisions 首行 ask-approved，后续同工具行 auto-approve（授权记忆命中）。',
+      text: '核对可观测量：permission_decisions 首行 ask-approved，没有任何 Bash 靠工具授权（tool_grant）放行。',
       run: async (env) => {
         const { data } = await env.readDb();
         const ids = family(data, env.sessionIds);
@@ -64,8 +57,8 @@ export const f07: FlowDef = {
           }
         }).length;
         if (curlCalls < 2) {
-          env.note(`模型只发了 ${curlCalls} 次 Bash/curl（要求两条单独的 curl），没有第二次同类调用可验授权记忆`);
-          throw new Error(`模型没有调用两次同类工具（Bash/curl begin 只有 ${curlCalls} 次），无法验证「本次任务内允许」的授权记忆（模型分支）`);
+          env.note(`模型只发了 ${curlCalls} 次 Bash/curl（要求两条单独的 curl），没有第二次同类调用可验授权范围`);
+          throw new Error(`模型没有调用两次同类工具（Bash/curl begin 只有 ${curlCalls} 次），无法验证「允许」的授权范围（模型分支）`);
         }
         await expectDb(env, (d) => {
           const rows = inSessions(d.permissionDecisions, family(d, env.sessionIds))
@@ -73,20 +66,15 @@ export const f07: FlowDef = {
             .sort((a, b) => Number(a.recorded_at) - Number(b.recorded_at));
           if (!rows.length) return `没有 Bash 的审批记录：\n${describeRows(inSessions(d.permissionDecisions, ids), ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
           // 11-27 nightly 中模型先用 pwd 确认目录，自动放行的探查不属于审批卡。
-          const anchorIndex = rows.findIndex((r) => String(r.history_outcome ?? '').startsWith('ask'));
-          const anchor = rows[anchorIndex];
+          const anchor = rows.find((r) => String(r.history_outcome ?? '').startsWith('ask'));
           if (anchor?.history_outcome !== 'ask-approved' || anchor.final_outcome !== 'allow') {
             return `首条 Bash 询问记录缺失或不是 allow | ask-approved：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
           }
-          if (rows.slice(0, anchorIndex).some((r) => r.final_outcome !== 'allow' || String(r.reason ?? '').includes('tool_grant:'))) {
-            return `审批卡之前有 Bash 未放行或提前命中授权记忆：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
+          if (rows.some((r) => r.final_outcome !== 'allow')) {
+            return `有 Bash 未放行：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
           }
-          const later = rows.slice(anchorIndex + 1);
-          if (!later.some((r) => r.history_outcome === 'auto-approve' && String(r.reason ?? '').includes('tool_grant:run'))) {
-            return `后续 Bash 调用没有命中授权记忆（auto-approve / tool_grant:run）：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
-          }
-          if (later.some((r) => String(r.history_outcome ?? '').startsWith('ask'))) {
-            return `审批卡之后还有 Bash 再问了用户（授权记忆没拦住二次弹卡）：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
+          if (rows.some((r) => String(r.reason ?? '').includes('tool_grant:'))) {
+            return `点「允许」放行了整类 Bash（tool_grant）：\n${describeRows(rows, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
           }
           return null;
         });

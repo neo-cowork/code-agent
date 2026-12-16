@@ -20,6 +20,7 @@ export interface BoundedBackgroundToolInput {
 }
 
 interface BoundedBackgroundToolDeps {
+  initialized: boolean;
   backgroundRuns: Map<string, BackgroundTaskRun>;
   createOrchestrator: (sessionId: string, eventKey: string, title?: string) => AgentOrchestrator;
   emitEvent: (type: TaskManagerEventType, sessionId: string, data?: unknown) => void;
@@ -29,17 +30,31 @@ interface BoundedBackgroundToolDeps {
 
 const activeBoundedAborts = new Map<string, AbortController>();
 
-export function abortBoundedBackgroundTool(taskId: string): void {
+function abortBoundedBackgroundTool(taskId: string): void {
   const controller = activeBoundedAborts.get(taskId);
   if (controller && !controller.signal.aborted) {
     controller.abort();
   }
 }
 
+export async function cancelBackgroundRun(
+  backgroundRuns: Map<string, BackgroundTaskRun>,
+  taskId: string,
+  reason?: 'idle-reaped' | 'approval-withdrawn',
+): Promise<boolean> {
+  const run = backgroundRuns.get(taskId);
+  if (!run) return false;
+  abortBoundedBackgroundTool(taskId);
+  Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
+  await run.orchestrator.cancel(reason);
+  return true;
+}
+
 export async function runBoundedBackgroundTool(
   deps: BoundedBackgroundToolDeps,
   input: BoundedBackgroundToolInput,
 ): Promise<ToolExecutionResult> {
+  if (!deps.initialized) throw new Error('TaskManager not initialized. Call initialize() first.');
   const { taskId, sessionId, toolName, params, title, turnId, validateToolCall } = input;
   const precheck = validateToolCall(toolName, params);
   if (!precheck.ok) {

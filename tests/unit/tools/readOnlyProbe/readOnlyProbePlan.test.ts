@@ -51,6 +51,10 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
+// 只测沙盒直通之前的判断链：关掉「沙盒里的普通命令不问」，它由 tests/unit/permissions/folderGrant.test.ts 覆盖。
+vi.mock('../../../../src/host/permissions/folderGrant', async (original) => ({
+  ...await original<typeof import('../../../../src/host/permissions/folderGrant')>(), commandFolder: () => undefined,
+}));
 import { getToolCache } from '../../../../src/host/services/infra/toolCache';
 import { fileReadTracker } from '../../../../src/host/tools/fileReadTracker';
 import { getProtocolRegistry } from '../../../../src/host/tools/protocolRegistry';
