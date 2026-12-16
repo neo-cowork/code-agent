@@ -25,12 +25,9 @@ import type { RequestPermissionResult } from '../../../src/shared/contract/permi
 import type { ToolLedgerOrigin } from '../../../src/shared/constants/toolLedger';
 import { getExecPolicyStore, resetExecPolicyStore } from '../../../src/host/security/execPolicy';
 
-/**
- * 分类器对这条判 ask（没有 forcePermissionHandler 也会走到审批处理器），且
- * learnFromApproval 会把 ["mv", "<目标>"] 学成规则——与真机漏出来的那批同形状。
- */
-const LEARNABLE_COMMAND = 'mv note.txt note-moved.txt';
-const LEARNED_PREFIX = 'mv';
+/** 进不了沙盒的命令：一定走到审批处理器，且 learnFromApproval 会学成前缀规则。 */
+const LEARNABLE_COMMAND = 'docker build .';
+const LEARNED_PREFIX = 'docker';
 
 let tempRoot: string;
 let workspace: string;

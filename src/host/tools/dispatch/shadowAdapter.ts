@@ -146,6 +146,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // Per-call write-fence obligation. Leak-omitting this lets bash recompute and
     // skip the cage after classifier skip-confirm.
     requiresOsWriteFence: input.legacyCtx.requiresOsWriteFence,
+    requiresOsSandbox: input.legacyCtx.requiresOsSandbox,
     writeFenceWorkspaceRoot: input.legacyCtx.writeFenceWorkspaceRoot,
     deniedReadRoots: input.legacyCtx.deniedReadRoots,
     // 漏搬 = bash 扩权检查拿不到绑定实例，按未核验硬拒（不弹卡）。
@@ -268,6 +269,9 @@ export function buildCanUseToolFromLegacy(
             ? commandGrantTarget(requestedToolName, input)
             : undefined,
           grantEligible: grantable,
+          // 按文件夹、按应用的长期授权只认执行器给的；子 agent 的请求由它自己的执行器核过才转发。
+          folderGrant: requestHint?.ledgerRecordedByChild ? details.folderGrant as string | undefined : undefined,
+          ...(!requestHint && typeof details.targetApp === 'object' ? { targetApp: undefined } : {}),
         },
         reason: requestHint?.reason ?? cleanReason ?? (terminalInput === undefined
           ? `protocol tool ${requestedToolName}`

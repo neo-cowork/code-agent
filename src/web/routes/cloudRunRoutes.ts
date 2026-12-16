@@ -151,6 +151,11 @@ export class CloudRunRouteRuntime {
     const ledger = this.deps.getLedger();
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
+      ledger.setPromotionEligibility((record) =>
+        record.trigger !== 'channel' || !this.deps.executeChannelRun
+          ? true
+          : (this.deps.canPromoteChannelRun?.(record) ?? true),
+      );
       ledger.onTransition((transition) => {
         const releasedClaim = transition.toState === 'queued';
         if (!releasedClaim && !isTerminalCloudRunState(transition.toState)) return;
@@ -177,6 +182,8 @@ export class CloudRunRouteRuntime {
           for (const accountId of this.ledger().listQueuedAccountIds()) {
             this.promoteAccount(accountId, 'channel ready', { readyAccountId });
           }
+          // Even when slots stay full, newly ready channel rows change downstream ETAs.
+          this.ledger().refreshQueueProjection();
         } catch (error) {
           this.deps.logger.error('[CloudRun] Channel readiness rescan failed', error);
         }
@@ -316,13 +323,17 @@ function sendAccountRequired(res: Response): void {
   res.status(401).json({ success: false, error: { code: 'CLOUD_RUN_ACCOUNT_REQUIRED' } });
 }
 
-function queuePayload(record: CloudRunRecord, position: { queuePosition: number; ahead: number } | null) {
+function queuePayload(
+  record: CloudRunRecord,
+  position: { queuePosition: number; ahead: number; estimatedStartAt?: number } | null,
+) {
   return {
     runId: record.runId,
     sessionId: record.sessionId,
     status: record.state,
     queuePosition: position?.queuePosition ?? null,
     ahead: position?.ahead ?? null,
+    ...(position?.estimatedStartAt !== undefined ? { estimatedStartAt: position.estimatedStartAt } : {}),
   };
 }
 
@@ -467,6 +478,7 @@ export function registerCloudRunRoutes(
         state: read.record.state,
         queuePosition: read.position?.queuePosition ?? null,
         ahead: read.position?.ahead ?? null,
+        ...(read.position?.estimatedStartAt !== undefined ? { estimatedStartAt: read.position.estimatedStartAt } : {}),
       });
     } catch (error) {
       if (error instanceof CloudRunAccountRequiredError) {

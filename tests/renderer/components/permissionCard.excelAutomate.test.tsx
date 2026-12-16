@@ -5,7 +5,7 @@
 // 请求形状照 web 构建真跑里的 permission_request（N-FIX-EXCEL-READ-APPROVAL-PER-CALL-REDESIGN-FU1 att6）。
 // ============================================================================
 import React from 'react';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -115,7 +115,6 @@ function renderExpanded(language: 'zh' | 'en', request: ContractPermissionReques
   storeState.language = language;
   storeState.request = request;
   const { container } = mount(React.createElement(PermissionCard));
-  fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
   return container.textContent ?? '';
 }
 
