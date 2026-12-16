@@ -34,11 +34,19 @@ function target(call: ToolCall, result: ToolResult) {
   return { id, pid };
 }
 
+// Whole element values and labels of a structured window state; a plain-text state is one value.
+function observedValues(result: ToolResult, text: string): string[] {
+  const elements = record(result.metadata?.mcpStructuredContent).elements;
+  if (!Array.isArray(elements)) return [text.replace(/^AX(?:TextArea|TextField|StaticText)[ \t]+/, '')];
+  return elements.flatMap(element => [record(element).value, record(element).label])
+    .filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+}
+
 export interface DesktopWrite {
   id: string;
   window: ReturnType<typeof target>;
   priorState?: string;
-  observation?: { id: string; text: string };
+  observation?: { id: string; text: string; values: string[] };
 }
 
 // Results, not the assistant's proposed batch order, establish execution order.
@@ -70,7 +78,7 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
       states.set(seen.id, text);
       if (seen.id !== write?.window?.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
-      write.observation = { id: call.id, text };
+      write.observation = { id: call.id, text, values: observedValues(result, text) };
     }
   }
   return write;
