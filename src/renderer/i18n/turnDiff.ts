@@ -69,7 +69,7 @@ export const turnDiffEn: typeof turnDiffZh = {
   lostKindDeleted: 'deleted',
   lostKindChanged: 'changed',
   lostSeparator: '; ',
-  lostMore: { one: '{count} more. ', other: '{count} more. ' },
+  lostMore: { one: '{count} more file. ', other: '{count} more files. ' },
   lostHint: 'Originals are kept for 7 days',
   lostRestore: 'Restore',
   lostRestored: 'Restored',
