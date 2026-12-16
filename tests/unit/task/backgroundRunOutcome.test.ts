@@ -95,7 +95,8 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     // 一步都没做成过，自称做完也不认：命令没跑、输出是编的
     const failedOnly: Message[] = [{ ...worked[0], toolResults: [{ toolCallId: 'c', success: false, error: 'x' }] }];
     for (const messages of [noTools, failedOnly]) {
-      expect(JSON.stringify(report(`${M}{"status":"done","reason":"已拿到完整输出","otherWork":"开始整理... 整理完成！"}`, messages).data.conclusion ?? '')).toBe('""');
+      expect(JSON.stringify(report(`${M}{"status":"done","reason":"已拿到完整输出","otherWork":"开始整理... 整理完成！"}`, messages).data))
+        .not.toMatch(/"conclusion"|整理完成/);
     }
   });
 
