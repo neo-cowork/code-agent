@@ -1,3 +1,5 @@
+import { desktopReceiptPolicy } from '../agent/runtime/desktopClose';
+import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
@@ -32,7 +34,7 @@ function target(call: ToolCall, result: ToolResult) {
   return { id, pid };
 }
 
-interface DesktopWrite {
+export interface DesktopWrite {
   id: string;
   window: ReturnType<typeof target>;
   priorState?: string;
@@ -86,7 +88,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
 export function desktopConclusion(messages: readonly Message[], final?: Message) {
   const write = desktopWrite(messages);
   if (!write || final?.metadata?.workbench?.runCancellation || final?.content?.trimEnd().endsWith('[cancelled]')) return {};
-  const receipt = final?.metadata?.desktopEvidence;
-  if (receipt?.writeId === write.id && receipt.readId === write.observation?.id) return {};
+  if (final && !final.metadata?.desktopVerification &&
+    desktopReceiptPolicy.accepts(write, final.metadata?.desktopEvidence, extractTaskOutcome(final.content).text)) return {};
   return { desktopVerification: 'unverified' as const };
 }
