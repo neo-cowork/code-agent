@@ -16,6 +16,9 @@ const logger = createLogger('ConfigService');
 export const CONFIG_WATCH_DEBOUNCE_MS = 500;
 // save() 自身写盘后的静默窗口,避免本进程写入触发热重载回环
 export const CONFIG_SELF_WRITE_WINDOW_MS = 1500;
+// 启动读 config.json：读不出来时隔多久再试、最多试几次
+export const CONFIG_READ_ATTEMPTS = 3;
+export const CONFIG_READ_RETRY_MS = 200;
 export const SHARED_SEARCH_SERVICE_KEYS = ['brave', 'exa', 'firecrawl', 'openai', 'perplexity', 'tavily'] as const;
 // 接受托管 key 的内置 provider 白名单（先开 xiaomi/MiMo；控制面下发清单之外的一律拒收）
 export const SHARED_MODEL_PROVIDER_KEYS = ['xiaomi'] as const;
