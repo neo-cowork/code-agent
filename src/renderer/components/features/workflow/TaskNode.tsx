@@ -147,6 +147,7 @@ export const TaskNode = memo(({ data, selected }: TaskNodeProps) => {
         {description && (
           <p
             className={`text-xs text-gray-400 ${chatStatus ? 'break-words' : 'line-clamp-2'}`} /* ds-allow:color: TaskNode 根节点通过 TASK_STATUS_COLORS 的固定 hex backgroundColor 渲染深色画布 */
+            style={chatStatus ? { color: colors.text } : undefined}
             title={description}
           >
             {description}

@@ -73,7 +73,11 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
         {typeof task.chatStatus === 'string' ? (
           <>
             <InfoRow label={copy.status} value={task.chatStatus} />
-            <Section title={copy.request}>{task.description}</Section>
+            <Section title={copy.request}>
+              <p className="text-sm text-gray-300 whitespace-pre-wrap break-words" /* ds-allow:color: Chat request is inside the fixed bg-gray-800 Section */>
+                {task.description}
+              </p>
+            </Section>
           </>
         ) : <>
         {/* 基本信息 */}
