@@ -14,6 +14,19 @@ export function hasAppshot(message?: Message): boolean {
     message?.attachments?.some(attachment => getAttachmentId(attachment).startsWith('appshot-')));
 }
 
+// A declaration must preserve the whole observed value. Only a native role
+// label and final punctuation can be omitted, never a clause or another line.
+function matchesStatement(value: string, quote: string): boolean {
+  return value === quote || value === quote + '.' || value === quote + '。';
+}
+
+function matchesObservedEffect(text: string, quote: string): boolean {
+  const value = text.replace(/^AX(?:TextArea|TextField|StaticText)[ \t]+/, '');
+  if (!matchesStatement(value, quote)) return false;
+  // Quoting an explicitly inconclusive statement in full is still insufficient.
+  return !/无法|不能|尚未|未能|未确认|未核实|不确定|可能|似乎|[?？]|\b(?:cannot|unable|not|uncertain|unclear|unconfirmed|unverified|maybe|possibly|appears|seems|might)\b|n['’]t\b/i.test(value);
+}
+
 export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
   const write = desktopWrite(ctx.messages);
   const content = stripDesktopDeclaration(raw);
@@ -31,8 +44,8 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     const [, readId, quote] = declaration ?? [];
     if (observation && declaration && raw.indexOf('<!--neo-look') === raw.lastIndexOf('<!--neo-look')
       && readId === observation.id && quote.trim().length >= 4 && !quote.includes('-->')
-      && observation.text.includes(quote) && !write.priorState?.includes(quote)
-      && (report.text === quote || report.text === quote + '.' || report.text === quote + '。')) {
+      && matchesObservedEffect(observation.text, quote) && !write.priorState?.includes(quote)
+      && matchesStatement(report.text, quote)) {
       message.metadata = { ...message.metadata, desktopEvidence: { writeId: write.id, readId } };
       return;
     }

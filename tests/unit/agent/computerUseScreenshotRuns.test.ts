@@ -325,7 +325,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   };
 
   it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
-    'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
+    'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
+    'suffix context', 'qualified context', 'full zh context', 'full en context', 'repeated success', 'background repeated success', 'title only', 'background title only', 'background wrong receipt',
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
@@ -342,8 +343,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     call('write', 'click', ['unknown', 'result target'].includes(scenario) ? { pid: 101 } : target);
     const titleOnly = scenario.endsWith('title only');
     const seen = scenario.endsWith('wrong receipt') || ['result target', 'already observed', 'missing declaration', 'wrong quote'].includes(scenario);
-    const confirm = 'Weekly progress is centered';
-    const answer = confirm + '.\n<!--neo-look:after|' + confirm + '-->';
+    const chineseTitle = scenario === 'full zh context' || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
+    const qualified = scenario.endsWith('context');
+    const confirm = scenario === 'full zh context' ? '无法确认标题已居中'
+      : scenario === 'full en context' ? 'Cannot confirm Weekly progress is centered'
+      : chineseTitle ? '标题已居中' : 'Weekly progress is centered';
+    const answer = confirm + (chineseTitle ? '。' : '.') + '\n<!--neo-look:after|' + confirm + '-->';
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
     if (scenario === 'failed read') call('failed', read);
@@ -355,12 +360,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const follow = scenario.endsWith('follow-up');
     const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
     if (expected) steps.push('Done.');
-    if (follow || titleOnly || scenario === 'inconclusive') call('after', read);
+    if (follow || qualified || titleOnly || scenario === 'inconclusive') call('after', read);
     steps.push(scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
       : scenario.endsWith('repeated success') ? confirm + '.'
       : titleOnly ? confirm + '.\n<!--neo-look:after|Weekly progress-->'
       : scenario.endsWith('wrong receipt') ? answer.replace('after|', 'before|')
-      : (seen && scenario !== 'missing declaration') || follow ? answer : 'I tried to center the line.');
+      : (seen && scenario !== 'missing declaration') || follow || qualified ? answer : 'I tried to center the line.');
     addUserMessage('text-user', prompt);
     bindToolGrantDatabase(db, true);
     driverFixture = true;
@@ -370,7 +375,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const key = SESSION_ID;
     vi.stubEnv('CODE_AGENT_CUA_BUDGET', '1');
     vi.stubEnv('CODE_AGENT_CU_LOCK_PATH', path.join(root, 'fixture.lock'));
-    let state = 'Weekly progress is left aligned';
+    let state = chineseTitle ? '标题左对齐' : 'Weekly progress is left aligned';
     const client = getMCPClient();
     await client.registerInProcessServer({
       name: 'cua-driver',
@@ -386,9 +391,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         order.push([id, tool, args.pid, args.window_id, 'allowed'].join('/'));
         if (id === 'write') atLimit = Boolean(gateCuaBudget('click', key));
         if (id === 'failed' || (scenario === 'failed write' && id === 'write')) return { toolCallId: id, success: false, error: 'Action failed' };
-        if (id === 'write') state = titleOnly || scenario === 'inconclusive' ? 'Weekly progress' : confirm;
+        if (id === 'write') state = scenario.endsWith('uncertain context') ? '无法确认标题已居中'
+          : scenario === 'suffix context' ? confirm + ' (unconfirmed)'
+          : scenario === 'qualified context' ? 'Cannot confirm:\n' + confirm
+          : titleOnly || scenario === 'inconclusive' ? 'Weekly progress' : confirm;
         if (scenario === 'empty read' && id === 'after') return { toolCallId: id, success: true, output: '' };
-        return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : 'AXTextArea ' + state,
+        return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : chineseTitle ? state : 'AXTextArea ' + state,
           ...(scenario === 'result target' ? { metadata: { mcpStructuredContent: target } } : {}),
           ...(scenario === 'conflicting target' && id === 'after' ? { metadata: { mcpStructuredContent: { window_id: 48 } } } : {}),
         };
@@ -434,7 +442,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const reply = messages.filter(m => m.role === 'assistant' && !m.toolCalls?.length).at(-1);
     console.info('TextEdit', JSON.stringify({ scenario, order, atLimit, reminders, calls, terminal, reply: reply?.content }));
     expect(reminders, 'direct-close reminder count').toBe(Number(expected));
-    if (follow || seen) expect(guidance).toBe(true);
+    if (follow || seen || qualified) expect(guidance).toBe(true);
     if (!bg) expect(calls).toBe(count);
     expect(order.map(entry => entry.split('/')[0])).toEqual(expectedIds);
     expect(messages.flatMap(message => message.toolCalls ?? []).some(call => call.name === 'AskUserQuestion')).toBe(false);
@@ -456,6 +464,16 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(result?.summary ?? '').not.toContain(confirm);
       expect(messages.filter(m => m.role === 'assistant').some(m => m.content.includes(confirm))).toBe(false);
     }
+    if (qualified) {
+      for (const transcript of [live, messages]) {
+        const replies = transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length);
+        expect(replies.at(-1)).toMatchObject({
+          content: 'Neo 未能在原窗口中确认操作结果。',
+          metadata: { desktopVerification: 'unverified' },
+        });
+        expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|标题已居中|Weekly progress is centered/);
+      }
+    }
     if (bg && uncertain) {
       const poll: ToolCall = { id: 'status', name: 'task_status', arguments: {}, result: {
         toolCallId: 'status', success: true, output: 'status', metadata: { sessionTask: {
@@ -467,6 +485,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       const text = formatSessionTaskOutput(card.result?.metadata, '', languages[language]);
       expect(text).toContain(language === 'en' ? 'Unverified' : '未核对');
       expect(result?.summary).toContain(language === 'en' ? 'could not confirm' : '未能在原窗口');
+      expect(text).not.toContain(confirm);
       expect(text + result?.summary).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
       const liveCard = finalizeSessionTaskStatus(poll, [row, ...live]);
       expect(formatSessionTaskOutput(liveCard.result?.metadata, '', languages[language])).toEqual(text);
