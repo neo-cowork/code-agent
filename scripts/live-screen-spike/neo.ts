@@ -79,7 +79,8 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
           const state = data.metadata?.computerUseStateV1;
           if (Array.isArray(state?.elements)) elements = state.elements;
         } else if (event === 'agent_complete') complete = true;
-        else if (event === 'error' || event === 'agent_cancelled') failed = true;
+        else if (event === 'error' || event === 'agent_cancelled'
+          || (event === 'task_progress' && data.phase === 'failed')) failed = true;
       }
     }
     await sampling;

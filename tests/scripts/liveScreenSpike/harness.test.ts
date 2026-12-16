@@ -42,6 +42,7 @@ let action = 'click';
 let target = 'Submit';
 let probability = 0.9;
 let compact = false;
+let failedProgress = false;
 let stall = false;
 let disconnectDuringArk = false;
 let coordinateOnly = false;
@@ -66,6 +67,7 @@ const server = createServer(async (req, res) => {
     setTimeout(() => {
       emit('tool_call_end', { toolCallId: 't', success: true });
       if (!compact) {
+        if (failedProgress) emit('task_progress', { turnId: 'r', phase: 'failed', step: 'outcome_not_done' });
         emit('agent_complete', {});
         res.end();
         return;
@@ -190,6 +192,7 @@ beforeEach(() => {
   target = 'Submit';
   probability = 0.9;
   compact = false;
+  failedProgress = false;
   stall = false;
   disconnectDuringArk = false;
   coordinateOnly = false;
@@ -320,6 +323,19 @@ it.each(['text', 'judge', 'unsure'])('resolve %s never emits a point', async tie
     expect(click).not.toHaveProperty('x');
     expect(click).not.toHaveProperty('y');
   }
+});
+
+it('keeps failed task progress after a successful click and agent_complete on resume', async () => {
+  failedProgress = true;
+  const args = [...one('qwen:neo:form:1'), ...allow];
+  const [result] = await run(args);
+  expect(result.steps).toHaveLength(1);
+  expect(approvals).toEqual([['p', 'allow', 's']]);
+  expect(result.success).toBe(false);
+  expect(events()).toContain('Neo incomplete');
+  const [saved] = await run(args);
+  expect(saved.success).toBe(false);
+  expect(sessions).toHaveLength(1);
 });
 
 it('denies another app over SSE', async () => {
