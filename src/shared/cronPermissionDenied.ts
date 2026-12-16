@@ -40,25 +40,20 @@ export function isUserOnlyCronDenial(value: unknown): value is CronPermissionDen
 // permissionDeniedReason* 四键）用同一组词——host 读不了 renderer i18n，故放
 // shared。改措辞只改这里，两侧同步变。
 // ----------------------------------------------------------------------------
-const REASON_TEXT_ZH: Record<CronPermissionDeniedReason, string> = {
-  user: '你当时拒绝了它',
-  timeout: '等批准超时，没有人处理',
-  cancelled: '运行被取消或重启，批准被作废',
-  other: '审批链路出问题，按安全默认拒绝了',
+const REASON_TEXT: Record<CronPermissionDeniedReason, { zh: string; en: string }> = {
+  user: { zh: '你当时拒绝了它', en: 'you declined it' },
+  timeout: { zh: '等批准超时，没有人处理', en: 'nobody approved it in time' },
+  cancelled: { zh: '运行被取消或重启，批准被作废', en: 'the run was cancelled or restarted, voiding the approval' },
+  other: { zh: '审批链路出问题，按安全默认拒绝了', en: 'the approval chain failed and it was denied for safety' },
 };
 
-const REASON_TEXT_EN: Record<CronPermissionDeniedReason, string> = {
-  user: 'you declined it',
-  timeout: 'nobody approved it in time',
-  cancelled: 'the run was cancelled or restarted, voiding the approval',
-  other: 'the approval chain failed and it was denied for safety',
-};
+const REASON_JOINER = { zh: '、', en: ', ' } as const;
 
 export function cronPermissionDeniedReasonText(
   reason: CronPermissionDeniedReason,
   language: 'zh' | 'en',
 ): string {
-  return (language === 'en' ? REASON_TEXT_EN : REASON_TEXT_ZH)[reason];
+  return REASON_TEXT[reason][language];
 }
 
 const RUN_SENTENCE = {
@@ -82,7 +77,7 @@ export function cronPermissionDeniedRunSentence(
   const reasons = [...new Set(marker.steps.map((step) => step.reason))];
   if (marker.partialReport) {
     if (reasons.length === 0) return '';
-    const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(language === 'en' ? ', ' : '、');
+    const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);
     return PARTIAL_RUN_SENTENCE[language].replace('{reason}', joined);
   }
   return reasons

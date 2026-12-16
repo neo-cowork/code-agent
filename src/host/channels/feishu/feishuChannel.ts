@@ -53,6 +53,7 @@ import { checkInboundAccess, type InboundAccessDecision } from '../inboundAccess
 import { hasChannelListenBinding } from '../channelListenRegistry';
 import { OVERFLOW_QUEUE_REPLY_MAX_CHARS } from '../../../shared/constants/sessionCommandCenter';
 import { buildFeishuListenChannelMessage } from './feishuListenMessage';
+import { resolveFeishuSenderName } from './feishuSenderName';
 import { inboundAccessText } from '../inboundAccessI18n';
 import type { InboundPairingRequest } from '../inboundPairingService';
 import { CHANNEL_INGRESS } from '../../../shared/constants';
@@ -925,12 +926,14 @@ export class FeishuChannel extends BaseChannelPlugin {
         } satisfies InboundPairingRequest);
         return;
       }
+      const inboundThreadId = msg.root_id?.trim() || msg.thread_id?.trim() || undefined;
       if (ingress.action === 'deny') {
         this.auditIngress(ingress, msg.chat_id, senderId, mentionReason);
         if (ingress.replyUnauthorized) {
           await this.sendMessage({
             chatId: msg.chat_id,
             replyToMessageId: msg.message_id,
+            threadId: msg.chat_type === 'p2p' ? undefined : inboundThreadId,
             content: inboundAccessText(this.feishuConfig?.inboundLocale, 'unauthorized'),
           });
         }
@@ -973,19 +976,27 @@ export class FeishuChannel extends BaseChannelPlugin {
         botOpenId,
       });
 
+      const senderName = await resolveFeishuSenderName({
+        client: this.client,
+        openId: sender.sender_id.open_id,
+        userId: sender.sender_id.user_id,
+        chatId: msg.chat_id,
+        chatType: msg.chat_type,
+      });
+
       // 构建统一消息格式
       const channelMessage: ChannelMessage = sanitizeFeishuInboundMessage({
         id: msg.message_id,
         channelId: this._accountId,
         sender: {
           id: sender.sender_id.open_id,
-          name: sender.sender_id.user_id || sender.sender_id.open_id,
+          name: senderName,
           isBot: sender.sender_type === 'bot',
         },
         context: {
           chatId: msg.chat_id,
           chatType: msg.chat_type,
-          threadId: msg.root_id ?? msg.thread_id,
+          threadId: inboundThreadId,
           replyToMessageId: msg.parent_id,
         },
         content,
