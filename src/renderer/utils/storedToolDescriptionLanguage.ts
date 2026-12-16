@@ -18,17 +18,24 @@ function markMatches(description: string, needle: string, covered: boolean[]): v
 }
 
 function removeArgumentValues(description: string, args: Record<string, unknown> | undefined): string {
-  const covered = Array.from({ length: description.length }, () => false);
-  for (const value of new Set(collectStringValues(args))) {
-    markMatches(description, value, covered);
-    const maxTruncatedLength = Math.min(value.length - 1, description.length);
+  const trimmedDescription = description.trim();
+  const covered = Array.from({ length: trimmedDescription.length }, () => false);
+  const values = new Set<string>();
+  for (const value of collectStringValues(args)) {
+    values.add(value);
+    const trimmed = value.trim();
+    if (trimmed) values.add(trimmed);
+  }
+  for (const value of values) {
+    markMatches(trimmedDescription, value, covered);
+    const maxTruncatedLength = Math.min(value.length - 1, trimmedDescription.length);
     for (let length = maxTruncatedLength; length >= 1; length -= 1) {
-      markMatches(description, `${value.slice(0, length)}…`, covered);
+      markMatches(trimmedDescription, `${value.slice(0, length)}…`, covered);
     }
   }
   let remainder = '';
-  for (let index = 0; index < description.length; index += 1) {
-    if (!covered[index]) remainder += description[index];
+  for (let index = 0; index < trimmedDescription.length; index += 1) {
+    if (!covered[index]) remainder += trimmedDescription[index];
   }
   return remainder;
 }
