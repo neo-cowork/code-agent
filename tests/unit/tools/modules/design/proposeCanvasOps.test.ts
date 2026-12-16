@@ -330,7 +330,6 @@ describe('二刀：含付费生成', () => {
     const p = executeProposeCanvasOps(
       { ops: [{ kind: 'generateImage', prompt: '傍晚餐厅' }] },
       makeCtx(),
-      allowAll,
     );
     await new Promise((r) => setTimeout(r, 10));
     const reqId = sendMock.mock.calls[0][1].requestId as string;
@@ -362,7 +361,6 @@ describe('二刀：含付费生成', () => {
     const p = executeProposeCanvasOps(
       { ops: [{ kind: 'generateImage', prompt: '傍晚餐厅' }] },
       makeCtx(),
-      allowAll,
     );
     await new Promise((r) => setTimeout(r, 10));
     const reqId = sendMock.mock.calls[0][1].requestId as string;
@@ -390,7 +388,6 @@ describe('二刀：含付费生成', () => {
     const p = executeProposeCanvasOps(
       { ops: [{ kind: 'generateImage', prompt: 'a' }, { kind: 'generateImage', prompt: 'b' }] },
       makeCtx(),
-      allowAll,
     );
     await new Promise((r) => setTimeout(r, 10));
     const reqId = sendMock.mock.calls[0][1].requestId as string;
@@ -420,7 +417,6 @@ describe('二刀：含付费生成', () => {
     const p = executeProposeCanvasOps(
       { ops: [{ kind: 'generateImage', prompt: 'a' }] },
       makeCtx(),
-      allowAll,
     );
     await new Promise((r) => setTimeout(r, 10));
     const reqId = sendMock.mock.calls[0][1].requestId as string;
