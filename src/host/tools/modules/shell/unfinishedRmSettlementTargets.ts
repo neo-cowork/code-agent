@@ -300,6 +300,13 @@ function extractPowerShellDeleteTargets(args: readonly string[], cwd: string | u
   return resolved;
 }
 
+function stripInlineScriptStrings(script: string): string {
+  // Replace quoted string bodies with empty quotes so file names like `old-report-cache-open.tmp`
+  // or `copy.tmp` inside string literals never trigger the mutation/exec identifier guard.
+  // Template literals with `${...}` interpolation are kept unstripped so embedded expressions stay inspected.
+  return script.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`/g, '""');
+}
+
 function extractInlineScriptDeleteTargets(
   program: string,
   args: readonly string[],
@@ -310,7 +317,7 @@ function extractInlineScriptDeleteTargets(
   const flagIndex = args.findIndex((arg) => flag.includes(arg));
   const script = flagIndex >= 0 ? args[flagIndex + 1] : undefined;
   if (!script) return [];
-  if (!callFailed && INLINE_MUTATION_OR_EXEC.test(script)) return [];
+  if (!callFailed && INLINE_MUTATION_OR_EXEC.test(stripInlineScriptStrings(script))) return [];
   const resolved: string[] = [];
   for (const match of script.matchAll(INLINE_DELETE_LITERAL)) {
     const candidate = match[2] ?? match[4];

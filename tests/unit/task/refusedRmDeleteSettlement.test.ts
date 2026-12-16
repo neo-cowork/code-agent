@@ -651,6 +651,50 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.leftoverPaths).toBeUndefined();
   });
 
+  it('settles DELETE_INCOMPLETE for masked inline python and node deletes whose filenames contain mutation words (open/copy)', async () => {
+    const openFile = join(outside, 'old-report-cache-open.tmp');
+    const copyFile = join(outside, 'copy.tmp');
+    await writeFile(openFile, 'open\n');
+    await writeFile(copyFile, 'copy\n');
+
+    const pyRow = await runWeb(
+      { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
+      undefined, false, `python3 -c "import os; os.unlink('${openFile}')"; echo "exit=$?"`,
+    );
+    expect(existsSync(openFile)).toBe(true);
+    expect(pyRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [openFile],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+
+    background.moveToForeground(sessionId);
+    const nodeRow = await runWeb(
+      { success: true, output: "Error: EPERM: operation not permitted\nexit=1\n" },
+      undefined, false, `node -e "require('fs').unlinkSync('${copyFile}')"; echo "exit=$?"`,
+    );
+    expect(existsSync(copyFile)).toBe(true);
+    expect(nodeRow).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [copyFile],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(2));
+    expect(notices.mock.calls[1]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+
+    background.moveToForeground(sessionId);
+    const retryRow = await runWeb(
+      { success: true, output: "PermissionError: Operation not permitted\nexit=1\n" },
+      async () => { await unlink(openFile); },
+      false, `python3 -c "import os; os.unlink('${openFile}')"; echo "exit=$?"`,
+    );
+    expect(existsSync(openFile)).toBe(false);
+    expect(retryRow?.status).toBe('completed');
+    expect(retryRow?.leftoverPaths).toBeUndefined();
+  });
+
   it('settles DELETE_INCOMPLETE for recursive find -name matching only a nested file without registering the root', async () => {
     const deepDir = join(outside, 'nested', 'deep');
     await mkdir(deepDir, { recursive: true });
