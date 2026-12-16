@@ -17,6 +17,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type VisionAnalysisFailureReason =
   | 'not_approved'
+  | 'unverified_destination'
+  | 'approval_unavailable'
   | 'missing_api_key'
   | 'http_error'
   | 'timeout'
@@ -346,8 +348,19 @@ export async function analyzeImageWithVisionDetailed(args: {
     for (const cfg of candidates) {
       lastModel = cfg.model;
       const approval = args.screenshot
-        ? await approveScreenshot(args.screenshot, cfg, prepared.base64).catch(() => null)
+        ? await approveScreenshot(args.screenshot, cfg, prepared.base64).catch(() => 'approval_unavailable' as const)
         : null;
+      if (typeof approval === 'string') {
+        logger.warn('Screenshot send stopped before transport', { reason: approval, provider: cfg.provider, model: cfg.model });
+        return {
+          ok: false, analysis: null, reason: approval, model: cfg.model, retryable: false,
+          error: approval === 'unverified_destination'
+            ? 'Cannot verify the screenshot recipient. Check the vision provider HTTPS address and try again.'
+            : 'Screenshot approval is unavailable. Try again in interactive chat.',
+          ...(attemptedRecipient ? { attemptedRecipient } : {}),
+          ...prepared.dims,
+        };
+      }
       if ((args.screenshot || args.source === 'screenshot') && !approval) {
         return {
           ok: false, analysis: null, reason: 'not_approved', model: cfg.model, retryable: false,
@@ -401,12 +414,15 @@ export async function analyzeImageWithVisionDetailed(args: {
           ...prepared.dims,
         };
       } catch (error: unknown) {
+        // Keep provider response bodies, URLs and credentials out of diagnostics.
+        const status = (error as { statusCode?: unknown } | null)?.statusCode;
         const errMsg = approval ? 'Screenshot analysis request failed' : error instanceof Error ? error.message : String(error);
         lastErr = errMsg;
         lastAborted = timeoutController.signal.aborted || errMsg === 'vision_analysis_timeout' || isAbortError(error);
         lastFailureReason = lastAborted ? 'timeout' : 'exception';
         logger.warn(lastAborted ? 'Vision candidate timed out, trying next' : 'Vision candidate failed, trying next', {
           source: args.source, provider: cfg.provider, model: cfg.model, error: errMsg,
+          ...(approval && typeof status === 'number' ? { httpStatus: status } : {}),
         });
       } finally {
         clearTimeout(timeoutHandle);

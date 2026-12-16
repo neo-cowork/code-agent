@@ -341,14 +341,16 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         if (!analysisResult.ok) {
           return withScreenshotProof({
             success: false,
-            error: analysisResult.reason === 'not_approved' ? analysisResult.error : buildAnalysisFailureMessage({
-              outputPath,
-              sizeBytes: stats.size,
-              target,
-              windowName,
-              timestampIso,
-              reason: analysisResult.error,
-            }),
+            error: ['not_approved', 'unverified_destination', 'approval_unavailable'].includes(analysisResult.reason)
+              ? analysisResult.error
+              : buildAnalysisFailureMessage({
+                outputPath,
+                sizeBytes: stats.size,
+                target,
+                windowName,
+                timestampIso,
+                reason: analysisResult.error,
+              }),
             outputPath,
             metadata: {
               path: outputPath,
@@ -359,6 +361,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
               analysisRequested: true,
               analysis: null,
               visionAnalysis: analysisResult,
+              ...(analysisResult.reason === 'unverified_destination' ? { captureFailure: analysisResult.reason } : {}),
               ...(analysisResult.attemptedRecipient ? { attemptedRecipient: analysisResult.attemptedRecipient } : {}),
               cannotObserveScreen: true,
               originalWidth: analysisResult.originalWidth,

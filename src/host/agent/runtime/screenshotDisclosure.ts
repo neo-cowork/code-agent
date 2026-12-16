@@ -2,6 +2,8 @@ import { BACKGROUND_TASK_PREANNOUNCE } from '../../../shared/constants/backgroun
 import { delegatedPlanText } from '../../services/commandCenter/delegationGuidance';
 import { randomUUID } from 'node:crypto';
 import { screenshotDisclosure } from '../../../shared/i18n/screenshotDisclosure';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { ToolResult } from '../../../shared/contract';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { ModelResponse } from '../loopTypes';
@@ -18,7 +20,9 @@ export function isWindowTitleTask(prompt: string): boolean {
 // dispatch checks and approval path on both sides of the handoff.
 function requestsDisclosure(text: string): boolean {
   return /screenshot|截图|截屏/i.test(text) && /provider|服务商|供应商/i.test(text)
-    && /model|模型/i.test(text) && /before|prior to|发送前|先告诉|先列出/i.test(text)
+    && /model|模型/i.test(text)
+    && /\b(?:before|prior to)\b[^.!?\n]{0,50}\b(?:send|upload|share|sharing|analy[sz]|captur)\w*|发送前|上传前|先告诉|先列出/i.test(text)
+    && /\b(?:tell me|list|identify|disclose|show me|which|what)\b[^.!?\n]{0,64}\b(?:provider|model)\b|(?:告诉|列出|说明|显示|哪个|哪家)[^。！？\n]{0,45}(?:模型|服务商|供应商)/i.test(text)
     && !/\b(?:example|translate|hypothetical|attachment)\b|举例|翻译|附件/i.test(text);
 }
 
@@ -38,6 +42,7 @@ function requestsTitle(text: string): boolean {
 export function screenshotTaskReport(result: ToolResult): string {
   const copy = screenshotDisclosure[getHostUiLocale()];
   if (!result.success && result.metadata?.captureFailure === 'window_unverified') return copy.unverified;
+  if (!result.success && result.metadata?.captureFailure === 'unverified_destination') return copy.unavailable;
   const recipient = (result.success ? result.metadata?.approvedRecipient : result.metadata?.attemptedRecipient) as { provider?: string; model?: string; origin?: string } | undefined;
   const title = result.metadata?.analysis;
   if (!recipient?.provider || !recipient.model || !recipient.origin) return copy.stopped;
@@ -74,14 +79,19 @@ export async function screenshotDisclosureResponse(
       arguments: { target: 'window', windowName: 'Agent Neo', analyze: true, prompt: 'Return only the title displayed inside this window.' },
     }] };
   }
-  if (!requestsDisclosure(prompt) || turn.submissionCommandCenterPreannouncePublished
+  // Only a direct interactive request may initiate a new handoff. In
+  // particular, a foreground wake carries the worker's prose as a user row.
+  if (!requestsDisclosure(extractUserRequest(prompt)) || runtime.completionReportOnly || turn.submissionCommandCenterPreannouncePublished
     || runtime.budgetScope === 'unattended' || runtime.goalMode || turn.toolsUsedInTurn?.length || runtime.control.forceFinalResponseReason) return;
+  const user = runtime.messages.findLast(message => message.role === 'user');
+  if (!user || user.isMeta || isRelayedInputMessage(user) || user.metadata?.delegationSource
+    || user.attachments?.length || extractUserRequest(prompt).trim() !== user.content?.trim()) return;
   const copy = screenshotDisclosure[getHostUiLocale()];
   const { previewScreenshotRecipient } = await import('../../services/desktop/visionAnalysisService');
   const recipient = previewScreenshotRecipient();
   if (!recipient) return { type: 'text', content: copy.unavailable };
   const content = copy.preview(`${recipient.provider} / ${recipient.model} (${recipient.origin})`);
-  if (!requestsTitle(prompt) || !canCall('delegate_task')) return { type: 'text', content };
+  if (!requestsTitle(user.content) || !canCall('delegate_task')) return { type: 'text', content };
   const id = 'window-task-' + randomUUID();
   const intro = BACKGROUND_TASK_PREANNOUNCE[getHostUiLocale()].generic;
   turn.markSubmissionCommandCenterPreannouncePublished();

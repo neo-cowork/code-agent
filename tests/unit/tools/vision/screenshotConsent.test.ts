@@ -94,7 +94,7 @@ describe('built-in screenshot delivery', () => {
   it('discloses the preflight recipient in the visible reply before delegation and reports the approved provider', async () => {
     const runUserPrompt = 'Before sending my screenshot, tell me the provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
     const turn = { runUserPrompt, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
-    const runtime = { turn, control: {} } as unknown as RuntimeContext;
+    const runtime = { turn, control: {}, messages: [{ role: 'user', content: turn.runUserPrompt }] } as unknown as RuntimeContext;
     const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
     // The renderer localizes and replaces the preannouncement prefix.
     const visible = reply?.content?.slice(reply.backgroundTaskPreannounce?.text.length);
@@ -117,7 +117,7 @@ describe('built-in screenshot delivery', () => {
   it('does not recapture after a declined background result followed by a checkpoint', async () => {
     const original = 'Before sending a screenshot, list provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
     const turn = { runUserPrompt: original, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
-    const runtime = { turn, control: {} } as unknown as RuntimeContext;
+    const runtime = { turn, control: {}, messages: [{ role: 'user', content: turn.runUserPrompt }] } as unknown as RuntimeContext;
     const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
     const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), original);
     syncBackgroundTaskScreenshotPolicy({ id: 'work', prompt });
@@ -132,7 +132,7 @@ describe('built-in screenshot delivery', () => {
 
   it('keeps disclosure-only requests local and fails closed without a candidate', async () => {
     const runUserPrompt = 'Before sending a screenshot, tell me the provider and model.';
-    const runtime = { turn: { runUserPrompt }, control: {} } as unknown as RuntimeContext;
+    const runtime = { turn: { runUserPrompt }, control: {}, messages: [{ role: 'user', content: runUserPrompt }] } as unknown as RuntimeContext;
     const tools = [{ name: 'delegate_task' }];
     expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
       type: 'text', content: expect.stringContaining(first.model),
@@ -145,11 +145,29 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).not.toHaveBeenCalled();
   });
 
+  it('leaves troubleshooting and relayed task summaries to normal inference', async () => {
+    const request = 'Before sending my screenshot, tell me the provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
+    const cases = [
+      { content: 'My provider rejects the screenshot because the model does not support vision. What should I change before trying again?' },
+      { content: request, metadata: { relayedInput: { source: 'background-wake', taskId: 'other' } } },
+      { content: request, isMeta: true },
+      { content: request, attachments: [{}] },
+    ];
+    for (const message of cases) {
+      const runtime = {
+        turn: { runUserPrompt: message.content, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
+        control: {}, messages: [{ role: 'user', ...message }],
+      } as unknown as RuntimeContext;
+      expect(await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }])).toBeUndefined();
+    }
+    expect(h.candidates).not.toHaveBeenCalled();
+  });
+
   it('honors a notification exclusion without treating it as a cancellation', async () => {
     const request = '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。';
     const reply = (suffix: string) => screenshotDisclosureResponse({
       turn: { runUserPrompt: request + suffix, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
-      control: {},
+      control: {}, messages: [{ role: 'user', content: request + suffix }],
     } as unknown as RuntimeContext, [{ name: 'delegate_task' }]);
     expect((await reply('不要截图。'))?.type).toBe('text');
     expect((await reply('不要把系统通知当成 Neo 任务栏内容。不要再截图。'))?.type).toBe('text');
@@ -231,7 +249,9 @@ describe('built-in screenshot delivery', () => {
   it('does not send or advance to a fallback for an indeterminate endpoint', async () => {
     h.candidates.mockReturnValue([{ ...first, baseUrl: 'invalid' }, second]);
     const ask = vi.fn(async () => allow);
-    expect((await run(ask)).ok).toBe(false);
+    const outcome = await run(ask);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.meta?.visionAnalysis).toMatchObject({ reason: 'unverified_destination' });
     expect(ask).not.toHaveBeenCalled();
     expect(h.wire).toHaveBeenCalledTimes(0);
   });
