@@ -551,15 +551,15 @@ export class MessageProcessor {
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
-      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, { originalContent: gated.content, otherMissing: gate.otherMissing });
+      replyFileArtifacts = await collectReplyFileArtifacts({
+        messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory,
+        finalText: gate.exhaustedContentFindings ? gated.content : gate.content,
+        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved),
+      });
+      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
+        originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
+      });
       deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
-      // 最终回复链接到、本轮工具结果没报过的新文件（例如派出去的后台任务在别的记录里写的）挂到
-      // 这条消息上：宿主在盘上核对过（存在、非空、不早于本轮），聊天流和概览按同一条产物链列出。
-      if (!deliverableExhaustion) {
-        replyFileArtifacts = await collectReplyFileArtifacts({
-          messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory, finalText: deliverableCheckedContent,
-        });
-      }
     }
 
     const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')

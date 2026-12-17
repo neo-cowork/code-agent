@@ -8,6 +8,8 @@
 // one so background-run settlement still classifies the run as failed/partial.
 // ============================================================================
 
+import { basename, isAbsolute, relative, sep } from 'node:path';
+import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { TaskOutcome } from '../../../shared/contract/backgroundTask';
 import {
   formatDeliverableContentExhaustedReply,
@@ -15,6 +17,7 @@ import {
   type DeliverableOtherMissingItem,
 } from '../../../shared/i18n/deliverableExhaustedReply';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { stripSpecialTokenLiterals } from '../../security/untrustedContentBoundary';
 import { extractTaskOutcome, TASK_OUTCOME_MARKER } from '../../task/taskOutcomeMarkerStrip';
 import type { DeliverableMissing } from './deliverableDiskCheck';
@@ -35,9 +38,25 @@ interface DeliverableContentExhaustionResolution {
   taskOutcome: TaskOutcome;
 }
 
+// Rebuild links from checked files only. Never copy model claims or link labels.
+function siblingLinks(artifacts: readonly ToolArtifact[], root: string): string {
+  const links: string[] = [];
+  for (const { path, role } of artifacts) {
+    if (!path || role !== 'deliverable' || !isPathWithinRoot(path, root)) continue;
+    const local = relative(root, path);
+    if (isAbsolute(local) || local.startsWith('..' + sep) || /[\r\n]/.test(local)) continue;
+    const target = local.split(sep).map(encodeURIComponent).join('/').replaceAll('(', '%28').replaceAll(')', '%29');
+    const label = basename(path).replace(/[\\[\]<>*`_]/g, '\\$&');
+    links.push(`[${label}](${target})`);
+  }
+  return links.length ? `\n\n${links.join('\n\n')}` : '';
+}
+
 export function resolveDeliverableContentExhaustion(
   findings: readonly DeliverableMissing[] | undefined,
-  options?: {
+  options: {
+    workingDirectory: string;
+    replyFileArtifacts?: readonly ToolArtifact[];
     originalContent?: string;
     otherMissing?: readonly DeliverableMissing[];
   },
@@ -57,7 +76,7 @@ export function resolveDeliverableContentExhaustion(
   }
   if (items.length === 0) return undefined;
   const otherItems: DeliverableOtherMissingItem[] = [];
-  for (const finding of options?.otherMissing ?? []) {
+  for (const finding of options.otherMissing ?? []) {
     if (finding.kind !== 'not_on_disk' && finding.kind !== 'empty' && finding.kind !== 'none_produced') continue;
     otherItems.push({
       fileName: fileNameOnly(finding.claim),
@@ -66,7 +85,7 @@ export function resolveDeliverableContentExhaustion(
     });
   }
   const formatted = formatDeliverableContentExhaustedReply(getHostUiLocale(), items, otherItems);
-  const existingOutcome = extractTaskOutcome(options?.originalContent);
+  const existingOutcome = extractTaskOutcome(options.originalContent);
   const status: TaskOutcome['status'] = existingOutcome.outcome?.status === 'failed' ? 'failed' : 'partial';
   const taskOutcome: TaskOutcome = { status, reason: formatted.reason };
   const content = existingOutcome.outcome
@@ -76,5 +95,5 @@ export function resolveDeliverableContentExhaustion(
       ...(existingOutcome.otherWork ? { otherWork: existingOutcome.otherWork } : {}),
     })}\n${formatted.reply}`
     : formatted.reply;
-  return { content, taskOutcome };
+  return { content: content + siblingLinks(options.replyFileArtifacts ?? [], options.workingDirectory), taskOutcome };
 }

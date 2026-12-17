@@ -601,6 +601,34 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(stripped.metadata?.taskOutcome?.status).toBe('partial');
   });
 
+  it('keeps a reply-only report link and card when the deck fails its last check', async () => {
+    const h = await createHarness({
+      prompt: 'Save office-sales.pptx and report.html',
+      locale: 'en',
+    });
+    const deck = path.join(h.dir, 'office-sales.pptx');
+    await writeRealPptx(deck, '[TODO]');
+    await h.recordProducedFile(deck);
+    const report = path.join(h.dir, 'report.html');
+    await fs.writeFile(report, '<h1>Sales</h1>');
+
+    const reply = 'Finished [deck](office-sales.pptx) and [report.html](report.html).';
+    expect(await h.respond(1, reply)).toBe('continue');
+    expect(await h.respond(2, reply)).toBe('break');
+    const result = await h.finalizeAndPersist(2);
+    const message = result.finalMessage!;
+    expect.soft(message.content).toContain('[report.html](report.html)');
+    expect.soft(message.metadata?.replyFileArtifacts).toEqual([expect.objectContaining({ path: report })]);
+    expect(message.content).toContain('[TODO]');
+    expect(message.content).not.toContain('](office-sales.pptx)');
+    expect(message.content).not.toContain('Finished');
+    expect(message.content).not.toContain(h.dir);
+    expect(message.contentParts).toEqual([{ type: 'text', text: message.content }]);
+    expect(message.metadata?.taskOutcome?.status).toBe('partial');
+    expect(result.persistedStatus).toBe('error');
+    expect(result.notices).toEqual([]);
+  });
+
   it('simultaneous missing file note is preserved alongside unfinished content reply', async () => {
     const h = await createHarness({
       prompt: 'Save sales deck as office-sales.pptx and summary as ghost.html',
