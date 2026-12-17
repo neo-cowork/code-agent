@@ -477,11 +477,46 @@ describe('exact-file save-as task output authority', () => {
     '保存为 DIR/../escape.pptx',
     '保存为 DIR/',
     '保存为 DIR',
+    '请解释「保存为 DEST」是什么意思',
+    '请解释 "保存为 DEST" 的含义',
+    '请解释 `保存为 DEST` 的用法',
+    '请解释“保存为 DEST”',
+    '请解释（保存为 DEST）',
+    '示例：保存为 DEST',
+    '保存为 DEST 是什么意思？',
+    '保存为 DIR/远程办公.v2(终版.pptx',
+    '保存为 DIR/远程办公.v2)终版.pptx',
+    '保存为 DIR/远程办公.v2$x.pptx',
   ])('refuses ambiguous, negated, quoted or non-file save-as input: %s', async (template) => {
     const dest = path.join(homeOutDir, 'deck.pptx');
     const text = template.replaceAll('DEST', dest).replaceAll('DIR', homeOutDir);
     await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-refuse', userText: text, internal: false }, async () => {
       expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-refuse').file).toBeUndefined();
+    });
+  });
+
+  it('preserves balanced parentheses in destination directories and filenames without granting truncated prefixes', async () => {
+    const archiveDir = path.join(homeOutDir, 'rr59-t2(归档)');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const dirParenDest = path.join(archiveDir, '远程办公小贴士.pptx');
+    const fileParenDest = path.join(homeOutDir, '远程办公.v2(终版).pptx');
+
+    await withTaskOutputDirectory({
+      sessionId: SESSION,
+      runId: 'run-dir-paren',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${dirParenDest}`,
+      internal: false,
+    }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dirParenDest}"`, undefined, 'run-dir-paren').file).toBe(dirParenDest);
+    });
+
+    await withTaskOutputDirectory({
+      sessionId: SESSION,
+      runId: 'run-file-paren',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${fileParenDest}`,
+      internal: false,
+    }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${fileParenDest}"`, undefined, 'run-file-paren').file).toBe(fileParenDest);
     });
   });
 

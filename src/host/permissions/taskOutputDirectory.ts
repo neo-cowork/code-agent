@@ -97,9 +97,81 @@ const rememberedDirectiveRefusals = new Map<string, DirectiveRefusalReason>();
 const NEGATED_OR_FENCED_RE = /```|~~~|不要|不得|禁止|勿|别保存|别写|别输出|别导出|\bdo not\b|\bdon't\b|\bnever\b/iu;
 const SAVE_AS_PHRASE_RE = /(?:保存为|另存为|保存到|输出为|导出为|\bsave\s+(?:as|to)\b|\bexport\s+(?:as|to)\b|\boutput\s+file\b)/iu;
 const SAVE_AS_PHRASE_GLOBAL_RE = new RegExp(SAVE_AS_PHRASE_RE.source, 'giu');
-const SAVE_AS_CAPTURE_RE = /(?:保存为|另存为|保存到|输出为|导出为|\bsave\s+(?:as|to)\b|\bexport\s+(?:as|to)\b|\boutput\s+file\b)\s*[：:]?\s*(\/[^\s`'"<>$\\*?[\]{};|&，。；、！？」）】)]+)/iu;
+const SAVE_AS_PREFIX_RE = /(?:保存为|另存为|保存到|输出为|导出为|\bsave\s+(?:as|to)\b|\bexport\s+(?:as|to)\b|\boutput\s+file\b)\s*[：:]?\s*/iu;
 const CONFINED_SEGMENT_RE = /^(?:\.git|\.husky|\.code-agent|\.agents|\.codex|\.claude|\.npmrc|\.gitconfig|code-agent-policy\.toml|launchagents|\.env(?:\..*)?)$/iu;
 const AMBIGUOUS_CLAUSE_TAIL_RE = /(?:或者|或(?:\s|\/)|\bor\b|\band\b|和\s*\/|、\s*\/|(?:^|[\s，、])\/[^\s])/iu;
+const INLINE_PAIRED_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
+  ['「', '」'],
+  ['『', '』'],
+  ['“', '”'],
+  ['‘', '’'],
+  ['《', '》'],
+  ['（', '）'],
+  ['(', ')'],
+  ['[', ']'],
+  ['【', '】'],
+];
+const INLINE_SYMMETRIC_QUOTES = ['"', "'", '`'] as const;
+const PATH_FORBIDDEN_CHAR_RE = /[`'"<>$\\*?[\]{};|&]/u;
+const PATH_STOP_CHAR_RE = /[\s，。；、！？]/u;
+const CLOSING_CITATION_CHAR_RE = /[」』”’》】"'`]/u;
+const CITATION_OR_EXAMPLE_RE = /(?:示例|例子|举例|例如|比如|解释|说明一下|含义|意思|原样|如下|\bexample\b|\be\.g\.|\bfor example\b|\bexplain\b)/iu;
+
+function isInsideInlineQuoteOrBracket(text: string, index: number): boolean {
+  const depths = new Array<number>(INLINE_PAIRED_DELIMITERS.length).fill(0);
+  const sym = new Array<boolean>(INLINE_SYMMETRIC_QUOTES.length).fill(false);
+  for (let i = 0; i < index; i += 1) {
+    const ch = text[i];
+    if (ch === "'" && i > 0 && /[A-Za-z]/.test(text[i - 1]) && i + 1 < text.length && /[A-Za-z]/.test(text[i + 1])) {
+      continue;
+    }
+    const symIdx = INLINE_SYMMETRIC_QUOTES.indexOf(ch as (typeof INLINE_SYMMETRIC_QUOTES)[number]);
+    if (symIdx >= 0) {
+      sym[symIdx] = !sym[symIdx];
+      continue;
+    }
+    for (let d = 0; d < INLINE_PAIRED_DELIMITERS.length; d += 1) {
+      const [open, close] = INLINE_PAIRED_DELIMITERS[d];
+      if (ch === open) depths[d] += 1;
+      else if (ch === close && depths[d] > 0) depths[d] -= 1;
+    }
+  }
+  return sym.some(Boolean) || depths.some((depth) => depth > 0);
+}
+
+/** Scan an unquoted absolute path starting at `startIndex`, preserving balanced `()` / `（）`
+ * inside directory or file names. Rejects forbidden metacharacters, unbalanced parentheses,
+ * closing citation brackets, and partial/truncated prefixes. */
+function scanAbsoluteSaveAsPath(line: string, startIndex: number): { raw: string; endIndex: number } | undefined {
+  if (line[startIndex] !== '/') return undefined;
+  let asciiParenDepth = 0;
+  let cjkParenDepth = 0;
+  let i = startIndex;
+  while (i < line.length) {
+    const ch = line[i];
+    if (PATH_FORBIDDEN_CHAR_RE.test(ch) || CLOSING_CITATION_CHAR_RE.test(ch)) return undefined;
+    if (ch === '(') { asciiParenDepth += 1; i += 1; continue; }
+    if (ch === ')') {
+      if (asciiParenDepth === 0) return undefined;
+      asciiParenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '（') { cjkParenDepth += 1; i += 1; continue; }
+    if (ch === '）') {
+      if (cjkParenDepth === 0) return undefined;
+      cjkParenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (PATH_STOP_CHAR_RE.test(ch)) break;
+    i += 1;
+  }
+  if (asciiParenDepth !== 0 || cjkParenDepth !== 0) return undefined;
+  const raw = line.slice(startIndex, i).replace(/\.+$/u, '');
+  if (!raw || !path.isAbsolute(raw) || raw.endsWith('/')) return undefined;
+  return { raw, endIndex: i };
+}
 
 function hasConfinedSegment(filePath: string): boolean {
   return filePath.split(path.sep).some((segment) => segment.length > 0 && CONFINED_SEGMENT_RE.test(segment));
@@ -111,7 +183,7 @@ function isSafeExactOutputFile(requestedFile: string, canonicalFile: string, par
   const reqBase = path.basename(requestedFile);
   const canBase = path.basename(canonicalFile);
   if (!reqBase || !canBase || reqBase.startsWith('.') || canBase.startsWith('.')) return false;
-  if (!/\.[^./\s]+$/u.test(reqBase) || !/\.[^./\s]+$/u.test(canBase)) return false;
+  if (!/\.[A-Za-z0-9]{1,12}$/u.test(reqBase) || !/\.[A-Za-z0-9]{1,12}$/u.test(canBase)) return false;
   if (canonicalFile === root || canonicalFile === canonicalHome) return false;
   if (!isPathWithinRoot(canonicalFile, canonicalHome)) return false;
   if (hasConfinedSegment(requestedFile) || hasConfinedSegment(canonicalFile)) return false;
@@ -137,20 +209,36 @@ function isRegularOrAbsentFile(filePath: string): boolean {
 
 function extractExactSaveAsFile(userText: string): { file: string; requestedFile: string; parentDirectory: string } | undefined {
   if (NEGATED_OR_FENCED_RE.test(userText)) return undefined;
-  const lines = userText.split(/\r?\n/);
   const allMentions = userText.match(SAVE_AS_PHRASE_GLOBAL_RE);
   if (allMentions?.length !== 1) return undefined;
-  const candidateLine = lines.find((line) => SAVE_AS_PHRASE_RE.test(line));
-  if (!candidateLine || /^\s*>/u.test(candidateLine)) return undefined;
-  const match = SAVE_AS_CAPTURE_RE.exec(candidateLine);
-  if (!match?.[1]) return undefined;
-  const raw = match[1].replace(/\.+$/u, '');
-  const afterPath = candidateLine.slice(match.index + match[0].length);
+  const phraseMatch = SAVE_AS_PHRASE_RE.exec(userText);
+  if (!phraseMatch) return undefined;
+  const matchOffset = phraseMatch.index;
+  if (isInsideInlineQuoteOrBracket(userText, matchOffset)) return undefined;
+  const lineStart = userText.lastIndexOf('\n', matchOffset) + 1;
+  const lineEndIdx = userText.indexOf('\n', matchOffset);
+  const candidateLine = userText.slice(lineStart, lineEndIdx === -1 ? userText.length : lineEndIdx);
+  if (/^\s*>/u.test(candidateLine)) return undefined;
+  const inLineOffset = matchOffset - lineStart;
+  const sentenceStart = Math.max(
+    candidateLine.lastIndexOf('。', inLineOffset),
+    candidateLine.lastIndexOf('；', inLineOffset),
+    candidateLine.lastIndexOf('！', inLineOffset),
+    candidateLine.lastIndexOf('？', inLineOffset),
+  ) + 1;
+  const sentenceEndMatch = /[。；！？]/u.exec(candidateLine.slice(inLineOffset));
+  const sentenceEnd = sentenceEndMatch ? inLineOffset + sentenceEndMatch.index + 1 : candidateLine.length;
+  const sentence = candidateLine.slice(sentenceStart, sentenceEnd);
+  if (/[？?]/u.test(sentence) || CITATION_OR_EXAMPLE_RE.test(sentence)) return undefined;
+  const prefixMatch = SAVE_AS_PREFIX_RE.exec(candidateLine.slice(inLineOffset));
+  if (prefixMatch?.index !== 0) return undefined;
+  const pathStart = inLineOffset + prefixMatch[0].length;
+  const scanned = scanAbsoluteSaveAsPath(candidateLine, pathStart);
+  if (!scanned) return undefined;
+  const { raw, endIndex } = scanned;
+  const afterPath = candidateLine.slice(endIndex);
   const clauseTail = afterPath.split(/[。；！？\n]/u)[0] ?? '';
-  if (/[`'"<>$\\*?[\]{};|&]/u.test(afterPath.slice(0, 1)) || AMBIGUOUS_CLAUSE_TAIL_RE.test(clauseTail)) {
-    return undefined;
-  }
-  if (!raw || !path.isAbsolute(raw) || raw.endsWith('/')) return undefined;
+  if (AMBIGUOUS_CLAUSE_TAIL_RE.test(clauseTail)) return undefined;
   const parts = raw.split('/');
   if (parts.includes('..') || parts.includes('.')) return undefined;
   try {

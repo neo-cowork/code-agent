@@ -612,6 +612,69 @@ suite('full access exact-file save-as task output uses a real seatbelt literal g
     });
   });
 
+  it('delivers destinations with balanced parentheses in directory and filename while blocking truncated prefix and siblings', async () => {
+    const sessionId = 'exact-seatbelt-parens';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+
+    // 1) Balanced parentheses in existing directory name: rr59-t2(归档)/远程办公小贴士.pptx
+    const archiveDir = join(outsideDir, 'rr59-t2(归档)');
+    mkdirSync(archiveDir, { recursive: true });
+    const archiveDest = join(archiveDir, '远程办公小贴士.pptx');
+    const archiveSibling = join(archiveDir, 'sibling.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-paren-dir',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${archiveDest}`,
+      internal: false,
+    }, async () => {
+      const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(archiveDest)}`, sessionId, 'run-paren-dir');
+      expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+      expect(ok.approvalCalls).toHaveLength(0);
+      expect(readFileSync(archiveDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+      const sib = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(archiveSibling)}`, sessionId, 'run-paren-dir');
+      expect(sib.result.ok).toBe(false);
+      expect(existsSync(archiveSibling)).toBe(false);
+    });
+
+    // 2) Balanced parentheses in filename: 远程办公.v2(终版).pptx (must not grant truncated prefix 远程办公.v2(终版)
+    const parenFileDest = join(outsideDir, '远程办公.v2(终版).pptx');
+    const truncatedPrefix = join(outsideDir, '远程办公.v2(终版');
+    const parenSibling = join(outsideDir, 'other.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-paren-file',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${parenFileDest}`,
+      internal: false,
+    }, async () => {
+      const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(parenFileDest)}`, sessionId, 'run-paren-file');
+      expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+      expect(ok.approvalCalls).toHaveLength(0);
+      expect(readFileSync(parenFileDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+      const prefixAttempt = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(truncatedPrefix)}`, sessionId, 'run-paren-file');
+      expect(prefixAttempt.result.ok).toBe(false);
+      expect(existsSync(truncatedPrefix)).toBe(false);
+
+      const sib = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(parenSibling)}`, sessionId, 'run-paren-file');
+      expect(sib.result.ok).toBe(false);
+      expect(existsSync(parenSibling)).toBe(false);
+    });
+
+    // 3) Inline quoted citation must not grant write access under real seatbelt
+    const citedDest = join(outsideDir, 'cited-example.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-cited',
+      userText: `请解释「保存为 ${citedDest}」是什么意思`,
+      internal: false,
+    }, async () => {
+      const cited = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(citedDest)}`, sessionId, 'run-cited');
+      expect(cited.result.ok).toBe(false);
+      expect(existsSync(citedDest)).toBe(false);
+    });
+  });
+
   it('denies missing grant, default mode, protected paths and symlink confinement under real seatbelt', async () => {
     const missingTarget = join(outsideDir, 'no-grant.pptx');
     const sessionId = 'exact-seatbelt-guards';
