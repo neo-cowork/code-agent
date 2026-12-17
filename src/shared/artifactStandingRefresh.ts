@@ -45,6 +45,12 @@ export const STANDING_REFRESH_FAILURE = {
   restoreFailedSuffix: '; pre-run snapshot restore also failed',
 } as const;
 
+/** 文件没有停在可靠的上一版（可能只改了一半，或恢复失败）：要提醒用户检查，不能说「已保留上一版」。 */
+export function standingRefreshNeedsCheck(reason: string | undefined): boolean {
+  return reason === STANDING_REFRESH_FAILURE.noResultFileChanged
+    || reason?.endsWith(STANDING_REFRESH_FAILURE.restoreFailedSuffix) === true;
+}
+
 /** getPublishInfo 挂出的常设刷新视图（DeliverablePublishInfo.standingRefresh）。 */
 export interface StandingRefreshJobView {
   jobId: string;
