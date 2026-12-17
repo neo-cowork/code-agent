@@ -75,6 +75,13 @@ export async function continueParkedDurableRun(input: {
       .some((message) => message.role === 'user' && !message.isMeta && message.visibility !== 'rewound')) {
       throw new Error('Environment continuation source message is not the latest user turn');
     }
+    const partial = messages.at(-1);
+    const stoppedListPrefix = parkedCause === 'user_stop' && messages.at(-2) === source
+      && partial?.role === 'assistant' && !partial.isMeta && partial.visibility !== 'rewound'
+      && !partial.source && !partial.toolCalls?.length && !partial.metadata?.agentError
+      && !partial.metadata?.automation && !partial.metadata?.envAssist
+      ? partial.content.match(/^([\s\S]+)\[cancelled\]\s*$/i)?.[1].trim()
+      : undefined;
     const quotaDueAt = parkedCause === 'quota_wait' ? parked?.quotaWaitDueAt : undefined;
     clearEnvResumeWaiter(recovered.runId);
     clearQuotaWaitTimer(recovered.runId);
@@ -91,7 +98,7 @@ export async function continueParkedDurableRun(input: {
         sessionId,
         recovered.runId,
         messages,
-        { mode: 'normal', disableAutoAgent: true },
+        { mode: 'normal', disableAutoAgent: true, ...(stoppedListPrefix && { stoppedListPrefix }) },
         source.metadata,
         source.id,
       );

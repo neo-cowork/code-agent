@@ -24,13 +24,21 @@ function isRealAddress(entry: string): boolean {
 }
 
 /** 收件人可用时返回 null；否则返回给模型的下一步说明（英文，界面不显示，按 MAIL_RECIPIENT_REQUIRED 码翻译）。 */
-export function mailDraftRecipientError(args: Record<string, unknown>): string | null {
+export function mailDraftRecipientError(
+  args: Record<string, unknown>,
+  toolName: 'mail_draft' | 'mail_send' = 'mail_draft',
+): string | null {
   const to = recipientList(args.to);
   const invalid = [...to, ...recipientList(args.cc), ...recipientList(args.bcc)].filter((entry) => !isRealAddress(entry));
   if (to.length > 0 && invalid.length === 0) return null;
   const problem = to.length === 0
     ? '"to" has no recipient email address'
     : `these recipients are not real email addresses: ${invalid.map((entry) => JSON.stringify(entry)).join(', ')}`;
+  if (toolName === 'mail_send') {
+    return `mail_send did not run: ${problem}. Sending mail needs at least one real recipient address. `
+      + 'Do not invent an address or use a placeholder. Ask the user in chat for the recipient\'s email address, '
+      + 'then call mail_send again with it.';
+  }
   return `mail_draft did not run: ${problem}. A draft needs at least one real recipient address. `
     + 'Do not invent an address or use a placeholder. Ask the user in chat for the recipient\'s email address, '
     + 'then call mail_draft again with it. Do not save the draft to a text file instead.';

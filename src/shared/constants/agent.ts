@@ -169,6 +169,7 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v211: the canvas proposal tool says a selected image is used as the reference automatically.
 // sys-v212: schedule_task can suggest change tracking for recurring checks.
 // sys-v213: ProposeCanvasOps asks only on the canvas, not through the permission card; model-visible wording unchanged.
+// sys-v214: foreground static reads of a single user-supplied public page.
 export const PROMPT_VERSION = 'sys-v214' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */

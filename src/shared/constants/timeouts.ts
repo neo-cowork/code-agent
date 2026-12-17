@@ -861,3 +861,15 @@ export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
 export const DELEGATION_TIMEOUTS = {
   CLOUD_ADMISSION_WAIT_MS: 3_000,
 } as const;
+
+/** Host-side persisted live model catalog cache (N-MODELCAT-LIVE-REFRESH-HOST). */
+export const LIVE_MODEL_CATALOG_TIMEOUTS = {
+  /** On-disk cache TTL before refetching `/models`. */
+  PERSISTENCE_TTL_MS: 6 * 60 * 60_000,
+  /** Initial failure backoff hold duration (`BASE * 2^(n-1)`). */
+  FAILURE_BACKOFF_BASE_MS: 30_000,
+  /** Upper cap for exponential failure backoff hold. */
+  FAILURE_BACKOFF_MAX_MS: 15 * 60_000,
+  /** Wait before rechecking after a shorter or empty provider listing. */
+  SHORT_LISTING_RECHECK_MS: 5 * 60_000,
+} as const;

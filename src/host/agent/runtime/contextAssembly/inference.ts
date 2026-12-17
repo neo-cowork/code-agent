@@ -1,4 +1,5 @@
 import { screenshotDisclosureResponse } from '../screenshotDisclosure';
+import { observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
@@ -150,13 +151,19 @@ async function runEngineInference(
     }
   }
 
+  signal?.throwIfAborted();
+  // A stop or a response without usage is metered from what was sent and streamed.
+  const request = trackCloudRequest(requestMessages, onStream);
+  const stream = request.onStream;
+  const meter = (pending: Promise<RouterModelResponse>) =>
+    observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, pending, request);
   const useAiSdk = process.env.CODE_AGENT_MODEL_ENGINE !== 'legacy'
     && aiSdkSupportsProvider(effectiveConfig.provider, effectiveConfig.model);
   if (useAiSdk) {
     if (adaptedConfig) {
       logger.info(`[AgentLoop] inference engine = aisdk (adaptive: ${config.provider}/${config.model} → ${adaptedConfig.provider}/${adaptedConfig.model})`);
-      return withActualModelIdentity(
-        inferenceViaAiSdk(requestMessages, tools, adaptedConfig, onStream, signal, options),
+      return meter(withActualModelIdentity(
+        inferenceViaAiSdk(requestMessages, tools, adaptedConfig, stream, signal, options),
         adaptedConfig,
       )
         .catch((err: unknown) => {
@@ -169,7 +176,7 @@ async function runEngineInference(
         } else {
           logger.warn(`[AdaptiveRouter] Free model failed on aisdk path, falling back to default: ${errMsg.split('\n')[0]}`);
         }
-        return inferenceViaAiSdk(requestMessages, tools, config, onStream, signal, options)
+        return inferenceViaAiSdk(requestMessages, tools, config, stream, signal, options)
           .then((response) => {
             response.actualProvider = config.provider;
             response.actualModel = config.model;
@@ -183,12 +190,12 @@ async function runEngineInference(
             }
             throw fallbackErr;
           });
-        });
+        }));
     }
     logger.debug('[AgentLoop] inference engine = aisdk', { provider: effectiveConfig.provider, model: effectiveConfig.model, streaming: typeof onStream === 'function' && options?.forceNonStreaming !== true });
-    return runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, onStream, signal, options);
+    return meter(runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, stream, signal, options));
   }
-  return ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, onStream, signal, options);
+  return meter(ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, stream, signal, options));
 }
 
 /**
@@ -336,7 +343,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   if (ctx.runtime.enableToolDeferredLoading) {
     preloadDeferredToolsForTurn(ctx.runtime);
     const coreTools = getCoreToolDefinitions({ searchEnabled: ctx.runtime.turn.searchEnabled }, descCtx);
-    const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx);
+    const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx, ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes('web_fetch'));
     tools = [...coreTools, ...loadedDeferredTools];
     logger.debug(`Tools (deferred loading): ${coreTools.length} core + ${loadedDeferredTools.length} deferred = ${tools.length} total`);
   } else {
