@@ -41,6 +41,10 @@ import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS } from '../.
 const QUOTA_BODY = JSON.stringify({
   error: { code: '1308', message: '已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。' },
 });
+// 界面按本机时区显示恢复时间，CI 是 UTC
+const reset = new Date('2026-12-17T23:10:00+08:00');
+const pad = (n: number): string => String(n).padStart(2, '0');
+const RESET_LOCAL = `${reset.getMonth() + 1}/${reset.getDate()} ${pad(reset.getHours())}:${pad(reset.getMinutes())}`;
 const BUSY_BODY = JSON.stringify({ error: { code: '1305', message: '该模型当前访问量过大，请您稍后再试' } });
 
 type Hit = { vendor: string; model: string; images: number };
@@ -131,7 +135,7 @@ describe('看图这一步智谱额度用完', () => {
     expect(hits.at(-1)).toEqual({ vendor: 'xiaomi', model: DEFAULT_MODELS.vision, images: 1 });
     expect(notices).toHaveLength(1);
     expect(shown).toEqual(notices); // 当场推给界面，不用重开会话才看到
-    expect(notices[0]).toMatch(/^GLM-5\.4 额度用完了（12\/17 23:10 恢复），这次改用 MiMo .*Flash 读取图片/);
+    expect(notices[0]).toMatch(new RegExp(`^GLM-5\\.4 额度用完了（${RESET_LOCAL} 恢复），这次改用 MiMo .*Flash 读取图片`));
   }, 30_000);
 
   it('全都不行时说清谁用完了、何时恢复', async () => {
@@ -140,7 +144,7 @@ describe('看图这一步智谱额度用完', () => {
     expect(result.succeeded).toBe(false);
     expect(result.attempts[0]).toMatchObject({ provider: 'zhipu', category: 'quota', resetAt: '2026-12-17T15:10:00.000Z' });
     expect(notices.filter((notice) => notice.startsWith('这张图片没读成'))).toHaveLength(1); // 一轮只说一次
-    expect(notices.at(-1)).toMatch(/^这张图片没读成：GLM-5\.4 额度用完了（12\/17 23:10 恢复），MiMo .*暂时用不了。$/);
+    expect(notices.at(-1)).toMatch(new RegExp(`^这张图片没读成：GLM-5\\.4 额度用完了（${RESET_LOCAL} 恢复），MiMo .*暂时用不了。$`));
   }, 30_000);
 
   it('自定义连接没登记的型号也真的收到图，不会被换成占位文字', async () => {

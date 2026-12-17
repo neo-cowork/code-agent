@@ -298,6 +298,7 @@ async function parseResponsesStream(
   let buffer = '';
   const functionCalls = new Map<number, { id?: string; name?: string; arguments: string }>();
   let completed: unknown | undefined;
+  let failure: { code: string; message: string } | undefined;
 
   // 流式下无法在 message 开始时就知道它是不是最后一条（后面还会不会再来 call）。
   // 所以把当前 message 的正文攒起来：一旦下一个 output item 开始，就说明刚才那条是过程旁白
@@ -368,6 +369,12 @@ async function parseResponsesStream(
       return;
     }
     if (type === 'response.completed') completed = event.response;
+    // HTTP 200 之后才失败（额度用完、限流、服务端出错）只在流里说。留住原因，下游才分得清换人还是重试。
+    if (type === 'error' || type === 'response.failed') {
+      const response = event.response as { error?: unknown } | undefined;
+      const detail = (response?.error ?? event.error ?? event) as { code?: unknown; message?: unknown };
+      failure = { code: String(detail.code ?? type), message: String(detail.message ?? '') };
+    }
   };
 
   for await (const chunk of chunksOf(body)) {
@@ -379,6 +386,9 @@ async function parseResponsesStream(
       if (!data || data === '[DONE]') continue;
       try { handle(JSON.parse(data) as Record<string, unknown>); } catch { logger.debug('[Responses] skipping malformed SSE event'); }
     }
+  }
+  if (failure) {
+    throw Object.assign(new Error(`Responses API (${failure.code}): ${failure.message.slice(0, 500)}`), { code: failure.code });
   }
   if (!completed || typeof completed !== 'object') throw new Error('Responses stream completed without response payload');
   const result = parseResponsesResponse(completed);

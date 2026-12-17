@@ -323,6 +323,18 @@ describe('ResponsesProvider', () => {
     expect(result).toMatchObject({ type: 'tool_use', content: '最终答案', toolCalls: [{ id: 'call_1', name: 'read_file', arguments: { path: 'a.txt' } }] });
   });
 
+  it.each([
+    { type: 'error', code: 'insufficient_quota', message: 'You exceeded your current quota' },
+    { type: 'response.failed', response: { error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } } },
+  ])('流开始后才失败时报出服务方给的原因（$type）', async (event) => {
+    electronFetch.mockResolvedValue(sseResponse([{ type: 'response.created', response: {} }, event]));
+    await expect(new ResponsesProvider().inference([{ role: 'user', content: '你好' }], [], {
+      provider: 'openai', model: 'gpt-6.2-sol', apiKey: 'test-key', protocol: 'responses',
+    } as any, vi.fn())).rejects.toMatchObject({
+      code: 'insufficient_quota', message: expect.stringContaining('You exceeded your current quota'),
+    });
+  });
+
   it('在 function_call 参数流开始前下发同轮 preamble 正文', async () => {
     electronFetch.mockResolvedValue(sseResponse([
       { type: 'response.output_item.added', output_index: 0, item: { type: 'message', content: [] } },
