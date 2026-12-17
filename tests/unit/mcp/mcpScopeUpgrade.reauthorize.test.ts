@@ -86,12 +86,32 @@ async function connectExpectingAuthorization(client: MCPClient, config: ConnectC
   throw new Error('MCP connect unexpectedly succeeded before OAuth authorization completed');
 }
 
+function formatBrowserError(error: FakeOAuthBrowserCompletion['progress']['authorizationError']): string {
+  if (!error) return 'none';
+  const causeCode = error.causeCode ? ` causeCode=${error.causeCode}` : '';
+  return `${error.name}: ${error.message}${causeCode}`;
+}
+
+function browserCallbackFailureDiagnostic(completion: FakeOAuthBrowserCompletion): string {
+  const progress = completion.progress;
+  const redirect = progress.redirect;
+  return [
+    'fake browser authorization did not complete successfully',
+    `(owner=${progress.owner} sequence=${progress.sequence} outcome=${completion.outcome} stage=${progress.furthestStage}`,
+    `authorizationStatus=${progress.authorizationStatus ?? 'none'} authorizationError=${formatBrowserError(progress.authorizationError)}`,
+    `callbackReceived=${progress.callbackReceived} callbackStatus=${progress.callbackStatus ?? 'none'} callbackError=${formatBrowserError(progress.callbackError)}`,
+    `redirectPort=${redirect?.port ?? 'none'} redirectMatchesAuthorizationRedirectUri=${redirect?.matchesAuthorizationRedirectUri ?? 'none'})`,
+  ].join(' ');
+}
+
 async function expectSuccessfulBrowserCallback(owner: string, attemptIndex: number, label: string): Promise<FakeOAuthBrowserCompletion> {
   const attempt = await waitForFakeOAuthBrowserOpen(owner, attemptIndex, BROWSER_OPEN_BOUND_MS);
   const completion = await waitForFakeOAuthBrowserCompletion(attempt, BROWSER_COMPLETION_BOUND_MS);
   appendRaw(label, completion);
   expect(completion.progress.owner).toBe(owner);
-  expect(completion.outcome).toBe('callback-success');
+  if (completion.outcome !== 'callback-success') {
+    throw new Error(browserCallbackFailureDiagnostic(completion));
+  }
   expect(completion.progress.authorizationStatus).toBe(302);
   expect(completion.progress.redirect?.matchesAuthorizationRedirectUri).toBe(true);
   expect(completion.progress.callbackReceived).toBe(true);
@@ -215,19 +235,26 @@ describe('reauthorize = invalidate tokens + reconnect (item-1 hypothesis against
     await connectExpectingAuthorization(client, config);
     const attempt = await waitForFakeOAuthBrowserOpen(owner, 0, BROWSER_OPEN_BOUND_MS);
     const started = Date.now();
-    const completion = await waitForFakeOAuthBrowserCompletion(attempt, BROWSER_COMPLETION_BOUND_MS);
+    const failure = await expectSuccessfulBrowserCallback(owner, 0, `${owner}-transport-failure`)
+      .then(() => undefined, (error: unknown) => error);
     const elapsedMs = Date.now() - started;
-    appendRaw(`${owner}-transport-failure`, { elapsedMs, completion });
+    if (!(failure instanceof Error)) throw new Error('expected the first transport failure to fail the browser callback assertion');
+    const diagnostic = failure.message;
+    appendRaw(`${owner}-transport-diagnostic`, { elapsedMs, diagnostic });
     expect(elapsedMs).toBeLessThan(BROWSER_COMPLETION_BOUND_MS);
-    expect(completion.progress.owner).toBe(owner);
-    expect(completion.outcome).toBe('authorization-transport-error');
-    expect(completion.progress.furthestStage).toBe('authorization-request');
-    expect(completion.progress.authorizationError).toMatchObject({
+    expect(diagnostic).toContain('outcome=authorization-transport-error');
+    expect(diagnostic).toContain('stage=authorization-request');
+    expect(diagnostic).toContain('authorizationStatus=none');
+    expect(diagnostic).toContain('TypeError: injected authorization fetch failure');
+    expect(diagnostic).toContain('causeCode=ECONNREFUSED');
+    expect(diagnostic).toContain('callbackReceived=false');
+    expect(diagnostic).not.toMatch(/[?&](code|state)=/);
+    expect(attempt.progress.authorizationError).toMatchObject({
       name: 'TypeError',
       message: 'injected authorization fetch failure',
       causeCode: 'ECONNREFUSED',
     });
-    expect(completion.progress.callbackReceived).toBe(false);
+    expect(attempt.progress.callbackReceived).toBe(false);
 
     await proveFreshCallbackAfterCleanup(client, config, owner, 1);
   }, TEST_TIMEOUT_MS);
@@ -242,13 +269,19 @@ describe('reauthorize = invalidate tokens + reconnect (item-1 hypothesis against
 
     await connectExpectingAuthorization(client, config);
     const attempt = await waitForFakeOAuthBrowserOpen(owner, 0, BROWSER_OPEN_BOUND_MS);
-    const completion = await waitForFakeOAuthBrowserCompletion(attempt, BROWSER_COMPLETION_BOUND_MS);
-    appendRaw(`${owner}-http-error`, completion);
-    expect(completion.progress.owner).toBe(owner);
-    expect(completion.outcome).toBe('authorization-http-error');
-    expect(completion.progress.furthestStage).toBe('authorization-response');
-    expect(completion.progress.authorizationStatus).toBe(400);
-    expect(completion.progress.callbackReceived).toBe(false);
+    const failure = await expectSuccessfulBrowserCallback(owner, 0, `${owner}-http-error`)
+      .then(() => undefined, (error: unknown) => error);
+    if (!(failure instanceof Error)) throw new Error('expected the first HTTP 400 to fail the browser callback assertion');
+    const diagnostic = failure.message;
+    appendRaw(`${owner}-http-diagnostic`, diagnostic);
+    expect(diagnostic).toContain('outcome=authorization-http-error');
+    expect(diagnostic).toContain('stage=authorization-response');
+    expect(diagnostic).toContain('authorizationStatus=400');
+    expect(diagnostic).toContain('callbackReceived=false');
+    expect(diagnostic).not.toMatch(/[?&](code|state)=/);
+    expect(attempt.progress.furthestStage).toBe('authorization-response');
+    expect(attempt.progress.authorizationStatus).toBe(400);
+    expect(attempt.progress.callbackReceived).toBe(false);
     expect(fake.authorizeObservations.at(-1)).toMatchObject({ status: 400 });
 
     fake.rejectAuthorization();
