@@ -991,7 +991,7 @@ export function appendRequestedNoneProduced(
 }
 
 export type DeliverableDiskCheckGateResult =
-  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult }
+  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
 
 /**
@@ -1065,5 +1065,6 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  return { action: 'pass', content: appendUndeliveredNote(input.finalText, check.missing, input.workingDirectory), missing: check.missing, check };
+  const exhaustedContentFindings = remaining.filter((item) => item.kind === 'placeholder' || item.kind === 'markdown_residue');
+  return { action: 'pass', content: appendUndeliveredNote(input.finalText, check.missing, input.workingDirectory), missing: check.missing, check, ...(exhaustedContentFindings.length > 0 ? { exhaustedContentFindings } : {}) };
 }

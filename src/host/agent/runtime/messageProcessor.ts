@@ -23,6 +23,7 @@ import { logCollector } from '../../mcp/logCollector.js';
 import { DELIVERY_CRITIC, MODEL_MAX_TOKENS, STOP_HOOK, getModelMaxOutputTokens } from '../../../shared/constants';
 import { runDeliveryCritic } from '../deliveryCritic';
 import { applyDeliverableCloseGates } from './artifactRenderReview';
+import { resolveDeliverableContentExhaustion } from './deliverableContentExhaustion';
 import { collectReplyFileArtifacts } from './deliverableProducedFiles';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { RuntimeContext } from './runtimeContext';
@@ -521,6 +522,7 @@ export class MessageProcessor {
     // artifact 槽透传核对结果（PR#2079 Round 2 Nit）：闸在落定结论上写入，turnOutcomeStamp
     // 收尾复用同一份结论，不把 office 交付物重新解析一遍；repair/forced-final 不写。
     let deliverableCheckedContent = gated.content;
+    let deliverableExhaustion: ReturnType<typeof resolveDeliverableContentExhaustion>;
     let replyFileArtifacts: ToolArtifact[] | undefined;
     if (!isForcedFinalTextPass) {
       const gate = await applyDeliverableCloseGates({
@@ -535,18 +537,21 @@ export class MessageProcessor {
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
-      deliverableCheckedContent = gate.content;
+      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings);
+      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
       // 最终回复链接到、本轮工具结果没报过的新文件（例如派出去的后台任务在别的记录里写的）挂到
       // 这条消息上：宿主在盘上核对过（存在、非空、不早于本轮），聊天流和概览按同一条产物链列出。
-      replyFileArtifacts = await collectReplyFileArtifacts({
-        messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory, finalText: deliverableCheckedContent,
-      });
+      if (!deliverableExhaustion) {
+        replyFileArtifacts = await collectReplyFileArtifacts({
+          messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory, finalText: deliverableCheckedContent,
+        });
+      }
     }
 
-    const merged = this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
+    const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
       ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
-    if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
+    if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
     const finalContent = assistantMessage.content;
     // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
     // 回落静态收尾文案；contentParts 同步收口，防转录层优先读 parts 又拿到裸标记
@@ -559,7 +564,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((merged !== deliverableCheckedContent || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((merged !== deliverableCheckedContent || handoffTail.found || roleOpenStrip.removedLine || Boolean(deliverableExhaustion)) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部

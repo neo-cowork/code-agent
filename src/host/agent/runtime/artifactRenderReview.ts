@@ -476,7 +476,7 @@ type DeliverableRepairLogItem = {
 };
 
 export type DeliverableCloseGateResult =
-  | { action: 'pass'; content: string }
+  | { action: 'pass'; content: string; exhaustedContentFindings?: DeliverableMissing[] }
   | {
     action: 'repair';
     kind: 'disk' | 'visual';
@@ -557,5 +557,5 @@ export async function applyDeliverableCloseGates(input: {
       logMessage: '[ArtifactRenderReview] visual issues, bounded repair round fed back',
     };
   }
-  return { action: 'pass', content: visual.content };
+  return { action: 'pass', content: visual.content, ...(disk.exhaustedContentFindings?.length ? { exhaustedContentFindings: disk.exhaustedContentFindings } : {}) };
 }
