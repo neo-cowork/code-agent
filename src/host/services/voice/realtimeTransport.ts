@@ -43,7 +43,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
   return {
   id: profile.id,
 
-  async connect({ apiKey, config, onEvent, onAudio, onToolCall }): Promise<VoiceTransportHandle> {
+  async connect({ apiKey, config, onEvent, onAudio, onToolCall, onToolCallMeta }): Promise<VoiceTransportHandle> {
     const model = config.model ?? profile.defaultModel;
     const turnDetectionConfig = resolveTurnDetectionConfig();
     const upstreamTurnDetection = toUpstreamTurnDetection(turnDetectionConfig);
@@ -99,6 +99,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
     let responseCreateQueued = false;
     let responseCreateInFlight = false;
     let queuedResponseInstructions = '';
+    let queuedResponseOnSent: ((outstanding: boolean) => void) | undefined;
     let sentResponseInstructions = '';
     let queuedResponseToolChoice: 'auto' | 'required' = 'auto';
     let sentResponseToolChoice: 'auto' | 'required' = 'auto';
@@ -419,6 +420,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
     const sendResponseCreate = () => {
       if (ws.readyState !== WebSocket.OPEN || activeResponseId || cancellingResponseIds.size > 0) return false;
       responseCreateQueued = false;
+      const onSent = queuedResponseOnSent;
+      queuedResponseOnSent = undefined;
       sentResponseInstructions = queuedResponseInstructions;
       queuedResponseInstructions = '';
       sentResponseToolChoice = queuedResponseToolChoice;
@@ -440,6 +443,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           ? { response: { instructions: sentResponseInstructions } }
           : {}),
       }));
+      onSent?.(responseCreateInFlight);
       responseCreateInFlight = true;
       return true;
     };
@@ -491,7 +495,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       // required 只约束用户这一轮。工具结果后的二轮回复必须先恢复 auto，
       // 否则模型会被迫再调一次工具，形成调用环。
       updateSessionToolChoice('auto');
-      const output = await onToolCall({ callId, name, arguments: validation.arguments, origin })
+      if (responseId) onToolCallMeta?.({ callId, responseId }); const output = await onToolCall({ callId, name, arguments: validation.arguments, origin })
         .catch((err: unknown) => `工具执行失败：${err instanceof Error ? err.message : 'unknown'}`);
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({
@@ -508,6 +512,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         clearAllResponseWatchdogs();
         responseCreateInFlight = false;
         responseCreateQueued = false;
+        queuedResponseOnSent = undefined;
         activeResponseId = '';
         logger.info('voice turn ended silently by tool', { provider: profile.id, toolName: name, responseId });
         return;
@@ -563,6 +568,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           armResponseProgressWatchdog(responseId);
           if (responseId) unclassifiedAudioByResponse.set(responseId, []);
           responseCreateQueued = false;
+          queuedResponseOnSent = undefined;
           settlePendingInjection();
           if (responseId) onEvent({
             type: 'response.created',
@@ -850,6 +856,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             responseItemIds.clear();
             responseCreateQueued = false;
             responseCreateInFlight = false;
+            queuedResponseOnSent = undefined;
             queuedResponseInstructions = '';
             sentResponseInstructions = '';
             queuedResponseToolChoice = 'auto';
@@ -963,10 +970,12 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         // turn_detection = null 的手动模式：commit 把缓冲切成一轮，response.create 让模型开口。
         ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
         responseCreateQueued = true;
+        queuedResponseOnSent = undefined;
         sendResponseCreate();
       },
-      respond(instructions?: string, toolChoice: 'auto' | 'required' = 'auto') {
+      respond(instructions?: string, toolChoice: 'auto' | 'required' = 'auto', onSent?: (outstanding: boolean) => void) {
         responseCreateQueued = true;
+        queuedResponseOnSent = onSent;
         queuedResponseInstructions = instructions?.trim() ?? '';
         queuedResponseToolChoice = toolChoice;
         sendResponseCreate();

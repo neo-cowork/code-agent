@@ -15,7 +15,9 @@ export type Step = {
 export async function capture(signal: AbortSignal, dir: string) {
   const file = join(dir, 'capture.jpg');
   try {
-    await promisify(execFile)('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', file], { signal });
+    // On a shared desktop, point this at a program that draws only the test windows.
+    const custom = process.env.LIVE_SPIKE_CAPTURE;
+    await promisify(execFile)(custom ?? '/usr/sbin/screencapture', custom ? [file] : ['-x', '-m', '-t', 'jpg', file], { signal });
     return readFileSync(file);
   } finally { rmSync(file, { force: true }); }
 }
@@ -33,11 +35,9 @@ export class Recorder {
       const input = await this.source(this.signal, this.dir);
       const at = Date.now();
       const jpeg = await sharp(input).resize(854, 480, { fit: 'fill' }).jpeg().toBuffer();
-      const small = sharp(jpeg).resize(214, 120);
-      const pixels = await small.clone().greyscale().raw().toBuffer();
-      const thumbnail = await small.jpeg().toBuffer();
+      const pixels = await sharp(jpeg).resize(214, 120).greyscale().raw().toBuffer();
       this.signal.throwIfAborted();
-      writeFileSync(join(this.dir, at + '.jpg'), thumbnail, { flag: 'wx' });
+      writeFileSync(join(this.dir, at + '.jpg'), jpeg, { flag: 'wx' });
       const prev = this.previous;
       const stable = prev && pixels.reduce((sum, x, i) => sum + Math.abs(x - prev[i]), 0) / pixels.length < 2;
       for (const step of this.steps) {

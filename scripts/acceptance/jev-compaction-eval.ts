@@ -320,7 +320,7 @@ function selfCheck(): void {
   assert.equal(project([withResults])[0].content, 'EACCES');
   assert.equal(resultCount([withResults]), 1);
   assert.equal(tokens(project(sample)), estimateConversationTokens(sample));
-  assert.equal(JEV_MODEL, 'jev-1.13.0');
+  assert.equal(JEV_MODEL, 'jev-1.16.0');
   assert.ok(Math.abs(estimateJevCallUsd(400, 0) - 0.0000042) < 1e-12);
   assert.equal(retention(['/tmp/eval/input.csv'], [{ content: '',
     toolCalls: [{ id: 'call-a', name: 'read_file', arguments: { path: '/tmp/eval/input.csv' } }] }]).retained, 1);
@@ -769,7 +769,7 @@ async function main(): Promise<void> {
   if (args.includes('--self-check')) return selfCheck();
   CONFIG = parseConfig(args);
   check(!fs.existsSync(path.join(os.homedir(), '.ship/disabled')), 'automation_disabled');
-  check(JEV_MODEL === 'jev-1.13.0', 'jev_model_mismatch');
+  check(JEV_MODEL === 'jev-1.16.0', 'jev_model_mismatch');
   const inventoryOnly = args.includes('--inventory');
   const smokeId = args.find((arg) => arg.startsWith('--smoke-id='))?.slice('--smoke-id='.length);
   if (!inventoryOnly) {

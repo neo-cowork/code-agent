@@ -18,7 +18,7 @@ export const decideSchema: ToolSchema = {
   - \`kind: "yes_no"\`：是非题，无需 options。
   - \`kind: "choice"\`：单选题，options 给 2-8 个选项文本。
   - \`kind: "score"\`：打分题，options 给 2-6 档有序档位文本（低→高）。
-- \`sure_min\`：置信门槛 0-1，默认 0.7。
+- \`sure_min\`：置信门槛 0-1，默认 0.85。
 
 **输出：** 每条结果带 \`sure\`（0-1 置信度）；低于 \`sure_min\` 或判定被拒收的条目单独列进 \`needs_human\`，这些不要自动放行，交给人工。每条成本按题数计入当日费用。
 
@@ -65,8 +65,8 @@ decide {
       sure_min: {
         type: 'number',
         minimum: 0,
-        default: 0.7,
-        description: '置信门槛（0-1，默认 0.7）。低于它的条目进 needs_human。',
+        default: 0.85,
+        description: '置信门槛（0-1，默认 0.85）。低于它的条目进 needs_human。',
       },
     },
     required: ['state', 'items'],
