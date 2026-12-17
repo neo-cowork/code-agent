@@ -34,6 +34,7 @@ import { isTelegramBotMentioned, type TelegramBotIdentity } from './telegramMent
 import { CHANNEL_INGRESS } from '../../../shared/constants';
 
 const logger = createLogger('TelegramChannel');
+const REPORT_PREFIX = 'rr:';
 
 type TelegramBotClientOptions = NonNullable<BotConfig<Context>['client']>;
 type NodeFetch = (
@@ -197,8 +198,10 @@ export class TelegramChannel extends BaseChannelPlugin {
 
       // 注册消息处理器
       const bot = this.bot;
-      bot.on('callback_query:data', async (ctx) => {
+      bot.on('callback_query:data', async (ctx, next) => {
         const query = ctx.callbackQuery;
+        if (!query.data.startsWith(REPORT_PREFIX)) return next();
+        const ref = query.data.slice(REPORT_PREFIX.length);
         const message = query.message;
         const receipt = message?.message_id;
         let answered = false;
@@ -214,13 +217,13 @@ export class TelegramChannel extends BaseChannelPlugin {
             && !query.from.is_bot && query.from.id === message.chat.id
             && message.from?.is_bot && message.from.id === this.botIdentity().id
             && !message.forward_origin && !message.via_bot && !message.sender_chat
-            && !query.inline_message_id && /^rr:[a-f0-9-]{36}$/.test(query.data)
+            && !query.inline_message_id && /^[a-f0-9-]{36}$/.test(ref)
             && message.reply_markup?.inline_keyboard.some(row =>
               row.some(button => 'callback_data' in button && button.callback_data === query.data))) {
             await reportDelivery()?.reopen(this, String(message.chat.id), message.message_id,
-              query.data.slice(3), () => answer(true));
+              ref, () => answer(true));
           }
-        } catch { logger.warn('Report callback interrupted'); }
+        } catch { logger.warn('Report callback interrupted', { receipt, phase: answered ? 'acknowledgment or send' : 'lookup' }); }
         if (!answered) await answer(false).catch(() => logger.warn('Report denial unavailable'));
       });
       this.bot.on('message', (ctx) => {
@@ -319,7 +322,7 @@ export class TelegramChannel extends BaseChannelPlugin {
     try {
       const sent = await this.bot.api.sendMessage(chat, text, {
         link_preview_options: { is_disabled: true },
-        reply_markup: ref ? new InlineKeyboard().text(ROLE_REPORT_COPY[getHostUiLocale()].view, 'rr:' + ref) : undefined,
+        reply_markup: ref ? new InlineKeyboard().text(ROLE_REPORT_COPY[getHostUiLocale()].view, REPORT_PREFIX + ref) : undefined,
       });
       if (sent.chat.type !== 'private' || String(sent.chat.id) !== chat || !sent.message_id) {
         return { state: 'ambiguous' } as const;

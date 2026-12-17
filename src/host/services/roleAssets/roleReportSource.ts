@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { presentReplyBody } from '../../../shared/replyBodyPresentation';
+import { stripInlineAttachmentBlocks } from '../../../shared/utils/messageAttachments';
 import { guardOutboundText } from '../../security/sensitiveDataGuard';
 
 export function reportBody(raw: string) {
@@ -33,6 +34,10 @@ export function readReport(db: Database.Database, ref: string, chat: string, rec
       content: string; digest: string;
     } | undefined;
   if (!row || row.generation !== row.currentGeneration) return;
-  const body = reportBody(row.content);
-  if (body && reportDigest(body) === row.digest) return { ...row, body };
+  // The live session can contain raw text, while rowToMessage normalizes attachment
+  // blocks and blank lines on reload. Only the exact delivered projection may leave.
+  for (const content of new Set([row.content, stripInlineAttachmentBlocks(row.content)])) {
+    const body = reportBody(content);
+    if (body && reportDigest(body) === row.digest) return { ...row, body };
+  }
 }

@@ -140,3 +140,13 @@ it('stops before sending if consent is withdrawn while acknowledging the callbac
   expect(answers[0].text).toBeUndefined();
   expect(sent).toHaveLength(1);
 });
+
+it('preserves the delivered spacing for both live and reloaded wake messages', async () => {
+  const live = await deliver('live', 'First\n\n\nLast');
+  const reloaded = await deliver('reloaded', 'First\n\nLast');
+  db.prepare('UPDATE messages SET content=? WHERE id=?')
+    .run('First\n\n\nLast\n<decision>report</decision>', 'reloaded-message');
+  await live();
+  await reloaded();
+  expect(sent.slice(2).map(part => part.text)).toEqual(['First\n\n\nLast', 'First\n\nLast']);
+});
