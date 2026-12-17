@@ -53,6 +53,10 @@ describe('Git execution config', () => {
     'set -ffile --type=path include.path fixture', 'unset --all --local core.editor',
     '--file=file --remove-section filter.demo', 'rename-section demo alias',
     '--rename-section old diff.demo', 'remove-section core', '-- core.editor --get',
+    '--get- core.editor fixture', '--get-c core.editor fixture', '--g core.editor fixture',
+    '--file --get-al core.editor fixture', 'set --comment --get-regex core.editor fixture',
+    'core.editor --get-al', '-- core.editor --get-regex', '--add --get-al core.editor fixture',
+    '--get-regex --replace-all core.editor fixture',
     'core.editor "--list"', '-f file -t path core.editor fixture',
   ])('guards config %s', async args => {
     await expectBoundary(`git config ${args}`, 'B1: git_execution_config');
@@ -72,6 +76,10 @@ it.each([
   'git branch', 'git branch -d already-merged', 'git branch --delete already-merged',
   'git branch --list -- -D', 'git branch --format -D', 'git branch -uDemo', 'git branch --format=-D', 'git branch -d --force --no-force merged',
   'git config --get core.editor', 'git config get --all core.editor', 'git config core.editor',
+  'git config --get-regex core.editor fixture', 'git config --get-al core.editor fixture',
+  'git config --get-all core.editor fixture', 'git config --global --get-r core.editor fixture',
+  'git config --get-a core.editor fixture', 'git config --get-urlm core.editor fixture',
+  'git config --get-colorb core.editor fixture',
   'git config --get-regexp core.editor fixture', 'git config --get-urlmatch core.editor fixture',
   'git config list --global', 'git config user.name core.editor',
 ])('keeps baseline approval for %s', async command => {
@@ -95,4 +103,9 @@ it.each(['--show-scope', '--show-origin'])('preserves %s credential query decisi
   expect((await classify(`git config ${display} ${query}`)).decision).toBe('approve');
   expect((await classify(`git config --get-urlmatch ${display} credential.helper https://example.invalid`)).decision)
     .toBe('approve');
+});
+
+it.each(['--get-al', '--get-regex', '--get-urlm'])('keeps credential checks for %s', async option => {
+  await expectBoundary(`git config ${option} credential.helper fixture`, 'B1: git_remote_or_credential_write');
+  expect((await classify(`git config --show-origin ${option} credential.helper fixture`)).decision).toBe('approve');
 });

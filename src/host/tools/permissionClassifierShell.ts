@@ -156,6 +156,15 @@ const configReads = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l
 // These queries may take a second operand. Keep the pre-existing credential
 // gate for those operands, without treating them as execution config writes.
 const legacyQueries = new Set(['--get-urlmatch', '--get-color', '--get-colorbool']);
+const getOptions = [...configReads, ...legacyQueries].filter(option => option.startsWith('--get-'));
+
+function isLegacyQuery(arg: string): boolean {
+  // Exact options win (notably --get-color vs --get-colorbool). Abbreviations
+  // retain the old two-operand credential check, unlike exact --get-all/regexp.
+  return legacyQueries.has(arg)
+    || (arg.startsWith('--get-') && getOptions.filter(option => option.startsWith(arg)).length === 1);
+}
+
 const configWrites = new Set(['add', 'replace-all', 'unset', 'unset-all', 'remove-section', 'rename-section']);
 const configValues = ['--file', '--blob', '--type', '--default', '--comment', '--value', '--url'];
 
@@ -177,7 +186,7 @@ function configWrite(args: string[]) {
       continue;
     }
     if (configReads.has(arg)) return null;
-    if (legacyQueries.has(arg)) query = true;
+    if (isLegacyQuery(arg)) query = true;
     if (arg === '--show-scope' || arg === '--show-origin') showSource = true;
     // Value options accept attached values or an unambiguous long prefix.
     if (/^-z*[ft]$/.test(arg) || (arg.startsWith('--') && configValues.some(opt => opt.startsWith(arg)))) {
@@ -187,6 +196,8 @@ function configWrite(args: string[]) {
       if (mutation) action = mutation;
     }
   }
+  // A query prefix must never override an explicit write in either order.
+  if (action) query = false;
   // Display flags only preserve the legacy read exemption on an actual query.
   if (query && showSource) return null;
   if (i >= args.length || (!action && i + 1 >= args.length)) return null;
