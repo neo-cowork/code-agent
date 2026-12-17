@@ -2,7 +2,7 @@
 // Telegram Channel - Telegram Bot 通道实现 (Long Polling + 代理支持)
 // ============================================================================
 
-import { Bot, GrammyError, type BotConfig, type Context } from 'grammy';
+import { Bot, InlineKeyboard, GrammyError, type BotConfig, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type {
   RequestInfo as NodeFetchRequestInfo,
@@ -24,6 +24,9 @@ import type {
 } from '../../../shared/contract/channel';
 import { createLogger } from '../../services/infra/logger';
 import { BoundedDedupeSet } from '../inboundDedupe';
+import { ROLE_REPORT_COPY } from '../../../shared/i18n/roleWakeNotificationCopy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { reportDelivery } from '../../services/roleAssets/roleReportRouting';
 import { reportTarget } from './reportTarget';
 import { checkOutboundTarget } from '../outboundAllowlist';
 import { checkInboundAccess } from '../inboundAccess';
@@ -31,6 +34,7 @@ import { isTelegramBotMentioned, type TelegramBotIdentity } from './telegramMent
 import { CHANNEL_INGRESS } from '../../../shared/constants';
 
 const logger = createLogger('TelegramChannel');
+const REPORT_PREFIX = 'rr:';
 
 type TelegramBotClientOptions = NonNullable<BotConfig<Context>['client']>;
 type NodeFetch = (
@@ -193,6 +197,35 @@ export class TelegramChannel extends BaseChannelPlugin {
       ]).catch(error => logger.warn('Telegram setMyCommands failed', { error: String(error) }));
 
       // 注册消息处理器
+      const bot = this.bot;
+      bot.on('callback_query:data', async (ctx, next) => {
+        const query = ctx.callbackQuery;
+        if (!query.data.startsWith(REPORT_PREFIX)) return next();
+        const ref = query.data.slice(REPORT_PREFIX.length);
+        const message = query.message;
+        const receipt = message?.message_id;
+        let answered = false;
+        const answer = async (allowed: boolean) => {
+          answered = true;
+          const acknowledged = await ctx.answerCallbackQuery(allowed ? {} : {
+            text: ROLE_REPORT_COPY[getHostUiLocale()].unavailable, show_alert: true,
+          });
+          logger.info('Report callback answered', { receipt, allowed, acknowledged });
+        };
+        try {
+          if (bot === this.bot && message?.date && message.chat.type === 'private'
+            && !query.from.is_bot && query.from.id === message.chat.id
+            && message.from?.is_bot && message.from.id === this.botIdentity().id
+            && !message.forward_origin && !message.via_bot && !message.sender_chat
+            && !query.inline_message_id && /^[a-f0-9-]{36}$/.test(ref)
+            && message.reply_markup?.inline_keyboard.some(row =>
+              row.some(button => 'callback_data' in button && button.callback_data === query.data))) {
+            await reportDelivery()?.reopen(this, String(message.chat.id), message.message_id,
+              ref, () => answer(true));
+          }
+        } catch { logger.warn('Report callback interrupted', { receipt, phase: answered ? 'acknowledgment or send' : 'lookup' }); }
+        if (!answered) await answer(false).catch(() => logger.warn('Report denial unavailable'));
+      });
       this.bot.on('message', (ctx) => {
         logger.info('Telegram raw message received', {
           messageId: ctx.message?.message_id,
@@ -284,10 +317,13 @@ export class TelegramChannel extends BaseChannelPlugin {
       && config.botToken.startsWith(String(botId) + ':') && reportTarget(this.accountId, config, chat) === target;
   }
 
-  async sendReportPart(chat: string, target: string, text: string) {
+  async sendReportPart(chat: string, target: string, text: string, ref?: string) {
     if (!this.bot || !this.matchesReportTarget(chat, target)) return { state: 'pending' } as const;
     try {
-      const sent = await this.bot.api.sendMessage(chat, text, { link_preview_options: { is_disabled: true } });
+      const sent = await this.bot.api.sendMessage(chat, text, {
+        link_preview_options: { is_disabled: true },
+        reply_markup: ref ? new InlineKeyboard().text(ROLE_REPORT_COPY[getHostUiLocale()].view, REPORT_PREFIX + ref) : undefined,
+      });
       if (sent.chat.type !== 'private' || String(sent.chat.id) !== chat || !sent.message_id) {
         return { state: 'ambiguous' } as const;
       }
