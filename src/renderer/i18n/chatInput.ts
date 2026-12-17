@@ -404,6 +404,8 @@ export const chatInputZh = {
     loopDurableUnavailable: '可恢复循环的账本还没就绪，这次没有启动。请稍后重试，或加 --ephemeral。',
   },
   waitingInputTray: {
+    cloudLimit: '发送时已达云端预算上限',
+    cloudMeter: '发送时无法核对云端用量',
     cloudQueue: '云端排队中（第 {n} 位），轮到会自动开始',
     cloudQueueWithEta: '云端排队中：排第 {n} 位，预计 {time} 开始',
     title: '排队中 · {count}',
@@ -884,6 +886,8 @@ export const chatInputEn: typeof chatInputZh = {
     loopDurableUnavailable: 'The recoverable-loop ledger is not ready. Try again in a moment, or pass --ephemeral.',
   },
   waitingInputTray: {
+    cloudLimit: 'Cloud limit reached when sent',
+    cloudMeter: 'Could not check cloud spending when sent',
     cloudQueue: 'Queued in the cloud (position {n}) — starts automatically when its turn comes',
     cloudQueueWithEta: 'Queued in the cloud: #{n} in line, expected to start around {time}',
     title: 'Lined up · {count}',

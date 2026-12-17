@@ -6855,18 +6855,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/components/features/workflow/WorkflowPanel.tsx",
-      "symbol": "WorkflowPanel",
-      "literal": "\"Agent 执行流程、DAG 状态和节点关系\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/workflow/WorkflowPanel.tsx",
-      "symbol": "WorkflowPanel",
-      "literal": "\"暂无工作流。发送消息或执行任务后，这里会显示执行流程图。\"",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/components/workbench/WorkbenchPrimitives.tsx",
       "symbol": "getWorkbenchReferenceInlineDetail",
       "literal": "'已连接'",

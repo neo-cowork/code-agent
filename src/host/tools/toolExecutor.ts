@@ -69,6 +69,7 @@ import { isApprovedRmVerifyProbe } from './shell/approvedRmVerifyProbe';
 import { getPluginIdForTool, getPluginOriginForTool } from '../plugins/pluginToolOrigin';
 import { getWriteIsolationManager, getWriteIsolationScope, type WriteIsolationMetadata } from '../security/writeIsolation';
 import type { HookManager } from '../hooks/hookManager';
+import { matchesForegroundPage } from './web/foregroundPage';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { findResourceScopeMismatch } from '../tools/dispatch/resolveToolCallAccess';
 import { lookupMcpToolAfterReapedReconnect } from './mcpReapedToolLookup';
@@ -474,6 +475,7 @@ export interface ExecuteOptions {
   allowedToolNames?: readonly string[];
   // 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。
   foregroundToolFace?: boolean;
+  foregroundUserPrompt?: string;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
   // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
@@ -769,6 +771,10 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    const pageRead = options.foregroundToolFace && executionToolName === 'web_fetch';
+    if (pageRead && !matchesForegroundPage(options.foregroundUserPrompt, params.url)) {
+      return { success: false, error: 'FOREGROUND_PAGE_MISMATCH' };
+    }
     // 这类调用自己会在对话里出带报价的确认（视频、配图演示稿）：不再先弹一张权限卡。急停已在上面查过。
     if (toolDef.requiresPermission && callOpensUserQuestionCard({ name: executionToolName, arguments: params })) {
       toolDef = { ...toolDef, requiresPermission: false };
@@ -2781,7 +2787,7 @@ export class ToolExecutor {
       sessionId: effectiveSessionId,
       workingDirectory: this.runtimeWorkspace,
     };
-    const canUseToolCache = toolCache.isCacheable(executionToolName);
+    const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
 
     // Check cache for cacheable tools
     if (canUseToolCache) {

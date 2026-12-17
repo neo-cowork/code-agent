@@ -177,6 +177,7 @@ export function getDeferredToolsToPreloadForTurn(
   // "spawn_agent"，正好把这道门盖住了，排查时只看得见 allowlist 那一层。
   // 按名字枚举触发词是漏洞制造机；allowlist 是现成的、且永远同步的真源。
   for (const allowed of runtime.allowedToolNames ?? []) {
+    if (runtime.foregroundToolFace && allowed === 'web_fetch') continue; // injected by exact name before policy filtering
     const canonical = resolveToolAlias(allowed);
     if (!isCoreToolName(canonical)) tools.add(canonical);
   }
