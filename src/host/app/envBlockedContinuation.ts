@@ -20,6 +20,7 @@ const NON_RECOVERY_CALENDAR_ERROR_CODES = new Set([
   'INVALID_ARGS',
   'ARG_VALIDATION_FAILED',
   'WORKBENCH_SCOPE_DENIED',
+  'PERMISSION_DENIED',
 ]);
 
 export class CalendarAutoRecoveryError extends Error {
