@@ -60,6 +60,7 @@ import {
 import { isPureToolTagText, persistTranscript, type TranscriptMergeState } from './voiceTranscriptPersistence';
 import { prepareVoiceprintForCall, releaseVoiceprintForCall } from './voiceprintService';
 import { createVoiceSayDoGuard } from './voiceSayDoGuard';
+import { VoiceResponseOrigins } from './voiceResponseOrigins';
 import type { ActiveSession } from './voiceSessionTypes';
 import { evaluateInterrupt, rememberCancelledResponse, send } from './voiceInterruptEvaluation';
 import { recordNarrationResponse, shouldPersistNarrationTranscript,
@@ -424,7 +425,7 @@ async function connectAndBind(
   const clientRef = { current: client };
   let voiceToolsAvailable = VOICE_TOOL_DEFINITIONS.length > 0;
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
-  let latestUserFinal = ''; let latestFinalUtteranceId: string | undefined; const responseUtteranceIds = new Map<string, string>(); const toolCallResponseIds = new Map<string, string>();
+  const responseOrigins = new VoiceResponseOrigins();
   /**
    * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
    *
@@ -569,7 +570,7 @@ async function connectAndBind(
           : '';
         if (active?.id === id && event.type === 'response.created') {
           if (event.narrationId) recordNarrationResponse(narrationResponses, event.responseId, event.narrationId, active.narration.inFlight?.narration);
-          else if (latestFinalUtteranceId) { responseUtteranceIds.set(event.responseId, latestFinalUtteranceId); if (responseUtteranceIds.size > 32) { const oldest = responseUtteranceIds.keys().next().value; if (oldest) responseUtteranceIds.delete(oldest); } }
+          else responseOrigins.created(event.responseId);
         }
         // R6：整条只有工具标签的助手字幕不上屏。流式期间按「累计到此刻」判，
         // 半截标签（`<end_c`）也压住；后面真接上正文就恢复下发，正文一个字不动。
@@ -592,7 +593,7 @@ async function connectAndBind(
                 candidateId: event.candidateId,
                 itemId: event.itemId,
                 // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
-                onUserFinalReleased: (text) => { latestUserFinal = text.trim(); latestFinalUtteranceId = transcriptCandidate?.candidateId ?? event.candidateId; },
+                onUserFinalReleased: (text) => { responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; },
               });
             }
             if (event.done && event.itemId) {
@@ -605,7 +606,7 @@ async function connectAndBind(
                   || classification === 'short_fragment'
                   || classification === 'unverified');
             }
-            if (event.done && !voiceQuestionConsumed && !suppressUserFragment) { latestUserFinal = event.text.trim(); latestFinalUtteranceId = transcriptCandidate?.candidateId ?? event.candidateId; }
+            if (event.done && !voiceQuestionConsumed && !suppressUserFragment) { responseOrigins.latest = { text: event.text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; }
           }
         }
         if (
@@ -760,10 +761,11 @@ async function connectAndBind(
         if (socket.readyState === socket.OPEN) socket.send(frame, { binary: true });
         recorder?.feedDownstream(frame);
       },
-      onToolCallMeta: ({ callId, responseId }) => { toolCallResponseIds.set(callId, responseId); if (toolCallResponseIds.size > 32) { const oldest = toolCallResponseIds.keys().next().value; if (oldest) toolCallResponseIds.delete(oldest); } },
+      onToolCallMeta: ({ callId, responseId }) => responseOrigins.toolMeta(callId, responseId),
       onToolCall: (call) => {
         if (active?.id === id) active.sayDoGuard.rememberToolCall();
-        const ambiguity = detectVoiceReceptionAmbiguity(latestUserFinal);
+        const origin = responseOrigins.forCall(call.callId, call.responseId);
+        const ambiguity = detectVoiceReceptionAmbiguity(origin.text);
         if (ambiguity && (call.name === 'delegate_task' || call.name === 'steer_task')) {
           logger.info('voice reception held ambiguous task tool call', {
             voiceSessionId: id,
@@ -772,9 +774,7 @@ async function connectAndBind(
           });
           return Promise.resolve('这句可能还没说完，尚未派发。请只向用户确认完整任务；确认后再调用派活工具。');
         }
-        const responseId = call.responseId ?? toolCallResponseIds.get(call.callId); toolCallResponseIds.delete(call.callId);
-        const originUtteranceId = (responseId ? responseUtteranceIds.get(responseId) : undefined) ?? latestFinalUtteranceId;
-        return executeVoiceTool(call.name, call.arguments, call.origin, originUtteranceId);
+        return executeVoiceTool(call.name, call.arguments, call.origin, origin.utteranceId);
       },
     });
   } catch (err) {
@@ -815,7 +815,7 @@ async function connectAndBind(
     neoSessionId,
     startedAt: Date.now(),
     clientRef,
-    upstream,
+    upstream, responseOrigins,
     voiceToolsAvailable,
     sayDoGuard: createVoiceSayDoGuard(
       id,

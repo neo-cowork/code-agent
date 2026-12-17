@@ -1410,7 +1410,7 @@ describe('Voice early first-step open (production path)', () => {
     expect(harness.toolCalls).toEqual([]);
   });
 
-  it('binds delayed delegate for A to responseId even after B finalizes, and preserves anchored non-retraction & follow-on work during pending approval', async () => {
+  it.each(['before', 'after'])('binds delayed delegate for A with response.created %s B final, and preserves anchored non-retraction & follow-on work during pending approval', async (ack) => {
     mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
     const { onEvent, onToolCall } = await startCall();
 
@@ -1423,12 +1423,13 @@ describe('Voice early first-step open (production path)', () => {
     expect(harness.toolCalls).toHaveLength(1);
     onEvent({ type: 'speech.stopped', candidateId: 'utt-final-A', durationMs: 300 });
     onEvent({ type: 'user.transcript', text: 'Open Calculator', done: true, candidateId: 'utt-final-A', itemId: 'turn-final-A' });
-    onEvent({ type: 'response.created', responseId: 'resp-final-A' });
+    if (ack === 'before') onEvent({ type: 'response.created', responseId: 'resp-final-A' });
 
     // Utterance B starts AND FINALIZES with a different request BEFORE A's delayed delegate arrives!
     onEvent({ type: 'speech.started', candidateId: 'utt-final-B' });
     onEvent({ type: 'speech.stopped', candidateId: 'utt-final-B', durationMs: 250 });
     onEvent({ type: 'user.transcript', text: 'What is two plus two?', done: true, candidateId: 'utt-final-B', itemId: 'turn-final-B' });
+    if (ack === 'after') onEvent({ type: 'response.created', responseId: 'resp-final-A' });
     onEvent({ type: 'response.created', responseId: 'resp-final-B' });
 
     // A's delayed delegate arrives with responseId='resp-final-A' -> bound to utt-final-A (deduplicated!).
