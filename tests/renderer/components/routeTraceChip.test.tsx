@@ -235,7 +235,8 @@ describe('RouteTraceChip', () => {
     expect(unknownHtml).toContain('计费跳过');
     expect(unknownHtml).toContain('未知计费');
     expect(unknownHtml).toContain('计费未知保守');
-    expect(unknownHtml).toContain('识别为简单任务，但 provider 计费方式未知，保守沿用主任务模型。');
+    expect(unknownHtml).toContain('识别为简单任务，但服务计费方式未知，保守沿用主任务模型。');
+    expect(unknownHtml).not.toContain('provider 计费方式未知');
   });
 
   it('shows external engine reliability in the expanded strategy details', () => {
