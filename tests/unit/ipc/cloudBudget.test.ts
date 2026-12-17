@@ -10,6 +10,8 @@ import { observeCloudRequest, trackCloudRequest } from '../../../src/host/servic
 import { applyCloudRunLedgerSchema } from '../../../src/host/services/core/database/schemaCloudRunLedger';
 import { createLogger } from '../../../src/host/services/infra/logger';
 
+import { normalizeOpenAIUsage, normalizeAiSdkUsage, normalizeClaudeUsage } from '../../../src/host/model/providers/wrappers/usageNormalization';
+
 vi.unmock('better-sqlite3');
 const getDatabase = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/host/services/core/databaseService', () => ({ getDatabase }));
@@ -227,6 +229,26 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
       await partial.stream.onStream!({ type: 'usage', inputTokens: 110 });
       partial.pending.resolve({});
       await partial.result;
+      release();
+      deny('incomplete');
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    normalizeOpenAIUsage({ prompt_tokens: 400 }),
+    normalizeAiSdkUsage({ inputTokens: 400 }),
+    normalizeClaudeUsage({ input_tokens: 400 }),
+  ])('does not settle missing output from a normalized provider response %#', async usage => {
+    const { db, release, deny, begin } = crossing();
+    try {
+      const { stream, pending, result } = begin();
+      await stream.onStream!('paid output');
+      await stream.onStream!({ type: 'usage', ...usage });
+      await stream.onStream!({ type: 'usage', inputTokens: 400 });
+      pending.resolve({ usage });
+      await result;
       release();
       deny('incomplete');
     } finally {

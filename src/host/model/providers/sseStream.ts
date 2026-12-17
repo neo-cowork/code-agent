@@ -260,7 +260,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
     let charCount = 0;
     let lastEstimateTime = 0;
     let usageData:
-      | { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+      | ReturnType<typeof normalizeOpenAIUsage>
       | undefined;
     // 追踪 content 和 tool_call 的交错顺序
     const contentParts: ResponseContentPart[] = [];
@@ -464,7 +464,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
               truncated,
               finishReason,
               thinking: reasoning || undefined,
-              usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+              usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
             };
 
             if (toolCalls.size > 0) {
@@ -489,6 +489,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
             if (onStream && usageData) {
               onStream({
                 type: 'usage',
+                ...(usageData.usageIncomplete ? { usageIncomplete: true } : {}),
                 inputTokens: usageData.inputTokens,
                 outputTokens: usageData.outputTokens,
                 cacheReadTokens: usageData.cacheReadTokens,
@@ -684,7 +685,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
             truncated: computeTruncated(finishReason),
             finishReason,
             thinking: reasoning || undefined,
-            usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+            usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
           };
 
           if (toolCalls.size > 0) {

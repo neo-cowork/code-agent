@@ -311,7 +311,7 @@ function claudeSSEStream(options: {
                   finishReason,
                   thinking: thinking || undefined,
                   ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
-                  usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+                  usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
                 };
 
                 if (toolCalls.size > 0) {
@@ -328,6 +328,7 @@ function claudeSSEStream(options: {
                 if (onStream && usageData) {
                   onStream({
                     type: 'usage',
+                    ...(usageData.usageIncomplete ? { usageIncomplete: true } : {}),
                     inputTokens: usageData.inputTokens,
                     outputTokens: usageData.outputTokens,
                     cacheReadTokens: usageData.cacheReadTokens,
@@ -369,7 +370,7 @@ function claudeSSEStream(options: {
             finishReason,
             thinking: thinking || undefined,
             ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
-            usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+            usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
           };
           if (toolCalls.size > 0) {
             result.toolCalls = Array.from(toolCalls.values()).map((tc) => ({

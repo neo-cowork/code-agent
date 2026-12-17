@@ -27,7 +27,7 @@ function streamedText(chunk: string | StreamChunk): string {
 }
 
 function completeUsage(usage?: Partial<Usage>): usage is Usage {
-  return usage?.inputTokens !== undefined && usage.outputTokens !== undefined;
+  return usage?.inputTokens !== undefined && usage.outputTokens !== undefined && !usage.usageIncomplete;
 }
 
 function resolvedRoute(requested: Route, response: Observed): Route {
@@ -79,7 +79,12 @@ export function trackCloudRequest(messages: RequestMessages, onStream: StreamCal
     // A non-streaming request stays non-streaming.
     onStream: onStream && ((chunk: string | StreamChunk) => {
       if (typeof chunk !== 'string' && chunk.type === 'usage') {
+        // Normalizers may have filled either side with a display default.
+        // A further partial chunk cannot prove which side was missing.
+        const incomplete = chunk.usageIncomplete || (reportedUsage?.usageIncomplete
+          && (chunk.inputTokens === undefined || chunk.outputTokens === undefined));
         reportedUsage = {
+          ...(incomplete ? { usageIncomplete: true } : {}),
           inputTokens: chunk.inputTokens ?? reportedUsage?.inputTokens,
           outputTokens: chunk.outputTokens ?? reportedUsage?.outputTokens,
           cacheReadTokens: chunk.cacheReadTokens ?? reportedUsage?.cacheReadTokens,
@@ -152,7 +157,9 @@ export async function observeCloudRequest<T extends Observed>(
     if (streamUsage) {
       return providerTokenUsage(requested, {}, {
         ...streamUsage,
-        inputTokens: streamUsage.inputTokens ?? inputTokens,
+        inputTokens: streamUsage.usageIncomplete
+          ? Math.max(inputTokens, streamUsage.inputTokens ?? 0)
+          : streamUsage.inputTokens ?? inputTokens,
         outputTokens: Math.max(streamUsage.outputTokens ?? 0, outputTokens),
       });
     }
