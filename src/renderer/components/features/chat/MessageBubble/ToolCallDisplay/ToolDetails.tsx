@@ -53,6 +53,7 @@ import {
   VideoResultDisplay,
 } from './ToolResultMediaDisplays';
 import { CappedResultBody } from './CappedResultBody';
+import { summarizeComputerSurfaceState } from './computerSurfaceStateCopy';
 // Shiki 高亮内核按需动态加载,只在真的渲染 JSON 高亮时才下载。
 const LazyShikiCodeBlock = lazy(() => import('../ShikiCodeBlock'));
 
@@ -857,19 +858,6 @@ function windowReadSkippedOutcome(
     status: 'failed',
     text: [copy.windowReadNotGranted, appLine].filter(Boolean).join('\n'),
   };
-}
-
-function summarizeComputerSurfaceState(data: unknown, copy: RecoveryCopy): string[] {
-  const state = isRecord(data) && isRecord(data.state) ? data.state : isRecord(data) ? data : null;
-  if (!state) return [copy.stateUnavailable];
-  return [
-    typeof state.mode === 'string' ? `${copy.mode}: ${state.mode}` : null,
-    typeof state.targetApp === 'string' && state.targetApp ? `${copy.targetApp}: ${state.targetApp}` : null,
-    typeof state.requiresForeground === 'boolean'
-      ? `${copy.needsForeground}: ${state.requiresForeground ? copy.yes : copy.no}`
-      : null,
-    typeof state.approvalScope === 'string' ? `${copy.approvalScope}: ${state.approvalScope}` : null,
-  ].filter((line): line is string => Boolean(line));
 }
 
 function summarizeComputerSurfaceObservation(data: unknown, copy: RecoveryCopy): string[] {

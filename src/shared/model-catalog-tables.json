@@ -747,9 +747,9 @@
       "cacheRead": 0.018
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.888188,
-      "output": 1.5082,
-      "cacheRead": 0.2
+      "input": 0.62375,
+      "output": 1.5086,
+      "cacheRead": 0.22
     },
     "sonar-pro": {
       "input": 3,
@@ -1035,7 +1035,8 @@
       "reasoning"
     ],
     "glm-5.3-flash": [
-      "tool"
+      "tool",
+      "vision"
     ],
     "glm-4-flash": [
       "tool"
