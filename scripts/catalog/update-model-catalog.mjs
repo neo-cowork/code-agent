@@ -97,6 +97,20 @@ function deriveFeatures(modelsDevModel, modelSpec) {
   return features;
 }
 
+// 看图默认：每家取在售能看图、输入价不高于这条线的最新一款；一款都不在线内就取最新的。
+// 看图这一步只把图转成文字，用不着旗舰价。
+const VISION_DEFAULT_MAX_INPUT_USD_PER_1M = 2;
+
+function pickVisionDefault(models, upstreamModels, features, pricing) {
+  const usable = models
+    .filter((m) => features[m.id]?.includes('vision') && upstreamModels[m.id]?.release_date
+      && !['deprecated', 'beta', 'alpha'].includes(upstreamModels[m.id].status))
+    .map((m) => ({ id: m.id, released: upstreamModels[m.id].release_date, input: pricing[m.id]?.input ?? Infinity }));
+  const affordable = usable.filter((m) => m.input <= VISION_DEFAULT_MAX_INPUT_USD_PER_1M);
+  const pool = affordable.length > 0 ? affordable : usable;
+  return pool.sort((a, b) => b.released.localeCompare(a.released) || a.input - b.input || a.id.localeCompare(b.id))[0]?.id;
+}
+
 function atomicWriteJson(filePath, payload) {
   const dir = path.dirname(filePath);
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}`);
@@ -179,6 +193,7 @@ export function buildCatalogArtifacts(config, modelsDev, { updatedDate } = {}) {
   const temperatureUnsupportedSet = new Set();
   const reasoningTiers = {};
   const defaults = {};
+  const visionDefaults = {};
   const uncertain = [];
   const errors = [];
 
@@ -271,6 +286,11 @@ export function buildCatalogArtifacts(config, modelsDev, { updatedDate } = {}) {
       reasoningTiers[modelSpec.id] = tier;
     }
 
+    const visionDefault = pickVisionDefault(
+      provider.models, modelsDev[provider.modelsDevProvider]?.models ?? {}, features, pricingPer1M,
+    );
+    if (visionDefault) visionDefaults[provider.id] = visionDefault;
+
     if (!outModels.some((m) => m.id === provider.default)) {
       errors.push(`Provider ${provider.id} default "${provider.default}" is not in its models list`);
     }
@@ -300,6 +320,7 @@ export function buildCatalogArtifacts(config, modelsDev, { updatedDate } = {}) {
     updated: dateStr,
     source: config.sourceUrl,
     defaults,
+    visionDefaults,
     contextWindows,
     maxOutputTokens,
     pricingPer1M,
@@ -409,6 +430,7 @@ export async function runCatalogCheck({
   const defaultMismatches = [];
   const retiredDefaults = [];
   const deprecatedKeptDefaults = [];
+  const visionMismatches = [];
 
   const configByProvider = Object.fromEntries(config.providers.map((p) => [p.id, p]));
   const providerByModelId = new Map();
@@ -453,6 +475,13 @@ export async function runCatalogCheck({
         if (!spec?.uncertainReason) {
           deprecatedOrMissing.push(`${provider.id}/${model.id}: missing from models.dev[${pConfig.modelsDevProvider}]`);
         }
+      } else if (
+        upstream.status !== 'deprecated'
+        && upstream.modalities?.input?.includes('image')
+        && !expectedTables.features[model.id]?.includes('vision')
+        && !spec?.noVisionReason
+      ) {
+        visionMismatches.push(`${provider.id}/${model.id}: accepts images in models.dev but Neo marks it text-only (set noVisionReason if intended)`);
       } else if (upstream.status === 'deprecated') {
         if (!spec?.uncertainReason) {
           deprecatedOrMissing.push(`${provider.id}/${model.id}: deprecated in models.dev[${pConfig.modelsDevProvider}]`);
@@ -502,6 +531,13 @@ export async function runCatalogCheck({
     for (const pid of new Set([...Object.keys(curDefaults), ...Object.keys(expDefaults)])) {
       if (curDefaults[pid] !== expDefaults[pid]) {
         staleRows.push(`${pid}: defaults stale (current=${JSON.stringify(curDefaults[pid])}, models.dev=${JSON.stringify(expDefaults[pid])})`);
+      }
+    }
+    const curVision = currentTables.visionDefaults ?? {};
+    const expVision = expectedTables.visionDefaults ?? {};
+    for (const pid of new Set([...Object.keys(curVision), ...Object.keys(expVision)])) {
+      if (curVision[pid] !== expVision[pid]) {
+        staleRows.push(`${pid}: visionDefaults stale (current=${JSON.stringify(curVision[pid])}, models.dev=${JSON.stringify(expVision[pid])})`);
       }
     }
 
@@ -554,7 +590,7 @@ export async function runCatalogCheck({
     }
   }
 
-  const totalProblems = staleRows.length + deprecatedOrMissing.length + defaultMismatches.length + retiredDefaults.length;
+  const totalProblems = staleRows.length + deprecatedOrMissing.length + defaultMismatches.length + retiredDefaults.length + visionMismatches.length;
 
   logger.log(`Model catalog --check (updated=${currentCatalog.updated}, source=${config.sourceUrl})`);
   logger.log(`  Managed providers checked: ${config.providers.filter((p) => p.modelsDevProvider).length}`);
@@ -566,6 +602,8 @@ export async function runCatalogCheck({
   for (const item of defaultMismatches) logger.log(`    - ${item}`);
   logger.log(`  Retired defaults: ${retiredDefaults.length}`);
   for (const item of retiredDefaults) logger.log(`    - ${item}`);
+  logger.log(`  Vision-capable but marked text-only: ${visionMismatches.length}`);
+  for (const item of visionMismatches) logger.log(`    - ${item}`);
   logger.log(`  Deprecated-but-kept defaults: ${deprecatedKeptDefaults.length}`);
   for (const item of deprecatedKeptDefaults) logger.log(`    - ${item}`);
   logger.log(`  Uncertain/kept ids (${uncertain.length}):`);
@@ -580,6 +618,7 @@ export async function runCatalogCheck({
     defaultMismatches,
     retiredDefaults,
     deprecatedKeptDefaults,
+    visionMismatches,
     uncertain,
   };
 }

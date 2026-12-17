@@ -16,9 +16,11 @@ import { browserPool } from '../../../src/host/services/infra/browserPool';
 
 const M = '__NEO_TASK_OUTCOME__';
 const noTools: Message[] = [];
+/** 真做过事的任务：这些用例测的是标记解析，不该被「没动手」的核对带偏。 */
+const didWork: Message[] = [{ id: 'w', role: 'tool', content: '', timestamp: 1, toolResults: [{ toolCallId: 'w', success: true, output: 'ok' }] }];
 
 function terminal(finalText: string | undefined) {
-  return resolveBackgroundRunTerminal({ messages: noTools, finalText, artifactCount: 0, workingDirectory: undefined, locale: 'zh' });
+  return resolveBackgroundRunTerminal({ messages: didWork, finalText, artifactCount: 0, workingDirectory: undefined, locale: 'zh' });
 }
 
 describe('background run marker parsing (via the terminal resolver)', () => {

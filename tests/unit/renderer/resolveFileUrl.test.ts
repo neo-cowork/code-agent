@@ -8,7 +8,15 @@ vi.mock('../../../src/renderer/api/transport', () => ({
   hasNativeBridge: mocks.hasNativeBridge,
 }));
 
+vi.mock('../../../src/renderer/stores/localBridgeStore', () => ({
+  useLocalBridgeStore: {
+    getState: () => ({ connected: false, enabled: false }),
+  },
+}));
+
 import { resolveFileUrl, resolveScreenshotUrl } from '../../../src/renderer/utils/resolveFileUrl';
+import { createHttpCodeAgentAPI, createHttpDomainAPI } from '../../../src/renderer/api/httpTransport';
+import { WEB_SERVER_SERVICE } from '../../../src/shared/constants/webServer';
 
 function stubWindow(protocol: string, token?: string, dataDir?: string | null) {
   vi.stubGlobal('window', {
@@ -193,5 +201,88 @@ describe('resolveFileUrl', () => {
     stubWindow('tauri:', 'test-token');
 
     expect(resolveFileUrl('/tmp/slide.jpg')).toBe('file:///tmp/slide.jpg');
+  });
+
+  it('learns a custom data dir from authenticated domain responses in service mode where HTML injected null', async () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'service-token', null);
+
+    const previewPath = '/tmp/neo-data/cache/preview-formats/heic/heic-01.jpg';
+    expect(resolveFileUrl(previewPath).startsWith('/api/workspace/file?')).toBe(true);
+
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({
+        success: true,
+        data: { filePath: '/tmp/samples/photo.heic', state: 'ready', imagePath: previewPath },
+      }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          [WEB_SERVER_SERVICE.DATA_DIR_HEADER]: encodeURIComponent('/tmp/neo-data'),
+        },
+      },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const domainApi = createHttpDomainAPI('http://127.0.0.1:8180');
+    const response = await domainApi.invoke<{ imagePath: string }>('workspace', 'previewHeic', {
+      filePath: '/tmp/samples/photo.heic',
+    });
+
+    expect(response.success).toBe(true);
+    const resolved = resolveFileUrl(previewPath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+    expect(resolved.startsWith('/api/screenshot?')).toBe(true);
+    expect(params.get('path')).toBe(previewPath);
+    expect(params.get('token')).toBe('service-token');
+
+    expect(resolveFileUrl('/tmp/neo-data2/cache/preview-formats/heic/heic-01.jpg').startsWith('/api/workspace/file?')).toBe(true);
+    expect(resolveFileUrl('/tmp/neo-data/uploads/copy.jpg').startsWith('/api/workspace/file?')).toBe(true);
+    expect(resolveFileUrl('/tmp/neo-data/work/clip.mp4').startsWith('/api/workspace/file?')).toBe(true);
+  });
+
+  it('learns a custom data dir from the authenticated SSE connected frame in service mode', () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'service-token', null);
+
+    class FakeEventSource {
+      static latest: FakeEventSource | null = null;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string; lastEventId?: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        FakeEventSource.latest = this;
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const api = createHttpCodeAgentAPI('http://127.0.0.1:8180');
+    const unsubscribe = api.on('agent:event', () => {});
+    try {
+      FakeEventSource.latest?.onmessage?.({
+        lastEventId: '1',
+        data: JSON.stringify({
+          channel: 'connected',
+          args: {
+            streamEpoch: 'epoch-1',
+            sessionId: '__sse__',
+            seq: 1,
+            dataDir: '/tmp/neo-data',
+            requiresSnapshot: false,
+            reason: 'initial_snapshot',
+          },
+        }),
+      });
+
+      const previewPath = '/tmp/neo-data/cache/preview-formats/office/pages/page-01.png';
+      expect(resolveFileUrl(previewPath).startsWith('/api/screenshot?')).toBe(true);
+    } finally {
+      unsubscribe();
+    }
   });
 });

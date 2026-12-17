@@ -211,7 +211,7 @@ describe('useChatInputSlashCommands', () => {
     const promptCommand: SlashCommand = {
       ...createPromptCandidate(
         { name: 'weekly-recap', description: '根据本周交接笔记写一份回顾', source: 'file', scope: 'project', hints: [] },
-        zh.slashCommands.picker,
+        zh.slashCommands.picker, 'zh',
       ),
       icon: null,
       action: vi.fn(),

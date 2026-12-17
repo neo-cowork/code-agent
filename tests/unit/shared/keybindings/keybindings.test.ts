@@ -1,3 +1,4 @@
+import { zh } from '../../../../src/renderer/i18n/zh';
 import { describe, expect, it } from 'vitest';
 import {
   KEYBINDING_DEFINITIONS,
@@ -13,8 +14,9 @@ import {
 describe('keybindings registry', () => {
   it.each(['darwin', 'win32', 'linux'] as const)('registers rebindable session search without default conflicts on %s', (platform) => {
     const definition = KEYBINDING_DEFINITIONS.find(({ id }) => id === 'sessionSearch.open');
+    expect(zh.settings.keybindings.actions[definition!.id].label).toBe('搜索会话');
     expect(definition).toMatchObject({
-      label: '搜索会话', scope: 'session', category: 'sessionEditing',
+      scope: 'session', category: 'sessionEditing',
       configurable: true, enabledByDefault: true,
     });
     const settings = createDefaultKeybindingsSettings(platform);
