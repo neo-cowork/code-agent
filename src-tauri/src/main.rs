@@ -40,6 +40,8 @@ mod native_app_icon;
 mod native_desktop;
 mod native_manifest;
 mod native_notification;
+#[cfg(target_os = "macos")]
+mod permission_guide;
 mod pip;
 mod quit_guard;
 #[cfg(test)]
@@ -2787,6 +2789,7 @@ fn install_mac_application_terminate_guard(app: &tauri::App) {
     use objc2_app_kit::{NSApplication, NSApplicationDelegate};
 
     let _ = MAC_QUIT_GUARD_APP.set(app.handle().clone());
+    permission_guide::init(app.handle());
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("quit guard: macOS application delegate hook requires the main thread");
         return;
@@ -4678,6 +4681,7 @@ fn setup_global_shortcut(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
 
 fn main() {
     native_notification::dispatch_notify_only();
+    env_assist_passive::dispatch_screen_access_probe();
     // T2 工单：必须在 Tauri 创建任何窗口（含 WebView2）/webServer 子进程之前
     // 完成，否则后创建的子孙进程赶不上加入 Job（见函数注释）。非 Windows 平台
     // 是空操作。
