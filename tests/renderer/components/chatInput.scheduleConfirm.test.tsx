@@ -144,6 +144,15 @@ describe('scheduled task confirmation', () => {
   });
 
   it.each([
+    ['Every Friday at 4pm, remind me to send an email to the team', []],
+    ['Remind me to draft an email.', []],
+    ['每天列出需要起草回信的邮件。', []],
+    ['每天把总结发到邮箱。', []],
+    ['查看已保存的笔记。', []],
+    ['Check the record file.', []],
+    ['每天读取邮件并保存笔记，发送邮件和起草邮件都不允许。', ['mail.read', 'file.note']],
+    ['Read mail. Sending email is prohibited. Draft an email is not allowed.', ['mail.read']],
+    ['读取邮件并起草回信。', ['mail.read', 'mail.draft']],
     ['每天读取邮件，提取客户发送邮件的时间并保存笔记。', ['mail.read', 'file.note']],
     ['读取邮件，记录对方发出一封邮件的时间，保存笔记。', ['mail.read', 'file.note']],
     ['读取邮件，发送邮件的时间写入笔记。', ['mail.read', 'file.note']],
@@ -169,7 +178,7 @@ describe('scheduled task confirmation', () => {
     const preview = Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action'));
     await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
     const saved = mocks.createJob.mock.calls[0][0].metadata.plannedActionIds;
-    expect({ preview, saved }).toEqual({ preview: expected, saved: expected });
+    expect({ preview, saved }).toEqual({ preview: expected, saved: expected.length ? expected : undefined });
   });
 
   it('passes the tracking choice through the confirmed agent action', async () => {
