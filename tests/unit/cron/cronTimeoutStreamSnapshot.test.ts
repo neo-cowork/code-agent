@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
-import type { Session } from '../../../src/shared/contract';
+import type { Message, Session } from '../../../src/shared/contract';
 
 vi.unmock('better-sqlite3');
 
@@ -208,7 +208,7 @@ async function persistTerminalTimeout(input: {
   return execution;
 }
 
-function lastUserMessage(messages: Session['messages']): Session['messages'][number] | null {
+function lastUserMessage(messages: Message[]): Message | null {
   return [...messages].reverse().find((message) => message.role === 'user') ?? null;
 }
 
@@ -272,7 +272,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
       if (gate.mode !== 'late-only') {
         options?.onSnapshot?.({
           content: streamedText,
-          reasoning: gate.mode === 'empty' || gate.mode === 'late-only' ? 'thinking before the first visible token' : '',
+          reasoning: gate.mode === 'empty' ? 'thinking before the first visible token' : '',
           toolCalls: [],
           estimatedTokens: Math.ceil(streamedText.length / 4),
           timestamp: Date.now(),

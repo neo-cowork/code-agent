@@ -7,7 +7,7 @@ import {
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
-import { getSessionManager } from '../services';
+import { getSessionManager, type SessionWithMessages } from '../services';
 import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -124,7 +124,7 @@ export class SessionLifecycleAppService {
     return session;
   }
 
-  async loadSession(sessionId: string): Promise<Session> {
+  async loadSession(sessionId: string): Promise<SessionWithMessages> {
     const session = await getSessionManager().restoreSession(sessionId);
     if (!session) throw new Error(`Session ${sessionId} not found`);
 
