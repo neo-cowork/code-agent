@@ -96,8 +96,9 @@ function candidates(main = MAIN): ModelConfig[] {
 }
 
 async function readImage() {
+  const onEvent = vi.fn();
   const ctx = {
-    runtime: { control: {}, messages: [], sessionId: 's', modelConfig: MAIN, persistMessage: vi.fn().mockResolvedValue(undefined) },
+    runtime: { onEvent, control: {}, messages: [], sessionId: 's', modelConfig: MAIN, persistMessage: vi.fn().mockResolvedValue(undefined) },
     generateId: () => 'id',
     recordContextEventsForMessage: vi.fn(),
   } as unknown as ContextAssemblyCtx;
@@ -109,12 +110,14 @@ async function readImage() {
   ));
   const notices = (ctx.runtime.messages as unknown as Array<{ role: string; content: string }>)
     .filter((m) => m.role === 'system').map((m) => m.content);
-  return { result, notices };
+  const shown = onEvent.mock.calls.map(([event]) => event as { type: string; data: { role: string; content: string } })
+    .filter((event) => event.type === 'message' && event.data.role === 'system').map((event) => event.data.content);
+  return { result, notices, shown };
 }
 
 describe('看图这一步智谱额度用完', () => {
   it('只打一次智谱就换小米，图送到了，答出图里内容，并告诉用户换了谁', async () => {
-    const { result, notices } = await readImage();
+    const { result, notices, shown } = await readImage();
     expect(result.succeeded).toBe(true);
     expect(JSON.stringify(result.modelMessages)).toContain('60.50');
     // glm-4.6v-flash 是免费型号，不占套餐额度，仍会试；同一型号绝不原地重试。
@@ -122,6 +125,7 @@ describe('看图这一步智谱额度用完', () => {
     expect(hits.some((h) => h.model === 'glm-4.6v' || h.model === 'glm-5v-turbo')).toBe(false);
     expect(hits.at(-1)).toEqual({ vendor: 'xiaomi', model: DEFAULT_MODELS.vision, images: 1 });
     expect(notices).toHaveLength(1);
+    expect(shown).toEqual(notices); // 当场推给界面，不用重开会话才看到
     expect(notices[0]).toMatch(/^GLM-5\.4 额度用完了（12\/17 23:10 恢复），这次改用 MiMo .*Flash 读取图片/);
   }, 30_000);
 
