@@ -51,9 +51,24 @@ export function hasImageReadSubject(details: {
 }
 
 /**
- * One line per path, each through the single-path pipeline of DetailItem:
- * the host place word is matched on the original entry and the result is
- * redacted; with no match, redact and make it workspace-relative.
+ * Single-path display pipeline shared by DetailItem, batch picture rows and
+ * image_read user-request quotes: match the host place word on the original
+ * entry, then mask credentials; with no host match, mask and fold workspace/home.
+ */
+export function presentApprovalPath(
+  rawPath: string,
+  language: Language,
+  pathDisplay?: ToolPathDisplay,
+  pathContext?: ApprovalPathContext,
+): string {
+  const placed = humanizeToolPath(rawPath, language, pathDisplay);
+  return placed === rawPath
+    ? formatFilePath(redactCredentialText(rawPath), pathContext)
+    : redactCredentialText(placed);
+}
+
+/**
+ * One line per path, each through the shared single-path pipeline.
  * DetailItem only looks at how the joined value starts, so this runs first.
  */
 export function presentImageBatchPaths(
@@ -61,10 +76,46 @@ export function presentImageBatchPaths(
   language: Language,
   pathContext?: ApprovalPathContext,
 ): string {
-  return entries.map(({ path, display }) => {
-    const human = humanizeToolPath(path, language, display);
-    return human === path ? formatFilePath(redactCredentialText(path), pathContext) : redactCredentialText(human);
-  }).join('\n');
+  return entries.map(({ path, display }) => presentApprovalPath(path, language, display, pathContext)).join('\n');
+}
+
+/**
+ * Raw-to-display pairs for rewriting image target paths inside UserRequestQuote
+ * on an image_read card, using the same pipeline as the picture detail row.
+ */
+export function imageReadQuotePathDisplays(
+  details: {
+    filePath?: string;
+    path?: string;
+    pathDisplay?: ToolPathDisplay;
+    imagePaths?: readonly string[];
+    imagePathDisplays?: readonly unknown[];
+    paths?: unknown;
+    pathDisplays?: unknown;
+  },
+  language: Language,
+  pathContext?: ApprovalPathContext,
+): Array<{ raw: string; display: string }> {
+  const filePath = details.filePath || details.path;
+  const entries: ImageBatchEntry[] = filePath
+    ? [{ path: filePath, display: details.pathDisplay }]
+    : imageReadBatchEntries(details);
+  const seen = new Set<string>();
+  const pairs: Array<{ raw: string; display: string }> = [];
+  for (const { path, display } of entries) {
+    const rendered = presentApprovalPath(path, language, display, pathContext);
+    const candidates = [
+      path,
+      redactCredentialText(path),
+      redactCredentialText(path, { redacted: '***REDACTED***' }),
+    ];
+    for (const raw of candidates) {
+      if (!raw || raw === rendered || seen.has(raw)) continue;
+      seen.add(raw);
+      pairs.push({ raw, display: rendered });
+    }
+  }
+  return pairs;
 }
 
 /** The batch question names only the count, never a path. */

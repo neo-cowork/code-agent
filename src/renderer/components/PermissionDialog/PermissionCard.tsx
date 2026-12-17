@@ -24,6 +24,7 @@ import type { PermissionRequest as ContractPermissionRequest, PermissionResponse
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
+import { imageReadQuotePathDisplays } from './imageReadApprovalPresentation';
 import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
@@ -404,6 +405,9 @@ export function PermissionCard({
     ? { ...request, type: 'directory_access' as const }
     : request;
   const described = describeApproval(displayRequest, t, language, pathContext);
+  const quotePathDisplays = described.kind === 'image_read'
+    ? imageReadQuotePathDisplays(displayRequest.details, language, pathContext)
+    : undefined;
 
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
@@ -652,7 +656,11 @@ export function PermissionCard({
       question={question}
       quietFace={quietFace}
       faceContent={<>
-        <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
+        <UserRequestQuote
+          details={editable ? { ...request.details, userRequest: undefined } : request.details}
+          labels={p}
+          pathDisplays={quotePathDisplays}
+        />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}

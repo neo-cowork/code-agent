@@ -6,9 +6,8 @@ import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
 import { imageReadApproval } from '../../i18n/imageReadApproval';
-import { imageReadBatchEntries, presentImageBatchPaths } from './imageReadApprovalPresentation';
+import { imageReadBatchEntries, presentApprovalPath, presentImageBatchPaths } from './imageReadApprovalPresentation';
 import { isWebActionInput, WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
-import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
 import { WritebackFieldsView } from './WritebackFields';
@@ -27,7 +26,7 @@ import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
-import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
+import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
 import { estimateMediaPriceCny } from './mediaPriceEstimate';
@@ -576,12 +575,10 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const redactedValue = redactCredentialText(value);
   const hasRedaction = redactedValue !== value;
   const visibleValue = revealed && isCode ? value : redactedValue;
-  // host 位置词按原值核对（脱敏串对不上 host 结论），换成位置词后再脱敏。
-  const placedPath = isPath ? humanizeToolPath(value, language === 'en' ? 'en' : 'zh', pathDisplay) : value;
-  // 审批卡：工作区内 ./相对；宿主真实家目录下 ~/…（未知时不折）；其余完整绝对路径，可见文字与 title 保持同口径。
-  const isPlainPath = isPath && placedPath === value;
-  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext)
-    : isPath ? redactCredentialText(placedPath) : visibleValue;
+  // 审批卡路径统一走 presentApprovalPath（先按原值核对 host 位置词再脱敏，未命中则工作区内 ./、家目录 ~/）。
+  const fullPathText = isPath
+    ? presentApprovalPath(value, language === 'en' ? 'en' : 'zh', pathDisplay, pathContext)
+    : visibleValue;
   const rawDisplayValue = fullPathText;
 
   const lines = rawDisplayValue.split('\n');
