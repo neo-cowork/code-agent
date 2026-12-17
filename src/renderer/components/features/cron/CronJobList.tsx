@@ -27,7 +27,9 @@ import { useEventScheduleNames } from './useChannelCatalog';
 import type { CronJobDefinition } from '@shared/contract';
 import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
 import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
+import { getCronLoginWallPause } from '@shared/utils/cronLoginWallPause';
 import { getJobDisplayName, getBuiltinJobDisplay, isBuiltinMaintenanceJob, getRoleWakeJobDescription } from './builtinJobDisplay';
+import { openCronLoginWallSite } from './cronLoginWallNotice';
 
 interface CronJobListProps {
   /** jobId → 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：命中行的状态 chip 换成「等你确认」。 */
@@ -43,12 +45,15 @@ interface CronJobRowProps {
 const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApproval }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
-  const mailAccessLost = job.enabled && job.mailSourceIssue === 'not-authorized';
+  const loginWallPause = getCronLoginWallPause(job);
+  const mailAccessLost = job.enabled && !loginWallPause && job.mailSourceIssue === 'not-authorized';
   const enabledState = mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled;
   const enabledStateClass = mailAccessLost
     ? 'border border-badge-warning/40 bg-amber-500/15 text-badge-warning'
     : job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-500/10 text-zinc-300';
   const selectJob = useCronStore((state) => state.selectJob);
+  const resumeJob = useCronStore((state) => state.resumeJob);
+  const [isResuming, setIsResuming] = useState(false);
   const latest = useCronStore((state) => state.latestExecutions[job.id]);
   // event 行的账号/群显示名（通道目录）；目录没有的回落 id（formatScheduleSummary 兜底）。
   const eventNamesFor = useEventScheduleNames();
@@ -67,81 +72,134 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
   const scheduleSummary = job.schedule.type === 'cron'
     ? formatCronScheduleLabelWithZone(job.schedule.expression, job.schedule.timezone, language)
     : formatScheduleSummary(job, language, eventNamesFor(job));
+  const handleResume = async () => {
+    setIsResuming(true);
+    try {
+      await resumeJob(job.id);
+    } finally {
+      setIsResuming(false);
+    }
+  };
   return (
-    <button /* ds-allow:button: 任务列表行（多行内容左对齐布局），primitive 是居中动作按钮形状不适配 */
-      onClick={() => selectJob(job.id)}
-      className={`w-full rounded-xl border p-3 text-left transition-colors ${
+    <div
+      className={`w-full rounded-xl border transition-colors ${
         isSelected
           ? 'border-badge-info/40 bg-blue-500/10'
           : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700 hover:bg-zinc-900'
       }`}
+      data-testid="cron-job-row"
+      data-job-id={job.id}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div
-            className="truncate text-sm font-medium text-zinc-100"
-            data-testid="cron-job-row-title"
-          >
-            {displayName}
-          </div>
-          <div className="mt-1 text-xs text-zinc-500" data-testid="cron-job-schedule-summary">
-            {scheduleSummary}
-          </div>
-          {job.enabled && job.nextRunAt != null && (
-            <div className="mt-0.5 text-xs text-zinc-500" data-testid="cron-job-next-run">
-              {cc.nextRun.replace('{time}', formatCronJobDateTime(
-                job.nextRunAt,
-                job.schedule.type === 'cron' ? job.schedule.timezone : undefined,
-                language,
-              ))}
+      <button /* ds-allow:button: 任务列表行（多行内容左对齐布局），primitive 是居中动作按钮形状不适配 */
+        type="button"
+        onClick={() => selectJob(job.id)}
+        className="w-full p-3 text-left"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div
+              className="truncate text-sm font-medium text-zinc-100"
+              data-testid="cron-job-row-title"
+            >
+              {displayName}
             </div>
-          )}
+            <div className="mt-1 text-xs text-zinc-500" data-testid="cron-job-schedule-summary">
+              {scheduleSummary}
+            </div>
+            {job.enabled && !loginWallPause && job.nextRunAt != null && (
+              <div className="mt-0.5 text-xs text-zinc-500" data-testid="cron-job-next-run">
+                {cc.nextRun.replace('{time}', formatCronJobDateTime(
+                  job.nextRunAt,
+                  job.schedule.type === 'cron' ? job.schedule.timezone : undefined,
+                  language,
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-1.5">
+            {!loginWallPause && (
+              <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${enabledStateClass}`}>
+                {enabledState}
+              </span>
+            )}
+            <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
+          </div>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${enabledStateClass}`}>
-            {enabledState}
-          </span>
-          <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
-        </div>
-      </div>
 
-      <CronJobWorkingFolderStatus job={job} />
-
-      {displayDescription && (
-        <div className="mt-2 line-clamp-2 text-xs text-zinc-400">{displayDescription}</div>
-      )}
-
-      <div className="mt-3 flex items-center justify-between gap-3 text-xs">
-        {awaitingApproval ? (
-          <span
-            className="rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-1 text-badge-warning"
-            data-testid="cron-job-awaiting-approval"
-          >
-            {cc.awaitingApprovalBadge}
-          </span>
-        ) : (
-          <span className={`rounded-full px-2 py-1 ${latestMeta.className}`}>
-            {cc.latest.replace('{label}', latestLabel)}
-          </span>
+        {loginWallPause && (
+          <div className="mt-2">
+            <span
+              className="inline-flex max-w-full break-words rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-badge-warning"
+              data-testid="cron-job-login-wall-paused"
+            >
+              {cc.loginWallPausedBadge.replace('{site}', loginWallPause.siteOrigin)}
+            </span>
+          </div>
         )}
-        {/* 触发源 chip：信息性标识统一中性 zinc，彩色只留给「要你处理的地方」 */}
-        <span
-          className="shrink-0 whitespace-nowrap rounded-full border border-zinc-700/70 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400"
-          data-testid="cron-job-trigger-kind"
-        >
-          {cc.triggerKind[triggerKind]}
-        </span>
-      </div>
 
-      {latestTrustReason && (
+        <CronJobWorkingFolderStatus job={job} />
+
+        {displayDescription && (
+          <div className="mt-2 line-clamp-2 text-xs text-zinc-400">{displayDescription}</div>
+        )}
+
+        <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+          {awaitingApproval ? (
+            <span
+              className="rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-1 text-badge-warning"
+              data-testid="cron-job-awaiting-approval"
+            >
+              {cc.awaitingApprovalBadge}
+            </span>
+          ) : (
+            <span className={`rounded-full px-2 py-1 ${latestMeta.className}`}>
+              {cc.latest.replace('{label}', latestLabel)}
+            </span>
+          )}
+          {/* 触发源 chip：信息性标识统一中性 zinc，彩色只留给「要你处理的地方」 */}
+          <span
+            className="shrink-0 whitespace-nowrap rounded-full border border-zinc-700/70 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400"
+            data-testid="cron-job-trigger-kind"
+          >
+            {cc.triggerKind[triggerKind]}
+          </span>
+        </div>
+
+        {latestTrustReason && (
+          <div
+            className="mt-2 break-words text-xs text-badge-danger"
+            data-testid="cron-job-failure-reason"
+          >
+            {latestTrustReason}
+          </div>
+        )}
+      </button>
+
+      {loginWallPause && (
         <div
-          className="mt-2 break-words text-xs text-badge-danger"
-          data-testid="cron-job-failure-reason"
+          className="flex flex-wrap items-center gap-2 border-t border-zinc-800/80 px-3 py-2"
+          data-testid="cron-job-row-login-wall-actions"
         >
-          {latestTrustReason}
+          <button /* ds-allow:button: 列表行内联紧凑操作按钮（py-1 text-xs），primitive 最小 sm 仍过大 */
+            type="button"
+            onClick={() => openCronLoginWallSite(loginWallPause.siteOrigin, job.id)}
+            className="inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/10 px-2 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/20"
+            data-testid="cron-job-row-login-wall-open"
+          >
+            {cc.loginWallOpenSite}
+          </button>
+          <button /* ds-allow:button: 同上，列表行内联紧凑操作按钮 */
+            type="button"
+            onClick={() => { void handleResume(); }}
+            disabled={isResuming}
+            className="inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
+            data-testid="cron-job-row-login-wall-resume"
+          >
+            {isResuming ? cc.loginWallResuming : cc.loginWallResume}
+          </button>
         </div>
       )}
-    </button>
+    </div>
   );
 };
 
