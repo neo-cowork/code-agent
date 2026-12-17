@@ -1,6 +1,7 @@
 import { DELEGATION_TIMEOUTS } from '../../../shared/constants/timeouts';
 
 type Admission =
+  | { kind: 'blocked'; block: import('../../../shared/contract/cloudBudget').CloudBudgetBlock }
   | { kind: 'queued'; queuePosition: number; ahead: number }
   | { kind: 'started' | 'direct' | 'unknown' };
 

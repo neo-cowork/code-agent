@@ -264,3 +264,53 @@ it.each(['app-restart', 'stream-break'] as const)(
     expect(document.body.textContent).not.toContain('status-note.md');
   },
 );
+
+it.each([true, false])('keeps the completed change card beside a stopped streaming dispatch (live=%s)', async (live) => {
+  await act(async () => stopped([user, {
+    id: 'write', role: 'assistant', content: '', timestamp: 2, metadata: { correlation: { turnId: 'previous' } },
+    toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: 'status-note.md', content: '18 of 24 workflows passed.' },
+      result: { toolCallId: 'w', success: true, output: 'Created file: status-note.md' } }],
+  }], snapshot('delegate_task', ''), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(screen.getByText('status-note.md')).toBeTruthy();
+  expect(screen.getByText('撤销')).toBeTruthy();
+});
+
+it.each([true, false])('keeps inspection facts without an active handoff after Stop (live=%s)', async (live) => {
+  const fact = 'Report is here (659B).';
+  const preview = 'Handing the summary to a background task now.';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + ' ' + preview), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(preview);
+});
+
+it('only retracts the trailing handoff for a matching cancelled dispatch', async () => {
+  const fact = '周报在这里。';
+  const handoff = '我正在把摘要交给后台处理。';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(handoff);
+  cleanup();
+  await act(async () => stopped([user], snapshot('Bash', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact + handoff);
+});
+
+it('shows the live direct dispatch cancelled before snapshot reload and retracts only its promise', async () => {
+  const promise = 'I’ll work on this task in the background and bring the result back here when it’s done.';
+  const correlation = { turnId: 'draft' };
+  const messages: Message[] = [user, {
+    id: 'draft', role: 'assistant', content: promise + '\n\n', timestamp: 2, metadata: { correlation },
+    toolCalls: [{ id: 'live', name: 'delegate_task', arguments: {}, _streaming: true }],
+  }, {
+    id: 'stop', role: 'assistant', content: '[cancelled]', timestamp: 3, metadata: { correlation },
+  }];
+  await act(async () => { render(<TurnCard turn={projectTurns(messages, 's', false).turns[0]} isLastTurn />); });
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).not.toContain(promise);
+  const unrelated = projectTurns([...messages.slice(0, 2), {
+    ...messages[2], metadata: { correlation: { turnId: 'other' } },
+  }], 's', false).turns[0];
+  expect(unrelated.nodes.some(n => n.content.trim() === promise)).toBe(true);
+  expect(unrelated.nodes.find(n => n.toolCall?.id === 'live')?.metadata?.streamInterruptionReason).toBeUndefined();
+});

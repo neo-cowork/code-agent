@@ -37,7 +37,8 @@ import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } 
 import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
 import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
-import { admitChannelIngressThroughCloud, getCloudChannelCallback, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
+import { replyCloudBudget, admitChannelIngressThroughCloud, getCloudChannelCallback, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
 const logger = createLogger('ChannelAgentBridge');
 
@@ -441,6 +442,10 @@ export class ChannelAgentBridge {
     return this.runAdmittedChannelTurn(payload, runId);
   }
 
+  notifyCloudBudget(payload: ChannelCloudRunPayload, block: CloudBudgetBlock): Promise<void> {
+    return replyCloudBudget(this.cloudSurface(), payload.accountId, payload.message, block);
+  }
+
   /** 云端账本路径用的桥面：私有步骤收进闭包，编排逻辑全住在 channelCloudAdmission.ts。 */
   private cloudSurface(): ChannelBridgeCloudSurface {
     return {
@@ -450,8 +455,9 @@ export class ChannelAgentBridge {
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
       callback: getCloudChannelCallback,
-      turn: (accountId, message, orchestrator, attachments, responseCallback, senderId) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId),
-      locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
+      turn: (accountId, message, orchestrator, attachments, responseCallback, executionRunId, senderId) =>
+        this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId, executionRunId),
+      locale: () => this.resolveChannelLocale(),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },
       fail: (accountId, message, errorMessage) => this.sendErrorResponse(accountId, message, errorMessage),
       markPart: (accountId, messageId, ok) => { if (ok) this.markMessageCompleted(accountId, messageId); else this.markMessageFailed(accountId, messageId); },
@@ -468,6 +474,7 @@ export class ChannelAgentBridge {
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
     senderId?: string,
+    executionRunId?: string,
   ): Promise<boolean> {
     // 收集响应
     let fullResponse = '';
@@ -508,6 +515,7 @@ export class ChannelAgentBridge {
         attachments,
         {
           mode: 'normal',
+          ...(executionRunId ? { runId: executionRunId } : {}),
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
           ...channelOverflowOptions(message, senderId),

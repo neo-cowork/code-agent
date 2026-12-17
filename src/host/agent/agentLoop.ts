@@ -210,6 +210,7 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
       // Services
@@ -585,6 +586,10 @@ export class AgentLoop {
   canStop(): boolean {
     // A stop can join an existing cancellation while the loop unwinds.
     return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
+  }
+
+  get acceptedCancelReason(): RunCancelReason | undefined {
+    return this.ctx.control.cancelReason;
   }
 
   async cancel(reason?: RunCancelReason): Promise<void> {

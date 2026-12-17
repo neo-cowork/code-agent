@@ -19,7 +19,6 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 
 import {
   classifyCronFailure,
-  countTrailingCronFailures,
   cronNotifyQuietRound,
   cronRetryBackoffMs,
   CronFailureNoticeGate,
@@ -27,6 +26,7 @@ import {
   notifyCronAgentExecution,
   notifyCronJobDisabled,
 } from '../../../src/host/cron/cronFailurePolicy';
+import { countTrailingCronFailures } from '../../../src/host/cron/cronFailureStreak';
 import { buildCronAgentActionResult, cronAgentRunHasAlert } from '../../../src/host/cron/cronNormalizers';
 import { CRON_GUARDRAILS } from '../../../src/shared/constants';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
