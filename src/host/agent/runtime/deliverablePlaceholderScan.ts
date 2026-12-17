@@ -104,6 +104,8 @@ const EXTRACTION_TIMEOUT_MS = 15_000;
 export interface DeliverablePlaceholderHit {
   /** 行号 / 工作表行 / 页码 / JSON 路径等定位描述 */
   location: string;
+  /** English display label when the location is not a literal JSON path. */
+  locationEn?: string;
   /** 命中片段（≤60 字） */
   fragment: string;
 }
@@ -126,8 +128,7 @@ export interface PlaceholderScanInput {
 }
 
 /** 单段可扫文本：一段 = 一个可定位单元（行 / 工作表行 / 页）。 */
-interface TextSegment {
-  location: string;
+interface TextSegment extends Pick<DeliverablePlaceholderHit, 'location' | 'locationEn'> {
   text: string;
 }
 
@@ -191,7 +192,7 @@ function lineSegments(text: string): TextSegment[] {
     }
     blanked.push(inFence ? '' : line);
   }
-  return blanked.map((line, index) => ({ location: `第 ${index + 1} 行`, text: line }));
+  return blanked.map((line, index) => ({ location: `第 ${index + 1} 行`, locationEn: `line ${index + 1}`, text: line }));
 }
 
 /** HTML 取「可见文本」：先按原行数等量挖掉注释/script/style 块（里面的 TODO 是代码），再剥标签。 */
@@ -202,7 +203,7 @@ function htmlVisibleLineSegments(html: string): TextSegment[] {
     .replace(/<script\b[\s\S]*?<\/script\s*>/gi, blankAsLines)
     .replace(/<style\b[\s\S]*?<\/style\s*>/gi, blankAsLines)
     .replace(/<[^>]+>/g, ' ');
-  return visible.split(/\r?\n/).map((line, index) => ({ location: `第 ${index + 1} 行`, text: line }));
+  return visible.split(/\r?\n/).map((line, index) => ({ location: `第 ${index + 1} 行`, locationEn: `line ${index + 1}`, text: line }));
 }
 
 /** 命中片段：以首个命中位置为锚，向前带一点上下文，压掉空白后截到上限（省略号计入）。 */
@@ -217,7 +218,7 @@ function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHi
   for (const segment of segments) {
     const index = segment.text.search(PLACEHOLDER_SEARCH_PATTERN);
     if (index < 0) continue;
-    hits.push({ location: segment.location, fragment: fragmentAround(segment.text, index) });
+    hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
   }
   return hits;
@@ -237,7 +238,7 @@ function collectMdtxtHits(segments: readonly TextSegment[]): DeliverablePlacehol
   for (const segment of segments) {
     const index = mdTxtLineHitIndex(segment.text);
     if (index < 0) continue;
-    hits.push({ location: segment.location, fragment: fragmentAround(segment.text, index) });
+    hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
   }
   return hits;
@@ -294,7 +295,11 @@ function collectCsvHits(rows: readonly string[][]): DeliverablePlaceholderHit[] 
       const columnValues = rows.map((entry) => (entry[columnIndex] ?? '').trim()).filter(Boolean);
       const sameValueCount = columnValues.filter((value) => value === cell).length;
       if (sameValueCount >= 2 && sameValueCount * 2 >= columnValues.length) continue;
-      hits.push({ location: `第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`, fragment: fragmentAround(cell, 0) });
+      hits.push({
+        location: `第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`,
+        locationEn: `row ${rowIndex + 1}, column ${columnIndex + 1}`,
+        fragment: fragmentAround(cell, 0),
+      });
       if (hits.length >= MAX_HITS_PER_FILE) return hits;
     }
   }
@@ -344,7 +349,7 @@ async function extractXlsxSegments(path: string): Promise<TextSegment[]> {
         const text = typeof cell.text === 'string' ? cell.text.trim() : '';
         if (text) cells.push(text);
       });
-      if (cells.length > 0) segments.push({ location: `${sheet.name} 第 ${rowNumber} 行`, text: cells.join(' | ') });
+      if (cells.length > 0) segments.push({ location: `${sheet.name} 第 ${rowNumber} 行`, locationEn: `${sheet.name} row ${rowNumber}`, text: cells.join(' | ') });
     });
   }
   return segments;
@@ -372,7 +377,7 @@ async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
     if (runs.length > 0) slides.push({ page: Number(match[1]), text: runs.join(' ') });
   }
   slides.sort((left, right) => left.page - right.page);
-  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, text: slide.text }));
+  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text }));
 }
 
 /**

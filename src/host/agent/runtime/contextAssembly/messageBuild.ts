@@ -98,6 +98,7 @@ import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
+import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun } from './handoffOriginalRecall';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -1067,6 +1068,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
+  let originalRecallAvailable: boolean | undefined;
   logger.debug('[AgentLoop] Building model messages, total messages:', contextApiView.length);
   for (const entry of contextApiView) {
     logger.debug(` Message role=${entry.role}, hasAttachments=${!!entry.attachments?.length}, attachmentCount=${entry.attachments?.length || 0}`);
@@ -1116,7 +1118,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     } else {
       modelMessages.push({
         role: entry.role,
-        content: entry.content,
+        content: entry.role === 'system' && entry.compactionSource === 'auto_threshold'
+          ? applyAutoHandoffOriginalRecall(entry.content, entry.compactionSource, originalRecallAvailable ??= canUseOriginalRecallForRun(ctx))
+          : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
       });
       modelMessageSourceIds.push(entry.originMessageId);

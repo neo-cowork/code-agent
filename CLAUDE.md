@@ -4,7 +4,7 @@ Agent Neo 是产品名，`code-agent` 是仓库历史名。这个文件主要给
 
 @AGENTS.md
 
-> 上一行把 `AGENTS.md`（给 AI 工人的硬约束：禁改边界、门与提交纪律、开工前检查清单）引进来：Claude Code 目录里有 CLAUDE.md 时不会再单独读 AGENTS.md，所以要显式引用。那些约束只在 AGENTS.md 写一份，本文件不重复。
+> 上一行把 `AGENTS.md`（给 AI 工人的硬约束：禁改边界、门与提交纪律、按需查阅的分册）引进来：Claude Code 目录里有 CLAUDE.md 时不会再单独读 AGENTS.md，所以要显式引用。那些约束只在 AGENTS.md 写一份，本文件不重复。
 
 ## 本地 LLM Wiki
 
@@ -77,7 +77,7 @@ cargo tauri build    # 打包 macOS（~33MB DMG）
 
 ### 验证优先
 - 修改代码后必须先验证，流程：`修改 → 验证 → 确认通过 → 通知`
-- 写完功能点后立即 `npm run typecheck`，commit 前必须通过
+- `npm run typecheck` 交付前必须通过；中途按需跑，不用每次提交都跑
 
 ### 提交纪律
 - 每完成一个功能点立即提交，不要积攒
