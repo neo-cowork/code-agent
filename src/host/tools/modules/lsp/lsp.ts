@@ -230,11 +230,12 @@ export async function executeLsp(
   onProgress?.({ stage: 'starting', detail: `lsp ${operation}` });
 
   // ── 取 manager / 解析路径 ──────────────────────────────
-  // 先按工作区精确路由，再按目标文件归属，最后才落全局兜底：
-  // 多会话并存时裸全局指针会把请求打到别的工作区的 server 上。
-  const resolvedInputPath = resolveInputPath(filePath, ctx.workingDir);
-  const manager = getLSPManager(ctx.workingDir)
-    ?? getLSPManagerForFile(path.resolve(resolvedInputPath))
+  // 先按目标文件归属工作区路由（与 diagnosticsHelper 写入路径及 diagnostics 查询一致，
+  // 避免多根工作区附加根文件被 ctx.workingDir 单根管理器遮蔽），文件不在任何已登记
+  // 工作区目录内时再回退当前会话 workingDir，最后落全局兜底。
+  const resolvedPath = path.resolve(resolveInputPath(filePath, ctx.workingDir));
+  const manager = getLSPManagerForFile(resolvedPath)
+    ?? getLSPManager(ctx.workingDir)
     ?? getLSPManager();
   if (!manager) {
     return {
@@ -246,7 +247,6 @@ export async function executeLsp(
     };
   }
 
-  const resolvedPath = path.resolve(resolvedInputPath);
   const workingDir = ctx.workingDir;
 
   const uri = pathToFileURL(resolvedPath).href;
