@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import { registerSettingsHandlers } from '../../../src/host/ipc/settings.ipc';
 import { createCloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
-import { observeCloudRequest, observeCloudResponse, trackCloudRequest } from '../../../src/host/services/cloudRun/cloudObservation';
+import { observeCloudRequest, trackCloudRequest } from '../../../src/host/services/cloudRun/cloudObservation';
 import { applyCloudRunLedgerSchema } from '../../../src/host/services/core/database/schemaCloudRunLedger';
 import { createLogger } from '../../../src/host/services/infra/logger';
 
@@ -24,7 +27,6 @@ describe('verified unattended cloud settings', () => {
       ledger.bindExecutionRunId(run.runId, 'execution');
       const route = { provider: 'openai', model: 'gpt-4o' };
       const usage = (outputTokens: number) => ({ usage: { inputTokens: 0, outputTokens } });
-      // Each stop streamed 1000 output tokens; the estimate stands until its own provider usage arrives.
       const sent = { messages: [], streamed: () => ' token'.repeat(1000) };
       const request = () => {
         const controller = new AbortController();
@@ -33,18 +35,28 @@ describe('verified unattended cloud settings', () => {
         controller.abort();
         return { result, resolve: pending.resolve };
       };
-      const costs = () => db.prepare('SELECT cost_usd FROM cloud_usage ORDER BY id').pluck().all();
+      const rows = () => db.prepare('SELECT cost_usd, fault, in_flight FROM cloud_usage ORDER BY id').all();
       const first = request();
       const second = request();
       ledger.transition(run.runId, 'cancelled');
-      expect(costs()).toEqual([0.01, 0.01]);
-      expect(admit('waiting').state).toBe('running');
+      expect(rows()).toEqual([
+        { cost_usd: null, fault: 'incomplete', in_flight: 0 },
+        { cost_usd: null, fault: 'incomplete', in_flight: 0 },
+      ]);
+      expect(() => admit('waiting')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
       second.resolve(usage(20000));
       await second.result;
-      expect(costs()).toEqual([0.01, 0.2]);
+      expect(rows()).toEqual([
+        { cost_usd: null, fault: 'incomplete', in_flight: 0 },
+        { cost_usd: 0.2, fault: null, in_flight: 0 },
+      ]);
+      expect(() => admit('still-waiting')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
       first.resolve(usage(10000));
       await first.result;
-      expect(costs()).toEqual([0.1, 0.2]);
+      expect(rows()).toEqual([
+        { cost_usd: 0.1, fault: null, in_flight: 0 },
+        { cost_usd: 0.2, fault: null, in_flight: 0 },
+      ]);
       expect(admit('recovered').state).toBe('running');
       const controller = new AbortController();
       await observeCloudRequest('execution', route, controller.signal, Promise.resolve(usage(70000)), sent);
@@ -77,12 +89,12 @@ describe('verified unattended cloud settings', () => {
       ledger.bindExecutionRunId(first.runId, 'execution');
       const config = { model: 'offline', provider: 'local' };
       const response = { actualModel: 'gpt-4o', actualProvider: 'openai', usage: { inputTokens: 0, outputTokens: 100000 } };
-      observeCloudResponse('local', config, response, []);
+      await observeCloudRequest('local', config, undefined, Promise.resolve(response), trackCloudRequest([], undefined));
       expect(db.prepare('SELECT COUNT(*) n FROM cloud_usage').get()).toEqual({ n: 0 });
       owner = 'b';
       expect(await save('a', 0)).toMatchObject({ success: false });
       expect(await save('b', 0)).toMatchObject({ success: true, data: { limit: 0 } });
-      observeCloudResponse('execution', config, response, []);
+      await observeCloudRequest('execution', config, undefined, Promise.resolve(response), trackCloudRequest([], undefined));
       expect(ledger.admit(request).record.state).toBe('running');
       owner = 'a';
       expect(await call('getCloudBudget')).toMatchObject({ data: { limit: 1 } });
@@ -99,9 +111,9 @@ describe('verified unattended cloud settings', () => {
   });
 });
 
-describe('estimated cloud request usage', () => {
+describe('live streaming cloud spend and fail-closed missing usage', () => {
   const route = { provider: 'openai', model: 'gpt-4o' };
-  // ' token' is one cl100k token: 8000 input tokens plus 4 per-message overhead.
+  // ' token' is one cl100k token: 8000 input tokens plus 4 per-message overhead (~$0.02001).
   const messages = [{ role: 'user', content: ' token'.repeat(8000) }];
 
   function open(limit: number) {
@@ -111,57 +123,215 @@ describe('estimated cloud request usage', () => {
     getDatabase.mockReturnValue({ getDb: () => db });
     ledger.saveBudget('a', limit);
     const admit = (sessionId: string) => ledger.admit({ trigger: 'manual', sessionId, requestJson: '{}' }).record;
-    ledger.bindExecutionRunId(admit('paid').runId, 'execution');
-    const rows = () => db.prepare('SELECT cost_usd, fault FROM cloud_usage ORDER BY id').all();
-    return { db, ledger, admit, rows };
+    const start = (sessionId: string) => {
+      const run = admit(sessionId);
+      expect(run.state).toBe('running');
+      ledger.bindExecutionRunId(run.runId, sessionId);
+      return run;
+    };
+    const rows = () => db.prepare('SELECT cost_usd, fault, in_flight FROM cloud_usage ORDER BY id').all();
+    return { db, ledger, admit, start, rows };
   }
 
-  it('(a) counts a request stopped mid-stream by estimate and admits the next run under the limit', async () => {
-    const { db, ledger, admit, rows } = open(1);
+  it('persists live in-flight streaming spend and blocks fresh admission and queued promotion before the request ends', async () => {
+    const { db, ledger, admit, start, rows } = open(1);
     try {
-      let streamed = '';
+      const done = start('done');
+      await observeCloudRequest('done', route, undefined, Promise.resolve({ usage: { inputTokens: 0, outputTokens: 55000 } }),
+        trackCloudRequest([], undefined));
+      ledger.transition(done.runId, 'succeeded');
+
+      const streaming = start('streaming');
+      const stream = trackCloudRequest(messages, () => {});
+      const pending = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const observed = observeCloudRequest('streaming', route, undefined, pending.promise, stream);
+
+      // Immediately after dispatch, input tokens are already persisted as in_flight=1.
+      expect(rows()).toEqual([
+        { cost_usd: 0.55, fault: null, in_flight: 0 },
+        { cost_usd: expect.closeTo(0.02001, 8), fault: null, in_flight: 1 },
+      ]);
+      // Combined spend is $0.57001 (< $1), so a second run can still be admitted and a third queues.
+      const second = start('second');
+      const queued = admit('queued');
+      expect(queued.state).toBe('queued');
+
+      // While streaming is still in progress (pending NOT resolved), output deltas push spend over $1.
+      await stream.onStream!({ type: 'text', content: ' token'.repeat(45000) });
+      const liveRows = rows() as Array<{ cost_usd: number | null; fault: string | null; in_flight: number }>;
+      expect(liveRows).toEqual([
+        { cost_usd: 0.55, fault: null, in_flight: 0 },
+        { cost_usd: expect.any(Number), fault: null, in_flight: 1 },
+      ]);
+      expect(liveRows[1].cost_usd).toBeGreaterThanOrEqual(0.47);
+
+      // Free the second slot so promoteNext has capacity, while `streaming` is still mid-stream.
+      ledger.transition(second.runId, 'succeeded');
+      expect(() => admit('fresh')).toThrow(expect.objectContaining({ message: 'CLOUD_BUDGET_REACHED', reason: 'limit_reached' }));
+      expect(ledger.promoteNext('a')).toBeNull();
+      expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+      expect(ledger.queuedSnapshot()[0]).toMatchObject({ runId: queued.runId, budgetBlock: { code: 'CLOUD_BUDGET_REACHED' } });
+
+      // When the stream finishes with authoritative provider usage, the same row finalizes in place.
+      pending.resolve({ usage: { inputTokens: 8004, outputTokens: 50000 } });
+      await observed;
+      ledger.transition(streaming.runId, 'succeeded');
+      expect(rows()).toEqual([
+        { cost_usd: 0.55, fault: null, in_flight: 0 },
+        { cost_usd: expect.closeTo(0.52001, 8), fault: null, in_flight: 0 },
+      ]);
+      expect(db.prepare('SELECT expected FROM cloud_budget').pluck().get()).toBe(2);
+
+      // Increasing the cap releases the blocked queued run.
+      ledger.saveBudget('a', 2);
+      expect(ledger.promoteNext('a')?.runId).toBe(queued.runId);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('blocks when two concurrent streaming runs are each below the limit but exceed it in aggregate', async () => {
+    const { db, ledger, admit, start } = open(1);
+    try {
+      const run1 = start('stream-1');
+      const s1 = trackCloudRequest([], () => {});
+      const p1 = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const o1 = observeCloudRequest('stream-1', route, undefined, p1.promise, s1);
+      await s1.onStream!({ type: 'token_estimate', inputTokens: 0, outputTokens: 55000 });
+
+      // Run 1 alone is $0.55 < $1 -> Run 2 is admitted concurrently, Run 3 queues behind capacity.
+      start('stream-2');
+      const queued = admit('queued-3');
+      expect(queued.state).toBe('queued');
+
+      const s2 = trackCloudRequest([], () => {});
+      const p2 = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const o2 = observeCloudRequest('stream-2', route, undefined, p2.promise, s2);
+      await s2.onStream!({ type: 'text', content: ' token'.repeat(60000) });
+
+      // Run 1 finishes ($0.55) and frees a slot while Run 2 is still streaming ($0.60 in-flight).
+      p1.resolve({ usage: { inputTokens: 0, outputTokens: 55000 } });
+      await o1;
+      ledger.transition(run1.runId, 'succeeded');
+
+      expect(() => admit('fresh-4')).toThrow(expect.objectContaining({ message: 'CLOUD_BUDGET_REACHED', reason: 'limit_reached' }));
+      expect(ledger.promoteNext('a')).toBeNull();
+      expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+
+      p2.resolve({ usage: { inputTokens: 0, outputTokens: 60000 } });
+      await o2;
+    } finally {
+      db.close();
+    }
+  });
+
+  it('uses authoritative stream usage chunks live and keeps them authoritative on completion', async () => {
+    const { db, admit, start, rows } = open(1);
+    try {
+      start('usage-stream');
+      const stream = trackCloudRequest([], () => {});
+      const pending = Promise.withResolvers<{ content: string }>();
+      const observed = observeCloudRequest('usage-stream', route, undefined, pending.promise, stream);
+
+      await stream.onStream!({ type: 'usage', inputTokens: 0, outputTokens: 100000 });
+      expect(() => admit('over-live')).toThrow(expect.objectContaining({ message: 'CLOUD_BUDGET_REACHED', reason: 'limit_reached' }));
+
+      // Even if the final ModelResponse omits usage, the authoritative stream usage chunk stands.
+      pending.resolve({ content: 'done' });
+      await observed;
+      expect(rows()).toEqual([{ cost_usd: 1, fault: null, in_flight: 0 }]);
+      expect(() => admit('over-final')).toThrow(expect.objectContaining({ message: 'CLOUD_BUDGET_REACHED', reason: 'limit_reached' }));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('fails closed with CLOUD_USAGE_UNAVAILABLE when a paid provider response omits usage, while preserving known free routes', async () => {
+    const { db, ledger, admit, start, rows } = open(1);
+    try {
+      const free = start('free-run');
+      await observeCloudRequest('free-run', { provider: 'local', model: 'offline' }, undefined,
+        Promise.resolve({ content: 'free reply without usage' }), trackCloudRequest(messages, undefined));
+      ledger.transition(free.runId, 'succeeded');
+      expect(rows()).toEqual([{ cost_usd: 0, fault: null, in_flight: 0 }]);
+
+      const paid = start('paid-no-usage');
+      start('busy');
+      const queued = admit('queued');
+      expect(queued.state).toBe('queued');
+
+      // Paid model finishes with non-empty prompt and output but NO provider usage block.
+      await observeCloudRequest('paid-no-usage', route, undefined,
+        Promise.resolve({ content: ' token'.repeat(2000) }), trackCloudRequest(messages, undefined));
+      ledger.transition(paid.runId, 'succeeded');
+
+      expect(rows()).toEqual([
+        { cost_usd: 0, fault: null, in_flight: 0 },
+        { cost_usd: null, fault: 'incomplete', in_flight: 0 },
+      ]);
+      expect(() => admit('fresh')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
+      expect(ledger.promoteNext('a')).toBeNull();
+      expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+      expect(ledger.queuedSnapshot()[0]).toMatchObject({ runId: queued.runId, budgetBlock: { code: 'CLOUD_USAGE_UNAVAILABLE' } });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('fails closed when a paid request is aborted mid-stream without provider usage and when a process restarts mid-stream', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cloud-live-restart-'));
+    let db = new Database(join(dir, 'cloud.db'));
+    try {
+      const openDisk = () => {
+        db = new Database(join(dir, 'cloud.db'));
+        applyCloudRunLedgerSchema(db, createLogger('test'));
+        const ledger = createCloudRunLedger({ db, accountResolver: () => 'a' });
+        getDatabase.mockReturnValue({ getDb: () => db });
+        return ledger;
+      };
+      let ledger = openDisk();
+      ledger.saveBudget('a', 1);
+      const first = ledger.admit({ trigger: 'manual', sessionId: 'crashed', requestJson: '{}' }).record;
+      ledger.bindExecutionRunId(first.runId, 'crashed');
+      const stream = trackCloudRequest(messages, () => {});
+      const pending = Promise.withResolvers<{ content?: string }>();
+      void observeCloudRequest('crashed', route, undefined, pending.promise, stream).catch(() => {});
+      await stream.onStream!({ type: 'text', content: ' token'.repeat(5000) });
+      // Simulate process crash & restart while the in_flight=1 row was never finalized.
+      db.close();
+      ledger = openDisk();
+      expect(() => ledger.admit({ trigger: 'manual', sessionId: 'after-crash', requestJson: '{}' }))
+        .toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
+      pending.resolve({});
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true });
+    }
+
+    const { db: memDb, admit, start, rows } = open(1);
+    try {
+      start('aborted');
       const controller = new AbortController();
       const pending = Promise.withResolvers<{ content?: string }>();
-      const result = observeCloudRequest('execution', route, controller.signal, pending.promise, {
-        messages, streamed: () => streamed,
-      });
-      streamed += ' token'.repeat(5000);
+      const stream = trackCloudRequest(messages, () => {});
+      const result = observeCloudRequest('aborted', route, controller.signal, pending.promise, stream);
+      await stream.onStream!({ type: 'text', content: ' token'.repeat(5000) });
       controller.abort();
       pending.reject(new DOMException('Stopped', 'AbortError'));
       await expect(result).rejects.toThrow('Stopped');
-      expect(admit('next').state).toBe('running');
-      // 8004 input tokens at $2.5/M plus 5000 streamed output tokens at $10/M.
-      expect(rows()).toEqual([{ cost_usd: expect.closeTo(0.07001, 8), fault: null }]);
-      ledger.saveBudget('a', 0.07);
-      expect(() => admit('over')).toThrow(expect.objectContaining({ message: 'CLOUD_BUDGET_REACHED', reason: 'limit_reached' }));
+      expect(rows()).toEqual([{ cost_usd: null, fault: 'incomplete', in_flight: 0 }]);
+      expect(() => admit('after-abort')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
     } finally {
-      db.close();
+      memDb.close();
     }
   });
 
-  it('(b) counts a response without a usage block by estimate instead of reporting usage unavailable', async () => {
-    const { db, admit, rows } = open(1);
+  it('still refuses with usage unavailable when the meter read throws', async () => {
+    const { db, admit, start, rows } = open(1);
     try {
-      await observeCloudRequest('execution', route, undefined, Promise.resolve({ content: ' token'.repeat(2000) }), {
-        messages, streamed: () => '',
-      });
-      observeCloudResponse('execution', route, { content: ' token'.repeat(3000) }, messages);
-      expect(admit('next').state).toBe('running');
-      expect(rows()).toEqual([
-        { cost_usd: expect.closeTo(0.04001, 8), fault: null },
-        { cost_usd: expect.closeTo(0.05001, 8), fault: null },
-      ]);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('(c) still refuses with usage unavailable when the meter read throws', async () => {
-    const { db, admit, rows } = open(1);
-    try {
-      await observeCloudRequest('execution', route, undefined, Promise.resolve({ usage: { inputTokens: 0, outputTokens: 1000 } }), {
-        messages, streamed: () => '',
-      });
+      start('paid');
+      await observeCloudRequest('paid', route, undefined, Promise.resolve({ usage: { inputTokens: 0, outputTokens: 1000 } }),
+        trackCloudRequest(messages, undefined));
       const prepare = db.prepare.bind(db);
       const read = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
         if (sql.includes('SUM(u.cost_usd)')) throw new Error('disk I/O error');
@@ -170,7 +340,7 @@ describe('estimated cloud request usage', () => {
       expect(() => admit('next')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'read_failed' }));
       read.mockRestore();
       expect(db.prepare('SELECT session_id FROM cloud_runs').pluck().all()).toEqual(['paid']);
-      expect(rows()).toEqual([{ cost_usd: 0.01, fault: null }]);
+      expect(rows()).toEqual([{ cost_usd: 0.01, fault: null, in_flight: 0 }]);
     } finally {
       db.close();
     }
@@ -192,6 +362,8 @@ describe('estimated cloud request usage', () => {
     expect(seen).toEqual(chunks);
     expect(request.messages).toBe(messages);
     expect(request.streamed()).toBe('a b cRead{"x":1}');
+    expect(request.liveOutputTokens()).toBeGreaterThanOrEqual(9);
+    expect(request.streamUsage()).toEqual({ inputTokens: 1, outputTokens: 0, cacheReadTokens: undefined, cacheCreationTokens: undefined });
     expect(trackCloudRequest(messages, undefined).onStream).toBeUndefined();
   });
 });

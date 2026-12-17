@@ -151,7 +151,7 @@ async function runEngineInference(
   }
 
   signal?.throwIfAborted();
-  // A stop or a response without usage is metered from what was sent and streamed.
+  // Stream live cloud spend while in flight; finalize with authoritative provider usage or fail closed.
   const request = trackCloudRequest(requestMessages, onStream);
   const stream = request.onStream;
   const meter = (pending: Promise<RouterModelResponse>) =>
