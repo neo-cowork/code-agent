@@ -416,7 +416,8 @@ describe('deliverable content exhaustion terminal outcome', () => {
     const args = { file_path: 'office-sales.pptx', content: CLEAN_TEXT };
     const callId = randomUUID();
     await h.save('assistant', '', { toolCalls: [{ id: callId, name: 'Write', arguments: args }] });
-    const writeResult = await writeModule.createHandler().execute(
+    const writeHandler = await writeModule.createHandler();
+    const writeResult = await writeHandler.execute(
       args,
       { agentId: h.runtime.agentId, sessionId: h.sessionId, workingDir: h.dir, abortSignal: new AbortController().signal, logger: console } as never,
       async () => ({ allow: true }),
