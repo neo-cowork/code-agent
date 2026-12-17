@@ -56,7 +56,7 @@ import type { ToolExecutionEngine } from './toolExecutionEngine';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer, RunTerminalInfo } from './runFinalizer';
 import type { LearningPipeline } from './learningPipeline';
-import { markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
+import { interruptedAssistantPersistence, markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
 import { MessageProcessor } from './messageProcessor';
 import { StreamHandler } from './streamHandler';
 import { goalTokensUsedWithSwarm, maybeInjectSwarmGuidance } from './swarmGoalIntegration';
@@ -1175,10 +1175,11 @@ export class ConversationRuntime {
     this.ctx.control.markCancelled(reason);
     this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
     markInterruptedAssistantSnapshot(this.ctx, reason);
+    const interruptionPersistence = interruptedAssistantPersistence(reason);
     await this.preserveStreamedPartial(
-      reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
+      interruptionPersistence.suffix,
       {
-        persistMarkerWithoutText: true,
+        persistMarkerWithoutText: interruptionPersistence.persistMarkerWithoutText,
         broadcast: reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn',
         metadata: stopMarkerMetadata(this.ctx, reason),
       },
