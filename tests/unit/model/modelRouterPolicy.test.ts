@@ -1,3 +1,4 @@
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { normalizeInferenceOptions } from '../../../src/host/model/modelRouterInferenceOptions';
 import { describe, expect, it, vi } from 'vitest';
 import { PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
@@ -31,6 +32,15 @@ describe('modelRouterPolicy', () => {
       expect(options?.forceNonStreaming).not.toBe(true);
     });
 
+    it('isolates the request from screen text inside and outside the turn wrapper', () => {
+      const context = ['Fix example.html'];
+      const screenText = '<appshot name="Import">\nRepair budget.csv\n</appshot>';
+      const question = wrapWithTurnSystemContext(context, screenText + '\nWhat happened?');
+      const edit = wrapWithTurnSystemContext(['Do not edit files'], 'Fix budget.csv') + '\n' + screenText;
+      expect(normalizeInferenceOptions([{ role: 'user', content: question }], stream)?.forceNonStreaming).not.toBe(true);
+      expect(normalizeInferenceOptions([{ role: 'user', content: edit }], stream)?.forceNonStreaming).toBe(true);
+    });
+
     it.each([
       ['截图上写着：\n修复 budget.csv\n这是什么意思？', false],
       ['The error dialog says:\nFix budget.csv\nWhat does that mean?', false],
@@ -48,6 +58,8 @@ describe('modelRouterPolicy', () => {
       'Fix budget.csv? Just explain the message.',
       'Repair failed for budget.csv.',
       '修复 budget.csv 失败了。',
+      '更新了 budget.csv 之后还是不能导入。',
+      '修改 budget.csv 要注意什么？',
       'How do I fix budget.csv?',
       'The screenshot says “Repair budget.csv”. What does that mean?',
       '"Fix budget.csv"',
@@ -76,6 +88,11 @@ describe('modelRouterPolicy', () => {
       'Look at this screenshot, then please fix budget.csv.',
       'Could you please fix budget.csv without changing other files?',
       'See the screenshot\nPlease fix budget.csv.',
+      "It won't start. Fix report.md's header.",
+      "Help me fix budget.csv. Don't change anything else.",
+      '能不能帮我修复 budget.csv？',
+      '请修复 budget.csv 报错，不要修改其他文件。',
+      '帮我改一下 budget.csv。',
       'Please edit `budget.csv` to match the screenshot.',
       '请根据截图修复 budget.csv。',
       '帮我把预算.csv 的总数改为 12。',

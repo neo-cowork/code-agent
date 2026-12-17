@@ -234,20 +234,20 @@ export function hasExplicitFileArtifactIntent(messages: ModelMessage[]): boolean
 // A target in a screen description or another sentence cannot supply the
 // missing object of a repair instruction.
 const repairTarget = /[\p{L}\p{N}_-]\.(?:html|tsx?|jsx?|css|md|json|csv|xlsx?|pptx?|docx?)\b/iu;
-const englishRepair = /^(?:(?:and|then) )?(?:(?:can|could|would|will) you |i (?:want|need) you to )?(?:please )?(?:directly )?(?:fix|repair|patch|correct|restore|edit|update|modify|change)\b/i;
-const chineseRepair = /^(?:请|麻烦)?你?(?:帮我|给我)?(?:(?:根据|按|参照|参考)(?:这张)?截图)?\s*(?:直接|立即|现在)?(?:修复|修正|修好|改好|修改|编辑|更新|更正|(?:把|将).+?(?:修复|修正|修好|改好|修改|改成|改为|改到|更正|改一下))/;
-const noEdit = /\b(?:do not|don['’]t|never|without) (?:actually )?(?:edit|modif|writ|chang|fix|repair|patch)\w*\b(?! (?:any )?other\b)/i;
-const explainOnly = /\b(?:just|only) (?:explain|diagnose|describe)|(?:不要|别|禁止|无需|不许)(?:直接)?(?:改|修|编|写)(?!动?其他)|只(?:需|要)?(?:解释|分析|诊断|说明)/i;
-const diagnostic = /\b(?:how|why|whether|should i)\b|怎么|如何|为什么|是否|吗\??$|什么意思|(?:失败|报错|不通过)(?:了)?$|^(?:fix|repair)\s+(?:button|message|failed)\b/i;
+const englishRepair = /^(?:(?:and|then) )?(?:(?:can|could|would|will) you |i (?:want|need) you to )?(?:please )?(?:help me )?(?:directly )?(?:fix|repair|patch|correct|restore|edit|update|modify|change)\b/i;
+const chineseRepair = /^(?:请|麻烦|能不能|可以)?你?(?:帮我|给我)?(?:(?:根据|按|参照|参考)(?:这张)?截图)?\s*(?:直接|立即|现在)?(?:修复|修正|修好|改好|改一下|修一下|修改|编辑|更新|更正|(?:把|将).+?(?:修复|修正|修好|改好|修改|改成|改为|改到|更正|改一下))/;
+const noEdit = /\b(?:do not|don['’]t|never|without) (?:actually )?(?:edit|modif|writ|chang|fix|repair|patch)\w*\b(?! (?:(?:any )?other\b|anything else\b))/i;
+const explainOnly = /\b(?:just|only) (?:explain|diagnose|describe)|(?:不要|别|禁止|无需|不许)(?:直接)?(?!修改其他|改动?其他)(?:改|修|编|写)|只(?:需|要)?(?:解释|分析|诊断|说明)/i;
+const diagnostic = /\b(?:how|why|whether|should i)\b|怎么|如何|为什么|是否|吗\??$|什么|^(?:更新|修改|编辑|修复)了|(?:失败|不通过)(?:了)?$|报错了$|^(?:fix|repair)\s+(?:button|message|failed)\b/i;
 
 function requestsFileRepair(text: string): boolean {
-  const request = stripAppshotBlocks(extractUserRequest(text))
+  const request = extractUserRequest(stripAppshotBlocks(text))
     .replace(/^\/\s+/, '')
     // A line break after an attribution can introduce screen text, not a new command.
     .replace(/(?:(?:\b(?:says?|reads?|shows?|displays?)|写着|显示|提示|报错)[：:]?|(?:\b(?:screen(?:shot)?|error|message)|截图|屏幕文字)[：:])[ \t]*\r?\n[^\n]*/gi, ' ')
     // Treat a quoted filename as one object, including spaces. Never split
     // the contents of a quotation into independent instructions.
-    .replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`|'[^'\n]*'/g, quote => {
+    .replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`|(?<!\w)'[^'\n]*'/g, quote => {
       const body = quote.slice(1, -1).trim();
       if (englishRepair.test(body) || chineseRepair.test(body) || body.includes('\n')) return ' ';
       const target = repairTarget.exec(body);
@@ -255,7 +255,7 @@ function requestsFileRepair(text: string): boolean {
     });
   if (noEdit.test(request) || explainOnly.test(request)) return false;
 
-  return request.split(/[。！？；，,;!\n]|\.\s+/).some(part => {
+  return request.split(/[。！？；，,;!?\n]|\.\s+/).some(part => {
     const clause = part.trim();
     return (englishRepair.test(clause) || chineseRepair.test(clause))
       && repairTarget.test(clause)
