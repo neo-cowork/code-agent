@@ -41,6 +41,8 @@ export interface SpeakerIdentityTracker {
   feed(frame: Buffer, now?: number): void;
   /** speech_stopped 时切片并异步算 embedding；返回的 promise 只供测试等待。 */
   onSpeechStopped(candidateId: string, durationMs: number, now?: number): Promise<void>;
+  /** Pre-stop partial speaker check against active speaker / owner references using buffered audio. */
+  evaluatePartial?(candidateId: string, startedAt: number, now?: number): Promise<SpeakerVerdict>;
   /** 打断判定读这一句。推理没完成 = unknown（不阻塞判定路径）。 */
   verdictFor(candidateId: string): SpeakerVerdict;
   /** no_playback 轮 final：这个人真的在对话，纳入活跃集（当场生效，不设观察期）。 */
@@ -68,6 +70,7 @@ export function createSpeakerIdentityTracker(opts: SpeakerIdentityOptions): Spea
 
   const activeSet: Float32Array[] = [];
   const candidates = new Map<string, { verdict: SpeakerVerdict; embedding: Float32Array | null; ownerHit: boolean }>();
+  const partialInFlight = new Map<string, Promise<SpeakerVerdict>>();
   /** 主说话人聚类的样本（锚 + 后续 match 的段），显式注册时从这里取。 */
   const anchorSamples: Float32Array[] = [];
   let ownerRecognized = false;
@@ -157,6 +160,47 @@ export function createSpeakerIdentityTracker(opts: SpeakerIdentityOptions): Spea
         ownerHit: entry.ownerHit,
         activeSetSize: activeSet.length,
       });
+    },
+
+    evaluatePartial(candidateId, startedAt, now = Date.now()) {
+      const existing = candidates.get(candidateId);
+      if (existing) return Promise.resolve(existing.verdict);
+      const running = partialInFlight.get(candidateId);
+      if (running) return running;
+      const refs = [...activeSet, ...opts.ownerEmbeddings];
+      if (!refs.length) return Promise.resolve('unknown');
+      const durationMs = Math.max(0, now - startedAt);
+      if (durationMs < VOICEPRINT_MIN_SEGMENT_MS) return Promise.resolve('unknown');
+      const from = now - Math.min(durationMs, VOICEPRINT_MAX_SEGMENT_MS) - VOICEPRINT_SEGMENT_PREFIX_MS;
+      const segment = slice(from, now);
+      if (segment.length < (VOICEPRINT_MIN_SEGMENT_MS / 1_000) * SAMPLE_RATE) return Promise.resolve('unknown');
+      if (rms(segment) < MIN_SEGMENT_RMS) return Promise.resolve('unknown');
+      const promise = (async (): Promise<SpeakerVerdict> => {
+        let embedding: Float32Array | null = null;
+        try {
+          embedding = await opts.embed(segment);
+        } catch (error) {
+          logger.warn('voiceprint partial embed failed', { message: error instanceof Error ? error.message : 'unknown' });
+        }
+        // Speech stop installs the authoritative entry before awaiting its embedding.
+        // A late partial must not publish a verdict or recognize the owner.
+        const stopped = candidates.get(candidateId);
+        if (stopped) return stopped.verdict;
+        if (!embedding) return 'unknown';
+        const currentRefs = [...activeSet, ...opts.ownerEmbeddings];
+        if (!currentRefs.length) return 'unknown';
+        const ownerSim = opts.ownerEmbeddings.length ? maxSim(embedding, opts.ownerEmbeddings) : -1;
+        const ownerHit = ownerSim >= VOICEPRINT_OWNER_THRESHOLD;
+        recognizeOwnerIfHit(ownerSim);
+        const sim = maxSim(embedding, currentRefs);
+        const verdict: SpeakerVerdict = sim >= VOICEPRINT_MATCH_THRESHOLD ? 'match' : 'mismatch';
+        candidates.set(candidateId, { verdict, embedding, ownerHit });
+        return verdict;
+      })().finally(() => {
+        partialInFlight.delete(candidateId);
+      });
+      partialInFlight.set(candidateId, promise);
+      return promise;
     },
 
     verdictFor(candidateId) {

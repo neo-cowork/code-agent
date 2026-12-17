@@ -24,6 +24,7 @@ import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchT
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
+import { reconcileHandoffTools } from './handoffOriginalRecall';
 import { filterToolsByRunPolicyObserved } from '../toolRunPolicy';
 import {
   stripImageAnalyzeHintFromLastUserMessage,
@@ -637,6 +638,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
     logger.debug('[AgentLoop] Calling modelRouter.inference()...');
     logger.debug('[AgentLoop] Effective model:', effectiveConfig.model);
+    reconcileHandoffTools(modelMessages, effectiveTools, Boolean(ctx.runtime.enableToolDeferredLoading));
     logger.debug('[AgentLoop] Effective tools count:', effectiveTools.length);
 
     const artifactValidationPassed = Boolean(ctx.runtime.artifact.validationPassedTargetFile);
@@ -741,9 +743,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     logger.debug('[AgentLoop] Model response received:', response.type);
 
     // Record token usage：优先 provider 回传的真实 usage（含 cache 读/写，cache-aware 记账，WP2-1）；
-    // provider 未回传（inputTokens=0 视为未回传，如 SSE 断流兜底）才退回本地估算
+    // provider 未回传（输入三项全 0 视为未回传，如 SSE 断流兜底）才退回本地估算
     const providerUsage = response.usage;
-    if (providerUsage && providerUsage.inputTokens > 0) {
+    if (providerUsage && providerUsage.inputTokens + (providerUsage.cacheReadTokens ?? 0) + (providerUsage.cacheCreationTokens ?? 0) > 0) {
       ctx.recordTokenUsage(providerUsage.inputTokens, providerUsage.outputTokens, {
         cacheReadTokens: providerUsage.cacheReadTokens,
         cacheCreationTokens: providerUsage.cacheCreationTokens, serviceTier: providerUsage.serviceTier,
