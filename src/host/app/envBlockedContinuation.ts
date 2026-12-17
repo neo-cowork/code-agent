@@ -68,6 +68,7 @@ export async function continueEnvBlockedRun(input: {
   ports?: NativeRecoveryHostPorts;
   onResumeStarted?: () => void;
   attemptFence?: ContinuationAttemptFence;
+  calendarRecoveryFallback?: boolean;
 }): Promise<void> {
   const { registry, runId, attemptFence } = input;
   attemptFence?.throwIfFenced();
@@ -150,6 +151,7 @@ export async function continueEnvBlockedRun(input: {
             attemptSignal: attemptFence.signal,
             assertAttemptActive: () => attemptFence.throwIfFenced(),
           } : {}),
+          ...(input.calendarRecoveryFallback ? { calendarRecoveryFallback: true } : {}),
         });
         attemptFence?.throwIfFenced();
         return evidence;

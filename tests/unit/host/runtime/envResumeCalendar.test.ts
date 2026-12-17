@@ -388,26 +388,37 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
   });
 
   it('calendar fallback guards: red probe timeout, live-run failure, and revoked not_authorized never publish granted-state fallback', async () => {
-    let failLive = true;
+    // 1. Live-run park (attempt = 1, no restart): green probe + read_failed must NOT re-park into env_blocked
+    // or publish restart fallback; it finishes the resumed turn with the normal tool error result.
+    const liveFixture = await parkedCalendar(undefined, {
+      calendarExecute: async () => ({ ok: false, error: 'Calendar read failed', code: 'read_failed' }),
+    });
+    store.bridge = passive;
+    tcc.status = 2;
+    liveFixture.wireFactory(envResumeProbeFactory);
+    await liveFixture.park();
+    warn.mockClear();
+    liveFixture.green();
+    tcc.status = 3;
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await settled(liveFixture);
+    const liveDone = await liveFixture.repository.get('env-run');
+    expect(liveDone?.status).toBe('completed');
+    expect(liveDone?.envBlocked).toBeUndefined();
+    expect(liveFixture.counts().resumes).toBe(1);
+    liveFixture.close();
+    fixture = undefined;
+    store.messages.length = 0;
+    if (workspace) { rmSync(workspace, { recursive: true, force: true }); workspace = ''; }
+
+    // 2. Restart reclaim (attempt = 2) with RED probe timing out or revoked not_authorized: no granted-state fallback.
     const f = await parkedCalendar(undefined, {
-      calendarExecute: async () => (failLive
-        ? { ok: false, error: 'Calendar not authorized', code: 'not_authorized' }
-        : { ok: false, error: 'Calendar read failed', code: 'read_failed' }),
+      calendarExecute: async () => ({ ok: false, error: 'Calendar not authorized', code: 'not_authorized' }),
     });
     store.bridge = passive;
     tcc.status = 2;
     f.wireFactory(envResumeProbeFactory);
     await f.park();
-    // Live-run park (attempt = 1): green probe + read_failed does NOT publish restart fallback.
-    warn.mockClear();
-    failLive = false;
-    f.green();
-    tcc.status = 3;
-    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
-    await settled(f);
-    expect((await f.repository.get('env-run'))?.envBlocked).not.toHaveProperty('autoRecoveryFallback');
-
-    // Restart reclaim (attempt = 2) with RED probe timing out: no evidence of Calendar access -> no fallback.
     warn.mockClear();
     await simulateRestartReclaim(f);
     tcc.status = 2;
@@ -417,7 +428,6 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
 
     // Restart reclaim with probe green then bridge returning 403 not_authorized: no granted-state fallback.
     warn.mockClear();
-    failLive = true;
     tcc.status = 3;
     armEnvResumeOnSessionReturn('env-session', f.registry, 'GET /sessions/:id');
     await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);

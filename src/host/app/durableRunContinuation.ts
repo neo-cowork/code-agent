@@ -191,6 +191,7 @@ export async function continueParkedDurableRun(input: {
           ports: input.envRecoveryPorts,
           onResumeStarted,
           attemptFence: fence,
+          calendarRecoveryFallback: calendarFallbackEligible || preserveCalendarFallback,
         });
         if (calendarFallbackEligible) {
           const timeoutMs = input.autoRecovery?.timeoutMs ?? ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS;

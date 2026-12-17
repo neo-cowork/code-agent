@@ -91,10 +91,10 @@ export function useDurableResumeContinuation(
   sessionId?: string | null,
   expectedRunId?: string | null,
 ): () => Promise<void> {
-  const inFlightRef = useRef(false);
+  const inFlightSessionsRef = useRef<Set<string>>(new Set());
   return useCallback(async () => {
-    if (!sessionId || inFlightRef.current) return;
-    inFlightRef.current = true;
+    if (!sessionId || inFlightSessionsRef.current.has(sessionId)) return;
+    inFlightSessionsRef.current.add(sessionId);
     try {
       const payload = expectedRunId ? { sessionId, expectedRunId } : { sessionId };
       await ipcService.invokeDomain(IPC_DOMAINS.AGENT, 'continue', payload);
@@ -102,7 +102,7 @@ export function useDurableResumeContinuation(
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
-      inFlightRef.current = false;
+      inFlightSessionsRef.current.delete(sessionId);
     }
   }, [sessionId, expectedRunId]);
 }

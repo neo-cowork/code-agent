@@ -564,7 +564,7 @@ export function createApplicationNativeRecoveryPorts(
         });
         input.assertAttemptActive?.();
         const envNote = input.plan.envelope.envBlocked;
-        if (isCalendarEnvBlock(envNote) && envNote.toolCallId === persisted.toolCall.id) {
+        if (input.calendarRecoveryFallback && isCalendarEnvBlock(envNote) && envNote.toolCallId === persisted.toolCall.id) {
           const failure = classifyCalendarReplayFailure(result);
           if (failure) throw failure;
         }

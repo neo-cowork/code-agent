@@ -286,5 +286,37 @@ describe('durable stopped notice (user_stop)', () => {
     expect(enNotice.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     expect(within(enNotice).getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
+
+  it('⑨ in-flight continue lock is scoped per session so switching sessions does not block Retry on another session', async () => {
+    const invokeDomain = vi.mocked(ipcService.invokeDomain);
+    invokeDomain.mockReset();
+    const resolvers = new Map<string, () => void>();
+    invokeDomain.mockImplementation((_domain: unknown, _action: unknown, payload: unknown) => new Promise<undefined>((resolve) => {
+      const { sessionId } = payload as { sessionId: string };
+      resolvers.set(sessionId, () => resolve(undefined));
+    }));
+    useSessionStore.setState({ loadSessions: vi.fn(async () => undefined) } as never);
+
+    const { result, rerender } = renderHook(
+      ({ sessionId, expectedRunId }: { sessionId: string; expectedRunId: string }) => useDurableResumeContinuation(sessionId, expectedRunId),
+      { initialProps: { sessionId: 'sA', expectedRunId: 'run-A' } },
+    );
+
+    // Start session A continuation (stays pending) and confirm duplicate on session A is blocked.
+    const firstA = result.current();
+    const dupA = result.current();
+    expect(invokeDomain).toHaveBeenCalledTimes(1);
+    expect(invokeDomain).toHaveBeenLastCalledWith(IPC_DOMAINS.AGENT, 'continue', { sessionId: 'sA', expectedRunId: 'run-A' });
+
+    // Switch to session B while session A is still in flight: session B dispatches immediately.
+    rerender({ sessionId: 'sB', expectedRunId: 'run-B' });
+    const firstB = result.current();
+    expect(invokeDomain).toHaveBeenCalledTimes(2);
+    expect(invokeDomain).toHaveBeenLastCalledWith(IPC_DOMAINS.AGENT, 'continue', { sessionId: 'sB', expectedRunId: 'run-B' });
+
+    resolvers.get('sA')?.();
+    resolvers.get('sB')?.();
+    await Promise.all([firstA, dupA, firstB]);
+  });
 });
 
