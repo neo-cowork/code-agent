@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -407,9 +407,9 @@ describe('a run that ends with no reply and no change', () => {
   const user: Message = { id: 'u', role: 'user', content: '巡检项目并汇报结论', timestamp: 1 };
   const reply = (content: string, metadata?: Message['metadata']): Message =>
     ({ id: `a-${content.length}-${metadata ? 'card' : ''}`, role: 'assistant', content, timestamp: 4, ...(metadata ? { metadata } : {}) });
-  const step = (name: string, success = true): Message[] => [
+  const step = (name: string, success = true, metadata?: Record<string, unknown>): Message[] => [
     { id: `call-${name}`, role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: name, name, arguments: {} }] },
-    { id: `result-${name}`, role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: name, success, ...(success ? { output: 'ok' } : { error: 'disk full' }) }] },
+    { id: `result-${name}`, role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: name, success, ...(success ? { output: 'ok' } : { error: 'disk full' }), ...(metadata ? { metadata } : {}) }] },
   ];
   const card = reply('', { envAssist: { id: 'calendar' } } as unknown as Message['metadata']);
 
@@ -444,6 +444,29 @@ describe('a run that ends with no reply and no change', () => {
       await executeAgentAction(job);
       const [, updates] = updateJob.mock.calls[0];
       expect((updates.metadata?.artifactRefresh as { lastRefreshFailed?: unknown }).lastRefreshFailed).toEqual(expected);
+    } finally {
+      updateJob.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['puts the file back when a command wrote it and then failed', step('Bash', false), '{"v":1}'],
+    ['puts the file back when a command never reported back', step('Bash').slice(0, 1), '{"v":1}'],
+    ['leaves an outside edit when the run only read', step('Read'), '{"v":2}'],
+    ['leaves an outside edit when the only command was not approved', step('Bash', false, { failureCode: 'permission-denied' }), '{"v":2}'],
+  ])('after an empty standing refresh %s', async (_label, steps, expected) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cron-refresh-no-result-'));
+    const path = join(dir, 'board.json');
+    writeFileSync(path, '{"v":1}');
+    const job = agentJob();
+    job.metadata = { artifactRefresh: { path, instruction: 'refresh', cadence: 'daily' } };
+    const updateJob = vi.spyOn(CronService.prototype, 'updateJob').mockResolvedValue(null as never);
+    state.messages = [user, ...steps, reply('')];
+    orchestrator.sendMessage.mockImplementationOnce(async () => { writeFileSync(path, '{"v":2}'); });
+    try {
+      await executeAgentAction(job);
+      expect(readFileSync(path, 'utf-8')).toBe(expected);
     } finally {
       updateJob.mockRestore();
       rmSync(dir, { recursive: true, force: true });

@@ -168,31 +168,28 @@ describe('artifactStandingRefresh 结算段（metadata 重读 + 留版降级）'
     }
   });
 
-  it('空跑：标注失败，但不留版、也不回滚用户跑中自己改的内容', async () => {
+  it.each([
+    ['文件没变：只标注失败', '{"title":"v1"}\n', false, '{"title":"v1"}\n', 'without any reply or change'],
+    ['命令可能先写了再报错：回滚并标注失败', '{"title":"half done"}\n', true, '{"title":"v1"}\n', 'without any reply or change'],
+    ['没有一步可能写过、文件却变了：是用户改的，不回滚也不说「保持上一版」', '{"title":"user edit"}\n', false, '{"title":"user edit"}\n', undefined],
+    ['文件已损坏：照旧回滚', 'half', false, '{"title":"v1"}\n', 'does not parse'],
+  ])('空跑，%s', async (_label, after, mayHaveWritten, expected, reason) => {
     const state = beginArtifactRefresh(refreshJob(target));
-    await writeFile(target, '{"title":"user edit"}\n');
+    await writeFile(target, after);
     publishVersionGate.failWith = 'must not publish';
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      await finishArtifactRefresh(state!, { runFailed: false, leftNoResult: true, updateJob, loadJob: () => refreshJob(target) });
+      await finishArtifactRefresh(state!, { runFailed: false, noResult: { mayHaveWritten }, updateJob, loadJob: () => refreshJob(target) });
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
 
-    expect(await readFile(target, 'utf-8')).toBe('{"title":"user edit"}\n');
-    const payload = markerPayload(updateJob.mock.calls[0][0].metadata);
-    expect(payload.artifactRefresh?.lastRefreshFailed?.reason).toBe('agent run ended without any reply or change');
-  });
-
-  it('空跑且文件已损坏：照旧回滚到跑前内容', async () => {
-    const state = beginArtifactRefresh(refreshJob(target));
-    await writeFile(target, 'half');
-
-    await finishArtifactRefresh(state!, { runFailed: false, leftNoResult: true, updateJob, loadJob: () => refreshJob(target) });
-
-    expect(await readFile(target, 'utf-8')).toBe('{"title":"v1"}\n');
-    expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh?.lastRefreshFailed?.reason).toContain('does not parse');
+    expect(await readFile(target, 'utf-8')).toBe(expected);
+    if (!reason) expect(updateJob).not.toHaveBeenCalled();
+    else expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh?.lastRefreshFailed?.reason).toContain(reason);
   });
 
   it('任务跑中被删（loadJob 落空）：回退跑前快照底稿，结算本身不抛', async () => {

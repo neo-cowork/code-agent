@@ -54,6 +54,10 @@ function sha256OfFile(filePath: string): string {
   return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+function changedSinceStart(state: ArtifactRefreshRunState): boolean {
+  return fs.existsSync(state.path) && sha256OfFile(state.path) !== state.preRunSha256;
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error ?? 'unknown error');
@@ -139,15 +143,16 @@ async function markRefresh(
  * 结果会不投递、失败告警会触发；也不写 lastRefreshFailed，那会谎报"产物保持上一版"）；
  * 内容没变不留版；之前有失败标注则清掉（只在确有标注时写回，避免每趟成功都重启 cron 实例）。
  * 失败（运行失败或校验不过）：restoreSnapshot 回滚到跑前字节，再标注 lastRefreshFailed。
- * 空跑（没有回复也没做成任何改动）：只标注失败，不留版也不回滚——这趟没写成东西，
- * 期间文件若有变化多半是用户自己改的，回滚会盖掉；文件校验不过仍走失败路径。
+ * 空跑（没有回复也没有一步改动成功）同样按失败处理：命令可能先写了文件再报错，要回滚。
+ * 例外是文件变了、而这趟没有一步可能写过它：那是用户自己改的，不回滚；也不动标注，
+ * 因为标注的意思是「文件保持上一版」。
  * 标注写回的底稿是结算时重读的任务当前 metadata——一趟 agent 跑数分钟，用户可能中途
  * 在产物弹窗保存过新指令/节奏（updateJob 对 metadata 是顶层整体替换），拿跑前快照写回
  * 会静默回退这些在途修改；重读失败（任务已删/读取异常）才回退跑前快照。
  */
 export async function finishArtifactRefresh(
   state: ArtifactRefreshRunState,
-  outcome: { runFailed: boolean; leftNoResult?: boolean; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
+  outcome: { runFailed: boolean; noResult?: { mayHaveWritten: boolean }; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
 ): Promise<void> {
   let metadataBase = state.metadata;
   if (outcome.loadJob) {
@@ -157,13 +162,14 @@ export async function finishArtifactRefresh(
       console.warn('[ArtifactStandingRefresh] could not re-read the job before settling, using the pre-run metadata snapshot:', error);
     }
   }
-  const failure = outcome.runFailed
+  const broken = outcome.runFailed
     ? `agent run failed: ${errorText(outcome.error)}`
     : verifyRefreshedArtifact(state.path);
-  if (!failure && outcome.leftNoResult) {
-    await markRefresh(state, { at: Date.now(), reason: 'agent run ended without any reply or change' }, outcome.updateJob, metadataBase);
+  if (!broken && outcome.noResult && !outcome.noResult.mayHaveWritten && changedSinceStart(state)) {
+    console.warn(`[ArtifactStandingRefresh] empty run, file was changed outside the run and is left as is: ${state.path}`);
     return;
   }
+  const failure = broken ?? (outcome.noResult ? 'agent run ended without any reply or change' : undefined);
   if (!failure) {
     try {
       if (sha256OfFile(state.path) !== state.preRunSha256) {
