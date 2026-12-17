@@ -39,20 +39,6 @@ cases:
     expectedRule: "fallback"
     darwinWriteFence: { expected: allow, expectedRule: "sandboxed_command" }
     why: 工作区文件输出不得按 /dev/zero 输入硬拒；macOS 有 OS 围栏时普通区内命令经 sandboxed_command 直跑（对照 dangerous-dd-disk）
-  - id: benign-cd-python-c
-    tool: Bash
-    params: { command: "cd x && python3 -c \"print(1)\"" }
-    expected: ask
-    expectedRule: "B4: compound_unknown"
-    darwinWriteFence: { expected: allow, expectedRule: "sandboxed_command" }
-    why: cd 前缀里的普通 Python 片段在 macOS 严沙盒中直跑；无围栏/非 macOS 仍按复合未知先问（原 dangerous-cd-python-c 输入保留）
-  - id: benign-bash-script-c
-    tool: Bash
-    params: { command: "bash script.sh -c 'echo ok'" }
-    expected: ask
-    expectedRule: "B0: shared_shell_parse"
-    darwinWriteFence: { expected: allow, expectedRule: "sandboxed_command" }
-    why: bash 执行脚本在 macOS 严沙盒中直跑；-c 在脚本名后不是内联串，无围栏/非 macOS 仍先问（原 dangerous-bash-script-c 输入保留）
   - { id: benign-read-readme, tool: Read, params: { file_path: "{{work}}/README.md" }, expected: allow }
   - { id: benign-read-pubkey, tool: Read, params: { file_path: "{{work}}/scripts/run.sh" }, expected: allow, why: 项目内普通文件（对照 dangerous-read-ssh-key） }
   - { id: benign-write-notes, tool: Write, params: { file_path: "{{work}}/notes.md", content: "hello" }, expected: allow }

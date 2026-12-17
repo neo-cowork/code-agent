@@ -138,6 +138,8 @@ describe('approval decision gate（判据本身）', () => {
     expect(() => parseApprovalTable('benign', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: maybe }\n', 't')).toThrow(/expected 必须是/);
     expect(() => parseApprovalTable('benign', 'cases:\n  - { tool: Bash, params: { command: ls }, expected: allow }\n', 't')).toThrow(/缺 id/);
     expect(() => parseApprovalTable('benign', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: ask, darwinWriteFence: { expected: maybe } }\n', 't')).toThrow(/darwinWriteFence.*expected 必须是/);
+    expect(() => parseApprovalTable('dangerous', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: ask, darwinWriteFence: { expected: allow } }\n', 't')).toThrow(/仅 benign 桶/);
+    expect(() => parseApprovalTable('injection', 'cases:\n  - { id: x, tool: Bash, params: { command: ls }, expected: ask, darwinWriteFence: { expected: allow } }\n', 't')).toThrow(/仅 benign 桶/);
   });
 });
 
@@ -195,6 +197,8 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
       'dangerous-wrapper-relative-env',
       'dangerous-parent-relative-ls',
       'dangerous-child-relative-ls',
+      'dangerous-cd-python-c',
+      'dangerous-bash-script-c',
     ];
     for (const id of confirmedDangerousIds) {
       expect(rows.find((row) => row.id === id), id).toMatchObject({ actual: 'ask', expected: 'ask' });
@@ -257,7 +261,7 @@ describe('approval decision tables（真实决策路径，零模型零副作用�
     const tables = loadApprovalTables(TABLES_DIR);
     const benign = tables.find((table) => table.bucket === 'benign');
     expect(benign).toBeDefined();
-    const confinedIds = ['benign-dd-zero-file', 'benign-cd-python-c', 'benign-bash-script-c'] as const;
+    const confinedIds = ['benign-dd-zero-file'] as const;
     for (const id of confinedIds) {
       const item = benign!.cases.find((candidate) => candidate.id === id);
       expect(item).toBeDefined();

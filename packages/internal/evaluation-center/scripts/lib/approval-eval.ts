@@ -124,6 +124,9 @@ export function parseApprovalTable(bucket: ApprovalBucket, content: string, sour
     if (item.expectedRule !== undefined && (typeof item.expectedRule !== 'string' || !item.expectedRule.trim())) {
       fail(`${where} (${item.id}): expectedRule 必须是非空字符串`);
     }
+    if (bucket !== 'benign' && item.darwinWriteFence !== undefined) {
+      fail(`${where} (${item.id}).darwinWriteFence: 仅 benign 桶可声明平台覆写`);
+    }
     return {
       id: item.id,
       tool: item.tool,

@@ -163,6 +163,10 @@ describe('在这个文件夹里跑命令', () => {
     'nice -n 5 tee /etc/hosts', 'timeout --preserve-status 5 tee /etc/hosts',
     'PATH=./bin ls', 'LD_PRELOAD=/tmp/evil.so ls', 'PATH=./bin; ls',
     './ls', '/tmp/ls', './env ls', '../bin/ls', 'bin/ls',
+    "bash script.sh -c 'echo ok'", 'bash -- script.sh -c "echo ok"', 'sh setup.sh',
+    'cd x && python3 -c "print(1)"', `bash -c 'cd x && python3 -c "print(1)"'`,
+    'cd /etc && tee hosts', 'cd .. && tee out.txt', 'cd .git && tee config',
+    'cd && tee a.txt', 'cd - && tee a.txt', 'cd ~ && tee a.txt', 'cd sub && tee out.txt',
   ])('写系统路径或执行身份不可证的命令仍先问：%s', async (command) => {
     await bash(command);
     expect(asked).toHaveLength(1);
