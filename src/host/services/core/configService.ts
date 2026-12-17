@@ -25,6 +25,7 @@ import { isDynamicCustomProviderId } from '../../../shared/modelRuntime';
 import { MODEL_API_ENDPOINTS, DEFAULT_MODELS } from '../../../shared/constants';
 import { DEFAULT_SETTINGS } from './configDefaults';
 import { checkConfigFile } from './configFileCheck';
+import { atomicWriteFileSync } from '../../tools/utils/atomicWrite';
 import type { ConfigFileProblem } from '../../../shared/contract/settingsEvents';
 import {
   getCloudManagedServiceKeyId,
@@ -36,10 +37,13 @@ import {
   normalizeApiKey,
   normalizeBaseUrl,
   migrateQuickFreeTierToOkiFlash,
+  migrateRetiredCatalogModels,
 } from './configHelpers';
 import { assertValidNlPermissionRules, assertValidUserPermissionRules } from '../../../shared/permissionRuleSyntax';
 import { isProtectedAllowRule } from '../../permissions/permissionRuleDraft';
 import {
+  CONFIG_READ_ATTEMPTS,
+  CONFIG_READ_RETRY_MS,
   CONFIG_SELF_WRITE_WINDOW_MS,
   CONFIG_WATCH_DEBOUNCE_MS,
   SERVICE_ENV_KEY_MAP,
@@ -117,6 +121,9 @@ export class ConfigService implements IReadConfigService {
   private configWatchTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSelfWriteAt = 0;
   private lastSelfWriteContent = '';
+  /** 启动时 config.json 在但读不出来：内存里是默认值，不能直接盖掉原文件。 */
+  private configUnreadable = false;
+  private unreadableFileSetAside?: Promise<void>;
   private settingsUpdatedListeners: Array<(settings: AppSettings) => void> = [];
   private externalEditListener?: (applied: boolean, problems: ConfigFileProblem[]) => void;
 
@@ -126,32 +133,36 @@ export class ConfigService implements IReadConfigService {
   }
 
   async initialize(): Promise<void> {
+    this.configUnreadable = false;
+    this.unreadableFileSetAside = undefined;
     try {
-      const data = await fs.readFile(this.configPath, 'utf-8');
-      const loaded = parseJsonValue(data);
-      this.settings = isRecord(loaded)
-        ? this.mergeAppSettings(DEFAULT_SETTINGS, loaded as Partial<AppSettings>, true)
-        : { ...DEFAULT_SETTINGS, ui: { ...DEFAULT_SETTINGS.ui, disclosureLevel: 'standard' } };
+      const loaded = await this.readConfigFile();
+      // 文件不存在用出厂默认 simple；拷贝一份，避免写穿 DEFAULT_SETTINGS。
+      this.settings = loaded ? this.mergeAppSettings(DEFAULT_SETTINGS, loaded, true) : structuredClone(DEFAULT_SETTINGS);
     } catch (error) {
-      const nodeError = error as NodeJS.ErrnoException;
-      if (nodeError.code !== 'ENOENT') logger.error('Failed to load config:', error);
-      // ENOENT 用出厂默认 simple；读失败或文件不是对象则钉回历史默认 standard。拷贝 ui，避免写穿 DEFAULT_SETTINGS。
-      const disclosureLevel = nodeError.code === 'ENOENT' ? DEFAULT_SETTINGS.ui.disclosureLevel : 'standard';
-      this.settings = { ...DEFAULT_SETTINGS, ui: { ...DEFAULT_SETTINGS.ui, disclosureLevel } };
+      logger.error('Failed to load config; running on defaults and leaving the file untouched:', error);
+      this.configUnreadable = true;
+      // 读不出来则钉回历史默认 standard。
+      this.settings = structuredClone(DEFAULT_SETTINGS);
+      this.settings.ui.disclosureLevel = 'standard';
     }
 
     // Try to restore settings from Keychain (survives app reinstall)
     await this.restoreFromKeychain();
     this.migrateLegacyLongCatProvider();
     this.migrateRetiredLongCatPreviewModel();
+    const retiredMigrated = migrateRetiredCatalogModels(this.settings.models);
+    if (retiredMigrated > 0) {
+      logger.info('Migrated retired catalog model picks via MODEL_MIGRATIONS', { count: retiredMigrated });
+    }
     const quickMigrated = migrateQuickFreeTierToOkiFlash(this.settings.models);
     if (quickMigrated > 0) {
       logger.info('Migrated retired quick default glm-4-flash to 0ki model', { count: quickMigrated, model: DEFAULT_MODELS.quick });
     }
     this.enableDefaultLocalProvider();
 
-    // Save merged settings
-    await this.save();
+    // Save merged settings。读不出来时不写：原文件可能只是这次没读到，下次启动还能用。
+    if (!this.configUnreadable) await this.save();
 
     // 把持久化的全局权限档灌回运行时 holder（承诺「重启后恢复」，见 modes.ts 的
     // hydratePersistedPermissionMode 注释；bypassPermissions fail-safe 不灌）。
@@ -173,6 +184,37 @@ export class ConfigService implements IReadConfigService {
       logger.info('Settings upgrade: permissions.inheritance not set, marked as legacy (default strict-inherit applies).');
       // 注意：不主动 save，等用户在 UI 上做选择后再持久化，避免悄悄改写用户配置。
     }
+  }
+
+  /** 文件不存在返回 undefined；存在但读不出设置则抛错。别的程序可能正写到一半，所以隔一会儿再试。 */
+  private async readConfigFile(): Promise<Partial<AppSettings> | undefined> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const loaded = parseJsonValue(await fs.readFile(this.configPath, 'utf-8'));
+        if (isRecord(loaded)) return loaded as Partial<AppSettings>;
+        throw new Error('config.json is not a JSON object');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        if (attempt >= CONFIG_READ_ATTEMPTS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, CONFIG_READ_RETRY_MS));
+      }
+    }
+  }
+
+  /** 这次启动没读出 config.json，正在用默认设置（界面据此提示）。 */
+  isConfigFileUnreadable(): boolean {
+    return this.configUnreadable;
+  }
+
+  /** 第一次要写之前，把读不出来的原文件改名留下；改名失败就不写。 */
+  private async setAsideUnreadableFile(): Promise<void> {
+    this.unreadableFileSetAside ??= fs.rename(this.configPath, `${this.configPath}.corrupt-${Date.now()}`)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return;
+        this.unreadableFileSetAside = undefined;
+        throw error;
+      });
+    await this.unreadableFileSetAside;
   }
 
   /**
@@ -261,6 +303,8 @@ export class ConfigService implements IReadConfigService {
         }
       }
       this.settings = this.mergeAppSettings(DEFAULT_SETTINGS, loaded as Partial<AppSettings>, true);
+      this.configUnreadable = false;
+      migrateRetiredCatalogModels(this.settings.models);
       // 与 initialize 末尾保持一致:重新注入需要全局状态的配置
       this.applyUserPermissionRules();
       this.applyProviderConcurrencyOverrides();
@@ -842,7 +886,8 @@ export class ConfigService implements IReadConfigService {
       }
     }
 
-    if (changed) {
+    // 云端每次启动都会重新下发，不值得为它挪走读不出来的原文件。
+    if (changed && !this.configUnreadable) {
       await this.save();
       this.applyProviderConcurrencyOverrides();
       this.applyProviderProxyOverrides();
@@ -1156,8 +1201,11 @@ export class ConfigService implements IReadConfigService {
       const toSave = this.sanitizeSettingsForSave(this.settings);
 
       const serialized = JSON.stringify(toSave, null, 2);
-      // mode 只在新建文件时生效；存量文件靠启动扫层收紧（config/dataDirPermissions）
-      await fs.writeFile(this.configPath, serialized, { mode: 0o600 });
+      if (this.configUnreadable) await this.setAsideUnreadableFile();
+      // 先写临时文件再改名替换：另一个 Neo 进程（桌面端、命令行）同时启动时不会读到空的或半截的内容。
+      // 用户把 config.json 做成软链时，替换的是链接指向的文件。
+      const target = await fs.realpath(this.configPath).catch(() => this.configPath);
+      await atomicWriteFileSync(target, serialized, 'utf-8', 0o600);
       // watcher 只忽略内容相同的自身写入，窗口内的外部编辑仍会生效
       this.lastSelfWriteContent = serialized;
       this.lastSelfWriteAt = Date.now();

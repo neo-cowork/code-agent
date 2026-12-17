@@ -28,9 +28,11 @@ import { TraceNodeRenderer } from './TraceNodeRenderer'; import { getFallbackDup
 import { ExpandableContent } from './ExpandableContent';
 import { StreamingIndicator, getRunningSubagentCount, getRunningToolStartTime, getStreamingWaitingReason } from './StreamingIndicator';
 import { TurnDiffSummary } from './MessageBubble/TurnDiffSummary';
+import { LostFilesNotice } from './MessageBubble/LostFilesNotice';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
-import { envParkedTurnDuration } from '../../../utils/envParkedTurn';
+import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
+import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { getTurnChipOwnerId, getTurnFinalTextNode, getTurnUserNode } from '../../../utils/turnRailItems';
 import { hasUsedMemory } from './MemorySourceChip';
@@ -66,7 +68,7 @@ import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useWorkDetailPolicy } from '../../../utils/workDetailPolicy';
 import { useVoiceLiveRuntime } from '../../../hooks/useVoiceLiveRuntime';
-import { hasPendingPermissionForSession, hasQueuedPermissionForSession } from '../../../utils/sessionNeedsInput';
+import { hasPendingPermissionForSession, hasPendingUserQuestionForSession, hasQueuedPermissionForSession } from '../../../utils/sessionNeedsInput';
 import { useSessionTurnActive } from '../../../hooks/useSessionTurnActive';
 import { useBusySignal } from '../../../hooks/useBusySignal';
 import { useTurnCardExpansion } from './useTurnCardExpansion';
@@ -86,6 +88,8 @@ interface TurnCardProps {
   isActiveTurn?: boolean;
   /** 会话最后一轮：操作行（复制/赞/踩/分叉）只在这轮常驻，历史轮 hover 才显示 */
   isLastTurn?: boolean;
+  /** 下一轮对话的开始时间，用来界定哪些命令属于这一轮 */
+  nextTurnStartTime?: number;
   sessionStatus?: RuntimeSessionStatus | null;
   isSessionProcessing?: boolean;
   streamSnapshot?: StreamRecoverySnapshot | null;
@@ -106,6 +110,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   highlightActive,
   isActiveTurn,
   isLastTurn,
+  nextTurnStartTime,
   sessionStatus,
   isSessionProcessing,
   streamSnapshot,
@@ -130,6 +135,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const [isForking, setIsForking] = useState(false);
   const hasEnvPark = useMemo(() => turn.nodes.some(node => node.metadata?.envAssist?.parkedToolCallId), [turn.nodes]);
   const messages = useSessionStore(state => hasEnvPark && state.currentSessionId === sessionId ? state.messages : undefined);
+  const parkedSpans = useMemo(
+    () => (hasEnvPark ? envParkedSpans(turn, messages ?? []) : []),
+    [hasEnvPark, turn, messages],
+  );
   const stats = useMemo(() => {
     const duration = envParkedTurnDuration(turn, messages ?? []);
     const time = new Date(turn.startTime).toLocaleTimeString('zh-CN', {
@@ -139,6 +148,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     return { duration, time };
   }, [turn, messages]);
   const isStreaming = turn.status === 'streaming';
+  const waitingForAnswer = useSessionStore((state) => Boolean(
+    isActiveTurn && isStreaming && turnActive && sessionId && !waitingForApproval
+    && hasPendingUserQuestionForSession(sessionId, state.pendingUserQuestionsBySessionId),
+  ));
+  const showProgress = isStreaming && !suppressBusySignal && !waitingForAnswer;
   const displayNodes = useMemo(
     () => groupAdjacentToolCalls(turn.nodes),
     [turn.nodes]
@@ -160,7 +174,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       .map((change) => [change.filePath, change]),
   ), [deliverableDiffPaths, turn]);
   const hasStreamInterruption = useMemo(() => turn.nodes.some((node) => (
-    !isBareInterruptionNode(node) && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
+    !isBareInterruptionNode(node)
+    && !isSealedStoppedDispatch(node)
+    && node.metadata?.streamInterruptionReason !== 'user'
+    && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
   )), [turn.nodes]);
   const voiceDispatch = useMemo(() => {
     for (const node of turn.nodes) {
@@ -230,11 +247,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     ? hasTimelineActivity ? 'organizing' : undefined
     : undefined;
   // 合成行仅在无任何思考文本时渲染；有思考段时底部指示器照常（活跃思考时它本就让位）。
-  const pendingThinkingSince = isStreaming && !suppressBusySignal && !waitingForApproval
+  const pendingThinkingSince = showProgress && !waitingForApproval
     && busySignal === 'text-caret' && !lastNodeIsStreamingText && thinkingSegments.length === 0
     && !displayNodes.some((d) => d.kind === 'tool_group')
     ? turn.startTime : undefined;
-  const streamingIndicator = isStreaming && !suppressBusySignal && pendingThinkingSince === undefined ? (
+  const streamingIndicator = showProgress && pendingThinkingSince === undefined ? (
     <StreamingIndicator
       startTime={turn.startTime}
       runningToolStartTime={!waitingForApproval && busySignal === 'text-caret' ? runningToolStartTime : undefined}
@@ -315,7 +332,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   };
   return (
     <div
-      className={`mb-2 transition-colors group/turncard ${
+      // Virtuoso measures the border box. Collapsed margins would change the gap as rows mount.
+      className={`pb-2 transition-colors group/turncard ${
         highlightActive ? 'bg-amber-500/5' : ''
       }`}
     >
@@ -372,7 +390,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         )}
         <TurnRunHeader turn={turn} streamingState={streamingState} />
         {developerMode && <TurnOutcomeBadge turn={turn} sessionId={sessionId} />}
-        {shouldShowStreamingState(streamingState) && (
+        {!waitingForAnswer && shouldShowStreamingState(streamingState) && (
           <StreamingStateBanner state={streamingState} />
         )}
         {hookActivity && <HookExecutionBanner activity={hookActivity} />}
@@ -411,6 +429,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
               hasNonThinkingContentAfterThinking={hasNonThinkingContentAfterThinking}
               turnEndTime={turn.endTime}
               pendingSinceMs={pendingThinkingSince}
+              parkedSpans={parkedSpans}
             />}
             {displayNodes.map((d, i) => {
               if (d.kind === 'tool_group') {
@@ -460,14 +479,18 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             {streamingIndicator}
           </>
         )}
+        {waitingForAnswer && (
+          <div role="status" className="py-1 text-xs text-badge-accent">{t.sidebarSession.waitingQuestion}</div>
+        )}
         {/* 语音任务卡折叠态仍在流式时：过程收在卡身里，live 信号不能全灭——
             底部保留呼吸态指示。 */}
-        {isVoiceTurn && folded && isStreaming && busySignal === 'text-caret' && (
+        {isVoiceTurn && folded && showProgress && (waitingForApproval || busySignal === 'text-caret') && (
           <StreamingIndicator
             startTime={turn.startTime}
-            runningToolStartTime={runningToolStartTime}
+            runningToolStartTime={waitingForApproval ? undefined : runningToolStartTime}
             showCaret
-            preparationPhase={preparationPhase}
+            waitingReason={waitingForApproval ? 'approval' : undefined}
+            preparationPhase={waitingForApproval ? undefined : preparationPhase}
             subagentCount={getRunningSubagentCount(turn.nodes)}
           />
         )}
@@ -508,6 +531,15 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
         {!hasStreamInterruption && (
           <TurnDiffSummary turn={turn} excludedFilePaths={deliverableDiffPaths} />
+        )}
+        {sessionId && !turn.standalone && (
+          <LostFilesNotice
+            sessionId={sessionId}
+            startTime={turn.startTime}
+            nextTurnStartTime={nextTurnStartTime}
+            running={Boolean(isLastTurn) && turnActive}
+            revision={turn.nodes.length}
+          />
         )}
         {/* 评价对象是这一轮的回答，所以位置在整轮最后——挂在正文节点里会插在答案和
             它产出的文件卡之间，看起来像在给上面那一句话打分。

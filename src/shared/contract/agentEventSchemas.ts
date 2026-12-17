@@ -45,7 +45,9 @@ import type { EvidenceRef } from './evidence';
 import type { Message } from './message';
 import type {
   ModelDecisionEventData,
+  ModelFallbackEndpoint,
   ModelFallbackInfo,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -207,6 +209,8 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     targetKind: z.enum(FILE_TARGET_KINDS).optional(),
     standingGrantTarget: z.string().optional(),
     commandGrantTarget: z.string().nullable().optional(),
+    alwaysAllow: z.boolean().optional(),
+    folderGrant: z.string().optional(),
     browserSessionGrant: z.object({ target: z.string().nullable(), previousOrigins: z.array(z.string()) }).optional(),
     targetApp: z.object({
       bundleId: z.string().optional(),
@@ -348,9 +352,19 @@ const modelFallbackStrategySchema = typed<ModelFallbackStrategy>(z.enum([
   'adaptive-main-task-recovery',
 ]));
 
+const modelFallbackEndpointSchema = typed<ModelFallbackEndpoint>(z.object({
+  provider: z.string(),
+  model: z.string().optional(),
+}));
+
+const modelFallbackRouteSchema = typed<ModelFallbackRoute>(z.object({
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
+}));
+
 const modelFallbackInfoSchema = typed<ModelFallbackInfo>(z.object({
-  from: z.object({ provider: z.string(), model: z.string().optional() }),
-  to: z.object({ provider: z.string(), model: z.string().optional() }),
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
   fromIdentity: modelProviderIdentitySchema.optional(),
   toIdentity: modelProviderIdentitySchema.optional(),
   reason: z.string(),
@@ -380,6 +394,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
+  fallbackRoute: modelFallbackRouteSchema.optional(),
   turnId: z.string().optional(),
   timestamp: z.number().optional(),
 }).loose());
@@ -722,7 +737,7 @@ const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_cha
 })));
 const MemoryLearnedEventSchema = event('memory_learned', typed<MemoryLearnedData>(z.object({ sessionId: z.string(), knowledgeExtracted: z.number(), codeStylesLearned: z.number(), toolPreferencesUpdated: z.number() })));
 const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), displayName: z.string().optional(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review', 'user-described']) })) })));
-const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string() }));
+const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string(), trackChanges: z.boolean().optional() }));
 const RoleDraftPendingEventSchema = event('role_draft_pending', typed<RoleDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), roleId: z.string(), description: z.string(), category: z.string().optional(), tools: stringArraySchema, editingRoleId: z.string().optional() })) })));
 const RoleCreatedDirectEventSchema = event('role_created_direct', typed<RoleCreatedDirectData>(z.object({ sessionId: z.string(), roleId: z.string(), displayName: z.string(), canDo: z.string(), willNotDo: z.string() })));
 const TeamRecipeDraftPendingEventSchema = event('team_recipe_draft_pending', typed<TeamRecipeDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), lead: z.object({ roleId: z.string(), briefTemplate: z.string() }).optional(), members: z.array(z.object({ id: z.string().optional(), roleId: z.string(), taskTemplate: z.string() })), unknownRoleNames: stringArraySchema.optional() })) })));

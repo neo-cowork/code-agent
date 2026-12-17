@@ -57,7 +57,7 @@ const TEMPLATES: readonly DecisionTextTemplate[] = [
     stored: 'outbound action {tool} intercepted in observe mode',
     legacyStored: ['observe mode: {tool} intercepted before sending'],
     zh: '仅观察模式：已拦下「{tool}」，没有真的发出去',
-    en: 'Observe mode stopped “{tool}”; nothing was sent',
+    en: 'Observe mode stopped "{tool}"; nothing was sent',
     nested: ['tool'],
   },
   {
@@ -261,16 +261,17 @@ export function buildCronEventDecisionText(key: CronEventDecisionTextKey, params
 
 function localizedStatus(status: string, language: CronEventDecisionTextLanguage): string {
   if (language === 'en') return status;
-  const statuses: Readonly<Record<string, string>> = {
-    pending: '等待中',
-    running: '运行中',
-    failed: '失败',
-    cancelled: '已取消',
-    paused: '已暂停',
-    interrupted: '已中断',
-    'failed to start': '未能启动',
-  };
-  return statuses[status] ?? status;
+  const statuses = {
+    pending: { zh: '等待中' },
+    running: { zh: '运行中' },
+    failed: { zh: '失败' },
+    cancelled: { zh: '已取消' },
+    paused: { zh: '已暂停' },
+    interrupted: { zh: '已中断' },
+    'failed to start': { zh: '未能启动' },
+  } as const;
+  const known = statuses[status as keyof typeof statuses];
+  return known ? known.zh : status;
 }
 
 const INTERNAL_IDENTIFIER_PATTERN = /`?\breply_to_event\b`?|`?\bmail_send\b`?|\bobserve(?:[- ]only)?\s*(?:mode|模式)|\bauto\s*(?:mode|模式)/gi;

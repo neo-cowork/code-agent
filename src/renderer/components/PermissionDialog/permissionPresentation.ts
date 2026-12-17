@@ -1,7 +1,6 @@
 import type { Translations } from '../../hooks/useI18n';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import type { Language } from '../../i18n';
-import type { DecisionCardViewMode } from '../DecisionCard';
 import type { PermissionRequest } from './types';
 import { formatFilePath, isDangerousCommand, type ApprovalPathContext } from './utils';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -69,7 +68,6 @@ const DELETE_SEGMENT = new RegExp(
   + String.raw`(?:[ \t]*${QUIET_REDIRECT})*[ \t]*(?<separator>&&|;|$)`,
   'gyu',
 );
-const PLAIN_SINGLE_FILE_RM = new RegExp(String.raw`^[ \t]*rm[ \t]+(?:--[ \t]+)?(?:${DELETE_WORD})[ \t]*$`, 'u');
 const GLOB_PATTERN = /[*?]|\[[^\]]+\]/u;
 
 function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
@@ -188,28 +186,6 @@ function isGenericCommandRequest(request: PermissionRequest): boolean {
     // App-specific consent keeps its existing force-confirm command warning.
     && !request.details.targetApp?.name
     && !request.details.command;
-}
-
-export function defaultPermissionViewMode(request: PermissionRequest): DecisionCardViewMode {
-  const command = request.details.command ?? '';
-  const deleteName = singleFileDeleteName(request);
-  if (request.details.browserSessionGrant || request.rawArgs || request.details.targetApp?.name
-    || isSandboxEscalation(request)
-    || request.reasonCode === PermissionRequestReason.SensitiveStepHandback
-    || request.details.sensitiveStep
-    || isHighRiskCommandRequest(request)
-    // 通用卡靠详情披露操作。单文件旗标与命令不一致时，展开详情显示完整命令。
-    || isGenericCommandRequest(request)
-    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !deleteName)) return 'expanded';
-  // The summary describes the targets. Show additional commands, flags, and
-  // directory-dependent commands before approval.
-  if (request.type === 'command' && command && !PLAIN_SINGLE_FILE_RM.test(command)) {
-    const parsed = parseRmTargets(command);
-    const display = displayableDeleteTargets(command, parsed);
-    if (display && (display.hasAmbiguousDirectory
-      || (parsed.exact && !parsed.recursive && parsed.targets.length === 1))) return 'expanded';
-  }
-  return 'compact';
 }
 
 const MAX_OBJECT_PREVIEW_CHARS = 60;

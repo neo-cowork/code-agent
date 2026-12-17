@@ -3,6 +3,7 @@ import type { Translations } from '../i18n';
 import { resolveStreamInterruptionOutcomeKey } from '../i18n/outcomeWords';
 import {
   getToolFilePath,
+  humanizeApprovedToolAction,
   humanizeToolStep,
 } from './humanizeToolStep';
 
@@ -90,6 +91,9 @@ export function humanizeInterruptedToolAction(
   if (toolCall.stepLabel) {
     return t.toolStepHumanize.intent[toolCall.stepLabel];
   }
+  // A titled dispatch embeds the failure verb before the title. Use the
+  // neutral action so cancellation remains the only outcome on the row.
+  if (toolCall.name === 'delegate_task') return humanizeApprovedToolAction(toolCall.name, args, t);
   return stripFailedTerminalFromAction(
     humanizeToolStep(
       toolCall.name,

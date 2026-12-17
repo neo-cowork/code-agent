@@ -20,6 +20,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from './primitives/Button';
+import { useScrollEdgeFade } from '../hooks/useScrollEdgeFade';
 
 export interface DecisionOption {
   /** 稳定 id，选中态与回调都以它为准 */
@@ -32,7 +33,6 @@ export interface DecisionOption {
   disabled?: boolean;
 }
 
-export type DecisionCardViewMode = 'compact' | 'expanded';
 
 export interface DecisionCardProps {
   /** 语义色：中性蓝（默认）/ 常规权限琥珀 / 危险红 */
@@ -73,14 +73,8 @@ export interface DecisionCardProps {
   settled?: boolean;
   /** 槽位展开态：详情可滚动，选项与确认区固定在卡底。 */
   pinActions?: boolean;
-  /** 业务卡决定默认态与切换结果；骨架不推断请求风险。 */
-  viewMode?: DecisionCardViewMode;
-  onViewModeChange?: (mode: DecisionCardViewMode) => void;
-  expandLabel?: string;
-  collapseLabel?: string;
   /** 选项改为点即裁决按钮，不再先选单选项再二次确认。 */
   directActions?: boolean;
-  showActionDescriptions?: boolean;
   onDirectAction?: (id: string, event?: React.MouseEvent<HTMLButtonElement>) => void;
   /** 直裁决模式下的蓝色主按钮；危险卡传 deny。 */
   primaryActionId?: string;
@@ -140,12 +134,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   hideFooter = false,
   settled = false,
   pinActions = false,
-  viewMode = 'expanded',
-  onViewModeChange,
-  expandLabel = 'Details',
-  collapseLabel = 'Collapse',
   directActions = false,
-  showActionDescriptions = false,
   onDirectAction,
   primaryActionId,
   dangerActionId,
@@ -154,12 +143,13 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   testId = 'decision-card',
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
+  // 详情超出卡高时底边渐隐，提示下面还有内容。
+  const setDetailsFade = useScrollEdgeFade();
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const directPrimaryRef = useRef<HTMLButtonElement | null>(null);
   const directActionButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const danger = tone === 'danger';
   const amber = tone === 'amber';
-  const compact = viewMode === 'compact';
 
   // 选中主选项后默认高亮主按钮；危险/写回卡也保留焦点证据，Enter 由 enterDisabled 硬挡。
   useEffect(() => {
@@ -170,7 +160,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
     } else {
       cardRef.current?.focus();
     }
-  }, [directActions, primaryActionId, selectedId, submitting, viewMode]);
+  }, [directActions, primaryActionId, selectedId, submitting]);
 
   // 数字键 1-N 选中、Enter 执行当前聚焦的主按钮、Esc 收起。
   // 守卫：
@@ -271,7 +261,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         key={option.id}
         size="sm"
         variant={primary ? 'primary' : 'ghost'}
-        className={`${showActionDescriptions ? 'h-auto whitespace-normal text-left' : 'h-7'} shrink-0 rounded-md py-1 ${
+        className={`h-7 shrink-0 rounded-md py-1 ${
           dangerAction ? 'border border-red-500/50 text-badge-danger hover:bg-red-500/10 hover:text-badge-danger' : ''
         } ${primary && dangerActionId ? 'ml-auto' : ''}`}
         title={option.hint}
@@ -281,17 +271,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         loading={submitting && primary}
         onClick={(event) => onDirectAction?.(option.id, event)}
       >
-        <span className={showActionDescriptions ? 'flex max-w-56 flex-col items-start gap-0.5' : 'inline-flex items-center gap-1.5'}>
-          <span className="inline-flex items-center gap-1.5">
-            {option.label}
-            {option.shortcut && (
-              <kbd className="rounded bg-zinc-700 px-1 py-px font-mono text-[9px] text-zinc-400">
-                {option.shortcut}
-              </kbd>
-            )}
-          </span>
-          {showActionDescriptions && option.description && (
-            <span className={`whitespace-normal break-words text-[11px] font-normal ${primary ? 'text-white/90' : 'text-zinc-400'}`}>{option.description}</span>
+        <span className="inline-flex items-center gap-1.5">
+          {option.label}
+          {option.shortcut && (
+            <kbd className="rounded bg-zinc-700 px-1 py-px font-mono text-[9px] text-zinc-400">
+              {option.shortcut}
+            </kbd>
           )}
         </span>
       </Button>
@@ -309,56 +294,25 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         tabIndex={-1}
         className={`w-full max-w-3xl mx-auto bg-zinc-900 rounded-lg shadow-md dark:shadow-2xl border-2 outline-hidden ${
           settled ? 'border-zinc-700' : danger ? 'border-red-500' : amber ? 'border-badge-warning/60' : 'border-badge-info/60'
-        } ${compact ? 'overflow-hidden' : pinActions ? 'flex max-h-[40vh] flex-col overflow-hidden' : ''}`}
-        data-view-mode={viewMode}
+        } ${pinActions ? 'flex max-h-[60vh] flex-col overflow-hidden' : ''}`}
       >
         {quietFace ? (
           <>
-            <div className="flex items-center gap-2 px-3.5 py-2">
-              <span className={`shrink-0 ${danger ? 'text-badge-danger' : 'text-badge-warning'}`}>{icon}</span>
-              <span className="min-w-0 flex-1 break-words text-xs font-semibold text-zinc-200">{title}</span>
-              {headerEnd}
-            </div>
-            <div className="space-y-2 px-4 pb-2" data-testid={`${testId}-face`}>
+            <div className="shrink-0 space-y-2 px-4 pt-3" data-testid={`${testId}-face`}>
               {headerLineContent}
-              <p className="break-words text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
-              {faceContent}
-              <div className={`flex flex-wrap items-center gap-2 ${dangerActionId ? '' : 'justify-end'}`}>
-                {actionButtons}
+              <div className="flex items-start gap-2">
+                <span className={`shrink-0 ${danger ? 'text-badge-danger' : 'text-badge-warning'}`}>{icon}</span>
+                <span className="sr-only">{title}</span>
+                <p className="min-w-0 flex-1 break-words text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
+                {headerEnd}
               </div>
+              {faceContent}
             </div>
-            {onViewModeChange && (
-              <Button size="sm" variant="ghost" className="mx-3 mb-2 h-auto self-start whitespace-normal text-left"
-                aria-expanded={!compact}
-                aria-controls={`${testId}-details`}
-                onClick={() => onViewModeChange(compact ? 'expanded' : 'compact')}>
-                {compact ? expandLabel : collapseLabel}
-              </Button>
-            )}
-            {!compact && <div id={`${testId}-details`} className="min-h-0 space-y-3 overflow-y-auto px-4 pb-3" data-testid={`${testId}-details-scroll`}>{details}</div>}
+            <div ref={setDetailsFade} className="chat-scroll-fade mt-2 min-h-0 space-y-3 overflow-y-auto px-4 empty:hidden" data-testid={`${testId}-details-scroll`}>{details}</div>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 py-3">
+              {actionButtons}
+            </div>
           </>
-        ) : compact ? (
-          <div className="flex h-10 items-center gap-2 px-3" data-testid={`${testId}-compact-row`}>
-            <span className={`shrink-0 ${danger ? 'text-badge-danger' : amber ? 'text-badge-warning' : 'text-badge-info'}`}>
-              {icon}
-            </span>
-            <div className="min-w-0 flex-1">
-              {headerLineContent}
-              <p className="truncate text-xs text-zinc-200">{question}</p>
-            </div>
-            {headerEnd ? <span className="shrink-0">{headerEnd}</span> : null}
-            {directActions && actionButtons}
-            {onViewModeChange && (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 shrink-0 rounded-md py-1"
-                onClick={() => onViewModeChange('expanded')}
-              >
-                {expandLabel}
-              </Button>
-            )}
-          </div>
         ) : (
           <>
         {/* 头部：与 UserQuestionCard 同形（图标 + 标题），语义色区分常规/危险 */}
@@ -373,16 +327,6 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           </span>
           {headerMeta && <span className="text-xs text-zinc-500 truncate">{headerMeta}</span>}
           {headerEnd && <span className="ml-auto shrink-0">{headerEnd}</span>}
-          {onViewModeChange && (
-            <Button
-              size="sm"
-              variant="ghost"
-              className={`${headerEnd ? '' : 'ml-auto'} h-6 shrink-0 rounded-md px-2 py-0.5 text-[11px]`}
-              onClick={() => onViewModeChange('compact')}
-            >
-              {collapseLabel}
-            </Button>
-          )}
         </div>
 
         {headerLineContent && <div className="shrink-0 px-4 pt-2">{headerLineContent}</div>}
@@ -391,7 +335,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         {pinActions ? (
           <>
             <div
-              className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
+              ref={setDetailsFade}
+              className="chat-scroll-fade min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
               data-testid={`${testId}-details-scroll`}
             >
               <p className="text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>

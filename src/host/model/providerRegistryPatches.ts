@@ -4,6 +4,8 @@
 
 import type { ModelInfo, ProviderConfig } from '../../shared/contract';
 import { MODEL_API_ENDPOINTS } from '../../shared/constants';
+import catalog from '../../shared/model-catalog.json';
+import catalogTables from '../../shared/model-catalog-tables.json';
 
 export function applyProviderRegistryPatches(registry: Record<string, ProviderConfig>): void {
   function registerModel(providerId: string, model: ModelInfo): void {
@@ -48,6 +50,20 @@ export function applyProviderRegistryPatches(registry: Record<string, ProviderCo
     // reasoning.effort 支持 low/medium/high/xhigh/max（默认 medium；6 另支持 none 但 UI 无该档）。
     // 官方输入为 Text+Image，但不标 vision：Responses 协议的 input 转换目前只送文本
     // （同 deepseek-flash 在 providerRegistryBase 的同类限制），协议能送图前 registry 不得声称。
+    {
+      id: 'gpt-6.2-sol',
+      name: 'GPT-6.2 Sol',
+      capabilities: ['general', 'code', 'reasoning'],
+      maxTokens: 128000,
+      thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    },
+    {
+      id: 'gpt-6.3-astra',
+      name: 'GPT-6.3 Astra',
+      capabilities: ['general', 'code', 'reasoning'],
+      maxTokens: 128000,
+      thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    },
     {
       id: 'gpt-6.1-sol',
       name: 'GPT-6.1 Sol',
@@ -137,10 +153,51 @@ export function applyProviderRegistryPatches(registry: Record<string, ProviderCo
     name: 'Grok',
     requiresApiKey: true,
     baseUrl: MODEL_API_ENDPOINTS.grok,
-    models: [
-      textModel('grok-4-1-fast-reasoning', 'Grok 4.1 Fast Reasoning', ['general', 'reasoning', 'longContext'], 32768),
-      textModel('grok-4-1-fast-non-reasoning', 'Grok 4.1 Fast', ['general', 'fast', 'longContext'], 32768),
-    ],
+    models: [],
   };
+
+  // Auto-register any active catalog model not already hand-registered in base/additional/patches.
+  const maxOutputMap = catalogTables.maxOutputTokens as Record<string, number>;
+  const featuresMap = catalogTables.features as Record<string, string[]>;
+  const reasoningMap = catalogTables.reasoningTiers as Record<string, { thinking?: ModelInfo['thinking'] }>;
+  const defaultCostType = (providerId: string): ModelInfo['costType'] => {
+    if (providerId === 'zhipu') return 'yearly';
+    if (providerId === 'moonshot' || providerId === 'xiaomi') return 'monthly';
+    if (providerId === 'longcat') return 'free';
+    return 'payg';
+  };
+
+  for (const provider of catalog.providers) {
+    if (provider.id === 'local' || provider.id === 'custom') continue;
+    for (const model of provider.models) {
+      const feats = featuresMap[model.id] ?? [];
+      const supportsVision = feats.includes('vision');
+      const supportsTool = feats.includes('tool');
+      const capabilities: ModelInfo['capabilities'] = [];
+      if (provider.id === 'perplexity') {
+        capabilities.push('search');
+      } else {
+        capabilities.push('general', 'code');
+      }
+      if (supportsVision) capabilities.push('vision');
+      if (feats.includes('reasoning')) capabilities.push('reasoning');
+      const thinking = reasoningMap[model.id]?.thinking;
+      registerModel(provider.id, {
+        ...textModel(
+          model.id,
+          model.label,
+          capabilities,
+          maxOutputMap[model.id] ?? 32768,
+          defaultCostType(provider.id),
+          supportsTool,
+        ),
+        ...(thinking ? { thinking } : {}),
+        supportsVision,
+        visionCapabilities: supportsVision
+          ? { supportsBase64: true, supportsUrl: true, supportedFormats: ['png', 'jpeg', 'gif', 'webp'] }
+          : undefined,
+      });
+    }
+  }
 
 }

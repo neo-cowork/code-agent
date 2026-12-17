@@ -29,13 +29,18 @@ async function editA() {
   expect(editor().textContent).toBe(water);
 }
 
-async function expectNewMessage() {
+function replaceDraft(text: string) {
+  editor().textContent = text;
+  fireEvent.input(editor());
+}
+
+async function expectNewMessage(expected = water) {
   await waitFor(() => expect(mutations.at(-1)?.action).toBe('enqueue'));
   expect(mutations.filter(call => call.action === 'enqueue')).toHaveLength(1);
   const payload = mutations.at(-1)!.payload;
   expect(payload.id).toBeTruthy();
   expect(payload.id).not.toBe('a');
-  expect(payload.envelope?.content).toBe(water);
+  expect(payload.envelope?.content).toBe(expected);
   expect(payload.envelope?.clientMessageId).toBe(payload.id);
 }
 
@@ -93,6 +98,43 @@ describe('ChatInput queued edits', () => {
     await expectNewMessage();
     expect(mutations.map(call => call.action)).toEqual(['retract', 'enqueue']);
     expect(toasts()).toHaveLength(0);
+  });
+
+  describe.each(['Enter', 'send button'])('fresh submission via %s', trigger => {
+    async function withdrawAndSubmit() {
+      await act(async () => { fireEvent.click(row('a').getByText(copy.retract)); });
+      expect(screen.queryByTestId('queued-input-row-a')).toBeNull();
+      expect(mutations).toMatchObject([{ action: 'retract', payload: { id: 'a' } }]);
+
+      const fresh = 'Suggest a five-word title for the book-club checklist.';
+      replaceDraft(fresh);
+      if (trigger === 'Enter') enter();
+      else fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+
+      await expectNewMessage(fresh);
+      await waitFor(() => expect(editor().textContent).toBe(''));
+      expect(editor().getAttribute('contenteditable')).toBe('true');
+      expect(mutations.map(call => call.action)).toEqual(['retract', 'enqueue']);
+      expect(mutations[1].payload.sessionId).toBe('first');
+      expect(toasts()).toHaveLength(0);
+    }
+
+    it('queues a fresh message after changing the draft and withdrawing', async () => {
+      await editA();
+      replaceDraft('Add a short reminder to bring water bottles.');
+      expect(row('a').getByText(copy.editing)).toBeTruthy();
+      await withdrawAndSubmit();
+    });
+
+    it('queues a fresh message after Escape and withdrawal', async () => {
+      await editA();
+      editor().focus();
+      expect(document.activeElement).toBe(editor());
+      fireEvent.keyDown(editor(), { key: 'Escape', code: 'Escape' });
+      expect(row('a').getByText(copy.editing)).toBeTruthy();
+      expect(editor().textContent).toBe(water);
+      await withdrawAndSubmit();
+    });
   });
 
   it('shows the gone notice if the host wins the withdrawal race', async () => {

@@ -7,6 +7,7 @@ import type { ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToolsToOpenAI, convertToOpenAIMessages, convertToTextOnlyMessages } from './shared';
 import { getModelMaxOutputTokens } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 
 export class MinimaxProvider extends BaseOpenAIProvider {
@@ -33,13 +34,15 @@ export class MinimaxProvider extends BaseOpenAIProvider {
     const useToolCalling = modelInfo?.supportsTool !== false;
     const minimaxTools = convertToolsToOpenAI(tools);
 
+    const model = config.model || 'abab6.5s-chat';
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || 'abab6.5s-chat',
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages)
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || 'abab6.5s-chat'),
+      ...(temperature !== undefined ? { temperature } : {}),
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(model),
       stream: true,
       stream_options: { include_usage: true },
     };

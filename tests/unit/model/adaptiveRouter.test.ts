@@ -136,11 +136,11 @@ describe('AdaptiveRouter.selectFallback', () => {
   });
 
   it('context_overflow returns null when no model has a larger window than current', () => {
-    // Grok 4.1 Fast has a 2M window, currently the largest in CONTEXT_WINDOWS.
+    // GPT-6.2 Sol has a 1.05M window, currently the largest in CONTEXT_WINDOWS.
     const result = router.selectFallback(makeContext({
       reason: 'context_overflow',
-      currentProvider: 'grok',
-      currentModel: 'grok-4-1-fast-reasoning',
+      currentProvider: 'openai',
+      currentModel: 'gpt-6.2-sol',
     }));
     expect(result).toBeNull();
   });

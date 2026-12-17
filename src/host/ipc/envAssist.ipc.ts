@@ -13,6 +13,7 @@ import { persistModelOverride } from '../session/modelOverridePersistence';
 import { canOpenEnvSettings, openEnvSettings } from '../permissions/envAssist/settingsPane';
 
 import { createCuaHelperGrantBridge, type CuaHelperGrantBridge } from '../permissions/envAssist/grants/cuaHelperGrantBridge';
+import { createShellPermissionGuide, type PermissionGuide } from '../permissions/envAssist/grants/permissionGuide';
 import { createDefaultGrantBridge, mintClickToken, requestGrant, requestHelperGrant } from '../permissions/envAssist/grants/requestGrant';
 import { accessibilityProbe, automationProbe, calendarAccess, inputMonitoringProbe, screenRecordingProbe } from '../permissions/envAssist/probes/passiveProbes';
 import { askCalendarOnce, enableCalendarReminder, recheckCalendarReminder, type CalendarSettingDeps, type PendingEnable } from '../permissions/envAssist/calendarSetting';
@@ -58,6 +59,8 @@ interface EnvAssistDependencies {
   /** cua helper identity (separate from the shell bridges above). */
   cuaHelperState?: () => Promise<CuaHelperPermissionState>;
   cuaHelperGrantBridge?: CuaHelperGrantBridge | null;
+  /** Desktop shell drag panel; absent without a shell, where the plain Settings page opens instead. */
+  guide?: PermissionGuide;
   now?: () => number;
   available: () => boolean;
   open: (pane: string) => Promise<boolean>;
@@ -149,7 +152,7 @@ function resolveGrantProbe(
 function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): ReadOnlyProbe | null {
   // New calendar cards (pane calendars) and cards parked before the switch (pane automation) read the same EventKit truth.
   if (isCalendarNotice(notice)) return async () => calendarOutcome(await calendarAccess(deps.passiveBridge ?? null));
-  if (notice.target?.id.startsWith('helper')) {
+  if (isHelperNotice(notice)) {
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
   const targetId = notice.target?.id;
@@ -159,9 +162,20 @@ function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane:
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
 
+/** Each helper permission has its own Settings pane. */
+const helperPane = (target?: string) => target === 'helperScreen' ? 'screenCapture' as const : 'accessibility' as const;
+const isHelperNotice = (notice: EnvAssistNotice): boolean => notice.target?.id.startsWith('helper') === true;
+
+/** Settings with the drag panel when the shell offers it, plain Settings otherwise. */
+async function openPane(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): Promise<boolean> {
+  if (await deps.guide?.show(pane, isHelperNotice(notice) ? 'helper' : 'neo')) return true;
+  return deps.open(pane);
+}
+
 /** Every probe that reads granted closes the card, whether the grant came from the button or from System Settings. */
 async function settle<T extends EnvAssistActResult>(deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T): Promise<T> {
   if (result.outcome?.status !== 'granted') return result;
+  if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
   // The grant itself already happened; a failed write-back must not turn the click into an error.
   try { await (deps.resolve ?? resolveEnvAssistNotice)(notice); } catch (error) {
     logger.warn('Env-assist notice resolve failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
@@ -367,7 +381,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       if (!('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
         return rejectedInput();
       }
-      if (request.actionKind === 'request_grant' && notice.target?.id.startsWith('helper')) {
+      if (request.actionKind === 'request_grant' && isHelperNotice(notice)) {
         const pane = request.payload.pane;
         if (pane !== 'accessibility' && pane !== 'screenCapture') return answer({ status: 'rejected' }, 'helper');
         const attempt = JSON.stringify([notice.id, notice.runId]);
@@ -378,9 +392,13 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         if (grant === 'not_available') consumedHelperAttempts.delete(attempt);
         // Still denied after the one helper action: fall back to the settings pane.
         if (outcome.status !== 'granted' && deps.available()) {
-          return answer({ status: await deps.open(pane) ? 'opened' : 'not_available', outcome }, 'helper');
+          return answer({ status: await openPane(deps, notice, pane) ? 'opened' : 'not_available', outcome }, 'helper');
         }
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome }), 'helper');
+        if (grant === 'already_running' && outcome.status !== 'granted') {
+          return answer({ status: 'not_available', outcome }, 'helper');
+        }
+        const status = grant === 'requested' || grant === 'already_running' ? 'checked' : grant;
+        return answer(await settle(deps, notice, { status, outcome }), 'helper');
       }
       if (request.actionKind === 'request_grant' && isCalendarNotice(notice)) {
         // Same exit as the reminder switch and the connector page: one click token, one dialog, then poll for the answer.
@@ -413,7 +431,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() }), 'grant');
       }
       if (!deps.available()) return answer({ status: 'not_available' }, 'open_settings');
-      return answer({ status: await deps.open(request.payload.pane) ? 'opened' : 'not_available' }, 'open_settings');
+      return answer({ status: await openPane(deps, notice, request.payload.pane) ? 'opened' : 'not_available' }, 'open_settings');
     };
     const settled = await run();
     logger.info('Env-assist act settled', {
@@ -439,6 +457,7 @@ function buildDefaultDependencies(): EnvAssistDependencies {
     cuaHelperGrantBridge: createCuaHelperGrantBridge(),
     passiveBridge: createShellPassiveBridge(client),
     grantBridge: createDefaultGrantBridge(client),
+    guide: createShellPermissionGuide(client),
   };
 }
 
@@ -515,10 +534,13 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
   // Computer-control helper permissions resume on the helper's own passive state (never prompts, never connects).
   if (isHelperEnvBlocker(block)) {
-    const pane = block.target === 'helperScreen' ? 'screenCapture' : 'accessibility';
+    const pane = helperPane(block.target);
     const probe = cuaHelperProbe(readCuaHelperPermissionState, pane);
+    const client = resolveShellBridgeClientFromEnv();
     return async () => {
       const { status } = await probe();
+      // The run continues without the card being touched again, so the drag panel is closed here too.
+      if (status === 'granted' && client) void createShellPermissionGuide(client).hide(pane);
       return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
     };
   }

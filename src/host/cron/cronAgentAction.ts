@@ -310,7 +310,7 @@ export async function executeCronAgentAction(
         hasUntrustedData ? { memoryTainted: true } : undefined,
       );
       const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
-        effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
+        effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel('time-limit'), () => costMeter.run(sendMessage),
       ));
       result = await (definition.schedule.type !== 'event' && getCronAutomationType(definition, action) === 'cron'
         ? withTrackedAutomationRun(tm, cronSession.id, definition.id, run)

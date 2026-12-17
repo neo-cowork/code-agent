@@ -35,6 +35,7 @@ interface ChannelConfigValues {
   webhookPort: string;
   useWebSocket: boolean;
   outboundTargets: string;
+  hadTelegramTargets?: boolean;
   larkLikeConfig?: FeishuChannelConfig | LarkChannelConfig;
   botToken: string;
   tgProxyUrl: string;
@@ -189,6 +190,9 @@ export function buildChannelConfig(values: ChannelConfigValues): ChannelAccountC
       botToken: values.botToken,
       proxyUrl: values.tgProxyUrl || undefined,
       fallbackProxyUrl: values.tgFallbackProxy || undefined,
+      ...(values.hadTelegramTargets || values.outboundTargets.trim() ? {
+        outboundAllowlist: values.outboundTargets.split(',').map(id => id.trim()).filter(Boolean),
+      } : {}),
       allowedUserIds: userIds.length > 0 ? userIds : undefined,
       groupAccessMode: values.tgGroupAccessMode,
       privacyMode,

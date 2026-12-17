@@ -2,13 +2,14 @@
 // Orchestrator DAG Sync - DAG visualization and explicit routing helpers
 // ============================================================================
 
+import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '../../shared/contract';
 import type { DAGVisualizationEvent } from '../../shared/contract/dagVisualization';
 import type { RoutingResolution } from '../../shared/contract/agentRouting';
 import { getPredefinedAgent } from './agentDefinition';
 import { createLogger } from '../services/infra/logger';
 import { TaskDAG } from '../scheduler/TaskDAG';
-import { sendDAGInitEvent } from '../scheduler/dagEventBridge';
+import { sendDAGInitEvent, sendDAGToRenderer } from '../scheduler/dagEventBridge';
 import {
   mapAgentEventToDAGStatus,
   mapAutoAgentStatusToDAGStatus,
@@ -45,11 +46,12 @@ export function resolveExplicitAgentRouting(agentId: string): RoutingResolution 
   }
 }
 
-// 仅本文件内 initRunDag 的 dagAwareOnEvent 消费（orchestrator 抽走 F-4c 后不再跨文件 import）。
-function syncDAGStatus(
+let lastInitTime = 0;
+
+export function syncDAGStatus(
   dagId: string,
-  event: AgentEvent,
-  broadcastDAGEvent?: BroadcastDAGEvent,
+  event: Pick<AgentEvent, 'type'> & { data?: unknown },
+  broadcastDAGEvent: BroadcastDAGEvent = sendDAGToRenderer,
 ): void {
   const statusUpdate = mapAgentEventToDAGStatus(event);
   if (statusUpdate) {
@@ -65,11 +67,13 @@ function syncDAGStatus(
 export function initRunDag(input: {
   sessionId: string | undefined;
   content: string;
-  onEvent: (event: AgentEvent) => void;
+  runId?: string;
+  messageId?: string;
+  onEvent?: (event: AgentEvent) => void;
   broadcastDAGEvent?: BroadcastDAGEvent;
 }): { dagId: string; dagAwareOnEvent: (event: AgentEvent) => void } {
   const { content, onEvent, broadcastDAGEvent } = input;
-  const dagId = `conv-${input.sessionId || Date.now()}`;
+  const dagId = `conv-${input.sessionId ?? ''}:${input.runId ?? randomUUID()}`;
   const dag = new TaskDAG(dagId, content.substring(0, 50) + (content.length > 50 ? '...' : ''));
   dag.addAgentTask('main', {
     role: 'general-purpose',
@@ -79,10 +83,15 @@ export function initRunDag(input: {
     description: content.substring(0, 100),
   });
 
-  sendDAGInitEvent(dag);
+  lastInitTime = Math.max(Date.now(), lastInitTime + 1);
+  sendDAGInitEvent(dag, input.sessionId ? {
+    sessionId: input.sessionId,
+    messageId: input.messageId,
+    initializedAt: lastInitTime,
+  } : undefined);
 
   const dagAwareOnEvent = (event: AgentEvent) => {
-    onEvent(event);
+    onEvent?.(event);
     syncDAGStatus(dagId, event, broadcastDAGEvent);
   };
 
