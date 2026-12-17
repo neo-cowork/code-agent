@@ -61,13 +61,15 @@
 
 ## 3. 环境拦截分类矩阵（每类一行：诊断 / 自修 / 用户一步 / 确认并续做）
 
+> **2026-12-16 修订（拖拽浮条）**：第 2、3 行的「打开设置」在桌面壳里带一条浮条（`src-tauri/src/permission_guide.rs`）：跟在系统设置窗口下方，用户把 App 图标拖进列表，不用自己点「+」找 App。它不弹授权框，也不替用户授权。Neo 主程序与电脑控制助手是两个授权对象，浮条按卡片的 `target` 给对应的图标；没有桌面壳时仍只打开设置页。
+
 约定：诊断**只用被动探针**（§5）；「用户一步」是唯一允许出现的按钮；「确认」写明轮询的状态、间隔、超时；「续做」统一走 §7 的停车续跑。深链 URL 为 macOS 13+ 的 `x-apple.systempreferences:` 形式，除已在仓库出现的外，标「待真机验证」。
 
 | # | 类 (`EnvBlockerClass`) | 诊断：读什么 | Neo 不问就修的 | 用户唯一一步（按钮 → 落点） | 确认修好（探针 / 间隔 / 超时） | 续做原任务 |
 |---|---|---|---|---|---|---|
 | 1 | `perm_automation`（Mail / Calendar / Reminders / Photos / 其他 App 的 Apple Events） | 工具抛出的 osascript 失败经 `isAppleEventsDenied`（`osascript.ts`）归类为 -1743；目标 App 取自 connector id。**不重跑 osascript**；探针用 `AEDeterminePermissionToAutomateTarget(askUserIfNeeded=false)`（Rust 侧新增，E4）；目标 App 没运行则先 `open -a`（无弹框）再探 | 目标 App 未运行 → 自己启动；超时类 → 缩小范围重试一次（现有 `timeoutContext` 逻辑） | 按钮「去允许 Neo 控制「邮件」」。点击后 **先** 以 `askUserIfNeeded=true` 触发系统授权框（首次授权的正常路径，此时弹框有明确上下文）；若系统直接返回 -1743（曾被拒，不会再弹）→ 打开 `x-apple.systempreferences:com.apple.preference.security?Privacy_Automation`（**需在 `native_desktop.rs` 增加 `automation` 分支**，现缺） | 每 1.5s 被动探针，窗口重新获得焦点时立即补探；120s 超时 | 授权即时生效，无需重启；自动续做 |
 | 2 | `perm_accessibility`（控制电脑 / 读 UI） | `AXIsProcessTrusted()`（`native_desktop.rs:612` 已有）；Computer Surface 失败种类 `permission_denied` / `ax_unavailable`（`desktop.ipc.ts` `COMPUTER_SURFACE_FAILURE_KINDS`） | — | 「打开辅助功能设置」→ `…?Privacy_Accessibility`（已有） | 同上 1.5s / 120s；若探针为 true 但动作仍失败 → 状态 `needs_restart`（E2） | 授权后若 `needs_restart`：按钮变「重启 Neo 并继续」，重启后 run 从停车点恢复（§7） |
-| 3 | `perm_screen_recording` | `CGPreflightScreenCaptureAccess()`（`native_desktop.rs:653` 已有）；`screenshotFailureCause.ts` 现把它判为 `screen_recording_permission` | 非 GUI 会话（`ssh_session_no_gui`）直接走替代路径，不提示授权（授权也没用） | 「打开屏幕录制设置」→ `…?Privacy_ScreenCapture`（已有）；点击时调 `CGRequestScreenCaptureAccess()` 触发系统框 | 同上；录屏授权**必须重启进程才生效**，探针返回 true 后若截图仍失败 → `needs_restart` | 重启后续做 |
+| 3 | `perm_screen_recording` | `CGPreflightScreenCaptureAccess()`（`native_desktop.rs:653` 已有）；`screenshotFailureCause.ts` 现把它判为 `screen_recording_permission` | 非 GUI 会话（`ssh_session_no_gui`）直接走替代路径，不提示授权（授权也没用） | 「打开屏幕录制设置」→ `…?Privacy_ScreenCapture`（已有）；点击时调 `CGRequestScreenCaptureAccess()` 触发系统框 | 同上；录屏授权**不需要重启 Neo**（2026-12-16 修订，macOS 27.2.1 实测）：授权后本进程的 `CGPreflightScreenCaptureAccess()` 一直返回旧的 false，但新起的进程读得到真值、`screencapture` 也立即可用，所以探针读到 false 时再起一个新进程问一次（`check_screen_capture @ env_assist_passive.rs`） | 自动续做 |
 | 4 | `perm_input_monitoring` | 新增 `IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` 被动探针（只读，不弹框） | — | 「打开输入监控设置」→ `…?Privacy_ListenEvent`（已有） | 同上 | 同 2 |
 | 5 | `perm_notifications` | `UNUserNotificationCenter.getNotificationSettings`（被动） | 通知不是任务主路径：**降级为应用内提示**，任务继续，不停车 | 「打开通知设置」→ `…Notifications-Settings.extension`（已有） | 低优先，不轮询，只在下次需要时复查 | 不阻塞，无续做 |
 | 6 | `perm_files`（macOS 文件和文件夹 / 完全磁盘访问，如下载、桌面、文稿） | 读文件 `EPERM`/`EACCES` 且 Neo 白名单已放行（区分于 `directory_access` 停车）；`desktop.ipc.ts:46` 已有 FDA 深链 | 先试 `request_directory` 路径内的合法入口 | 「打开文件和文件夹设置」→ `…?Privacy_FilesAndFolders`（待真机验证）；仅当确需 FDA 时用 `…?Privacy_AllFiles`（已有） | 对同一路径做一次只读 `access()` 复查（不弹框），1.5s / 120s | 自动续做 |

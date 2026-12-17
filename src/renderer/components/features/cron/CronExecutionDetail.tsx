@@ -16,7 +16,7 @@ import {
   readUnattendedApprovalDenials,
 } from '@shared/cronDeniedApprovalReplay';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '@shared/utils/cronCloudUnavailable';
-import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
+import { classifyCronFailure, cronTimeLimitSeconds, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
@@ -52,7 +52,6 @@ import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionP
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 
 const CLOUD_NOT_WIRED = 'Cloud execution is not wired yet (N-L3-MINLOOP-SRV).';
-const TIME_LIMIT = /Cron job run exceeded its (\d+(?:\.\d+)?)s time limit\./;
 const BUDGET_LIMIT = /Cron job run exceeded its \$(\d+(?:\.\d+)?) budget limit(?: \(spent \$(\d+(?:\.\d+)?)\))?\./;
 
 /** 需处理原因一句话（N-CRON-RUN-COMPLETED-BUT-DENIED）：给非程序员看的「为什么没批准」。 */
@@ -185,6 +184,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     quietHours: cc.wakeSkipQuietHours,
     connectorLost: t.cronWakeCadence.connectorLost,
     nameLanguage: language,
+    noDelta: t.cronWakeCadence.noDelta,
     generic: t.cronWakeCadence.skipGeneric,
   });
   const wakeDecision = wakeDecisionOf(execution);
@@ -198,7 +198,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     'notify-quiet-round': cc.pushNoteNotifyQuietRound,
   }[execution.pushNote];
   const loginWall = cronLoginWallCopy(execution.error, { error: cc.loginWallError });
-  const timeLimitSeconds = execution.error?.match(TIME_LIMIT)?.[1];
+  const timeLimitSeconds = cronTimeLimitSeconds(execution.error);
   const budgetMatch = execution.error?.match(BUDGET_LIMIT);
   const isOperatorCancelled = execution.status === 'cancelled'
     && execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
