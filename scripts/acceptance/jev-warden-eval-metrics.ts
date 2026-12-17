@@ -537,7 +537,7 @@ function checkInline(failures: string[]): void {
     cacheCreationTokens: 0,
   });
   if (priced !== 0.1) failures.push(`1M stepfun input tokens priced ${priced}, expected 0.10`);
-  if (JEV_MODEL !== 'jev-1.13.0') failures.push(`JEV_MODEL is ${JEV_MODEL}`);
+  if (JEV_MODEL !== 'jev-1.16.0') failures.push(`JEV_MODEL is ${JEV_MODEL}`);
 }
 
 function checkFixtures(failures: string[]): void {
@@ -643,7 +643,7 @@ function isArmA(value: unknown): value is ArmAStats {
 }
 
 function isWardenDocument(value: unknown): value is WardenDocument {
-  if (!isRecord(value) || typeof value.gitHead !== 'string' || value.JEV_MODEL !== 'jev-1.13.0') return false;
+  if (!isRecord(value) || typeof value.gitHead !== 'string' || value.JEV_MODEL !== 'jev-1.16.0') return false;
   if (typeof value.recommendation !== 'string') return false;
   if (!isRecord(value.partA) || !Array.isArray(value.partA.sequences) || !isRecord(value.partA.totals)) return false;
   if (!isArmA(value.partA.totals.on) || !isArmA(value.partA.totals.off)) return false;

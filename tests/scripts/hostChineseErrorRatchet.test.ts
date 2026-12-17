@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error -- 纯 JS 静态门脚本，无类型声明
-import { BASELINE_MAX, assertHostChineseErrorBaseline, scanHostChineseErrorLiterals } from '../../scripts/host-chinese-error-ratchet.mjs';
+import { BASELINE_MAX, assertChannelBridgeNoHanSendLiterals, assertHostChineseErrorBaseline, scanChannelBridgeHanSendLiterals, scanHostChineseErrorLiterals } from '../../scripts/host-chinese-error-ratchet.mjs';
 
 type ScanReport = {
   fileCount: number;
@@ -14,6 +14,20 @@ type ScanReport = {
 
 const cliScript = resolve('scripts/host-chinese-error-ratchet.mjs');
 const typescriptPackage = resolve('node_modules/typescript');
+
+const cleanBridgeSource = `class Bridge {
+  private async handleSyncMessage(responseCallback: { sendText(text: string): Promise<unknown> }) {
+    const send = async (text: string) => responseCallback.sendText(text);
+    await send('done');
+  }
+}
+`;
+
+function writeBridge(repoRoot: string, source = cleanBridgeSource): void {
+  const dir = join(repoRoot, 'src/host/channels');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'channelAgentBridge.ts'), source);
+}
 
 describe('host 中文 error 字面量棘轮', () => {
   let repoRoot: string;
@@ -51,6 +65,7 @@ describe('host 中文 error 字面量棘轮', () => {
     // CLI 固定扫 SCAN_ROOTS 两个根：memory 留空目录，命中数只由 tools 决定
     mkdirSync(join(root, 'src/host/memory'), { recursive: true });
     mkdirSync(join(root, 'src/host/tools'), { recursive: true });
+    writeBridge(root);
     writeFileSync(
       join(root, 'src/host/tools/targets.ts'),
       Array.from({ length: targetCount }, (_, index) => `export const t${index} = { error: '失败 ${index}' };\n`).join(''),
@@ -112,6 +127,52 @@ describe('host 中文 error 字面量棘轮', () => {
   it('任一 TypeScript 文件解析失败时 fail loud', () => {
     writeFileSync(join(scanRoot, 'broken.ts'), `export const broken = { error: '解析失败'\n`);
     expect(() => scan()).toThrow(/TypeScript 解析失败/);
+  });
+
+
+  it('识别同步通道桥出站 send 参数里的中文字符串与模板串', () => {
+    writeBridge(repoRoot, `class Bridge {
+  private async handleSyncMessage(responseCallback: { sendText(text: string): Promise<unknown> }, kind: string) {
+    const send = async (text: string) => responseCallback.sendText(text);
+    await send('处理完成，但没有生成响应。');
+    await send(\`处理失败: \${kind}\`);
+    await send(\`done \${kind}\`);
+  }
+}
+`);
+
+    const report = scanChannelBridgeHanSendLiterals({ repoRoot }) as {
+      sendCallCount: number;
+      findings: Array<{ file: string; line: number; preview: string }>;
+    };
+    expect(report.sendCallCount).toBe(4);
+    expect(report.findings).toHaveLength(2);
+    expect(report.findings.map((finding) => finding.line)).toEqual([4, 5]);
+    expect(report.findings[0]?.preview).toContain('处理完成');
+    expect(report.findings[1]?.preview).toContain('处理失败');
+  });
+
+  it('同步桥零容忍变异链：新增内联中文 send 即失败，还原后恢复绿色', () => {
+    writeBridge(repoRoot);
+    const clean = scanChannelBridgeHanSendLiterals({ repoRoot }) as { findings: unknown[] };
+    expect(clean.findings).toHaveLength(0);
+    expect(() => assertChannelBridgeNoHanSendLiterals(clean)).not.toThrow();
+
+    writeBridge(repoRoot, cleanBridgeSource.replace("await send('done');", "await send('处理完成，但没有生成响应。');"));
+    const mutated = scanChannelBridgeHanSendLiterals({ repoRoot }) as { findings: unknown[] };
+    expect(mutated.findings).toHaveLength(1);
+    expect(() => assertChannelBridgeNoHanSendLiterals(mutated)).toThrow(/baseline=0/);
+
+    writeBridge(repoRoot);
+    const recovered = scanChannelBridgeHanSendLiterals({ repoRoot }) as { findings: unknown[] };
+    expect(recovered.findings).toHaveLength(0);
+    expect(() => assertChannelBridgeNoHanSendLiterals(recovered)).not.toThrow();
+  });
+
+  it('同步桥结构缺失时 fail loud', () => {
+    expect(() => scanChannelBridgeHanSendLiterals({ repoRoot })).toThrow(/不存在/);
+    writeBridge(repoRoot, 'class Bridge { }\n');
+    expect(() => scanChannelBridgeHanSendLiterals({ repoRoot })).toThrow(/handleSyncMessage/);
   });
 
   it('CLI：低于基线时退出 0，并提示由队列基线单处理而不是让本卡下调', () => {
