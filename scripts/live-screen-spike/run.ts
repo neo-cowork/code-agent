@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import sharp from 'sharp';
 import { Ledger, estimate, type Ear } from './ledger';
 import { plan } from './plan';
-import { capture, Recorder, type Step } from './record';
+import { APPROVAL, capture, Recorder, type Step } from './record';
 import { listen, type Frame } from './ear';
 import { approval, execute, type Context } from './execute';
 import { converse, score, type Turn } from './replay';
@@ -51,7 +51,7 @@ function loopback(raw: string | undefined) {
   return host === 'localhost' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'));
 }
 
-export async function batch(args: string[], deps: { source?: typeof capture; port?: Context['port']; now?: Context['now'] } = {}) {
+export async function batch(args: string[], deps: { source?: ReturnType<typeof capture>; port?: Context['port']; now?: Context['now'] } = {}) {
   const { values: o } = parseArgs({ args, options: {
     out: str, 'init-ledger': { type: 'boolean' }, offline: { type: 'boolean' }, 'cap-cny': str, approve: str, tasks: str, cell: str,
     'self-check': str, calls: str, recordings: str, 'max-call-s': str, 'audio-replay': str,
@@ -113,7 +113,7 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       const signal = stop.signal;
       const started = Date.now();
       const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
-      const recorder = new Recorder(dir, deps.source ?? capture, signal);
+      const recorder = new Recorder(dir, deps.source ?? capture(), signal);
       let success = false;
       let turns: Turn[] | undefined;
       try {
@@ -144,6 +144,12 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       } catch (error) {
         if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(() => undefined);
         const message = error instanceof Error ? error.message : '';
+        // Nobody answered the system prompt. Stop the batch and leave this cell unscored so it reruns.
+        if (message === APPROVAL) {
+          log({ reason: APPROVAL });
+          ledger.release();
+          throw Error(`${APPROVAL}: answer the macOS prompt on this Mac, then rerun`, { cause: error });
+        }
         const reason = signal.aborted ? 'timeout' :
           /^(PERMISSION_DENIED|stale_state|no dispatch|Neo incomplete|missing key|frame unconfirmed|target not open|assistant silent|vendor rejected request|socket closed)$/.test(message)
             ? message : 'execution failed';

@@ -5,8 +5,14 @@ budget and denies input. The following command is for the **later** approved
 experiment, on a dedicated test desktop with only test content visible.
 It sends primary-display frames, spoken prompts and possibly AX labels and
 window screenshots to the selected services. Clear unrelated windows first,
-or set LIVE_SPIKE_CAPTURE to a program that writes a JPEG of only the test
-windows to the path it is given.
+or list the test windows as `App=title part`, for example
+`LIVE_SPIKE_WINDOWS='Safari=Test form,TextEdit=test-,Calculator'`.
+
+One `capture.swift` process serves every frame of a cell. If macOS asks whether
+this terminal may record the screen, the batch stops and that cell stays
+unscored. Answer the prompt, then rerun. LIVE_SPIKE_CAPTURE can name another
+executable: it reads one output path per stdin line and replies `ok` or
+`approval`.
 
 ```sh
 npx tsx scripts/live-screen-spike/index.ts --init-ledger --cap-cny 50 --approve allow-listed
