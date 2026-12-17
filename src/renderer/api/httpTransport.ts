@@ -18,7 +18,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import { getRendererInstanceId } from './rendererInstanceId';
 import { createBackgroundRunAdmissions } from './backgroundRunAdmissions';
-import { RENDERER_POLLING } from '../../shared/constants';
+import { RENDERER_POLLING, WEB_SERVER_SERVICE } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
 import { createSSEEventDelivery } from './sseEventDelivery';
@@ -97,7 +97,32 @@ function parseJsonValue(raw: string): unknown | undefined {
   }
 }
 
+function syncRuntimeDataDir(rawDataDir: string | null | undefined): void {
+  if (typeof window === 'undefined' || typeof rawDataDir !== 'string') return;
+  const trimmed = rawDataDir.trim();
+  if (!trimmed) return;
+  const win = window as unknown as Record<string, unknown>;
+  const existing = win.__CODE_AGENT_DATA_DIR__;
+  if (typeof existing === 'string' && existing.trim() === trimmed) return;
+  try {
+    win.__CODE_AGENT_DATA_DIR__ = trimmed;
+  } catch {
+    // Ignore read-only window property in custom test harnesses.
+  }
+}
+
+function syncRuntimeDataDirFromResponse(response: Response): void {
+  const encoded = response.headers?.get?.(WEB_SERVER_SERVICE.DATA_DIR_HEADER);
+  if (!encoded) return;
+  try {
+    syncRuntimeDataDir(decodeURIComponent(encoded));
+  } catch {
+    // Ignore malformed header values.
+  }
+}
+
 function readJsonResponse(response: Response): Promise<unknown> {
+  syncRuntimeDataDirFromResponse(response);
   return response.json() as Promise<unknown>;
 }
 
@@ -450,6 +475,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       const payload = parseSSEPayload(eventData);
       if (payload) {
         if (payload.channel === 'connected' && isRecord(payload.args)) {
+          syncRuntimeDataDir(getStringField(payload.args, 'dataDir'));
           const streamEpoch = getStringField(payload.args, 'streamEpoch');
           const sessionId = getStringField(payload.args, 'sessionId');
           const watermark = getNumberField(payload.args, 'seq');
@@ -790,6 +816,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           // 外层 catch 坍缩；HTTP 4xx/5xx 是服务活着时的业务错误，走 !response.ok
           // 分支，不触发监视器。
           reportServerUnreachable();
+          if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation unreachable'), { code: 'NETWORK_ERROR', cause: err });
           throw err;
         }
         if (!response.ok) {
@@ -798,6 +825,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           const authError = getRecoverableAuthTokenError(response.status, errorMessage);
           if (authError) {
             console.warn(`[HttpTransport] ${channel} local auth token expired:`, authError.message);
+            if (trustConfirmation) throw Object.assign(new Error(authError.message), { status: response.status, code: parseHttpErrorCode(errorBody) });
             throw new Error(authError.message);
           }
           logTransportErrorThrottled(
@@ -819,7 +847,8 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           if (trustConfirmation) {
             const body = parseJsonValue(errorBody);
             throw Object.assign(new Error('Project trust confirmation failed'), {
-              code: parseHttpErrorCode(errorBody), reason: getStringField(body, 'reason'),
+              status: response.status, code: parseHttpErrorCode(errorBody),
+              reason: getStringField(body, 'reason'), folderName: getStringField(body, 'folderName'),
             });
           }
           return normalizeIpcTransportFailure(
@@ -829,6 +858,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           ) as ReturnType<IpcInvokeHandlers[K]>;
         }
 
+        syncRuntimeDataDirFromResponse(response);
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
           const json = await readJsonResponse(response);
@@ -852,6 +882,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
               if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
+              if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation failed'), { status: response.status, code: parseHttpErrorCode(JSON.stringify(json.error ?? '')) });
               // 错误响应（如 NOT_FOUND）不应作为有效数据透传到前端
               console.warn(`[HttpTransport] ${channel} returned error:`, json.error);
               recordTransportFailure(channel, response.status, parseHttpErrorMessage(JSON.stringify(json.error ?? '')));
@@ -870,6 +901,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): 非 JSON 响应` });
           throw new PermissionSendFailure(`审批应答发送失败 (${response.status}): 非 JSON 响应`);
         }
+        if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation non-JSON response'), { status: response.status, code: 'INVALID_RESPONSE' });
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

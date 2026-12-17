@@ -17,6 +17,7 @@ import { useSkillStore } from '../../../../stores/skillStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useModeStore } from '../../../../stores/modeStore';
 import { useStatusStore } from '../../../../stores/statusStore';
+import { getCommandCopy } from '@shared/i18n/registryCommands';
 import { initializeCommands, getCommandRegistry } from '@shared/commands';
 import type { CommandDefinition } from '@shared/commands';
 import { formatPermissionsBlock } from '@shared/i18n/permissionsCommand';
@@ -638,11 +639,12 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
     const fromRegistry: SlashCommand[] = registryDefs
       .filter((def: CommandDefinition) => !guiOnlyIds.has(def.id) && def.id !== 'skills')
       .map((def: CommandDefinition) => {
+        const copy = getCommandCopy(def, language);
         const commandArgs = def.id === 'btw' ? btwQuestionArgs(composerValue) : [];
         return makeCommand({
         id: def.id,
-        label: def.name,
-        description: def.description,
+        label: copy.name,
+        description: copy.description,
         emptyQueryVisible: EMPTY_QUERY_BUILTIN_IDS.has(def.id),
         emptyQueryRank: 10,
         actionKind: def.id === 'btw' && commandArgs.length === 0 ? 'prefill-leading-command' : undefined,
@@ -696,7 +698,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
     const fromPrompts: SlashCommand[] = promptCommands
       .filter((pc) => !takenIds.has(pc.name))
       .map((pc) => ({
-        ...createPromptCandidate(pc, sc.picker),
+        ...createPromptCandidate(pc, sc.picker, language),
         icon: <Terminal className="w-4 h-4" />,
         action: () => {},
       }));
@@ -707,6 +709,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       action: () => {},
     }));
     const fromSkills: SlashCommand[] = createSkillCandidates({
+      language,
       availableSkills,
       mountedSkills,
       selectedSkillIds,

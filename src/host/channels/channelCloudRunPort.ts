@@ -26,6 +26,8 @@ export interface ChannelCloudRunPort {
   admit(input: ChannelCloudRunAdmitInput): ChannelCloudRunAdmission;
   /** 桥接层自己跑完一轮后收线；排队行的提升轮同样经这里收线。 */
   settle(runId: string, state: 'succeeded' | 'failed'): void;
+  /** Returns the execution ID read back from the admitted channel row. */
+  bindExecutionRunId(runId: string, executionRunId: string): string | null;
   deferUnstarted(runId: string): void;
   /**
    * 等一条排队行被提升执行并收线（终态），resolve 值为收线时的终态。调用方

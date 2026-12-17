@@ -63,7 +63,7 @@ describe('MCPOAuthConsentModal', () => {
     const read = zh ? '查看内容' : 'View content';
     const write = zh ? '修改内容' : 'Change content';
     const other = zh ? '其他来源' : 'Other source';
-    const custom = zh ? '服务方自定义的权限：' : 'Other permissions named by the service: ';
+    const otherPermissions = zh ? '服务方要求的其他权限' : 'Other permissions requested by the service';
     const defaultAccess = zh ? '服务方默认权限' : "The service's default access";
 
     function values(overrides: Partial<MCPOAuthConsentRequest>) {
@@ -102,15 +102,22 @@ describe('MCPOAuthConsentModal', () => {
       expectSourceRows('unknown-source', other);
     });
 
-    it('keeps unknown scope read:jira-work verbatim after a lead-in', () => {
-      expect(values({ scope: 'read:jira-work' })[3]).toBe(custom + 'read:jira-work');
+    it('shows generic permission text for unknown scope read:jira-work without leaking raw token', () => {
+      const ddValues = values({ scope: 'read:jira-work' });
+      expect(ddValues[3]).toBe(otherPermissions);
+      expect(screen.getByRole('dialog').textContent).not.toContain('read:jira-work');
     });
 
-    it('groups account scopes, deduplicates phrases and appends unknown tokens verbatim', () => {
-      expect(values({ scope: 'repo  openid\tprofile email read read\nuser:email $& constructor' })[3]).toBe([
+    it('groups account scopes, deduplicates phrases and collapses unknown tokens into generic text', () => {
+      const ddValues = values({ scope: 'repo  openid\tprofile email read read\nuser:email $& constructor' });
+      expect(ddValues[3]).toBe([
         zh ? '你的账号名称和邮箱' : 'Your account name and email', read,
-        custom + ['repo', 'user:email', '$&', 'constructor'].join(separator),
+        otherPermissions,
       ].join(separator));
+      const dialogText = screen.getByRole('dialog').textContent ?? '';
+      for (const raw of ['repo', 'user:email', '$&', 'constructor']) {
+        expect(dialogText).not.toContain(raw);
+      }
     });
 
     it('shows generic source and default access for missing source and empty scope', () => {
@@ -120,6 +127,14 @@ describe('MCPOAuthConsentModal', () => {
     it('uses generic connector action and default access for blank scope', () => {
       expect(values({ kind: 'connector', configSource: 'unknown.action', scope: '  ' }).slice(2, 4))
         .toEqual([zh ? '连接这项服务' : 'Connect this service', defaultAccess]);
+    });
+
+    it('uses generic connector action and generic permission text for unknown connector scope', () => {
+      const ddValues = values({ kind: 'connector', configSource: 'unknown.action', scope: 'read:jira-work' });
+      expect(ddValues.slice(2, 4)).toEqual([zh ? '连接这项服务' : 'Connect this service', otherPermissions]);
+      const dialogText = screen.getByRole('dialog').textContent ?? '';
+      expect(dialogText).not.toContain('unknown.action');
+      expect(dialogText).not.toContain('read:jira-work');
     });
 
     const calendar = zh ? '查看和管理日历日程' : 'View and manage calendar events';

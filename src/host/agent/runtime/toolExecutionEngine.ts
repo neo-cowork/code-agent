@@ -838,7 +838,7 @@ export class ToolExecutionEngine {
           hookManager: this.ctx.hookManager,
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
-          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds,
+          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,

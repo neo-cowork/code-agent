@@ -637,6 +637,7 @@ export class SessionCommandCenter {
       conclusion?: unknown;
       detail?: unknown;
       artifacts?: unknown;
+      requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
       cancellationReason?: unknown;
       serviceKey?: unknown;
     } | undefined;
@@ -659,9 +660,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_completed') {
       const conclusion = typeof data?.conclusion === 'string' ? data.conclusion : undefined;
-      const artifacts = Array.isArray(data?.artifacts)
-        ? data.artifacts as NormalizedToolArtifactMeta[]
-        : undefined;
+      const artifacts = Array.isArray(data?.artifacts) ? data.artifacts as NormalizedToolArtifactMeta[] : undefined;
       const held = this.shellHold.hold(task.id, ({ note, exited, modelNote }) => {
         // 命令已退出：命令结果就是结果，子 run 启动时的说明（「已启动…仍在运行」）已过时，不带入。
         // 到上限仍在运行：说明当前状态，并把启动说明明确标成早先的说明。
@@ -672,10 +671,11 @@ export class SessionCommandCenter {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
         return;
       }
-      // 没做完就停下（撞步数上限 / 最后一轮没有结论）：换成白话结论，且不再标「已完成」。
       const stopped = resolveStoppedTaskOutcome({
         status: 'completed',
         detail: conclusion,
+        requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
+          && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap,
       });
