@@ -40,7 +40,7 @@ const harness = vi.hoisted(() => ({
   backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<PermissionAskResult>; getWorkingDirectory: () => string } }>(),
   lastOnEvent: null as null | ((event: VoiceEvent) => void),
   lastOnToolCall: null as null | Parameters<VoiceTransport['connect']>[0]['onToolCall'],
-  upstreamRespond: vi.fn(),
+  upstreamRespond: vi.fn((_instructions?: string, _toolChoice?: string, onSent?: (outstanding: boolean) => void) => onSent?.(true)),
   upstreamInjectItem: vi.fn(),
   upstreamInjectWithAck: vi.fn(async (_text: string) => undefined),
   upstreamInterrupt: vi.fn(() => null as string | null),

@@ -19,7 +19,10 @@ export class VoiceResponseOrigins {
   private readonly responses = new Map<string, Origin>();
   private readonly calls = new Map<string, string>();
 
-  requested(text: string, utteranceId?: string): void {
+  /** Call when response.create is actually sent: the transport merges queued requests.
+   * With no earlier create outstanding, anything still pending was never acknowledged. */
+  requested(text: string, utteranceId: string | undefined, outstanding: boolean): void {
+    if (!outstanding) this.pending.length = 0;
     this.pending.push({ text, utteranceId });
   }
 

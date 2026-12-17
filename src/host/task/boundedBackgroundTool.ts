@@ -2,6 +2,9 @@ import type { AgentEvent } from '../../shared/contract';
 import type { ToolExecutionResult } from '../tools/types';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import type { BackgroundTaskRun, TaskManagerEventType } from './taskManagerTypes';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('BoundedBackgroundTool');
 
 interface BoundedToolBoundaryCheck {
   ok: boolean;
@@ -186,6 +189,12 @@ export async function runBoundedBackgroundTool(
           conversationId: sessionId, runId: taskId, agentId: 'primary',
         });
       }
+    } catch (error) {
+      // The action outcome is already settled and announced; cleanup must not replace it.
+      logger.warn('Surface session was not ended with the bounded run', {
+        runId: taskId,
+        message: error instanceof Error ? error.message : String(error),
+      });
     } finally {
       if (owner) registry.unregister(taskId, owner);
       activeBoundedAborts.delete(taskId);

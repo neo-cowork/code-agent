@@ -48,19 +48,19 @@ async function requestResponse(
 ): Promise<void> {
   if (session.upstream.kind !== 'relay') return;
   const latest = userFinal.trim();
+  const bindOrigin = (outstanding: boolean) => session.responseOrigins?.requested(latest, candidateId, outstanding);
   const ambiguity = detectVoiceReceptionAmbiguity(latest);
   const route = ambiguity ? undefined : resolveVoiceActionRoute(latest);
   if (route && session.voiceToolsAvailable) {
     logger.info('voice action tool accepted', { provider: session.upstream.provider, origin: 'host_routed', toolName: route.toolName });
     const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed', candidateId);
     if (!isSessionLive(session) || session.ending || session.upstream.kind !== 'relay') return;
-    session.responseOrigins?.requested(latest, candidateId);
-    session.upstream.respond(`Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：${latest}\n工具结果：${output}`, 'auto'); return;
+    session.upstream.respond(`Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：${latest}\n工具结果：${output}`, 'auto', bindOrigin); return;
   }
-  session.responseOrigins?.requested(latest, candidateId);
   session.upstream.respond(
     buildVoiceTurnPrompt(latest),
     !ambiguity && requiresVoiceActionTool(latest) ? 'required' : 'auto',
+    bindOrigin,
   );
 }
 
