@@ -57,7 +57,7 @@ function buildFeishuReportCard(text: string, ref?: string): Record<string, unkno
   }
   return {
     schema: '2.0',
-    config: { width_mode: 'fill', enable_forward: false, update_multi: false },
+    config: { width_mode: 'fill', enable_forward: false, update_multi: true },
     body: { elements },
   };
 }
@@ -96,6 +96,7 @@ export async function sendFeishuReportPart(
     if (typeof response.code === 'number' && FEISHU_RATE_LIMIT_CODES.has(response.code)) {
       return { state: 'pending' };
     }
+    logger.warn('Feishu report card rejected', { code: response.code ?? null });
     return { state: 'failed' };
   } catch (error) {
     const response = isRecord(error) ? readRecordField(error, 'response') : undefined;
@@ -106,6 +107,7 @@ export async function sendFeishuReportPart(
       return { state: 'pending', retry: readAxiosRetryAfter(response?.headers) };
     }
     if (status !== undefined && status >= 400 && status < 500) {
+      logger.warn('Feishu report card rejected', { status, code: code ?? null });
       return { state: 'failed' };
     }
     return { state: 'ambiguous' };

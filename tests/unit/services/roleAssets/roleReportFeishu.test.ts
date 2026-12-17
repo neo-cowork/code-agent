@@ -434,6 +434,7 @@ describe('Feishu role report delivery & card callback through ChannelManager / C
     expect(first.deliveredCards[0].receiveId).toBe(DM_CHAT);
     expect(first.deliveredCards[0].msgType).toBe('interactive');
     expect(first.deliveredCards[0].card.schema).toBe('2.0');
+    expect((first.deliveredCards[0].card.config as Record<string, unknown>).update_multi).toBe(true);
     expect(extractButtonAction(first.deliveredCards[0].card)).toBeUndefined();
     expect(extractButtonAction(first.deliveredCards[1].card)).toBeUndefined();
     expect(extractButtonAction(first.deliveredCards[2].card)).toEqual({
