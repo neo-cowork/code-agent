@@ -8,6 +8,7 @@ import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { agentRoleLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
+import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
 // ============================================================================
 // humanizeToolStep — 把工具调用（工具名 + 参数）合成一句人话步骤文案
 // 消费方：ToolStepGroup 的步骤行主文案 + ToolHeader。原工具名/参数继续留在展开详情
@@ -635,6 +636,7 @@ function buildToolStep(
     && status === 'completed'
     && preferredDescription
     && matchesUiScript(preferredDescription, t)
+    && storedDescriptionUsableInUi(preferredDescription, args, t)
     && !mentionsRawToolName(preferredDescription, name)
   ) {
     return preferredDescription;

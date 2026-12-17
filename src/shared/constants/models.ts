@@ -23,8 +23,6 @@ export const DEFAULT_MODELS = {
   reasoning: 'deepseek-v4-pro',
   /** 视觉理解模型 - 小米 MiMo v2.6 Flash 包月全模态（替代已退役的 mimo-v2-omni）。 */
   vision: 'mimo-v2.6-flash',
-  /** 视觉快速模型（不支持 base64） */
-  visionFast: 'glm-4.6v-flash',
   /** 代码模型 - LongCat 2.0（thinking + tool call，与 DEFAULT_PROVIDER 配对） */
   code: 'LongCat-2.0',
   /** 压缩/摘要模型 - Kimi K2.5 包月无成本 */
@@ -41,6 +39,12 @@ export const DEFAULT_MODELS = {
   /** 配额内免费模型 - LongCat 开放平台 */
   unlimited: 'LongCat-2.0',
 } as const;
+
+/**
+ * 每家看图用哪一款：在售能看图的里面最新的（输入价封顶，见 update-model-catalog.mjs pickVisionDefault），
+ * 随目录更新脚本重算，不要手写型号。
+ */
+export const VISION_DEFAULT_MODELS: Partial<Record<string, string>> = catalogTables.visionDefaults;
 
 /**
  * 智谱官方端点（open.bigmodel.cn + ZHIPU_OFFICIAL_API_KEY）上的免费快模型。
@@ -290,7 +294,7 @@ export function getModelScaffoldTier(modelId: string): ScaffoldTier {
  * 折进「高级」并给风险提示，而不是禁用——非程序员配了不支持工具调用的模型时，
  * 至少知道崩在哪，而不是对着一个静默失败的对话发呆。
  *
- * 视觉/快判档（vision / visionFast / quick）刻意不进：它们跑的是看图和意图分类，
+ * 视觉/快判档（vision / quick）刻意不进：它们跑的是看图和意图分类，
  * 不构成工具调用证据。
  */
 export const VERIFIED_AGENTIC_MODELS: ReadonlySet<string> = new Set<string>([
@@ -497,7 +501,10 @@ export const MODEL_ABBREV: Record<string, string> = {
   'claude-opus-4-20250514': 'opus-4',
 };
 
-/** 智谱视觉模型（支持 base64）。glm-4.1v-thinking-flash 是免费档，带推理链。 */
+/**
+ * 直连智谱的看图工具（标注、截图分析、PPT 审查等）用的型号。这些工具默认打 0ki 中转，
+ * 中转收不收 visionDefaults.zhipu（glm-5.4）的图还没核过，核过再换（N-FIX-VISION-ZHIPU-BASEURL-IGNORED）。
+ */
 export const ZHIPU_VISION_MODEL = 'glm-4.1v-thinking-flash' as const;
 
 /**

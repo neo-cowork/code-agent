@@ -13,10 +13,10 @@ import type {
 } from '../../shared/contract';
 import type { TaskModelStrategySettings } from '../../shared/contract/settings';
 import { PROVIDER_REGISTRY } from './providerRegistry';
-import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS } from '../../shared/constants';
+import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, MODEL_PRICING_PER_1M, VISION_DEFAULT_MODELS } from '../../shared/constants';
 import { isFallbackEligible, abortableSleep, isCancellationError, describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
 import { getSettingsProviderBaseUrl } from './providers/providerResolution';
-import { resolveModelInfo } from './modelInfo';
+import { builtinVendorByHost, resolveModelInfo } from './modelInfo';
 import { resolveModelMaxOutputTokens } from './modelLimits';
 import { createLogger } from '../services/infra/logger';
 import { getInferenceCache } from './inferenceCache';
@@ -50,6 +50,7 @@ import { applyOutboundSecretMask } from '../security/outboundSecretMask';
 import { assertCrossProviderFallbackAllowed, isBareProviderRateLimit } from './providerFallbackConsent';
 
 const logger = createLogger('ModelRouter');
+
 import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback, MessageContent } from './types';
 import { observeInferenceCache } from './inferenceCacheTelemetry';
 import { sanitizeModelReplayForModelInfo } from './modelReplaySanitizer';
@@ -77,6 +78,12 @@ import { XiaomiProvider } from './providers/xiaomiProvider';
 // Re-export PROVIDER_REGISTRY for external use
 export { PROVIDER_REGISTRY };
 import { findCapableModels } from './modelCapabilities';
+
+/** 出厂写进设置的视觉默认。存盘里出现它不代表用户选过。 */
+const SHIPPED_VISION_DEFAULT = `xiaomi/${DEFAULT_MODELS.vision}`;
+/** routing.vision 的历史出厂默认；这个槽没有设置入口，落盘的只会是它。任务策略面板里选的 glm-4.6v 照样算数。 */
+const LEGACY_ROUTING_VISION_DEFAULT = 'zhipu/glm-4.6v';
+
 export { findCapableModels } from './modelCapabilities';
 export type { ModelCandidate } from './modelCapabilities';
 
@@ -173,9 +180,8 @@ export class ModelRouter {
    * 优先使用包年/包月模型，节省按量付费成本
    */
   private fallbackModels: Partial<Record<ModelCapability, { provider: string; model: string }>> = {
-    // 视觉 - 智谱 GLM-4.6V Flash（免费视觉，全套餐可用；旗舰 4.6v 很多套餐不含会 403。
-    // 存量债修复：原值 DEFAULT_MODELS.vision=mimo-v2-omni 与 provider 'zhipu' 错配，发给智谱端点必 400）
-    vision: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+    // 视觉 - DEFAULT_MODELS.vision 是小米的型号，provider 必须配对 xiaomi
+    vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
     // 推理 - 智谱 GLM-5（registry 带 reasoning 能力，包年档）
     reasoning: { provider: 'zhipu', model: 'glm-5' },
     // 代码 - 默认主力包月
@@ -184,8 +190,8 @@ export class ModelRouter {
     fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
     // 通用 - 默认主力包月
     general: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODELS.chat },
-    // GUI - 智谱 GLM-4.6V Flash (免费视觉)
-    gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+    // GUI - 同视觉
+    gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
     // 搜索 - Perplexity (按需)
     search: { provider: 'perplexity', model: 'sonar-pro' },
     // 压缩 - Kimi 需要走 Moonshot provider，不能和 DEFAULT_PROVIDER 机械拼接
@@ -252,16 +258,23 @@ export class ModelRouter {
    *
    * 用于「主模型不支持视觉、但用户发了图」的预处理场景：用一个识图模型把图片转成
    * 文字摘要后继续用主模型回答。候选只来自【用户已配置 API Key】的模型，排序：
-   *   1. 当前 provider 自己的视觉模型（同厂，省去额外配置，如 xiaomi → mimo-v2-omni）
-   *   2. 其它已配置 Key 的 provider 的视觉模型（findCapableModels 已按"有 Key 优先"排序）
+   *   1. 用户在设置里选的视觉任务模型
+   *   2. 当前 provider 自己的视觉模型：先 VISION_DEFAULT_MODELS 里最新那款，再其余
+   *   3. 其它 provider 各自最新那款：套餐和免费的在前，再按输入价从低到高
+   *   4. 其余视觉模型，含自定义连接里标了能看图的型号
    *
-   * 调用方依次尝试，直到某个成功读图——所以 mimo 自家的 omni 万一不能吃图，会自动
-   * 切到用户配过 Key 的下一个识图模型，而不是写死回退到某个固定 provider。
+   * 自定义连接直连某家官方接口时，按那家算「最新那款」。
+   *
+   * 调用方依次尝试，直到某个成功读图。候选一律 adaptive:false：这一步只能由候选自己读图，
+   * 失败了换下一个候选，不能掉进文本模型的降级链里答一句「看不到图」。
    */
   getVisionPreflightCandidates(originalConfig: ModelConfig): ModelConfig[] {
     const configService = getConfigService();
     const seen = new Set<string>();
     const candidates: ModelConfig[] = [];
+
+    const customConnections = this.getCustomConnections();
+    const vendorOf = (provider: string): string => builtinVendorByHost(customConnections[provider]?.baseUrl) ?? provider;
 
     const pushCandidate = (provider: string, modelId: string): void => {
       const key = `${provider}/${modelId}`;
@@ -269,7 +282,7 @@ export class ModelRouter {
 
       const info = this.getModelInfo(provider, modelId);
       if (!info?.supportsVision) return;
-      // 预处理发的是 base64 截图，排除明确不支持 base64 的视觉模型（如 glm-4.6v-flash）
+      // 预处理发的是 base64 截图，排除明确不支持 base64 的视觉模型
       if (info.visionCapabilities?.supportsBase64 === false) return;
 
       const isSameProvider = provider === originalConfig.provider;
@@ -288,21 +301,74 @@ export class ModelRouter {
         baseUrl: isSameProvider
           ? originalConfig.baseUrl
           : this.getProviderSettings(provider as ModelProvider)?.baseUrl,
+        protocol: isSameProvider
+          ? originalConfig.protocol
+          : this.getProviderSettings(provider as ModelProvider)?.protocol,
+        adaptive: false,
         maxTokens: info.maxTokens || 1024,
       });
     };
 
-    // 1. 同 provider 视觉模型优先
+    // 1. 用户自己选的视觉任务模型
+    for (const picked of this.getUserPickedVisionModels()) pushCandidate(picked.provider, picked.model);
+    // 2. 同 provider：最新那款在前
+    const sameProviderDefault = VISION_DEFAULT_MODELS[vendorOf(originalConfig.provider)];
+    if (sameProviderDefault) pushCandidate(originalConfig.provider, sameProviderDefault);
     const sameProvider = PROVIDER_REGISTRY[originalConfig.provider];
     if (sameProvider) {
       for (const model of sameProvider.models) pushCandidate(originalConfig.provider, model.id);
     }
-    // 2. 其它已配置 Key 的 provider 视觉模型
+    const customModels = (provider: string): string[] =>
+      Object.entries(customConnections[provider]?.models ?? {})
+        .filter(([, model]) => model.supportsVision === true && model.enabled !== false)
+        .map(([modelId]) => modelId);
+    for (const modelId of customModels(originalConfig.provider)) pushCandidate(originalConfig.provider, modelId);
+    // 3. 其它 provider 各自最新那款：不按量付费的在前，再比输入价
+    const costRank = ([provider, model]: [string, string]): number =>
+      customConnections[provider]?.baseUrl?.includes('/coding/') ? 0 : (this.getModelInfo(provider, model)?.costType ?? 'payg') === 'payg'
+        ? 1 + (MODEL_PRICING_PER_1M[model]?.input ?? Number.MAX_SAFE_INTEGER)
+        : 0;
+    const providerDefaults = [
+      ...Object.entries(VISION_DEFAULT_MODELS),
+      ...Object.keys(customConnections).map((id) => [id, VISION_DEFAULT_MODELS[vendorOf(id)]] as const),
+    ]
+      .filter((entry): entry is [string, string] => Boolean(entry[1]));
+    for (const [provider, model] of providerDefaults.sort((a, b) => costRank(a) - costRank(b))) {
+      pushCandidate(provider, model);
+    }
+    // 4. 其余已配置 Key 的视觉模型
     for (const candidate of findCapableModels('vision')) {
       pushCandidate(candidate.provider, candidate.model);
     }
+    for (const provider of Object.keys(customConnections)) {
+      for (const modelId of customModels(provider)) pushCandidate(provider, modelId);
+    }
 
     return candidates;
+  }
+
+  /** 用户自己加的、没关掉的模型连接（不在内置供应商表里的）。 */
+  private getCustomConnections(): Record<string, ModelProviderSettings | undefined> {
+    try {
+      return Object.fromEntries(Object.entries(getConfigService().getSettings().models?.providers ?? {})
+        .filter(([id, provider]) => !(id in PROVIDER_REGISTRY) && provider?.enabled !== false));
+    } catch {
+      return {};
+    }
+  }
+
+  /** 设置里的视觉任务模型（任务策略面板）和 routing.vision。随存盘落下的出厂默认不算用户选的。 */
+  private getUserPickedVisionModels(): Array<{ provider: string; model: string }> {
+    try {
+      const models = getConfigService().getSettings().models;
+      const profile = models?.taskStrategy?.profiles?.vision;
+      const routing = models?.routing?.vision;
+      return [profile, routing && `${routing.provider}/${routing.model}` !== LEGACY_ROUTING_VISION_DEFAULT ? routing : undefined]
+        .filter((slot): slot is NonNullable<typeof slot> & { model: string } => Boolean(slot?.provider && slot.model))
+        .filter((slot) => `${slot.provider}/${slot.model}` !== SHIPPED_VISION_DEFAULT);
+    } catch {
+      return [];
+    }
   }
 
   private getProviderSettings(provider: ModelProvider): ModelProviderSettings | undefined {
@@ -373,12 +439,11 @@ export class ModelRouter {
     const flag = capabilityToFlag[capability];
     if (!flag) return null;
 
-    // 排除不支持 base64 的模型（如 glm-4.6v-flash）
-    const supportingModels = providerConfig.models.filter(
-      (m) => m[flag] === true && m.id !== DEFAULT_MODELS.visionFast
-    );
+    const supportingModels = providerConfig.models.filter((m) => m[flag] === true);
 
     if (supportingModels.length === 0) return null;
+    const latest = supportingModels.find((m) => m.id === VISION_DEFAULT_MODELS[provider]);
+    if (latest) return latest.id;
 
     // 优先返回快速/便宜模型
     const fastModel = supportingModels.find(
