@@ -17,6 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock3, WalletCards } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { CRON_HISTORY_TIMEOUTS } from '@shared/constants/timeouts';
 import { CRON_EVENT_TRIGGER } from '@shared/constants/cronEventTrigger';
 import { filterVisibleCronJobs, useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
@@ -107,9 +108,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     refresh,
     closeEditor,
     recentExecutions,
-    loadRecentExecutions,
     latestExecutions,
-    syncRunningExecutions,
     syncMailSourceIssues,
   } = useCronStore();
   const [activeTab, setActiveTab] = useState<CronCenterTab>(
@@ -165,7 +164,31 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   // 无人值守停车可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK）：仅在面板挂载且存在 running
   // 执行时每 2s 拉「等批准」运行（批准/拒绝后下一轮即消失，任务行回到运行中）。
   const [awaitingRuns, setAwaitingRuns] = useState<AwaitingApprovalRun[]>([]);
-  const discoverParkedRun = useCallback(() => { void syncRunningExecutions(); }, [syncRunningExecutions]);
+  // Skip busy timer ticks. Explicit refreshes (especially after approval) need
+  // a fresh response even if a request started before the decision.
+  const mounted = useRef(false);
+  const historyRequest = useRef<Promise<void> | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const refreshHistory = useCallback(async (reason: 'enter' | 'refresh' | 'poll') => {
+    while (historyRequest.current) {
+      if (reason === 'poll') return;
+      await historyRequest.current;
+    }
+    if (!mounted.current || document.hidden) return;
+    const store = useCronStore.getState();
+    historyRequest.current = reason === 'enter' ? store.loadRecentExecutions() : store.syncRunningExecutions();
+    try {
+      await historyRequest.current;
+    } finally {
+      historyRequest.current = null;
+    }
+  }, []);
+  const discoverParkedRun = useCallback(() => {
+    void refreshHistory('poll');
+  }, [refreshHistory]);
   const awaitingLoadVersion = useRef(0);
   const [inboxRefreshVersion, setInboxRefreshVersion] = useState(0);
   const loadAwaitingRuns = useCallback(async () => {
@@ -183,8 +206,8 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     // Refresh all mounted surfaces even when the request was stale or delivery failed.
     setInboxRefreshVersion((version) => version + 1);
     refreshPendingReviewCount();
-    await Promise.all([loadAwaitingRuns(), syncRunningExecutions()]);
-  }, [loadAwaitingRuns, refreshPendingReviewCount, syncRunningExecutions]);
+    await Promise.all([loadAwaitingRuns(), refreshHistory('refresh')]);
+  }, [loadAwaitingRuns, refreshHistory, refreshPendingReviewCount]);
   // A first/event wake may have a parked approval without any cron execution.
   // The always-mounted inbox discovers those rows and supplies its pending count.
   const hasRunningExecution =
@@ -192,22 +215,34 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     recentExecutions.some((execution) => execution.status === 'running') ||
     Object.values(latestExecutions).some((execution) => execution?.status === 'running');
   useEffect(() => {
-    if (!hasRunningExecution) {
-      setAwaitingRuns((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    const load = () => {
-      // 批准后命令跑完、host 写 completed，渲染端不重拉就永远停在「运行中」。
-      void syncRunningExecutions();
-      void loadAwaitingRuns();
-    };
-    load();
-    const timer = window.setInterval(load, 2000);
-    return () => {
-      awaitingLoadVersion.current += 1;
+    if (!hasRunningExecution) setAwaitingRuns((prev) => (prev.length === 0 ? prev : []));
+    let timer: number | undefined;
+    const stop = () => {
       window.clearInterval(timer);
+      awaitingLoadVersion.current += 1;
     };
-  }, [hasRunningExecution, loadAwaitingRuns, syncRunningExecutions]);
+    const start = () => {
+      if (hasRunningExecution) void loadAwaitingRuns();
+      timer = window.setInterval(() => {
+        if (document.hidden) return;
+        void refreshHistory('poll');
+        if (hasRunningExecution) void loadAwaitingRuns();
+      }, hasRunningExecution ? CRON_HISTORY_TIMEOUTS.ACTIVE : CRON_HISTORY_TIMEOUTS.IDLE);
+    };
+    const onVisibilityChange = () => {
+      stop();
+      if (!document.hidden) {
+        void refreshHistory('refresh');
+        start();
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [hasRunningExecution, loadAwaitingRuns, refreshHistory]);
   const awaitingByJobId = useMemo(() => {
     const map = new Map<string, AwaitingApprovalRun>();
     for (const run of awaitingRuns) if (run.jobId) map.set(run.jobId, run);
@@ -259,8 +294,8 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
 
   // 运行记录 tab 首次进入/切回时拉最新执行流
   useEffect(() => {
-    if (activeTab === 'runs') void loadRecentExecutions();
-  }, [activeTab, loadRecentExecutions]);
+    if (activeTab === 'runs') void refreshHistory('enter');
+  }, [activeTab, refreshHistory]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
