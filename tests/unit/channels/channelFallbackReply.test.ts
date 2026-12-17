@@ -151,7 +151,7 @@ describe('channel fallback replies through the installed ChannelManager callback
       language: 'en' as const,
       emptyBody: 'Done, but no response was generated.',
       failureBody: 'Processing failed. The request timed out.\nPlease try again later. The full error is preserved in the local diagnostic log.',
-      failureError: '您的模型服务超时：sk-test raw token at /Users/leo/secret',
+      failureError: '您的模型服务超时：UPSTREAM_SECRET_MARKER at INTERNAL_PATH_MARKER',
     },
   ])('ui language $language', ({ language, emptyBody, failureBody, failureError }) => {
     beforeEach(() => {
@@ -177,8 +177,8 @@ describe('channel fallback replies through the installed ChannelManager callback
       if (language === 'en') {
         expect(body).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u);
         expect(body).not.toContain('您的模型服务超时');
-        expect(body).not.toContain('sk-test');
-        expect(body).not.toContain('/Users/leo');
+        expect(body).not.toContain('UPSTREAM_SECRET_MARKER');
+        expect(body).not.toContain('INTERNAL_PATH_MARKER');
       }
     });
   });
