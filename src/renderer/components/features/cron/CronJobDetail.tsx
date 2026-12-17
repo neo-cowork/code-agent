@@ -334,7 +334,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
                 <button /* ds-allow:button: 详情页暂停条内联操作按钮（py-1 text-xs），primitive 最小 sm 仍过大 */
                   type="button"
                   onClick={() => openCronLoginWallSite(loginWallPause.siteOrigin, job.id)}
-                  className="inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/15 px-2.5 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/25"
+                  className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/15 px-2.5 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/25"
                   data-testid="cron-detail-login-wall-open"
                 >
                   {cc.loginWallOpenSite}
@@ -343,7 +343,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
                   type="button"
                   onClick={() => { void handleResume(); }}
                   disabled={isResuming}
-                  className="inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
+                  className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
                   data-testid="cron-detail-login-wall-resume"
                 >
                   {isResuming ? cc.loginWallResuming : cc.loginWallResume}

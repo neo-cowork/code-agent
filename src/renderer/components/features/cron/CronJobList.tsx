@@ -129,7 +129,7 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
         {loginWallPause && (
           <div className="mt-2">
             <span
-              className="inline-flex max-w-full break-words rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-badge-warning"
+              className="inline-flex max-w-full truncate rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-badge-warning"
               data-testid="cron-job-login-wall-paused"
             >
               {cc.loginWallPausedBadge.replace('{site}', loginWallPause.siteOrigin)}
@@ -183,7 +183,7 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
           <button /* ds-allow:button: 列表行内联紧凑操作按钮（py-1 text-xs），primitive 最小 sm 仍过大 */
             type="button"
             onClick={() => openCronLoginWallSite(loginWallPause.siteOrigin, job.id)}
-            className="inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/10 px-2 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/20"
+            className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/10 px-2 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/20"
             data-testid="cron-job-row-login-wall-open"
           >
             {cc.loginWallOpenSite}
@@ -192,7 +192,7 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
             type="button"
             onClick={() => { void handleResume(); }}
             disabled={isResuming}
-            className="inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
+            className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
             data-testid="cron-job-row-login-wall-resume"
           >
             {isResuming ? cc.loginWallResuming : cc.loginWallResume}
