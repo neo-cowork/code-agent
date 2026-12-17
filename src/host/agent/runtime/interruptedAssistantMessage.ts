@@ -15,12 +15,11 @@ export interface InterruptedAssistantMessageOptions {
 
 export function markInterruptedAssistantSnapshot(ctx: RuntimeContext, reason?: RunCancelReason): void {
   if (reason === 'time-limit') {
-    const selector = {
-      workingDir: ctx.workingDirectory,
-      sessionId: ctx.sessionId,
-      ...(ctx.runId ? { runId: ctx.runId } : {}),
-    };
-    const snapshot = loadStreamSnapshot(selector);
+    if (ctx.runId) {
+      clearStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId, runId: ctx.runId });
+      return;
+    }
+    const snapshot = loadStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId });
     if (snapshot) clearStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId, runId: snapshot.runId });
     return;
   }

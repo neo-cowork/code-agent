@@ -79,6 +79,7 @@ import { getLangfuseService } from '../../../src/host/services';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { loadCronExecutionsForSessions, saveCronExecution, saveCronJob } from '../../../src/host/cron/cronPersistence';
 import { cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
+import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
@@ -95,9 +96,15 @@ const LATE_FLUSH_TEXT = '，第二步准备签到表';
 const CRON_TIMEOUT_MS = 250;
 
 let runRegistry: RunRegistry;
+const orchestratorsToDrain = new Set<AgentOrchestrator>();
+
+function trackOrchestratorForDrain(sessionId: string): void {
+  const orchestrator = getTaskManager().getOrchestrator(sessionId);
+  if (orchestrator) orchestratorsToDrain.add(orchestrator);
+}
 
 const gate = {
-  mode: 'partial' as 'partial' | 'empty' | 'manual',
+  mode: 'partial' as 'partial' | 'empty' | 'manual' | 'late-only',
   calls: 0,
   started: undefined as (() => void) | undefined,
 };
@@ -256,20 +263,22 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
       if (!options?.onSnapshot) {
         return { type: 'text' as const, content: '', finishReason: 'end_turn' as const, usage: { inputTokens: 1, outputTokens: 0 } };
       }
-      const streamedText = gate.mode === 'empty' ? '' : PARTIAL_TEXT;
-      if (gate.mode === 'empty') {
+      const streamedText = gate.mode === 'empty' || gate.mode === 'late-only' ? '' : PARTIAL_TEXT;
+      if (gate.mode === 'empty' || gate.mode === 'late-only') {
         await onStream?.({ type: 'reasoning', content: 'thinking before the first visible token' });
       } else {
         await onStream?.({ type: 'text', content: streamedText });
       }
-      options?.onSnapshot?.({
-        content: streamedText,
-        reasoning: gate.mode === 'empty' ? 'thinking before the first visible token' : '',
-        toolCalls: [],
-        estimatedTokens: Math.ceil(streamedText.length / 4),
-        timestamp: Date.now(),
-        isFinal: false,
-      });
+      if (gate.mode !== 'late-only') {
+        options?.onSnapshot?.({
+          content: streamedText,
+          reasoning: gate.mode === 'empty' || gate.mode === 'late-only' ? 'thinking before the first visible token' : '',
+          toolCalls: [],
+          estimatedTokens: Math.ceil(streamedText.length / 4),
+          timestamp: Date.now(),
+          isFinal: false,
+        });
+      }
       gate.started?.();
       return await new Promise((_resolve, reject) => {
         const abort = () => {
@@ -301,6 +310,10 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
   });
 
   afterEach(async () => {
+    for (const orchestrator of orchestratorsToDrain) {
+      await orchestrator.drainWorkspaceServices();
+    }
+    orchestratorsToDrain.clear();
     resetTaskManager();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -355,6 +368,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     }
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe(`Cron job run exceeded its ${(CRON_TIMEOUT_MS / 1000).toFixed(1)}s time limit.`);
+    trackOrchestratorForDrain(sessionId);
     return { sessionId, executionId, jobId, startedAt, error, preTimeoutSnapshot, workspace };
   }
 
@@ -424,6 +438,56 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     console.log(`[cron-session-manual-stop-after-timeout] ${JSON.stringify({ sessionId: timedOut.sessionId, runId: restoredAfterManualStop.streamSnapshot?.runId, turnId: restoredAfterManualStop.streamSnapshot?.turnId, interruptionReason: restoredAfterManualStop.streamSnapshot?.interruptionReason, timeoutExecutionId: timedOut.executionId })}`);
   }, 30_000);
 
+  it('does not let the first provider flush after a time-limit cancellation create recovery evidence', async () => {
+    gate.mode = 'late-only';
+    const workspace = fs.mkdtempSync(path.join(testState.userDataPath, 'workspace-late-only-'));
+    const suffix = `late-only-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const sessionId = `cron-timeout-session-${suffix}`;
+    const executionId = `cron-timeout-exec-${suffix}`;
+    const jobId = `cron-timeout-job-${suffix}`;
+    insertSession(sessionId, workspace, { jobId, executionId });
+    const { definition, action } = definitionFor(jobId);
+    await saveCronJob(definition);
+    const startedAt = Date.now();
+    await saveCronExecution({
+      id: executionId,
+      jobId,
+      runsOn: 'local',
+      sessionId,
+      status: 'running',
+      scheduledAt: startedAt,
+      startedAt,
+      retryAttempt: 0,
+    });
+    const seen: { executionId?: string; sessionId?: string } = {};
+    const run = executeCronAgentAction(hostFor(definition, seen), definition, action, executionId, undefined, definition.timeout ?? undefined);
+    await waitForInferenceStart(run);
+    expect(loadStreamSnapshot({ workingDir: workspace, sessionId })).toBeNull();
+
+    let error: unknown;
+    try {
+      await run;
+      throw new Error('timed-out cron run unexpectedly completed');
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(`Cron job run exceeded its ${(CRON_TIMEOUT_MS / 1000).toFixed(1)}s time limit.`);
+    expect(loadStreamSnapshot({ workingDir: workspace, sessionId })).toBeNull();
+    trackOrchestratorForDrain(sessionId);
+    await persistTerminalTimeout({ sessionId, executionId, jobId, startedAt, error });
+
+    const restored = await createLifecycleService().loadSession(sessionId);
+    expect(restored.streamSnapshot).toBeUndefined();
+    expect(deriveStreamInterruptionDecision(
+      restored.streamSnapshot ?? null,
+      lastUserMessage(restored.messages),
+      false,
+      restored.messages,
+      {},
+    )).toBeNull();
+  }, 30_000);
+
   it('retires an empty timed-out snapshot and does not persist a synthetic cancellation row', async () => {
     const timedOut = await runTimedOutCron('empty');
     expect(loadStreamSnapshot({ workingDir: timedOut.workspace, sessionId: timedOut.sessionId })).toBeNull();
@@ -458,6 +522,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     await app.cancel(sessionId, 'user');
     await run;
     await tm.whenAgentEventsSettled(sessionId);
+    trackOrchestratorForDrain(sessionId);
 
     const snapshot = loadStreamSnapshot({ workingDir: workspace, sessionId });
     expect(snapshot?.streamStatus).toBe('incomplete');
