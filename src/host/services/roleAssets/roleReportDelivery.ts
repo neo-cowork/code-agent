@@ -167,7 +167,8 @@ export class RoleReportDelivery {
   async reopen(channel: TelegramChannel, chat: string, receipt: number, ref: string, acknowledge: () => Promise<void>) {
     const resolve = () => {
       const row = readReport(this.db, ref, chat, receipt);
-      if (this.timer && this.configured(row.account, chat) === row?.target && this.adapter(row) === channel) return row;
+      if (!row || !this.timer) return;
+      if (this.configured(row.account, chat) === row.target && this.adapter(row) === channel) return row;
     };
     const original = resolve();
     if (!original) return false;
