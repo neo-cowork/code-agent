@@ -18,7 +18,7 @@ it.each([
   '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
   'Could you please tell me the title of https://example.com?', 'look at https://example.com and tell me the title',
   'Can you take a quick look at https://example.com and tell me what it says?', 'Check https://example.com, what is the headline?',
-  '帮我看看 https://example.com，告诉我它的标题是什么',
+  '帮我看看 https://example.com，告诉我它的标题是什么', '看看 https://example.com 的标题是什么',
 ])(
   'desktop adds only web_fetch for %s', (prompt) => {
     const options = withSessionCommandCenterBrain(undefined, prompt);
