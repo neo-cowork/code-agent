@@ -48,33 +48,32 @@ export function applyProviderRegistryPatches(registry: Record<string, ProviderCo
   }> = [
     // GPT-6 Sol 系列（官方模型页，抓取 2026-09-30）：上下文 1,050,000、最大输出 128,000，
     // reasoning.effort 支持 low/medium/high/xhigh/max（默认 medium；6 另支持 none 但 UI 无该档）。
-    // 官方输入为 Text+Image，但不标 vision：Responses 协议的 input 转换目前只送文本
-    // （同 deepseek-flash 在 providerRegistryBase 的同类限制），协议能送图前 registry 不得声称。
+    // 官方输入为 Text+Image；图片经 responsesProvider 的 input_image 送出。
     {
       id: 'gpt-6.2-sol',
       name: 'GPT-6.2 Sol',
-      capabilities: ['general', 'code', 'reasoning'],
+      capabilities: ['general', 'code', 'vision', 'reasoning'],
       maxTokens: 128000,
       thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
     },
     {
       id: 'gpt-6.3-astra',
       name: 'GPT-6.3 Astra',
-      capabilities: ['general', 'code', 'reasoning'],
+      capabilities: ['general', 'code', 'vision', 'reasoning'],
       maxTokens: 128000,
       thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
     },
     {
       id: 'gpt-6.1-sol',
       name: 'GPT-6.1 Sol',
-      capabilities: ['general', 'code', 'reasoning'],
+      capabilities: ['general', 'code', 'vision', 'reasoning'],
       maxTokens: 128000,
       thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
     },
     {
       id: 'gpt-6-sol',
       name: 'GPT-6 Sol',
-      capabilities: ['general', 'code', 'reasoning'],
+      capabilities: ['general', 'code', 'vision', 'reasoning'],
       maxTokens: 128000,
       thinking: { kind: 'effort', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
     },
@@ -124,7 +123,11 @@ export function applyProviderRegistryPatches(registry: Record<string, ProviderCo
   registerModel('zhipu', textModel('glm-5.3', 'GLM-5.3', ['general', 'code', 'reasoning'], 16384, 'yearly'));
   registerModel('zhipu', textModel('glm-4.7-flashx', 'GLM-4.7 FlashX', ['general', 'code', 'fast'], 8192, 'yearly'));
 
-  registerModel('qwen', textModel('qwen3.6-plus', 'Qwen 3.6 Plus', ['general', 'code', 'longContext'], 32768));
+  registerModel('qwen', {
+    ...textModel('qwen3.6-plus', 'Qwen 3.6 Plus', ['general', 'code', 'vision', 'longContext'], 32768),
+    supportsVision: true,
+    visionCapabilities: { supportsBase64: true, supportsUrl: true, supportedFormats: ['png', 'jpeg', 'gif', 'webp'] },
+  });
   registerModel('qwen', textModel('qwen-plus-latest', 'Qwen Plus Latest', ['general', 'code', 'longContext'], 32768));
   registerModel('qwen', textModel('qwen3-coder', 'Qwen3 Coder', ['code', 'longContext'], 131072));
 

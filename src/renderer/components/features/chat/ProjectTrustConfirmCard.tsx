@@ -20,21 +20,50 @@ import type { TraceNode } from '@shared/contract/trace';
 
 type ConfirmState = 'idle' | 'confirming' | 'sent' | 'failed';
 
-type Confirmation = { confirmed?: boolean; reason?: string; code?: string; folderName?: string };
+type Confirmation = {
+  confirmed?: boolean;
+  reason?: string;
+  code?: string;
+  status?: number;
+  folderName?: string;
+};
 
-function failureReason(error: unknown, reasons: object, fallback?: string) {
+function isNetworkFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  if (name === 'AbortError') return true;
+  return error instanceof TypeError
+    && typeof message === 'string'
+    && /fetch|network|load failed/i.test(message);
+}
+
+function failureReason(error: unknown, reasons: object): string | undefined {
   if (error && typeof error === 'object') {
-    const { reason, code } = error as Confirmation;
+    const { reason, code, status } = error as Confirmation;
     if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason;
-    // projectTrust route errors and the shared serverErrors middleware use different codes.
+    // projectTrust route errors, transport tags, and serverErrors middleware use distinct codes.
     switch (code) {
       case 'PROJECT_TRUST_CONFIRM_INVALID_BODY': return 'invalid_body';
       case 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND': return 'session_not_found';
-      case 'INTERNAL_SERVER_ERROR': return 'server_error';
+      case 'INTERNAL_SERVER_ERROR':
+      case 'INVALID_RESPONSE': return 'server_error';
+      case 'NETWORK_ERROR': return 'request_failed';
+      case 'UNAUTHORIZED':
+      case 'FORBIDDEN': return 'request_rejected';
     }
-    if (typeof code === 'string' && /^HTTP_4\d{2}$/.test(code)) return 'request_rejected';
+    if (typeof code === 'string') {
+      if (/^HTTP_5\d{2}$/.test(code)) return 'server_error';
+      if (code === 'HTTP_429') return 'rate_limited';
+      if (/^HTTP_4\d{2}$/.test(code)) return 'request_rejected';
+    }
+    if (typeof status === 'number') {
+      if (status >= 500) return 'server_error';
+      if (status === 429) return 'rate_limited';
+      if (status >= 400) return 'request_rejected';
+    }
   }
-  return fallback;
+  if (isNetworkFailure(error)) return 'request_failed';
+  return undefined;
 }
 
 export function ProjectTrustConfirmCard({ node, sessionId }: {
@@ -80,19 +109,21 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
       );
       if (confirmed?.confirmed !== true) {
         setFailure({
-          reason: failureReason(confirmed, copy.reasons, confirmed?.confirmed === false ? undefined : 'request_failed'),
+          reason: failureReason(confirmed, copy.reasons),
           folderName: confirmed?.folderName,
         });
         setState('failed');
         return;
       }
       if (anchorSessionId && useSessionStore.getState().currentSessionId !== anchorSessionId) {
+        setFailure(undefined);
         setState('idle');
         return;
       }
       // 确认成功：复用既有失败重发路径，原 clientMessageId 原样重发
       const resent = useMessageActionStore.getState().regenerateMessage(messageId);
       if (!resent) {
+        setFailure(undefined);
         setState('idle');
         return;
       }
@@ -105,7 +136,10 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
       }
       setState('sent');
     } catch (error) {
-      setFailure({ reason: failureReason(error, copy.reasons, 'request_failed') });
+      const folderName = error && typeof error === 'object'
+        ? (error as Confirmation).folderName
+        : undefined;
+      setFailure({ reason: failureReason(error, copy.reasons), folderName });
       setState('failed');
     } finally {
       confirming.current = false;

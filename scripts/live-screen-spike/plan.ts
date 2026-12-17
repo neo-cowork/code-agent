@@ -6,7 +6,10 @@ import { execFileSync } from 'node:child_process';
 import type { Ear, Executor } from './ledger';
 
 type Task = { id: string; targetApp: string; text: string; pcm?: string };
-type Row = { sessionId: string; text: string; pcm: string; sha256: string; byteLength: number; playedMs: number; durationMs: number };
+type Row = {
+  sessionId: string; set?: string; text: string; pcm: string;
+  sha256: string; byteLength: number; playedMs: number; durationMs: number;
+};
 export type Cell = {
   id: string; ear: Ear; executor?: Executor; targetApp: string; seconds: number;
   video: boolean; probe?: boolean; playedMs: number; audio: (dir: string) => Buffer;
@@ -46,12 +49,37 @@ export function plan(o: {
     const seconds = Number(o['max-call-s'] ?? 90);
     if (!file || (control && (o.calls !== '8' || !(seconds > 0 && seconds <= 90)))) throw Error('invalid recording options');
     const manifest = JSON.parse(readFileSync(file, 'utf8'));
-    const format = manifest.format ?? manifest;
-    const rows: Row[] = manifest.interrupts;
-    if (format.sampleRate !== 16000 || format.channels !== 1 || format.encoding !== 's16le'
+    const useRows = manifest?.rows !== undefined;
+    if (useRows && manifest.interrupts !== undefined) throw Error('invalid manifest');
+    const format = useRows ? manifest.format : (manifest?.format ?? manifest);
+    const rows: Row[] = useRows ? manifest.rows : manifest?.interrupts;
+    if (!format || format.sampleRate !== 16000 || format.channels !== 1 || format.encoding !== 's16le'
       || !Array.isArray(rows) || !rows.length || (control && rows.length < 4)) throw Error('invalid manifest');
+    if (useRows) {
+      const sets = manifest.sets as Record<string, { count?: unknown }> | null | undefined;
+      if (!sets || typeof sets !== 'object' || Array.isArray(sets) || !Object.keys(sets).length) {
+        throw Error('invalid manifest');
+      }
+      const counts = new Map<string, number>();
+      for (const [name, meta] of Object.entries(sets)) {
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)
+          || !Number.isSafeInteger(meta.count) || (meta.count as number) < 0) {
+          throw Error('invalid manifest');
+        }
+        counts.set(name, 0);
+      }
+      for (const row of rows) {
+        if (!row || typeof row.set !== 'string' || !Object.hasOwn(sets, row.set)) throw Error('invalid manifest');
+        counts.set(row.set, (counts.get(row.set) ?? 0) + 1);
+      }
+      for (const [name, meta] of Object.entries(sets)) {
+        if (counts.get(name) !== meta.count) throw Error('invalid manifest');
+      }
+    }
+    const audioBase = useRows ? dirname(file) : resolve(dirname(file), 'audio');
     for (const [index, row] of (control ? rows.slice(0, 4) : rows).entries()) {
-      const pcm = readFileSync(resolve(dirname(file), 'audio', row.pcm));
+      if (typeof row?.pcm !== 'string' || !row.pcm) throw Error('invalid PCM');
+      const pcm = readFileSync(resolve(audioBase, row.pcm));
       if (!row.sessionId || typeof row.text !== 'string' || !pcm.length || pcm.length % 2 || row.byteLength !== pcm.length
         || !Number.isFinite(row.playedMs) || row.playedMs < 0 || !Number.isFinite(row.durationMs)
         || Math.abs(row.durationMs - pcm.length / 32) > 1 || createHash('sha256').update(pcm).digest('hex') !== row.sha256) {

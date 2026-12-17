@@ -52,12 +52,14 @@ export class StreamHandler {
         textLength: (response.content || '').length,
         inputTokens: response.usage?.inputTokens,
         outputTokens: response.usage?.outputTokens,
+        cacheReadTokens: response.usage?.cacheReadTokens,
+        cacheCreationTokens: response.usage?.cacheCreationTokens,
         runtimeDiagnostics: response.runtimeDiagnostics,
       },
     });
 
     // Accumulate token usage for task stats
-    const inputTokens = response.usage?.inputTokens || 0;
+    const inputTokens = (response.usage?.inputTokens || 0) + (response.usage?.cacheCreationTokens ?? 0);
     const outputTokens = response.usage?.outputTokens || 0;
     this.ctx.stats.addTokenUsage(inputTokens, outputTokens);
   }
