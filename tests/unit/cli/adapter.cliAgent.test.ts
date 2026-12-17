@@ -742,7 +742,7 @@ describe('CLIAgent', () => {
     installLoop(async (ctl) => {
       ctl.onEvent({
         type: 'stream_usage',
-        data: { inputTokens: 10, outputTokens: 5 },
+        data: { inputTokens: 4, outputTokens: 5, cacheCreationTokens: 6 },
       } as AgentEvent);
       ctl.onEvent({
         type: 'model_response',
