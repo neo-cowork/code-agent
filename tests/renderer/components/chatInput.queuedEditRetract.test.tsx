@@ -243,8 +243,11 @@ describe('ChatInput queued edits', () => {
         expect(editor().textContent).toBe(draft);
         expect(document.activeElement).toBe(editor());
         expect(mutations.some(call => call.action === 'enqueue')).toBe(false);
-        enter();
+        act(() => { useToastStore.getState().addToast('info', 'Unrelated notice'); });
+        await act(async () => { enter(); });
         await expectNewMessage(draft);
+        expect(screen.queryByText(gone[language])).toBeNull();
+        expect(screen.getByText('Unrelated notice')).toBeTruthy();
       },
     );
   });
