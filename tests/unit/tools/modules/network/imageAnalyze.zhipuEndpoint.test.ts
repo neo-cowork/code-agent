@@ -92,6 +92,7 @@ async function captureZhipuRequest(): Promise<{ url: string; authorization: stri
   expect(result.ok).toBe(true);
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(JSON.parse(String(init.body))).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
   const headers = init.headers as Record<string, string>;
   console.log(`[imageAnalyze] captured request url=${url} authorization=${headers.Authorization}`);
   return { url: String(url), authorization: headers.Authorization };

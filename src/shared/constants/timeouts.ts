@@ -359,7 +359,7 @@ export const TEST_TIMEOUTS = {
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
   /** Bound the advisory judgment before the first main-model request. */
-  PARALLEL_JUDGMENT_MS: 10_000,
+  PARALLEL_JUDGMENT_MS: 5_000,
   /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
   SLOW_START_NOTICE_MS: 10_000,
   /** Warn once when an accepted send has not dispatched its first main-model request. */
@@ -808,6 +808,12 @@ export const CLI_DURABLE_TERMINAL = {
 export const JEV_HOSTED_TIMEOUTS = {
   /** 持续性服务故障（401/404/5xx/网络/超时）后短退避：避免每次判官调用都先付一次云端往返再降级 */
   SERVICE_FAILURE_BACKOFF: 5 * 60_000,
+} as const;
+
+/** Visible Automation history, independent of inbox discovery. */
+export const CRON_HISTORY_TIMEOUTS = {
+  IDLE: 4_000,
+  ACTIVE: 2_000,
 } as const;
 
 /** 自动化页「待过目」收件箱的后台刷新（N-CRON-REVIEW-COUNT-LIVE） */

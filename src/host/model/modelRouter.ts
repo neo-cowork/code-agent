@@ -16,7 +16,7 @@ import { PROVIDER_REGISTRY } from './providerRegistry';
 import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, MODEL_PRICING_PER_1M, VISION_DEFAULT_MODELS } from '../../shared/constants';
 import { isFallbackEligible, abortableSleep, isCancellationError, describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
 import { getSettingsProviderBaseUrl } from './providers/providerResolution';
-import { builtinVendorByHost, resolveModelInfo } from './modelInfo';
+import { resolveModelInfo, visionDefaultModel } from './modelInfo';
 import { resolveModelMaxOutputTokens } from './modelLimits';
 import { createLogger } from '../services/infra/logger';
 import { getInferenceCache } from './inferenceCache';
@@ -222,7 +222,8 @@ export class ModelRouter {
     const sameProviderModel = this.findSameProviderFallback(
       originalConfig.provider,
       capability,
-      originalConfig.model
+      originalConfig.model,
+      originalConfig.baseUrl
     );
     if (sameProviderModel) {
       logger.debug(`使用同 provider (${originalConfig.provider}) 的 ${capability} 模型: ${sameProviderModel}`);
@@ -259,7 +260,7 @@ export class ModelRouter {
    * 用于「主模型不支持视觉、但用户发了图」的预处理场景：用一个识图模型把图片转成
    * 文字摘要后继续用主模型回答。候选只来自【用户已配置 API Key】的模型，排序：
    *   1. 用户在设置里选的视觉任务模型
-   *   2. 当前 provider 自己的视觉模型：先 VISION_DEFAULT_MODELS 里最新那款，再其余
+   *   2. 当前 provider 自己的视觉模型：先 visionDefaultModel 给的那款（通常是最新的），再其余
    *   3. 其它 provider 各自最新那款：套餐和免费的在前，再按输入价从低到高
    *   4. 其余视觉模型，含自定义连接里标了能看图的型号
    *
@@ -274,7 +275,6 @@ export class ModelRouter {
     const candidates: ModelConfig[] = [];
 
     const customConnections = this.getCustomConnections();
-    const vendorOf = (provider: string): string => builtinVendorByHost(customConnections[provider]?.baseUrl) ?? provider;
 
     const pushCandidate = (provider: string, modelId: string): void => {
       const key = `${provider}/${modelId}`;
@@ -312,7 +312,10 @@ export class ModelRouter {
     // 1. 用户自己选的视觉任务模型
     for (const picked of this.getUserPickedVisionModels()) pushCandidate(picked.provider, picked.model);
     // 2. 同 provider：最新那款在前
-    const sameProviderDefault = VISION_DEFAULT_MODELS[vendorOf(originalConfig.provider)];
+    const sameProviderDefault = visionDefaultModel(
+      originalConfig.provider,
+      originalConfig.baseUrl || this.getProviderSettings(originalConfig.provider)?.baseUrl,
+    );
     if (sameProviderDefault) pushCandidate(originalConfig.provider, sameProviderDefault);
     const sameProvider = PROVIDER_REGISTRY[originalConfig.provider];
     if (sameProvider) {
@@ -329,9 +332,10 @@ export class ModelRouter {
         ? 1 + (MODEL_PRICING_PER_1M[model]?.input ?? Number.MAX_SAFE_INTEGER)
         : 0;
     const providerDefaults = [
-      ...Object.entries(VISION_DEFAULT_MODELS),
-      ...Object.keys(customConnections).map((id) => [id, VISION_DEFAULT_MODELS[vendorOf(id)]] as const),
+      ...Object.keys(VISION_DEFAULT_MODELS),
+      ...Object.keys(customConnections),
     ]
+      .map((id) => [id, visionDefaultModel(id, this.getProviderSettings(id as ModelProvider)?.baseUrl)] as const)
       .filter((entry): entry is [string, string] => Boolean(entry[1]));
     for (const [provider, model] of providerDefaults.sort((a, b) => costRank(a) - costRank(b))) {
       pushCandidate(provider, model);
@@ -419,7 +423,8 @@ export class ModelRouter {
   private findSameProviderFallback(
     provider: ModelProvider,
     capability: ModelCapability,
-    originalModel?: string
+    originalModel?: string,
+    baseUrl?: string
   ): string | null {
     const providerConfig = PROVIDER_REGISTRY[provider];
     if (!providerConfig) return null;
@@ -442,7 +447,10 @@ export class ModelRouter {
     const supportingModels = providerConfig.models.filter((m) => m[flag] === true);
 
     if (supportingModels.length === 0) return null;
-    const latest = supportingModels.find((m) => m.id === VISION_DEFAULT_MODELS[provider]);
+    const latest = supportingModels.find((m) => m.id === visionDefaultModel(
+      provider,
+      baseUrl || this.getProviderSettings(provider)?.baseUrl,
+    ));
     if (latest) return latest.id;
 
     // 优先返回快速/便宜模型
