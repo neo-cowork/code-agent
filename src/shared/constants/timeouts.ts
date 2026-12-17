@@ -84,6 +84,8 @@ export const LSP_PROCESS = {
   IDLE_REAP_TTL_MS: 15 * 60_000,
   /** 空闲回收扫描间隔 */
   IDLE_REAP_SCAN_MS: 30_000,
+  /** 失败语言服务器的重试最小间隔（防止安装失败循环打满 CPU） */
+  FAILED_SERVER_RETRY_MIN_INTERVAL_MS: 60_000,
 } as const;
 
 export const CUA_APP_NAME_TIMEOUTS = {

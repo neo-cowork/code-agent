@@ -15,6 +15,7 @@ import { pathToFileURL } from 'url';
 import { getLanguageId } from './languages';
 import { LSPInstallError, type LSPInstallSource } from './installer';
 import { LSPServer, lspLanguageKey, type DiagnosticsParams, type LSPDiagnostic, type LSPServerConfig } from './server';
+import { LSP_PROCESS } from '../../shared/constants/timeouts';
 
 
 
@@ -40,6 +41,9 @@ export class LSPServerManager extends EventEmitter {
   private installFailures = new Map<string, LSPInstallFailure>();
   private startingServers = new Set<LSPServer>();
   private shuttingDown = false;
+  private onActivity: (() => void) | null = null;
+  private retryingServers = new Set<string>();
+  private lastRetryAt = new Map<string, number>();
 
   constructor(workspaceRoot: string, workspaceFolders: string[] = [workspaceRoot]) {
     super();
@@ -53,6 +57,19 @@ export class LSPServerManager extends EventEmitter {
 
   isShutdown(): boolean {
     return this.shuttingDown;
+  }
+
+  /** 生命周期层挂的活性上报：真实语言操作每次经过都续条目租约。 */
+  setActivityCallback(callback: (() => void) | null): void {
+    this.onActivity = callback;
+  }
+
+  private noteActivity(): void {
+    try {
+      this.onActivity?.();
+    } catch {
+      // 活性回调只用于租约计时，任何异常都不许打断语言操作本身。
+    }
   }
 
   getWorkspaceRoot(): string {
@@ -123,6 +140,58 @@ export class LSPServerManager extends EventEmitter {
     }
   }
 
+  /**
+   * 尽力补起初始化阶段失败的服务器（安装竞态/网络抖动）。每次获取复用时由
+   * 生命周期层触发一次；per-server 60 秒重试间隔背书，防止安装循环打满 CPU。
+   * 完全非阻塞——失败只再记一行日志，不影响调用方。
+   */
+  retryFailedServers(): void {
+    if (this.shuttingDown || this.state !== 'ready') return;
+    const now = Date.now();
+    for (const config of this.serverConfigs) {
+      const languageKey = lspLanguageKey(config);
+      if (this.servers.has(languageKey)) continue;
+      if (this.retryingServers.has(languageKey)) continue;
+      const last = this.lastRetryAt.get(languageKey) ?? 0;
+      if (now - last < LSP_PROCESS.FAILED_SERVER_RETRY_MIN_INTERVAL_MS) continue;
+      this.lastRetryAt.set(languageKey, now);
+      this.retryingServers.add(languageKey);
+      void (async () => {
+        const server = new LSPServer(config);
+        server.on('diagnostics', (params: DiagnosticsParams) => {
+          this.emit('diagnostics', params);
+          this.diagnosticsCache.set(params.uri, params.diagnostics);
+        });
+        server.on('error', (err) => {
+          console.error(`[LSP] ${config.name} error:`, err);
+        });
+        try {
+          if (this.shuttingDown) {
+            await server.stop('manager-shutdown-before-start');
+            return;
+          }
+          this.startingServers.add(server);
+          try {
+            await server.start(this.workspaceRoot, this.workspaceFolders);
+          } finally {
+            this.startingServers.delete(server);
+          }
+          if (!this.shuttingDown && server.getState() === 'ready') {
+            this.servers.set(languageKey, server);
+            this.installFailures.delete(config.name);
+            console.log(`[LSP] ${config.name} recovered after retry`);
+          } else {
+            await server.stop('manager-shutdown-during-startup');
+          }
+        } catch (err) {
+          console.warn(`[LSP] ${config.name} retry failed (non-blocking):`, err instanceof Error ? err.message : err);
+        } finally {
+          this.retryingServers.delete(languageKey);
+        }
+      })();
+    }
+  }
+
   async shutdown(reason = 'manager-shutdown'): Promise<void> {
     this.shuttingDown = true;
     const servers = new Set<LSPServer>([...this.servers.values(), ...this.startingServers]);
@@ -139,6 +208,9 @@ export class LSPServerManager extends EventEmitter {
 
   getServerForFile(filePath: string): LSPServer | undefined {
     const ext = path.extname(filePath).toLowerCase();
+    // 所有真实语言操作（openFile/sendRequest/notifyFileChanged/诊断等待）都经此
+    // 取服务器——在这里上报一次活性，长 turn 持续使用 LSP 不会被空闲回收误杀。
+    this.noteActivity();
 
     for (const [, server] of this.servers) {
       const config = server.getConfig();

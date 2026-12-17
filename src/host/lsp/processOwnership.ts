@@ -39,6 +39,7 @@ type Verification =
   | 'already-gone'
   | 'skipped-identity-mismatch'
   | 'skipped-identity-unknown'
+  | 'skipped-group-unverified'
   | 'skipped-unsupported-platform';
 
 interface OwnershipPaths {
@@ -164,6 +165,42 @@ function removeRecord(key: string, dataDir?: string): void {
   if (remaining.length !== records.length) writeRecordsFile(paths, remaining);
 }
 
+/**
+ * 进程组存活但组长已死时的归属Marker。组长死后 pid/pgid 可能被无关任务回收
+ * 并重建同名进程组，仅凭「组还在」就发信号会误杀无辜（ai-review 预审）。
+ * 用可执行路径推一个成员命令行里必然出现的标记：
+ * - npm 装的 server：标记截到 node_modules/ 为止——含 dataDir 路径，实例级唯一，
+ *   组长子孙（如 tsserver 是 node_modules/typescript/lib/...）都落在其下；
+ * - 其它带路径的 binary：用可执行路径全串；
+ * - 裸命令名（rust-analyzer/gopls）：没有可靠标记，返回 null，调用方保守跳过——
+ *   宁可漏杀不可错杀。实践中裸命令 server 多为单进程，组长一死组即空。
+ */
+function ownershipGroupMarker(record: OwnedLspProcessRecord): string | null {
+  const executable = record.executable;
+  const nmIndex = executable.indexOf('/node_modules/');
+  if (nmIndex >= 0) return executable.slice(0, nmIndex + '/node_modules/'.length);
+  if (executable.includes('/')) return executable;
+  return null;
+}
+
+/** 组内是否至少有一个成员的命令行携带归属 marker（即该组确实由我们的子进程构成）。 */
+function groupCarriesOwnershipMarker(record: OwnedLspProcessRecord): boolean {
+  const marker = ownershipGroupMarker(record);
+  if (!marker) return false;
+  try {
+    const raw = execFileSync('ps', ['-eo', 'pid=,pgid=,command='], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return raw.split('\n').some((line) => {
+      const parsed = /^\s*(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
+      return Boolean(parsed && Number(parsed[2]) === record.pid && parsed[3].includes(marker));
+    });
+  } catch {
+    return false;
+  }
+}
+
 function verifyOwnedProcess(record: OwnedLspProcessRecord): Verification {
   const alive = isAlive(record.pid);
   const identity = alive ? readProcessIdentity(record.pid) : null;
@@ -177,7 +214,10 @@ function verifyOwnedProcess(record: OwnedLspProcessRecord): Verification {
 
   if (alive) return 'skipped-identity-unknown';
   if (isPosixGroupPlatform()) {
-    return isGroupAlive(record.pid) ? 'verified-group-after-leader-exit' : 'already-gone';
+    if (!isGroupAlive(record.pid)) return 'already-gone';
+    // 组长已死时僵尸分支已在上面凭 startTime 钉死归属（僵尸占位期间 pid 不可能
+    // 被回收）；能走到这里的组存活没有任何身份背书，必须验成员 marker 防 pgid 回收。
+    return groupCarriesOwnershipMarker(record) ? 'verified-group-after-leader-exit' : 'skipped-group-unverified';
   }
   return isPosixGroupPlatform() ? 'already-gone' : 'skipped-unsupported-platform';
 }
@@ -272,6 +312,24 @@ function parentGone() {
   if (current && parentStartTime && current.startTime !== parentStartTime) return true;
   return false;
 }
+function ownershipGroupMarker(record) {
+  const executable = record.executable || '';
+  const nmIndex = executable.indexOf('/node_modules/');
+  if (nmIndex >= 0) return executable.slice(0, nmIndex + '/node_modules/'.length);
+  if (executable.includes('/')) return executable;
+  return null;
+}
+function groupCarriesOwnershipMarker(record) {
+  const marker = ownershipGroupMarker(record);
+  if (!marker) return false;
+  try {
+    const raw = execFileSync('ps', ['-eo', 'pid=,pgid=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return raw.split('\n').some((line) => {
+      const parsed = /^\s*(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
+      return Boolean(parsed && Number(parsed[2]) === record.pid && parsed[3].includes(marker));
+    });
+  } catch { return false; }
+}
 function verify(record) {
   const isAlive = alive(record.pid);
   const current = isAlive ? identity(record.pid) : null;
@@ -281,7 +339,8 @@ function verify(record) {
     return 'skipped-identity-mismatch';
   }
   if (isAlive) return 'skipped-identity-unknown';
-  return groupAlive(record.pid) ? 'verified-group-after-leader-exit' : 'already-gone';
+  if (!groupAlive(record.pid)) return 'already-gone';
+  return groupCarriesOwnershipMarker(record) ? 'verified-group-after-leader-exit' : 'skipped-group-unverified';
 }
 async function terminate(record, verification) {
   if (!verification.startsWith('verified')) return verification;

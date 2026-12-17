@@ -279,6 +279,29 @@ describe('LSP workspace lifecycle', () => {
     }
   });
 
+
+function driveRequests(proc: FakeProcess, method: string): void {
+  for (const write of proc.written) {
+    if (!write.includes(`"method":"${method}"`)) continue;
+    const headerEnd = write.indexOf('\r\n\r\n');
+    if (headerEnd === -1) continue;
+    try {
+      const msg = JSON.parse(write.slice(headerEnd + 4)) as { id?: number };
+      if (typeof msg.id !== 'number') continue;
+      // 已应答过的请求不重复应答（written 只增不减）
+      const result = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: method === 'initialize' ? { capabilities: {} } : {} });
+      const frame = `Content-Length: ${Buffer.byteLength(result)}\r\n\r\n${result}`;
+      const already = proc.written.filter((w) => w.includes(`"method":"${method}"`)).length;
+      if (already > 0) {
+        proc.stdout.emit('data', Buffer.from(frame));
+        return;
+      }
+    } catch {
+      /* partial frame */
+    }
+  }
+}
+
   it('ownership records are written under the data dir and removed on clean release', async () => {
     await initializeLSPManager(workspace, undefined, { ownerId: 'session:a' });
     const recordsPath = path.join(dataDir, 'lsp', 'owned-processes.json');
@@ -291,4 +314,67 @@ describe('LSP workspace lifecycle', () => {
     const remaining = JSON.parse(fs.readFileSync(recordsPath, 'utf8')) as unknown[];
     expect(remaining).toHaveLength(0);
   });
+
+
+  it('reacquire during an in-flight close waits and shares exactly one replacement (reopen race)', async () => {
+    // 全部握手手工驱动——close 的 shutdown 响应由测试控制，窗口期完全确定。
+    mocks.spawn.mockImplementation(() => makeFakeProcess(false));
+
+    const first = initializeLSPManager(workspace, undefined, { ownerId: 'session:a' });
+    first.catch(() => undefined);
+    // 服务器顺序启动：逐个等 spawn 出现并亲手应答 initialize，驱动到 4 个齐活。
+    for (let i = 0; i < 4; i++) {
+      await vi.waitFor(() => {
+        expect(spawnedServers().length).toBeGreaterThan(i);
+      });
+      driveRequests(spawnedServers()[i], 'initialize');
+    }
+    const manager1 = await first;
+
+    // 末位 owner 释放——不 await：closeEntry 的同步段已经把条目置为 closing。
+    // shutdown 请求已发出但响应由测试扣住，旧子进程此时全部存活。
+    const releasePromise = releaseLSPWorkspaceOwner('session:a', 'session-close');
+
+    // 关停未完成时连续两次重新获取：都必须挂在 closePromise 上等待，
+    // 不许在旧进程退出前重启同语言服务。
+    const reopen1 = initializeLSPManager(workspace, undefined, { ownerId: 'session:b' });
+    reopen1.catch(() => undefined);
+    const reopen2 = initializeLSPManager(workspace, undefined, { ownerId: 'session:c' });
+    reopen2.catch(() => undefined);
+
+    // 让事件循环转几拍：若实现有缺口（closing 条目不可发现），重复 spawn 会在这里出现。
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(spawnedServers()).toHaveLength(4);
+    expect(getLSPManager(workspace)).toBeNull();
+
+    // 放行旧服务器的 shutdown 响应——close 落地后，等待者才被放进重建。
+    for (const proc of spawnedServers()) driveRequests(proc, 'shutdown');
+    await releasePromise;
+
+    // 新旧交替之间，新的 initialize 握手也需要手工逐个驱动。
+    for (let i = 4; i < 8; i++) {
+      await vi.waitFor(() => {
+        expect(spawnedServers().length).toBeGreaterThan(i);
+      });
+      driveRequests(spawnedServers()[i], 'initialize');
+    }
+
+    const manager2 = await reopen1;
+    const manager3 = await reopen2;
+    expect(manager2).not.toBe(manager1);
+    // 两个等待者共享同一个替代实例——不是一人一个。
+    expect(manager3).toBe(manager2);
+    // 每种语言恰好一个新 spawn（4 旧 + 4 新），没有按等待者数量翻倍。
+    expect(spawnedServers()).toHaveLength(8);
+    expect(manager2.getAllServers().size).toBe(4);
+
+    // 终局归零：释放两个属主后全部子进程被杀。
+    await releaseLSPWorkspaceOwner('session:b', 'session-close');
+    await releaseLSPWorkspaceOwner('session:c', 'session-close');
+    expect(getLSPManager(workspace)).toBeNull();
+    for (const proc of spawnedServers().slice(4)) {
+      expect(proc.kill).toHaveBeenCalled();
+    }
+  });
 });
+

@@ -15,5 +15,6 @@ export {
   stopLSPWorkspaceIdleReaper,
   checkLSPServerInstalled,
 } from './manager';
+export { lspLanguageKey } from './server';
 
 export type { LSPServerConfig, LSPServerState, LSPDiagnostic } from './manager';

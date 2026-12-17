@@ -40,6 +40,9 @@ interface WorkspaceEntry {
   manager: LSPServerManager;
   state: WorkspaceEntryState;
   owners: Map<string, WorkspaceOwner>;
+  /** 条目级活性：lease 刷新与真实 LSP 请求都续它——空闲回收钉在「无人使用」，
+   *  而不是「没人重新点火」。长 turn 持续打 LSP 请求时不会被误杀（ai-review 预审）。 */
+  lastActivityAt: number;
   initializePromise: Promise<LSPServerManager>;
   closePromise: Promise<void> | null;
 }
@@ -137,9 +140,13 @@ function createWorkspaceEntry(workspaceRoot: string, workspaceFolders: string[],
     manager,
     state: 'starting',
     owners: new Map(),
+    lastActivityAt: Date.now(),
     initializePromise: Promise.resolve(manager),
     closePromise: null,
   };
+  manager.setActivityCallback(() => {
+    entry.lastActivityAt = Date.now();
+  });
 
   const endInitialization = beginLspInitialization(displayRoot ?? normalizedRoot);
   entry.initializePromise = (async () => {
@@ -162,10 +169,15 @@ function createWorkspaceEntry(workspaceRoot: string, workspaceFolders: string[],
 async function closeEntry(entry: WorkspaceEntry, reason: LSPReleaseReason, ownerId: string): Promise<void> {
   if (entry.closePromise) return entry.closePromise;
   entry.state = 'closing';
-  workspaceEntries.delete(entry.key);
+  // 关停期间条目必须留在图上可被后来者发现：末位 owner 释放到旧进程真正退出
+  // 之间有一个窗口，若立即删行，新来的 acquire 找不到 closing 条目、等不到
+  // closePromise，会在同一工作区同语言重复起服务（验收①的重开竞态缺口）。
+  // 行在 closePromise 落地后才删除，等待者随后重建的就是唯一替代实例。
   forgetLatestManager(entry.manager);
   logLifecycleRows(entry, `release-start:${reason}`, ownerId);
   entry.closePromise = entry.manager.shutdown(reason).then(() => {
+    if (workspaceEntries.get(entry.key) === entry) workspaceEntries.delete(entry.key);
+    forgetLatestManager(entry.manager);
     console.log(`[LSP lifecycle] reason=release-complete:${reason} workspace=${entry.normalizedWorkspaceRoot} owner=${ownerId} owners=0`);
   });
   return entry.closePromise;
@@ -192,8 +204,11 @@ async function sweepIdleWorkspaceOwners(): Promise<void> {
   const expiresBefore = Date.now() - idleTtlMs();
   const sweeps: Promise<void>[] = [];
   for (const entry of Array.from(workspaceEntries.values())) {
-    for (const owner of Array.from(entry.owners.values())) {
-      if (owner.lastActivityAt <= expiresBefore) {
+    // 条目级活性判定：任一属主 lease 刷新或任何真实 LSP 请求都会续期。
+    // 只要还有人在用，条目里个别「沉默但未删未归档」的属主记录留着无害——
+    // 精确释放由 close/archive/delete 负责，空闲扫描只是被遗忘会话的兜底。
+    if (entry.lastActivityAt <= expiresBefore) {
+      for (const owner of Array.from(entry.owners.values())) {
         sweeps.push(releaseOwnerFromEntry(entry, owner.ownerId, 'idle-timeout'));
       }
     }
@@ -236,8 +251,15 @@ export async function initializeLSPManager(
 
   const hadOwner = entry.owners.has(ownerId);
   entry.owners.set(ownerId, { ownerId, lastActivityAt: Date.now() });
+  entry.lastActivityAt = Date.now();
   rememberLatestManager(entry.manager);
   ensureIdleReaper();
+  if (reused) {
+    // 首轮安装/启动失败（npm 冷安装竞态、网络抖动）不会让条目自愈——initialize
+    // 的 promise 已完成，复用只会一直拿到残缺状态。每次获取都尽力补一次，
+    // 管理器内部对重试频率有背书，失败依旧非阻塞。
+    entry.manager.retryFailedServers();
+  }
 
   const manager = await entry.initializePromise;
   // 只在「初次创建」或「新属主挂到既有条目」时打行——每轮 lease 刷新也走这里，
@@ -259,15 +281,23 @@ export function getLSPManager(workspaceRoot?: string): LSPServerManager | null {
   return latestManager?.isShutdown() === false ? latestManager : null;
 }
 
-/** Pick the manager whose normalized workspace contains the file, preferring the longest root. */
+/** Pick the manager whose normalized workspace folders contain the file, preferring the longest root. */
 export function getLSPManagerForFile(filePath: string): LSPServerManager | null {
   const normalizedFile = normalizeWorkspacePath(filePath);
-  const candidates = Array.from(workspaceEntries.values())
-    .filter((entry) => entry.state !== 'closing' && !entry.manager.isShutdown())
-    .filter((entry) => normalizedFile === entry.normalizedWorkspaceRoot
-      || normalizedFile.startsWith(`${entry.normalizedWorkspaceRoot}${path.sep}`))
-    .sort((a, b) => b.normalizedWorkspaceRoot.length - a.normalizedWorkspaceRoot.length);
-  return candidates[0]?.manager ?? null;
+  // 多根工作区要按全部 workspaceFolders 匹配——只看主根会把附加根里的文件
+  // 漏给全局兜底，另一工作区激活后就被路由到错误的服务器（ai-review 预审）。
+  const scored: Array<{ entry: WorkspaceEntry; rootLength: number }> = [];
+  for (const entry of workspaceEntries.values()) {
+    if (entry.state === 'closing' || entry.manager.isShutdown()) continue;
+    for (const folder of entry.workspaceFolders) {
+      if (normalizedFile === folder || normalizedFile.startsWith(`${folder}${path.sep}`)) {
+        scored.push({ entry, rootLength: folder.length });
+        break;
+      }
+    }
+  }
+  scored.sort((a, b) => b.rootLength - a.rootLength);
+  return scored[0]?.entry.manager ?? null;
 }
 
 function releaseOwnerFromEntry(entry: WorkspaceEntry, ownerId: string, reason: LSPReleaseReason): Promise<void> {
