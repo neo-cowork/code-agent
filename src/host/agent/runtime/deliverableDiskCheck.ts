@@ -19,6 +19,10 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
+import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
+import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
+import { CRON_SUMMARY_TAG_PATTERN } from '../../../shared/cronRunDigest';
+import { CRON_EVENT_DECISION_BLOCK_PATTERN } from '../../cron/cronEventDecisions';
 import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
@@ -991,6 +995,13 @@ export function appendRequestedNoneProduced(
   };
 }
 
+// Cron reads these blocks from the final message. Preserve each complete block
+// once, in source order, without carrying over the model's delivery claim.
+const cronResultBlocks = new RegExp([
+  CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
+  CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
+].map(pattern => pattern.source).join('|'), 'gi');
+
 export type DeliverableDiskCheckGateResult =
   | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
@@ -1072,5 +1083,7 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  return { action: 'pass', content: appendUndeliveredNote(INCOMPLETE_DELIVERY_HEADING.zh, check.missing, input.workingDirectory), missing: check.missing, check };
+  const note = appendUndeliveredNote(INCOMPLETE_DELIVERY_HEADING.zh, check.missing, input.workingDirectory);
+  const blocks = input.finalText.match(cronResultBlocks) ?? [];
+  return { action: 'pass', content: [note, ...blocks].join('\n'), missing: check.missing, check };
 }

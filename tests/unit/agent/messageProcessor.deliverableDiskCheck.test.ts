@@ -271,7 +271,7 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     processor.guardStateForTest.deliverableRepairCount = 1;
 
     const action = await processor.handleTextResponse(
-      textResponse('已生成 `ghost.html`，请查收。'),
+      { ...textResponse('已生成 `ghost.html`，请查收。'), contentParts: [{ type: 'text', text: '已生成 `ghost.html`，请查收。' }] },
       false,
       3,
       false,
@@ -286,6 +286,8 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     const persisted = contextAssembly.addAndPersistMessage.mock.calls[0][0] as { content: string };
     expect(persisted.content).toContain('本轮实际未交付');
     expect(persisted.content).toContain('ghost.html');
+    expect(persisted.content).not.toContain('已生成');
+    expect(persisted).toMatchObject({ contentParts: [{ type: 'text', text: persisted.content }] });
   });
 
   it('declared deliverable (declare_deliverables this run) missing → same repair round', async () => {

@@ -357,6 +357,20 @@ describe('repair prompt and undelivered note (via runDeliverableDiskCheckGate)',
     expect(result.content).toContain('output/周报.html');
   });
 
+  it('keeps cron control blocks in order without the false delivery claim', async () => {
+    const blocks = [
+      '<cron_summary>outcome: not_done\nartifact: report.html</cron_summary>',
+      '<cron_alert>Report missing</cron_alert>',
+      '<cron_snapshot>{"count":1}</cron_snapshot>',
+      '<cron_event_decision id="one" action="ignore">Missing</cron_event_decision>',
+    ];
+    const result = await gate(['Saved to `report.html`.', ...blocks].join('\n'), 1);
+    if (result.action !== 'pass') throw new Error('expected pass action');
+    expect(result.content).toMatch(/^交付尚未完成/);
+    expect(result.content).not.toContain('Saved to `report.html`.');
+    expect(result.content).toContain(blocks.join('\n'));
+  });
+
   function requestedFileGate(userContent: string, messagesAfterUser: Message[] = [], repairsUsed = 0) {
     return runDeliverableDiskCheckGate({
       workingDirectory: workRoot,
