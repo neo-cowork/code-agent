@@ -207,3 +207,41 @@ describe('model catalog updater (models.dev-first, fail-closed)', () => {
     })).rejects.toThrow(/\(pricing\)/);
   });
 });
+
+describe('vision capability', () => {
+  type Spec = { id: string; uncertainReason?: string; noVisionReason?: string; featuresOverride?: string[] };
+  type Config = { providers: Array<{ id: string; modelsDevProvider: string | null; pricingModelsDevProvider?: string; models: Spec[] }> };
+
+  async function check(mutate: (config: Config) => void) {
+    const dir = await mkdtemp(join(tmpdir(), 'code-agent-catalog-vision-'));
+    const config = JSON.parse(await readFile('scripts/catalog/catalog-config.json', 'utf8')) as Config;
+    mutate(config);
+    const configPath = join(dir, 'catalog-config.json');
+    await writeFile(configPath, JSON.stringify(config));
+    const upstream: Record<string, { models: Record<string, unknown> }> = {};
+    for (const provider of config.providers) {
+      for (const key of [provider.modelsDevProvider, provider.pricingModelsDevProvider]) {
+        if (!key) continue;
+        upstream[key] = { models: Object.fromEntries(provider.models.filter((m) => m.id !== 'glm-4-flash').map((m) => [m.id, {
+          id: m.id, tool_call: true, reasoning: true, temperature: true, release_date: '2026-01-01',
+          ...(m.uncertainReason ? { status: 'deprecated' } : {}),
+          modalities: { input: ['text', 'image'] }, limit: { context: 1_000_000, output: 131_072 }, cost: { input: 1, output: 3 },
+        }])) };
+      }
+    }
+    return runCatalogCheck({
+      configPath,
+      fetchImpl: (async () => ({ ok: true, status: 200, text: async () => JSON.stringify(upstream) })) as unknown as typeof fetch,
+      logger: { log: () => undefined } as unknown as Console,
+    });
+  }
+
+  it('reports a model that accepts images upstream but is marked text-only without a reason', async () => {
+    const flash = (config: Config) => config.providers.find((p) => p.id === 'zhipu')!.models.find((m) => m.id === 'glm-5.3-flash')!;
+    const silent = await check((config) => { Object.assign(flash(config), { featuresOverride: ['tool'], noVisionReason: 'known' }); });
+    expect(silent.visionMismatches).toEqual([]);
+    const loud = await check((config) => { Object.assign(flash(config), { featuresOverride: ['tool'] }); delete flash(config).noVisionReason; });
+    expect(loud.ok).toBe(false);
+    expect(loud.visionMismatches).toEqual([expect.stringContaining('zhipu/glm-5.3-flash')]);
+  });
+});

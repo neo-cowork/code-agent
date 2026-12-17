@@ -476,10 +476,10 @@ describe('ModelRouter', () => {
 
     it('should allow overriding fallback models', () => {
       router.setFallbackModel('vision', 'openai', 'gpt-4o');
-      // 用 deepseek（无 vision 模型），强制走默认 fallback 而非 same-provider
+      // 用 perplexity（无 vision 模型），强制走默认 fallback 而非 same-provider
       const originalConfig: ModelConfig = {
-        provider: 'deepseek',
-        model: 'deepseek-chat',
+        provider: 'perplexity',
+        model: 'sonar',
         maxTokens: 8192,
       };
       const fallback = router.getFallbackConfig('vision', originalConfig);

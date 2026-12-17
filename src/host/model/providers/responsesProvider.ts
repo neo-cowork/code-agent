@@ -21,6 +21,27 @@ function resolveResponsesEndpoint(baseUrl: string, atApiRoot: boolean): string {
   return `${atApiRoot ? trimmed.replace(/\/v\d+$/, '') : trimmed}/responses`;
 }
 
+/**
+ * 没有图的消息照旧压成纯文本字符串（请求体逐字节不变）；带图才换成 Responses 的 content parts。
+ * 图片格式两家官方一致：{type:'input_image', image_url:'data:…;base64,…'}
+ *   https://developers.openai.com/api/docs/guides/images-vision
+ *   https://api-docs.deepseek.com（Responses API，user/system/developer 消息与 function_call_output.output）
+ * assistant 消息带图会被 DeepSeek 400，只送文本。
+ */
+function toResponsesContent(message: ModelMessage): string | Array<Record<string, unknown>> {
+  if (typeof message.content === 'string') return message.content;
+  const hasImage = message.role !== 'assistant'
+    && message.content.some((part) => part.type === 'image' && part.source?.data);
+  if (!hasImage) return message.content.map((part) => part.type === 'text' ? part.text ?? '' : '').join('');
+  return message.content.flatMap((part): Array<Record<string, unknown>> => {
+    if (part.type === 'text' && part.text) return [{ type: 'input_text', text: part.text }];
+    if (part.type === 'image' && part.source?.data) {
+      return [{ type: 'input_image', image_url: `data:${part.source.media_type};base64,${part.source.data}` }];
+    }
+    return [];
+  });
+}
+
 function buildResponsesInput(messages: ModelMessage[], options?: { dropUnencryptedReasoning?: boolean }): unknown[] {
   type LocatedInput = {
     item: Record<string, unknown>;
@@ -105,9 +126,7 @@ function buildResponsesInput(messages: ModelMessage[], options?: { dropUnencrypt
       }
       return items;
     }
-    const content = typeof message.content === 'string'
-      ? message.content
-      : message.content.map((part) => part.type === 'text' ? part.text ?? '' : '').join('');
+    const content = toResponsesContent(message);
     if (message.role === 'tool' && message.toolCallId) {
       return [{
         item: { type: 'function_call_output', call_id: message.toolCallId, output: content },

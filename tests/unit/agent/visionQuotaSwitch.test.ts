@@ -1,0 +1,166 @@
+// 故障注入：本地 HTTP 服务按智谱真实报文返回「额度用完」，走真实的候选排序、真实的 AI SDK 通道和重试。
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly';
+import type { ModelMessage } from '../../../src/host/agent/loopTypes';
+import type { ModelConfig } from '../../../src/shared/contract/model';
+
+const state = vi.hoisted(() => ({
+  keys: {} as Record<string, string>,
+  providers: {} as Record<string, { baseUrl?: string }>,
+  routing: {} as Record<string, { provider: string; model: string }>,
+  visionProfile: undefined as { provider: string; model: string } | undefined,
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getApiKey: (provider: string) => state.keys[provider],
+    getSettings: () => ({
+      ui: { language: 'zh' },
+      models: {
+        providers: state.providers,
+        routing: state.routing,
+        taskStrategy: { profiles: { vision: state.visionProfile } },
+      },
+    }),
+  }),
+}));
+vi.mock('../../../src/host/services', () => ({
+  getSessionManager: () => ({ addMessageToSession: vi.fn().mockResolvedValue(undefined) }),
+}));
+
+import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { ModelRouter } from '../../../src/host/model/modelRouter';
+import { runWithQuotaWaitSuspendEligibility } from '../../../src/host/model/providers/quotaWaitSuspend';
+import { runVisionPreflightCandidates } from '../../../src/host/agent/runtime/contextAssembly/visionPreflight';
+import { DEFAULT_MODELS, VISION_DEFAULT_MODELS } from '../../../src/shared/constants';
+
+const QUOTA_BODY = JSON.stringify({
+  error: { code: '1308', message: '已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。' },
+});
+const BUSY_BODY = JSON.stringify({ error: { code: '1305', message: '该模型当前访问量过大，请您稍后再试' } });
+
+type Hit = { vendor: string; model: string; images: number };
+const hits: Hit[] = [];
+let zhipuReply = { status: 429, body: QUOTA_BODY };
+let xiaomiReply: { status: number; body: string } | undefined;
+let server: http.Server;
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = JSON.parse(raw) as { model: string; messages: Array<{ content: unknown }> };
+      const vendor = req.url?.includes('/zhipu/') ? 'zhipu' : 'xiaomi';
+      const images = body.messages.flatMap((m) => Array.isArray(m.content) ? m.content : [])
+        .filter((part: { type?: string }) => part.type === 'image_url').length;
+      hits.push({ vendor, model: body.model, images });
+      const reply = vendor === 'zhipu' ? zhipuReply : xiaomiReply;
+      res.writeHead(reply?.status ?? 200, { 'content-type': 'application/json' });
+      res.end(reply?.body ?? JSON.stringify({
+        id: 'x', object: 'chat.completion', created: 1, model: body.model,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '小票合计 60.50 元' } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+});
+afterAll(() => new Promise<void>((resolve) => { server.close(() => resolve()); }));
+
+beforeEach(() => {
+  hits.length = 0;
+  zhipuReply = { status: 429, body: QUOTA_BODY };
+  xiaomiReply = undefined;
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  state.keys = { zhipu: 'test-key', xiaomi: 'test-key' };
+  state.providers = { zhipu: { baseUrl: `${base}/zhipu/v4` }, xiaomi: { baseUrl: `${base}/xiaomi/v1` } };
+  state.routing = { vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision } };
+  state.visionProfile = { provider: 'xiaomi', model: DEFAULT_MODELS.vision };
+});
+
+const MAIN: ModelConfig = { provider: 'zhipu', model: 'glm-5.3', apiKey: 'test-key', adaptive: true } as ModelConfig;
+const RECEIPT: ModelMessage = {
+  role: 'user',
+  content: [
+    { type: 'text', text: '这张小票合计多少钱？' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+  ],
+};
+
+function candidates(main = MAIN): ModelConfig[] {
+  return new ModelRouter().getVisionPreflightCandidates({ ...main, baseUrl: state.providers[main.provider]?.baseUrl });
+}
+
+async function readImage() {
+  const ctx = {
+    runtime: { control: {}, messages: [], sessionId: 's', modelConfig: MAIN, persistMessage: vi.fn().mockResolvedValue(undefined) },
+    generateId: () => 'id',
+    recordContextEventsForMessage: vi.fn(),
+  } as unknown as ContextAssemblyCtx;
+  // 主循环把推理包在「允许挂起」里，这里照样包上：看图这一步不许因此停靠。
+  const result = await runWithQuotaWaitSuspendEligibility(true, () => runVisionPreflightCandidates(
+    ctx, [RECEIPT], candidates(), '这张小票合计多少钱？',
+    (_ctx, messages, tools, config, onStream, signal, options) =>
+      inferenceViaAiSdk(messages as never, tools, config, onStream, signal, options) as never,
+  ));
+  const notices = (ctx.runtime.messages as unknown as Array<{ role: string; content: string }>)
+    .filter((m) => m.role === 'system').map((m) => m.content);
+  return { result, notices };
+}
+
+describe('看图这一步智谱额度用完', () => {
+  it('只打一次智谱就换小米，图送到了，答出图里内容，并告诉用户换了谁', async () => {
+    const { result, notices } = await readImage();
+    expect(result.succeeded).toBe(true);
+    expect(JSON.stringify(result.modelMessages)).toContain('60.50');
+    // glm-4.6v-flash 是免费型号，不占套餐额度，仍会试；同一型号绝不原地重试。
+    expect(hits.filter((h) => h.vendor === 'zhipu' && h.model === VISION_DEFAULT_MODELS.zhipu)).toHaveLength(1);
+    expect(hits.some((h) => h.model === 'glm-4.6v' || h.model === 'glm-5v-turbo')).toBe(false);
+    expect(hits.at(-1)).toEqual({ vendor: 'xiaomi', model: DEFAULT_MODELS.vision, images: 1 });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/^GLM-5\.4 额度用完了（12\/17 23:10 恢复），这次改用 MiMo .*Flash 读取图片/);
+  }, 30_000);
+
+  it('全都不行时说清谁用完了、何时恢复', async () => {
+    xiaomiReply = { status: 401, body: '{"error":{"message":"invalid api key"}}' };
+    const { result, notices } = await readImage();
+    expect(result.succeeded).toBe(false);
+    expect(result.attempts[0]).toMatchObject({ provider: 'zhipu', category: 'quota', resetAt: '2026-12-17T15:10:00.000Z' });
+    expect(notices.at(-1)).toMatch(/^这张图片没读成：GLM-5\.4 额度用完了（12\/17 23:10 恢复），MiMo .*暂时用不了。$/);
+  }, 30_000);
+
+  it('临时太忙（1305）不算额度用完', async () => {
+    zhipuReply = { status: 429, body: BUSY_BODY };
+    const { result, notices } = await readImage();
+    expect(result.succeeded).toBe(true);
+    expect(result.attempts[0]?.category).toBe('rate_limit');
+    expect(notices[0]).toMatch(/^GLM-5\.4 暂时用不了，这次改用 MiMo /);
+  }, 60_000);
+});
+
+describe('看图候选顺序', () => {
+  it('同一家先用最新的看图型号，再轮到旧型号；候选不带自动降级', () => {
+    const list = candidates();
+    expect(list[0]).toMatchObject({ provider: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu, adaptive: false });
+    expect(list.findIndex((c) => c.model === 'glm-4.6v')).toBeGreaterThan(0);
+  });
+
+  it('主模型那家没有看图型号时，套餐和免费的排在按量付费前面', () => {
+    state.keys = { claude: 'k', openai: 'k', xiaomi: 'k' };
+    expect(candidates({ ...MAIN, provider: 'perplexity', model: 'sonar' } as ModelConfig).map((c) => c.provider)[0]).toBe('xiaomi');
+  });
+
+  it('用户在设置里选过的视觉模型排第一，出厂默认不算选过', () => {
+    expect(candidates()[0]?.provider).toBe('zhipu');
+    state.routing = { vision: { provider: 'zhipu', model: 'glm-4.6v' } }; // 旧版本落盘的出厂默认
+    expect(candidates()[0]?.model).toBe(VISION_DEFAULT_MODELS.zhipu);
+    state.visionProfile = { provider: 'zhipu', model: 'glm-4.6v' };
+    expect(candidates()[0]?.model).toBe('glm-4.6v');
+    state.visionProfile = { provider: 'xiaomi', model: 'mimo-v2.6-pro' };
+    expect(candidates()[0]).toMatchObject({ provider: 'xiaomi', model: 'mimo-v2.6-pro' });
+  });
+});
