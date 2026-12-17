@@ -126,6 +126,8 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+import { captureWorkspaceSnapshot } from '../../../src/host/agent/workspaceSnapshot';
+import { namedCreatedFormat, verifyRequestedWrites } from '../../../src/host/agent/runtime/deliverableProducedFiles';
 import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
@@ -587,6 +589,26 @@ describe('a thrown error text that carries the marker, on the foreground and the
 });
 
 describe('delegated empty final file receipt', () => {
+  it.each([
+    ['rewritten in a folder the listing skips', true, []],
+    ['created in a folder the run made', false, ['out/notes.csv']],
+  ] as [string, boolean, string[]][])('notes.csv %s', (_name, existing, expected) => {
+    const root = mkdtempSync(join(tmpdir(), 'delegated-unlisted-'));
+    const path = join(root, 'out', 'notes.csv');
+    if (existing) {
+      mkdirSync(dirname(path));
+      writeFileSync(path, 'old');
+    }
+    const since = Date.now() - 100;
+    const baseline = captureWorkspaceSnapshot(root);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'owner\nAlex\n');
+    const request = existing ? 'Generate a CSV report from out/notes.csv' : 'Generate a CSV report at out/notes.csv';
+    const files = verifyRequestedWrites(request, request, 'csv', root, since, [path], baseline);
+    expect(files.map((file) => file.path)).toEqual(expected.map((file) => join(root, file)));
+    expect(namedCreatedFormat(request, root, [path], baseline)).toBe(existing ? undefined : 'csv');
+  });
+
   function stageSource(name: string) {
     const path = join(host.workspace, name);
     writeFileSync(path, 'source');

@@ -26,6 +26,13 @@ export interface WorkspaceSnapshot {
   entries: Map<string, string>;
   /** 超出 maxEntries 提前停止：快照不完整，调用方应跳过 diff */
   truncated: boolean;
+  /** 没扫进去的相对路径（跳过的目录、读不了的、过深的、软链；空串 = 根目录读不了）：里面有没有某个文件不知道 */
+  unlisted: string[];
+}
+
+/** 「不在快照里」只有在扫描过的位置才等于「当时不存在」。 */
+export function isUnlistedInSnapshot(snapshot: WorkspaceSnapshot, path: string): boolean {
+  return snapshot.unlisted.some((entry) => !entry || path === entry || path.startsWith(entry + '/'));
 }
 
 export interface CaptureOptions {
@@ -41,34 +48,47 @@ export function captureWorkspaceSnapshot(
   // 弹窗。标 truncated 让调用方跳过 diff，宁可不查也不弹窗。
   const home = relative(resolve(cwd), resolve(homedir()));
   if (!home.startsWith('..') && !isAbsolute(home)) {
-    return { entries: new Map(), truncated: true };
+    return { entries: new Map(), truncated: true, unlisted: [] };
   }
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
   const entries = new Map<string, string>();
+  const unlisted: string[] = [];
   let truncated = false;
 
   const walk = (dir: string, rel: string, depth: number): void => {
-    if (truncated || depth > MAX_DEPTH) return;
+    if (truncated) return;
+    if (depth > MAX_DEPTH) {
+      unlisted.push(rel);
+      return;
+    }
     let names: string[];
     try {
       names = readdirSync(dir);
     } catch {
+      unlisted.push(rel);
       return; // fail-safe：目录不可读按空处理
     }
     for (const name of names) {
       if (truncated) return;
-      if (SKIP_DIRS.has(name)) continue;
       const abs = join(dir, name);
       const relPath = rel ? `${rel}/${name}` : name;
+      if (SKIP_DIRS.has(name)) {
+        unlisted.push(relPath);
+        continue;
+      }
       let st;
       try {
         // lstat 不跟随 symlink：目录软链会把递归带出 cwd（外部变更误记为
         // 工作区副作用，且可能扫进 TCC 保护目录），symlink 一律跳过。
         st = lstatSync(abs);
       } catch {
+        unlisted.push(relPath);
         continue;
       }
-      if (st.isSymbolicLink()) continue;
+      if (st.isSymbolicLink()) {
+        unlisted.push(relPath);
+        continue;
+      }
       if (st.isDirectory()) {
         walk(abs, relPath, depth + 1);
       } else if (st.isFile()) {
@@ -82,7 +102,7 @@ export function captureWorkspaceSnapshot(
   };
 
   walk(cwd, '', 0);
-  return { entries, truncated };
+  return { entries, truncated, unlisted };
 }
 
 /**

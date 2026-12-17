@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   captureWorkspaceSnapshot,
   diffWorkspaceSnapshots,
+  isUnlistedInSnapshot,
 } from '../../../src/host/agent/workspaceSnapshot';
 
 let dirs: string[] = [];
@@ -61,6 +62,19 @@ describe('captureWorkspaceSnapshot / diffWorkspaceSnapshots', () => {
     writeFileSync(join(ws, 'node_modules', 'y.js'), 'y');
     const after = captureWorkspaceSnapshot(ws);
     expect(diffWorkspaceSnapshots(before, after)).toEqual([]);
+  });
+
+  it('没扫进去的位置记在 unlisted：跳过的目录、过深的目录、软链', () => {
+    const ws = makeWorkspace();
+    const deep = 'a/b/c/d/e/f/g';
+    mkdirSync(join(ws, deep), { recursive: true });
+    mkdirSync(join(ws, 'out'));
+    symlinkSync(join(ws, 'a'), join(ws, 'link'));
+    const snap = captureWorkspaceSnapshot(ws);
+    expect([...snap.unlisted].sort()).toEqual([deep, 'link', 'out']);
+    expect(isUnlistedInSnapshot(snap, 'out/notes.csv')).toBe(true);
+    expect(isUnlistedInSnapshot(snap, 'outline.csv')).toBe(false);
+    expect(isUnlistedInSnapshot(snap, 'a/notes.csv')).toBe(false);
   });
 
   it('超出 maxEntries → truncated=true（调用方应跳过 diff 防误报）', () => {

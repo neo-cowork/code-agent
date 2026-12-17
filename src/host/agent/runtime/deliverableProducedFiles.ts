@@ -22,7 +22,7 @@ import {
   collectReportedFilesOnDisk,
   isCommandOutputTool,
 } from '../../tools/artifacts/commandProducedFiles';
-import type { WorkspaceSnapshot } from '../workspaceSnapshot';
+import { isUnlistedInSnapshot, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
 
@@ -216,7 +216,8 @@ export function namedCreatedFormat(text: string, root: string, paths: string[], 
     for (const path of new Set(paths.map((value) => resolve(root, value)))) {
       const name = basename(path).normalize('NFC');
       const extension = extname(name).slice(1).toLowerCase();
-      if (!extension || existed.has(baselineKey(root, workspace, path)) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      const key = baselineKey(root, workspace, path);
+      if (!extension || existed.has(key) || isUnlistedInSnapshot(baseline, key) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
       if (!text.normalize('NFC').includes(name)) continue;
       return Object.keys(FORMAT_EXTENSIONS).find((format) => new RegExp(`^(?:${FORMAT_EXTENSIONS[format]})$`).test(extension)) ?? extension;
     }
@@ -247,6 +248,8 @@ export function verifyRequestedWrites(
     const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
     for (const path of new Set(paths.map((value) => resolve(root, value)))) {
       if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      // The listing cannot say whether this file was there before the run.
+      if (isUnlistedInSnapshot(baseline, baselineKey(root, workspace, path))) continue;
       const info = statSync(path, { throwIfNoEntry: false });
       if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
       candidates.set(path, { path, sizeBytes: info.size });
