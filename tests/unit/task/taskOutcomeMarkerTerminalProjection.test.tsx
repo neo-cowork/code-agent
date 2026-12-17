@@ -508,6 +508,7 @@ describe('terminal projection of a background reply whose outcome reason repeats
   });
 
   it('zh done with the marker inside the reason: status stays completed and the persisted result keeps the clean reason', async () => {
+    host.toolMessages = [{ id: 'w', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'w', success: true, output: 'ok' }] }];
     const projection = await project(reply('done', `周报已生成，格式符合${MARKER}要求`, '周报已写到 周报.md。'), 'completed');
     const cleanReason = '周报已生成，格式符合要求';
 
