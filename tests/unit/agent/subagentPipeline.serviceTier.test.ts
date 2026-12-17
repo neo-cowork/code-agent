@@ -78,6 +78,13 @@ describe('SubagentPipeline tier-aware local cost (N-MODELCAT-SERVICE-TIER-COST-F
     expect(flexTotal).toBe(standardTotal * 0.5);
   });
 
+  it('subagentCost includes cache reads and writes', () => {
+    const ctx = pipeline.createContext(makeConfig(), '/test/project');
+    ctx.tokenUsage.push({ ...usageWithTier(), inputTokens: 0, outputTokens: 0, cacheReadTokens: 10_000_000, cacheCreationTokens: 2_000_000 });
+    // 10M × $0.1 + 2M × $2.5
+    expect(pipeline.getBudgetStatus(ctx).subagentCost).toBeCloseTo(6, 6);
+  });
+
   it('standard / absent / unknown tier usages keep the pre-change figure bit for bit', () => {
     // 改动前的算法就是 input+output 刊例和：这里按同一算式内联复算，作为逐位对照。
     const preChange = (IN_TOKENS / 1_000_000) * GPT_SOL.input + (OUT_TOKENS / 1_000_000) * GPT_SOL.output;
