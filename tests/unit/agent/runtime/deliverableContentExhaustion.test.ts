@@ -88,6 +88,7 @@ import { MessageDeltaAccumulator } from '../../../../src/host/protocol/messageDe
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { notificationService } from '../../../../src/host/services/infra/notificationService';
 import { writeModule } from '../../../../src/host/tools/modules/file/write';
+import { parseFileActionHref } from '../../../../src/renderer/components/features/chat/MessageBubble/fileActionHref';
 import { writeMarkdownResidueDocx } from './artifactRenderReview.fixtures';
 
 const CLEAN_TEXT = 'East 1250, West 750, total 2000';
@@ -620,15 +621,45 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(await h.respond(2, reply)).toBe('break');
     const result = await h.finalizeAndPersist(2);
     const message = result.finalMessage!;
-    expect.soft(message.content).toContain('[report.html](report.html)');
+    expect.soft(message.content).toContain('[report.html](!preview:report.html)');
     expect.soft(message.metadata?.replyFileArtifacts).toEqual([expect.objectContaining({ path: report })]);
     expect(message.content).toContain('[TODO]');
     expect(message.content.split(blocks)).toHaveLength(2);
     expect(message.content).not.toContain('](office-sales.pptx)');
+    expect(message.content).not.toContain('!preview:office-sales.pptx');
     expect(message.content).not.toContain('Finished');
     expect(message.content).not.toContain(h.dir);
     expect(message.contentParts).toEqual([{ type: 'text', text: message.content }]);
     expect(message.metadata?.taskOutcome?.status).toBe('partial');
+    expect(result.persistedStatus).toBe('error');
+    expect(result.notices).toEqual([]);
+  });
+
+  it('routes verified sibling links through chat preview with exact workspace paths', async () => {
+    const h = await createHarness({ prompt: 'Save office-sales.pptx and the supporting sales files' });
+    const deck = path.join(h.dir, 'office-sales.pptx');
+    await writeRealPptx(deck, '[TODO]');
+    await h.recordProducedFile(deck);
+    await fs.mkdir(path.join(h.dir, 'Q1'));
+    const dashboard = '销售 看板.html';
+    const sheet = 'Q1/Revenue + 10% (final).xlsx';
+    await fs.writeFile(path.join(h.dir, dashboard), '<h1>Sales</h1>');
+    await writeRealXlsx(path.join(h.dir, sheet), CLEAN_TEXT);
+
+    const reply = `Finished [deck](office-sales.pptx) with \`${dashboard}\` and \`${sheet}\`.`;
+    expect(await h.respond(1, reply)).toBe('continue');
+    expect(await h.respond(2, reply)).toBe('break');
+    const result = await h.finalizeAndPersist(2);
+    const message = result.finalMessage!;
+    const links = [...message.content.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
+    expect(links.map(([, label, href]) => ({ label, ...parseFileActionHref(href) }))).toEqual([
+      { label: dashboard, action: 'preview', target: dashboard },
+      { label: path.basename(sheet), action: 'preview', target: sheet },
+    ]);
+    expect(message.metadata?.replyFileArtifacts?.map(file => file.path)).toEqual([
+      path.join(h.dir, dashboard), path.join(h.dir, sheet),
+    ]);
+    expect(message.content).not.toContain(h.dir);
     expect(result.persistedStatus).toBe('error');
     expect(result.notices).toEqual([]);
   });

@@ -47,7 +47,8 @@ function siblingLinks(artifacts: readonly ToolArtifact[], root: string): string 
     if (isAbsolute(local) || local.startsWith('..' + sep) || /[\r\n]/.test(local)) continue;
     const target = local.split(sep).map(encodeURIComponent).join('/').replaceAll('(', '%28').replaceAll(')', '%29');
     const label = basename(path).replace(/[\\[\]<>*`_]/g, '\\$&');
-    links.push(`[${label}](${target})`);
+    // Chat's preview action decodes the path once and resolves it against the workspace.
+    links.push(`[${label}](!preview:${target})`);
   }
   return links.length ? `\n\n${links.join('\n\n')}` : '';
 }
