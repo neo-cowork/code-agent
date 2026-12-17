@@ -13,10 +13,10 @@ import type {
 } from '../../shared/contract';
 import type { TaskModelStrategySettings } from '../../shared/contract/settings';
 import { PROVIDER_REGISTRY } from './providerRegistry';
-import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, MODEL_API_ENDPOINTS, MODEL_PRICING_PER_1M, VISION_DEFAULT_MODELS } from '../../shared/constants';
+import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, MODEL_PRICING_PER_1M, VISION_DEFAULT_MODELS } from '../../shared/constants';
 import { isFallbackEligible, abortableSleep, isCancellationError, describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
 import { getSettingsProviderBaseUrl } from './providers/providerResolution';
-import { resolveModelInfo } from './modelInfo';
+import { builtinVendorByHost, resolveModelInfo } from './modelInfo';
 import { resolveModelMaxOutputTokens } from './modelLimits';
 import { createLogger } from '../services/infra/logger';
 import { getInferenceCache } from './inferenceCache';
@@ -84,20 +84,6 @@ const SHIPPED_VISION_DEFAULT = `xiaomi/${DEFAULT_MODELS.vision}`;
 /** routing.vision 的历史出厂默认；这个槽没有设置入口，落盘的只会是它。任务策略面板里选的 glm-4.6v 照样算数。 */
 const LEGACY_ROUTING_VISION_DEFAULT = 'zhipu/glm-4.6v';
 
-/** 自定义连接直连的是哪家内置供应商（如智谱 Coding 套餐接成自定义连接）：按接口域名认，中转站认不出就返回 undefined。 */
-function builtinVendorByHost(baseUrl: string | undefined): string | undefined {
-  if (!baseUrl) return undefined;
-  try {
-    const host = new URL(baseUrl).host;
-    if (host === new URL(MODEL_API_ENDPOINTS.zhipuOfficial).host) return 'zhipu';
-    return Object.keys(VISION_DEFAULT_MODELS).find((vendor) => {
-      const endpoint = (MODEL_API_ENDPOINTS as Record<string, string>)[vendor];
-      return endpoint !== undefined && new URL(endpoint).host === host;
-    });
-  } catch {
-    return undefined;
-  }
-}
 export { findCapableModels } from './modelCapabilities';
 export type { ModelCandidate } from './modelCapabilities';
 
@@ -288,19 +274,13 @@ export class ModelRouter {
     const candidates: ModelConfig[] = [];
 
     const customConnections = this.getCustomConnections();
-    const vendorOf = (provider: string): string =>
-      provider in customConnections
-        ? builtinVendorByHost(provider === originalConfig.provider
-          ? originalConfig.baseUrl ?? customConnections[provider]?.baseUrl
-          : customConnections[provider]?.baseUrl) ?? provider
-        : provider;
+    const vendorOf = (provider: string): string => builtinVendorByHost(customConnections[provider]?.baseUrl) ?? provider;
 
     const pushCandidate = (provider: string, modelId: string): void => {
       const key = `${provider}/${modelId}`;
       if (seen.has(key)) return;
 
-      // 自定义连接没登记这个型号时，用它直连那家的型号资料；登记过的以用户填的为准。
-      const info = this.getModelInfo(provider, modelId) ?? this.getModelInfo(vendorOf(provider), modelId);
+      const info = this.getModelInfo(provider, modelId);
       if (!info?.supportsVision) return;
       // 预处理发的是 base64 截图，排除明确不支持 base64 的视觉模型
       if (info.visionCapabilities?.supportsBase64 === false) return;

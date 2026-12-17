@@ -28,8 +28,10 @@ import {
   MODEL_MAX_TOKENS,
   VISION_DEFAULT_MODELS,
 } from '../../../../shared/constants';
-import { formatVisionPreflightFailedNotice, formatVisionPreflightNotice, type VisionFailureNoticeItem } from '../../../../shared/i18n/visionPreflight';
-import { detectUsageLimit } from '../../../../shared/utils/usageLimitDetection';
+import { formatVisionPreflightFailedNotice, formatVisionPreflightNotice } from '../../../../shared/i18n/visionPreflight';
+import { classifyAndLogVisionPreflightFailure, type VisionPreflightAttempt } from '../../../agent/runtime/contextAssembly/inferenceProviderFallback';
+import { toNoticeItems } from '../../../agent/runtime/contextAssembly/visionPreflight';
+import { resolveModelInfo } from '../../../model/modelInfo';
 import { readPreviewHealthLocale } from '../../../agent/runtime/browser/previewHealthLocale';
 import { ModelRouter } from '../../../model/modelRouter';
 import { resolveZhipuVisionFallbackBaseUrl } from '../../../model/providers/providerResolution';
@@ -59,6 +61,12 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.bmp': 'image/bmp',
 };
+
+/** 一次工具调用内共享：换候选的提示，以及哪几家额度已经用完。 */
+interface VisionCall {
+  notify: (message: string) => void;
+  quotaExhausted: Map<string, VisionPreflightAttempt>;
+}
 
 interface ImageAnalyzeParams {
   path?: string;
@@ -187,11 +195,17 @@ async function analyzeViaConfiguredVisionModels(
   prompt: string,
   outerSignal: AbortSignal,
   logger: ToolContext['logger'],
-  notify: (message: string) => void,
-  failed: VisionFailureNoticeItem[],
+  call: VisionCall,
+  failed: VisionPreflightAttempt[],
 ): Promise<string | null> {
   for (const cfg of candidates) {
     if (outerSignal.aborted) throw new Error('aborted');
+    // 同一家的套餐额度是共用的：用完了就跳过它其余的套餐型号，批量看图时后面的图也不再白试。
+    const exhausted = call.quotaExhausted.get(cfg.provider);
+    if (exhausted && resolveModelInfo(cfg.provider, cfg.model)?.costType !== 'free') {
+      if (!failed.includes(exhausted)) failed.push(exhausted);
+      continue;
+    }
     try {
       const messages: ModelMessage[] = [
         {
@@ -213,14 +227,15 @@ async function analyzeViaConfiguredVisionModels(
       if (content) {
         logger.info(`[image_analyze] 使用 ${cfg.provider}/${cfg.model} 完成图片分析`);
         if (failed.length > 0) {
-          notify(formatVisionPreflightNotice(readPreviewHealthLocale(), { failed, usedName: getModelDisplayLabel(cfg.model) }));
+          call.notify(formatVisionPreflightNotice(readPreviewHealthLocale(), { failed: toNoticeItems(failed), usedName: getModelDisplayLabel(cfg.model) }));
         }
         return content;
       }
     } catch (error: unknown) {
       if (outerSignal.aborted) throw error;
-      const usageLimit = detectUsageLimit(error);
-      failed.push({ name: getModelDisplayLabel(cfg.model), quotaExhausted: Boolean(usageLimit), resetAt: usageLimit?.resetAt });
+      const attempt = classifyAndLogVisionPreflightFailure(cfg.provider, cfg.model, error);
+      failed.push(attempt);
+      if (attempt.category === 'quota') call.quotaExhausted.set(cfg.provider, attempt);
       logger.warn(`[image_analyze] 视觉模型 ${cfg.provider}/${cfg.model} 失败，尝试下一个`, {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -237,7 +252,7 @@ async function analyzeImage(
   logger: ToolContext['logger'],
   router: ModelRouter,
   visionCandidates: ModelConfig[],
-  notify: (message: string) => void,
+  call: VisionCall,
 ): Promise<string> {
   const imageData = await fsPromises.readFile(imagePath);
   const ext = path.extname(imagePath).toLowerCase();
@@ -245,7 +260,7 @@ async function analyzeImage(
   const base64Image = bytes.toString('base64');
 
   // 1. 优先用用户已配置的识图模型（MiMo / Claude 等），无硬编码
-  const failed: VisionFailureNoticeItem[] = [];
+  const failed: VisionPreflightAttempt[] = [];
   const viaConfigured = await analyzeViaConfiguredVisionModels(
     router,
     visionCandidates,
@@ -254,7 +269,7 @@ async function analyzeImage(
     prompt,
     outerSignal,
     logger,
-    notify,
+    call,
     failed,
   );
   if (viaConfigured) return viaConfigured;
@@ -316,7 +331,7 @@ async function analyzeImage(
   }
 
   // 配了模型但都没成功：说清谁用完了额度、何时恢复，别说成「没有可用的视觉模型」。
-  if (failed.length > 0) throw new Error(formatVisionPreflightFailedNotice(readPreviewHealthLocale(), failed.slice(0, 3)));
+  if (failed.length > 0) throw new Error(formatVisionPreflightFailedNotice(readPreviewHealthLocale(), toNoticeItems(failed)));
 
   throw new Error([
     'image_analyze 现在还不能运行：没有可用的视觉模型。',
@@ -336,12 +351,12 @@ async function checkImageMatch(
   logger: ToolContext['logger'],
   router: ModelRouter,
   visionCandidates: ModelConfig[],
-  notify: (message: string) => void,
+  call: VisionCall,
 ): Promise<boolean> {
   const prompt = `判断这张图片是否符合以下条件：「${filter}」
 
 请只回答 YES 或 NO，不要其他内容。`;
-  const response = await analyzeImage(imagePath, prompt, detail, outerSignal, logger, router, visionCandidates, notify);
+  const response = await analyzeImage(imagePath, prompt, detail, outerSignal, logger, router, visionCandidates, call);
   return response.trim().toUpperCase().includes('YES');
 }
 
@@ -414,10 +429,13 @@ export async function executeImageAnalyze(
   const visionCandidates = router.getVisionPreflightCandidates(visionBaseConfig);
   // 批量看图时每张都会走一遍候选，同一句「换了谁」只说一次。
   const notified = new Set<string>();
-  const notifySwitch = (message: string): void => {
-    if (notified.has(message)) return;
-    notified.add(message);
-    ctx.emit({ type: 'tool_output', tool: 'image_analyze', message } as never);
+  const call: VisionCall = {
+    quotaExhausted: new Map(),
+    notify: (message) => {
+      if (notified.has(message)) return;
+      notified.add(message);
+      ctx.emit({ type: 'tool_output', tool: 'image_analyze', message } as never);
+    },
   };
 
   try {
@@ -455,7 +473,7 @@ export async function executeImageAnalyze(
         message: `🔍 正在分析图片: ${path.basename(absPath)}`,
       } as never);
 
-      const content = await analyzeImage(absPath, prompt, detail, ctx.abortSignal, ctx.logger, router, visionCandidates, notifySwitch);
+      const content = await analyzeImage(absPath, prompt, detail, ctx.abortSignal, ctx.logger, router, visionCandidates, call);
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
 
       onProgress?.({ stage: 'completing', percent: 100 });
@@ -515,7 +533,7 @@ export async function executeImageAnalyze(
               ctx.logger,
               router,
               visionCandidates,
-              notifySwitch,
+              call,
             );
             return { path: imgPath, success: true, matched };
           } catch (error: unknown) {

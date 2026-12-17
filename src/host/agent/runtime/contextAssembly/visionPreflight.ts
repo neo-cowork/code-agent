@@ -177,7 +177,7 @@ export async function preflightImagesForMainModel(
 }
 
 /** 每家只说一次（额度用完的优先），最多三家，免得通知变成一长串型号。 */
-function toNoticeItems(attempts: VisionPreflightAttempt[]): VisionFailureNoticeItem[] {
+export function toNoticeItems(attempts: VisionPreflightAttempt[]): VisionFailureNoticeItem[] {
   const byProvider = new Map<string, VisionPreflightAttempt>();
   for (const attempt of attempts) {
     const seen = byProvider.get(attempt.provider);
@@ -188,6 +188,23 @@ function toNoticeItems(attempts: VisionPreflightAttempt[]): VisionFailureNoticeI
     quotaExhausted: attempt.category === 'quota',
     ...(attempt.resetAt ? { resetAt: attempt.resetAt } : {}),
   }));
+}
+
+const failureNoticed = new WeakMap<ContextAssemblyCtx['runtime'], string>();
+
+/** 这张图到底没读成（整轮切换也没成）时写一条说明。工具循环里每一步都会再走到这里，同一张图一轮只写一次。 */
+export async function writeVisionPreflightFailedNotice(
+  ctx: ContextAssemblyCtx,
+  attempts: VisionPreflightAttempt[],
+  userRequestText: string,
+  sourceMessageId?: string,
+): Promise<void> {
+  const key = `${ctx.runtime.stats?.traceId}:${sourceMessageId}`;
+  if (attempts.length === 0 || failureNoticed.get(ctx.runtime) === key) return;
+  failureNoticed.set(ctx.runtime, key);
+  await writeAgentRecoveryNotice(ctx, 'vision_preflight_failed', formatVisionPreflightFailedNotice(
+    resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages), toNoticeItems(attempts),
+  ));
 }
 
 export interface VisionPreflightRunResult {
@@ -263,10 +280,5 @@ export async function runVisionPreflightCandidates(
     }
   }
   logVisionPreflightExhausted(hadCandidates, attempts);
-  if (attempts.length > 0) {
-    await writeAgentRecoveryNotice(
-      ctx, 'vision_preflight_failed', formatVisionPreflightFailedNotice(locale, toNoticeItems(attempts)),
-    );
-  }
   return { modelMessages, succeeded: false, hadCandidates, attempts };
 }

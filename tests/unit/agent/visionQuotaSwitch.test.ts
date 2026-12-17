@@ -1,6 +1,7 @@
 // 故障注入：本地 HTTP 服务按智谱真实报文返回「额度用完」，走真实的候选排序、真实的 AI SDK 通道和重试。
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import axios from 'axios';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
@@ -34,7 +35,7 @@ vi.mock('../../../src/host/services', () => ({
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { runWithQuotaWaitSuspendEligibility } from '../../../src/host/model/providers/quotaWaitSuspend';
-import { runVisionPreflightCandidates } from '../../../src/host/agent/runtime/contextAssembly/visionPreflight';
+import { runVisionPreflightCandidates, writeVisionPreflightFailedNotice } from '../../../src/host/agent/runtime/contextAssembly/visionPreflight';
 import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS } from '../../../src/shared/constants';
 
 const QUOTA_BODY = JSON.stringify({
@@ -95,19 +96,23 @@ function candidates(main = MAIN): ModelConfig[] {
   return new ModelRouter().getVisionPreflightCandidates({ ...main, baseUrl: state.providers[main.provider]?.baseUrl });
 }
 
-async function readImage() {
+async function readImage(main = MAIN) {
   const onEvent = vi.fn();
   const ctx = {
-    runtime: { onEvent, control: {}, messages: [], sessionId: 's', modelConfig: MAIN, persistMessage: vi.fn().mockResolvedValue(undefined) },
+    runtime: { onEvent, control: {}, messages: [], sessionId: 's', modelConfig: main, persistMessage: vi.fn().mockResolvedValue(undefined) },
     generateId: () => 'id',
     recordContextEventsForMessage: vi.fn(),
   } as unknown as ContextAssemblyCtx;
   // 主循环把推理包在「允许挂起」里，这里照样包上：看图这一步不许因此停靠。
   const result = await runWithQuotaWaitSuspendEligibility(true, () => runVisionPreflightCandidates(
-    ctx, [RECEIPT], candidates(), '这张小票合计多少钱？',
+    ctx, [RECEIPT], candidates(main), '这张小票合计多少钱？',
     (_ctx, messages, tools, config, onStream, signal, options) =>
       inferenceViaAiSdk(messages as never, tools, config, onStream, signal, options) as never,
   ));
+  // 主循环在整轮切换也没成之后写失败说明；工具循环里每一步都会再来一次
+  for (let step = 0; step < 3 && !result.succeeded; step += 1) {
+    await writeVisionPreflightFailedNotice(ctx, result.attempts, '这张小票合计多少钱？', 'm1');
+  }
   const notices = (ctx.runtime.messages as unknown as Array<{ role: string; content: string }>)
     .filter((m) => m.role === 'system').map((m) => m.content);
   const shown = onEvent.mock.calls.map(([event]) => event as { type: string; data: { role: string; content: string } })
@@ -134,7 +139,27 @@ describe('看图这一步智谱额度用完', () => {
     const { result, notices } = await readImage();
     expect(result.succeeded).toBe(false);
     expect(result.attempts[0]).toMatchObject({ provider: 'zhipu', category: 'quota', resetAt: '2026-12-17T15:10:00.000Z' });
+    expect(notices.filter((notice) => notice.startsWith('这张图片没读成'))).toHaveLength(1); // 一轮只说一次
     expect(notices.at(-1)).toMatch(/^这张图片没读成：GLM-5\.4 额度用完了（12\/17 23:10 恢复），MiMo .*暂时用不了。$/);
+  }, 30_000);
+
+  it('自定义连接没登记的型号也真的收到图，不会被换成占位文字', async () => {
+    const { port } = server.address() as AddressInfo;
+    // 域名必须是官方的才认得出是哪家：在网络出口把它转到本地服务，不出网
+    const rewrite = axios.interceptors.request.use((request) => {
+      request.url = request.url?.replace('https://open.bigmodel.cn/api/coding/', `http://127.0.0.1:${port}/zhipu/`);
+      if (!request.url?.startsWith('http://127.0.0.1:')) throw new Error(`unexpected outbound ${request.url}`);
+      request.httpsAgent = undefined;
+      return request;
+    });
+    try {
+      zhipuReply = { status: 200, body: undefined as never };
+      state.providers['custom-glm-coding'] = { baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', models: { 'glm-5.3': {} } };
+      state.keys = { 'custom-glm-coding': 'test-key' };
+      const { result } = await readImage({ ...MAIN, provider: 'custom-glm-coding' } as unknown as ModelConfig);
+      expect(result.succeeded).toBe(true);
+      expect(hits).toEqual([{ vendor: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu, images: 1 }]);
+    } finally { axios.interceptors.request.eject(rewrite); }
   }, 30_000);
 
   it('临时太忙（1305）不算额度用完', async () => {

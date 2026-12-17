@@ -200,7 +200,7 @@ describe('image_analyze — execute', () => {
     const quota = new Error('{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。"}}');
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: () => undefined });
     vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
-      { provider: 'zhipu', model: 'glm-5.4' }, { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+      { provider: 'zhipu', model: 'glm-5.4' }, { provider: 'zhipu', model: 'glm-4.6v' }, { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
     ] as never);
     const inference = vi.spyOn(ModelRouter.prototype, 'inference')
       .mockRejectedValueOnce(quota).mockResolvedValueOnce({ type: 'text', content: '合计 73.73' } as never);
@@ -209,6 +209,8 @@ describe('image_analyze — execute', () => {
       const result = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx({ emit } as never), allowAll);
       expect(result.ok && result.output).toContain('73.73');
       expect(emit.mock.calls.map(([event]) => (event as { message: string }).message).join()).toMatch(/GLM-5\.4 .*MiMo/);
+
+      expect(inference).toHaveBeenCalledTimes(2); // 同一家的套餐额度用完，glm-4.6v 不再白试
 
       inference.mockRejectedValue(quota);
       const failed = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
