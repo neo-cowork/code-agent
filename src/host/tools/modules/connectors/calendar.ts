@@ -16,6 +16,13 @@ import type {
 import { normalizeCalendarListWindow } from '../../calendarEventTime';
 import { getConnectorRegistry } from '../../../connectors';
 import { isCalendarFailure } from '../../../connectors/native/calendar';
+import { EnvBlockedError } from '../../../permissions/envAssist/EnvBlockedError';
+import {
+  buildCalendarFallbackParkError,
+  clearCalendarAutoRecovery,
+  getActiveCalendarAutoRecovery,
+  markCalendarAutoRecoveryFenced,
+} from '../../../runtime/calendarAutoRecovery';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { calendarSchema as schema } from './calendar.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
@@ -127,8 +134,54 @@ async function executeCalendar(
     return { ok: false, error: formatConnectorUnavailableMessage('calendar', 'read'), code: 'NOT_INITIALIZED' };
   }
 
+  const recoveryRunId = ctx.runId;
+  const autoRecovery = getActiveCalendarAutoRecovery(recoveryRunId);
   try {
-    const result = await connector.execute(action, connectorArgs);
+    let result: Awaited<ReturnType<typeof connector.execute>>;
+    if (autoRecovery && recoveryRunId) {
+      if (autoRecovery.fenced) {
+        throw buildCalendarFallbackParkError({
+          runId: recoveryRunId,
+          toolCallId: autoRecovery.currentToolCallId,
+          reason: 'timeout',
+        });
+      }
+      const readPromise = connector.execute(action, connectorArgs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          markCalendarAutoRecoveryFenced(recoveryRunId);
+          ctx.logger.warn('Calendar automatic recovery read timed out', {
+            runId: recoveryRunId,
+            sessionId: ctx.sessionId,
+            action,
+            timeoutMs: autoRecovery.timeoutMs,
+          });
+          reject(buildCalendarFallbackParkError({
+            runId: recoveryRunId,
+            toolCallId: autoRecovery.currentToolCallId,
+            reason: 'timeout',
+          }));
+        }, autoRecovery.timeoutMs);
+        timer.unref?.();
+      });
+      void readPromise.catch(() => undefined);
+      try {
+        result = await Promise.race([readPromise, timeoutPromise]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (autoRecovery.fenced) {
+        throw buildCalendarFallbackParkError({
+          runId: recoveryRunId,
+          toolCallId: autoRecovery.currentToolCallId,
+          reason: 'timeout',
+        });
+      }
+      clearCalendarAutoRecovery(recoveryRunId);
+    } else {
+      result = await connector.execute(action, connectorArgs);
+    }
     ctx.logger.debug('calendar', { action });
 
     if (action === 'get_status') {
@@ -165,12 +218,31 @@ async function executeCalendar(
       meta: buildCalendarMeta(ctx, action, output, { count: events.length, events }, copy.read.items),
     };
   } catch (error) {
+    if (error instanceof EnvBlockedError) throw error;
     // EventKit 失败带机器码（not_authorized 走授权卡 / 停车续做）；文案不含原生细节
     const calendarFailure = isCalendarFailure(error);
     ctx.logger.warn('calendar connector failed', {
       connector: 'calendar',
       code: calendarFailure ? error.code : 'connector_error',
     });
+    if (
+      autoRecovery
+      && ctx.runId
+      && (!calendarFailure || (error.code !== 'not_authorized' && error.code !== 'not_found'))
+    ) {
+      markCalendarAutoRecoveryFenced(ctx.runId);
+      ctx.logger.warn('Calendar automatic recovery read failed', {
+        runId: ctx.runId,
+        sessionId: ctx.sessionId,
+        action,
+        code: calendarFailure ? error.code : 'connector_error',
+      });
+      throw buildCalendarFallbackParkError({
+        runId: ctx.runId,
+        toolCallId: autoRecovery.currentToolCallId,
+        reason: 'failed',
+      });
+    }
     return {
       ok: false,
       error: calendarFailure

@@ -31,6 +31,7 @@ import {
   useGuardedDurableContinue,
 } from '../../../src/renderer/components/features/chat/durableResume';
 import { SendButton } from '../../../src/renderer/components/features/chat/ChatInput/SendButton';
+import { useEnvParkedStep } from '../../../src/renderer/hooks/useEnvParkedTarget';
 import { useI18n } from '../../../src/renderer/hooks/useI18n';
 
 type Resume = {
@@ -237,7 +238,13 @@ describe('durable stopped notice (user_stop)', () => {
         },
       },
     };
-    useSessionStore.setState({ messages: [obsoleteCard], loadSessions: vi.fn(async () => undefined) } as never);
+    useSessionStore.setState({
+      sessions: [{ id: 's1', durableResume: fallback }],
+      messages: [obsoleteCard],
+      loadSessions: vi.fn(async () => undefined),
+    } as never);
+    // Once Calendar access is confirmed and fallback is active, the step header must not still claim "waiting for you to allow Calendar".
+    expect(renderHook(() => useEnvParkedStep('s1')).result.current).toBeUndefined();
 
     function WiredFallback({ resume, turnActive }: { resume: Resume; turnActive: boolean }) {
       const yields = useParkedNoticeYields(resume as never);

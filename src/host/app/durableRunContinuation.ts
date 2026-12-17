@@ -1,4 +1,5 @@
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
+import { beginCalendarAutoRecovery, clearCalendarAutoRecovery } from '../runtime/calendarAutoRecovery';
 import {
   CalendarAutoRecoveryError,
   CalendarNotAuthorizedRecoveryError,
@@ -54,7 +55,7 @@ function stripCalendarFallback(envBlocked: RunEnvelope['envBlocked']): RunEnvelo
   return rest;
 }
 
-function broadcastReparkedEnvState(sessionId: string, envelope: RunEnvelope | undefined): void {
+export function broadcastReparkedEnvState(sessionId: string, envelope: RunEnvelope | undefined): void {
   if (!envelope || envelope.terminal) return;
   const projected = projectDurableRunToSessionPayload({
     ...mapDurableRunView('session_replay', envelope),
@@ -167,6 +168,15 @@ export async function continueParkedDurableRun(input: {
       input.onResumeStarted?.();
     };
 
+    const releaseCalendarAutoRecovery = calendarFallbackEligible && isCalendarEnvBlock(parked?.envBlocked)
+      ? beginCalendarAutoRecovery({
+          runId: recovered.runId,
+          sessionId,
+          toolCallId: parked.envBlocked.toolCallId,
+          timeoutMs: input.autoRecovery?.timeoutMs ?? ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS,
+        })
+      : undefined;
+
     try {
       if (parkedCause === 'env_blocked') {
         const continuationPromise = continueEnvBlockedRun({
@@ -270,6 +280,8 @@ export async function continueParkedDurableRun(input: {
       throw error;
     } finally {
       clearAttemptTimer();
+      releaseCalendarAutoRecovery?.();
+      clearCalendarAutoRecovery(recovered.runId);
     }
     return { runId: recovered.runId };
   } finally {
