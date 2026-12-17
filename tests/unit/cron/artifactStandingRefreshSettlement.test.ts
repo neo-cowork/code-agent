@@ -168,6 +168,33 @@ describe('artifactStandingRefresh 结算段（metadata 重读 + 留版降级）'
     }
   });
 
+  it('空跑：标注失败，但不留版、也不回滚用户跑中自己改的内容', async () => {
+    const state = beginArtifactRefresh(refreshJob(target));
+    await writeFile(target, '{"title":"user edit"}\n');
+    publishVersionGate.failWith = 'must not publish';
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await finishArtifactRefresh(state!, { runFailed: false, leftNoResult: true, updateJob, loadJob: () => refreshJob(target) });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(await readFile(target, 'utf-8')).toBe('{"title":"user edit"}\n');
+    const payload = markerPayload(updateJob.mock.calls[0][0].metadata);
+    expect(payload.artifactRefresh?.lastRefreshFailed?.reason).toBe('agent run ended without any reply or change');
+  });
+
+  it('空跑且文件已损坏：照旧回滚到跑前内容', async () => {
+    const state = beginArtifactRefresh(refreshJob(target));
+    await writeFile(target, 'half');
+
+    await finishArtifactRefresh(state!, { runFailed: false, leftNoResult: true, updateJob, loadJob: () => refreshJob(target) });
+
+    expect(await readFile(target, 'utf-8')).toBe('{"title":"v1"}\n');
+    expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh?.lastRefreshFailed?.reason).toContain('does not parse');
+  });
+
   it('任务跑中被删（loadJob 落空）：回退跑前快照底稿，结算本身不抛', async () => {
     const state = beginArtifactRefresh(refreshJob(target));
     await writeFile(target, 'half');

@@ -139,13 +139,15 @@ async function markRefresh(
  * 结果会不投递、失败告警会触发；也不写 lastRefreshFailed，那会谎报"产物保持上一版"）；
  * 内容没变不留版；之前有失败标注则清掉（只在确有标注时写回，避免每趟成功都重启 cron 实例）。
  * 失败（运行失败或校验不过）：restoreSnapshot 回滚到跑前字节，再标注 lastRefreshFailed。
+ * 空跑（没有回复也没做成任何改动）：只标注失败，不留版也不回滚——这趟没写成东西，
+ * 期间文件若有变化多半是用户自己改的，回滚会盖掉；文件校验不过仍走失败路径。
  * 标注写回的底稿是结算时重读的任务当前 metadata——一趟 agent 跑数分钟，用户可能中途
  * 在产物弹窗保存过新指令/节奏（updateJob 对 metadata 是顶层整体替换），拿跑前快照写回
  * 会静默回退这些在途修改；重读失败（任务已删/读取异常）才回退跑前快照。
  */
 export async function finishArtifactRefresh(
   state: ArtifactRefreshRunState,
-  outcome: { runFailed: boolean; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
+  outcome: { runFailed: boolean; leftNoResult?: boolean; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
 ): Promise<void> {
   let metadataBase = state.metadata;
   if (outcome.loadJob) {
@@ -158,6 +160,10 @@ export async function finishArtifactRefresh(
   const failure = outcome.runFailed
     ? `agent run failed: ${errorText(outcome.error)}`
     : verifyRefreshedArtifact(state.path);
+  if (!failure && outcome.leftNoResult) {
+    await markRefresh(state, { at: Date.now(), reason: 'agent run ended without any reply or change' }, outcome.updateJob, metadataBase);
+    return;
+  }
   if (!failure) {
     try {
       if (sha256OfFile(state.path) !== state.preRunSha256) {
