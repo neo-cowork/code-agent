@@ -78,7 +78,8 @@ describe('compactionService transcript window sizing', () => {
   });
 
   it.each([
-    ['zhipu', 'glm-5.3-flash', 32_000],
+    ['zhipu', 'glm-5.3-flash', 120_000],
+    ['zhipu', 'glm-4-flash', 32_000],
     ['xiaomi', 'neohorse-1.5-flash-preview', 120_000],
     ['xiaomi', 'mimo-v2.5-pro', 120_000],
     ['qwen', 'qwen-vl-max', 12_000],
@@ -170,13 +171,13 @@ describe('compactionService transcript window sizing', () => {
       expect(plan).not.toBeNull();
       expect(plan!.transcriptMaxTokens).toBe(120_000);
 
-      // Attempt 1 fell back to a smaller-window model (glm-5.3-flash, 128k -> 32,000) and returned a truncated summary.
+      // Attempt 1 fell back to a smaller-window model (glm-4-flash, 128k -> 32,000) and returned a truncated summary.
       mocks.summarizeWithMetadata
         .mockResolvedValueOnce({
           summary: 'truncated summary',
           metadata: {
             provider: 'zhipu',
-            model: 'glm-5.3-flash',
+            model: 'glm-4-flash',
             useMainModel: true,
             fallbackReason: 'compact_context_length_exceeded',
             truncated: true,
@@ -186,7 +187,7 @@ describe('compactionService transcript window sizing', () => {
           summary: VALID_SUMMARY,
           metadata: {
             provider: 'zhipu',
-            model: 'glm-5.3-flash',
+            model: 'glm-4-flash',
             useMainModel: true,
           },
         });
@@ -233,6 +234,58 @@ describe('compactionService transcript window sizing', () => {
         .filter((value): value is number => typeof value === 'number');
       expect(budgets[0]).toBe(120_000);
       expect(budgets[budgets.length - 1]).toBeLessThanOrEqual(12_000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rebuilds the transcript via buildFallbackPrompt when compactModel switches to a smaller main model on context overflow', async () => {
+    mocks.getCompactModelInfo.mockReturnValue({ provider: 'xiaomi', model: 'mimo-v2.5-pro' });
+    const spy = vi.spyOn(manifest, 'compactMessagesForSummary');
+    try {
+      const plan = createCompactionPlan({
+        sessionId: 'window-fallback-rebuild',
+        source: 'auto_threshold',
+        preserveRecentCount: 1,
+        messages: buildMessages(160, 120),
+      });
+      expect(plan).not.toBeNull();
+      expect(plan!.transcriptMaxTokens).toBe(120_000);
+
+      let initialPrompt = '';
+      let fallbackPrompt = '';
+      mocks.summarizeWithMetadata.mockImplementationOnce(async (
+        prompt: string,
+        _maxTokens: number,
+        options?: { buildFallbackPrompt?: (model: { provider: string; model: string }) => string },
+      ) => {
+        initialPrompt = prompt;
+        const rebuild = options?.buildFallbackPrompt;
+        expect(rebuild).toBeTypeOf('function');
+        fallbackPrompt = rebuild ? rebuild({ provider: 'zhipu', model: 'glm-4-flash' }) : '';
+        return {
+          summary: VALID_SUMMARY,
+          metadata: {
+            provider: 'zhipu',
+            model: 'glm-4-flash',
+            useMainModel: true,
+            fallbackReason: 'compact_context_length_exceeded',
+          },
+        };
+      });
+
+      const result = await summarizeCompactionPlan(plan!);
+      expect(result.validation.ok).toBe(true);
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ maxTotalTokens: 120_000 }),
+      );
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ maxTotalTokens: 32_000 }),
+      );
+      expect(fallbackPrompt.length).toBeGreaterThan(0);
+      expect(fallbackPrompt.length).toBeLessThan(initialPrompt.length);
     } finally {
       spy.mockRestore();
     }

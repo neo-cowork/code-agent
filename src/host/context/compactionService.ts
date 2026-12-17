@@ -326,6 +326,12 @@ function resolveSelectedSummaryModel(): { provider?: string; model: string } | n
   }
 }
 
+/**
+ * Derive the summary transcript token budget from the model's context window
+ * in `CONTEXT_WINDOWS` (`resolveContextWindow`):
+ *   budget = min(clamp(floor(window / 4), 12_000, 120_000), max(200, window - promptOverhead - MAX_TOKENS))
+ * Unknown or absent model metadata preserves the 12,000-token baseline.
+ */
 function resolveTranscriptBudgetForModel(
   modelInfo: { provider?: string; model: string } | null | undefined,
   promptOverheadTokens: number,
@@ -605,9 +611,9 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
 }> {
   let activePlan = plan;
   const useSummaryWindow = plan.useSummaryWindow !== false;
-  // A pre-compact hook, fallback or repair draft can only shrink the original allocation.
-  function shrinkTranscript(budget: number): boolean {
-    if (budget >= (activePlan.transcriptMaxTokens ?? TRANSCRIPT_MAX_TOKENS)) return false;
+  // A pre-compact hook, fallback or repair draft re-budgets against the active model's window.
+  function rebudgetTranscript(budget: number, force = false): boolean {
+    if (!force && budget >= (activePlan.transcriptMaxTokens ?? TRANSCRIPT_MAX_TOKENS)) return false;
     activePlan = {
       ...activePlan,
       contentToSummarize: buildTranscript(
@@ -619,15 +625,41 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
     return true;
   }
 
+  const selectedSummaryModel = useSummaryWindow ? resolveSelectedSummaryModel() : null;
   if (useSummaryWindow) {
-    shrinkTranscript(resolveTranscriptBudgetForModel(
-      resolveSelectedSummaryModel(), computeSummaryPromptOverheadTokens(plan),
+    rebudgetTranscript(resolveTranscriptBudgetForModel(
+      selectedSummaryModel, computeSummaryPromptOverheadTokens(plan),
     ));
   }
   let prompt = buildSummaryPrompt(activePlan);
+  let attemptPromptTokens = estimateTokens(prompt);
+  const callSummarize = (
+    promptText: string,
+    previousSummary?: string,
+    repairInstruction?: string,
+  ) => {
+    if (!useSummaryWindow || !selectedSummaryModel) {
+      return compactModel.compactModelSummarizeWithMetadata(promptText, COMPACTION_SUMMARY.MAX_TOKENS);
+    }
+    return compactModel.compactModelSummarizeWithMetadata(promptText, COMPACTION_SUMMARY.MAX_TOKENS, {
+      buildFallbackPrompt: (fallbackModel) => {
+        const fallbackOverhead = computeSummaryPromptOverheadTokens(
+          activePlan,
+          previousSummary,
+          repairInstruction,
+        );
+        const fallbackBudget = resolveTranscriptBudgetForModel(fallbackModel, fallbackOverhead);
+        rebudgetTranscript(fallbackBudget, true);
+        const rebuilt = buildSummaryPrompt(activePlan, previousSummary, repairInstruction);
+        attemptPromptTokens += estimateTokens(rebuilt);
+        return rebuilt;
+      },
+    });
+  };
+
   let summaryResult;
   try {
-    summaryResult = await compactModel.compactModelSummarizeWithMetadata(prompt, COMPACTION_SUMMARY.MAX_TOKENS);
+    summaryResult = await callSummarize(prompt);
   } catch (error) {
     if (!useSummaryWindow || !isSummaryContextLengthError(error)) {
       throw error;
@@ -638,13 +670,14 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
       resolveTranscriptBudgetForModel(activePlan.modelConfig, retryOverhead),
       resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), retryOverhead),
     );
-    if (!shrinkTranscript(tighterBudget)) throw error;
+    if (!rebudgetTranscript(tighterBudget)) throw error;
     prompt = buildSummaryPrompt(activePlan);
-    summaryResult = await compactModel.compactModelSummarizeWithMetadata(prompt, COMPACTION_SUMMARY.MAX_TOKENS);
+    attemptPromptTokens += estimateTokens(prompt);
+    summaryResult = await callSummarize(prompt);
   }
   let summary = summaryResult.summary;
   let summaryModel = summaryResult.metadata;
-  let callCostTokens = estimateTokens(prompt) + estimateTokens(summary);
+  let callCostTokens = attemptPromptTokens + estimateTokens(summary);
   let validation = validateCompactionSummary(summary, toSharedManifest(activePlan.manifest), {
     truncated: summaryResult.metadata.truncated,
     tokenCount: estimateTokens(summary),
@@ -661,16 +694,17 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
       if (currentSelected) {
         retryCandidates.push(resolveTranscriptBudgetForModel(currentSelected, repairOverhead));
       }
-      shrinkTranscript(Math.min(...retryCandidates));
+      rebudgetTranscript(Math.min(...retryCandidates));
     }
     const repairPrompt = buildSummaryPrompt(activePlan, summary, repairInstruction);
-    summaryResult = await compactModel.compactModelSummarizeWithMetadata(repairPrompt, COMPACTION_SUMMARY.MAX_TOKENS);
+    attemptPromptTokens = estimateTokens(repairPrompt);
+    summaryResult = await callSummarize(repairPrompt, summary, repairInstruction);
     summary = summaryResult.summary;
     summaryModel = metadataWithSummedUsage(
       summaryResult.metadata,
       sumSummaryUsage(summaryModel.usage, summaryResult.metadata.usage),
     );
-    callCostTokens += estimateTokens(repairPrompt) + estimateTokens(summary);
+    callCostTokens += attemptPromptTokens + estimateTokens(summary);
     validation = validateCompactionSummary(summary, toSharedManifest(activePlan.manifest), {
       truncated: summaryResult.metadata.truncated,
       tokenCount: estimateTokens(summary),
