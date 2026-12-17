@@ -615,7 +615,7 @@ export class ConversationRuntime {
           const loopState: LoopState = {
             stopReason: response.finishReason ?? (response.truncated ? 'max_tokens' : 'end_turn'),
             tokenUsage: {
-              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0),
+              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0) + (response.usage?.cacheCreationTokens ?? 0),
               output: response.usage?.outputTokens ?? 0,
             },
             maxTokens: getContextWindow(this.ctx.modelConfig.model),
@@ -913,6 +913,7 @@ export class ConversationRuntime {
         );
         if (startupStepAbandoned(this.ctx, skillContext)) return null;
         this.ctx.turn.activateSkill({
+          hostReply: skillContext.hostReply,
           skillName: skillInvocation.skill.name,
           source: skillInvocation.skill.source,
           basePath: skillInvocation.skill.basePath,
@@ -962,7 +963,6 @@ export class ConversationRuntime {
     }
 
     this.ctx.turn.setSimpleTaskMode(isSimpleTask);
-
 
     this.ctx.control.resetExternalDataCalls();
     this.ctx.stats.beginRun(this.ctx.goalRecoverySnapshot && { totalInputTokens: this.ctx.goalRecoverySnapshot.inputTokensUsed, totalOutputTokens: this.ctx.goalRecoverySnapshot.outputTokensUsed, totalTokensUsed: this.ctx.goalRecoverySnapshot.tokensUsed });

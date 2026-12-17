@@ -23,6 +23,7 @@ export interface ActiveSession {
    */
   clientRef: { current: WsSocket };
   upstream: VoiceTransportHandle;
+  responseOrigins?: import('./voiceResponseOrigins').VoiceResponseOrigins;
   /** 上游是否真实收下了通话工具；VOICE_TOOLS_DROPPED 后 fail-closed。 */
   voiceToolsAvailable: boolean;
   /** 用户轮、工具账本与语义审计状态；只活在本通电话内。 */

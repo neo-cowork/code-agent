@@ -82,6 +82,7 @@ vi.mock('../../src/host/telemetry/telemetryService', () => ({
 }));
 
 const { qwenOmniTransport } = await import('../../src/host/services/voice/qwenOmniTransport');
+const { VoiceResponseOrigins } = await import('../../src/host/services/voice/voiceResponseOrigins');
 const { createRealtimeTransport } = await import('../../src/host/services/voice/realtimeTransport');
 const openaiRealtimeTransport = createRealtimeTransport(REALTIME_VOICE_PROVIDER_PROFILES['openai-realtime']);
 
@@ -489,6 +490,34 @@ describe('VoiceTransport 契约（relay / direct 双跑）', () => {
     upstream.emit('message', JSON.stringify({ type: 'response.done' }));
     expect(handle.isResponding()).toBe(false);
 
+    await handle.close();
+  });
+
+  it('合并掉的回复请求不占归属：A 回答期间连说 B、C 只发一次，C、D 仍各归各位', async () => {
+    const handle = await connectHandle(qwenOmniTransport);
+    if (handle.kind !== 'relay') throw new Error('unreachable');
+    const upstream = upstreams[upstreams.length - 1];
+    const origins = new VoiceResponseOrigins();
+    const say = (id: string) => handle.respond(id, 'auto', (outstanding) => origins.requested(id, id, outstanding));
+    const created = (id: string) => {
+      upstream.emit('message', JSON.stringify({ type: 'response.created', response: { id } }));
+      origins.created(id);
+    };
+    const done = (id: string) => upstream.emit('message', JSON.stringify({ type: 'response.done', response: { id } }));
+
+    say('A'); created('resp-A');
+    say('B'); say('C');
+    done('resp-A'); created('resp-C');
+    expect(upstream.sent.filter((raw) => JSON.parse(raw).type === 'response.create')).toHaveLength(2);
+    done('resp-C');
+    say('D'); created('resp-D');
+    expect(['A', 'C', 'D'].map((id) => origins.forCall(`call-${id}`, `resp-${id}`).utteranceId)).toEqual(['A', 'C', 'D']);
+    done('resp-D');
+
+    // E、F 都已发出，上游只确认了 E；没等到确认的 F 不能把 G 挤错位。
+    say('E'); say('F'); created('resp-E'); done('resp-E');
+    say('G'); created('resp-G');
+    expect(['E', 'G'].map((id) => origins.forCall(`call-${id}`, `resp-${id}`).utteranceId)).toEqual(['E', 'G']);
     await handle.close();
   });
 
