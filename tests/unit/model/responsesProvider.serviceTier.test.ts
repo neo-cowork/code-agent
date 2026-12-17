@@ -166,13 +166,65 @@ describe('ResponsesProvider service_tier (N-MODELCAT-SERVICE-TIER-WIRE)', () => 
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  // Events captured from a real unattended run on 2026-12-17 (gpt-6.1-sol, HTTP 200); the echoed request is trimmed.
+  const FLEX_ERROR = { type: 'resource_unavailable', param: null, code: 'flex_unavailable', message: 'Flex processing is temporarily unavailable. Please try again later or use standard processing.', headers: { 'retry-after': '300', 'retry-after-ms': '300000' } };
+  const sse = (...events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { status: 200 });
+  const flexUnavailable = (...before: unknown[]) => sse(
+    { type: 'response.created', response: { status: 'in_progress', service_tier: 'flex', error: null, usage: null } },
+    ...before,
+    { type: 'error', error: FLEX_ERROR },
+    { type: 'response.failed', response: { status: 'failed', service_tier: 'flex', error: FLEX_ERROR, usage: null } },
+  );
+  const streamed = async (serviceTier?: string) => {
+    const chunks: unknown[] = [];
+    const result = new ResponsesProvider().inference([{ role: 'user', content: 'hi' }], [],
+      { provider: 'openai', model: 'gpt-6.1-sol', apiKey: 'k', protocol: 'responses', serviceTier } as any, (chunk) => { chunks.push(chunk); });
+    return { result, chunks };
+  };
+
+  it('retries once at the standard tier when flex has no capacity and only the stream says so', async () => {
+    electronFetch
+      .mockResolvedValueOnce(flexUnavailable())
+      .mockResolvedValueOnce(sse({ type: 'response.completed', response: {
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '要点' }] }],
+        usage: { input_tokens: 9, output_tokens: 6 }, service_tier: 'default',
+      } }));
+
+    const { result, chunks } = await streamed(UNATTENDED_SERVICE_TIER);
+    await expect(result).resolves.toMatchObject({ content: '要点', usage: { serviceTier: 'default' } });
+    expect(chunks.filter((chunk) => (chunk as { type: string }).type === 'text')).toEqual([{ type: 'text', content: '要点' }]);
+    const bodies = electronFetch.mock.calls.map((call) => JSON.parse(call[1].body));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual({ ...bodies[1], service_tier: 'flex' });
+    expect(bodies[1]).not.toHaveProperty('service_tier');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('service_tier rejected'), expect.objectContaining({ code: 'flex_unavailable' }));
+  });
+
+  it.each([
+    ['output already reached the user', UNATTENDED_SERVICE_TIER, () => flexUnavailable({ type: 'response.reasoning_summary_text.delta', delta: '先看' }), 'flex_unavailable'],
+    ['no tier was requested', undefined, () => flexUnavailable(), 'flex_unavailable'],
+    ['the failure is something else', UNATTENDED_SERVICE_TIER, () => sse({ type: 'response.failed', response: { error: { code: 'server_error', message: 'boom' } } }), 'server_error'],
+  ])('does not resend the streamed request when %s', async (_label, tier, response, code) => {
+    electronFetch.mockImplementation(async () => response());
+    await expect((await streamed(tier)).result).rejects.toThrow(`Responses API (${code})`);
+    expect(electronFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the standard-tier failure after one streamed retry', async () => {
+    electronFetch
+      .mockResolvedValueOnce(flexUnavailable())
+      .mockResolvedValueOnce({ ok: false, status: 500, text: vi.fn().mockResolvedValue('upstream exploded') });
+    await expect((await streamed(UNATTENDED_SERVICE_TIER)).result).rejects.toThrow('Responses API (500): upstream exploded');
+    expect(electronFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('拒绝信号集常量保持声明的形状（防漂移）', () => {
     expect(SERVICE_TIER_REJECTION).toEqual({
       paramStatuses: [400, 422],
       param: 'service_tier',
       codes: ['unsupported_value', 'invalid_value'],
       codeStatuses: [400, 422],
-      unavailable: { status: 429, code: 'resource_unavailable' },
+      unavailable: { status: 429, codes: ['resource_unavailable', 'flex_unavailable'] },
     });
   });
 });

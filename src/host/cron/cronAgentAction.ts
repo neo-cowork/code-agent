@@ -452,9 +452,11 @@ export async function executeCronAgentAction(
     tm.releaseSettledSession(cronSession.id);
   }
 
+  let leftNoResult = !runFailed && !finalAssistantText.trim() && await cronRunLeftNoResult(runMessages);
+
   // runFailed 已知即结算常设刷新：成功走校验+留版（有标注则清），失败回滚快照并标注。
   // loadJob 重读当前定义：标注底稿用最新 metadata，不回退跑中保存的指令/节奏修改。
-  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
+  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, leftNoResult, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
 
   let mailboxDigestResult: Awaited<ReturnType<typeof finalizeMailboxDigestRun>>['runResult'] | undefined;
   if (!runFailed && mailboxDigestRun) {
@@ -495,7 +497,7 @@ export async function executeCronAgentAction(
     }
   }
 
-  const leftNoResult = !runFailed && !finalAssistantText.trim() && await cronRunLeftNoResult(runMessages);
+  leftNoResult &&= !finalAssistantText.trim(); // 邮箱汇总由宿主补写正文的，算有结果
   if (leftNoResult) logger.warn('Cron run ended without any reply or change', { jobId: definition.id, executionId, sessionId: cronSession.id });
 
   if (action.roleId) {

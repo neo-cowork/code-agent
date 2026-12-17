@@ -34,6 +34,7 @@ vi.mock('../../../src/host/tools/modules/document/publishedVersions', async (imp
   };
 });
 
+import { listPublishedVersions } from '../../../src/host/tools/document/snapshotManager';
 import {
   beginArtifactRefresh,
   finishArtifactRefresh,
@@ -166,6 +167,37 @@ describe('artifactStandingRefresh 结算段（metadata 重读 + 留版降级）'
       errorSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it.each([
+    ['文件没变：标注失败', '{"title":"v1"}\n', '{"title":"v1"}\n', 'agent run ended without any reply or change', 0],
+    ['文件变了：不回滚、照常留版，标注写明文件变过', '{"title":"changed"}\n', '{"title":"changed"}\n', 'agent run ended without any reply, but the file changed during the run', 1],
+    ['文件已损坏：照旧回滚', 'half', '{"title":"v1"}\n', 'refreshed json does not parse', 0],
+  ])('空跑，%s', async (_label, after, expected, reason, versions) => {
+    const state = beginArtifactRefresh(refreshJob(target));
+    await writeFile(target, after);
+
+    await finishArtifactRefresh(state!, { runFailed: false, leftNoResult: true, updateJob, loadJob: () => refreshJob(target) });
+
+    expect(await readFile(target, 'utf-8')).toBe(expected);
+    expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh?.lastRefreshFailed?.reason).toContain(reason);
+    expect(listPublishedVersions(target)).toHaveLength(versions);
+  });
+
+  it.each([
+    ['又空跑、文件没变', { runFailed: false, leftNoResult: true }, false],
+    ['运行失败', { runFailed: true, error: new Error('x') }, false],
+    ['刷新成功', { runFailed: false }, true],
+  ])('「文件可能只改了一半」的提醒留到刷新成功为止：%s', async (_label, outcome, cleared) => {
+    const job = jobAfterUserEdit(target, {
+      lastRefreshFailed: { at: 1, reason: 'agent run ended without any reply, but the file changed during the run' },
+    });
+    const state = beginArtifactRefresh(job);
+
+    await finishArtifactRefresh(state!, { ...outcome, updateJob, loadJob: () => job });
+
+    if (!cleared) expect(updateJob).not.toHaveBeenCalled();
+    else expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh).not.toHaveProperty('lastRefreshFailed');
   });
 
   it('任务跑中被删（loadJob 落空）：回退跑前快照底稿，结算本身不抛', async () => {
