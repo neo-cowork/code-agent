@@ -13,6 +13,7 @@ import {
   reportDelivery,
   settleReport,
 } from '../../../../src/host/services/roleAssets/roleReportRouting';
+import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import type { FeishuChannelConfig, TelegramChannelConfig } from '../../../../src/shared/contract/channel';
 
 vi.unmock('better-sqlite3');
@@ -680,6 +681,32 @@ describe('Feishu role report delivery & card callback through ChannelManager / C
     await reportDelivery()!.flush();
     expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-429')).toEqual({ state: 'sent' });
 
+    // Rate limit HTTP 400 + Feishu code 230020 (thrown) -> pending, then succeeds on retry
+    sdkHarness.createHandler = async () => {
+      sdkHarness.createHandler = null;
+      throw { response: { status: 400, data: { code: 230020 } } };
+    };
+    reportDelivery()!.settle('Launch', 'r-230020-http', 'report', 'Retry 230020 HTTP\n<decision>report</decision>');
+    await vi.waitFor(() => {
+      expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-230020-http')).toEqual({ state: 'pending' });
+    });
+    db.prepare('UPDATE role_report_outbox SET retry_at=0 WHERE report=?').run('r-230020-http');
+    await reportDelivery()!.flush();
+    expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-230020-http')).toEqual({ state: 'sent' });
+
+    // Rate limit non-throwing response code 230020 -> pending, then succeeds on retry
+    sdkHarness.createHandler = async () => {
+      sdkHarness.createHandler = null;
+      return { code: 230020, msg: 'rate limited' };
+    };
+    reportDelivery()!.settle('Launch', 'r-230020-resp', 'report', 'Retry 230020 resp\n<decision>report</decision>');
+    await vi.waitFor(() => {
+      expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-230020-resp')).toEqual({ state: 'pending' });
+    });
+    db.prepare('UPDATE role_report_outbox SET retry_at=0 WHERE report=?').run('r-230020-resp');
+    await reportDelivery()!.flush();
+    expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-230020-resp')).toEqual({ state: 'sent' });
+
     // 4xx permanent error -> failed
     sdkHarness.createHandler = async () => {
       sdkHarness.createHandler = null;
@@ -717,6 +744,29 @@ describe('Feishu role report delivery & card callback through ChannelManager / C
     manager.emit('accounts_changed', manager.getAccounts());
     const surviving = db.prepare('SELECT target,account,chat,sender FROM role_report_dm WHERE target=?').get(tgTarget);
     expect(surviving).toEqual({ target: tgTarget, account: tgAcc.id, chat: '42', sender: null });
+  });
+
+  it('bounds a hanging Feishu send with a timeout so the shared flush queue recovers for subsequent reports', async () => {
+    await enableFeishuForRole('Launch');
+    vi.useFakeTimers();
+    try {
+      sdkHarness.createHandler = () => new Promise(() => {
+        // Never settles to simulate a hung Feishu HTTP connection
+      });
+      reportDelivery()!.settle('Launch', 'r-hung', 'report', 'Hung report\n<decision>report</decision>');
+      await vi.advanceTimersByTimeAsync(ROLE_PROACTIVITY.REPORT_SEND_TIMEOUT_MS + 50);
+
+      expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-hung')).toEqual({ state: 'ambiguous' });
+
+      // Subsequent report must still drain because flush() released its running lock
+      sdkHarness.createHandler = null;
+      reportDelivery()!.settle('Launch', 'r-after-hung', 'report', 'Follow-up report\n<decision>report</decision>');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(db.prepare('SELECT state FROM role_report_outbox WHERE report=?').get('r-after-hung')).toEqual({ state: 'sent' });
+    } finally {
+      sdkHarness.createHandler = null;
+      vi.useRealTimers();
+    }
   });
 
   it('logs structured callback outcomes with receipt and allow/deny while redacting bodies, actions, tokens and private IDs', async () => {

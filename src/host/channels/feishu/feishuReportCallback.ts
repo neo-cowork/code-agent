@@ -1,4 +1,5 @@
 import type * as lark from '@larksuiteoapi/node-sdk';
+import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { ROLE_REPORT_COPY } from '../../../shared/i18n/roleWakeNotificationCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
@@ -9,7 +10,7 @@ import type { FeishuChannel } from './feishuChannel';
 const logger = createLogger('FeishuChannel');
 const REPORT_PREFIX = 'rr:';
 const REPORT_REF_PATTERN = /^[a-f0-9-]{36}$/;
-const FEISHU_RATE_LIMIT_CODES = new Set([99991400, 99991403, 11232]);
+const FEISHU_RATE_LIMIT_CODES = new Set([99991400, 99991403, 11232, 230020]);
 
 interface FeishuCardCallbackResponse {
   toast?: {
@@ -77,7 +78,7 @@ export async function sendFeishuReportPart(
 ): Promise<FeishuReportSendResult> {
   try {
     const card = buildFeishuReportCard(text, ref);
-    const response = await client.im.message.create({
+    const requestPromise = client.im.message.create({
       params: { receive_id_type: 'chat_id' },
       data: {
         receive_id: chat,
@@ -85,6 +86,24 @@ export async function sendFeishuReportPart(
         content: JSON.stringify(card),
       },
     });
+    // Prevent late unhandled rejections if the send timeout wins the race.
+    void requestPromise.catch(() => undefined);
+
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), ROLE_PROACTIVITY.REPORT_SEND_TIMEOUT_MS);
+      timer.unref();
+    });
+    let response: Awaited<typeof requestPromise> | 'timeout';
+    try {
+      response = await Promise.race([requestPromise, timeoutPromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (response === 'timeout') {
+      logger.warn('Feishu report card send timed out');
+      return { state: 'ambiguous' };
+    }
     if (response.code === 0) {
       const messageId = response.data?.message_id;
       const responseChatId = response.data?.chat_id;
