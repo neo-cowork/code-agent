@@ -125,6 +125,7 @@ describe('ppt_generate VLM callback endpoint', () => {
     );
 
     const captured: CapturedRequest[] = [];
+    const bodies: string[] = [];
     const fakeTransport = (transport: 'http' | 'https') => (
       options: { hostname: string; port: string | number; path: string; headers: Record<string, string> },
       cb: (res: unknown) => void,
@@ -146,9 +147,7 @@ describe('ppt_generate VLM callback endpoint', () => {
       };
       return {
         on: vi.fn().mockReturnThis(),
-        write: vi.fn((body: unknown) => {
-          expect(JSON.parse(String(body))).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
-        }),
+        write: vi.fn((body: unknown) => { bodies.push(String(body)); }),
         destroy: vi.fn(),
         end: vi.fn(() => {
           cb(res);
@@ -173,6 +172,8 @@ describe('ppt_generate VLM callback endpoint', () => {
 
     expect(result.ok).toBe(true);
     expect(captured).toHaveLength(1);
+    // 断言放在这里：工具会吞掉回调里抛出的错误。
+    expect(JSON.parse(bodies[0])).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
     console.log(
       `[pptGenerate] captured request transport=${captured[0].transport} host=${captured[0].hostname} port=${captured[0].port} path=${captured[0].path} authorization=${captured[0].authorization}`,
     );
