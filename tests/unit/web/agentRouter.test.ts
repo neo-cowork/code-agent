@@ -2483,6 +2483,10 @@ describe('createAgentRouter', () => {
         expect(lastUser).toContain('<morning_brief_save_draft>');
         expect(lastUser).toContain('<role_mail_permission>');
         expect(lastUser).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+        // Zero drafts must not trigger the generic draft-count reply before the permission denial.
+        expect(lastUser).not.toContain('直接说明一共有几封草稿');
+        expect(lastUser).toContain('even when the brief has zero drafts');
+        expect(lastUser).toContain('Reply verbatim with only this sentence:\n这位角色没有开邮件权限，草稿没有存进邮箱。');
         expect(lastUser).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
         expect(lastUser).toContain('Never say the mailbox is not connected');
       });
@@ -2508,6 +2512,7 @@ describe('createAgentRouter', () => {
 
         const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
         expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('直接说明一共有几封草稿');
         expect(lastUser).not.toContain('<role_mail_permission>');
       });
 

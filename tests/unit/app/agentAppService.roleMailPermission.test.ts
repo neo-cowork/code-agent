@@ -120,6 +120,10 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
     expect(joined).toContain('<morning_brief_save_draft>');
     expect(joined).toContain('<role_mail_permission>');
     expect(joined).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+    // Zero drafts must not trigger the generic draft-count reply before the permission denial.
+    expect(joined).not.toContain('直接说明一共有几封草稿');
+    expect(joined).toContain('even when the brief has zero drafts');
+    expect(joined).toContain('Reply verbatim with only this sentence:\n这位角色没有开邮件权限，草稿没有存进邮箱。');
     expect(joined).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
     expect(joined).toContain('Never say the mailbox is not connected');
   });
@@ -140,6 +144,7 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
     const joined = (runOptions?.turnSystemContext ?? []).join('\n');
     expect(joined).toContain('<role_mail_permission>');
     expect(joined).toContain('This role has no mail permission, the draft was not saved to the mailbox');
+    expect(joined).toContain('Reply verbatim with only this sentence:\nThis role has no mail permission, the draft was not saved to the mailbox.');
   });
 
   it('connector off + role with mail does not inject <role_mail_permission>', async () => {
