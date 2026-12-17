@@ -85,6 +85,28 @@ describe('task header takes the terminal of the background work this turn handed
     expect(ended.model).toMatchObject({ terminal: 'completed', tone: 'done', live: false });
   });
 
+  it('keeps a delegated approval waiting even when the parent turn has ended', () => {
+    const run = buildRunUiState({
+      projection: { sessionId: 's', activeTurnIndex: -1, turns: [latest] },
+      sessionId: 's', pendingApprovalId: 'approval',
+      backgroundTasks: [{ toolCallId: 'call_1', status: 'running' }],
+    });
+    expect(run).toMatchObject({ delegatedPending: true, status: 'waiting_approval' });
+    for (const runtimeSettledIdle of [false, true]) {
+      expect(buildOverviewRunHeaderModel({ run, now: 100, backgroundChildren: 0, runtimeSettledIdle }))
+        .toMatchObject({ status: 'waiting_approval', tone: 'waiting', live: true, terminal: null });
+    }
+  });
+
+  it('preserves active tool progress until idle, then hides the stale parent phase', () => {
+    const { run } = state([latest], [{ toolCallId: 'call_1', status: 'running' }]);
+    const active = { ...run, status: 'using_tools' as const, phase: 'Writing' };
+    expect(buildOverviewRunHeaderModel({ run: active, now: 100 }))
+      .toMatchObject({ status: 'using_tools', tone: 'live', phase: 'Writing' });
+    expect(buildOverviewRunHeaderModel({ run: active, now: 100, runtimeSettledIdle: true }))
+      .toMatchObject({ status: 'running', tone: 'live', phase: null, terminal: null });
+  });
+
   it('a running task handed off by an earlier turn does not hold the current turn open', () => {
     const earlier = turn('turn-1', [user('u-1', 1), delegate('call_0', 2)], 1);
     const write: TraceNode = { id: 'node-write', type: 'tool_call', content: '', timestamp: 12, toolCall: { id: 'call_w', name: 'Write', args: { file_path: 'notes.md' }, success: true, result: 'ok' } };
