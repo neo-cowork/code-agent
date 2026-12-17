@@ -695,7 +695,9 @@ export class MCPClient extends EventEmitter {
     return this.ensureSharedConnection(serverName, signal);
   }
 
-  prepareConnection(config: MCPServerConfig, owner: string, signal: AbortSignal) {
+  prepareCuaDriver(owner: string, signal: AbortSignal) {
+    const config = this.serverConfigs.get(CUA_DRIVER_SERVER_NAME);
+    if (!config?.enabled || config.scope !== 'builtin' || !isStdioConfig(config) || config.lazyLoad === false) return;
     const release = this.idleReaper.holdPreparation(config.name, owner);
     return { release, connected: this.ensureSharedConnection(config.name, signal, config) };
   }
@@ -703,14 +705,12 @@ export class MCPClient extends EventEmitter {
   private async ensureSharedConnection(serverName: string, signal?: AbortSignal, prepare?: MCPServerConfig): Promise<boolean> {
     const pendingTeardown = this.teardownGate.inflight(serverName);
     if (pendingTeardown) { await pendingTeardown; return this.ensureSharedConnection(serverName, signal, prepare); }
-    if (!prepare && !signal?.aborted) this.idleReaper.claimConnection(serverName);
+    if (serverName === CUA_DRIVER_SERVER_NAME && !prepare && !signal?.aborted) this.idleReaper.claimConnection(serverName);
     if (this.clients.has(serverName) || this.inProcessServers.has(serverName)) {
       return true;
     }
 
-    if (signal?.aborted) {
-      return false;
-    }
+    if (signal?.aborted) return false;
 
     const config = this.serverConfigs.get(serverName);
     if (!config) {

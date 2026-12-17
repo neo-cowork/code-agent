@@ -1,7 +1,7 @@
 import { MCP_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { CUA_TOOL_PREFIX } from '../../agent/runtime/doomLoopGuard';
 import { getMCPClient } from '../../mcp/mcpClient';
-import { CUA_DRIVER_SERVER_NAME as driver, isStdioConfig } from '../../mcp/types';
+import { CUA_DRIVER_SERVER_NAME as driver } from '../../mcp/types';
 import { isComputerUseCapabilityInstalledSync } from '../../plugins/builtin/computerUse/installState';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import { createLogger } from '../infra/logger';
@@ -14,12 +14,11 @@ export function scheduleVoiceDriverPreparation(voiceSessionId: string): () => vo
   const prepare = async () => {
     if (lifetime.signal.aborted || !isVoiceEarlyFirstStepEnabled() || !isComputerUseCapabilityInstalledSync()) return;
     const client = getMCPClient();
-    const config = client.getServerState(driver)?.config;
-    if (!config?.enabled || config.scope !== 'builtin' || !isStdioConfig(config) || config.lazyLoad === false) return;
 
     // Only bound this waiter. A desktop request may share the underlying handshake.
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(MCP_TIMEOUTS.FOREGROUND_PRECONNECT)]);
-    const attempt = client.prepareConnection(config, voiceSessionId, signal);
+    const attempt = client.prepareCuaDriver(voiceSessionId, signal);
+    if (!attempt) return;
     lifetime.signal.addEventListener('abort', attempt.release, { once: true });
     const connected = await attempt.connected;
     if (lifetime.signal.aborted) return;
