@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { CRON_LOGIN_WALL_PAUSED_CODE, withCronLoginWallPauseMetadata } from '../../../src/shared/utils/cronLoginWallPause';
-import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
+import { toast } from '../../../src/renderer/hooks/useToast';
 
 const clientMocks = vi.hoisted(() => ({
   listJobs: vi.fn<() => Promise<CronJobDefinition[]>>().mockResolvedValue([]),
@@ -22,6 +23,16 @@ const clientMocks = vi.hoisted(() => ({
 vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: clientMocks,
   default: clientMocks,
+}));
+
+vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
+  sessionAutomationClient: {
+    countPendingReview: vi.fn().mockResolvedValue(0),
+    listAwaitingApprovalRuns: vi.fn().mockResolvedValue([]),
+    listPendingReview: vi.fn().mockResolvedValue([]),
+    listParkedApprovals: vi.fn().mockResolvedValue([]),
+    listOutboundDrafts: vi.fn().mockResolvedValue([]),
+  },
 }));
 
 import { ipcService } from '../../../src/renderer/services/ipcService';
@@ -202,5 +213,57 @@ describe('CronJobList + CronJobDetail login-wall pause presentation & actions', 
     expect(en.title).toBe(`Paused: Sign in to ${SITE_ORIGIN}`);
     expect(en.body).toContain(SITE_ORIGIN);
     expect(en.body).toContain('Resume');
+  });
+
+  it('surfaces a user error toast when resuming from the list row rejects', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+    try {
+      const pausedJob = makePausedJob();
+      clientMocks.resumeJob.mockRejectedValueOnce(new Error('Resume RPC failed'));
+      useCronStore.setState({ jobs: [pausedJob], allJobs: [pausedJob], selectedJobId: pausedJob.id });
+
+      render(<CronJobList />);
+      fireEvent.click(screen.getByTestId('cron-job-row-login-wall-resume'));
+
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith('Resume RPC failed'));
+    } finally {
+      toastError.mockRestore();
+    }
+  });
+
+  it('live-refreshes open CronCenterPanel when CRON_EXECUTION_SETTLED broadcasts a pause transition', async () => {
+    const initialJob: CronJobDefinition = {
+      ...makePausedJob(),
+      metadata: undefined,
+      nextRunAt: Date.now() + 60_000,
+    };
+    const pausedJob = makePausedJob();
+    let settledListener: ((payload: { sessionId: string; executionId: string; status: string }) => void) | undefined;
+    const onSpy = vi.spyOn(ipcService, 'on').mockImplementation((channel, cb) => {
+      if (channel === IPC_CHANNELS.CRON_EXECUTION_SETTLED) {
+        settledListener = cb as typeof settledListener;
+      }
+      return () => undefined;
+    });
+    clientMocks.listJobs.mockResolvedValue([initialJob]);
+
+    try {
+      const { CronCenterPanel } = await import('../../../src/renderer/components/features/cron/CronCenterPanel');
+      render(<CronCenterPanel onClose={vi.fn()} />);
+
+      await waitFor(() => expect(screen.getAllByText('启用').length).toBeGreaterThan(0));
+      expect(screen.queryByTestId('cron-job-login-wall-paused')).toBeNull();
+      expect(settledListener).toBeDefined();
+
+      // Host settles round 3 and broadcasts pause transition while panel stays open.
+      clientMocks.listJobs.mockResolvedValue([pausedJob]);
+      settledListener!({ sessionId: 's3', executionId: 'exec-3', status: 'paused' });
+
+      await waitFor(() => expect(screen.getByTestId('cron-job-login-wall-paused').textContent)
+        .toBe(`已暂停：需要登录 ${SITE_ORIGIN}`));
+      expect(screen.getByTestId('cron-job-row-login-wall-resume')).toBeTruthy();
+    } finally {
+      onSpy.mockRestore();
+    }
   });
 });

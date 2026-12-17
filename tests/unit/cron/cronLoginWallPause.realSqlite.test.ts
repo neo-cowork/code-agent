@@ -11,6 +11,8 @@ vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { broadcastToRenderer } from '../../../src/host/platform';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { getPermissionModeManager } from '../../../src/host/permissions/modes';
 import { takeUnattendedApprovalTimeout } from '../../../src/host/agent/unattendedApprovalTerminal';
 import { enforceBrowserLoginWallStop } from '../../../src/host/tools/vision/browserLoginWallGate';
@@ -201,6 +203,7 @@ beforeEach(() => {
   sessionSeq = 0;
   state.language = 'zh';
   vi.mocked(notificationService.notifyTaskComplete).mockClear();
+  vi.mocked(broadcastToRenderer).mockClear();
   dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'cron-loginwall-pause-')));
   dbPath = path.join(dir, 'cron.db');
   state.db = new Database(dbPath);
@@ -258,6 +261,10 @@ describe('N-CRON-LOGINWALL-PAUSE（real SQLite + real CronService + real browser
       jobId: job.id,
       succeeded: false,
     }));
+    expect(vi.mocked(broadcastToRenderer)).toHaveBeenCalledWith(
+      IPC_CHANNELS.CRON_EXECUTION_SETTLED,
+      expect.objectContaining({ status: 'paused', executionId: expect.any(String) }),
+    );
 
     // Further scheduled tick while paused is gated before execution/session creation.
     const countBeforeTick = calls();

@@ -6,6 +6,7 @@
 
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
+import { IPC_CHANNELS } from '../../shared/ipc';
 import { cronLoginWallPauseNoticeCopy } from '../../shared/i18n/cronLoginWallPauseNotice';
 import { buildScheduledSessionTitle } from '../../shared/i18n/cronNotificationTitle';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
@@ -18,6 +19,7 @@ import {
   withCronLoginWallPauseMetadata,
 } from '../../shared/utils/cronLoginWallPause';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { broadcastToRenderer } from '../platform';
 import { notificationService } from '../services/infra/notificationService';
 import { countTrailingCronLoginWallStops } from './cronFailureStreak';
 import { loadCronExecutionsByJob } from './cronPersistence';
@@ -110,6 +112,15 @@ export async function settleCronLoginWallPause(
     await hooks.persistJob(paused);
     hooks.syncAutomation(paused);
     hooks.notifyJobsChanged();
+    try {
+      broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, {
+        sessionId: execution.sessionId ?? '',
+        executionId: execution.id,
+        status: 'paused',
+      });
+    } catch (error) {
+      console.warn('[CronService] Failed to notify renderer of login-wall pause:', error);
+    }
     notifyCronJobLoginWallPaused(paused, execution, loginWall.siteOrigin);
     return true;
   } catch (error) {

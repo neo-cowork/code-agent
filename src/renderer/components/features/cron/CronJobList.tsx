@@ -15,6 +15,7 @@ import {
   type CronLocationFilter,
 } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { toast } from '../../../hooks/useToast';
 import { getCronTriggerKind } from '../../../utils/cronHumanize';
 import {
   formatScheduleSummary,
@@ -76,6 +77,9 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
     setIsResuming(true);
     try {
       await resumeJob(job.id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      toast.error(message || cc.simpleCreateFailed);
     } finally {
       setIsResuming(false);
     }
