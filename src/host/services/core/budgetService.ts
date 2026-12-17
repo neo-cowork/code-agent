@@ -10,7 +10,6 @@ import {
   DEFAULT_CACHE_READ_PRICE_RATIO,
   DEFAULT_CACHE_WRITE_PRICE_RATIO,
   computeUsageCostUsd,
-  SERVICE_TIER_COST_MULTIPLIER,
   type ModelPricingEntry,
 } from '../../../shared/constants';
 import { getDatabase } from './databaseService';
@@ -668,15 +667,15 @@ export class BudgetService {
   /**
    * Estimate cost for a planned operation
    */
-  estimateCost(inputTokens: number, outputTokens: number, model: string, provider: string, serviceTier?: string): number {
-    const pricing = this.getModelPricing(model, provider);
-    const inputCost = (inputTokens / 1_000_000) * pricing.input;
-    const outputCost = (outputTokens / 1_000_000) * pricing.output;
-    const total = inputCost + outputCost;
-    // 档位折价与 calculateCost/computeUsageCostUsd 同源：表外/缺席 = 1x，原浮点结果
-    // 逐位不变（不重排运算）；倍率只折 input/output。
-    const multiplier = SERVICE_TIER_COST_MULTIPLIER[serviceTier ?? ''] ?? 1;
-    return multiplier === 1 ? total : total * multiplier;
+  estimateCost(
+    inputTokens: number, outputTokens: number, model: string, provider: string, serviceTier?: string,
+    cache?: Pick<TokenUsage, 'cacheReadTokens' | 'cacheCreationTokens'>,
+  ): number {
+    // 估算口径不含 longContext 加价，其余与 calculateCost 同源。
+    return computeUsageCostUsd(
+      { ...this.getModelPricing(model, provider), longContext: undefined },
+      { inputTokens, outputTokens, serviceTier, ...cache },
+    );
   }
 
   /**

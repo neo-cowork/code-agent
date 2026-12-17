@@ -376,6 +376,17 @@ describe('contextAssembly inference artifact retry', () => {
     });
   });
 
+  it('records provider usage when the whole prompt was written to the cache', async () => {
+    const ctx = buildCtx();
+    ctx.runtime.modelRouter.inference = vi.fn().mockResolvedValue({
+      type: 'text', content: 'ok', finishReason: 'stop',
+      usage: { inputTokens: 0, outputTokens: 12, cacheCreationTokens: 12_000 },
+    });
+    await inference(ctx);
+    expect(ctx.recordTokenUsage).toHaveBeenCalledTimes(1);
+    expect(ctx.recordTokenUsage).toHaveBeenCalledWith(0, 12, expect.objectContaining({ cacheCreationTokens: 12_000 }), 'provider');
+  });
+
   it('aligns the final message model decision with the selected provider fallback', async () => {
     const ctx = buildCtx({
       modelConfig: {
