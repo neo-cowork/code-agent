@@ -1,6 +1,12 @@
 // 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
 // 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
+import { basename, resolve } from 'node:path';
+import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
+import type { WorkspaceSnapshot } from '../agent/workspaceSnapshot';
+import { delegatedOriginalUserRequest, delegatedPlanText } from '../services/commandCenter/delegationGuidance';
+import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
@@ -60,16 +66,38 @@ export function resolveBackgroundRunCompletion(
   inheritedMessageIds: Set<string>,
   workingDirectory: string | undefined,
   sessionId?: string,
+  runBaseline?: WorkspaceSnapshot,
 ): BackgroundRunCompletion {
   const view = messagesForBackgroundRun(orchestrator, inheritedMessageIds);
-  return completionFromTerminal(resolveBackgroundRunTerminal({
+  const { messages, artifacts } = view;
+  const terminal = resolveBackgroundRunTerminal({
     messages: view.messages,
     finalText: view.finalText,
     artifactCount: view.artifacts.length,
     workingDirectory,
     sessionId,
     locale: resolveSessionTaskResultLocale(),
-  }), view.artifacts);
+  });
+  const prompt = messages.findLast((message) => message.role === 'user')?.content;
+  const plan = prompt && delegatedPlanText(prompt);
+  const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
+    && workingDirectory && prompt && plan
+    ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
+      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline,
+    }).requestedWrite
+    : undefined;
+  if (!requestedWrite || !workingDirectory) return completionFromTerminal(terminal, artifacts);
+  const outputs = requestedWrite.files.map(({ path, sizeBytes }) => {
+    const original = artifacts.find((item) => item.path && resolve(workingDirectory, item.path) === path);
+    return {
+      kind: inferArtifactKind(path), role: 'deliverable', mimeType: inferMimeType(path),
+      ...original, path, label: basename(path), sizeBytes,
+    };
+  });
+  return {
+    type: terminal.type,
+    data: { ...terminal.data, requestedWrite, ...(outputs.length ? { artifacts: outputs } : {}) },
+  };
 }
 
 /** 抛错回合只在仍有浏览器接管时改写终态，载荷与成功路径同一形状。 */

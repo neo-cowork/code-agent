@@ -82,6 +82,8 @@ describe('N-TRIGGER-CONNECTOR-MAIL run 记录的触发源标签', () => {
     ['en', 'connector', 'Mail', 'Trigger source'],
     ['zh', 'channel', '通道', '触发源'],
     ['en', 'channel', 'Channel', 'Trigger source'],
+    ['zh', 'webhook', 'Webhook', '触发源'],
+    ['en', 'webhook', 'Webhook', 'Trigger source'],
   ] as const)('%s 的 %s 事件 run 显示触发源 %s', (language, source, label, labelText) => {
     useAppStore.setState({ language });
     render(
