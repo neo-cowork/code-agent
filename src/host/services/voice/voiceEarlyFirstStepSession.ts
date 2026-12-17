@@ -8,7 +8,6 @@ import {
   judgeVoiceEarlyFirstStepWithJev,
   voiceEarlyFirstStepJudgeReady,
 } from './voiceEarlyFirstStepJev';
-import { explicitVoiceWebOpen } from './voiceWebDestination';
 import { canonicalEarlyActionKey } from './voiceEarlyFirstStepPolicy';
 
 const logger = createLogger('VoiceSession');
@@ -275,7 +274,6 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
         ...((candidate.itemId ?? snapshotItemId) ? { turnId: candidate.itemId ?? snapshotItemId } : {}),
         action: verdict.action,
         transcript: latestText,
-        judgedWebUrl: explicitVoiceWebOpen(trimmed),
         speakerMismatch: false,
       });
     } finally {

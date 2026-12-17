@@ -1,7 +1,7 @@
 import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
 import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy } from './voiceWebDestination';
+import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy, voiceDomains } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
 import { getPermissionModeManager } from '../../permissions/modes';
@@ -188,7 +188,6 @@ export async function dispatchEarlyFirstStepIntent(
     turnId?: string;
     action: EarlyFirstStepAction;
     transcript: string;
-    judgedWebUrl?: string;
     speakerMismatch?: boolean;
   },
   deps: EarlyDispatchDeps,
@@ -290,10 +289,7 @@ export async function dispatchEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_CANCELLED';
   }
 
-  // A cumulative continuation can be incomplete even when the judged command was explicit.
-  const destination = intent.judgedWebUrl ?? explicitVoiceWebOpen(intent.transcript);
-  const keepManagedPage = record.action.kind === 'navigate' && destination !== undefined
-    && canonicalEarlyActionKey({ kind: 'navigate', url: destination }) === record.actionKey;
+  const keepManagedPage = record.action.kind === 'navigate';
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
@@ -507,7 +503,15 @@ function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boo
   if (!rest) return true;
   const targets = record.action.kind === 'open_application'
     ? [record.action.targetApp, record.label]
-    : [record.action.url, record.label];
+    : [
+        record.action.url,
+        record.action.url.replace(/\/$/, ''),
+        record.action.url.replace(/^https?:\/\//i, '').replace(/\/$/, ''),
+        record.label,
+        ...[...voiceDomains(prompt)]
+          .filter((domain) => canonicalEarlyActionKey({ kind: 'navigate', url: domain.url }) === record.actionKey)
+          .map((domain) => domain.raw),
+      ].sort((a, b) => b.length - a.length);
   for (const target of targets) {
     if (!target) continue;
     const escaped = escapeRegExp(target);
@@ -516,7 +520,7 @@ function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boo
   // Remove leading open verb + polite filler; only treat as pure-open if nothing substantive remains.
   rest = rest
     .replace(/^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|go\s+to|navigate\s+to|bring\s+up|switch\s+to)\s+(?:the\s+)?/i, '')
-    .replace(/^\s*(?:\u8bf7|\u9ebb\u70e6|\u5e2e\u6211|\u7ed9\u6211)*\s*(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u8fdb\u5165|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?/g, '')
+    .replace(/^\s*(?:\u8bf7|\u9ebb\u70e6\u4f60?|\u5e2e\u6211|\u7ed9\u6211)*\s*(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u8fdb\u5165|\u5207\u5230|\u5207\u6362\u5230|\u53bb|\u524d\u5f80|\u8bbf\u95ee)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?/g, '')
     .replace(/[\s,.;:!?'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/g, ' ')
     .trim();
   if (!rest) return true;
@@ -616,13 +620,6 @@ export function reconcileFinalDelegateWithEarlyStep(
   }
 
   const pureSameOpen = isPureSameOpenPrompt(record, input.prompt);
-  if (record.status === 'completed' && record.action.kind === 'navigate' && !hasLiveResult(state.neoSessionId, record)) {
-    if (pureSameOpen) return { decision: 'deduplicated_unverified', speech: VOICE_WEB_OPEN[getHostUiLocale()].unverified };
-    return {
-      decision: 'allow_with_context',
-      systemNote: `Navigation to ${record.label} finished but page availability is unverified. Do not repeat navigation or assume the page is open. Continue only with the remaining request.`,
-    };
-  }
   if (pureSameOpen) {
     if (record.status === 'awaiting_approval') {
       return {
@@ -631,6 +628,9 @@ export function reconcileFinalDelegateWithEarlyStep(
       };
     }
     if (record.status === 'completed') {
+      if (record.action.kind === 'navigate' && !hasLiveResult(state.neoSessionId, record)) {
+        return { decision: 'deduplicated_unverified', speech: VOICE_WEB_OPEN[getHostUiLocale()].unverified };
+      }
       return {
         decision: 'deduplicated_completed',
         speech: `${record.label} is already open.`,
@@ -647,6 +647,10 @@ export function reconcileFinalDelegateWithEarlyStep(
       decision: 'allow_with_context',
       systemNote: `Early open for ${record.label} is still waiting for user approval and has NOT completed yet. Do not treat it as already open; continue with the user's remaining request once approved.`,
     };
+  }
+  // Early managed navigations run in an isolated surface that follow-up agent runs do not inherit.
+  if (record.action.kind === 'navigate') {
+    return { decision: 'proceed' };
   }
   if (record.status === 'completed') {
     return {

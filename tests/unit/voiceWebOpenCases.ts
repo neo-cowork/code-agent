@@ -15,7 +15,13 @@ interface Harness {
   upstreamInjectItem: Mock;
 }
 
-export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onEvent: (event: VoiceEvent) => void }>) {
+export function registerVoiceWebOpenCases(
+  h: Harness,
+  start: () => Promise<{
+    onEvent: (event: VoiceEvent) => void;
+    onToolCall: (call: { callId: string; responseId?: string; name: string; arguments: string; origin?: 'function_call' | 'host_routed' }) => Promise<string>;
+  }>,
+) {
   // Managed navigation normally needs no card. Force the stricter classifier outcome
   // to exercise the real executor's ask, cancellation and late-answer handling.
   async function requireCard() {
@@ -28,7 +34,7 @@ export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onE
   }
   const open = '请打开 example点com';
   async function call(candidateId: string) {
-    const { onEvent } = await start();
+    const { onEvent, onToolCall } = await start();
     onEvent({ type: 'speech.started', candidateId });
     const transcript = (text: string, done: boolean) =>
       onEvent({ type: 'user.transcript', text, done, candidateId, itemId: candidateId });
@@ -41,6 +47,17 @@ export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onE
         onEvent({ type: 'speech.stopped', candidateId, durationMs: 600 });
         transcript(text, true);
         await vi.advanceTimersByTimeAsync(200);
+      },
+      delegate: async (prompt: string) => {
+        const responseId = `resp-${candidateId}`;
+        onEvent({ type: 'response.created', responseId });
+        return onToolCall({
+          callId: `call-${candidateId}`,
+          responseId,
+          name: 'delegate_task',
+          origin: 'function_call',
+          arguments: JSON.stringify({ title: prompt, short_name: 'web', prompt, lane_key: candidateId, submission_key: `sub-${candidateId}` }),
+        });
       },
       onEvent,
     };
@@ -58,14 +75,14 @@ export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onE
     expect(h.startBackgroundTask).toHaveBeenCalledBefore(h.upstreamRespond);
   });
 
-  async function managedSurface(mode = 'live') {
+  async function managedSurface(mode = 'live', url = 'https://example.com/') {
     const runtime = await import('../../src/host/services/surfaceExecution/SurfaceExecutionRuntime');
     const adapters = await import('../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter');
     const { getKeptBrowserRegistry } = await import('../../src/host/services/surfaceExecution/keptBrowserRegistry');
     await import('../../src/host/tools/vision/browserKeepResultPage');
     const registry = getKeptBrowserRegistry();
     const adapter = adapters.getManagedBrowserProviderAdapter();
-    const tab = { id: 'one', url: 'https://example.com/', title: 'Example' };
+    const tab = { id: 'one', url, title: 'Example' };
     let marked: ReturnType<typeof registry.getAlive> = null;
     let live: ReturnType<typeof registry.getAlive> = null;
     const endRun = vi.fn(async () => { live = marked; });
@@ -180,5 +197,40 @@ export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onE
     await turn.final(open);
     expect(h.toolCalls).toEqual([]);
     expect(h.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['麻烦你打开 example点com', 'https://example.com/', '麻烦你打开 https://example.com'],
+    ['去 baidu点com', 'https://baidu.com/', '去 https://baidu.com'],
+    ['Open example.com', 'https://example.com/', 'Open https://example.com'],
+  ])('retains non-explicit early navigation (%s) and deduplicates the matching final delegate', async (spoken, url, delegatePrompt) => {
+    const surface = await managedSurface('live', url);
+    h.permissionBehavior = 'allow';
+    const turn = await call(`non-explicit-${url}`);
+    await turn.partial(spoken);
+    await vi.dynamicImportSettled();
+    expect(h.toolCalls).toMatchObject([{ params: { action: 'navigate', engine: 'managed', url } }]);
+    expect(surface.keep).toHaveBeenCalledOnce();
+    expect(surface.endRun).toHaveBeenCalledOnce();
+    expect(surface.page()?.url).toBe(url);
+    await turn.final(spoken);
+    const reply = await turn.delegate(delegatePrompt);
+    expect(reply).toContain('already open.');
+    expect(h.startBackgroundTask).not.toHaveBeenCalled();
+    expect(h.toolCalls).toHaveLength(1);
+  });
+
+  it.each(['live', 'refused'] as const)('allows follow-up search after early navigation without forbidding navigation (%s)', async mode => {
+    const surface = await managedSurface(mode, 'https://baidu.com/');
+    h.permissionBehavior = 'allow';
+    const turn = await call(`followup-${mode}`);
+    await turn.partial('去 baidu点com');
+    await vi.dynamicImportSettled();
+    await turn.final('去 baidu点com 搜一下天气');
+    await turn.delegate('去 https://baidu.com 搜一下天气');
+    expect(h.startBackgroundTask).toHaveBeenCalledOnce();
+    const systemContext = String(h.startBackgroundTask.mock.calls[0][4]?.turnSystemContext ?? '');
+    expect(systemContext).not.toMatch(/Do not repeat navigation|Do not open it again/i);
+    expect(surface.keep).toHaveBeenCalledOnce();
   });
 }
