@@ -23,6 +23,7 @@ import {
   buildStandingRefreshJobInput,
   describeStandingRefreshSchedule,
   STANDING_REFRESH_FAILURE,
+  standingRefreshNeedsCheck,
   type StandingRefreshCadence,
   type StandingRefreshJobView,
 } from '@shared/artifactStandingRefresh';
@@ -183,9 +184,7 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
   const failure = standingRefresh?.lastRefreshFailed;
   // 失败态 chip 只放短状态（不含时间——长标签撞上 max-w 会被截掉「已保留上一版」）；
   // 时间与原因都进 title；zh/en 使用同一 24 小时时间格式。
-  // 文件没有停在上一版（空跑期间变过，或恢复失败）时，不能说「已保留上一版」
-  const needsCheck = failure?.reason === STANDING_REFRESH_FAILURE.noResultFileChanged
-    || failure?.reason.endsWith(STANDING_REFRESH_FAILURE.restoreFailedSuffix);
+  const needsCheck = standingRefreshNeedsCheck(failure?.reason);
   const failureChipLabel = needsCheck ? pv.standingRefreshUnfinishedChip : pv.standingRefreshFailedChip;
   const failureTime = failure ? formatDateTime(failure.at, language) : undefined;
 
