@@ -75,9 +75,9 @@ export const MODEL_API_ENDPOINTS = {
 
 /**
  * OpenRouter 上的 Jev 决策模型。
- * 与官方 `JEV_MODEL`（jev-1.13.0）和判官缓存键 `JEV_JUDGE_MODEL` 都不是同一字符串。
+ * 与官方 `JEV_MODEL`（jev-1.16.0）和判官缓存键 `JEV_JUDGE_MODEL` 都不是同一字符串。
  */
-export const JEV_OPENROUTER_MODEL = 'typesafe/jev-1.13';
+export const JEV_OPENROUTER_MODEL = 'typesafe/jev-1.16';
 
 /** Groq 在售的低时延默认模型；判断步与通用 Groq provider 共用。 */
 export const GROQ_DEFAULT_MODEL = 'openai/gpt-oss-20b';

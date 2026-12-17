@@ -1811,6 +1811,20 @@ describe('applyConversationStreamEvent 按 deltaSeq 判重放', () => {
     expect(messagesRef.current[0].content).toBe(LONG);
   });
 
+  it('retracts rejected delivery text before the repair turn, even on delta replay', () => {
+    const { messagesRef, actions, state } = harness();
+    const delta = (op: string, text: string, deltaSeq: number) => ({
+      type: 'message_delta',
+      data: { role: 'assistant', messageId: 'turn-seq', path: 'content', op, text, deltaSeq },
+    });
+    const claim = delta('append', 'I saved the finished PowerPoint sales summary', 1);
+    applyConversationStreamEvent(claim, state, actions as never);
+    expect(messagesRef.current[0].content).toContain('finished');
+    applyConversationStreamEvent(delta('replace', '', 2), state, actions as never);
+    applyConversationStreamEvent(claim, state, actions as never);
+    expect(messagesRef.current[0].content).toBe('');
+  });
+
   it('message_delta 分支同样按序号去重（生产里带 deltaSeq 的是它）', () => {
     const { messagesRef, actions, state } = harness();
     const delta = (text: string, deltaSeq: number) => ({
