@@ -77,8 +77,8 @@ describe('AppshotsSettings 快捷键（⌘+⌘）输入监控权限行', () => {
   });
 
   describe.each([
-    ['zh', zh, '应用截图需要「屏幕录制」截窗、「辅助功能」读取窗口文本。在系统设置里允许「屏幕录制」后，请重启应用一次。若快捷键无反应，请点击下方快捷键行中的「开启快捷键」。'],
-    ['en', en, 'App screenshots need Screen Recording to capture windows and Accessibility to read window text. After you allow Screen Recording in System Settings, restart the app once. If the shortcut does not respond, click "Enable shortcut" in the shortcut row below.'],
+    ['zh', zh, '应用截图需要「屏幕录制」截窗、「辅助功能」读取窗口文本。在系统设置里允许「屏幕录制」后就能用，不用重启应用。若快捷键无反应，请点击下方快捷键行中的「开启快捷键」。'],
+    ['en', en, 'App screenshots need Screen Recording to capture windows and Accessibility to read window text. Once you allow Screen Recording in System Settings, it works without restarting the app. If the shortcut does not respond, click "Enable shortcut" in the shortcut row below.'],
   ] as const)('权限说明（%s）', (language, locale, oldFullDescription) => {
     const text = locale.settings.appshots;
 
@@ -90,8 +90,8 @@ describe('AppshotsSettings 快捷键（⌘+⌘）输入监控权限行', () => {
     function expectBaseOnly() {
       expect(description().textContent).toBe(text.permissionsDescription);
       expect(description().textContent).toMatch(language === 'zh'
-        ? /屏幕录制.{0,30}重启应用一次/
-        : /Screen Recording in System Settings, restart the app once/);
+        ? /屏幕录制.{0,30}不用重启应用/
+        : /Screen Recording in System Settings, it works without restarting/);
       expect(description().textContent).not.toContain(text.permissionsHotkeyHint.trim());
       expect(description().textContent).not.toContain(text.hotkeyEnable);
       expect(screen.queryByRole('button', { name: text.hotkeyEnable })).toBeNull();
@@ -101,7 +101,7 @@ describe('AppshotsSettings 快捷键（⌘+⌘）输入监控权限行', () => {
       useAppStore.setState({ language });
     });
 
-    it('row hidden (non-macOS): 保留屏幕录制重启说明，不指向缺失的快捷键按钮', async () => {
+    it('row hidden (non-macOS): 保留屏幕录制说明，不指向缺失的快捷键按钮', async () => {
       platform.current = 'win32';
       mockHotkey({ permissionGranted: false, tapInstalled: false, devChannel: false });
       renderTab();

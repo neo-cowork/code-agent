@@ -34,6 +34,12 @@ mod imp {
         fn grant_screen(&self) -> Result<bool, String>;
         fn grant_input(&self) -> Result<bool, String>;
         fn grant_automation(&self, target_bundle_id: &str) -> Result<i32, String>;
+        fn show_guide(&self, pane: crate::permission_guide::Pane, app_path: Option<&str>) -> Result<(), String> {
+            crate::permission_guide::show(pane, app_path)
+        }
+        fn hide_guide(&self, pane: crate::permission_guide::Pane) {
+            crate::permission_guide::finish(pane);
+        }
         // EventKit calendar routes live in env_assist_bridge_calendar.rs; defaults are the real native calls.
         fn passive_calendar(&self) -> Result<i64, String> {
             crate::env_assist_calendar::authorization_status()
@@ -114,6 +120,20 @@ mod imp {
     struct AutomationRequest {
         #[serde(rename = "targetBundleId")]
         target_bundle_id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct GuideRequest {
+        pane: String,
+        #[serde(rename = "appPath")]
+        app_path: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct GuideHideRequest {
+        pane: String,
     }
 
     pub(super) fn make_bridge_token() -> Result<String, String> {
@@ -534,6 +554,25 @@ mod imp {
                         .map(|code| serde_json::json!({ "requested": true, "code": code }))
                         .map_err(native_err)
                 }),
+            // 打开系统设置的权限页并显示拖拽浮条（permission_guide.rs）；不弹系统授权框。
+            "/v1/guide/show" => serde_json::from_slice::<GuideRequest>(&body)
+                .ok()
+                .and_then(|request| Some((crate::permission_guide::Pane::parse(&request.pane)?, request.app_path)))
+                .ok_or_else(bad_body)
+                .and_then(|(pane, app_path)| {
+                    handlers
+                        .show_guide(pane, app_path.as_deref())
+                        .map(|()| serde_json::json!({ "opened": true }))
+                        .map_err(native_err)
+                }),
+            "/v1/guide/hide" => serde_json::from_slice::<GuideHideRequest>(&body)
+                .ok()
+                .and_then(|request| crate::permission_guide::Pane::parse(&request.pane))
+                .ok_or_else(bad_body)
+                .map(|pane| {
+                    handlers.hide_guide(pane);
+                    serde_json::json!({ "hidden": true })
+                }),
             "/v1/passive/calendar" | "/v1/grant/calendar" | "/v1/read/calendar-events" | "/v1/read/calendars"
             | "/v1/read/calendar-items" | "/v1/read/calendar-event" | "/v1/write/calendar-event" => {
                 super::calendar::route(path, &body, handlers)
@@ -642,6 +681,7 @@ mod imp {
             passive_calls: AtomicUsize,
             grant_calls: AtomicUsize,
             last_automation_target: Mutex<Option<String>>,
+            guide_calls: Mutex<Vec<String>>,
         }
 
         impl Default for FakeBridgeHandlers {
@@ -650,6 +690,7 @@ mod imp {
                     passive_calls: AtomicUsize::new(0),
                     grant_calls: AtomicUsize::new(0),
                     last_automation_target: Mutex::new(None),
+                    guide_calls: Mutex::new(Vec::new()),
                 }
             }
         }
@@ -689,6 +730,13 @@ mod imp {
                 *self.last_automation_target.lock().unwrap() = Some(target_bundle_id.to_string());
                 Ok(0)
             }
+            fn show_guide(&self, pane: crate::permission_guide::Pane, app_path: Option<&str>) -> Result<(), String> {
+                self.guide_calls.lock().unwrap().push(format!("{pane:?}:{}", app_path.unwrap_or("own")));
+                Ok(())
+            }
+            fn hide_guide(&self, pane: crate::permission_guide::Pane) {
+                self.guide_calls.lock().unwrap().push(format!("hide {pane:?}"));
+            }
         }
 
         fn send_raw_http(port: u16, raw_request: &str) -> (u16, String) {
@@ -724,6 +772,36 @@ mod imp {
             assert!(first.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(second.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert_ne!(first, second);
+        }
+
+        #[test]
+        fn guide_routes_open_only_droppable_panes_and_never_raise_a_grant() {
+            let fake = Arc::new(FakeBridgeHandlers::default());
+            let token = make_bridge_token().expect("token");
+            let server = start_bridge_server(token.clone(), fake.clone()).expect("start bridge");
+            let post = |path: &str, body: &str| {
+                send_raw_http(
+                    server.port,
+                    &format!(
+                        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                        server.port,
+                        body.len()
+                    ),
+                )
+                .0
+            };
+            assert_eq!(post("/v1/guide/show", r#"{"pane":"screenCapture"}"#), 200);
+            assert_eq!(post("/v1/guide/show", r#"{"pane":"accessibility","appPath":"/A/Helper.app"}"#), 200);
+            for bad in ["{}", r#"{"pane":"filesAndFolders"}"#, r#"{"pane":"screenCapture","extra":1}"#] {
+                assert_eq!(post("/v1/guide/show", bad), 400, "{bad}");
+            }
+            assert_eq!(post("/v1/guide/hide", "{}"), 400);
+            assert_eq!(post("/v1/guide/hide", r#"{"pane":"accessibility"}"#), 200);
+            assert_eq!(
+                *fake.guide_calls.lock().unwrap(),
+                ["ScreenCapture:own", "Accessibility:/A/Helper.app", "hide Accessibility"]
+            );
+            assert_eq!(fake.grant_calls.load(Ordering::SeqCst), 0);
         }
 
         #[test]
