@@ -1,5 +1,5 @@
 import type { Session } from '../../shared/contract';
-import { classifyCronFailure } from '../../shared/utils/cronFailureClassification';
+import { cronTimeLimitSeconds } from '../../shared/utils/cronFailureClassification';
 import { loadCronExecutionById, loadCronExecutionsForSessions } from '../cron/cronPersistence';
 import { loadStreamSnapshot, type PersistedSnapshot } from '../session/streamSnapshot';
 
@@ -18,7 +18,7 @@ function hasMatchingTerminalTimeLimitEvidence(session: StreamSnapshotSession, sn
       ? loadCronExecutionById(sourceRunId) ?? loadCronExecutionsForSessions([session.id])[session.id]
       : loadCronExecutionsForSessions([session.id])[session.id];
     if (execution?.status !== 'failed') return false;
-    if (classifyCronFailure(execution.error).kind !== 'timeout') return false;
+    if (!cronTimeLimitSeconds(execution.error)) return false;
     if (sourceRunId && execution.id !== sourceRunId) return false;
     if (sourceRunId && execution.sessionId && execution.sessionId !== session.id) return false;
     const startedAt = execution.startedAt ?? execution.scheduledAt;

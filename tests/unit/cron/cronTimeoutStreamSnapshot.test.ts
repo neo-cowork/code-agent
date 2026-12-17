@@ -78,7 +78,7 @@ import { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { getLangfuseService } from '../../../src/host/services';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { loadCronExecutionsForSessions, saveCronExecution, saveCronJob } from '../../../src/host/cron/cronPersistence';
-import { cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
+import { classifyCronFailure, cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
 import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
@@ -416,6 +416,18 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
       restored.messages,
       {},
     )).toBeNull();
+
+    // 普通模型/网络超时也会被失败展示层归类成 timeout，但它不是任务配置时限终止。
+    // 这种失败留下的快照仍是有效恢复证据；恢复 terminal row，继续验证同会话后来的真实 Stop。
+    const networkTimeout = {
+      ...terminal,
+      error: 'network timeout while contacting the model provider',
+    };
+    expect(classifyCronFailure(networkTimeout.error).kind).toBe('timeout');
+    await saveCronExecution(networkTimeout);
+    const restoredAfterNetworkTimeout = await createLifecycleService().loadSession(timedOut.sessionId);
+    expect(restoredAfterNetworkTimeout.streamSnapshot?.interruptionReason).toBe('user');
+    await saveCronExecution(terminal);
 
     gate.mode = 'manual';
     const tm = getTaskManager();
