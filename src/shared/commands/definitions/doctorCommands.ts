@@ -7,6 +7,7 @@
 //   GUI 用户也可通过设置面板的"诊断"按钮调起 ProviderDoctorDialog（旧路径）。
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import { formatDoctorMessage } from '../formatDoctorMessage';
 import type {
   CommandContext,
@@ -137,31 +138,32 @@ async function runViaGuiSurface(): Promise<DoctorReport> {
 
 export const doctorCommand: CommandDefinition = {
   id: 'doctor',
-  name: '系统诊断',
-  description: '运行健康检查（环境含 OS 沙箱 / 数据库 / 网络 / MCP / Hooks / 版本…）',
+  name: commandCopy.doctor.zh.name,
+  description: commandCopy.doctor.zh.description,
   category: 'system',
   surfaces: ['cli', 'gui'],
   aliases: ['diagnose'],
   handler: async (ctx: CommandContext): Promise<CommandResult> => {
-    ctx.output.info('/doctor running... 这可能需要几秒钟');
+    const text = commandCopy.doctor[ctx.getLocale?.() ?? 'zh'];
+    ctx.output.info(text.running);
     try {
       const report =
         ctx.surface === 'cli' ? await runViaCliSurface(ctx) : await runViaGuiSurface();
       ctx.output.info(formatReport(report));
 
       if (report.summary.fail > 0) {
-        ctx.output.error(`存在 ${report.summary.fail} 项失败，建议查看上面的修复建议`);
+        ctx.output.error(text.failures(report.summary.fail));
         return { success: false, data: report };
       }
       if (report.summary.warn > 0) {
-        ctx.output.warn(`存在 ${report.summary.warn} 项警告`);
+        ctx.output.warn(text.warnings(report.summary.warn));
       } else {
-        ctx.output.success('所有检查通过');
+        ctx.output.success(text.passed);
       }
       return { success: true, data: report };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      ctx.output.error(`诊断失败：${msg}`);
+      ctx.output.error(`${text.failed}${msg}`);
       return { success: false, message: msg };
     }
   },

@@ -167,6 +167,18 @@ export async function fetchDocument(url: string): Promise<FetchDocumentResult> {
     reason: firecrawlResult.error,
   });
 
+  const result = await fetchNativeDocument(url);
+  result.fallbackReason = firecrawlResult.error;
+  setCache(url, result);
+  if (result.finalUrl !== url) setCache(result.finalUrl, result);
+  return result;
+}
+
+// Separate entry point: no read or write of shared cache and no external scraper.
+export async function fetchNativeDocument(
+  url: string,
+  readContent: (response: Response) => Promise<string> = response => response.text(),
+): Promise<FetchDocumentResult> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= WEB_FETCH.MAX_RETRIES; attempt++) {
@@ -215,7 +227,7 @@ export async function fetchDocument(url: string): Promise<FetchDocumentResult> {
       }
 
       const contentType = response.headers.get('content-type') || '';
-      const content = await response.text();
+      const content = await readContent(response);
       // manual 模式下 response.url 不可靠——最终 URL 由跳转链自己跟踪
       const finalUrl = currentUrl;
 
@@ -236,14 +248,7 @@ export async function fetchDocument(url: string): Promise<FetchDocumentResult> {
         statusCode: response.status,
         fromCache: false,
         provider: 'native',
-        fallbackReason: firecrawlResult.error,
       };
-
-      // Cache by both original URL and final URL
-      setCache(url, result);
-      if (finalUrl !== url) {
-        setCache(finalUrl, result);
-      }
 
       return result;
     } catch (error: unknown) {

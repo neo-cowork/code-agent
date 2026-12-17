@@ -1,5 +1,7 @@
 // 用户 Stop 的会话级后台收线：同步触发该会话所有运行中后台工作的 abort（不 await、逐个 try/catch），
 // 再限时等待它们收线。前台取消由调用方并行推进，本函数不碰前台。
+import { interruptHeldBackgroundRuns } from '../session/backgroundSettlementHold';
+import { getMailboxWaitStore } from '../services/mailboxWaitReply/waitStore';
 import { createLogger } from '../services/infra/logger';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
@@ -7,6 +9,16 @@ import { getSwarmServices, hasSwarmServices } from '../agent/swarmServices';
 import type { BackgroundTaskRun } from './taskManagerTypes';
 
 const logger = createLogger('SessionBackgroundStop');
+
+// Interrupt both kinds of wait before observers receive the user-stop event.
+export function interruptSessionWaits(sessionId: string): void {
+  interruptHeldBackgroundRuns(sessionId);
+  try {
+    getMailboxWaitStore()?.cancelForSession(sessionId, Date.now());
+  } catch (error) {
+    logger.warn('Mailbox reply wait cancellation could not be recorded', { sessionId, error: String(error) });
+  }
+}
 
 interface SessionBackgroundStopInput {
   sessionId: string;
