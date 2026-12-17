@@ -150,7 +150,9 @@ export class StreamHandler {
     this.runFinalizer.emitTaskStats(iterations);
 
     // F1: Goal Re-Injection（内容随轮次变化，走 transient 尾巴槽，不进持久历史）
-    const goalCheckpoint = this.ctx.goalTracker.getGoalCheckpoint(iterations);
+    const goalCheckpoint = this.ctx.nudgeManager?.isExplicitBoundedPollingActive?.()
+      ? null
+      : this.ctx.goalTracker.getGoalCheckpoint(iterations);
     if (goalCheckpoint) {
       this.contextAssembly.injectAdvisoryTailMessage(goalCheckpoint, 'goal-checkpoint', 'goal-checkpoint');
       logger.debug(`[AgentLoop] Goal checkpoint injected at iteration ${iterations}`);
