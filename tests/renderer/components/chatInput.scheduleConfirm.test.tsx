@@ -124,6 +124,25 @@ describe('scheduled task confirmation', () => {
     mocks.createJob.mockResolvedValue(createdJob);
   });
 
+  it('saves only the reviewed action IDs from the normalized prompt alongside the unchanged instruction', async () => {
+    const prompt = 'Read my test inbox. Save the result to summary.md. Do not send or draft email.';
+    mocks.generateFromPrompt.mockResolvedValueOnce({
+      ...generatedDraft,
+      action: { ...generatedDraft.action, prompt },
+      metadata: { plannedActionIds: ['mail.send'] },
+    });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('Send email'); });
+    const { container } = render(<ScheduleConfirmCard draft={result.current.pendingScheduleDraft!}
+      confirming={false} onConfirm={result.current.confirmScheduleCreation} onDismiss={vi.fn()} />);
+    const ids = Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action'));
+    expect(ids).toEqual(['mail.read', 'file.note']);
+    await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
+    expect(mocks.createJob.mock.calls[0][0]).toMatchObject({
+      action: { prompt }, metadata: { plannedActionIds: ids },
+    });
+  });
+
   it('passes the tracking choice through the confirmed agent action', async () => {
     const { result } = renderHook(() => useScheduleSubmitHarness());
     await act(async () => { await result.current.runScheduleCreation('每天查看邮件'); });
@@ -168,7 +187,7 @@ describe('scheduled task confirmation', () => {
     const [created] = mocks.createJob.mock.calls[0];
     expect(created).not.toHaveProperty('extra');
     expect(created.metadata).toEqual({
-      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail',
+      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail', plannedActionIds: ['mail.read'],
     });
   });
 

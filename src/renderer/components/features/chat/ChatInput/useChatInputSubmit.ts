@@ -1,3 +1,4 @@
+import { scheduleActionPlan } from './scheduleActionPlan';
 import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import { useCallback } from 'react';
 import type React from 'react';
@@ -346,6 +347,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             },
           }
         : actionBase;
+      const plannedActionIds = scheduleActionPlan(action);
       const inputForCreate = {
         ...input,
         action,
@@ -353,6 +355,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           ...(currentSessionId ? { sourceSessionId: currentSessionId } : {}),
           createdVia: 'slash_schedule',
           originalDescription: pending.description,
+          ...(plannedActionIds.length ? { plannedActionIds } : {}),
           ...(handoffPrompt ? {
             handoffPrompt,
             nextStage: { prompt: handoffPrompt, title: cs.resumeAfterWakeTitle },
