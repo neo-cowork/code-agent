@@ -11,9 +11,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
-import type { QueuedInput } from '../../../src/shared/contract/queuedInput';
+import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
-import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
 
@@ -35,7 +35,7 @@ import { QueuedInputTray } from '../../../src/renderer/components/features/chat/
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import * as platform from '../../../src/renderer/utils/platform';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
-import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
+import { DomainInvokeError, invokeDomain } from '../../../src/renderer/services/ipcService';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
@@ -118,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -280,9 +281,24 @@ describe('ToolCallDisplay · MCP app frame', () => {
     let finishSecond!: () => void;
     const secondAck = new Promise<void>((resolve) => { finishSecond = resolve; });
     const firstAck = new Promise<void>((resolve) => { finishEnqueue = resolve; });
-    ipc.invokeDomain.mockImplementation(async (_domain, action, payload) => {
-      if (action === 'readAppResource') return { html: APP_HTML, sandboxUrl: SANDBOX_URL };
-      if (action === 'list') return [...items];
+    let settle!: (event: QueuedInputSettledEvent) => void;
+    vi.stubGlobal('codeAgentAPI', {
+      on(channel: string, handler: typeof settle) {
+        if (channel === IPC_CHANNELS.QUEUED_INPUT_SETTLED) settle = handler;
+        return vi.fn();
+      },
+    });
+    let releaseList!: () => void;
+    const slowList = new Promise<void>((resolve) => { releaseList = resolve; });
+    // Exercise the real IPC read deduplication, including host-only queue transitions.
+    ipc.invokeDomain.mockImplementation(invokeDomain);
+    vi.stubGlobal('codeAgentDomainAPI', { invoke: vi.fn(async (_domain, action, payload) => {
+      if (action === 'readAppResource') return { success: true, data: { html: APP_HTML, sandboxUrl: SANDBOX_URL } };
+      if (action === 'list') {
+        const data = items.map(item => ({ ...item }));
+        if (data[0]?.status === 'sending') await slowList;
+        return { success: true, data };
+      }
       if (action !== 'enqueue') throw new Error(action);
       await (items.length ? secondAck : firstAck);
       const row: QueuedInput = {
@@ -290,8 +306,8 @@ describe('ToolCallDisplay · MCP app frame', () => {
         pausedReason: null, createdAt: 1, updatedAt: 1,
       };
       items.push(row);
-      return row;
-    });
+      return { success: true, data: row };
+    }) });
     const send = vi.fn();
     const { frame, post } = await mountActionFrame(
       send,
@@ -335,6 +351,20 @@ describe('ToolCallDisplay · MCP app frame', () => {
         expect(within(row).getByText('来自 clock 界面')).toBeTruthy();
         expect(within(row).getByText(item.envelope.content)).toBeTruthy();
       }
+      const transition = (item: QueuedInput, status: QueuedInputSettledEvent['status']) => {
+        item.status = status;
+        settle({ sessionId: item.sessionId, id: item.id, status });
+      };
+      // The first release still sees the second row queued. Deliver that list last.
+      transition(items[0], 'sending');
+      transition(items[0], 'consumed');
+      transition(items[1], 'sending');
+      transition(items[1], 'consumed');
+      await flush();
+      expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+      releaseList();
+      await flush();
+      expect(screen.queryByTestId('queued-input-tray')).toBeNull();
       expect(send).not.toHaveBeenCalled();
     } finally {
       restoreTurn();

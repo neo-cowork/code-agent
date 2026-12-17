@@ -1,4 +1,4 @@
-import { IPC_CHANNELS, type IpcEventHandlers, type IpcInvokeHandlers } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type IpcEventHandlers, type IpcInvokeHandlers } from '@shared/ipc';
 import type { SpeechTranscribeOptions, SpeechTranscribeResult } from '@shared/contract';
 import { recordStreamingPerformanceCounter } from '../utils/streamingPerformanceMetrics';
 import { createInflightDedupe } from '../utils/inflightDedupe';
@@ -367,6 +367,9 @@ function dedupeKeyForDomainInvoke(domain: string, action: string, payload?: unkn
   if (!/^(get|list)/.test(action)) {
     return null;
   }
+  // Host drain settlements bypass renderer writes. A post-settlement list must
+  // not reuse a snapshot taken before the next queued message started.
+  if (domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list') return null;
   return `${domain}:${domainWriteGenerations.get(domain) ?? 0}:${action}:${payload === undefined ? '' : JSON.stringify(payload)}`;
 }
 
