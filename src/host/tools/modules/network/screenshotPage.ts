@@ -26,7 +26,7 @@ import type {
 } from '../../../protocol/tools';
 import { z } from 'zod';
 import { createZhipuVisionPost } from '../../../model/zhipuVisionPost';
-import { ZHIPU_VISION_MODEL } from '../../../../shared/constants';
+import { ZHIPU_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL } from '../../../../shared/constants';
 import { formatFileSize } from '../../utils/fileSize';
 import { getToolScreenshotDir } from '../../utils/toolScreenshotDir';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
@@ -166,7 +166,7 @@ async function analyzeWithVision(
           ],
         },
       ],
-      max_tokens: 2048,
+      max_tokens: ZHIPU_VISION_MAX_TOKENS,
     };
 
     const response = await postVision(requestBody);
