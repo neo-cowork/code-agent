@@ -24,13 +24,21 @@ function isScheduledTaskInventoryIntent(text: string): boolean {
 
   const subject = INVENTORY_SUBJECT.exec(text);
   if (!subject) return false;
+  const prefix = text.slice(0, subject.index);
+  if (/\bas\s+an?\s*$/i.test(prefix)) return false;
   const lookup = INVENTORY_LOOKUP.exec(text);
   const question = INVENTORY_QUESTION.exec(text);
   if (!SCHEDULE_CADENCE_OR_TIME_RE.test(text)) return Boolean(lookup || question);
 
   // A time can qualify the task noun or a question about it. A lookup
   // following a cadence or task header can instead be the scheduled action.
-  if (question && (!lookup || question.index < lookup.index)) return true;
+  if (question && (!lookup || question.index < lookup.index)) {
+    // After a task header, "有哪些会议" asks about meetings, while a
+    // trailing "有哪些？" refers back to the tasks themselves.
+    return question.index < subject.index
+      || /^(?:下次|next run)/i.test(question[0])
+      || /^[呢吗呀？?！!。\s]*$/.test(text.slice(question.index + question[0].length));
+  }
   return Boolean(lookup && lookup.index < subject.index
     && !SCHEDULE_CADENCE_OR_TIME_RE.test(text.slice(0, lookup.index)));
 }
