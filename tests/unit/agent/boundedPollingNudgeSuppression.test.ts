@@ -64,7 +64,9 @@ function registerBrowserSchema(): void {
 }
 
 afterEach(() => {
-  setProtocolToolRegistryPort(null);
+  setProtocolToolRegistryPort({
+    getSchemas: () => [],
+  } as unknown as Parameters<typeof setProtocolToolRegistryPort>[0]);
   setBrowserWindowInteractionProbe(null);
 });
 
@@ -111,27 +113,25 @@ describe('bounded polling suppresses premature non-guard nudges before guard thr
 
     const navCall: ToolCall = { id: 'c1', name: 'Browser', arguments: { action: 'navigate', url: 'data:text/html,<p>Pending</p>' } };
     const getCall: ToolCall = { id: 'c2', name: 'Browser', arguments: { action: 'get_content' } };
-    const okResult: ToolExecutionResult = { ok: true, output: 'Pending' };
-    const norm1: ToolResult = { toolCallId: 'c1', success: true, output: 'Pending' };
-    const norm2: ToolResult = { toolCallId: 'c2', success: true, output: 'Pending' };
+    const normalizedOk: ToolExecutionResult = { success: true, output: 'Pending' };
+    const res1: ToolResult = { toolCallId: 'c1', success: true, output: 'Pending' };
+    const res2: ToolResult = { toolCallId: 'c2', success: true, output: 'Pending' };
 
     await handleToolResultBookkeeping({
       ctx,
       contextAssembly,
       runtimeControl,
       toolCall: navCall,
-      toolResult: okResult,
-      normalizedResult: norm1,
-      toolStartTime: Date.now(),
+      toolResult: res1,
+      normalizedResult: normalizedOk,
     });
     await handleToolResultBookkeeping({
       ctx,
       contextAssembly,
       runtimeControl,
       toolCall: getCall,
-      toolResult: okResult,
-      normalizedResult: norm2,
-      toolStartTime: Date.now(),
+      toolResult: res2,
+      normalizedResult: normalizedOk,
     });
     expect(
       lifecycleInject.mock.calls.some(([msg]) => typeof msg === 'string' && msg.includes('<data-persistence-nudge>')),
@@ -167,7 +167,7 @@ describe('bounded polling suppresses premature non-guard nudges before guard thr
         injectAdvisoryTailMessage: thinkingInject,
       } as unknown as ContextAssemblyCtx,
       [getCall],
-      [norm2],
+      [res2],
     );
     expect(thinkingInject).not.toHaveBeenCalled();
   });
@@ -212,9 +212,8 @@ describe('bounded polling suppresses premature non-guard nudges before guard thr
         contextAssembly,
         runtimeControl,
         toolCall: { id, name: 'Browser', arguments: { action: 'get_content' } },
-        toolResult: { ok: true, output: 'price list' },
-        normalizedResult: { toolCallId: id, success: true, output: 'price list' },
-        toolStartTime: Date.now(),
+        toolResult: { toolCallId: id, success: true, output: 'price list' },
+        normalizedResult: { success: true, output: 'price list' },
       });
     }
     expect(
