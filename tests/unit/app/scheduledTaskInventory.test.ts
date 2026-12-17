@@ -8,6 +8,8 @@ describe('scheduled inventory foreground routing', () => {
     '设计师名下在跑什么', '我有哪些定时任务', '查看分析师的定时任务', '列出已暂停的自动化任务',
     "Use list_scheduled_tasks to show the Designer's scheduled tasks, including paused ones and their next run when scheduled.",
     'Which scheduled tasks do I have?', 'List my routines',
+    '设计师明天有哪些定时任务', '列出设计师每天早上运行的定时任务',
+    '设计师的定时任务明天有哪些？', 'List my scheduled tasks for tomorrow',
     '定时任务清单', '帮我查一下定时任务，详细一点', '查看每天的定时任务',
     '我有哪些每周一的定时任务', '我今天有哪些定时任务', '给我一个定时任务清单',
     'Show my daily scheduled tasks', 'List my weekly routines',
@@ -22,13 +24,16 @@ describe('scheduled inventory foreground routing', () => {
       expect(names).toContain('list_scheduled_tasks');
       expect(names).not.toContain('schedule_task');
     }
-    expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('call list_scheduled_tasks');
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ');
+    expect(rules).toContain('call list_scheduled_tasks');
+    expect(rules).not.toContain('<schedule_task_draft>');
   });
 
   it.each([
     '帮我设一个定时任务，每天早上8点查一下天气',
     'Set up a scheduled task to show me the news every morning',
     '定时任务：每天早上8点查一下天气',
+    '定时任务：每天早上查看有哪些邮件', '每天早上列出定时任务',
     'Scheduled task: show me the news every morning',
     '帮我定个定时任务，每周五下午5点列出本周待办',
     '帮我安排一个定时任务，明天早上9点查看邮件',
