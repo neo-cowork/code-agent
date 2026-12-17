@@ -2420,8 +2420,32 @@ describe('createAgentRouter', () => {
 
       afterEach(async () => {
         const { setCustomAgentMapForTest } = await import('../../../src/host/agent/agentRegistry');
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
         setCustomAgentMapForTest(new Map());
+        getConnectorRegistry().unregister('mail');
+        configServiceMocks.getSettings.mockReturnValue(baseSettings);
       });
+
+      async function runPromptAndCaptureLastUser(prompt: string, preferredAgentId?: string): Promise<string> {
+        mockCreateAgentLoop.mockClear();
+        const controller = new AbortController();
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            sessionId: 'session-save-draft-role-mail-perm',
+            ...(preferredAgentId ? { context: { preferredAgentId } } : {}),
+          }),
+          signal: controller.signal,
+        });
+        expect(response.ok).toBe(true);
+        await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+        const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+        const lastUser = String(messages.filter((m) => m.role === 'user').at(-1)!.content);
+        await disconnectAndStop(controller);
+        await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
+        return lastUser;
+      }
 
       it('removes mail_draft for a role whose equipment has no mail', async () => {
         await registerRole(['Read']);
@@ -2437,6 +2461,82 @@ describe('createAgentRouter', () => {
 
       it('keeps exactly one mail_draft when no role is selected', async () => {
         expect((await runSaveDraft())?.filter((tool) => tool === 'mail_draft')).toHaveLength(1);
+      });
+
+      it('connected + no role permission injects <role_mail_permission> on save-draft turn and forbids not-connected wording', async () => {
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
+        getConnectorRegistry().register({
+          id: 'mail',
+          label: 'Mail',
+          capabilities: ['list_messages'],
+          getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          getStatus: async () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          execute: async () => ({ data: null }),
+        });
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('<role_mail_permission>');
+        expect(lastUser).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+        // Zero drafts must not trigger the generic draft-count reply before the permission denial.
+        expect(lastUser).not.toContain('直接说明一共有几封草稿');
+        expect(lastUser).toContain('even when the brief has zero drafts');
+        expect(lastUser).toContain('Reply verbatim with only this sentence:\n这位角色没有开邮件权限，草稿没有存进邮箱。');
+        expect(lastUser).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
+        expect(lastUser).toContain('Never say the mailbox is not connected');
+      });
+
+      it('connector off + role with mail does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar', 'mail']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('connector off + role without mail (both missing) does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('直接说明一共有几封草稿');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject <role_mail_permission>', async (mailTool) => {
+        await registerRole(['calendar', mailTool]);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('save draft 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('non-save-draft turn does not inject <role_mail_permission> even when connector on + role without mail', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('今天有什么安排', ROLE);
+        expect(lastUser).not.toContain('<role_mail_permission>');
       });
     });
 
