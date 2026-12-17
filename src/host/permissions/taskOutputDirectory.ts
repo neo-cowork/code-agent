@@ -99,7 +99,8 @@ const SAVE_AS_PHRASE_RE = /(?:保存为|另存为|保存到|输出为|导出为|
 const SAVE_AS_PHRASE_GLOBAL_RE = new RegExp(SAVE_AS_PHRASE_RE.source, 'giu');
 const SAVE_AS_PREFIX_RE = /(?:保存为|另存为|保存到|输出为|导出为|\bsave\s+(?:as|to)\b|\bexport\s+(?:as|to)\b|\boutput\s+file\b)\s*[：:]?\s*/iu;
 const CONFINED_SEGMENT_RE = /^(?:\.git|\.husky|\.code-agent|\.agents|\.codex|\.claude|\.npmrc|\.gitconfig|code-agent-policy\.toml|launchagents|\.env(?:\..*)?)$/iu;
-const AMBIGUOUS_CLAUSE_TAIL_RE = /(?:或者|或(?:\s|\/)|\bor\b|\band\b|和\s*\/|、\s*\/|(?:^|[\s，、])\/[^\s])/iu;
+const AMBIGUOUS_IN_PATH_RE = /(?:或者|或(?:\s|\/)|\bor\b|\band\b|和\s*\/|\s\/)/iu;
+const AMBIGUOUS_CLAUSE_TAIL_RE = /(?:或者|或(?:\s|\/)|\bor\b|\band\b|和\s*\/|、\s*\/|(?:^|[\s，,、])\/[^\s])/iu;
 const INLINE_PAIRED_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
   ['「', '」'],
   ['『', '』'],
@@ -112,8 +113,8 @@ const INLINE_PAIRED_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
   ['【', '】'],
 ];
 const INLINE_SYMMETRIC_QUOTES = ['"', "'", '`'] as const;
-const PATH_FORBIDDEN_CHAR_RE = /[`'"<>$\\*?[\]{};|&]/u;
-const PATH_STOP_CHAR_RE = /[\s，。；、！？]/u;
+const PATH_FORBIDDEN_CHAR_RE = /[`'"<>$\\*?[\]{};|&\t\r\0]/u;
+const PATH_CLAUSE_STOP_RE = /[，。；、！？]/u;
 const CLOSING_CITATION_CHAR_RE = /[」』”’》】"'`]/u;
 const CITATION_OR_EXAMPLE_RE = /(?:示例|例子|举例|例如|比如|解释|说明一下|含义|意思|原样|如下|\bexample\b|\be\.g\.|\bfor example\b|\bexplain\b)/iu;
 
@@ -139,9 +140,10 @@ function isInsideInlineQuoteOrBracket(text: string, index: number): boolean {
   return sym.some(Boolean) || depths.some((depth) => depth > 0);
 }
 
-/** Scan an unquoted absolute path starting at `startIndex`, preserving balanced `()` / `（）`
- * inside directory or file names. Rejects forbidden metacharacters, unbalanced parentheses,
- * closing citation brackets, and partial/truncated prefixes. */
+/** Scan an unquoted absolute path starting at `startIndex` through the end of its clause,
+ * preserving single spaces and balanced `()` / `（）` inside directory or file names.
+ * Rejects forbidden metacharacters, unbalanced parentheses, closing citation brackets,
+ * and ambiguous/truncated prefixes. */
 function scanAbsoluteSaveAsPath(line: string, startIndex: number): { raw: string; endIndex: number } | undefined {
   if (line[startIndex] !== '/') return undefined;
   let asciiParenDepth = 0;
@@ -164,12 +166,14 @@ function scanAbsoluteSaveAsPath(line: string, startIndex: number): { raw: string
       i += 1;
       continue;
     }
-    if (PATH_STOP_CHAR_RE.test(ch)) break;
+    if (PATH_CLAUSE_STOP_RE.test(ch) || (ch === ',' && /\s/.test(line[i + 1] ?? ''))) break;
     i += 1;
   }
   if (asciiParenDepth !== 0 || cjkParenDepth !== 0) return undefined;
-  const raw = line.slice(startIndex, i).replace(/\.+$/u, '');
-  if (!raw || !path.isAbsolute(raw) || raw.endsWith('/')) return undefined;
+  const raw = line.slice(startIndex, i).trimEnd().replace(/\.+$/u, '');
+  if (!raw || !path.isAbsolute(raw) || raw.endsWith('/') || /\s{2,}|[^\S ]/u.test(raw) || AMBIGUOUS_IN_PATH_RE.test(raw)) {
+    return undefined;
+  }
   return { raw, endIndex: i };
 }
 

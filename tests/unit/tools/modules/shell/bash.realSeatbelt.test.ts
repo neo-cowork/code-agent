@@ -661,7 +661,33 @@ suite('full access exact-file save-as task output uses a real seatbelt literal g
       expect(existsSync(parenSibling)).toBe(false);
     });
 
-    // 3) Inline quoted citation must not grant write access under real seatbelt
+    // 3) Spaces + balanced parentheses in filename: 远程办公.v2 (终版).pptx and report.v2 final.pptx
+    //    must deliver the exact target and block writes to the truncated .v2 prefix and siblings
+    for (const [runId, fullName, prefixName] of [
+      ['run-space-paren', '远程办公.v2 (终版).pptx', '远程办公.v2'],
+      ['run-space-final', 'report.v2 final.pptx', 'report.v2'],
+    ] as const) {
+      const fullDest = join(outsideDir, fullName);
+      const v2Prefix = join(outsideDir, prefixName);
+      writeFileSync(v2Prefix, 'original-v2-must-not-be-overwritten');
+      await withTaskOutputDirectory({
+        sessionId,
+        runId,
+        userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${fullDest}`,
+        internal: false,
+      }, async () => {
+        const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(fullDest)}`, sessionId, runId);
+        expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+        expect(ok.approvalCalls).toHaveLength(0);
+        expect(readFileSync(fullDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+        const prefixAttempt = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(v2Prefix)}`, sessionId, runId);
+        expect(prefixAttempt.result.ok).toBe(false);
+        expect(readFileSync(v2Prefix, 'utf8')).toBe('original-v2-must-not-be-overwritten');
+      });
+    }
+
+    // 4) Inline quoted citation must not grant write access under real seatbelt
     const citedDest = join(outsideDir, 'cited-example.pptx');
     await withTaskOutputDirectory({
       sessionId,

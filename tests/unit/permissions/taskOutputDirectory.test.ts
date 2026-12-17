@@ -487,6 +487,9 @@ describe('exact-file save-as task output authority', () => {
     '保存为 DIR/远程办公.v2(终版.pptx',
     '保存为 DIR/远程办公.v2)终版.pptx',
     '保存为 DIR/远程办公.v2$x.pptx',
+    '保存为 DIR/report.v2 extra words',
+    '保存为 DIR/deck.pptx 谢谢',
+    '保存为 DIR/a.pptx DIR/b.pptx',
   ])('refuses ambiguous, negated, quoted or non-file save-as input: %s', async (template) => {
     const dest = path.join(homeOutDir, 'deck.pptx');
     const text = template.replaceAll('DEST', dest).replaceAll('DIR', homeOutDir);
@@ -495,29 +498,29 @@ describe('exact-file save-as task output authority', () => {
     });
   });
 
-  it('preserves balanced parentheses in destination directories and filenames without granting truncated prefixes', async () => {
+  it('preserves balanced parentheses and spaces in destination directories and filenames without granting truncated prefixes', async () => {
     const archiveDir = path.join(homeOutDir, 'rr59-t2(归档)');
     fs.mkdirSync(archiveDir, { recursive: true });
     const dirParenDest = path.join(archiveDir, '远程办公小贴士.pptx');
     const fileParenDest = path.join(homeOutDir, '远程办公.v2(终版).pptx');
+    const spaceParenDest = path.join(homeOutDir, '远程办公.v2 (终版).pptx');
+    const spaceFinalDest = path.join(homeOutDir, 'report.v2 final.pptx');
 
-    await withTaskOutputDirectory({
-      sessionId: SESSION,
-      runId: 'run-dir-paren',
-      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${dirParenDest}`,
-      internal: false,
-    }, async () => {
-      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dirParenDest}"`, undefined, 'run-dir-paren').file).toBe(dirParenDest);
-    });
-
-    await withTaskOutputDirectory({
-      sessionId: SESSION,
-      runId: 'run-file-paren',
-      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${fileParenDest}`,
-      internal: false,
-    }, async () => {
-      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${fileParenDest}"`, undefined, 'run-file-paren').file).toBe(fileParenDest);
-    });
+    for (const [runId, dest] of [
+      ['run-dir-paren', dirParenDest],
+      ['run-file-paren', fileParenDest],
+      ['run-space-paren', spaceParenDest],
+      ['run-space-final', spaceFinalDest],
+    ] as const) {
+      await withTaskOutputDirectory({
+        sessionId: SESSION,
+        runId,
+        userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${dest}`,
+        internal: false,
+      }, async () => {
+        expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, runId).file).toBe(dest);
+      });
+    }
   });
 
   it('refuses protected paths, dotfiles, outside-HOME paths, symlinks and parent retargets', async () => {
