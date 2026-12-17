@@ -745,8 +745,9 @@ export class TerminalOutput {
 
       case 'model_response': {
         const d = event.data;
-        if (d?.inputTokens || d?.outputTokens) {
-          this.addTokenUsage(d.inputTokens || 0, d.outputTokens || 0);
+        const input = (d?.inputTokens || 0) + (d?.cacheCreationTokens ?? 0);
+        if (input || d?.outputTokens) {
+          this.addTokenUsage(input, d?.outputTokens || 0);
         }
         if (d?.model) this.currentModel = d.model;
         if (d?.provider) this.currentProvider = d.provider;

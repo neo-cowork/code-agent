@@ -711,6 +711,7 @@ const ToolSchemaSnapshotEventSchema = event('tool_schema_snapshot', z.object({
 }));
 const ModelResponseEventSchema = event('model_response', z.object({
   model: z.string(), provider: z.string().optional(), responseType: z.string(), duration: z.number(), toolCalls: stringArraySchema, textLength: z.number(), inputTokens: z.number().optional(), outputTokens: z.number().optional(),
+  cacheReadTokens: z.number().optional(), cacheCreationTokens: z.number().optional(),
   requestedModel: z.string().optional(), requestedProvider: z.string().optional(), fallback: modelFallbackInfoSchema.optional(),
   runtimeDiagnostics: z.object({
     visibleToolNames: stringArraySchema.optional(), toolStrategy: modelToolStrategyDiagnosticsSchema.optional(), modelDecision: modelDecisionSchema.optional(),

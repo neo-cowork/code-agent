@@ -214,7 +214,7 @@ describe('error / agent_complete', () => {
 describe('token 与 model 累积', () => {
   it('stream_usage / model_response 累计 token，model_response 记录模型', () => {
     const state = reduceAll(createChatState(), [
-      ev('model_response', { model: 'kimi-k2.5', inputTokens: 100, outputTokens: 50 }),
+      ev('model_response', { model: 'kimi-k2.5', inputTokens: 70, outputTokens: 50, cacheCreationTokens: 30 }),
       ev('stream_usage', { inputTokens: 4, outputTokens: 5, cacheCreationTokens: 6 }),
     ]);
     expect(state.inputTokens).toBe(110);

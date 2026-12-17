@@ -461,8 +461,8 @@ export class CLIAgent {
       if (usage.outputTokens) this.realOutputTokens += usage.outputTokens;
     }
     if (event.type === 'model_response') {
-      const resp = event.data as { inputTokens?: number; outputTokens?: number };
-      if (resp.inputTokens) this.realInputTokens += resp.inputTokens;
+      const resp = event.data as { inputTokens?: number; outputTokens?: number; cacheCreationTokens?: number };
+      this.realInputTokens += (resp.inputTokens ?? 0) + (resp.cacheCreationTokens ?? 0);
       if (resp.outputTokens) this.realOutputTokens += resp.outputTokens;
     }
 

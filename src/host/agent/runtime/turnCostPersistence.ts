@@ -166,6 +166,8 @@ export function createTurnCostEventHandler(options: {
           ) {
             turn.inputTokens = event.data.inputTokens;
             turn.outputTokens = event.data.outputTokens;
+            turn.cacheReadTokens = event.data.cacheReadTokens;
+            turn.cacheCreationTokens = event.data.cacheCreationTokens;
           }
         }
         break;

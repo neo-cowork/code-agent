@@ -55,10 +55,10 @@ describe('TerminalOutput', () => {
     expect(text).toContain('careful');
   });
 
-  it('counts cache writes in the token total', () => {
+  it.each(['stream_usage', 'model_response'])('counts cache writes in the token total (%s)', (type) => {
     const output = new TerminalOutput();
     const { logs } = captureOutput();
-    output.handleEvent({ type: 'stream_usage', data: { inputTokens: 0, outputTokens: 500, cacheCreationTokens: 2_500 } } as AgentEvent);
+    output.handleEvent({ type, data: { inputTokens: 0, outputTokens: 500, cacheCreationTokens: 2_500 } } as AgentEvent);
     output.taskComplete(1, []);
     expect(logs.join('\n')).toContain('3.0k tokens');
   });

@@ -52,6 +52,8 @@ export class StreamHandler {
         textLength: (response.content || '').length,
         inputTokens: response.usage?.inputTokens,
         outputTokens: response.usage?.outputTokens,
+        cacheReadTokens: response.usage?.cacheReadTokens,
+        cacheCreationTokens: response.usage?.cacheCreationTokens,
         runtimeDiagnostics: response.runtimeDiagnostics,
       },
     });

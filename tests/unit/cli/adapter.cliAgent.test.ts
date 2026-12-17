@@ -746,7 +746,7 @@ describe('CLIAgent', () => {
       } as AgentEvent);
       ctl.onEvent({
         type: 'model_response',
-        data: { inputTokens: 3, outputTokens: 2 },
+        data: { inputTokens: 1, outputTokens: 2, cacheCreationTokens: 2 },
       } as AgentEvent);
       ctl.onEvent({ type: 'agent_complete' } as AgentEvent);
     });
