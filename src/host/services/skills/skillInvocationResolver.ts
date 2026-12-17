@@ -228,8 +228,8 @@ function extractDirectSlashInvocation(message: string): { command: string; args?
 function includesInlineSlashSkill(message: string, skillName: string): boolean {
   if (URL_LIKE_SLASH_PATTERN.test(message)) return false;
   // 文件路径里的一段不是命令：「/Users/me/Neo-dev/…」曾被当成用户敲了 /neo，技能说明按「用户明确要求」灌进后台任务。
-  // ponytail: 中文目录后直接跟技能名（「我的项目/neo」）和「就是/neo啊」字面上分不开，仍按命令算。
-  return new RegExp(`(?<![\\w.~}-]|/[^\\s/]*)/${escapeRegExp(skillName)}(?![\\w/-]|\\.\\w)`, 'i').test(message);
+  // ponytail: 中文目录后直接跟技能名（「/资料/neo」）和「收入/支出，用/neo」字面上分不开，仍按命令算，宁可多认不丢用户敲的命令。
+  return new RegExp(`(?<![\\w.~}-])/${escapeRegExp(skillName)}(?![\\w/-]|\\.\\w)`, 'i').test(message);
 }
 
 function aliasScore(source: AliasSource, exactWholeMessage: boolean, alias: string): number {
