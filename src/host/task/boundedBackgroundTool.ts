@@ -20,6 +20,7 @@ export interface BoundedBackgroundToolInput {
   title?: string;
   turnId?: string;
   keepManagedPage?: boolean;
+  onManagedPageKept?: (serviceKey: string) => void;
   validateToolCall: (toolName: string, params: Record<string, unknown>) => BoundedToolBoundaryCheck;
 }
 
@@ -141,15 +142,22 @@ export async function runBoundedBackgroundTool(
     // Keep only this run's successful result, using the standard ownership and profile checks.
     if (input.keepManagedPage && raw.success && emittedToolStart && getConfiguredSurfaceExecutionRuntime()
       && params.action === 'navigate' && params.engine === 'managed') {
-      const { getManagedBrowserProviderAdapter } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
-      const { executeKeepResultPage } = await import('../tools/vision/browserKeepResultPage');
-      const identity = { conversationId: sessionId, runId: taskId, agentId: 'primary', turnId };
-      const binding = getManagedBrowserProviderAdapter().getBinding(identity);
-      if (binding?.browserService.listTabs().length === 1) {
-        const kept = await executeKeepResultPage({
-          identity, browserService: binding.browserService, context: { sessionId }, params,
-        });
-        if (!kept.success) logger.warn('Could not retain bounded navigation result', { taskId, reason: kept.error });
+      try {
+        const { getManagedBrowserProviderAdapter, managedBrowserServiceKey } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+        const { executeKeepResultPage } = await import('../tools/vision/browserKeepResultPage');
+        const identity = { conversationId: sessionId, runId: taskId, agentId: 'primary', turnId };
+        const binding = getManagedBrowserProviderAdapter().getBinding(identity);
+        if (!abortController.signal.aborted && binding?.serviceKey === managedBrowserServiceKey(identity)
+          && binding.browserService.listTabs().length === 1) {
+          const kept = await executeKeepResultPage({
+            identity, browserService: binding.browserService, context: { sessionId }, params,
+          });
+          if (kept.success) input.onManagedPageKept?.(binding.serviceKey);
+          else logger.warn('Could not retain bounded navigation result', { taskId, reason: kept.error });
+        }
+      } catch {
+        // Retention failure must not turn an executed navigation into a retryable action.
+        logger.warn('Could not retain bounded navigation result', { taskId });
       }
     }
     const result: ToolExecutionResult = {

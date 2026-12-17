@@ -1,3 +1,4 @@
+import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
 import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy } from './voiceWebDestination';
@@ -46,6 +47,7 @@ interface EarlyFirstStepRecord {
   toolName: string;
   status: EarlyFirstStepStatus;
   dispatchedAt: number;
+  keptServiceKey?: string;
   speechStoppedAt?: number;
   executionStartedAt?: number;
   executionEndedAt?: number;
@@ -161,9 +163,22 @@ interface EarlyDispatchDeps {
   settle: (
     state: LedgerState,
     workItemId: string,
-    status: 'done' | 'failed' | 'cancelled',
+    status: 'done' | 'unverified' | 'failed' | 'cancelled',
     detail?: string,
   ) => void;
+}
+
+// Recheck after endRun and again at final speech. The pool may evict or replace the result.
+function hasLiveResult(sessionId: string, record: EarlyFirstStepRecord): boolean {
+  if (!record.keptServiceKey || record.action.kind !== 'navigate') return false;
+  try {
+    const page = getConfiguredKeptBrowserRegistry()?.getAlive(sessionId);
+    return page?.conversationId === sessionId && page.reason === 'keep_result_page'
+      && !page.parkedForUser && page.keptAt >= record.dispatchedAt
+      && page.serviceKey === record.keptServiceKey && page.url === new URL(record.action.url).href;
+  } catch {
+    return false;
+  }
 }
 
 export async function dispatchEarlyFirstStepIntent(
@@ -173,6 +188,7 @@ export async function dispatchEarlyFirstStepIntent(
     turnId?: string;
     action: EarlyFirstStepAction;
     transcript: string;
+    judgedWebUrl?: string;
     speakerMismatch?: boolean;
   },
   deps: EarlyDispatchDeps,
@@ -274,7 +290,10 @@ export async function dispatchEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_CANCELLED';
   }
 
-  const keepManagedPage = record.action.kind === 'navigate' && Boolean(explicitVoiceWebOpen(intent.transcript));
+  // A cumulative continuation can be incomplete even when the judged command was explicit.
+  const destination = intent.judgedWebUrl ?? explicitVoiceWebOpen(intent.transcript);
+  const keepManagedPage = record.action.kind === 'navigate' && destination !== undefined
+    && canonicalEarlyActionKey({ kind: 'navigate', url: destination }) === record.actionKey;
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
@@ -314,6 +333,7 @@ export async function dispatchEarlyFirstStepIntent(
       toolName: resolved.call.toolName,
       params: resolved.call.params,
       keepManagedPage,
+      onManagedPageKept: serviceKey => { record.keptServiceKey = serviceKey; },
       title: record.title,
       turnId,
       validateToolCall: (toolName, params) => assertAllowedBoundedEarlyToolCall(toolName, params, workbenchPolicy),
@@ -325,7 +345,7 @@ export async function dispatchEarlyFirstStepIntent(
     if (started && result.success) {
       record.status = 'completed';
       record.executionEndedAt ??= Date.now();
-      deps.settle(state, workItemId, 'done');
+      deps.settle(state, workItemId, keepManagedPage && !hasLiveResult(state.neoSessionId, record) ? 'unverified' : 'done');
       if (record.retracted) {
         const retraction = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
         if (retraction?.mode === 'stop') speakStoppedOnce(state, record);
@@ -553,6 +573,7 @@ function delegateTargetsSupersededRecord(
 type FinalDelegateReconciliation =
   | { decision: 'proceed' }
   | { decision: 'blocked_retracted' | 'blocked_denied'; speech: string }
+  | { decision: 'deduplicated_unverified'; speech: string }
   | { decision: 'deduplicated_completed'; speech: string }
   | { decision: 'deduplicated_in_flight'; speech: string }
   | { decision: 'pending_approval'; speech: string }
@@ -595,6 +616,13 @@ export function reconcileFinalDelegateWithEarlyStep(
   }
 
   const pureSameOpen = isPureSameOpenPrompt(record, input.prompt);
+  if (record.status === 'completed' && record.action.kind === 'navigate' && !hasLiveResult(state.neoSessionId, record)) {
+    if (pureSameOpen) return { decision: 'deduplicated_unverified', speech: VOICE_WEB_OPEN[getHostUiLocale()].unverified };
+    return {
+      decision: 'allow_with_context',
+      systemNote: `Navigation to ${record.label} finished but page availability is unverified. Do not repeat navigation or assume the page is open. Continue only with the remaining request.`,
+    };
+  }
   if (pureSameOpen) {
     if (record.status === 'awaiting_approval') {
       return {

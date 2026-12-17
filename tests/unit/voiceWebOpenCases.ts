@@ -1,4 +1,4 @@
-import { expect, it, vi, type Mock } from 'vitest';
+import { expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import type { VoiceEvent } from '../../src/shared/contract/voice';
 import type { JevAnswers, JevQuestionSpec } from '../../src/shared/constants/jevQuestions';
 import type { PermissionAskResult } from '../../src/shared/contract';
@@ -58,7 +58,67 @@ export function registerVoiceWebOpenCases(h: Harness, start: () => Promise<{ onE
     expect(h.startBackgroundTask).toHaveBeenCalledBefore(h.upstreamRespond);
   });
 
+  async function managedSurface(mode = 'live') {
+    const runtime = await import('../../src/host/services/surfaceExecution/SurfaceExecutionRuntime');
+    const adapters = await import('../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter');
+    const { getKeptBrowserRegistry } = await import('../../src/host/services/surfaceExecution/keptBrowserRegistry');
+    await import('../../src/host/tools/vision/browserKeepResultPage');
+    const registry = getKeptBrowserRegistry();
+    const adapter = adapters.getManagedBrowserProviderAdapter();
+    const tab = { id: 'one', url: 'https://example.com/', title: 'Example' };
+    let marked: ReturnType<typeof registry.getAlive> = null;
+    let live: ReturnType<typeof registry.getAlive> = null;
+    const endRun = vi.fn(async () => { live = marked; });
+    const surface = vi.spyOn(runtime, 'getConfiguredSurfaceExecutionRuntime').mockReturnValue(
+      { endRun } as unknown as NonNullable<ReturnType<typeof runtime.getConfiguredSurfaceExecutionRuntime>>,
+    );
+    const binding = vi.spyOn(adapter, 'getBinding').mockImplementation(identity => ({
+      serviceKey: adapters.managedBrowserServiceKey(identity),
+      browserService: { listTabs: () => [tab], getLiveActiveTab: async () => tab },
+    } as unknown as NonNullable<ReturnType<typeof adapter.getBinding>>));
+    const keep = vi.spyOn(adapter, 'markResultPageKept').mockImplementation((identity, target) => {
+      if (mode === 'throw') throw new Error('retention failed');
+      if (mode === 'refused') return { ok: false, reason: 'unavailable' };
+      const serviceKey = adapters.managedBrowserServiceKey(identity);
+      marked = { ...target, conversationId: identity.conversationId, keptAt: Date.now(),
+        serviceKey: mode === 'foreign' ? 'another-run' : serviceKey, state: 'kept', reason: 'keep_result_page' };
+      return { ok: true, serviceKey };
+    });
+    const alive = vi.spyOn(registry, 'getAlive').mockImplementation(() => live);
+    onTestFinished(() => { for (const spy of [surface, binding, keep, alive]) spy.mockRestore(); });
+    return { keep, endRun, page: () => live, evict: () => { live = null; } };
+  }
+
+  it.each(['live', 'refused', 'foreign', 'evicted', 'throw'])('retains the judged web destination across cumulative updates (%s)', async mode => {
+    const surface = await managedSurface(mode);
+    const late = Promise.withResolvers<JevAnswers>();
+    h.jevResponder = vi.fn(() => late.promise);
+    h.permissionBehavior = 'allow';
+    const turn = await call('cumulative');
+    await turn.partial(open);
+    expect(h.jevResponder).toHaveBeenCalledOnce();
+    await turn.partial(open + '，我想');
+    expect(h.toolCalls).toHaveLength(0);
+    late.resolve({
+      early_first_step_kind: { choice: 'navigate_url', confidence: 0.99 },
+      early_first_step_target: { choice: 'web_1', confidence: 0.99 },
+      early_first_step_confident: { noul: 0.99 },
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.dynamicImportSettled();
+    expect(h.toolCalls).toMatchObject([{ params: { action: 'navigate', engine: 'managed', url: 'https://example.com/' } }]);
+    expect(surface.keep).toHaveBeenCalledOnce();
+    expect(surface.endRun).toHaveBeenCalledOnce();
+    if (mode === 'live') expect(surface.page()?.url).toBe('https://example.com/');
+    if (mode === 'evicted') surface.evict();
+    await turn.final(open + '，我想先看看首页。');
+    expect(h.upstreamRespond.mock.calls[0][0]).toContain(mode === 'live' ? 'already open' : '我无法确认网页是否仍然打开。');
+    expect(h.startBackgroundTask).not.toHaveBeenCalled();
+    expect(h.toolCalls).toHaveLength(1);
+  });
+
   it('reconciles approved managed navigation with the spoken final', async () => {
+    await managedSurface();
     await requireCard();
     h.permissionBehavior = 'allow';
     const turn = await call('approved');

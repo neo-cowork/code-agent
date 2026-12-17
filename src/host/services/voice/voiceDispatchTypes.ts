@@ -43,6 +43,7 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       turnId?: string;
       action: EarlyFirstStepAction;
       transcript: string;
+      judgedWebUrl?: string;
       speakerMismatch?: boolean;
     }
   | {
