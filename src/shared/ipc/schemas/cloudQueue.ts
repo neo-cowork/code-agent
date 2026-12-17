@@ -2,7 +2,14 @@ import { z } from 'zod';
 import { IPC_DOMAINS } from '../domains';
 import { channelSchema, IPCResponseSchema } from './core';
 
+export const cloudBudgetBlockSchema = z.object({
+  code: z.enum(['CLOUD_BUDGET_REACHED', 'CLOUD_USAGE_UNAVAILABLE']),
+  limit: z.number().finite().nonnegative().nullable(),
+  resetAt: z.number().int().positive().max(8640000000000000).nullable(),
+});
+
 const snapshot = z.array(z.object({
+  budgetBlock: cloudBudgetBlockSchema.optional(),
   sessionId: z.string(),
   runId: z.string(),
   queuePosition: z.number().int().positive(),
