@@ -406,8 +406,8 @@ export function StaticHtmlPreview({
         />
       )}
       {selection?.revision === revision && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
+          <div className="min-w-0 grow shrink basis-80">
             <LocalityFeedbackBar
               anchor={selection.anchor}
               locationLabel={htmlLocalityLocationLabel(selection.anchor, pv.htmlElementFallback)}
@@ -418,7 +418,7 @@ export function StaticHtmlPreview({
           <button
             type="button"
             onClick={clearSelection}
-            className="shrink-0 rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            className="shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             {pv.clearSelection}
           </button>
@@ -509,7 +509,7 @@ export const PreviewPanel: React.FC = () => {
       .then((info) => { if (!cancelled) setPublishInfo(info); })
       .catch(() => { if (!cancelled) setPublishInfo(null); });
     return () => { cancelled = true; };
-  }, [previewFilePath, isVirtual, directPublishedVersion]);
+  }, [previewFilePath, isVirtual, directPublishedVersion, activeTab?.reloadNonce]);
 
   useEffect(() => {
     if (!moreActionsOpen && !versionsOpen) return;
@@ -740,7 +740,7 @@ export const PreviewPanel: React.FC = () => {
       }`}
     >
       {/* Single header: semantic path first, one direct action, remaining actions in overflow. */}
-      <div className="flex items-center gap-2 bg-zinc-800 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 bg-zinc-800 px-3 py-2">
         <button /* ds-allow:button: path is a copy target, not a generic action button */
           type="button"
           onClick={() => void handleCopyPath()}
@@ -792,7 +792,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh ref={standingRefreshRef} filePath={previewFilePath} />}
+        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"

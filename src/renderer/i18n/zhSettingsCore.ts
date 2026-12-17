@@ -253,8 +253,8 @@ export const zhSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyZh.askOutsideFolder,
-            description: '在工作文件夹里新建或修改文件、运行只读命令不打扰你；写到别处、会改动东西的命令和网络操作前先确认，适合日常工作。',
-            operationScope: '工作文件夹内写入、只读命令直接做；其他写入 / 命令 / 网络前询问',
+            description: '在工作文件夹里改文件、运行命令不打扰你，命令关在隔离环境里，改不到别处；写到别处、删除文件、联网下载和往外发送前先确认，适合日常工作。',
+            operationScope: '工作文件夹内改文件、运行命令直接做；写到别处 / 删除 / 联网前询问',
             riskLabel: '低风险',
           },
           readOnly: {
@@ -383,6 +383,10 @@ export const zhSettingsCore = {
         description: '达到上限后停止新的模型调用，下个周期自动重置。留空表示不设上限。',
         foregroundLabel: '前台对话 · 每日上限',
         foregroundDescription: '你在窗口里直接对话产生的花费',
+        cloudLabel: '云端无人值守 · 每日上限',
+        cloudDescription: '本账户的云端任务共用此额度。填 0 表示不限额，已运行的任务不受影响。',
+        cloudAction: '调整云端预算',
+        cloudError: '无法访问此账户的云端预算，请确认登录状态后重试。',
         unattendedLabel: '无人值守 · 每日上限',
         unattendedDescription: '定时任务、服务端 Agent 在后台运行产生的花费',
         currency: '美元',

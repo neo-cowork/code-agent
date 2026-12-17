@@ -3,6 +3,7 @@
 // 所有 Provider 共享，避免重复实现
 // ============================================================================
 
+import { classifyProviderFallbackReason } from '../modelRouterPolicy';
 import { logger } from './shared';
 import { EventEmitter } from 'events';
 import { getProviderHealthMonitor } from '../providerHealthMonitor';
@@ -342,7 +343,18 @@ export function quotaSuspendErrorFor(err: unknown, now = Date.now()): QuotaWaitS
   if (isQuotaWaitSuspendError(err)) return err;
   const waitMs = extractUncappedRetryAfterMs(err, now);
   if (waitMs == null || !isQuotaSuspendWaitMs(waitMs)) return null;
-  return new QuotaWaitSuspendError(now + waitMs, waitMs);
+  return new QuotaWaitSuspendError(now + waitMs, waitMs, waitFailureCategory(err), err);
+}
+
+function waitFailureCategory(err: unknown): QuotaWaitSuspendError['failureCategory'] {
+  const status = getErrorStatus(err);
+  if (status === 429) return 'rate_limit';
+  const { message, code } = describeFallbackError(err);
+  if (status === 402 || /billing|payment required/i.test(message)) return 'billing';
+  const category = classifyProviderFallbackReason(message, code);
+  if (category === 'quota' || category === 'rate_limit') return category;
+  if (status !== undefined && status >= 500 && status < 600) return 'transient_5xx';
+  return undefined;
 }
 
 /**

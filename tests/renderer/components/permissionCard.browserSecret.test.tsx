@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 const state = vi.hoisted(() => ({
   language: 'zh' as 'zh' | 'en',
@@ -132,8 +132,6 @@ function checkCard(request: PermissionRequest, target?: string) {
     state.request = request;
     state.language = language;
     const { container } = mount(React.createElement(PermissionCard));
-    const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-    if (toggle) fireEvent.click(toggle);
     const text = container.textContent;
     const label = language === 'zh' ? '目标元素' : 'Target';
     process.stdout.write(`${language}: ${text}\n`);

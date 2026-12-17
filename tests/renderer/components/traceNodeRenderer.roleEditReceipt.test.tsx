@@ -224,9 +224,9 @@ describe('ProjectTrustConfirmCard 确认并重发', () => {
     useSessionStore.setState({ currentSessionId: null, messages: [] });
   });
 
-  it('确认失败显示通用失败句，不透传内部码', async () => {
+  it('确认返回未识别空结果时显示通用失败句并保留重发，不误报网络故障且不透传内部码', async () => {
     const { fireEvent } = await import('@testing-library/react');
-    unsafeInvokeMock.mockResolvedValue(undefined); // 端点拒绝/坍缩 → 未确认
+    unsafeInvokeMock.mockResolvedValue(undefined); // 未识别空响应 → 通用失败句，不误导检查网络
 
     render(<TraceNodeRenderer node={failedAssistantNode()} sessionId="session-trust" />);
 
@@ -234,6 +234,8 @@ describe('ProjectTrustConfirmCard 确认并重发', () => {
 
     await vi.waitFor(() => {
       expect(screen.getByText('Neo 暂时没能完成这次请求，请稍后再试。')).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认并重发' }).disabled).toBe(false);
+      expect(screen.queryByText('没能连上 Neo 确认这个文件夹，请检查网络后再点一次。')).toBeNull();
     });
     expect(document.body.textContent).not.toContain('PROJECT_SOURCE_TRUST');
     expect(document.body.textContent).not.toContain('confirm unavailable');

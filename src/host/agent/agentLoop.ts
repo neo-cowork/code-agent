@@ -210,6 +210,7 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
       // Services
@@ -527,6 +528,7 @@ export class AgentLoop {
           taskPrompt,
           finalOutput: finalMessage.content,
           artifacts,
+          sessionId: this.ctx.sessionId,
         }))
         .catch((error) => logger.warn('[AgentLoop] foreground role write-back failed (non-blocking)', {
           roleId,

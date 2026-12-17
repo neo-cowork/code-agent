@@ -13,6 +13,7 @@ import { getProjectConfigDir, getUserConfigDir } from '../config/configPaths';
 import { canonicalizeCommand } from './canonicalizeCommand';
 import { commandWordsFromParse, parseShellCommand, qualificationExecutable } from './commandParse';
 import { classifyCommand, isKnownSafeCommand, splitCompoundCommand, validateCommand, type RiskLevel } from './commandSafety';
+import { allowOnlyOnce } from './commandReach';
 import { recordPolicyMutation, type PolicyMutationSource } from '../permissions/policyMutationSource';
 
 const logger = createLogger('ExecPolicy');
@@ -211,6 +212,11 @@ export class ExecPolicyStore {
     return resolvePolicyDecision(this.rules, command);
   }
 
+  /** 批准这条命令后会被长期记住吗（审批卡据此写「始终允许」还是「允许」）。 */
+  canLearn(command: string): boolean {
+    return this.learnablePattern(command) !== null;
+  }
+
   /**
    * 从用户批准的命令中提取规则
    *
@@ -223,59 +229,8 @@ export class ExecPolicyStore {
    * @returns 是否成功添加规则
    */
   learnFromApproval(command: string, mutationSource: PolicyMutationSource = 'external'): boolean {
-    const tokens = tokenizePolicyCommand(command);
-    if (tokens.length === 0) return false;
-
-    const segments = splitCompoundCommand(command);
-    if (segments?.length !== 1) {
-      logger.debug('Skipping compound command prefix', { command });
-      return false;
-    }
-
-    // Qualification deliberately stops unwrapping at the written identity, so for `nohup npm …`
-    // its program *is* `nohup` and the equality guard below can no longer see the wrapper.
-    // Consult the full-unwrap view for that one question. It is only ever used to refuse: learning
-    // a wrapper prefix would let it carry any later command.
-    if (parseShellCommand(command).executions.some(({ wrappers }) => wrappers.length > 0)) {
-      logger.debug('Skipping wrapper prefix', { command });
-      return false;
-    }
-
-    const execution = qualificationExecutable(command);
-    const writtenWords = commandWordsFromParse(command);
-    if (execution?.program !== writtenWords?.[0] || execution == null || writtenWords == null) {
-      logger.debug('Skipping wrapped or uncertain command prefix', {
-        originalProgram: writtenWords?.[0],
-        resolvedProgram: execution?.program,
-      });
-      return false;
-    }
-
-    // 取前 1-2 个 token 作为 prefix（避免过于宽泛或过于具体）
-    const program = tokens[0];
-
-    // 检查是否为禁止的 prefix
-    if (BANNED_PREFIXES.has(program)) {
-      logger.debug('Skipping banned prefix', { program });
-      return false;
-    }
-
-    // 取前缀：程序名 + 第一个子命令
-    const prefixLength = Math.min(2, tokens.length);
-    const pattern = tokens.slice(0, prefixLength);
-
-    // 前缀单独看是安全命令而整条不是 ⇒ 风险在前缀之外的参数里（find . -delete），学出来的规则会比批的宽，不学。
-    if (!prefixCarriesTheRisk(pattern, command)) {
-      logger.debug('Skipping prefix that does not carry the approved risk', { pattern, from: command.substring(0, 80) });
-      return false;
-    }
-
-    // 检查是否已存在相同规则
-    const exists = this.rules.some(r =>
-      r.pattern.length === pattern.length &&
-      r.pattern.every((p, i) => p === pattern[i])
-    );
-    if (exists) return false;
+    const pattern = this.learnablePattern(command);
+    if (!pattern) return false;
 
     const rule: PrefixRule = {
       pattern,
@@ -298,6 +253,66 @@ export class ExecPolicyStore {
     this.save().catch(err => logger.error('Failed to save exec policy', err));
 
     return true;
+  }
+
+  private learnablePattern(command: string): string[] | null {
+    const tokens = tokenizePolicyCommand(command);
+    if (tokens.length === 0) return null;
+    // 删除、往外发、提权的前缀一旦记住，下次换个对象就会直接放行。
+    if (allowOnlyOnce(command)) return null;
+
+    const segments = splitCompoundCommand(command);
+    if (segments?.length !== 1) {
+      logger.debug('Skipping compound command prefix', { command });
+      return null;
+    }
+
+    // Qualification deliberately stops unwrapping at the written identity, so for `nohup npm …`
+    // its program *is* `nohup` and the equality guard below can no longer see the wrapper.
+    // Consult the full-unwrap view for that one question. It is only ever used to refuse: learning
+    // a wrapper prefix would let it carry any later command.
+    if (parseShellCommand(command).executions.some(({ wrappers }) => wrappers.length > 0)) {
+      logger.debug('Skipping wrapper prefix', { command });
+      return null;
+    }
+
+    const execution = qualificationExecutable(command);
+    const writtenWords = commandWordsFromParse(command);
+    if (execution?.program !== writtenWords?.[0] || execution == null || writtenWords == null) {
+      logger.debug('Skipping wrapped or uncertain command prefix', {
+        originalProgram: writtenWords?.[0],
+        resolvedProgram: execution?.program,
+      });
+      return null;
+    }
+
+    // 取前 1-2 个 token 作为 prefix（避免过于宽泛或过于具体）
+    const program = tokens[0];
+
+    // 检查是否为禁止的 prefix
+    if (BANNED_PREFIXES.has(program)) {
+      logger.debug('Skipping banned prefix', { program });
+      return null;
+    }
+
+    // 取前缀：程序名 + 第一个子命令
+    const prefixLength = Math.min(2, tokens.length);
+    const pattern = tokens.slice(0, prefixLength);
+
+    // 前缀单独看是安全命令而整条不是 ⇒ 风险在前缀之外的参数里（find . -delete），学出来的规则会比批的宽，不学。
+    if (!prefixCarriesTheRisk(pattern, command)) {
+      logger.debug('Skipping prefix that does not carry the approved risk', { pattern, from: command.substring(0, 80) });
+      return null;
+    }
+
+    // 检查是否已存在相同规则
+    const exists = this.rules.some(r =>
+      r.pattern.length === pattern.length &&
+      r.pattern.every((p, i) => p === pattern[i])
+    );
+    if (exists) return null;
+
+    return pattern;
   }
 
   /**

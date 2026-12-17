@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SettingsEvent } from '../../../src/shared/contract/settingsEvents';
 
 const mocks = vi.hoisted(() => ({
   listener: undefined as undefined | ((event: unknown) => void),
   settings: {} as Record<string, unknown>,
+  fileUnreadable: false,
   native: vi.fn(async () => undefined),
   error: vi.fn(),
   warning: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
       if (channel === 'settings:event') mocks.listener = listener;
       return () => { mocks.listener = undefined; };
     },
-    invokeDomain: async () => mocks.settings,
+    invokeDomain: async (_domain: string, action: string) => (action === 'isConfigFileUnreadable' ? mocks.fileUnreadable : mocks.settings),
   },
 }));
 vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
@@ -129,6 +130,20 @@ describe('useSettingsEvents', () => {
     renderHook(() => useSettingsEvents(setTheme));
     await waitFor(() => expect(useDesignStore.getState()).toMatchObject({ imageModel: 'cogview-4', requirement: '海报' }));
     expect(localStorage.getItem('code-agent-design')).not.toContain('imageModel":');
+  });
+
+  it('启动时没读出设置文件：说清正在用默认设置、原文件还在；切换语言不重复提示', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.error).not.toHaveBeenCalled();
+    cleanup();
+    mocks.fileUnreadable = true;
+    const { rerender } = renderHook(() => useSettingsEvents(setTheme));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringMatching(/默认设置.*没有删/), undefined, 0));
+    act(() => useAppStore.getState().setLanguage('en'));
+    rerender();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.error).toHaveBeenCalledTimes(1);
+    mocks.fileUnreadable = false;
   });
 
   it('设置文件写错：说清哪一项、现在用的是哪份', () => {
