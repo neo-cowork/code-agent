@@ -3,6 +3,7 @@ import {
   projectDurableRunToSessionPayload,
   type DurableRunReadService,
 } from '../../host/app/durableRunReadService';
+import { hasPendingForegroundPermission } from '../foregroundPermissionRegistry';
 
 type DurableSessionPayload = Session & { durableWaitingInput?: true };
 
@@ -28,9 +29,12 @@ export async function withDurableSessionReplayPayload<T extends Session>(
     status: session.status === 'running' || session.status === 'paused' ? session.status : 'idle',
     updatedAt: session.updatedAt,
   }));
+  const view = run.source === 'durable' && !run.hasActionablePendingInput && hasPendingForegroundPermission(session.id)
+    ? { ...run, hasActionablePendingInput: true }
+    : run;
   return {
     ...base,
-    ...projectDurableRunToSessionPayload(run),
+    ...projectDurableRunToSessionPayload(view),
   } as T & { durableWaitingInput?: true };
 }
 

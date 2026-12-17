@@ -26,6 +26,7 @@ export interface DurableRunView {
   source: 'durable' | 'legacy';
   consumer: DurableRunConsumer;
   runId: string | null;
+  parentRunId?: string | null;
   sessionId: string;
   status: RunStatus | 'idle' | 'unknown';
   engine: RunEngineRef | null;
@@ -38,6 +39,8 @@ export interface DurableRunView {
   autoResumeCount?: number;
   /** 本进程能否接手这条停靠 run（重启后未被认领的旧 run 为 false，「继续」会找不到它）。 */
   continuable?: boolean;
+  /** Whether the session currently has an actionable pending approval, question, or team launch gate. */
+  hasActionablePendingInput?: boolean;
   quotaWaitDueAt?: number;
   envBlocked?: RunEnvelope['envBlocked'];
 }
@@ -55,6 +58,7 @@ export class DurableRunReadService {
     readonly policy: DurableRunRolloutPolicy,
     private readonly reader: DurableRunFactReader | null,
     private readonly canContinueRun?: (runId: string) => boolean,
+    private readonly hasActionablePendingInput?: (sessionId: string) => boolean,
   ) {}
 
   async read(
@@ -76,6 +80,9 @@ export class DurableRunReadService {
     if (consumer === 'session_replay' && run.parentRunId && run.status === 'completed'
       && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
       view.sessionFailedAfterChild = true;
+    }
+    if (consumer === 'session_replay' && this.hasActionablePendingInput) {
+      view.hasActionablePendingInput = this.hasActionablePendingInput(sessionId);
     }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
   }
@@ -115,6 +122,7 @@ export function mapDurableRunView(consumer: DurableRunConsumer, envelope: RunEnv
     source: 'durable',
     consumer,
     runId: envelope.runId,
+    ...(envelope.parentRunId ? { parentRunId: envelope.parentRunId } : {}),
     sessionId: envelope.sessionId,
     status: envelope.status,
     engine: envelope.engine,
@@ -160,8 +168,16 @@ export function mapDurableRunToSessionStatus(
   return 'idle';
 }
 
+function isParkedNativeWaitingRun(view: DurableRunView): boolean {
+  return view.source === 'durable'
+    && view.status === 'waiting'
+    && view.engine?.kind !== 'external_cli'
+    && view.interruptCause !== undefined
+    && view.interruptCause !== 'crash_or_quit';
+}
+
 export function hasDurableWaitingApprovalRun(view: DurableRunView): boolean {
-  return view.source === 'durable' && view.status === 'waiting';
+  return view.source === 'durable' && view.status === 'waiting' && !isParkedNativeWaitingRun(view);
 }
 
 export function projectDurableRunToSessionPayload(view: DurableRunView): {
@@ -171,13 +187,16 @@ export function projectDurableRunToSessionPayload(view: DurableRunView): {
 } {
   if (view.sessionFailedAfterChild) return { status: 'error' };
   const durableResume = projectDurableResumeState(view);
+  const durableWaitingInput = view.hasActionablePendingInput === true
+    || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
+  const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
       ? 'cancelled'
-      : mapDurableRunToSessionStatus(view.status, durableResume),
-    ...(hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue'
-      ? { durableWaitingInput: true as const }
-      : {}),
+      : parkedChild
+        ? 'interrupted'
+        : mapDurableRunToSessionStatus(view.status, durableResume),
+    ...(durableWaitingInput ? { durableWaitingInput: true as const } : {}),
     ...(durableResume ? { durableResume } : {}),
   };
 }

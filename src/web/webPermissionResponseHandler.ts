@@ -326,7 +326,12 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
         requestId: typeof data.requestId === 'string' ? data.requestId : undefined,
       });
-      if (broadcast) broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, broadcast);
+      if (broadcast) {
+        broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, broadcast);
+        if (kind === 'parked-resumed' || kind === 'parked-closed') {
+          broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
+        }
+      }
     }
     return result;
   };
