@@ -43,7 +43,7 @@ export function plan(o: {
   if (probe !== undefined) {
     if (probe !== 'seed' && probe !== 'qwen') throw Error('bad probe');
     cells.push({ id: 'check-' + probe, ear: probe, targetApp: '', seconds: 10, video: true,
-      probe: true, playedMs: 0, 
+      probe: true, playedMs: 0,
       // Any spoken turn will do. Instructions ask for the colour of the frame.
       audio: () => readFileSync(new URL('../../tests/eval/voice/fixtures/audio/early-app.pcm', import.meta.url)) });
   } else if (o['audio-replay'] !== undefined || o.calls !== undefined) {

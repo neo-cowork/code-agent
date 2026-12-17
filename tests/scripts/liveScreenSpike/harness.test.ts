@@ -67,7 +67,7 @@ const server = createServer(async (req, res) => {
     emit('task_start', { runId: 'r' });
     if (!compact) emit('tool_call_end', { metadata: { computerUseStateV1: { elements: [{ label: 'Submit' }] } } });
     emit('tool_call_start', { id: 't', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'click', elementRef: 'e1' } } });
-    emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: { name: app } } });
+    emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: app } });
     setTimeout(() => {
       emit('tool_call_end', { toolCallId: 't', success: true });
       if (!compact) {
@@ -134,6 +134,7 @@ ws.on('connection', (socket, req) => {
       const chunk = Buffer.from(e.audio, 'base64');
       if (seed) expect(chunk).toHaveLength(640);
       item.bytes += chunk.length;
+      if (talking) item.end = Date.now(); // replay never commits, so the last chunk marks the end
       if (talking && !stall) talk.hear(chunk);
     }
     if (talking && !stall && e.type === (seed ? 'speech_text_buffer.commit' : 'response.create')) { talk.speak(60000); return; }
@@ -431,7 +432,8 @@ it('kills a running CLI replay then resumes only incomplete rows with real pacin
   expect(results.length).toBe(4);
   expect(sessions).toHaveLength(5);
   expect(sessions.every(s => !s.images.length)).toBe(true);
-  for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 + 500);
+  expect(sessions.filter(s => s.end).length).toBeGreaterThanOrEqual(4);
+  for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 - 40);
   console.log('killed/resumed upstream interrupts replay', JSON.stringify(sessions));
 }, 45000);
 

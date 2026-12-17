@@ -24,7 +24,7 @@ the text to speech in the private run directory. No resets are performed.
 - Use `--cell qwen:resolve:form:1` for one cell or filter by `--ear` and
   `--executor`. Repetition numbers are 1 and 2.
 - Use `--self-check seed` or `--self-check qwen` for a synthetic frame and
-  short silence. A frame needs an explicit acknowledgement or image usage.
+  short spoken clip. A frame needs an explicit acknowledgement or image usage.
 - Use `--audio-replay FILE` for audio-only input to both ears. The assistant
   reads a greeting, the recording starts once it has been audible for
   `playedMs`, and the run records whether playback stopped and whether a new
