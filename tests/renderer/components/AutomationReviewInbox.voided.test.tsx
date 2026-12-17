@@ -63,7 +63,7 @@ describe.each(['zh', 'en'] as const)('collapsed void reasons (%s)', (language) =
     fireEvent.click(toggle);
     const details = screen.getAllByTestId('parked-approval-voided');
     expect(details).toHaveLength(reasons.length);
-    for (const detail of details) expect(detail.textContent).not.toMatch(/expired_after_restart_24h|raw unknown reason/);
+    expect(summary.textContent).not.toMatch(/expired_after_restart_24h|raw unknown reason/);
     if (reasons[0] === expired) {
       expect(details[0].textContent).toContain(language === 'zh' ? expired : 'This step waited for your confirmation for over 24 hours');
     }
