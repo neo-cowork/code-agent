@@ -57,6 +57,7 @@ describe.each(['executeImageAnnotate', 'executeScreenshotPage'])('%s', (name) =>
       if (url.startsWith('https://image.thum.io/') && !new Headers(init.headers).has('authorization')) {
         return new Response('capture');
       }
+      expect(JSON.parse(String(init.body))).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
       requests.push([init.method, url, new Headers(init.headers).get('authorization'), init.redirect].join(' '));
       return Response.json({ choices: [{ message: { content: 'total' } }] });
     });

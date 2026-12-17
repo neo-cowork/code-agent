@@ -23,7 +23,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createZhipuVisionPost } from '../../../model/zhipuVisionPost';
-import { ZHIPU_VISION_MODEL, BAIDU_OCR_ENDPOINTS } from '../../../../shared/constants';
+import { ZHIPU_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL, BAIDU_OCR_ENDPOINTS } from '../../../../shared/constants';
 import { createFileArtifact, createVirtualArtifact } from '../../../tools/artifacts/artifactMeta';
 import { buildMediaArtifactMetadata } from '../../../tools/artifacts/mediaArtifactMetadata';
 import { imageAnnotateSchema as schema } from './imageAnnotate.schema';
@@ -40,7 +40,7 @@ import { parseChatCompletionHttpBody } from '../../../model/parseSseChatCompleti
 
 const CONFIG = {
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
-  ZHIPU_MODEL_MAX_TOKENS: 2048,
+  ZHIPU_MODEL_MAX_TOKENS: ZHIPU_VISION_MAX_TOKENS,
   BAIDU_OCR_TOKEN_URL: BAIDU_OCR_ENDPOINTS.token,
   BAIDU_OCR_API_URL: BAIDU_OCR_ENDPOINTS.accurate,
   TIMEOUT_MS: 60000,

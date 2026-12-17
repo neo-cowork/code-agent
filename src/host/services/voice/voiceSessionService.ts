@@ -6,6 +6,7 @@
 //         控制/事件面走同一条 WS 的文本帧（JSON）。音频帧不落盘、不进日志。
 // ============================================================================
 
+import { scheduleVoiceDriverPreparation } from './voiceDriverPreparation';
 import type { WebSocket as WsSocket } from 'ws';
 import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
 import {
@@ -185,6 +186,7 @@ async function teardown(reason: string): Promise<void> {
   const session = active;
   if (!session) return;
   session.ending = true;
+  session.releaseDriverPreparation?.();
   endVoiceQuestionSession(session.neoSessionId);
   settleNarrationsForTeardown(session);
   active = null;
@@ -896,6 +898,7 @@ async function connectAndBind(
   markSessionHadLiveVoice(neoSessionId);
 
   bindClientHandlers(session, client);
+  session.releaseDriverPreparation = scheduleVoiceDriverPreparation(id);
 }
 
 /**
