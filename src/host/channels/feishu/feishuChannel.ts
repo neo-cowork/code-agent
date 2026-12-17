@@ -194,7 +194,7 @@ export class FeishuChannel extends BaseChannelPlugin {
     this.messageIdMap.clear();
   }
 
-  async sendMessage(options: SendMessageOptions): Promise<SendMessageResult> {
+  async sendMessage(options: SendMessageOptions & { threadOnly?: boolean }): Promise<SendMessageResult> {
     logger.info(`${this.meta.name}Channel.sendMessage called`, {
       chatId: options.chatId,
       contentLength: options.content?.length || 0,
@@ -218,6 +218,11 @@ export class FeishuChannel extends BaseChannelPlugin {
       const replyToMessageId = options.replyToMessageId?.trim();
       const threadId = options.threadId?.trim();
 
+      if (options.threadOnly && (!replyToMessageId || !threadId)) {
+        logger.warn(`${this.meta.name} missing thread reply target`, { chatId: options.chatId, threadId });
+        return { success: false, error: 'Missing thread reply target' };
+      }
+
       if (replyToMessageId && threadId) {
         logger.info(`Sending to ${this.meta.name} API`, {
           route: 'thread-reply',
@@ -225,6 +230,8 @@ export class FeishuChannel extends BaseChannelPlugin {
           replyToMessageId,
           threadId,
         });
+        let code: unknown;
+        let msg: unknown;
         try {
           const replyResponse = await this.client.im.message.reply({
             path: {
@@ -249,30 +256,24 @@ export class FeishuChannel extends BaseChannelPlugin {
             return { success: true, messageId };
           }
 
-          logger.warn(`${this.meta.name} thread reply failed, falling back to create`, {
-            chatId: options.chatId,
-            replyToMessageId,
-            threadId,
-            code: replyResponse.code,
-            msg: replyResponse.msg,
-          });
+          code = replyResponse.code;
+          msg = replyResponse.msg;
         } catch (replyError) {
           const errObj = replyError as {
             code?: unknown;
             msg?: unknown;
             response?: { data?: { code?: unknown; msg?: unknown } };
           } | null;
-          const code = errObj?.response?.data?.code ?? errObj?.code;
-          const msg = errObj?.response?.data?.msg ?? errObj?.msg
+          code = errObj?.response?.data?.code ?? errObj?.code;
+          msg = errObj?.response?.data?.msg ?? errObj?.msg
             ?? (replyError instanceof Error ? replyError.message : String(replyError));
-          logger.warn(`${this.meta.name} thread reply failed, falling back to create`, {
-            chatId: options.chatId,
-            replyToMessageId,
-            threadId,
-            code,
-            msg,
-          });
         }
+        const details = { chatId: options.chatId, replyToMessageId, threadId, code, msg };
+        if (options.threadOnly) {
+          logger.warn(`${this.meta.name} thread reply failed, skipping create`, details);
+          return { success: false, error: 'Thread reply failed' };
+        }
+        logger.warn(`${this.meta.name} thread reply failed, falling back to create`, details);
       }
 
       // 确定接收方类型
@@ -934,6 +935,8 @@ export class FeishuChannel extends BaseChannelPlugin {
             chatId: msg.chat_id,
             replyToMessageId: msg.message_id,
             threadId: msg.chat_type === 'p2p' ? undefined : inboundThreadId,
+            // 拒绝提示不能因话题回复失败而发到主群。
+            threadOnly: msg.chat_type !== 'p2p' && !!inboundThreadId,
             content: inboundAccessText(this.feishuConfig?.inboundLocale, 'unauthorized'),
           });
         }

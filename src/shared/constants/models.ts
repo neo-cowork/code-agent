@@ -502,10 +502,13 @@ export const MODEL_ABBREV: Record<string, string> = {
 };
 
 /**
- * 直连智谱的看图工具（标注、截图分析、PPT 审查等）用的型号。这些工具默认打 0ki 中转，
- * 中转账号可能无权访问 visionDefaults.zhipu，工具保留独立型号。
+ * 智谱里 0ki 中转和官方地址都能用的看图型号（2026-12-17 两边实测）。直连智谱的看图工具（标注、截图分析、
+ * PPT 审查等）和走 0ki 的看图默认都用它；0ki 拒绝 visionDefaults.zhipu，见 visionDefaultModel。
  */
-export const ZHIPU_VISION_MODEL = 'glm-4.1v-thinking-flash' as const;
+export const ZHIPU_VISION_MODEL = 'glm-5.3-flash' as const;
+
+/** 看图时它会先思考（短分类那档不明显，见 DEFAULT_MODELS.quick），思考也占输出额度：实测抄 30～60 行小票用约 1400（其中思考 650～820），离原来的 2048 太近。 */
+export const ZHIPU_VISION_MAX_TOKENS = 8192;
 
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。

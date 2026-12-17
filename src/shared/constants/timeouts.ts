@@ -812,6 +812,12 @@ export const JEV_HOSTED_TIMEOUTS = {
   SERVICE_FAILURE_BACKOFF: 5 * 60_000,
 } as const;
 
+/** Visible Automation history, independent of inbox discovery. */
+export const CRON_HISTORY_TIMEOUTS = {
+  IDLE: 4_000,
+  ACTIVE: 2_000,
+} as const;
+
 /** 自动化页「待过目」收件箱的后台刷新（N-CRON-REVIEW-COUNT-LIVE） */
 export const CRON_REVIEW_INBOX_TIMEOUTS = {
   /** 页面可见时的轮询间隔：定时任务在页面停着时跑完，数字无需切页就更新 */

@@ -19,6 +19,7 @@ import * as path from 'path';
 import { getConfigService } from '../../services';
 import {
   MODEL_API_ENDPOINTS,
+  ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   MODEL_MAX_TOKENS,
 } from '../../../shared/constants';
@@ -334,7 +335,7 @@ function callZhipuVision(apiKey: string, base64Image: string, mimeType: string, 
   return fetchVision(
     `${resolveZhipuVisionFallbackBaseUrl()}/chat/completions`,
     apiKey,
-    visionBody(ZHIPU_VISION_MODEL, base64Image, mimeType, prompt),
+    { ...visionBody(ZHIPU_VISION_MODEL, base64Image, mimeType, prompt), max_tokens: ZHIPU_VISION_MAX_TOKENS },
     signal,
   );
 }
