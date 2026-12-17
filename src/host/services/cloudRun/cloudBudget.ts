@@ -127,67 +127,70 @@ export class CloudBudget {
       const first = price(initial, true);
       // Commit the observation count first. A crash or failed append between
       // commits leaves a durable gap, never a successful zero reading.
-      this.db.transaction(() => {
-        this.window(run.account_id, now);
+      const start = this.db.transaction(() => {
+        const window = this.window(run.account_id, now);
         this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
+        return window.start_ms;
       }).immediate();
-      const { lastInsertRowid } = this.db.prepare(
-        'INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault,in_flight) VALUES(?,?,?,?,1)'
-      ).run(run.run_id, now, first.cost, first.fault);
-      const rowId = Number(lastInsertRowid);
-      this.activeLiveRows.add(rowId);
-      let lastCost = first.cost;
-      let lastFault = first.fault;
-      let finalized = false;
-
-      const finish = (finalUsage: TokenUsage) => {
-        if (finalized) return;
-        finalized = true;
-        this.activeLiveRows.delete(rowId);
-        const next = price(finalUsage, false);
-        try {
-          this.db.prepare('UPDATE cloud_usage SET cost_usd=?, fault=?, in_flight=0 WHERE id=? AND run_id=?')
-            .run(next.cost, next.fault, rowId, run.run_id);
-          lastCost = next.cost;
-          lastFault = next.fault;
-        } catch {
-          this.markWriteFailed(executionId, this.clock());
-        }
+      const insert = (at: number, cost: number | null, fault: string | null, live: boolean) => {
+        const result = this.db.prepare(
+          'INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault,in_flight) VALUES(?,?,?,?,?)'
+        ).run(run.run_id, at, cost, fault, Number(live));
+        if (result.changes !== 1) throw new Error('CLOUD_USAGE_INSERT_FAILED');
+        return Number(result.lastInsertRowid);
       };
 
+      // Provider totals are cumulative for one invocation. Freeze each closed
+      // window and store only the excess over its cumulative price in the next.
+      let slice = { id: insert(now, first.cost, first.fault, true), start, at: now, prior: 0 };
+      this.activeLiveRows.add(slice.id);
+      let last = first;
+      let finalized = false;
+      const write = (usage: TokenUsage, phase: 'live' | 'finish' | 'reconcile') => {
+        const live = phase === 'live';
+        const repair = phase === 'reconcile';
+        if (repair ? !finalized || last.fault !== 'incomplete' : finalized) return;
+        const at = this.clock();
+        const next = price(usage, live);
+        // Late reports correct the terminal observation, never the day of delivery.
+        const rotate = !repair && at >= slice.start + DAY;
+        if (live && !rotate && next.cost === last.cost && next.fault === last.fault) return;
+        const prior = rotate ? Math.max(slice.prior, last.cost ?? 0) : slice.prior;
+        const cost = next.cost === null ? null : Math.max(0, next.cost - prior);
+        try {
+          if (rotate) {
+            const replacement = this.db.transaction(() => {
+              const window = this.window(run.account_id, at);
+              const closed = this.db.prepare(`UPDATE cloud_usage SET in_flight=0
+                WHERE id=? AND run_id=? AND recorded_ms=? AND in_flight=1`)
+                .run(slice.id, run.run_id, slice.at);
+              if (closed.changes !== 1) throw new Error('CLOUD_USAGE_SLICE_MISSING');
+              this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
+              return { id: insert(at, cost, next.fault, live), start: window.start_ms, at, prior };
+            }).immediate();
+            this.activeLiveRows.delete(slice.id);
+            slice = replacement;
+            if (live) this.activeLiveRows.add(slice.id);
+          } else {
+            const updated = this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?, in_flight=?
+              WHERE id=? AND run_id=? AND recorded_ms=? AND in_flight=? AND (in_flight=1 OR fault='incomplete')`)
+              .run(cost, next.fault, Number(live), slice.id, run.run_id, slice.at, Number(!repair));
+            if (updated.changes !== 1) throw new Error('CLOUD_USAGE_SLICE_MISSING');
+          }
+          last = next;
+        } catch {
+          this.markWriteFailed(executionId, at);
+        } finally {
+          if (!live) {
+            finalized = true;
+            this.activeLiveRows.delete(slice.id);
+          }
+        }
+      };
       return {
-        update: (liveUsage: TokenUsage) => {
-          if (finalized) return;
-          const next = price(liveUsage, true);
-          if (next.cost === lastCost && next.fault === lastFault) return;
-          try {
-            this.db.prepare('UPDATE cloud_usage SET cost_usd=?, fault=? WHERE id=? AND run_id=? AND in_flight=1')
-              .run(next.cost, next.fault, rowId, run.run_id);
-            lastCost = next.cost;
-            lastFault = next.fault;
-          } catch {
-            this.markWriteFailed(executionId, this.clock());
-          }
-        },
-        finish,
-        reconcile: (actual: TokenUsage) => {
-          if (!finalized) {
-            finish(actual);
-            return;
-          }
-          // Only reconcile a finalized row that was faulted as incomplete (e.g. aborted before provider usage arrived).
-          if (lastFault !== 'incomplete') return;
-          const next = price(actual, false);
-          try {
-            this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?, in_flight=0
-              WHERE id=? AND run_id=? AND recorded_ms=? AND fault=?`)
-              .run(next.cost, next.fault, rowId, run.run_id, now, 'incomplete');
-            lastCost = next.cost;
-            lastFault = next.fault;
-          } catch {
-            log.warn('[CloudRunLedger] late usage write failed', { reason: 'write_failed' });
-          }
-        },
+        update: (usage: TokenUsage) => write(usage, 'live'),
+        finish: (usage: TokenUsage) => write(usage, 'finish'),
+        reconcile: (usage: TokenUsage) => write(usage, 'reconcile'),
       };
     } catch {
       this.markWriteFailed(executionId, now);
