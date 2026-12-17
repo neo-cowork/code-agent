@@ -69,7 +69,6 @@
     "src/renderer/components/features/voice/VoicePasteIndicator.tsx": 3,
     "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx": 5,
     "src/renderer/components/features/workflow/WorkflowPanel.tsx": 2,
-    "src/renderer/components/LivePreview/DevServerLauncher.tsx": 13,
     "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 13,
     "src/renderer/components/LivePreview/LocalityFeedbackBar.tsx": 5,
     "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
