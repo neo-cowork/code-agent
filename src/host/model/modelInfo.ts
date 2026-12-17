@@ -1,5 +1,5 @@
 import type { ModelInfo } from '../../shared/contract';
-import { getModelMaxOutputTokens, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS } from '../../shared/constants';
+import { getModelMaxOutputTokens, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS, ZHIPU_VISION_MODEL } from '../../shared/constants';
 import { getConfigService } from '../services/core/configService';
 import { PROVIDER_REGISTRY } from './providerRegistry';
 
@@ -19,6 +19,16 @@ export function builtinVendorByHost(baseUrl: string | undefined): string | undef
   } catch {
     return undefined;
   }
+}
+
+/**
+ * 这个连接看图先用哪款。内置智谱没改过地址时走 0ki 中转，它对 glm-5.4 回 403「当前账户无权访问该模型」
+ * （2026-12-17 实测），先用两边都通的那款，免得每张图白失败一次。
+ */
+export function visionDefaultModel(provider: string, baseUrl: string | undefined): string | undefined {
+  const isRelay = provider === 'zhipu'
+    && URL.parse(baseUrl?.trim() || MODEL_API_ENDPOINTS.zhipu)?.host === new URL(MODEL_API_ENDPOINTS.zhipu).host;
+  return isRelay ? ZHIPU_VISION_MODEL : VISION_DEFAULT_MODELS[builtinVendorByHost(baseUrl) ?? provider];
 }
 
 /** Resolve the same catalog and user-configured capabilities for both engines. */
