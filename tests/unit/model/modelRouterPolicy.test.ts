@@ -46,7 +46,7 @@ describe('modelRouterPolicy', () => {
       ['The error dialog says:\nFix budget.csv\nWhat does that mean?', false],
       ['Please fix "Q4 budget.csv".', true],
       ['请修复“季度 预算.csv”。', true],
-      ['The screen says "Fix budget.csv". Please edit "Q4 budget.csv".', true],
+      ['The screen says "Fix budget.csv". Please repair "Q4 budget.csv".', true],
     ] as const)('distinguishes displayed text from a quoted file target: %s', (text, repair) => {
       const options = normalizeInferenceOptions([{ role: 'user', content: [
         { type: 'text', text }, { type: 'image' },
@@ -92,16 +92,36 @@ describe('modelRouterPolicy', () => {
       "Help me fix budget.csv. Don't change anything else.",
       '能不能帮我修复 budget.csv？',
       '请修复 budget.csv 报错，不要修改其他文件。',
-      '帮我改一下 budget.csv。',
-      'Please edit `budget.csv` to match the screenshot.',
+      '帮我把 budget.csv 改好。',
+      'Please patch `budget.csv` to match the screenshot.',
       '请根据截图修复 budget.csv。',
-      '帮我把预算.csv 的总数改为 12。',
-      '请修改 budget.csv，参考截图。',
-    ])('keeps targeted edits with images in repair mode: %s', text => {
+      '帮我把预算.csv 的总数修好。',
+      '请修正 budget.csv，参考截图。',
+    ])('keeps targeted repairs with images in repair mode: %s', text => {
       expect(normalizeInferenceOptions([
         { role: 'user', content: [{ type: 'text', text }, { type: 'image' }] },
         { role: 'tool', content: 'item,total' },
       ], stream)?.forceNonStreaming).toBe(true);
+    });
+
+    it.each([
+      '修改意见已写在 review.md 里，帮我看看怎么回复',
+      '更新日志在 CHANGELOG.md，总结一下最近的改动',
+      'Change log is in CHANGELOG.md, summarize the latest entry',
+      "Update: I finished budget.csv, what's next?",
+      '帮我修改 index.html，把标题改成红色',
+      'Please edit budget.csv to match the screenshot.',
+      '帮我改一下 budget.csv。',
+      '请修改 budget.csv，参考截图。',
+      'Please edit `budget.csv` to match the screenshot.',
+      '帮我把预算.csv 的总数改为 12。',
+      '修复意见已写在 review.md 里，帮我看看怎么回复',
+      '修复日志在 CHANGELOG.md，总结一下最近的改动',
+      'Patch notes are in CHANGELOG.md, summarize the latest entry',
+      "Fix: I finished budget.csv, what's next?",
+    ])('keeps non-repair statements and ordinary edit instructions streaming: %s', content => {
+      const options = normalizeInferenceOptions([{ role: 'user', content }], stream);
+      expect(options?.forceNonStreaming).not.toBe(true);
     });
 
     it('preserves runtime and validation repair signals on ordinary requests', () => {
