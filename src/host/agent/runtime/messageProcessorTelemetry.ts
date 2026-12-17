@@ -56,14 +56,16 @@ export function recordMessageProcessorModelCallTelemetry(
   const apiOutputTokens = response.usage?.outputTokens ?? 0;
   let effectiveInputTokens = apiInputTokens;
   let effectiveOutputTokens = apiOutputTokens;
-  if (apiInputTokens === 0 || apiOutputTokens === 0) {
+  // 整段输入都落在缓存读/写时，普通输入为 0 是真实值，不估算
+  const inputMissing = apiInputTokens + (response.usage?.cacheReadTokens ?? 0) + (response.usage?.cacheCreationTokens ?? 0) === 0;
+  if (inputMissing || apiOutputTokens === 0) {
     const estimatedInputTokens = estimateModelMessageTokens(
       ctx.messages.slice(-10).map((message: Message) => ({ role: message.role, content: message.content })),
     );
     const outputContent = (response.content || '') +
       (response.toolCalls?.map((toolCall: ToolCall) => JSON.stringify(toolCall.arguments || {})).join('') || '');
     const estimatedOutputTokens = estimateModelMessageTokens([{ role: 'assistant', content: outputContent }]);
-    if (apiInputTokens === 0) effectiveInputTokens = estimatedInputTokens;
+    if (inputMissing) effectiveInputTokens = estimatedInputTokens;
     if (apiOutputTokens === 0) effectiveOutputTokens = estimatedOutputTokens;
   }
 

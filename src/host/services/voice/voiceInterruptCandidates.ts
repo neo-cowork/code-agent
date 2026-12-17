@@ -32,6 +32,22 @@ export interface VoiceInterruptCandidate {
   earlyJudged?: boolean;
   /** 已收到这一段的 speech.stopped；反悔窗从这一刻起算。 */
   speechStopped?: boolean;
+  /** Final transcript arrived for this utterance. */
+  finalReceived?: boolean;
+  /** Latest non-empty transcript observed for this utterance. */
+  latestTranscriptText?: string;
+  /** Early first-step judge is currently in flight for this utterance. */
+  earlyOpenJudging?: boolean;
+  /** Bounded early first step was dispatched for this utterance. */
+  earlyOpenDispatched?: boolean;
+  /** Canonical action key of the dispatched early first step (used to detect direct target rewrites). */
+  earlyOpenActionKey?: string;
+  /** Utterance retracted or replaced its early first step. */
+  earlyOpenRetracted?: boolean;
+  /** Retraction mode for this utterance: pure stop suppresses follow-on response; replace allows new target. */
+  earlyOpenRetractionMode?: 'stop' | 'replace';
+  /** Last partial text evaluated by the early first-step judge. */
+  earlyOpenLastEvaluatedText?: string;
   falseInterruptionTimer?: NodeJS.Timeout;
 }
 
