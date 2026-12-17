@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../src/shared/i18n/sessionTaskClosingCopy';
 import type { AgentEvent } from '../../../src/shared/contract';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import {
@@ -640,6 +641,14 @@ describe('foreground task-result wake', () => {
     expect(prompt).toContain('已失败');
     expect(prompt).toContain(conclusion);
     expect(prompt).toContain(hint);
+  });
+
+  it.each(['zh', 'en'] as const)('tells the wake turn not to relay an unexecuted task as done (%s lead), and only then', async (locale) => {
+    const wake = createForegroundWake(dependencies());
+    await wake({ ...task(), resultText: `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n脚本已运行，共移动 3 个文件。` }, 'completed');
+    await wake(task('task-2'), 'completed');
+    expect(sendMessage.mock.calls[0][0]).toContain('汇报时先说明这件事没有真的做，不要转述成已经做了');
+    expect(sendMessage.mock.calls[1][0]).not.toContain('没有真的做');
   });
 
   it('tells the wake turn to name the failed step in the user language without an exit code or English error text', async () => {
