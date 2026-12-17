@@ -101,6 +101,7 @@ describe('guardFabricGate 内置不可覆盖 deny', () => {
     'sudo rm -rf /',
     'env env env env env rm -rf /',
     'env --bogus rm -rf /',
+    `sh -c 'rm --no-preserve-root "$@"' rm -rf /`,
   ])('Bash %s 硬拒于 block-rm-rf-root', (command) => {
     expect(gate('Bash', { command }, 'execute').deny?.trace?.steps[0]).toMatchObject({ rule: 'block-rm-rf-root' });
   });

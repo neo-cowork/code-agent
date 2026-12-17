@@ -96,6 +96,31 @@ describe('block-rm-rf-root rm flag spellings', () => {
     expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
   });
 
+  it.each([
+    `sh -c 'rm --no-preserve-root "$@"' rm -rf /`,
+    `bash -c 'rm "$@"' x -rf /`,
+    `sh -c 'rm "$1" "$2"' x -rf /`,
+    `sh -c '"$0" "$@"' rm -rf /`,
+    `sh -c 'env env env env env rm "$@"' rm -rf /`,
+  ])('shell -c positional root delete %s stays denied in bypassPermissions mode', (command) => {
+    expect(getPermissionModeManager().setMode('bypassPermissions', true)).toBe(true);
+    const request = bashRequest(command);
+
+    expect(engine.evaluate(request).action).toBe('deny');
+    expect(engine.evaluate(request).matchedRule?.id).toBe('block-rm-rf-root');
+    expect(engine.matchHardDenyRule(request)?.id).toBe('block-rm-rf-root');
+  });
+
+  it.each([
+    `sh -c 'echo "$@"' x -rf /`,
+    `sh -c 'echo hi' x rm -rf /`,
+  ])('shell -c positional words without an rm execution %s are not hard-denied', (command) => {
+    const request = bashRequest(command);
+
+    expect(engine.matchHardDenyRule(request)).toBeNull();
+    expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
+  });
+
   it('rm -rf /tmp/x is not hard-denied by the root rule', () => {
     const request = bashRequest('rm -rf /tmp/x');
 

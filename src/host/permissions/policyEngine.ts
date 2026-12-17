@@ -21,6 +21,7 @@ import { recordPolicyMutation, type PolicyMutationSource } from './policyMutatio
 import { normalizeToolName } from '../tools/toolNames';
 import { quote } from 'shell-quote';
 import { parseShellCommand } from '../security/commandParse';
+import { shellScript } from '../security/shellOptions';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 const logger = createLogger('PolicyEngine');
@@ -39,11 +40,55 @@ function rmFlaggedInvocationEndsAtRoot(words: readonly string[]): boolean {
   return hasRmRecursiveOrForce(invocation) || hasBareRmRootEnding(invocation);
 }
 
+const SHELL_PROGRAM_NAMES = new Set(['bash', 'sh', 'zsh', 'dash']);
+
+function isShellProgramWord(word: string): boolean {
+  const base = word.replaceAll('\\', '/').split('/').pop();
+  return base !== undefined && SHELL_PROGRAM_NAMES.has(base);
+}
+
+function expandPositionalWords(words: readonly string[], commandName: string | undefined, positionalArgs: readonly string[]): string[] {
+  const expanded: string[] = [];
+  for (const word of words) {
+    if (word === '${@}' || word === '$@' || word === '${*}' || word === '$*') {
+      expanded.push(...positionalArgs);
+      continue;
+    }
+    const substituted = word.replace(/\$\{(\d+)\}|\$(\d+)(?!\d)/g, (_token, braced: string | undefined, bare: string | undefined) => {
+      const index = Number(braced ?? bare);
+      return (index === 0 ? commandName : positionalArgs[index - 1]) ?? '';
+    });
+    if (substituted.length > 0 || !/^\$\{?\d+\}?$/.test(word)) expanded.push(substituted);
+  }
+  return expanded;
+}
+
+function shellPositionalRmRootTarget(words: readonly string[]): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    if (!isShellProgramWord(words[index])) continue;
+    const shellArgs = words.slice(index + 1);
+    const script = shellScript(shellArgs);
+    if (!script || !('command' in script)) continue;
+    const commandName = shellArgs[script.commandIndex + 1];
+    const positionalArgs = shellArgs.slice(script.commandIndex + 2);
+    const inner = parseShellCommand(script.command);
+    const hit = inner.executions.some((execution) => {
+      const expanded = expandPositionalWords([execution.program, ...execution.args], commandName, positionalArgs);
+      return rmFlaggedInvocationEndsAtRoot(expanded);
+    }) || (inner.parsingFailed && inner.segments.some((segment) => (
+      rmFlaggedInvocationEndsAtRoot(expandPositionalWords(segment.words, commandName, positionalArgs))
+    )));
+    if (hit) return true;
+  }
+  return false;
+}
+
 function hasRmRootTarget(command: string): boolean {
   const parsed = parseShellCommand(command);
   if (parsed.executions.some((execution) => rmFlaggedInvocationEndsAtRoot([execution.program, ...execution.args]))) {
     return true;
   }
+  if (parsed.segments.some((segment) => shellPositionalRmRootTarget(segment.words))) return true;
   if (!parsed.parsingFailed) return false;
   return parsed.segments.some((segment) => rmFlaggedInvocationEndsAtRoot(segment.words));
 }
