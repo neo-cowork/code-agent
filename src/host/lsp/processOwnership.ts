@@ -396,16 +396,6 @@ export async function terminateOwnedLanguageServer(
   return verification;
 }
 
-/** Forget a registration after the child is independently known to be gone. */
-export function unregisterOwnedLanguageServer(record: OwnedLspProcessRecord, reason: string, dataDir?: string): void {
-  removeRecord(record.key, dataDir);
-  appendAction(ownershipPaths(dataDir), {
-    action: 'unregister', reason, workspaceRoot: record.workspaceRoot,
-    language: record.language, serverName: record.serverName,
-    executable: record.executable, pid: record.pid, hostPid: record.hostPid,
-  });
-}
-
 function ownerIsStillAlive(record: OwnedLspProcessRecord): boolean | null {
   if (!isAlive(record.hostPid)) return false;
   if (!record.hostStartTime) return null;
