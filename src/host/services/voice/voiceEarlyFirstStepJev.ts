@@ -264,7 +264,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     }
     if (
       kindAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
-      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
+      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minTargetConfidence
       || readyNoul < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minReadyNoul
     ) {
       return null;
