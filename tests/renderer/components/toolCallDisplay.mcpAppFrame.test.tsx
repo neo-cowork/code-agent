@@ -322,7 +322,7 @@ describe('ToolCallDisplay · MCP app frame', () => {
       }
       throw new Error(action);
     });
-    const { frame } = await mountActionFrame(
+    const { frame, post } = await mountActionFrame(
       vi.fn(),
       <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
     );
@@ -331,7 +331,10 @@ describe('ToolCallDisplay · MCP app frame', () => {
     try {
       fromSandbox(frame, VIEW_MESSAGE);
       const tray = await screen.findByTestId('queued-input-tray');
-      expect(within(tray).getByText('Please explain the displayed time.')).toBeTruthy();
+      const row = within(tray).getByTestId(`queued-input-row-${items[0].id}`);
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(within(row).getByText('来自 clock 界面')).toBeTruthy();
+      expect(within(row).getByText('Please explain the displayed time.')).toBeTruthy();
       expect(ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
         domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list')).toHaveLength(2);
     } finally {
