@@ -138,14 +138,28 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     expect(screen.getByTestId('project-trust-confirm')).toBeTruthy();
   });
 
-  it.each([undefined, { confirmed: false, reason: 'unknown' }])('distinguishes a missing response from an unknown refusal: %j', async (response) => {
+  it.each([undefined, { confirmed: false, reason: 'unknown' }])('keeps unknown failures generic without blaming the network: %j', async (response) => {
     mocks.confirm.mockResolvedValue(response);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
     const copy = languages.en.turnCard.projectTrustConfirm;
-    await screen.findByText(response ? copy.failed : copy.reasons.request_failed);
+    await screen.findByText(copy.failed);
+    expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Re-select folder' })).toBeNull();
+  });
+
+  it('keeps an unrecognized thrown error generic without blaming the network', async () => {
+    mocks.confirm.mockRejectedValue(new Error('Unexpected local failure'));
+    const send = vi.fn();
+    useMessageActionStore.getState().register(send, () => messages);
+    render(<ProjectTrustConfirmCard node={node} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(copy.failed);
+    expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('explains a network rejection without resending automatically', async () => {

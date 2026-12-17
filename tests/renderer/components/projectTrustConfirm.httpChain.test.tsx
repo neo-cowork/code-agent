@@ -81,8 +81,22 @@ describe('project trust confirmation over HTTP', () => {
     ['server error', () => Response.json({
       error: 'Local server request failed', code: 'INTERNAL_SERVER_ERROR',
     }, { status: 500 }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
+    ['uncoded 500', () => Response.json({
+      error: 'Internal error',
+    }, { status: 500 }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
+    ['plain text 502', () => new Response('Bad Gateway', {
+      status: 502, headers: { 'content-type': 'text/plain' },
+    }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
     ['HTTP rejection', () => Response.json({ code: 'HTTP_403' }, { status: 403 }), 'Neo rejected the confirmation request. Refresh the page and try again.'],
-    ['uncoded 500', () => Response.json({ error: 'Internal error' }, { status: 500 }), copy.reasons.request_failed],
+    ['uncoded auth 403', () => Response.json({
+      error: 'Invalid auth token',
+    }, { status: 403 }), 'Neo rejected the confirmation request. Refresh the page and try again.'],
+    ['uncoded rate-limit 429', () => Response.json({
+      error: 'Too many requests. Please try again later.', retryAfterSeconds: 30,
+    }, { status: 429 }), 'Too many requests in a short time. Wait a moment and try again.'],
+    ['non-JSON 200', () => new Response('<!doctype html><html></html>', {
+      status: 200, headers: { 'content-type': 'text/html' },
+    }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
     ['network error', () => { throw new TypeError('Failed to fetch'); }, copy.reasons.request_failed],
   ] as const)('keeps retry available after %s', async (_, response, expected) => {
     confirmResponse = response;
