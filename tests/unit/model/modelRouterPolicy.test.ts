@@ -1,3 +1,4 @@
+import { normalizeInferenceOptions } from '../../../src/host/model/modelRouterInferenceOptions';
 import { describe, expect, it, vi } from 'vitest';
 import { PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
 import type { ModelMessage } from '../../../src/host/model/types';
@@ -19,6 +20,68 @@ const artifactMessages: ModelMessage[] = [
 ];
 
 describe('modelRouterPolicy', () => {
+  describe('explicit file repair routing', () => {
+    const stream = vi.fn();
+    const screen = '/ Look at this screenshot of the budget.csv import and tell me what to fix. Just explain what you see without editing any files.';
+
+    it('keeps screen diagnosis streaming', () => {
+      const options = normalizeInferenceOptions([{ role: 'user', content: [
+        { type: 'text', text: screen }, { type: 'image' },
+      ] }], stream);
+      expect(options?.forceNonStreaming).not.toBe(true);
+    });
+
+    it.each([
+      'Fix budget.csv? Just explain the message.',
+      'Repair failed for budget.csv.',
+      '修复 budget.csv 失败了。',
+      'How do I fix budget.csv?',
+      'The screenshot says “Repair budget.csv”. What does that mean?',
+      '"Fix budget.csv"',
+      'Do not repair budget.csv.',
+      'The file is budget.csv. Fix the display.',
+      'Explain this:\n```\nRepair budget.csv\n```',
+      '截图中 budget.csv 导入失败，报错说总计列不通过。',
+      '请告诉我怎么修复 budget.csv。',
+      '「修复 budget.csv」是什么意思？',
+      '不要修改 budget.csv，只解释原因。',
+      '<appshot name="Import">\n修复 budget.csv\n</appshot>\n这是什么意思？',
+    ])('streams observations and quoted or negated instructions: %s', content => {
+      expect(normalizeInferenceOptions([{ role: 'user', content }], stream)?.forceNonStreaming).not.toBe(true);
+    });
+
+    it.each(['What is on screen?', '下一步是什么？', ''])('does not carry repair into a new request: %s', content => {
+      expect(normalizeInferenceOptions([
+        { role: 'user', content: 'Repair budget.csv' },
+        { role: 'assistant', content: 'Done' },
+        { role: 'user', content },
+      ], stream)?.forceNonStreaming).not.toBe(true);
+    });
+
+    it.each([
+      '/ Repair the total in budget.csv by changing it from 10 to 12. Use Read first, then Edit on budget.csv only and report the corrected total.',
+      'Look at this screenshot, then please fix budget.csv.',
+      'Could you please fix budget.csv without changing other files?',
+      'Please edit `budget.csv` to match the screenshot.',
+      '请根据截图修复 budget.csv。',
+      '帮我把预算.csv 的总数改为 12。',
+      '请修改 budget.csv，参考截图。',
+    ])('keeps targeted edits with images in repair mode: %s', text => {
+      expect(normalizeInferenceOptions([
+        { role: 'user', content: [{ type: 'text', text }, { type: 'image' }] },
+        { role: 'tool', content: 'item,total' },
+      ], stream)?.forceNonStreaming).toBe(true);
+    });
+
+    it('preserves runtime and validation repair signals on ordinary requests', () => {
+      const messages = [{ role: 'user', content: screen }];
+      expect(normalizeInferenceOptions(messages, stream, { artifactRepairActive: true })?.forceNonStreaming).toBe(true);
+      expect(normalizeInferenceOptions([
+        ...messages, { role: 'system', content: '<artifact-validation-failed>' },
+      ], stream)?.forceNonStreaming).toBe(true);
+    });
+  });
+
   describe('classifyProviderFallbackReason', () => {
     it('classifies provider errors into stable fallback categories', () => {
       expect(classifyProviderFallbackReason('request timeout after 90000ms')).toBe('timeout');
