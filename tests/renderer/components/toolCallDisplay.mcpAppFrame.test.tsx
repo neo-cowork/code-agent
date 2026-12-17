@@ -275,16 +275,39 @@ describe('ToolCallDisplay · MCP app frame', () => {
   });
 
   it('acknowledges and enqueues a sourced view message during an active turn', async () => {
-    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
-    const send = vi.fn();
-    const { frame, post } = await mountActionFrame(send);
+    const items: QueuedInput[] = [];
     let finishEnqueue!: () => void;
-    ipc.invokeDomain.mockImplementationOnce(() => new Promise<void>((resolve) => { finishEnqueue = resolve; }));
+    let finishSecond!: () => void;
+    const secondAck = new Promise<void>((resolve) => { finishSecond = resolve; });
+    const firstAck = new Promise<void>((resolve) => { finishEnqueue = resolve; });
+    ipc.invokeDomain.mockImplementation(async (_domain, action, payload) => {
+      if (action === 'readAppResource') return { html: APP_HTML, sandboxUrl: SANDBOX_URL };
+      if (action === 'list') return [...items];
+      if (action !== 'enqueue') throw new Error(action);
+      await (items.length ? secondAck : firstAck);
+      const row: QueuedInput = {
+        ...payload, status: 'queued', retryCount: 0, position: items.length,
+        pausedReason: null, createdAt: 1, updatedAt: 1,
+      };
+      items.push(row);
+      return row;
+    });
+    const send = vi.fn();
+    const { frame, post } = await mountActionFrame(
+      send,
+      <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
+    );
     const restoreTurn = markTurnActive();
     try {
       fromSandbox(frame, VIEW_MESSAGE);
       await flush();
       expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'send' }), SANDBOX_ORIGIN);
+      fromSandbox(frame, {
+        ...VIEW_MESSAGE, id: 'second',
+        params: { role: 'user', content: [{ type: 'text', text: 'And in UTC?' }] },
+      });
+      await flush();
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'second' }), SANDBOX_ORIGIN);
       const enqueues = ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
         domain === IPC_DOMAINS.QUEUED_INPUT && action === 'enqueue');
       expect(enqueues).toHaveLength(1);
@@ -301,6 +324,17 @@ describe('ToolCallDisplay · MCP app frame', () => {
       finishEnqueue();
       await flush();
       expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'second' }), SANDBOX_ORIGIN);
+      finishSecond();
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'second', result: {} }, SANDBOX_ORIGIN);
+      expect(items.map(item => item.envelope.content)).toEqual(['Please explain the displayed time.', 'And in UTC?']);
+      expect(items[0].id).not.toBe(items[1].id);
+      for (const item of items) {
+        const row = screen.getByTestId(`queued-input-row-${item.id}`);
+        expect(within(row).getByText('来自 clock 界面')).toBeTruthy();
+        expect(within(row).getByText(item.envelope.content)).toBeTruthy();
+      }
       expect(send).not.toHaveBeenCalled();
     } finally {
       restoreTurn();
