@@ -56,6 +56,7 @@ export const backgroundPanelZh = {
     openSettings: '打开设置',
     anotherWayDraft: '上次卡在这里：{reason}。请换个方式完成：{task}',
     failureNextStepLine: '下一步：{step}',
+    runTimeExceededNextStep: '在任务设置里延长执行时限，再跑一次',
     failureNextStep: {
       network: '检查网络后，让我再试一次',
       rate_limit: '等几分钟再让我重试',
@@ -122,6 +123,7 @@ export const backgroundPanelEn: typeof backgroundPanelZh = {
     openSettings: 'Open settings',
     anotherWayDraft: 'Last time it got stuck at: {reason}. Please find another way to finish: {task}',
     failureNextStepLine: 'Next step: {step}',
+    runTimeExceededNextStep: 'Increase the time limit in task settings, then run again',
     failureNextStep: {
       network: 'Check your network, then ask me to try again',
       rate_limit: 'Wait a few minutes, then ask me to try again',
