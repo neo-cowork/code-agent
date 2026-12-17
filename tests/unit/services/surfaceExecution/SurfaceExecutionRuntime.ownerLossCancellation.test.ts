@@ -157,7 +157,7 @@ describe('SurfaceExecutionRuntime owner-loss cancellation integration', () => {
       settleProvider?.();
       if (settleProvider) await providerSettled.promise;
     }
-  });
+  }, 5_000);
 
   it('rejects a queued abort after run ownership is lost', async () => {
     const { registry, runtime, identity, prepared, observed } = createHarness('run-surface-queued-owner-loss');
@@ -278,5 +278,5 @@ describe('SurfaceExecutionRuntime owner-loss cancellation integration', () => {
       settleFirstProvider?.();
       if (settleFirstProvider) await firstProviderSettled.promise;
     }
-  });
+  }, 5_000);
 });
