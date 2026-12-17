@@ -79,6 +79,8 @@ export function buildSubagentModelCall(params: {
       providerMessages.map((message) => stringifyModelContent(message.content)).join('\n'),
     ),
     outputTokens: response.usage?.outputTokens ?? estimateTokens(responseTextForTokens),
+    cacheReadTokens: response.usage?.cacheReadTokens,
+    cacheCreationTokens: response.usage?.cacheCreationTokens,
     latencyMs: inferenceDuration,
     responseType: response.type,
     toolCallCount: response.toolCalls?.length ?? 0,

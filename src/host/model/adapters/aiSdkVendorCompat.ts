@@ -60,6 +60,59 @@ function withDeepSeekReasoningContentCompat(
   };
 }
 
+function extractSystemMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as unknown[])
+    .map((part) => {
+      if (!part || typeof part !== 'object') return '';
+      const text = (part as Record<string, unknown>).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .filter((text) => text.length > 0)
+    .join('\n\n');
+}
+
+function collapseChatCompletionSystemMessages(messages: unknown[]): unknown[] {
+  const systemRecords: Array<Record<string, unknown>> = [];
+  for (const item of messages) {
+    if (item && typeof item === 'object' && (item as Record<string, unknown>).role === 'system') {
+      systemRecords.push(item as Record<string, unknown>);
+    }
+  }
+  if (systemRecords.length <= 1) return messages;
+
+  const mergedContent = systemRecords
+    .map((record) => extractSystemMessageText(record.content))
+    .filter((text) => text.length > 0)
+    .join('\n\n');
+  const headSystem: Record<string, unknown> = {
+    ...systemRecords[0],
+    role: 'system',
+    content: mergedContent,
+  };
+  const nonSystem = messages.filter(
+    (item) => !item || typeof item !== 'object' || (item as Record<string, unknown>).role !== 'system',
+  );
+  return [headSystem, ...nonSystem];
+}
+
+function withSingleSystemMessageCompat(
+  config: ModelConfig,
+  vendorTransform?: (body: Record<string, unknown>) => Record<string, unknown>,
+): ((body: Record<string, unknown>) => Record<string, unknown>) | undefined {
+  if (resolveModelCapabilities(config.provider, config.model).requestCompat?.singleSystemMessage !== true) {
+    return vendorTransform;
+  }
+  return (body) => {
+    const transformed = vendorTransform ? vendorTransform(body) : body;
+    if (!Array.isArray(transformed.messages)) return transformed;
+    const collapsed = collapseChatCompletionSystemMessages(transformed.messages as unknown[]);
+    if (collapsed === transformed.messages) return transformed;
+    return { ...transformed, messages: collapsed };
+  };
+}
+
 // ── ADR-068 刀 2：B1 续接请求（末条 assistant prefix）的 vendor body 注入 ──
 // prefix-param 档有两种参数形状，按能力表 streamResume.param 分发（缺省 'prefix'）：
 // - 'prefix'（deepseek）：顶层 body 键 prefix:true + /beta 端点
@@ -218,7 +271,10 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
       config,
       withStreamResumePrefixCompat(
         config,
-        withDeepSeekReasoningContentCompat(config, settings.transformRequestBody),
+        withSingleSystemMessageCompat(
+          config,
+          withDeepSeekReasoningContentCompat(config, settings.transformRequestBody),
+        ),
       ),
     ),
   };

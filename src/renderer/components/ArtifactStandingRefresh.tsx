@@ -11,6 +11,8 @@
 import type { ArtifactAction, DeliverablePublishInfo } from '@shared/contract/deliverable';
 import { CRON_PREVIEW_RECEIPT_POLL_MS } from '@shared/constants/cronSchedule';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
+import { cronFailureSentence } from './features/cron/cronFailureNotice';
 import { getLatestExecutionStatus } from './features/cron/types';
 import { formatDateTime } from '../utils/formatDateTime';
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -20,10 +22,13 @@ import type { CreateCronJobDefinition } from '@shared/contract/cron';
 import {
   buildStandingRefreshJobInput,
   describeStandingRefreshSchedule,
+  STANDING_REFRESH_FAILURE,
+  standingRefreshNeedsCheck,
   type StandingRefreshCadence,
   type StandingRefreshJobView,
 } from '@shared/artifactStandingRefresh';
 import { useI18n } from '../hooks/useI18n';
+import type { Language, Translations } from '../i18n';
 import { cronClient } from '../services/cronClient';
 import { createLogger } from '../utils/logger';
 import { Button } from './primitives/Button';
@@ -41,6 +46,25 @@ function parseCadence(value: string | undefined): StandingRefreshCadence {
 function withoutSchedule(input: CreateCronJobDefinition): Omit<CreateCronJobDefinition, 'scheduleType' | 'schedule'> {
   const { scheduleType: _scheduleType, schedule: _schedule, ...rest } = input;
   return rest;
+}
+
+/** 落库的失败原因是英文原文，这里换成界面语言；认不出的不显示原文，指到运行记录。 */
+function refreshFailureReason(stored: string, t: Translations, language: Language): string {
+  const pv = t.previewWorkspace.preview;
+  const known = STANDING_REFRESH_FAILURE;
+  const restoreFailed = stored.endsWith(known.restoreFailedSuffix);
+  const raw = restoreFailed ? stored.slice(0, -known.restoreFailedSuffix.length) : stored;
+  let reason = pv.standingRefreshReasonOther;
+  if (raw === known.noResultFileChanged) reason = pv.standingRefreshReasonFileChanged;
+  else if (raw === known.noResult) reason = pv.standingRefreshReasonNoResult;
+  else if (raw === known.fileMissing) reason = pv.standingRefreshReasonMissing;
+  else if (raw === known.fileEmpty) reason = pv.standingRefreshReasonEmpty;
+  else if (raw === known.officeBroken || raw.startsWith(known.jsonBrokenPrefix)) reason = pv.standingRefreshReasonBroken;
+  else if (raw.startsWith(known.runFailedPrefix)) {
+    const classified = classifyCronFailure(raw.slice(known.runFailedPrefix.length));
+    if (classified.kind !== 'other') reason = cronFailureSentence(classified.kind, classified, t.cronCenter, language);
+  }
+  return restoreFailed ? pv.standingRefreshRestoreFailed.replace('{reason}', () => reason.replace(/[。.]$/, '')) : reason;
 }
 
 function workingDirectoryOf(filePath: string): string {
@@ -160,7 +184,8 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
   const failure = standingRefresh?.lastRefreshFailed;
   // 失败态 chip 只放短状态（不含时间——长标签撞上 max-w 会被截掉「已保留上一版」）；
   // 时间与原因都进 title；zh/en 使用同一 24 小时时间格式。
-  const failureChipLabel = failure ? pv.standingRefreshFailedChip : undefined;
+  const needsCheck = standingRefreshNeedsCheck(failure?.reason);
+  const failureChipLabel = needsCheck ? pv.standingRefreshUnfinishedChip : pv.standingRefreshFailedChip;
   const failureTime = failure ? formatDateTime(failure.at, language) : undefined;
 
   return (
@@ -171,9 +196,9 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
         data-testid="artifact-standing-refresh-chip"
         aria-label={failure ? failureChipLabel : chipLabel}
         title={failure
-          ? pv.standingRefreshFailedDetail
+          ? (needsCheck ? pv.standingRefreshUnfinishedDetail : pv.standingRefreshFailedDetail)
             .replace('{time}', failureTime ?? '')
-            .replace('{reason}', failure.reason)
+            .replace('{reason}', () => refreshFailureReason(failure.reason, t, language))
           : chipLabel}
         className={`inline-flex ${failure ? '' : 'max-w-96'} items-center gap-1 rounded border px-1.5 py-0.5 text-xs transition-colors ${
           failure

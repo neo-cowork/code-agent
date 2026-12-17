@@ -91,6 +91,10 @@ export class ArtifactState {
   private _declaredDeliverables?: DeclaredDeliverables;
   private _renderReview?: ArtifactRenderReviewStamp;
   private _lastDeliverableCheck?: LastDeliverableCheck;
+  private _pendingDeliverableFailure?: {
+    kinds: NonNullable<import('../../../shared/contract').MessageMetadata['deliverableCheckFailure']>['kinds'];
+    checkedAtMs: number;
+  };
   /** 每目标校验失败状态（原 RuntimeContext expando `artifactValidationFailures`，批3e 漏网字段收编） */
   private readonly _validationFailures = new Map<string, ArtifactValidationFailureState>();
 
@@ -204,8 +208,29 @@ export class ArtifactState {
   // --- 收尾闸核对结果透传（PR#2079 Round 2）---
 
   /** 收尾闸只在落定结论（pass/预算用尽）上写入；repair/跳闸不写，stamp 侧按 checkedAtMs 回落现场核对 */
-  setLastDeliverableCheck(result: LastDeliverableCheck['result'], checkedAtMs: number): void {
+  setLastDeliverableCheck(
+    result: LastDeliverableCheck['result'],
+    checkedAtMs: number,
+    unrecoveredMissing?: readonly import('./deliverableDiskCheck').DeliverableMissing[],
+  ): void {
     this._lastDeliverableCheck = { result, checkedAtMs };
+    const kinds = unrecoveredMissing?.length
+      ? [...new Set(unrecoveredMissing.map((item) => item.kind))]
+      : undefined;
+    this._pendingDeliverableFailure = kinds ? { kinds, checkedAtMs } : undefined;
+  }
+
+  clearPendingDeliverableFailure(): void {
+    this._pendingDeliverableFailure = undefined;
+  }
+
+  takePendingDeliverableFailure(
+    minCheckedAtMs: number,
+  ): import('../../../shared/contract').MessageMetadata['deliverableCheckFailure'] | undefined {
+    const pending = this._pendingDeliverableFailure;
+    this._pendingDeliverableFailure = undefined;
+    if (!pending || pending.checkedAtMs < minCheckedAtMs) return undefined;
+    return { kinds: pending.kinds };
   }
 
   /** @internal 测试专用：按种子构造任意初始状态，生产代码禁止调用 */
