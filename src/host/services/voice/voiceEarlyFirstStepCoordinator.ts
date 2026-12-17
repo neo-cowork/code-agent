@@ -1,3 +1,4 @@
+import { explicitVoiceWebOpen } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
 import { getConfigService } from '../core/configService';
@@ -495,6 +496,8 @@ function escapeRegExp(value: string): string {
 }
 
 function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boolean {
+  const url = explicitVoiceWebOpen(prompt);
+  if (url) return canonicalEarlyActionKey({ kind: 'navigate', url }) === record.actionKey;
   let rest = prompt.trim();
   if (!rest) return true;
   const targets = record.action.kind === 'open_application'
