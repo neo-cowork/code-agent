@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import sharp from 'sharp';
 import { Ledger, estimate, type Ear } from './ledger';
 import { plan } from './plan';
-import { capture, Recorder, type Step } from './record';
+import { APPROVAL, capture, Recorder, type Step } from './record';
 import { listen, type Frame } from './ear';
 import { approval, execute, type Context } from './execute';
 import { converse, score, type Turn } from './replay';
@@ -51,7 +51,7 @@ function loopback(raw: string | undefined) {
   return host === 'localhost' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'));
 }
 
-export async function batch(args: string[], deps: { source?: typeof capture; port?: Context['port']; now?: Context['now'] } = {}) {
+export async function batch(args: string[], deps: { source?: ReturnType<typeof capture>; port?: Context['port']; now?: Context['now'] } = {}) {
   const { values: o } = parseArgs({ args, options: {
     out: str, 'init-ledger': { type: 'boolean' }, offline: { type: 'boolean' }, 'cap-cny': str, approve: str, tasks: str, cell: str,
     'self-check': str, calls: str, recordings: str, 'max-call-s': str, 'audio-replay': str,
@@ -111,9 +111,10 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
       }
       const stop = new AbortController();
       const signal = stop.signal;
-      const started = Date.now();
-      const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
-      const recorder = new Recorder(dir, deps.source ?? capture, signal);
+      // Compiling the Swift capture helper can take a minute, so the cell clock starts with the first frame.
+      let started = Date.now();
+      let timer = setTimeout(() => stop.abort(), 180_000);
+      const recorder = new Recorder(dir, deps.source ?? capture(), signal);
       let success = false;
       let turns: Turn[] | undefined;
       try {
@@ -122,6 +123,10 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
           const jpeg = await sharp({ create: { width: 854, height: 480, channels: 3, background: 'blue' } }).jpeg().toBuffer();
           frame = () => ({ at: Date.now(), jpeg });
         } else if (cell.video) frame = await recorder.start();
+        signal.throwIfAborted();
+        clearTimeout(timer);
+        started = Date.now();
+        timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
         if (cell.clips) turns = await converse({
           ear: cell.ear, key: keys[cell.ear], endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'],
           signal, clips: cell.clips, frame, ledger, bound: bound.realtime, log,
@@ -142,8 +147,16 @@ export async function batch(args: string[], deps: { source?: typeof capture; por
         signal.throwIfAborted();
         success = true;
       } catch (error) {
-        if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(() => undefined);
-        const message = error instanceof Error ? error.message : '';
+        let message = error instanceof Error ? error.message : '';
+        if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(late => {
+          if (late instanceof Error && late.message === APPROVAL) message = APPROVAL;
+        });
+        // Nobody answered the system prompt. Stop the batch and leave this cell unscored so it reruns.
+        if (message === APPROVAL) {
+          log({ reason: APPROVAL });
+          ledger.release();
+          throw Error(`${APPROVAL}: answer the macOS prompt on this Mac, then rerun`, { cause: error });
+        }
         const reason = signal.aborted ? 'timeout' :
           /^(PERMISSION_DENIED|stale_state|no dispatch|Neo incomplete|missing key|frame unconfirmed|target not open|assistant silent|vendor rejected request|socket closed)$/.test(message)
             ? message : 'execution failed';
