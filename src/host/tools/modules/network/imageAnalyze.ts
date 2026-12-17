@@ -24,8 +24,8 @@ import { getConfigService } from '../../../services';
 import {
   getModelDisplayLabel,
   MODEL_API_ENDPOINTS,
+  ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
-  MODEL_MAX_TOKENS,
   VISION_DEFAULT_MODELS,
 } from '../../../../shared/constants';
 import { formatVisionPreflightFailedNotice, formatVisionPreflightNotice } from '../../../../shared/i18n/visionPreflight';
@@ -46,7 +46,7 @@ import { flattenImageAlphaForVision } from '../../../services/media/visionImageA
 const CONFIG = {
   OPENROUTER_MODEL: VISION_DEFAULT_MODELS.openrouter,
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
-  ZHIPU_MAX_TOKENS: MODEL_MAX_TOKENS.VISION,
+  ZHIPU_MAX_TOKENS: ZHIPU_VISION_MAX_TOKENS,
   MAX_PARALLEL: 10,
   TIMEOUT_MS: 30000,
   SUPPORTED_FORMATS: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'],
