@@ -1,3 +1,5 @@
+import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen } from './voiceWebDestination';
 // ============================================================================
 // 通话态的专家路由（方案 §4.1 / §6.7）
@@ -166,11 +168,12 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
 
   const url = utteranceId && explicitVoiceWebOpen(text);
   if (url) {
+    const copy = VOICE_WEB_OPEN[getHostUiLocale()];
     return {
       toolName: 'delegate_task',
       rawArguments: JSON.stringify({
-        title: `打开 ${new URL(url).hostname}`,
-        short_name: '打开网页',
+        title: copy.title(new URL(url).hostname),
+        short_name: copy.shortName,
         lane_key: `web:${utteranceId}`,
         submission_key: `open:${utteranceId}`,
         prompt: `用托管浏览器打开 ${url}，保留页面供我查看。`,

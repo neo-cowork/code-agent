@@ -1,3 +1,5 @@
+import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
@@ -276,7 +278,7 @@ export async function dispatchEarlyFirstStepIntent(
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
-    shortName: keepManagedPage ? '打开网页' : record.title.slice(0, 6),
+    shortName: keepManagedPage ? VOICE_WEB_OPEN[getHostUiLocale()].shortName : record.title.slice(0, 6),
     laneKey: `early:${intent.utteranceId}`,
     submissionKey: `early:${intent.utteranceId}:${record.actionKey}`,
     dispatchOrigin: 'host_routed',
@@ -583,7 +585,7 @@ export function reconcileFinalDelegateWithEarlyStep(
     return { decision: 'proceed' };
   }
   if (record.status === 'denied' && record.action.kind === 'navigate' && isPureSameOpenPrompt(record, input.prompt)) {
-    return { decision: 'blocked_denied', speech: '打开网页未获批准。' };
+    return { decision: 'blocked_denied', speech: VOICE_WEB_OPEN[getHostUiLocale()].denied };
   }
   if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {
     return { decision: 'proceed' };
