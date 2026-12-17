@@ -23,6 +23,7 @@ import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
 import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
 import { CRON_SUMMARY_TAG_PATTERN } from '../../../shared/cronRunDigest';
 import { CRON_EVENT_DECISION_BLOCK_PATTERN } from '../../cron/cronEventDecisions';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
@@ -867,6 +868,29 @@ function noteDisplayName(claim: { claimed: string; resolved: string }, workingDi
   return claim.resolved.split(/[\\/]/).filter(Boolean).pop() ?? claim.claimed;
 }
 
+function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string): string {
+  const name = noteDisplayName(item.claim, workingDirectory);
+  switch (item.kind) {
+    case 'none_produced': {
+      const format = item.requestedFormat;
+      return !format || format === 'file' || format === '文件'
+        ? 'The requested file was not created.'
+        : `The requested ${format} file was not created.`;
+    }
+    case 'not_on_disk': return `${name} could not be found.`;
+    case 'empty': return `${name} is empty.`;
+    case 'markdown_residue': return `${name} still contains unformatted Markdown.`;
+    case 'placeholder': {
+      const hits = (item.placeholderHits ?? []).map((hit) => {
+        const fragment = sanitizeNoteFragment(hit.fragment);
+        const location = hit.locationEn ?? hit.location;
+        return fragment ? `“${fragment}” on ${location}` : location;
+      });
+      return `${name} still contains placeholder text${hits.length ? `: ${hits.join(', ')}` : ''}.`;
+    }
+  }
+}
+
 /**
  * 交付物核对说明（用户可见）。占位片段剥净后以纯文本
  * 「」引用——不套模型面向的 <untrusted-content> nonce 包络，那会把内部标签与
@@ -1083,7 +1107,11 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  const note = appendUndeliveredNote(INCOMPLETE_DELIVERY_HEADING.zh, check.missing, input.workingDirectory);
+  const locale = getHostUiLocale();
+  const heading = INCOMPLETE_DELIVERY_HEADING[locale];
+  const note = locale === 'en'
+    ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
+    : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
   const blocks = input.finalText.match(cronResultBlocks) ?? [];
   return { action: 'pass', content: [note, ...blocks].join('\n'), missing: check.missing, check };
 }
