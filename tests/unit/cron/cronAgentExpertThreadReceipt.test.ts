@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobAction, CronJobDefinition, Message } from '../../../src/shared/contract';
-import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import { parseUrgencyHeader } from '../../../src/shared/cronUrgency';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 
@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   persistExpertMarker: true,
   assistantText: '今天巡检完成，重点结论是没有发现异常。',
   runError: null as Error | null,
+  messages: null as Message[] | null,
   created: [] as Array<Record<string, unknown>>,
   receipts: [] as Array<{ sessionId: string; message: Message }>,
   broadcasts: [] as unknown[][],
@@ -49,7 +50,7 @@ const orchestrator = vi.hoisted(() => ({
     if (state.runError) throw state.runError;
     return { completed: true };
   }),
-  getMessages: vi.fn(() => [{
+  getMessages: vi.fn((): Message[] => state.messages ?? [{
     id: 'assistant-final',
     role: 'assistant' as const,
     content: state.assistantText,
@@ -156,6 +157,7 @@ beforeEach(() => {
   state.persistExpertMarker = true;
   state.assistantText = '今天巡检完成，重点结论是没有发现异常。';
   state.runError = null;
+  state.messages = null;
   state.created = [];
   state.receipts = [];
   state.broadcasts = [];
@@ -394,5 +396,46 @@ describe('named cron agent expert-thread receipt', () => {
       expect.any(Error),
     );
     warn.mockRestore();
+  });
+});
+
+// FB-5396：五次 429 后 sendMessage 正常返回、正文为空，运行仍记完成并弹「任务完成」。
+describe('a run that ends with no reply and no change', () => {
+  const user: Message = { id: 'u', role: 'user', content: '巡检项目并汇报结论', timestamp: 1 };
+  const reply = (content: string, metadata?: Message['metadata']): Message =>
+    ({ id: `a-${content.length}-${metadata ? 'card' : ''}`, role: 'assistant', content, timestamp: 4, ...(metadata ? { metadata } : {}) });
+  const step = (name: string, success = true): Message[] => [
+    { id: `call-${name}`, role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: name, name, arguments: {} }] },
+    { id: `result-${name}`, role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: name, success, ...(success ? { output: 'ok' } : { error: 'disk full' }) }] },
+  ];
+  const card = reply('', { envAssist: { id: 'calendar' } } as unknown as Message['metadata']);
+
+  it.each([
+    ['the model only returned errors', [user, reply('')]],
+    ['it stopped at an access card after reading', [user, ...step('reminders'), card]],
+    ['its only write failed', [user, ...step('Write', false), reply('')]],
+  ])('is not done when %s', async (_label, messages) => {
+    state.expertThreadId = 'existing-expert-thread';
+    state.messages = messages;
+
+    const result = await executeAgentAction(agentJob('牧之'));
+
+    expect(isIncompleteCronResult(result)).toBe(true);
+    expect(state.receipts[0].message.content).toContain('结果：失败。');
+    expect(state.receipts[0].message.metadata?.automation).toMatchObject({ event: 'failed', status: 'failed' });
+    expect(orchestrator.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['it replied', [user, reply('没有更新')]],
+    ['it replied and an access card followed', [user, reply('今天没有冲突'), card]],
+    ['it made a change without a closing line', [user, ...step('Write'), reply('')]],
+    ['a write failed but the reply explains it', [user, ...step('Write', false), reply('文件早已存在，内容正确')]],
+  ])('keeps its verdict when %s', async (_label, messages) => {
+    state.expertThreadId = 'existing-expert-thread';
+    state.messages = messages;
+
+    expect(isIncompleteCronResult(await executeAgentAction(agentJob('牧之')))).toBe(false);
+    expect(state.receipts[0].message.content).toContain('结果：成功');
   });
 });
