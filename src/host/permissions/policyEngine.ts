@@ -41,6 +41,7 @@ function rmFlaggedInvocationEndsAtRoot(words: readonly string[]): boolean {
 }
 
 const SHELL_PROGRAM_NAMES = new Set(['bash', 'sh', 'zsh', 'dash']);
+const POSITIONAL_REFERENCE = /\$(?:\{[0-9@*]+\}|[0-9@*])/;
 
 function isShellProgramWord(word: string): boolean {
   const base = word.replaceAll('\\', '/').split('/').pop();
@@ -78,7 +79,7 @@ function shellPositionalRmRootTarget(words: readonly string[]): boolean {
     }) || (inner.parsingFailed && inner.segments.some((segment) => (
       rmFlaggedInvocationEndsAtRoot(expandPositionalWords(segment.words, commandName, positionalArgs))
     )));
-    if (hit) return true;
+    if (hit || (POSITIONAL_REFERENCE.test(script.command) && rmFlaggedInvocationEndsAtRoot(words))) return true;
   }
   return false;
 }
