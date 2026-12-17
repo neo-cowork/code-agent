@@ -33,15 +33,13 @@ export class OpenAIProvider extends BaseOpenAIProvider {
     const openaiTools = convertToolsToOpenAI(tools);
 
     const model = config.model || 'gpt-4o';
-    const requestCompat = resolveModelCapabilities(config.provider, model).requestCompat;
     const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7, config.provider ?? 'openai');
     const body: Record<string, unknown> = {
       model,
       // custom-* 在 legacy 回退路径也必须按 (provider, model) 矩阵判定，不能因同名
       // DeepSeek 模型被 OpenAIProvider 类吞掉而漏 reasoning_content 兼容字段。
       messages: convertToOpenAIMessages(messages, {
-        thinkingMode: requestCompat?.deepseekReasoningContent === true,
-        singleSystemMessage: requestCompat?.singleSystemMessage === true,
+        thinkingMode: resolveModelCapabilities(config.provider, config.model).requestCompat?.deepseekReasoningContent === true,
       }),
       ...(temperature !== undefined ? { temperature } : {}),
       max_tokens: config.maxTokens ?? resolveModelMaxOutputTokens(model, config.provider),

@@ -259,26 +259,18 @@ describe('buildVendorCompatSettings — neohorse-1.5-flash-preview singleSystemM
     ]);
   });
 
-  it('collapses multi-system messages for custom and dynamic custom-* providers targeting neohorse-1.5-flash-preview', () => {
-    for (const provider of ['custom', 'custom-tokenrhythm', 'custom-relay-slot']) {
-      const settings = buildVendorCompatSettings({
-        provider,
-        model: 'neohorse-1.5-flash-preview',
-        apiKey: 'k',
-      } as ModelConfig);
-      expect(settings.transformRequestBody, provider).toBeTypeOf('function');
-      const body = settings.transformRequestBody!({
-        model: 'neohorse-1.5-flash-preview',
-        messages: [
-          { role: 'system', content: 'root system prompt' },
-          { role: 'system', content: 'recent conversations summary' },
-          { role: 'user', content: 'hello' },
-        ],
-      });
-      expect(body.messages, provider).toEqual([
-        { role: 'system', content: 'root system prompt\n\nrecent conversations summary' },
+  it('preserves multiple system messages for the same model on other providers', () => {
+    for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-relay-slot']) {
+      const model = 'neohorse-1.5-flash-preview';
+      const settings = buildVendorCompatSettings({ provider, model, apiKey: 'k' } as ModelConfig);
+      const messages = [
+        { role: 'system', content: 'root system prompt' },
+        { role: 'system', content: 'recent conversations summary' },
         { role: 'user', content: 'hello' },
-      ]);
+      ];
+      const body = { model, messages };
+      const result = settings.transformRequestBody ? settings.transformRequestBody(body) : body;
+      expect(result.messages, provider).toBe(messages);
     }
   });
 

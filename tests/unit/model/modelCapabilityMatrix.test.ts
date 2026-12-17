@@ -66,13 +66,15 @@ describe('model capability matrix', () => {
     });
   });
 
-  it('declares singleSystemMessage and describeThinkTags for neohorse-1.5-flash-preview across xiaomi and custom providers only', () => {
-    for (const provider of ['xiaomi', 'custom', 'custom-tokenrhythm', 'custom-user-relay']) {
-      expect(resolveModelCapabilities(provider, 'neohorse-1.5-flash-preview').requestCompat, provider).toEqual({
-        describeThinkTags: true,
-        singleSystemMessage: true,
-      });
+  it('limits singleSystemMessage to the exact Xiaomi neohorse model', () => {
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.5-flash-preview').requestCompat).toEqual({
+      describeThinkTags: true,
+      singleSystemMessage: true,
+    });
+    for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-user-relay']) {
+      expect(resolveModelCapabilities(provider, 'neohorse-1.5-flash-preview').requestCompat, provider).toBeUndefined();
     }
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.5-flash-preview-alt').requestCompat).toBeUndefined();
     expect(resolveModelCapabilities('xiaomi', 'mimo-v2.5-pro').requestCompat).toBeUndefined();
     expect(resolveModelCapabilities('custom', 'custom-model').requestCompat).toBeUndefined();
     expect(resolveModelCapabilities('custom-user-relay', 'custom-model').requestCompat).toBeUndefined();
