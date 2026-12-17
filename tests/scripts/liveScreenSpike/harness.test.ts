@@ -485,6 +485,19 @@ it('cuts stalled control sockets at the configured deadline', async () => {
   expect(journal().filter(r => r.kind === 'call')).toHaveLength(8);
 });
 
+it('starts the cell clock after the capture helper delivers its first frame', async () => {
+  stall = true;
+  let waited = false;
+  const slow = async () => {
+    if (!waited) { waited = true; await new Promise(done => setTimeout(done, 1500)); }
+    return source();
+  };
+  const [first] = await batch([...flags, '--out', out, '--tasks', tasks, ...ready, '--recordings', manifest(4), '--calls', '8', '--max-call-s', '0.4'],
+    { source: slow, port });
+  expect(first.elapsedMs).toBeLessThan(1200);
+  expect(sessions.length).toBe(8);
+});
+
 it('summarizes ten Neo cells and skips all completed records', async () => {
   const args = [...ready, ...allow, '--ear', 'qwen', '--executor', 'neo'];
   const results = await run(args);
@@ -568,6 +581,42 @@ it('releases a reservation on PCM preparation failure before dialing', async () 
   expect(journal().at(-1).kind).toBe('release');
   expect((await run(cell))[0].success).toBe(true);
 });
+
+it.each([['before dialing', 1], ['mid-call', 6]])('stops the batch on a system recording prompt %s, using one capture process', async (_name, asksAt) => {
+  const fake = join(out, 'fake-capture.mjs');
+  const starts = join(out, 'starts');
+  writeFileSync(join(out, 'frame.jpg'), await source());
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync, copyFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+appendFileSync(${JSON.stringify(starts)}, 'x');
+let n = 0;
+for await (const path of createInterface({ input: process.stdin })) {
+  if (++n >= ${asksAt}) { console.log('approval'); process.exit(3); }
+  copyFileSync(${JSON.stringify(join(out, 'frame.jpg'))}, path);
+  console.log('ok');
+}
+`);
+  chmodSync(fake, 0o755);
+  vi.stubEnv('LIVE_SPIKE_CAPTURE', fake);
+  try {
+    // The long recording keeps the second case on air until the prompt appears.
+    await expect(batch([...flags, '--out', out, '--tasks', tasks, '--ear', 'qwen', '--executor', 'neo', '--cell', 'qwen:neo:find:1', ...ready], { port }))
+      .rejects.toThrow('screen recording approval pending');
+    expect(readFileSync(starts, 'utf8')).toBe('x');
+    if (asksAt === 1) {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/live-screen-spike/index.ts', ...flags, '--out', out,
+        '--tasks', tasks, '--cell', 'qwen:neo:find:1', ...ready], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let shown = '';
+      child.stderr.on('data', chunk => { shown += chunk; });
+      await once(child, 'close');
+      expect(shown).toContain('answer the macOS prompt on this Mac, then rerun');
+    }
+  } finally { vi.stubEnv('LIVE_SPIKE_CAPTURE', undefined); }
+  expect(sessions).toHaveLength(asksAt === 1 ? 0 : 1);
+  expect(journal().at(-1).kind).toBe('release');
+  expect(existsSync(join(out, 'qwen:neo:find:1.json'))).toBe(false);
+}, 30000);
 
 it('samples local AX and a fresh frame for a second action on compact Neo SSE', async () => {
   compact = true;
