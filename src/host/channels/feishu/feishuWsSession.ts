@@ -154,7 +154,7 @@ export function openFeishuWebSocket(input: OpenFeishuWebSocketInput): FeishuWsSe
       if (!current()) return;
       await input.onEvent(data);
     },
-    'card.action.trigger': async (data) => {
+    'card.action.trigger': async (data: unknown) => {
       if (!current()) return;
       return input.onCardAction ? await input.onCardAction(data) : undefined;
     },
