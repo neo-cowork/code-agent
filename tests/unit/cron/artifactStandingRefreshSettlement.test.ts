@@ -34,6 +34,7 @@ vi.mock('../../../src/host/tools/modules/document/publishedVersions', async (imp
   };
 });
 
+import { listSnapshots } from '../../../src/host/tools/document/snapshotManager';
 import {
   beginArtifactRefresh,
   finishArtifactRefresh,
@@ -190,6 +191,17 @@ describe('artifactStandingRefresh 结算段（metadata 重读 + 留版降级）'
     expect(await readFile(target, 'utf-8')).toBe(expected);
     if (!reason) expect(updateJob).not.toHaveBeenCalled();
     else expect(markerPayload(updateJob.mock.calls[0][0].metadata).artifactRefresh?.lastRefreshFailed?.reason).toContain(reason);
+  });
+
+  it('回滚前先存一份被盖掉的内容', async () => {
+    const state = beginArtifactRefresh(refreshJob(target));
+    await writeFile(target, '{"title":"maybe user edit"}\n');
+
+    await finishArtifactRefresh(state!, { runFailed: false, noResult: { mayHaveWritten: true }, updateJob, loadJob: () => refreshJob(target) });
+
+    expect(await readFile(target, 'utf-8')).toBe('{"title":"v1"}\n');
+    const kept = listSnapshots(target).find((item) => item.description === 'standing-refresh-discarded');
+    expect(await readFile(kept!.snapshotPath, 'utf-8')).toBe('{"title":"maybe user edit"}\n');
   });
 
   it('任务跑中被删（loadJob 落空）：回退跑前快照底稿，结算本身不抛', async () => {

@@ -57,7 +57,9 @@ import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConne
 import { alignTriageSummary } from './cronTriageSummary';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
+import { dirname } from 'node:path';
 import { toolStepOutcome } from '../agent/bashStepOutcome';
+import { resolveToolCallAccesses } from '../tools/dispatch/resolveToolCallAccess';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
 import type { SystemEventMessageMetadata } from '../../shared/contract/systemEventRegistry';
@@ -115,12 +117,20 @@ async function cronRunLeftNoResult(messages: Message[]): Promise<boolean> {
   return resolveRunTerminalConclusion(messages, { finalText: '' }).status === 'error';
 }
 
-/** 有没有一步可能写过文件：命令先写了再报错、或没等到结果的也算；没获批准的没执行，不算。 */
-function cronRunMayHaveWritten(messages: Message[]): boolean {
+/**
+ * 有没有一步可能写过文件：按工具自己声明的读写范围判，命令先写了再报错、或没等到结果的也算；
+ * 没获批准的没执行，不算。只看读还是写，不比对路径（命令写了哪里看不出来）。
+ */
+function cronRunMayHaveWritten(messages: Message[], workspace: string): boolean {
   const results = new Map(messages.flatMap((message) => message.toolResults ?? []).map((step) => [step.toolCallId, step]));
   return messages.flatMap((message) => message.toolCalls ?? []).some((call) => {
     const result = results.get(call.id);
-    return !isReadOnlyCronSuccess(call.name, result?.metadata) && (!result || toolStepOutcome(result) !== 'notRun');
+    if (result && toolStepOutcome(result) === 'notRun') return false;
+    try {
+      return resolveToolCallAccesses(call, { workspace, cwd: workspace }).some((access) => access.kind !== 'read');
+    } catch {
+      return true; // 参数残缺、判不出来的按可能写过
+    }
   });
 }
 
@@ -466,7 +476,7 @@ export async function executeCronAgentAction(
 
   // runFailed 已知即结算常设刷新：成功走校验+留版（有标注则清），失败回滚快照并标注。
   // loadJob 重读当前定义：标注底稿用最新 metadata，不回退跑中保存的指令/节奏修改。
-  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, ...(leftNoResult ? { noResult: { mayHaveWritten: cronRunMayHaveWritten(runMessages) } } : {}), error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
+  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, ...(leftNoResult ? { noResult: { mayHaveWritten: cronRunMayHaveWritten(runMessages, dirname(artifactRefresh.path)) } } : {}), error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
 
   let mailboxDigestResult: Awaited<ReturnType<typeof finalizeMailboxDigestRun>>['runResult'] | undefined;
   if (!runFailed && mailboxDigestRun) {

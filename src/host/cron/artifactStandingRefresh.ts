@@ -182,6 +182,12 @@ export async function finishArtifactRefresh(
     if (base?.lastRefreshFailed) await markRefresh(state, undefined, outcome.updateJob, metadataBase);
     return;
   }
+  // 恢复会盖掉当前内容，里面可能有用户跑中自己的改动：先存一份，判断错了也找得回来。
+  try {
+    if (changedSinceStart(state)) createSnapshot(state.path, 'standing-refresh-discarded');
+  } catch (error) {
+    console.warn('[ArtifactStandingRefresh] could not keep a copy of the content being rolled back:', error);
+  }
   const restored = restoreSnapshot(state.snapshotId, state.path);
   if (!restored) {
     console.error(`[ArtifactStandingRefresh] pre-run snapshot unavailable, could not restore: ${state.path}`);

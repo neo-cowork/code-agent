@@ -141,9 +141,11 @@ export function createSnapshot(filePath: string, description = 'pre-edit'): Snap
     fs.mkdirSync(snapshotDir, { recursive: true });
   }
 
-  const timestamp = Date.now();
   const ext = path.extname(filePath);
   const base = path.basename(filePath, ext);
+  let timestamp = Date.now();
+  // 同一毫秒内连存两份会重名，后一份会盖掉前一份
+  while (fs.existsSync(path.join(snapshotDir, `${base}-${timestamp}${ext}`))) timestamp += 1;
   const id = `${base}-${timestamp}`;
   const snapshotPath = path.join(snapshotDir, `${id}${ext}`);
 

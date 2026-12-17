@@ -43,6 +43,18 @@ describe('document published snapshots', () => {
     expect(listSnapshots(filePath)).toHaveLength(20);
   });
 
+  it('keeps both copies when two snapshots land in the same millisecond', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+
+    const first = createSnapshot(filePath);
+    await writeFile(filePath, 'version two');
+    const second = createSnapshot(filePath);
+
+    expect(second.id).not.toBe(first.id);
+    expect(await readFile(first.snapshotPath, 'utf8')).toBe('version one');
+    expect(await readFile(second.snapshotPath, 'utf8')).toBe('version two');
+  });
+
   it('derives unpublished changes from current file content', async () => {
     expect(getPublishState(filePath)).toEqual({ kind: 'draft' });
 
