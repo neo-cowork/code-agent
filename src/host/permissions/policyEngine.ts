@@ -65,21 +65,23 @@ function expandPositionalWords(words: readonly string[], commandName: string | u
 }
 
 function shellPositionalRmRootTarget(words: readonly string[]): boolean {
-  const shellIndex = words.findIndex(isShellProgramWord);
-  if (shellIndex < 0) return false;
-  const shellArgs = words.slice(shellIndex + 1);
-  const script = shellScript(shellArgs);
-  if (!script || !('command' in script)) return false;
-  const commandName = shellArgs[script.commandIndex + 1];
-  const positionalArgs = shellArgs.slice(script.commandIndex + 2);
-  const inner = parseShellCommand(script.command);
-  const hit = inner.executions.some((execution) => {
-    const expanded = expandPositionalWords([execution.program, ...execution.args], commandName, positionalArgs);
-    return rmFlaggedInvocationEndsAtRoot(expanded);
-  }) || (inner.parsingFailed && inner.segments.some((segment) => (
-    rmFlaggedInvocationEndsAtRoot(expandPositionalWords(segment.words, commandName, positionalArgs))
-  )));
-  return hit || (POSITIONAL_REFERENCE.test(script.command) && rmFlaggedInvocationEndsAtRoot(words));
+  for (let index = 0; index < words.length; index += 1) {
+    if (!isShellProgramWord(words[index])) continue;
+    const shellArgs = words.slice(index + 1);
+    const script = shellScript(shellArgs);
+    if (!script || !('command' in script)) continue;
+    const commandName = shellArgs[script.commandIndex + 1];
+    const positionalArgs = shellArgs.slice(script.commandIndex + 2);
+    const inner = parseShellCommand(script.command);
+    const hit = inner.executions.some((execution) => {
+      const expanded = expandPositionalWords([execution.program, ...execution.args], commandName, positionalArgs);
+      return rmFlaggedInvocationEndsAtRoot(expanded);
+    }) || (inner.parsingFailed && inner.segments.some((segment) => (
+      rmFlaggedInvocationEndsAtRoot(expandPositionalWords(segment.words, commandName, positionalArgs))
+    )));
+    if (hit || (POSITIONAL_REFERENCE.test(script.command) && rmFlaggedInvocationEndsAtRoot(words))) return true;
+  }
+  return false;
 }
 
 function hasRmRootTarget(command: string): boolean {
