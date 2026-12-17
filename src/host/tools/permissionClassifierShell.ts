@@ -162,6 +162,7 @@ const configValues = ['--file', '--blob', '--type', '--default', '--comment', '-
 function configWrite(args: string[]) {
   let action = '';
   let query = false;
+  let showSource = false;
   let i = 0;
   // Git stops parsing options at the key. In particular a value like "--get"
   // is data, even when shell quoting has already been removed.
@@ -177,6 +178,7 @@ function configWrite(args: string[]) {
     }
     if (configReads.has(arg)) return null;
     if (legacyQueries.has(arg)) query = true;
+    if (arg === '--show-scope' || arg === '--show-origin') showSource = true;
     // Value options accept attached values or an unambiguous long prefix.
     if (/^-z*[ft]$/.test(arg) || (arg.startsWith('--') && configValues.some(opt => opt.startsWith(arg)))) {
       i++;
@@ -185,6 +187,8 @@ function configWrite(args: string[]) {
       if (mutation) action = mutation;
     }
   }
+  // Display flags only preserve the legacy read exemption on an actual query.
+  if (query && showSource) return null;
   if (i >= args.length || (!action && i + 1 >= args.length)) return null;
   const section = action.endsWith('-section');
   const keys = args.slice(i, i + (action === 'rename-section' ? 2 : 1)).map(key => key.toLowerCase());

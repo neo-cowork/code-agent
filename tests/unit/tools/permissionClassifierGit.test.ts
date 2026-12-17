@@ -88,3 +88,11 @@ it('checks a scoped invocation and leaves stronger denials intact', async () => 
   await expectBoundary('git -C "scratch project" branch -D old-review', 'B1: git_forced_branch_delete');
   expect((await classify('git branch -D old-review && rm -rf /')).decision).toBe('deny');
 });
+
+it.each(['--show-scope', '--show-origin'])('preserves %s credential query decisions', async display => {
+  const query = '--get-urlmatch credential.helper https://example.invalid';
+  await expectBoundary(`git config ${query}`, 'B1: git_remote_or_credential_write');
+  expect((await classify(`git config ${display} ${query}`)).decision).toBe('approve');
+  expect((await classify(`git config --get-urlmatch ${display} credential.helper https://example.invalid`)).decision)
+    .toBe('approve');
+});
