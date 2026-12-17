@@ -13,6 +13,7 @@ import { defaultLSPConfigs, LSPServerManager } from './manager';
 import type { LSPServer } from './server';
 import { beginLspInitialization } from '../services/infra/loopBreadcrumbs';
 import { LSP_PROCESS } from '../../shared/constants/timeouts';
+import { invalidateLSPOwnerWork } from './lspOwnerWork';
 
 export type LSPReleaseReason =
   | 'session-close'
@@ -357,9 +358,10 @@ function releaseOwnerFromEntry(entry: WorkspaceEntry, ownerId: string, reason: L
 
 /** Release every workspace reference held by an owner. Shared owners keep the server alive. */
 export async function releaseLSPWorkspaceOwner(ownerId: string, reason: LSPReleaseReason): Promise<void> {
-  // 先作废还在等 close 的挂起获取——它们还没挂上任何条目，下面的条目遍历
-  // 看不见；不作废的话关停落地后替代进程照样起来（验收②重开窗口缺口）。
-  // 之后的真实重新点火会走新的 acquisition，不受这次作废影响。
+  // 排队/动态 import 工作和等待 close 的挂起获取都还没挂上任何条目，下面的
+  // 条目遍历看不见；两段都要先作废，否则关停落地后替代进程照样起来
+  // （验收②重开窗口缺口）。之后的真实重新点火会走新 token/acquisition，不受这次作废影响。
+  invalidateLSPOwnerWork(ownerId);
   for (const pending of pendingAcquisitions) {
     if (pending.ownerId === ownerId) pending.cancelled = true;
   }

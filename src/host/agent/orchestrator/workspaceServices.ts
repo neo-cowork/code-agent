@@ -5,10 +5,11 @@
 
 import { createLogger } from '../../services/infra/logger';
 import {
-  beginLSPSessionWork,
-  finishLSPSessionWork,
-  type LSPSessionWork,
-} from '../../lsp/lspSessionWork';
+  beginLSPOwnerWork,
+  finishLSPOwnerWork,
+  type LSPOwnerWork,
+} from '../../lsp/lspOwnerWork';
+import { lspOwnerIdForSession } from '../../lsp/ownerKeys';
 
 const logger = createLogger('AgentOrchestrator');
 
@@ -23,9 +24,10 @@ export function initializeLSP(
   workspaceRoot: string,
   workspaceFolders: string[] = [workspaceRoot],
   sessionId?: string | null,
-  sessionWork?: LSPSessionWork | null,
+  sessionWork?: LSPOwnerWork | null,
 ): Promise<void> {
-  const work = sessionWork ?? beginLSPSessionWork(sessionId);
+  const ownerId = sessionId ? lspOwnerIdForSession(sessionId) : null;
+  const work = sessionWork ?? beginLSPOwnerWork(ownerId);
   return (async () => {
     try {
       if (work?.cancelled) {
@@ -50,19 +52,18 @@ export function initializeLSP(
         // 不再像旧全局单例那样每次 shutdown 重建（FB-3909 的泄漏源）。属主键是
         // 会话级 `session:<id>`——close/archive/delete 按它精确释放；无会话上下文
         // 时退 manual 属主，靠空闲回收兜底。
-        const ownerId = sessionId ? lspModule.lspOwnerIdForSession(sessionId) : undefined;
-        const initialization = lspModule.initializeLSPManager(workspaceRoot, workspaceFolders, { ownerId });
+        const initialization = lspModule.initializeLSPManager(workspaceRoot, workspaceFolders, { ownerId: ownerId ?? undefined });
         // initializeLSPManager 的同步段必然先登记 pending acquisition 或条目 owner，
         // 从这一刻起归档/删除由 workspaceLifecycle 的释放路径覆盖；令牌只补
         // 「排队/动态 import，尚未进入 acquisition」的前段窗口。
-        finishLSPSessionWork(work);
+        finishLSPOwnerWork(work);
         await initialization;
         logger.info('LSP initialized for workspace:', workspaceRoot);
       } catch (error) {
         logger.warn('LSP initialization failed (non-blocking)', { error });
       }
     } finally {
-      finishLSPSessionWork(work);
+      finishLSPOwnerWork(work);
     }
   })();
 }
@@ -77,7 +78,8 @@ export function enqueueWorkspaceServices(
   workingDirectory: string,
   sessionId: string | null,
 ): Promise<unknown> {
-  const sessionWork = beginLSPSessionWork(sessionId);
+  const ownerId = sessionId ? lspOwnerIdForSession(sessionId) : null;
+  const sessionWork = beginLSPOwnerWork(ownerId);
   return chain.then(() => Promise.all([
     initializeLSP(workingDirectory, undefined, sessionId, sessionWork),
     updateSkillWatcher(workingDirectory),

@@ -1,5 +1,5 @@
 // ============================================================================
-// LSP session work invalidation — leaf module, zero imports
+// LSP owner work invalidation — leaf module, zero imports
 // ============================================================================
 // setWorkingDirectory queues workspace-service work behind an async chain. A
 // session can be archived or deleted before that chain reaches the LSP import,
@@ -8,37 +8,37 @@
 // a permanent tombstone for the session, so genuine later reactivation still works.
 // ============================================================================
 
-export interface LSPSessionWork {
-  readonly sessionId: string;
+export interface LSPOwnerWork {
+  readonly ownerId: string;
   cancelled: boolean;
 }
 
-const outstandingWorkBySession = new Map<string, Set<LSPSessionWork>>();
+const outstandingWorkByOwner = new Map<string, Set<LSPOwnerWork>>();
 
-export function beginLSPSessionWork(sessionId: string | null | undefined): LSPSessionWork | null {
-  if (!sessionId) return null;
-  const work: LSPSessionWork = { sessionId, cancelled: false };
-  let works = outstandingWorkBySession.get(sessionId);
+export function beginLSPOwnerWork(ownerId: string | null | undefined): LSPOwnerWork | null {
+  if (!ownerId) return null;
+  const work: LSPOwnerWork = { ownerId, cancelled: false };
+  let works = outstandingWorkByOwner.get(ownerId);
   if (!works) {
     works = new Set();
-    outstandingWorkBySession.set(sessionId, works);
+    outstandingWorkByOwner.set(ownerId, works);
   }
   works.add(work);
   return work;
 }
 
-export function finishLSPSessionWork(work: LSPSessionWork | null): void {
+export function finishLSPOwnerWork(work: LSPOwnerWork | null): void {
   if (!work) return;
-  const works = outstandingWorkBySession.get(work.sessionId);
+  const works = outstandingWorkByOwner.get(work.ownerId);
   if (!works) return;
   works.delete(work);
-  if (works.size === 0) outstandingWorkBySession.delete(work.sessionId);
+  if (works.size === 0) outstandingWorkByOwner.delete(work.ownerId);
 }
 
-export function invalidateLSPSessionWork(sessionId: string): number {
-  const works = outstandingWorkBySession.get(sessionId);
+export function invalidateLSPOwnerWork(ownerId: string): number {
+  const works = outstandingWorkByOwner.get(ownerId);
   if (!works) return 0;
   for (const work of works) work.cancelled = true;
-  outstandingWorkBySession.delete(sessionId);
+  outstandingWorkByOwner.delete(ownerId);
   return works.size;
 }
