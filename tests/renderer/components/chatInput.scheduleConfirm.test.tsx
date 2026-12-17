@@ -143,6 +143,24 @@ describe('scheduled task confirmation', () => {
     });
   });
 
+  it.each([
+    ['读取邮件并保存笔记，严禁发送邮件。', ['mail.read', 'file.note']],
+    ['Read email. Do not draft an email, send an email, or write a file.', ['mail.read']],
+    ['Read email, then send an email.', ['mail.read', 'mail.send']],
+  ] as const)('reviews and saves only affirmative actions for %s', async (prompt, expected) => {
+    mocks.generateFromPrompt.mockResolvedValueOnce({
+      ...generatedDraft, action: { ...generatedDraft.action, prompt },
+    });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation(prompt); });
+    const { container } = render(<ScheduleConfirmCard draft={result.current.pendingScheduleDraft!}
+      confirming={false} onConfirm={result.current.confirmScheduleCreation} onDismiss={vi.fn()} />);
+    const preview = Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action'));
+    await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
+    const saved = mocks.createJob.mock.calls[0][0].metadata.plannedActionIds;
+    expect({ preview, saved }).toEqual({ preview: expected, saved: expected });
+  });
+
   it('passes the tracking choice through the confirmed agent action', async () => {
     const { result } = renderHook(() => useScheduleSubmitHarness());
     await act(async () => { await result.current.runScheduleCreation('每天查看邮件'); });

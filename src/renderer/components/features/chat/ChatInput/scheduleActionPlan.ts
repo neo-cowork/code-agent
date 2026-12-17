@@ -18,9 +18,13 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
   // Subjects can contain imperatives. Keep only a quoted file extension.
   const prompt = action.prompt.replace(/“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|「[^」\n]*」|(?<!\w)'[^'\n]*'/g, (quoted) =>
     /\.(?:md|txt|csv|json|pdf|docx|xlsx)[”’"」']$/i.exec(quoted)?.[0] ?? ' ');
-  for (const part of prompt.split(/[。；;，,！!？?\n]|\.(?=\s|$)/)) {
-    // Ignore the entire tail of a prohibition, including coordinated verbs.
-    const clause = part.trim().split(/\b(?:not|never|no|without|avoid|don['’]t|cannot|shouldn[’']t|mustn[’']t|if|maybe|unless|whether|instead of|how to)\b|不|禁止|无需|避免|如果|是否|别|勿/i, 1)[0];
+  // Scope prohibitions before splitting coordinated actions. A comma or
+  // list item need not repeat "do not", so resume only at a new sentence.
+  const uncertain = /\b(?:not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|不|禁|无需|避免|如果|是否|别|勿|切忌|严防/i;
+  const clauses = prompt.split(/[。！!？?]|\.(?=\s|$)/)
+    .flatMap(sentence => sentence.split(uncertain, 1)[0].split(/[；;，,\n]/));
+  for (const part of clauses) {
+    const clause = part.trim();
     if (readMail.test(clause) || (readMessage.test(clause) && /\b(?:mail|inbox|mailbox)\b/i.test(clause))) ids.add('mail.read');
     if (draftMail.test(clause)) ids.add('mail.draft');
     if (sendMail.test(clause)) ids.add('mail.send');
