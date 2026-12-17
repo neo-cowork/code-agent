@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobAction, CronJobDefinition, Message } from '../../../src/shared/contract';
 import { isIncompleteCronResult, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
@@ -424,6 +427,27 @@ describe('a run that ends with no reply and no change', () => {
     expect(state.receipts[0].message.content).toContain('结果：失败。');
     expect(state.receipts[0].message.metadata?.automation).toMatchObject({ event: 'failed', status: 'failed' });
     expect(orchestrator.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['keeps', '', { at: expect.any(Number), reason: 'agent run ended without any reply or change' }],
+    ['clears', '已刷新', undefined],
+  ])('%s the failed mark of a standing refresh when the reply is "%s"', async (_label, content, expected) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cron-refresh-no-result-'));
+    const path = join(dir, 'board.json');
+    writeFileSync(path, '{}');
+    const job = agentJob();
+    job.metadata = { artifactRefresh: { path, instruction: 'refresh', cadence: 'daily', lastRefreshFailed: { at: 1, reason: 'old' } } };
+    const updateJob = vi.spyOn(CronService.prototype, 'updateJob').mockResolvedValue(null as never);
+    state.messages = [user, reply(content)];
+    try {
+      await executeAgentAction(job);
+      const [, updates] = updateJob.mock.calls[0];
+      expect((updates.metadata?.artifactRefresh as { lastRefreshFailed?: unknown }).lastRefreshFailed).toEqual(expected);
+    } finally {
+      updateJob.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([

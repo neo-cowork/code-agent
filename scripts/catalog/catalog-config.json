@@ -284,8 +284,7 @@
           "desc": "1M · 极速非思考 · 意图分类/短任务（0ki）",
           "evalEligible": false,
           "pricingOverride": { "input": 0, "output": 0 },
-          "featuresOverride": ["tool"],
-          "noVisionReason": "官方能看图；Neo 这边用它读图还没真跑通过（N-FIX-VISION-ZHIPU-BASEURL-IGNORED），通过后再标"
+          "featuresOverride": ["tool", "vision"]
         },
         {
           "id": "glm-4-flash",

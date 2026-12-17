@@ -7,7 +7,7 @@ export interface JevRoute {
   /**
    * official / openrouter：带 key 直打对应端点。
    * neo_hosted（N-JEV-NEO-KEY）：打 Neo 云端计量代理（CLOUD_ENDPOINTS.jevJudge），
-   * apiKey 是运行时取的云端 access token，model 由服务端 pin（请求体不带 model）。
+   * apiKey 是运行时取的云端 access token；model 是本客户端阈值所绑的版本，服务端只认白名单。
    */
   kind: 'official' | 'openrouter' | 'neo_hosted';
   endpoint: string;
@@ -17,8 +17,8 @@ export interface JevRoute {
 
 interface JevDecisionRequestBody {
   state: Record<string, unknown>;
-  /** 服务端 pin 模型后（neo_hosted）不再随请求体发送。 */
-  model?: string;
+  /** 阈值绑版本，三条路由都必须带：托管端点靠它区分新旧客户端，旧客户端不带则按 1.13 走。 */
+  model: string;
   questions: Record<string, JevQuestionSpec>;
 }
 
@@ -27,9 +27,6 @@ export function buildJevDecisionRequestBody(
   state: Record<string, unknown>,
   questions: Record<string, JevQuestionSpec>,
 ): JevDecisionRequestBody {
-  if (route.kind === 'neo_hosted') {
-    return { state, questions };
-  }
   return { state, model: route.model, questions };
 }
 

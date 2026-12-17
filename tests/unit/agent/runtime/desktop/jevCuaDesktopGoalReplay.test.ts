@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { ComputerUseElementViewV1, ComputerUseRootRefV1 } from '../../../../../src/shared/contract/desktop';
-import type { JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
+import { JEV_MODEL, type JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
 import { resolveCuaJevStep } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
 import { CuaStateAdapter, type CuaDriverCallResult, type CuaDriverPort } from '../../../../../src/host/mcp/cuaStateAdapter';
 import { getQuickModelRuntimeInfo } from '../../../../../src/host/model/quickModel';
@@ -248,7 +248,7 @@ beforeAll(async () => {
   if (useModels) {
     process.env.TYPESAFE_API_KEY = readFileSync(join(homedir(), '.config/typesafe/api_key'), 'utf8').trim();
     const route = resolveJevRoute();
-    expect(route).toMatchObject({ kind: 'official', model: 'jev-1.13.0' });
+    expect(route).toMatchObject({ kind: 'official', model: JEV_MODEL });
     process.stdout.write(JSON.stringify({ judge: route?.model, endpoint: route?.endpoint }) + '\n');
   }
 });

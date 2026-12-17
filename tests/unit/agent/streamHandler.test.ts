@@ -30,7 +30,7 @@ describe('StreamHandler', () => {
     handler.emitModelResponse({
       type: 'text',
       content: 'done',
-      usage: { inputTokens: 120, outputTokens: 7 },
+      usage: { inputTokens: 20, outputTokens: 7, cacheReadTokens: 5, cacheCreationTokens: 100 },
     } as any, 42);
 
     expect(ctx.stats.totalInputTokens).toBe(120);
@@ -39,8 +39,10 @@ describe('StreamHandler', () => {
     expect(ctx.onEvent).toHaveBeenCalledWith({
       type: 'model_response',
       data: expect.objectContaining({
-        inputTokens: 120,
+        inputTokens: 20,
         outputTokens: 7,
+        cacheReadTokens: 5,
+        cacheCreationTokens: 100,
       }),
     });
   });

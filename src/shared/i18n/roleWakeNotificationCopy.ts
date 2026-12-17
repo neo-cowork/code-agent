@@ -6,3 +6,8 @@ export function roleWakeFallbackBody(locale: 'zh' | 'en', roleId: string): strin
     ? `${localizeBuiltinRole(roleId, { name: roleId }, 'en').name} produced new output`
     : `角色 ${roleId} 醒来产出了新内容`;
 }
+
+export const ROLE_REPORT_COPY = {
+  en: { view: 'View original report', unavailable: 'This report is no longer available.' },
+  zh: { view: '查看原报告', unavailable: '这份报告已不可用。' },
+};
