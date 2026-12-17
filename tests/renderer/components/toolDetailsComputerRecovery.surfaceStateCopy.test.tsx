@@ -155,6 +155,21 @@ for (const language of ['zh', 'en'] as const) {
   }
 
   for (const actionKind of ['open', 'observe'] as const) {
+    it(`${language} ${actionKind} describes session scope without implying permission was granted`, async () => {
+      uiLanguage.current = language;
+      currentState.value = makeSurfaceState('background_ax', 'session_app');
+      render(<ToolDetails toolCall={makeFailedDesktopCall()} />);
+
+      await clickRecoveryButton(actionTitles[actionKind]);
+
+      const text = screen.getByTestId('browser-computer-recovery-outcome').textContent || '';
+      expect(text).toContain(language === 'zh'
+        ? '授权方式: 授权后，仅在本次对话中可操作该应用'
+        : 'Permission: If granted, permission applies only to this app during this chat');
+      expect(text).not.toMatch(/本次对话内允许操作该应用|Allowed for this app during this chat/);
+      expectNoSnakeCaseInternalIdentifier(text);
+    });
+
     it(`${language} ${actionKind} neutralizes unknown mode and approval scope values`, async () => {
       uiLanguage.current = language;
       currentState.value = makeSurfaceState('unexpected_mode', 'unexpected_scope');

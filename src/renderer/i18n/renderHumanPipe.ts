@@ -112,7 +112,7 @@ export const renderHumanPipeZh = {
         needsForeground: '需要保持在前台',
         approvalScope: '授权方式',
         approvalScopeValues: {
-          session_app: '本次对话内允许操作该应用',
+          session_app: '授权后，仅在本次对话中可操作该应用',
           per_action: '每一步都会先问你',
           blocked: '不允许操作该应用',
           unknown: '未知',
@@ -300,7 +300,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
         needsForeground: 'Needs foreground',
         approvalScope: 'Permission',
         approvalScopeValues: {
-          session_app: 'Allowed for this app during this chat',
+          session_app: 'If granted, permission applies only to this app during this chat',
           per_action: 'Asks you before each step',
           blocked: 'Not allowed for this app',
           unknown: 'Unknown',
