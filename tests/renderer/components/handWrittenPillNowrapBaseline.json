@@ -10,7 +10,7 @@
     "src/renderer/components/FolderTrustDialog.tsx": 1,
     "src/renderer/components/LivePreview/DevServerLauncher.tsx": 5,
     "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 3,
-    "src/renderer/components/LivePreview/LocalityFeedbackBar.tsx": 2,
+    "src/renderer/components/LivePreview/LocalityFeedbackBar.tsx": 1,
     "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
     "src/renderer/components/MCPElicitationModal.tsx": 1,
     "src/renderer/components/PermissionDialog/OutboundMaskNotice.tsx": 1,

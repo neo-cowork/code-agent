@@ -292,6 +292,9 @@ export const enSettingsSystem = {
           previousFailure: 'Previous startup failure',
           repairActions: 'Repair actions',
         },
+        repairActionLabels: {
+          clearWebserverPort: 'Quit the program using the port',
+        },
       },
     },
     cloud: {

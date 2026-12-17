@@ -527,6 +527,7 @@ describe('文件交付轮的模型可见工具面（组装末端形状）', () =
       allowedToolNames: desktop, messages: [{ role: 'user', content: prompt }],
     } as Parameters<typeof filterToolsByRunPolicyObserved>[1]).map((tool) => tool.name);
     for (const name of DESIGN_CANVAS_TOOL_NAMES) expect(surface.includes(name), name).toBe(visible);
+    expect(desktop?.includes('image_analyze') ?? false).toBe(visible);
     expect(surface).not.toContain('Bash');
   });
 

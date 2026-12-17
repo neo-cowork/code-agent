@@ -369,7 +369,9 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetPermissionModeManager();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -393,14 +395,22 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   ])('acceptEdits：%s 照走用户确认，不搭写档免确认便车', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
+    if (toolName === 'reminders_create') {
+      // Keep the local reminder in the future so validation reaches the approval check.
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T10:00:00') });
+    }
     const paramsByTool: Record<string, Record<string, unknown>> = {
       calendar_create_event: { attendees: ['a@example.com'] },
       calendar_update_event: { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' },
+      mail_send: { to: ['recipient@acme.com'], subject: 'Meeting notes' },
       mail_draft: { subject: 'Weekly update', to: ['alice@acme.org'], content: 'Draft body' },
       reminders_create: { title: 'Send weekly report', list: 'Work', remind_at_local: '2099-12-16 10:00' },
       reminders_update: { list: 'Work', reminder_id: 'rem-1', title: 'Updated reminder' },
     };
     const params = paramsByTool[toolName] ?? {};
+    if (toolName === 'reminders_create') {
+      vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-12-16T09:00:00').getTime());
+    }
     const result = await executor.execute(toolName, params, {});
     expect(result.success).toBe(true);
     expect(permissionCalls.length).toBe(1);
@@ -442,7 +452,7 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
     // bypass 档 requiresApproval：不带 approved=true 会被 setMode 拒掉，档位仍是 default
     getPermissionModeManager().setMode('bypassPermissions', true);
     setMockTool({ name: 'mail_send', requiresPermission: true, permissionLevel: 'write' });
-    const result = await executor.execute('mail_send', {}, {});
+    const result = await executor.execute('mail_send', { to: ['recipient@acme.com'], subject: 'Meeting notes' }, {});
     expect(result.success).toBe(true);
     expect(permissionCalls).toHaveLength(1);
     expect(permissionCalls[0]).toMatchObject({ forceConfirm: true, reasonCode: PermissionRequestReason.OutboundSend });

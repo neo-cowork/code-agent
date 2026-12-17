@@ -133,10 +133,18 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
     logger.info('Initializing DAG:', { dagId: state.dagId });
     set((prev) => {
       const newDags = new Map(prev.dags);
+      if (state.chatTurn) {
+        for (const dag of prev.dags.values()) {
+          if (dag.chatTurn?.sessionId !== state.chatTurn.sessionId) continue;
+          if (dag.chatTurn.initializedAt >= state.chatTurn.initializedAt) return prev;
+          newDags.delete(dag.dagId);
+          dagIndexCache.delete(dag.dagId);
+        }
+      }
       newDags.set(state.dagId, state);
       return {
         dags: newDags,
-        currentDagId: state.dagId,
+        currentDagId: state.chatTurn ? prev.currentDagId : state.dagId,
         isVisible: true,
         initialized: true,
       };
@@ -175,6 +183,7 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
 
       const newNodes = [...dag.nodes];
       const node = newNodes[nodeIndex];
+      if (dag.chatTurn && dag.completedAt !== undefined) return prev;
       newNodes[nodeIndex] = {
         ...node,
         data: {
@@ -213,7 +222,23 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
       }
 
       const newDags = new Map(prev.dags);
-      newDags.set(dagId, { ...dag, nodes: newNodes, edges: newEdges });
+      const updated = { ...dag, nodes: newNodes, edges: newEdges };
+      // Chat projects a single main task. Explicit workflows have independent
+      // lifecycle and statistics events and must never settle from one node.
+      if (dag.chatTurn && data.taskId === 'main') {
+        const { status, startedAt, completedAt } = newNodes[nodeIndex].data;
+        if (status === 'running' || status === 'completed' || status === 'failed' || status === 'cancelled') {
+          updated.status = status;
+          updated.startedAt = dag.startedAt ?? startedAt;
+          updated.completedAt = completedAt;
+          updated.statistics = {
+            ...dag.statistics, pendingTasks: 0, readyTasks: 0,
+            runningTasks: Number(status === 'running'), completedTasks: Number(status === 'completed'),
+            failedTasks: Number(status === 'failed'), skippedTasks: Number(status === 'cancelled'),
+          };
+        }
+      }
+      newDags.set(dagId, updated);
       return { dags: newDags };
     });
   },
@@ -345,6 +370,7 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
     set((prev) => {
       const newDags = new Map(prev.dags);
       newDags.delete(dagId);
+      dagIndexCache.delete(dagId);
       return {
         dags: newDags,
         currentDagId: prev.currentDagId === dagId ? null : prev.currentDagId,
@@ -354,6 +380,7 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
 
   // 清除所有 DAG
   clearAll: () => {
+    dagIndexCache.clear();
     set({
       dags: new Map(),
       currentDagId: null,
@@ -370,8 +397,10 @@ export const useDAGStore = create<DAGStore>((set, get) => ({
  * 获取所有 DAG 列表
  * 使用 useShallow 避免不必要的重渲染
  */
-export const useDAGList = (): DAGVisualizationState[] => {
-  return useDAGStore(useShallow((state) => Array.from(state.dags.values())));
+export const useDAGList = (sessionId: string | null): DAGVisualizationState[] => {
+  return useDAGStore(useShallow((state) => Array.from(state.dags.values()).filter(
+    dag => !dag.chatTurn || dag.chatTurn.sessionId === sessionId,
+  )));
 };
 
 /**

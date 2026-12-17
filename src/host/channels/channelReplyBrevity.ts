@@ -130,6 +130,9 @@ function isDroppableHeading(paragraph: string): boolean {
 /** 有序列表标记「12. 」：行首的，或列表里夹在括号、空格后面的内联编号 */
 const ORDERED_ITEM_MARKER = /(?:^|[\s(（])\d+\.$/;
 
+/** 英文常见缩写里的点（vs. / e.g. / i.e. / Dr. 等）不是句末标点 */
+const NON_SENTENCE_ABBREVIATION = /(?:^|[\s(（*_`"“'‘])(?:vs|e\.g|i\.e|mr|mrs|ms|dr|prof|sr|jr|st|approx|dept|est)\.$/i;
+
 /** 句末标点后面紧挨着的收尾符号：引号、括号 */
 const CLOSING_MARKS = /^[」』）)】\]”’]*/;
 
@@ -140,7 +143,10 @@ const CLOSING_MARKS = /^[」』）)】\]”’]*/;
 function lastSentenceEnd(head: string): number {
   let at = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('! '), head.lastIndexOf('? '));
   for (let dot = head.lastIndexOf('. '); dot > at; dot = head.lastIndexOf('. ', dot - 1)) {
-    if (!ORDERED_ITEM_MARKER.test(head.slice(head.lastIndexOf('\n', dot) + 1, dot + 1))) {
+    const line = head.slice(head.lastIndexOf('\n', dot) + 1, dot + 1);
+    if (NON_SENTENCE_ABBREVIATION.test(line)) continue;
+    if (/(?:^|[\s(（*_`"“'‘])(?:fig|no)\.$/i.test(line) && /^\s+\d/.test(head.slice(dot + 1))) continue;
+    if (!ORDERED_ITEM_MARKER.test(line) && (line.match(/\*\*|__/g)?.length ?? 0) % 2 === 0) {
       at = dot;
       break;
     }
@@ -176,6 +182,15 @@ function balanceCut(head: string, end: number, source: string): string {
     if (at + marker.length === end || source.includes(marker, end)) {
       result = result.slice(0, at) + result.slice(at + marker.length);
     }
+  }
+  // 行内代码和链接被截断时，去掉末行不完整的部分。
+  const start = result.lastIndexOf('\n') + 1;
+  const line = result.slice(start);
+  const link = /\[[^\]\n]*\]\([^ )\n]*$/.exec(line);
+  if (link) result = result.slice(0, start + link.index);
+  if ((result.slice(start).match(/`/g)?.length ?? 0) % 2 === 1) {
+    const tick = result.lastIndexOf('`');
+    result = tick === start ? result.slice(0, tick) + result.slice(tick + 1) : result.slice(0, tick);
   }
   return result.trimEnd();
 }
@@ -267,10 +282,14 @@ export function softLimitChannelReply(text: string, limit: number): string {
         ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
         : undefined;
     let heading = paragraphs[0];
+    let separator = '\n\n';
     // Markdown 标题也能直接换行接正文。只有截断时才需要为下一行留位置。
     const newline = heading.indexOf('\n');
     if (newline >= 0 && isHeadingOnlyParagraph(heading.slice(0, newline), 0)) {
-      if (!body) body = heading.slice(newline + 1);
+      if (!body) {
+        body = heading.slice(newline + 1);
+        if (/^[-*+]\s/.test(body)) separator = '\n';
+      }
       heading = heading.slice(0, newline);
     }
     if (body) {
@@ -283,12 +302,13 @@ export function softLimitChannelReply(text: string, limit: number): string {
         heading = bodyLeadWithin(heading, limit / 2);
         lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
       }
-      if (hasLeadText(heading) && hasLeadText(lead)) return `${heading}\n\n${lead}\n\n${note}`;
+      if (hasLeadText(heading) && hasLeadText(lead)) return `${heading}${separator}${lead}\n\n${note}`;
       const bodyOnly = bodyLeadWithin(body, limit);
       return hasLeadText(bodyOnly, false) ? `${bodyOnly}\n\n${note}` : note;
     }
     const head = sliceToWidth(paragraphs[0], limit);
-    const cut = lastSentenceEnd(head);
+    const completeItem = /^[-*+]\s/.test(head) ? head.lastIndexOf('\n') - 1 : -1;
+    const cut = Math.max(lastSentenceEnd(head), completeItem);
     const summary = firstBodyIndex === -1 ? head : balanceCut(head, cut >= 0 ? cut + 1 : head.length, paragraphs[0]);
     const lastLine = summary.lastIndexOf('\n');
     const partial = /[.)0-9]/.test(paragraphs[0].charAt(head.length));

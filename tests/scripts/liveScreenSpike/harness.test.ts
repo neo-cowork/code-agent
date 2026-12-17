@@ -48,6 +48,7 @@ let disconnectDuringArk = false;
 let coordinateOnly = false;
 let omitQwenInputAudio = false;
 let gui = 0;
+let guiActions = 1;
 let app = 'Notes';
 const approvals: string[][] = [];
 const requests: string[] = [];
@@ -91,7 +92,7 @@ const server = createServer(async (req, res) => {
       for (const client of ws.clients) client.terminate();
       return;
     }
-    const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : gui++ ? 'DONE' :
+    const content = req.url === '/judge' ? JSON.stringify({ choice: 1, probability }) : ++gui > guiActions ? 'DONE' :
       '<seed:tool_call><function name="click"><parameter name="point" string="true"><point>500 500</point></parameter></function></seed:tool_call>';
     res.end(JSON.stringify({ usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [{ message: { content } }] }));
   }
@@ -188,6 +189,7 @@ beforeAll(async () => {
 beforeEach(() => {
   out = mkdtempSync(join(root, 'run-'));
   sessions.length = requests.length = clicks.length = approvals.length = gui = 0;
+  guiActions = 1;
   action = 'click';
   target = 'Submit';
   probability = 0.9;
@@ -295,6 +297,24 @@ it('GUI clicks a screenshot-bound point and invoices both requests', async () =>
   expect(journal().filter(r => r.service === 'ark')).toHaveLength(2);
   console.log('bills', JSON.stringify(journal().filter(r => r.kind === 'call')));
 });
+
+it.each(['resolve', 'seed-gui'])('%s keeps the ear dispatch time before executor planning', async mode => {
+  target = 'something'; // Force the judge path in resolve.
+  guiActions = 2;
+  const [result] = await run([...one('qwen:' + mode + ':form:1'), ...allow]);
+  expect(result.success).toBe(true);
+  const dispatch = events().trim().split('\n').map(line => JSON.parse(line)).find(row => row.goal);
+  const [first, next] = result.steps;
+  console.log('dispatch timing', mode, JSON.stringify({ dispatch, steps: result.steps }));
+  expect(first.frameCapturedAt).toBe(dispatch.captured);
+  expect(first.commandReadyAt).toBe(dispatch.ready);
+  expect(first.execStartAt).toBeGreaterThanOrEqual(dispatch.ready);
+  if (mode === 'seed-gui') {
+    expect(next.frameCapturedAt).toBeGreaterThanOrEqual(first.execEndAt);
+    expect(next.commandReadyAt).toBeGreaterThanOrEqual(next.frameCapturedAt);
+    expect(next.commandReadyAt).toBeLessThanOrEqual(next.execStartAt);
+  }
+}, 90000);
 
 it('expired adapter state returns stale_state through handler.execute', async () => {
   let time = Date.now();
@@ -501,4 +521,147 @@ it('targets the other window of the listed app for the switch task', async () =>
   const [result] = await run([...one('qwen:seed-gui:switch:1'), ...allow]);
   expect(result.success).toBe(true);
   expect(clicks).toMatchObject([{ window_id: 8 }]);
+});
+
+it('runs two-ear offline replay at zero cap with zero-cny ledger rows', async () => {
+  const logSpy = vi.spyOn(console, 'log');
+  try {
+    const replay = await batch([
+      ...flags.slice(0, 4), '--out', out, '--offline', '--init-ledger', '--cap-cny', '0', '--audio-replay', manifest(2),
+    ]);
+    expect(replay).toHaveLength(4);
+    expect(replay.every(r => r.success && r.cost === 0)).toBe(true);
+    expect(sessions.map(s => s.ear)).toEqual(['qwen', 'seed', 'qwen', 'seed']);
+    const [header, ...rows] = journal();
+    expect(header).toEqual({ version: 1, offline: true });
+    expect(rows).toHaveLength(12);
+    for (const row of rows) {
+      if (row.kind !== 'release') expect(row.cny).toBe(0);
+      expect(row.totals).toEqual({ aliyun: 0, volc: 0, combined: 0 });
+    }
+    expect(rows.filter(r => r.kind === 'call').every(r => Object.keys(r.usage).length > 0)).toBe(true);
+    expect(logSpy).toHaveBeenCalledWith('ledger', '{"aliyun":0,"volc":0,"combined":0}');
+    console.log('OFFLINE_REPLAY_LEDGER\n' + readFileSync(join(out, 'ledger.jsonl'), 'utf8').trim());
+  } finally {
+    logSpy.mockRestore();
+  }
+});
+
+it('runs offline matrix cell qwen:resolve:form:1 and ark stand-in at zero cap', async () => {
+  expect((await run(['--offline', '--init-ledger', '--cap-cny', '0', '--cell', 'qwen:seed-gui:form:1', ...allow]))[0].success).toBe(true);
+  expect(requests).toContain('/ark');
+  requests.length = sessions.length = 0;
+  target = 'something';
+  probability = 0.39;
+  const [result] = await run(['--offline', '--cap-cny', '0', '--cell', 'qwen:resolve:form:1', ...allow]);
+  expect(result.success).toBe(true);
+  expect(result.cost).toBe(0);
+  expect(sessions.map(s => s.ear)).toEqual(['qwen']);
+  expect(requests).toEqual(['/judge', '/api/run', '/api/agent/permission-response']);
+  const [header, ...rows] = journal();
+  expect(header).toEqual({ version: 1, offline: true });
+  for (const row of rows) {
+    if (row.kind !== 'release') expect(row.cny).toBe(0);
+    expect(row.totals).toEqual({ aliyun: 0, volc: 0, combined: 0 });
+  }
+  expect(rows.filter(r => r.kind === 'call').map(r => r.service)).toEqual(['ark', 'ark', 'qwen', 'judge', 'qwen']);
+  console.log('OFFLINE_MATRIX_LEDGER\n' + readFileSync(join(out, 'ledger.jsonl'), 'utf8').trim());
+});
+
+it('offline rejects non-loopback, omitted and lookalike endpoints before ledger or dialing', async () => {
+  const tweak = (flag: string, value?: string) => {
+    const copy = [...flags];
+    const index = copy.indexOf(flag);
+    if (value === undefined) copy.splice(index, 2);
+    else copy[index + 1] = value;
+    return copy;
+  };
+  const cases: [string, string[], string][] = [
+    ['--qwen-url non-loopback', tweak('--qwen-url', 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime'), 'qwen:neo:form:1'],
+    ['--seed-url non-loopback', tweak('--seed-url', 'wss://openspeech.bytedance.com/api/v3/realtime'), 'seed:neo:form:1'],
+    ['--neo-url non-loopback', tweak('--neo-url', 'https://neo.example.com'), 'qwen:neo:form:1'],
+    ['--ark-url non-loopback', tweak('--ark-url', 'https://ark.cn-beijing.volces.com/api/v3/chat/completions'), 'qwen:seed-gui:form:1'],
+    ['--judge-url non-loopback', tweak('--judge-url', 'https://judge.example.com/v3/chat/completions'), 'qwen:resolve:form:1'],
+    ['--qwen-url omitted', tweak('--qwen-url'), 'qwen:neo:form:1'],
+    ['--neo-url omitted', tweak('--neo-url'), 'qwen:neo:form:1'],
+    ['lookalike host', tweak('--qwen-url', 'ws://127.0.0.1.example.com/qwen'), 'qwen:neo:form:1'],
+    ['unused flag non-loopback', [...flags.slice(0, 4), '--neo-url', base, '--ark-url', 'https://example.com/ark'], 'qwen:neo:form:1'],
+  ];
+  const net = (await import('node:net')).default;
+  const tls = (await import('node:tls')).default;
+  const block = () => { throw Error('blocked outbound dial'); };
+  const spies = [
+    vi.spyOn(net, 'connect').mockImplementation(block as never),
+    vi.spyOn(net, 'createConnection').mockImplementation(block as never),
+    vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(block as never),
+    vi.spyOn(tls, 'connect').mockImplementation(block as never),
+  ];
+  try {
+    for (const [label, endpoints, cell] of cases) {
+      const dir = mkdtempSync(join(root, 'offline-reject-'));
+      await expect(batch([...endpoints, '--out', dir, '--tasks', tasks, '--offline', '--init-ledger', '--cap-cny', '0', '--cell', cell],
+        { source, port }), label).rejects.toThrow('offline endpoint not loopback');
+      expect(sessions, label).toHaveLength(0);
+      expect(requests, label).toHaveLength(0);
+      expect(readdirSync(dir), label).toEqual([]);
+    }
+    for (const spy of spies) expect(spy).toHaveBeenCalledTimes(0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  const savedDir = mkdtempSync(join(root, 'offline-hosts-'));
+  await batch([...flags, '--out', savedDir, '--tasks', tasks, '--offline', '--init-ledger', '--cap-cny', '0',
+    '--cell', 'qwen:neo:form:1', ...allow], { source, port });
+  sessions.length = requests.length = 0;
+  for (const host of ['127.0.0.2', '[::1]', 'localhost']) {
+    const res = await batch(['--qwen-url', `ws://${host}:9/qwen`, '--neo-url', `http://${host}:9`,
+      '--out', savedDir, '--tasks', tasks, '--offline', '--cap-cny', '0', '--cell', 'qwen:neo:form:1'], { source, port });
+    expect(res[0].success).toBe(true);
+  }
+  expect(sessions).toHaveLength(0);
+  const cli = spawn(process.execPath, ['--import', 'tsx', 'scripts/live-screen-spike/index.ts',
+    '--out', mkdtempSync(join(root, 'cli-')), '--tasks', tasks, '--offline', '--cell', 'qwen:neo:form:1']);
+  let stderr = '';
+  cli.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  const [code] = await once(cli, 'exit');
+  expect(code).toBe(1);
+  expect(stderr.trim()).toBe('offline endpoint not loopback');
+});
+
+it('paid zero cap without offline or endpoint flags stops before any net or tls connect', async () => {
+  const net = (await import('node:net')).default;
+  const tls = (await import('node:tls')).default;
+  const fail = () => { throw Error('unexpected network connect'); };
+  const spies = [
+    vi.spyOn(net, 'connect').mockImplementation(fail as never),
+    vi.spyOn(net, 'createConnection').mockImplementation(fail as never),
+    vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(fail as never),
+    vi.spyOn(tls, 'connect').mockImplementation(fail as never),
+  ];
+  try {
+    await expect(batch(['--out', out, '--tasks', tasks, '--cell', 'qwen:neo:form:1', '--init-ledger', '--cap-cny', '0'], { source, port }))
+      .rejects.toThrow('cap exceeded');
+    for (const spy of spies) expect(spy).toHaveBeenCalledTimes(0);
+    expect(sessions).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+it('refuses to mix offline and paid ledgers in either direction before dialing', async () => {
+  const offlineDir = mkdtempSync(join(root, 'offline-ledger-'));
+  const paidDir = mkdtempSync(join(root, 'paid-ledger-'));
+  const cell = ['--tasks', tasks, '--cell', 'qwen:neo:form:1', ...allow];
+  expect((await batch([...flags, '--out', offlineDir, '--offline', '--init-ledger', '--cap-cny', '0', ...cell], { source, port }))[0].success).toBe(true);
+  expect((await batch([...flags, '--out', paidDir, '--init-ledger', '--cap-cny', '50', ...cell], { source, port }))[0].success).toBe(true);
+  sessions.length = requests.length = 0;
+  for (const extra of [[], ['--init-ledger']]) {
+    await expect(batch([...flags, '--out', offlineDir, '--cap-cny', '50', ...extra, ...cell], { source, port }))
+      .rejects.toThrow('missing or corrupt ledger');
+    await expect(batch([...flags, '--out', paidDir, '--offline', '--cap-cny', '0', ...extra, ...cell], { source, port }))
+      .rejects.toThrow('missing or corrupt ledger');
+  }
+  expect(sessions).toHaveLength(0);
+  expect(requests).toHaveLength(0);
 });

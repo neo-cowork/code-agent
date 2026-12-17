@@ -38,7 +38,7 @@ export interface CreateRunContextInput {
   goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
-export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect' | 'approval-withdrawn';
+export type RunCancelReason = 'time-limit' | 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect' | 'approval-withdrawn';
 
 export class SteerUnsupportedError extends Error {
   readonly code = 'STEER_UNSUPPORTED';
@@ -50,6 +50,8 @@ export class SteerUnsupportedError extends Error {
 }
 
 export interface RunControlTarget {
+  /** The loop may be cancelled directly by its orchestrator, bypassing handle.cancel(). */
+  readonly acceptedCancelReason?: RunCancelReason;
   cancel(reason?: RunCancelReason): void | Promise<void>;
   pause?(): void | Promise<void>;
   resume?(): void | Promise<void>;
@@ -223,6 +225,10 @@ class AttachedRunHandle implements RunHandle {
 
   get isAttached(): boolean {
     return this.target !== null;
+  }
+
+  get acceptedCancelReason(): RunCancelReason | undefined {
+    return this.target?.acceptedCancelReason;
   }
 
   get cancellationRequested(): boolean {

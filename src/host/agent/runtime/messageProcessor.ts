@@ -1,3 +1,4 @@
+import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
@@ -10,13 +11,7 @@ import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
 // Extracted from ConversationRuntime
 // ============================================================================
 
-import type {
-  Message,
-  MessageAttachment,
-  MessageMetadata,
-  ToolCall,
-  ToolResult,
-} from '../../../shared/contract';
+import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
   sanitizeToolCallsForHistory,
@@ -56,6 +51,7 @@ import { maybeClearCompletedArtifactRepairGuardBeforeAdmission } from './artifac
 import { ANTI_SCRAPING_HINT_MARKER } from '../../tools/modules/network/antiScrapingDetector';
 import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
+import { messagesOfCurrentTask, NO_ACTION_REPAIR_PROMPT, shouldSendBackForAction } from '../../task/noActionClaim';
 import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
@@ -104,6 +100,7 @@ export class MessageProcessor {
     deliveryCriticBlockCount: 0,
     deliverableRepairCount: 0,
     browserKeepClaimRetryCount: 0,
+    noActionRetryCount: 0,
     artifactRenderRepairCount: 0,
     _consecutiveTruncations: 0,
   };
@@ -462,7 +459,19 @@ export class MessageProcessor {
       // 子代理 `reading 'startsWith'` 失败的落点就是这里）。
       latestUserMessage?.attachments?.some((attachment) => getAttachmentId(attachment).startsWith('appshot-')) ||
       false;
-    const desktopClaimGate = applyDesktopActionClaimGate({
+    // 后台任务按执行记录核对，所有动作都管；按桌面词判的那道只留给其他 run：它加在最前面的提示会把
+    // 结局标记挤出第一行。退回一次后仍没动手的，由 backgroundRunOutcome 在交付时标明。
+    const taskMessages = this.ctx.auxiliaryRun ? messagesOfCurrentTask(this.ctx.messages) : undefined;
+    if (
+      taskMessages && !isForcedFinalTextPass && iterations < this.ctx.maxIterations && this.guardState.noActionRetryCount < 1
+      && shouldSendBackForAction(taskMessages, { id: '', role: 'assistant', content: strippedContent, timestamp: Date.now(), responsesOutput: response.responsesOutput, modelDecision: response.runtimeDiagnostics?.modelDecision })
+    ) {
+      this.guardState.noActionRetryCount += 1;
+      logger.warn('[NoActionClaimGate] sending back a background task that reported done without any successful action', { sessionId: this.ctx.sessionId });
+      this.contextAssembly.injectSystemMessage(NO_ACTION_REPAIR_PROMPT, 'no-action-guard');
+      return 'continue';
+    }
+    const desktopClaimGate = taskMessages ? { action: 'none' as const, content: strippedContent, reason: undefined } : applyDesktopActionClaimGate({
       recentUserMessages: collectRecentUserTexts(this.ctx.messages),
       assistantContent: strippedContent,
       toolCallCount: this.ctx.stats.totalToolCallCount,
@@ -548,7 +557,9 @@ export class MessageProcessor {
       });
     }
 
-    const assistantMessage = this.buildAssistantMessageFromResponse(response, deliverableCheckedContent);
+    const merged = this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
+      ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
+    const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
     const finalContent = assistantMessage.content;
     // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
@@ -562,7 +573,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((merged !== deliverableCheckedContent || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
