@@ -10,6 +10,7 @@ import {
   DEFAULT_PROVIDER,
   DEFAULT_MODELS,
   PROVIDER_FALLBACK_CHAIN,
+  VISION_DEFAULT_MODELS,
 } from '../../../src/shared/constants';
 import type { ModelConfig, ModelProvider } from '../../../src/shared/contract';
 import type { ModelMessage } from '../../../src/host/model/types';
@@ -474,12 +475,17 @@ describe('ModelRouter', () => {
       expect(router.getModelInfo(fallback!.provider, fallback!.model)?.supportsVision).toBe(true);
     });
 
+    it('picks the latest vision model of the same provider, not the first id that contains flash', () => {
+      const fallback = router.getFallbackConfig('vision', { provider: 'zhipu', model: 'glm-5.3', maxTokens: 8192 });
+      expect(fallback).toMatchObject({ provider: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu });
+    });
+
     it('should allow overriding fallback models', () => {
       router.setFallbackModel('vision', 'openai', 'gpt-4o');
-      // 用 deepseek（无 vision 模型），强制走默认 fallback 而非 same-provider
+      // 用 perplexity（无 vision 模型），强制走默认 fallback 而非 same-provider
       const originalConfig: ModelConfig = {
-        provider: 'deepseek',
-        model: 'deepseek-chat',
+        provider: 'perplexity',
+        model: 'sonar',
         maxTokens: 8192,
       };
       const fallback = router.getFallbackConfig('vision', originalConfig);

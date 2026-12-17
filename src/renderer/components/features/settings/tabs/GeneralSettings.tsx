@@ -1,3 +1,4 @@
+import { CloudBudgetEditor } from './CloudBudgetSetting';
 // ============================================================================
 // GeneralSettings - Permission Mode + Subagent Inheritance Settings Tab
 // ============================================================================
@@ -536,6 +537,7 @@ export const GeneralSettings: React.FC = () => {
 
       <div id="budget-settings-section" tabIndex={-1} data-testid="budget-settings-section">
         <SettingsSection title={budgetText.title} description={budgetText.description}>
+          <CloudBudgetEditor />
           <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60 px-4">
             <div className="grid grid-cols-[minmax(0,1fr)_160px] items-center gap-4 border-b border-zinc-800 py-4">
               <label htmlFor="foreground-budget-limit" className="min-w-0">

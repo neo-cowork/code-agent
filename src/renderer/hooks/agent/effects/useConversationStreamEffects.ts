@@ -522,7 +522,12 @@ export function applyConversationStreamEvent(
         const inputTokens = usage?.inputTokens;
         const outputTokens = usage?.outputTokens;
         if (typeof inputTokens === 'number' && typeof outputTokens === 'number') {
-          useStatusStore.getState().recordTurnUsage({ inputTokens, outputTokens });
+          useStatusStore.getState().recordTurnUsage({
+            inputTokens,
+            outputTokens,
+            ...(typeof usage?.cacheReadTokens === 'number' ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+            ...(typeof usage?.cacheCreationTokens === 'number' ? { cacheCreationTokens: usage.cacheCreationTokens } : {}),
+          });
         }
       }
       break;

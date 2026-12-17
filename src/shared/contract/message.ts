@@ -490,7 +490,7 @@ export interface MessageMetadata {
    * 预处理读图 / 交付时仍有显式任务未完成。用户回看对话时想看到，不该弹窗打断——挂当前轮。
    */
   agentRecoveryNotice?: {
-    kind: 'vision_tool_unsupported' | 'artifact_stream_retry' | 'vision_preflight_used' | 'unresolved_tasks' | 'web_preview_repair';
+    kind: 'vision_tool_unsupported' | 'artifact_stream_retry' | 'vision_preflight_used' | 'vision_preflight_failed' | 'unresolved_tasks' | 'web_preview_repair';
   };
   /**
    * 建/改角色严格流程的停摆出口（`role:'system'`，FB-327）：create-role/edit-role

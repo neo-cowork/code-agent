@@ -530,6 +530,25 @@ async function listMailboxes(payload: Record<string, unknown>): Promise<MailboxI
     });
 }
 
+// The one script site for reading a mailbox's message list. list_messages reads rows; the
+// wake snapshot reads only the count and stable IDs of the same mailbox, never a sync.
+async function readMailboxList(mailboxName: string, accountName: string, body: string[]): Promise<string> {
+  const lines = [
+    ...sharedAppleScriptHandlers(),
+    'tell application "Mail"',
+  ];
+
+  if (accountName) {
+    lines.push(`set targetMailbox to mailbox "${escapeAppleScriptString(mailboxName)}" of account "${escapeAppleScriptString(accountName)}"`);
+  } else {
+    lines.push(`set targetMailbox to mailbox "${escapeAppleScriptString(mailboxName)}"`);
+  }
+
+  lines.push(...body, 'end tell');
+  const output = await runMailScript(lines);
+  return output;
+}
+
 async function listMessages(payload: Record<string, unknown>): Promise<MailMessageSummary[]> {
   const mailboxName = typeof payload.mailbox === 'string' ? payload.mailbox.trim() : '';
   const accountName = typeof payload.account === 'string' ? payload.account.trim() : '';
@@ -543,18 +562,7 @@ async function listMessages(payload: Record<string, unknown>): Promise<MailMessa
     throw new Error('mailbox is required for list_messages');
   }
 
-  const lines = [
-    ...sharedAppleScriptHandlers(),
-    'tell application "Mail"',
-  ];
-
-  if (accountName) {
-    lines.push(`set targetMailbox to mailbox "${escapeAppleScriptString(mailboxName)}" of account "${escapeAppleScriptString(accountName)}"`);
-  } else {
-    lines.push(`set targetMailbox to mailbox "${escapeAppleScriptString(mailboxName)}"`);
-  }
-
-  lines.push(
+  const output = await readMailboxList(mailboxName, accountName, [
     'set msgRefs to messages of targetMailbox',
     'set msgCount to count of msgRefs',
     'set outputLines to {}',
@@ -566,10 +574,7 @@ async function listMessages(payload: Record<string, unknown>): Promise<MailMessa
     'set end of outputLines to msgLine',
     'end repeat',
     'return my joinLines(outputLines)',
-    'end tell'
-  );
-
-  const output = await runMailScript(lines);
+  ]);
   return output
     .split('\n')
     .map((line) => line.trim())
@@ -769,6 +774,19 @@ export const mailConnector: Connector = {
   id: 'mail',
   label: 'Mail',
   capabilities: ['get_status', 'list_accounts', 'list_mailboxes', 'list_messages', 'read_message', 'draft_message', 'send_message'],
+  async readWakeSnapshot(account) {
+    if (!account?.trim()) throw new Error('mail_account_required');
+    // Read only stable IDs. A concurrent arrival/removal or short output must
+    // not let a prefix become the next checkpoint. Never request a sync here.
+    const output = await readMailboxList('INBOX', account, [
+      'set msgCount to count of messages of targetMailbox',
+      'set msgIds to id of every message of targetMailbox',
+      'return (msgCount as text) & linefeed & (my joinLines(msgIds))',
+    ]);
+    const [count, ...rows] = output.split(/\r?\n/);
+    if (!/^\d+$/.test(count)) throw new Error('mail_count_missing');
+    return { total: Number(count), ids: rows.map(Number) };
+  },
   getCachedStatus(): ConnectorStatus {
     return buildMailStatus(this.capabilities);
   },

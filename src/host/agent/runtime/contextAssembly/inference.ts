@@ -1,3 +1,4 @@
+import { observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
@@ -23,6 +24,7 @@ import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchT
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
+import { reconcileHandoffTools } from './handoffOriginalRecall';
 import { filterToolsByRunPolicyObserved } from '../toolRunPolicy';
 import {
   stripImageAnalyzeHintFromLastUserMessage,
@@ -66,6 +68,7 @@ import {
   contentHasImageParts,
   resolveVisionNoticeLocale,
   runVisionPreflightCandidates,
+  writeVisionPreflightFailedNotice,
 } from './visionPreflight';
 import { formatVisionToolUnsupportedNotice } from '../../../../shared/i18n/visionPreflight';
 import {
@@ -149,13 +152,19 @@ async function runEngineInference(
     }
   }
 
+  signal?.throwIfAborted();
+  // A stop or a response without usage is metered from what was sent and streamed.
+  const request = trackCloudRequest(requestMessages, onStream);
+  const stream = request.onStream;
+  const meter = (pending: Promise<RouterModelResponse>) =>
+    observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, pending, request);
   const useAiSdk = process.env.CODE_AGENT_MODEL_ENGINE !== 'legacy'
     && aiSdkSupportsProvider(effectiveConfig.provider, effectiveConfig.model);
   if (useAiSdk) {
     if (adaptedConfig) {
       logger.info(`[AgentLoop] inference engine = aisdk (adaptive: ${config.provider}/${config.model} → ${adaptedConfig.provider}/${adaptedConfig.model})`);
-      return withActualModelIdentity(
-        inferenceViaAiSdk(requestMessages, tools, adaptedConfig, onStream, signal, options),
+      return meter(withActualModelIdentity(
+        inferenceViaAiSdk(requestMessages, tools, adaptedConfig, stream, signal, options),
         adaptedConfig,
       )
         .catch((err: unknown) => {
@@ -168,7 +177,7 @@ async function runEngineInference(
         } else {
           logger.warn(`[AdaptiveRouter] Free model failed on aisdk path, falling back to default: ${errMsg.split('\n')[0]}`);
         }
-        return inferenceViaAiSdk(requestMessages, tools, config, onStream, signal, options)
+        return inferenceViaAiSdk(requestMessages, tools, config, stream, signal, options)
           .then((response) => {
             response.actualProvider = config.provider;
             response.actualModel = config.model;
@@ -182,12 +191,12 @@ async function runEngineInference(
             }
             throw fallbackErr;
           });
-        });
+        }));
     }
     logger.debug('[AgentLoop] inference engine = aisdk', { provider: effectiveConfig.provider, model: effectiveConfig.model, streaming: typeof onStream === 'function' && options?.forceNonStreaming !== true });
-    return runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, onStream, signal, options);
+    return meter(runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, stream, signal, options));
   }
-  return ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, onStream, signal, options);
+  return meter(ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, stream, signal, options));
 }
 
 /**
@@ -596,6 +605,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         category: visionPreflightHadCandidates ? 'vision_unavailable' : 'vision_no_key',
         attempts: visionPreflightAttempts,
       });
+      await writeVisionPreflightFailedNotice(
+        ctx, visionPreflightAttempts, userRequestText, builtModelMessages.modelMessageSourceIds?.[lastUserIndex],
+      );
     }
 
     const hasUnprocessedImages = effectiveConfig === ctx.runtime.modelConfig
@@ -673,6 +685,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
     logger.debug('[AgentLoop] Calling modelRouter.inference()...');
     logger.debug('[AgentLoop] Effective model:', effectiveConfig.model);
+    reconcileHandoffTools(modelMessages, effectiveTools, Boolean(ctx.runtime.enableToolDeferredLoading));
     logger.debug('[AgentLoop] Effective tools count:', effectiveTools.length);
 
     const artifactValidationPassed = Boolean(ctx.runtime.artifact.validationPassedTargetFile);
@@ -888,9 +901,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     logger.debug('[AgentLoop] Model response received:', response.type);
 
     // Record token usage：优先 provider 回传的真实 usage（含 cache 读/写，cache-aware 记账，WP2-1）；
-    // provider 未回传（inputTokens=0 视为未回传，如 SSE 断流兜底）才退回本地估算
+    // provider 未回传（输入三项全 0 视为未回传，如 SSE 断流兜底）才退回本地估算
     const providerUsage = response.usage;
-    if (providerUsage && providerUsage.inputTokens > 0) {
+    if (providerUsage && providerUsage.inputTokens + (providerUsage.cacheReadTokens ?? 0) + (providerUsage.cacheCreationTokens ?? 0) > 0) {
       ctx.recordTokenUsage(providerUsage.inputTokens, providerUsage.outputTokens, {
         cacheReadTokens: providerUsage.cacheReadTokens,
         cacheCreationTokens: providerUsage.cacheCreationTokens, serviceTier: providerUsage.serviceTier,

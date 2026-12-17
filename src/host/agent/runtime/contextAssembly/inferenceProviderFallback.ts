@@ -13,6 +13,7 @@ import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainF
 import { getProviderHealthMonitor } from '../../../model/providerHealthMonitor';
 import { pickCapacitySwap, type CapacitySwap } from '../../../model/modelCapacity';
 import { describeFallbackError, isFallbackEligible, isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
+import { detectUsageLimit } from '../../../../shared/utils/usageLimitDetection';
 import { assertCrossProviderFallbackAllowed, getRefusedProvider } from '../../../model/providerFallbackConsent';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
@@ -151,6 +152,8 @@ export interface VisionPreflightAttempt {
   model: string;
   category: ProviderFallbackCategory;
   detail: string;
+  /** 套餐额度的重置时间（ISO），上游写明了才有。 */
+  resetAt?: string;
 }
 
 /** 分类 + 落日志一步做完，调用点（inference.ts 的候选循环）只留一行。 */
@@ -161,11 +164,14 @@ export function classifyAndLogVisionPreflightFailure(
 ): VisionPreflightAttempt {
   const described = describeFallbackError(error);
   const message = described.message;
+  // 额度用完也是 429，先认出来，别和临时限流混成一类。
+  const usageLimit = detectUsageLimit(error);
   const attempt: VisionPreflightAttempt = {
     provider,
     model,
-    category: classifyProviderFallbackReason(message, described.code),
+    category: usageLimit ? 'quota' : classifyProviderFallbackReason(message, described.code),
     detail: formatFallbackReason(message),
+    ...(usageLimit?.resetAt ? { resetAt: usageLimit.resetAt } : {}),
   };
   logger.warn(`[Fallback] 视觉预处理失败（${attempt.provider}/${attempt.model}, category=${attempt.category}）：${attempt.detail}，尝试下一个识图模型`);
   return attempt;

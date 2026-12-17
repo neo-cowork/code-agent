@@ -30,7 +30,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 // 主模型/识图候选故意带内部模型 id：断言的目标正是这些 id 不许漏进用户可见的补注。
 function buildCtx(messages: unknown[] = []): ContextAssemblyCtx {
   return {
-    runtime: {
+    runtime: { onEvent: vi.fn(),
       control: {},
       messages,
       sessionId: 'session-vision-notice',

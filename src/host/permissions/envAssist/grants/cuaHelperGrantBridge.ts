@@ -38,7 +38,7 @@ function daemonListening(pathname: string): Promise<boolean> {
 }
 
 /** Helper bundle URL from the connected server's launcher path; never an app name. */
-async function resolveHelperAppDir(): Promise<string | null> {
+export async function resolveHelperAppDir(): Promise<string | null> {
   const { getMCPClient } = await import('../../../mcp/mcpClient');
   const config = getMCPClient().getServerState(CUA_DRIVER_SERVER_NAME)?.config;
   if (!config || !isStdioConfig(config)) return null;

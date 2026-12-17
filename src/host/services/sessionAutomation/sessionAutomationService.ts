@@ -45,7 +45,7 @@ import { createLogger } from '../infra/logger';
 import { pickApprovalOrigin } from '../../permissions/approvalOriginFields';
 import { broadcastToRenderer } from '../../platform';
 import { IPC_CHANNELS } from '../../../shared/ipc';
-import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
+import { resolveUnattendedRunIdentity, roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { projectResolvedParkedApprovals } from './resolvedParkedApprovalReceipts';
@@ -935,17 +935,19 @@ const describeVoided = (voided: VoidedFeedback): string =>
 function resolveApprovalSessionPresentation(sessionId: string | null, requestId: string, payload: Partial<ToolApprovalPayload>) {
   let sessionTitle: string | undefined;
   let isFirstWake = false;
+  let isRoleWake = false;
   try {
     const session = sessionId ? getDatabase().getSession(sessionId) : undefined;
     // Older first-meeting approvals were stored with the generic automation flag.
     isFirstWake = session?.origin?.metadata?.trigger === 'first_wake';
+    isRoleWake = !isFirstWake && resolveUnattendedRunIdentity(session)?.kind === 'role_wake';
     // N-FIX-PARKED-APPROVAL-VOIDED-CARD-INDISTINGUISHABLE-FU1：用超集前缀剥离，[Schedule]/[Cron]/[Heartbeat] 一并去掉。
     const title = stripSystemTitlePrefix(session?.title ?? '');
     if (title && !/^(?:session_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i.test(title)) sessionTitle = title;
   } catch {
     logger.warn('Approval session title unavailable', { requestId });
   }
-  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : payload) };
+  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : isRoleWake ? { ...payload, startedByRoleWake: true } : payload) };
 }
 
 /** 重启后被自动作废的 tool_approval 行 → 收件箱只读留痕；超出保留期或原因码认不出的行返回 null。 */

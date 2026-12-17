@@ -15,6 +15,8 @@ const SettingsDomainRequestSchema = z.object({
     'get',
     'getAllServiceKeys',
     'getBudgetStatus',
+    'getCloudBudget',
+    'setCloudBudget',
     'getDevMode',
     'getOutboundMaskRecords',
     'getServiceApiKey',
