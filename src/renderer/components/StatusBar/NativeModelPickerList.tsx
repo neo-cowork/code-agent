@@ -109,6 +109,28 @@ export function NativeModelPickerList({
   onSelectOption,
   onChooseRetiredAlternative,
 }: NativeModelPickerListProps) {
+  if (showModelSettingsPrompt && retiredDisplayName) {
+    return (
+      <div role="status" data-testid="model-retired-banner" className="px-3 py-4 text-center">
+        <div className="break-words text-xs font-medium text-badge-warning">
+          {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}
+        </div>
+        <div className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+          {panelText.enableReplacementHint}
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="mt-3"
+          data-testid="model-retired-choose-button"
+          onClick={onChooseRetiredAlternative}
+        >
+          {panelText.chooseAvailableModel}
+        </Button>
+      </div>
+    );
+  }
+
   if (showModelSettingsPrompt) {
     return (
       <div className="px-3 py-4 text-center">

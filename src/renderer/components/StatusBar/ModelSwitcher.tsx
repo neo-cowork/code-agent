@@ -216,7 +216,7 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
   );
   const displayModel = overrideModel || hostModel?.model || currentModel;
   const displayProvider = overrideProvider || hostModel?.provider || defaultProvider;
-  const { liveModelsByProvider, retiredCurrentModel: rawRetiredCurrentModel } = useLiveCatalogSwitcher({
+  const { liveModelsByProvider, retiredCurrentModel } = useLiveCatalogSwitcher({
     open,
     settingsLoaded,
     modelSettings,
@@ -235,7 +235,6 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     modelSettings,
     nativeHasConfiguredModels,
   );
-  const retiredCurrentModel = showModelSettingsPrompt ? null : rawRetiredCurrentModel;
   const modelOptions = useMemo(
     () => buildRuntimeModelOptions(modelSettings, QUICK_SWITCH_PROVIDERS, {
       includeDisabledProviders: modelProviderInclusions,
@@ -714,6 +713,11 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
     : null;
   const handleChooseRetiredAlternative = useCallback(() => {
     if (!retiredCurrentModel) return;
+    if (open && showModelSettingsPrompt) {
+      setOpen(false);
+      useAppStore.getState().openModelSettings(retiredCurrentModel.provider);
+      return;
+    }
     setPreferredReplacementProvider(retiredCurrentModel.provider);
     setEngineMenuView('models');
     setSearchQuery('');
@@ -725,7 +729,7 @@ export function ModelSwitcher({ currentModel }: ModelSwitcherProps) {
       });
     }
     setActiveOptionIndex(flatGroupedOptions.length > 0 ? 1 : 0);
-  }, [flatGroupedOptions.length, open, retiredCurrentModel]);
+  }, [flatGroupedOptions.length, open, retiredCurrentModel, showModelSettingsPrompt]);
   const handleEngineMenuViewChange = useCallback((view: EngineMenuView) => {
     setEngineMenuView(view);
     setSearchQuery('');
