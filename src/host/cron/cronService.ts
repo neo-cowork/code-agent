@@ -85,7 +85,7 @@ import { rearmCronRunLimit, settleCronRunLimit } from './cronRunLimit';
 import {
   adoptFailedAgentSession,
   classifyCronFailure,
-  countTrailingCronFailures,
+  countPersistedTrailingCronFailures,
   cronRetryBackoffMs,
   CronFailureNoticeGate, cronDisableReasonForFailure,
   notifyCronAgentExecution,
@@ -739,7 +739,7 @@ export class CronService implements Disposable {
    * Get service statistics
    */
   getStats(): CronServiceStats {
-    // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回：连败停机仍只看本进程尾部。
+    // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回；连败停机另按 DB 执行历史计数。
     return buildCronServiceStats(Array.from(this.jobs.values(), (job) => job.definition), this.getRecentExecutions());
   }
 
@@ -955,8 +955,7 @@ export class CronService implements Disposable {
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
 
         // 失败停用分档（N-CRON-RESILIENCE）：permanent 首次即停用（重试无用）；
-        // transient 连败达到阈值（退避重试已烧尽）后最终停用。两条路都发带出处的通知。
-        // ponytail: 用内存内 trailing 历史计数，重启后归零；要跨重启严格计数再改查 DB。
+        // transient 连败按 DB 执行历史计数（重启不丢），达到阈值后最终停用。
         let disableNotified = false;
         if (execution.status === 'failed' && definition.scheduleType !== 'at') {
           const finalKind = classifyCronFailure(execution.error);
@@ -965,7 +964,7 @@ export class CronService implements Disposable {
             await this.updateJob(definition.id, { enabled: false });
             notifyCronJobDisabled(definition, execution, cronDisableReasonForFailure(execution.error));
             disableNotified = true;
-          } else if (finalKind !== 'login-wall' && countTrailingCronFailures(this.executions.get(definition.id) ?? []) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
+          } else if (finalKind !== 'login-wall' && countPersistedTrailingCronFailures(definition.id, 100) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
             console.error(`[CronService] Job ${definition.id} auto-disabled after ${CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES} consecutive failures`);
             await this.updateJob(definition.id, { enabled: false });
             notifyCronJobDisabled(definition, execution, 'consecutive');
