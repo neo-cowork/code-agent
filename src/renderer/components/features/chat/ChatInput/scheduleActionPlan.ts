@@ -7,7 +7,18 @@ type ActionId = 'mail.read' | 'mail.draft' | 'mail.send' | 'file.note' | 'file.w
 const readMail = /\b(?:read|check|summarize|search|find|fetch|retrieve|review)\b(?:\s+(?:the|all|only|my|new|unread|test|latest|recent|matching|an?|your|from|in)){0,5}\s+(?:e-?mails?|mail|inbox|mailbox)\b|(?:读取|阅读|查阅|查看|检查|汇总|总结|搜索|查找|提取|获取)[^，。]{0,12}(?:邮件|邮箱|收件箱)/i;
 const readMessage = /\b(?:read|find|search|fetch|retrieve)\b(?:\s+[\w-]+){0,4}\s+messages?\b/i;
 const draftMail = /(?:^|\b(?:and|then|please|to)\s+)draft\s+(?:(?:a|an|the)\s+)?(?:e-?mail|mail)\b|\b(?:create|save) (?:an? )?(?:email|reply) draft\b|(?:起草|草拟)(?:一封)?(?:邮件|回信)|(?:创建|保存|撰写)(?:邮件|回复)草稿/i;
-const sendMail = /(?:^|\b(?:and|then|please|to)\s+)send\s+(?:(?:a|an|the|my)\s+)?(?:e-?mail|mail)\b|(?:发送|发出)(?:一封)?邮件/i;
+const sendMail = /(?:^|\b(?:and|then|please|to)\s+)send\s+(?:(?:a|an|the|my)\s+)?(?:e-?mail|mail)\b/i;
+
+// In Chinese, a sender or a reporting verb before 发送 makes it unsafe
+// to infer an instruction. Accept only a direct or coordinated command.
+function isChineseSendInstruction(clause: string): boolean {
+  const command = clause
+    .replace(/^(?:请帮我|请|帮我)?(?:每天|每日|每周[一二三四五六日天]?)?(?:早上|上午|下午|晚上)?(?:[0-9一二三四五六七八九十]{1,3}点)?/, '')
+    .replace(/^(?:读取|查看|起草|草拟)(?:一封)?邮件(?:并且|并|后)/, '')
+    .replace(/^(?:然后|接着|再|并)/, '');
+  return /^(?:(?:给|向)(?:我|客户|团队|同事))?(?:发送|发出)(?:一封)?邮件(?:给(?:我|客户|团队|同事))?$/.test(command);
+}
+
 const saveFile = /\b(?:save|write|create|store|record)\b|保存|写入|写到|新建|存为|存到/i;
 const note = /\.(?:md|txt)\b|\b(?:a|the|markdown) note\b|笔记|便笺/i;
 const file = /\bfile\b|\.(?:csv|json|pdf|docx|xlsx)\b|文件(?!夹)/i;
@@ -27,7 +38,7 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
     const clause = part.trim();
     if (readMail.test(clause) || (readMessage.test(clause) && /\b(?:mail|inbox|mailbox)\b/i.test(clause))) ids.add('mail.read');
     if (draftMail.test(clause)) ids.add('mail.draft');
-    if (sendMail.test(clause)) ids.add('mail.send');
+    if (sendMail.test(clause) || isChineseSendInstruction(clause)) ids.add('mail.send');
     const writeAt = clause.search(saveFile);
     if (writeAt >= 0) {
       const target = clause.slice(writeAt);

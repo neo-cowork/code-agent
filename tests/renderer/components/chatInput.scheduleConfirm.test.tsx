@@ -144,6 +144,13 @@ describe('scheduled task confirmation', () => {
   });
 
   it.each([
+    ['每天读取邮件，提取客户发送邮件的时间并保存笔记。', ['mail.read', 'file.note']],
+    ['读取邮件，记录对方发出一封邮件的时间，保存笔记。', ['mail.read', 'file.note']],
+    ['读取邮件，发送邮件的时间写入笔记。', ['mail.read', 'file.note']],
+    ['每天读取邮件，然后发送一封邮件给我。', ['mail.read', 'mail.send']],
+    ['每天早上九点给客户发送邮件。', ['mail.send']],
+    ['请发送邮件。', ['mail.send']],
+    ['读取邮件并发送邮件。', ['mail.read', 'mail.send']],
     ['读取邮件并保存笔记，严禁发送邮件。', ['mail.read', 'file.note']],
     ['Read email. Do not draft an email, send an email, or write a file.', ['mail.read']],
     ['Read email, then send an email.', ['mail.read', 'mail.send']],
