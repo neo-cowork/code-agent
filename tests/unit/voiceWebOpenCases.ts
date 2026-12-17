@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi, type Mock } from 'vitest';
-import type { VoiceEvent } from '../../src/shared/contract/voice';
+import type { VoiceEvent, VoiceTransport } from '../../src/shared/contract/voice';
 import type { JevAnswers, JevQuestionSpec } from '../../src/shared/constants/jevQuestions';
 import type { PermissionAskResult } from '../../src/shared/contract';
 
@@ -19,7 +19,7 @@ export function registerVoiceWebOpenCases(
   h: Harness,
   start: () => Promise<{
     onEvent: (event: VoiceEvent) => void;
-    onToolCall: (call: { callId: string; responseId?: string; name: string; arguments: string; origin?: 'function_call' | 'host_routed' }) => Promise<string>;
+    onToolCall: Parameters<VoiceTransport['connect']>[0]['onToolCall'];
   }>,
 ) {
   // Managed navigation normally needs no card. Force the stricter classifier outcome
@@ -51,6 +51,7 @@ export function registerVoiceWebOpenCases(
       delegate: async (prompt: string) => {
         const responseId = `resp-${candidateId}`;
         onEvent({ type: 'response.created', responseId });
+        if (!onToolCall) throw new Error('onToolCall unavailable');
         return onToolCall({
           callId: `call-${candidateId}`,
           responseId,
