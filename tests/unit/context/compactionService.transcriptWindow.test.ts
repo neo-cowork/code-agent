@@ -1,3 +1,4 @@
+import { assertHandoffBudget } from '../../../scripts/acceptance/handoffBudget';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { COMPACTION_SUMMARY } from '../../../src/shared/constants';
@@ -77,6 +78,27 @@ describe('compactionService transcript window sizing', () => {
     });
   });
 
+  it('keeps normal auto compaction at the winning flat budget', async () => {
+    mocks.getCompactModelInfo.mockReturnValue({ provider: 'zhipu', model: 'glm-5.3-flash' });
+    const result = await compactMessagesWithSummary({
+      sessionId: 'normal-auto',
+      messages: buildMessages(100, 120),
+      source: 'auto_threshold',
+      preserveRecentCount: 2,
+      skipAudit: true,
+    });
+    expect(result.plan.transcriptMaxTokens).toBe(12_000);
+    expect(mocks.summarizeWithMetadata).toHaveBeenCalledWith(expect.any(String), COMPACTION_SUMMARY.MAX_TOKENS);
+  });
+
+  it('rejects stale evaluation caps against the selected summary model', () => {
+    const model = 'zhipu/glm-5.3-flash';
+    expect(() => assertHandoffBudget(model, true, [32_000])).toThrow('expected 120000, got [32000]');
+    expect(() => assertHandoffBudget(model, true, [120_000])).not.toThrow();
+    expect(() => assertHandoffBudget(model, false, [12_000])).not.toThrow();
+    expect(() => assertHandoffBudget('zhipu/glm-4-flash', true, [32_000])).not.toThrow();
+  });
+
   it.each([
     ['zhipu', 'glm-5.3-flash', 120_000],
     ['zhipu', 'glm-4-flash', 32_000],
@@ -91,6 +113,7 @@ describe('compactionService transcript window sizing', () => {
       const plan = createCompactionPlan({
         sessionId: `window-${model}`,
         source: 'auto_threshold',
+        useSummaryWindow: true,
         preserveRecentCount: 1,
         messages: buildMessages(10, 100),
       });
@@ -110,6 +133,7 @@ describe('compactionService transcript window sizing', () => {
     const plan = createCompactionPlan({
       sessionId: 'window-null-model',
       source: 'auto_threshold',
+      useSummaryWindow: true,
       preserveRecentCount: 1,
       messages: buildMessages(10, 100),
     });
@@ -127,6 +151,7 @@ describe('compactionService transcript window sizing', () => {
       const plan = createCompactionPlan({
         sessionId: 'window-headroom',
         source: 'auto_threshold',
+        useSummaryWindow: true,
         preserveRecentCount: 1,
         systemPrompt: 'System context rule '.repeat(400),
         messages: buildMessages(20, 100),
@@ -165,6 +190,7 @@ describe('compactionService transcript window sizing', () => {
       const plan = createCompactionPlan({
         sessionId: 'window-repair-retry',
         source: 'auto_threshold',
+        useSummaryWindow: true,
         preserveRecentCount: 1,
         messages: buildMessages(10, 100),
       });
@@ -221,6 +247,7 @@ describe('compactionService transcript window sizing', () => {
       const result = await compactMessagesWithSummary({
         sessionId: 'window-overflow-retry',
         source: 'auto_threshold',
+        useSummaryWindow: true,
         preserveRecentCount: 1,
         skipAudit: true,
         modelConfig: { provider: 'qwen', model: 'qwen-vl-max' },
@@ -246,6 +273,7 @@ describe('compactionService transcript window sizing', () => {
       const plan = createCompactionPlan({
         sessionId: 'window-fallback-rebuild',
         source: 'auto_threshold',
+        useSummaryWindow: true,
         preserveRecentCount: 1,
         messages: buildMessages(160, 120),
       });

@@ -59,6 +59,7 @@ export interface CompactionPlanOptions {
   hookManager?: CompactionHookManagerLike;
   usagePercent?: number | null;
   skipAudit?: boolean;
+  /** Explicit paired-evaluation candidate. Normal compaction uses the flat budget. */
   useSummaryWindow?: boolean;
   now?: number;
   archivedToolResults?: ToolResultArchiveRef[];
@@ -527,7 +528,7 @@ export function createCompactionPlan(options: CompactionPlanOptions): Compaction
     dataFingerprintText: dataFingerprintStore.toSummary(),
     archivedToolResults: options.archivedToolResults,
   });
-  const useSummaryWindow = options.useSummaryWindow !== false;
+  const useSummaryWindow = options.useSummaryWindow === true;
   const basePlan: CompactionPlan = {
     sessionId: options.sessionId,
     source: options.source,
@@ -544,9 +545,8 @@ export function createCompactionPlan(options: CompactionPlanOptions): Compaction
     focusText: normalizeFocusText(options.focusText),
     useSummaryWindow,
   };
-  const promptOverheadTokens = computeSummaryPromptOverheadTokens(basePlan);
   const transcriptMaxTokens = useSummaryWindow
-    ? resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), promptOverheadTokens)
+    ? resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), computeSummaryPromptOverheadTokens(basePlan))
     : TRANSCRIPT_MAX_TOKENS;
   // 摘要模型读的是这份转录：由运行记录还原的消息在此补回「可能已脱敏」声明（plan 里的消息本体不改）。
   const contentToSummarize = buildTranscript(
@@ -610,7 +610,7 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
   callCostTokens: number;
 }> {
   let activePlan = plan;
-  const useSummaryWindow = plan.useSummaryWindow !== false;
+  const useSummaryWindow = plan.useSummaryWindow === true;
   // A pre-compact hook, fallback or repair draft re-budgets against the active model's window.
   function rebudgetTranscript(budget: number, force = false): boolean {
     if (!force && budget >= (activePlan.transcriptMaxTokens ?? TRANSCRIPT_MAX_TOKENS)) return false;

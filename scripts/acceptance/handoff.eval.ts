@@ -4,6 +4,7 @@
 // ToolSearchService, and EpisodicRecall over isolated per-session SQLite copies.
 // No live account DB writes, no transcript/session-ID output, no silent model swap.
 import '../../src/host/tools/protocolRegistry';
+import { assertHandoffBudget } from './handoffBudget';
 import { test, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -482,6 +483,10 @@ test('four paired handoff arms on verified read-only corpus', async () => {
     arm: (typeof ARM_DEFINITIONS)[number],
     runs: ArmRunRecord[],
   ) {
+    const summaryModel = `${summaryEndpoint.provider}/${summaryEndpoint.model}`;
+    for (const run of runs) {
+      assertHandoffBudget(summaryModel, arm.useSummaryWindow, run.transcriptCapTokens);
+    }
     const stats = (key: 'accuracy' | 'searchRate' | 'perCompact' | 'perQuestion') => {
       const values = runs.map((r) => r[key]);
       return {
@@ -495,7 +500,7 @@ test('four paired handoff arms on verified read-only corpus', async () => {
       name: arm.name,
       reminder: arm.reminder,
       useSummaryWindow: arm.useSummaryWindow,
-      summaryModel: `${summaryEndpoint.provider}/${summaryEndpoint.model}`,
+      summaryModel,
       answeringModel: `${mainEndpoint.provider}/${mainEndpoint.model}`,
       transcriptCapTokens: [...new Set(runs.flatMap((r) => r.transcriptCapTokens))].sort((a, b) => a - b),
       runs,
@@ -569,9 +574,10 @@ test('four paired handoff arms on verified read-only corpus', async () => {
           `Compaction rejected for session #${session.index} on ${label}: ${result.reason}`,
         );
       }
-      if (result.plan.transcriptMaxTokens !== undefined) {
-        capSet.add(result.plan.transcriptMaxTokens);
-      }
+      const cap = result.plan.transcriptMaxTokens;
+      if (cap === undefined) throw new Error('Missing evaluation transcript budget');
+      assertHandoffBudget(`${summaryEndpoint.provider}/${summaryEndpoint.model}`, useSummaryWindow, [cap]);
+      capSet.add(cap);
       doneCount += 1;
       if (doneCount % 5 === 0 || doneCount === activeSessions.length) {
         console.log(
