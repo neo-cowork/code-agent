@@ -8,7 +8,7 @@ import type { ModelConfig } from '../../../src/shared/contract/model';
 
 const state = vi.hoisted(() => ({
   keys: {} as Record<string, string>,
-  providers: {} as Record<string, { baseUrl?: string }>,
+  providers: {} as Record<string, { baseUrl?: string; enabled?: boolean; models?: Record<string, { supportsVision?: boolean; enabled?: boolean }> }>,
   routing: {} as Record<string, { provider: string; model: string }>,
   visionProfile: undefined as { provider: string; model: string } | undefined,
 }));
@@ -35,7 +35,7 @@ import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { runWithQuotaWaitSuspendEligibility } from '../../../src/host/model/providers/quotaWaitSuspend';
 import { runVisionPreflightCandidates } from '../../../src/host/agent/runtime/contextAssembly/visionPreflight';
-import { DEFAULT_MODELS, VISION_DEFAULT_MODELS } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS } from '../../../src/shared/constants';
 
 const QUOTA_BODY = JSON.stringify({
   error: { code: '1308', message: '已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。' },
@@ -152,6 +152,24 @@ describe('看图候选顺序', () => {
   it('主模型那家没有看图型号时，套餐和免费的排在按量付费前面', () => {
     state.keys = { claude: 'k', openai: 'k', xiaomi: 'k' };
     expect(candidates({ ...MAIN, provider: 'perplexity', model: 'sonar' } as ModelConfig).map((c) => c.provider)[0]).toBe('xiaomi');
+  });
+
+  it('智谱套餐接成自定义连接时，同样先用智谱最新的看图型号，其次才是别家', () => {
+    state.providers['custom-glm-coding'] = { baseUrl: MODEL_API_ENDPOINTS.zhipuOfficial.replace('/api/', '/api/coding/'), models: { 'glm-5.3': { supportsVision: false } } };
+    state.keys = { 'custom-glm-coding': 'k', xiaomi: 'k' };
+    const custom = { ...MAIN, provider: 'custom-glm-coding' } as unknown as ModelConfig;
+    expect(candidates(custom).slice(0, 2).map((c) => `${c.provider}/${c.model}`))
+      .toEqual([`custom-glm-coding/${VISION_DEFAULT_MODELS.zhipu}`, `xiaomi/${DEFAULT_MODELS.vision}`]);
+    // 主模型是别家时，这份套餐也能当备用
+    expect(candidates({ ...MAIN, provider: 'deepseek', model: 'deepseek-v4-pro' } as ModelConfig)
+      .some((c) => c.provider === 'custom-glm-coding' && c.model === VISION_DEFAULT_MODELS.zhipu)).toBe(true);
+  });
+
+  it('自定义连接里标了能看图的型号也会轮到；关掉的连接和中转站不猜型号', () => {
+    state.providers['custom-relay'] = { baseUrl: 'https://relay.example.com/v1', models: { 'eye-1': { supportsVision: true }, 'text-1': { supportsVision: false } } };
+    state.providers['custom-off'] = { enabled: false, baseUrl: MODEL_API_ENDPOINTS.zhipuOfficial, models: { 'eye-2': { supportsVision: true } } };
+    state.keys = { 'custom-relay': 'k', 'custom-off': 'k' };
+    expect(candidates().map((c) => `${c.provider}/${c.model}`).filter((id) => id.startsWith('custom-'))).toEqual(['custom-relay/eye-1']);
   });
 
   it('用户在设置里选过的视觉模型排第一，出厂默认不算选过', () => {
