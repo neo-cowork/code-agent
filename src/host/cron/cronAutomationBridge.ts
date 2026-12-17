@@ -32,7 +32,7 @@ import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
 import { formatCronExpressionLabel, humanizeEverySchedule } from '../../shared/cronHumanize';
 import { formatCronTimeZoneSuffix } from '../../shared/cronTimeZone';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
-import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
+import { isCronJobLoginWallPaused, isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
@@ -369,7 +369,7 @@ export async function recordCronAutomationExecution(
       .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
-      : cancelled
+      : cancelled || isCronJobLoginWallPaused(withRuntimeState)
         ? 'paused'
         : reviewable
           ? 'pending_review'
