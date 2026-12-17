@@ -91,7 +91,7 @@ import { getDatabase } from '../services/core/databaseService';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import { broadcastAgentNotice } from './orchestrator/agentNotice';
 import { updateContextHealthSnapshot } from './orchestrator/contextHealthSnapshot';
-import { enqueueWorkspaceServices, initializeLSP, updateSkillWatcher } from './orchestrator/workspaceServices';
+import { initializeLSP, updateSkillWatcher } from './orchestrator/workspaceServices';
 import { resolveAgentRouting } from './orchestrator/agentRoutingResolver';
 
 export type { AgentOrchestratorConfig } from './orchestrator/types';
@@ -559,8 +559,8 @@ export class AgentOrchestrator {
     logger.info('Working directory changed to:', path);
     if (options.syncWorkspaceServices !== false) {
       // 仍然不阻塞调用方；链串到实例上，排空出口（drainWorkspaceServices）可等。
-      // LSP 的作废令牌在 enqueue 这一刻登记，覆盖「排队但还没进 acquisition」窗口。
-      this.workspaceServicesChain = enqueueWorkspaceServices(this.workspaceServicesChain, path, this.sessionId);
+      // initializeLSP 在同步段登记作废令牌后再等前序链，覆盖「排队但未进 acquisition」窗口。
+      this.workspaceServicesChain = Promise.all([initializeLSP(path, undefined, this.sessionId, this.workspaceServicesChain), this.workspaceServicesChain.then(() => updateSkillWatcher(path))]);
     }
   }
 

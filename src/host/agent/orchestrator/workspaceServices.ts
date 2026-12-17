@@ -24,12 +24,21 @@ export function initializeLSP(
   workspaceRoot: string,
   workspaceFolders: string[] = [workspaceRoot],
   sessionId?: string | null,
-  sessionWork?: LSPOwnerWork | null,
+  waitForBeforeStart?: Promise<unknown> | null,
 ): Promise<void> {
   const ownerId = sessionId ? lspOwnerIdForSession(sessionId) : null;
-  const work = sessionWork ?? beginLSPOwnerWork(ownerId);
+  // 在调用当下（等待前序 workspaceServicesChain 排空前）同步登记 work 令牌：
+  // 归档/删除若落在前序初始化尚未完成的排队窗口内，也能直接作废本次激活。
+  const work: LSPOwnerWork | null = beginLSPOwnerWork(ownerId);
   return (async () => {
     try {
+      if (waitForBeforeStart) {
+        try {
+          await waitForBeforeStart;
+        } catch {
+          // 前序任务异常已在各自内部消化，不阻断后续队列推进或作废收敛。
+        }
+      }
       if (work?.cancelled) {
         logInvalidatedLspWork(workspaceRoot, sessionId);
         return;
@@ -66,24 +75,6 @@ export function initializeLSP(
       finishLSPOwnerWork(work);
     }
   })();
-}
-
-/**
- * 串到 setWorkingDirectory 的 workspace-services 链上。LSP work token 必须在
- * enqueue 这一刻创建，而不是等链排空到 initializeLSP 才创建——归档/删除可以
- * 落在排队窗口内，晚创建就等于没有可作废对象。
- */
-export function enqueueWorkspaceServices(
-  chain: Promise<unknown>,
-  workingDirectory: string,
-  sessionId: string | null,
-): Promise<unknown> {
-  const ownerId = sessionId ? lspOwnerIdForSession(sessionId) : null;
-  const sessionWork = beginLSPOwnerWork(ownerId);
-  return chain.then(() => Promise.all([
-    initializeLSP(workingDirectory, undefined, sessionId, sessionWork),
-    updateSkillWatcher(workingDirectory),
-  ]));
 }
 
 export function updateSkillWatcher(workingDirectory: string): Promise<void> {
