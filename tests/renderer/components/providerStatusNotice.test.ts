@@ -88,10 +88,10 @@ describe('ProviderStatusNotice', () => {
   // （没有目标模型可切）。zh/en 都要覆盖，防止只改了一边。
   it('formats the zero-vision-key toast distinctly from a generic fallback in zh and en', () => {
     expect(formatVisionUnavailableToast('vision_no_key', zh)).toBe(
-      '这张图片没能被识别：还没有配置支持读图的模型。去设置里加一个识图模型（免费的智谱 GLM-4.6V Flash 也可以）。',
+      '这张图片没能被识别：还没有配置支持读图的模型。去设置里给一个能看图的模型填上密钥。',
     );
     expect(formatVisionUnavailableToast('vision_no_key', en)).toBe(
-      "This image couldn't be read: no image-recognition model is set up yet. Add one in settings (the free Zhipu GLM-4.6V Flash works too).",
+      "This image couldn't be read: no image-recognition model is set up yet. Add a key for a model that can read images in settings.",
     );
   });
 

@@ -42,6 +42,7 @@ vi.mock('../../../../../src/host/services', () => ({
   getConfigService: () => getConfigServiceMock(),
 }));
 
+import { ModelRouter } from '../../../../../src/host/model/modelRouter';
 import { imageAnalyzeModule, executeImageAnalyze } from '../../../../../src/host/tools/modules/network/imageAnalyze';
 
 function makeLogger(): Logger {
@@ -193,6 +194,30 @@ describe('image_analyze — execute', () => {
     if (result.ok) {
       expect(result.output).toContain('gemini result');
     }
+  });
+
+  it('额度用完换下一个型号时告诉用户换了谁；全不行时说清原因，而不是「没有可用的视觉模型」', async () => {
+    const quota = new Error('{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。"}}');
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: () => undefined });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'zhipu', model: 'glm-5.4' }, { provider: 'zhipu', model: 'glm-4.6v' }, { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+    ] as never);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockRejectedValueOnce(quota).mockResolvedValueOnce({ type: 'text', content: '合计 73.73' } as never);
+    try {
+      const emit = vi.fn();
+      const result = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx({ emit } as never), allowAll);
+      expect(result.ok && result.output).toContain('73.73');
+      expect(emit.mock.calls.map(([event]) => (event as { message: string }).message).join()).toMatch(/GLM-5\.4 .*MiMo/);
+
+      expect(inference).toHaveBeenCalledTimes(2); // 同一家的套餐额度用完，glm-4.6v 不再白试
+
+      inference.mockRejectedValue(quota);
+      const failed = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(failed.ok).toBe(false);
+      expect(JSON.stringify(failed)).toContain('GLM-5.4');
+      expect(JSON.stringify(failed)).not.toContain('没有可用的视觉模型');
+    } finally { vi.restoreAllMocks(); }
   });
 
   it('rejects when canUseTool denies', async () => {

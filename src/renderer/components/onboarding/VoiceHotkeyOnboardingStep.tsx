@@ -100,7 +100,7 @@ export const VoiceHotkeyOnboardingStep: React.FC<VoiceHotkeyOnboardingStepProps>
       }
       if (!evaluation.ok && evaluation.kind === 'system') {
         const reserved = t.settings.keybindings.systemReservedReasons[platform] as Record<string, string>;
-        const reason = reserved[evaluation.normalizedShortcut] ?? evaluation.reason;
+        const reason = reserved[evaluation.normalizedShortcut] ?? evaluation.normalizedShortcut;
         setMessage(interpolate(text.voiceHotkeySystemConflict, { reason }));
         setMessageTone('error');
         setRecording(false);

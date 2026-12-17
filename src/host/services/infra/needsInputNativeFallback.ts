@@ -1,5 +1,6 @@
 import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../shared/constants/timeouts';
 import { getNeedsInputNativeFallbackText } from '../../../shared/i18n/needsInputNativeFallback';
+import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { permissionNotice, resolveToolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { sanitizeNotificationText } from './notificationPolicy';
 
@@ -9,6 +10,7 @@ type Pending = {
   keyed: Map<string, string | undefined>;
   keylessCount: number;
   keylessTools: Set<string | undefined>;
+  context?: ApprovalNotificationContext;
   foldTimer?: ReturnType<typeof setTimeout>;
   quietTimer?: ReturnType<typeof setTimeout>;
 };
@@ -26,11 +28,11 @@ export class NeedsInputNativeFallback {
     failed: () => void;
   }) {}
 
-  enqueue(data: { id: string; sessionId: string; dedupeKey?: string; tool?: string }): void {
+  enqueue(data: { id: string; sessionId: string; dedupeKey?: string; tool?: string; context?: ApprovalNotificationContext }): void {
     let pending = this.sessions.get(data.sessionId);
     const folded = !!pending;
     if (!pending) {
-      pending = { id: data.id, keyed: new Map(), keylessCount: 0, keylessTools: new Set() };
+      pending = { id: data.id, keyed: new Map(), keylessCount: 0, keylessTools: new Set(), context: data.context };
       this.sessions.set(data.sessionId, pending);
       const batch = pending;
       batch.foldTimer = setTimeout(() => { void this.flush(data.sessionId, batch); }, NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
@@ -87,7 +89,7 @@ export class NeedsInputNativeFallback {
         sessionId,
         title: sanitizeNotificationText(title, 120, { omitIds: true }).trim() || text.untitledSession,
         body: count === 1
-          ? permissionNotice(tools.values().next().value, locale).body
+          ? permissionNotice(tools.values().next().value, locale, pending.context === 'role_wake' ? 'role_wake' : 'approval').body
           : text.multiple(count, [...actions]),
       });
     } catch { this.deps.failed(); }

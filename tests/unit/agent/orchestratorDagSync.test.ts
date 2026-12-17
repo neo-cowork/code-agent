@@ -41,18 +41,18 @@ describe('initRunDag', () => {
   afterEach(() => vi.clearAllMocks());
 
   it('dagId 用 sessionId；建单 main 节点并发初始化事件', () => {
-    initRunDag({ sessionId: 'sess-1', content: '帮我实现登录', onEvent: vi.fn() });
+    initRunDag({ runId: 'r1', sessionId: 'sess-1', content: '帮我实现登录', onEvent: vi.fn() });
 
-    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-sess-1', '帮我实现登录');
+    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-sess-1:r1', '帮我实现登录');
     expect(addAgentTask).toHaveBeenCalledTimes(1);
     expect(sendDAGInitEvent).toHaveBeenCalledTimes(1);
   });
 
   it('长 content：DAG 标题截 50 + 省略号，节点描述截 100', () => {
     const long = 'x'.repeat(120);
-    initRunDag({ sessionId: 's', content: long, onEvent: vi.fn() });
+    initRunDag({ runId: 'r1', sessionId: 's', content: long, onEvent: vi.fn() });
 
-    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-s', 'x'.repeat(50) + '...');
+    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-s:r1', 'x'.repeat(50) + '...');
     const meta = addAgentTask.mock.calls[0][2] as { description: string };
     expect(meta.description).toBe('x'.repeat(100));
   });
@@ -63,11 +63,11 @@ describe('initRunDag', () => {
     const onEvent = vi.fn();
     const broadcastDAGEvent = vi.fn();
 
-    const { dagAwareOnEvent } = initRunDag({ sessionId: 's', content: 'c', onEvent, broadcastDAGEvent });
+    const { dagAwareOnEvent } = initRunDag({ runId: 'r1', sessionId: 's', content: 'c', onEvent, broadcastDAGEvent });
     dagAwareOnEvent(evt);
 
     expect(onEvent).toHaveBeenCalledWith(evt);
-    expect(buildDAGStatusEvent).toHaveBeenCalledWith('conv-s', { some: 'status' });
+    expect(buildDAGStatusEvent).toHaveBeenCalledWith('conv-s:r1', { some: 'status' });
     expect(broadcastDAGEvent).toHaveBeenCalledWith({ viz: 'event' });
   });
 
@@ -76,7 +76,7 @@ describe('initRunDag', () => {
     const onEvent = vi.fn();
     const broadcastDAGEvent = vi.fn();
 
-    const { dagAwareOnEvent } = initRunDag({ sessionId: 's', content: 'c', onEvent, broadcastDAGEvent });
+    const { dagAwareOnEvent } = initRunDag({ runId: 'r1', sessionId: 's', content: 'c', onEvent, broadcastDAGEvent });
     dagAwareOnEvent(evt);
 
     expect(onEvent).toHaveBeenCalledWith(evt);
