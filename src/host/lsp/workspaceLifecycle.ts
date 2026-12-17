@@ -13,7 +13,6 @@ import { defaultLSPConfigs, LSPServerManager } from './manager';
 import type { LSPServer } from './server';
 import { beginLspInitialization } from '../services/infra/loopBreadcrumbs';
 import { LSP_PROCESS } from '../../shared/constants/timeouts';
-import { invalidateLSPOwnerWork } from './lspOwnerWork';
 
 export type LSPReleaseReason =
   | 'session-close'
@@ -358,10 +357,11 @@ function releaseOwnerFromEntry(entry: WorkspaceEntry, ownerId: string, reason: L
 
 /** Release every workspace reference held by an owner. Shared owners keep the server alive. */
 export async function releaseLSPWorkspaceOwner(ownerId: string, reason: LSPReleaseReason): Promise<void> {
-  // 排队/动态 import 工作和等待 close 的挂起获取都还没挂上任何条目，下面的
-  // 条目遍历看不见；两段都要先作废，否则关停落地后替代进程照样起来
-  // （验收②重开窗口缺口）。之后的真实重新点火会走新 token/acquisition，不受这次作废影响。
-  invalidateLSPOwnerWork(ownerId);
+  // 等待 close 的挂起获取还没挂上任何条目，下面的条目遍历看不见；先作废，
+  // 否则关停落地后替代进程照样起来（验收②重开窗口缺口）。排队/动态 import
+  // 工作由会话终局钩子在「请求释放的当下」作废——这里不能代办：release 是
+  // fire-and-forget 异步落地，晚些执行时会把解除归档后 genuine reactivation 的
+  // 新 token 也误伤。之后的真实重新点火走新 acquisition，不受这次作废影响。
   for (const pending of pendingAcquisitions) {
     if (pending.ownerId === ownerId) pending.cancelled = true;
   }
