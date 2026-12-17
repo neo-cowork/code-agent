@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../services/ipcService';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
+import { Button } from '../../primitives/Button';
 import { ConfirmDialog } from '../../composites/ConfirmDialog';
+import { hasCalendarAutoRecoveryFallback } from '@shared/contract/durableRun';
 import type { DurableResumeState } from '@shared/contract/session';
 import { isModelEnvBlockerClass } from '@shared/contract/envAssist';
 import { useEnvParkedCardOpen, useEnvTargetLabel } from '../../../hooks/useEnvParkedTarget';
@@ -43,10 +45,16 @@ export function shouldShowParkedNotice(
   return isParkedForUser(resume, turnActive) && !resume?.quotaWait && !composerStatusBarActive;
 }
 
-/** 停住行让位：输入框上方已有录制条/循环条，或这一轮还挂着没收起的授权卡（卡已把话说全）。 */
-export function useParkedNoticeYields(resume: Pick<DurableResumeState, 'interruptCause' | 'runId'> | undefined): boolean {
+/** 停住行让位：输入框上方已有录制条/循环条，或这一轮还挂着没收起的授权卡（卡已把话说全）。
+ *  日历已允许但重启后自动续查失败/超时时，即使历史里还留着旧授权卡也要露出兜底状态行。 */
+export function useParkedNoticeYields(
+  resume: Pick<DurableResumeState, 'interruptCause' | 'runId' | 'envBlocked'> | undefined,
+): boolean {
   const statusBarActive = useComposerNoticeStore(selectComposerStatusBarActive);
   const envCardOpen = useEnvParkedCardOpen(resume);
+  if (resume?.interruptCause === 'env_blocked' && hasCalendarAutoRecoveryFallback(resume.envBlocked)) {
+    return statusBarActive;
+  }
   return statusBarActive || envCardOpen;
 }
 
@@ -79,16 +87,24 @@ export function useDurableContinueVisible(
   return shouldShowDurableContinue(resume, turnActive, envCardOpen);
 }
 
-export function useDurableResumeContinuation(sessionId?: string | null): () => Promise<void> {
+export function useDurableResumeContinuation(
+  sessionId?: string | null,
+  expectedRunId?: string | null,
+): () => Promise<void> {
+  const inFlightRef = useRef(false);
   return useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      await ipcService.invokeDomain(IPC_DOMAINS.AGENT, 'continue', { sessionId });
+      const payload = expectedRunId ? { sessionId, expectedRunId } : { sessionId };
+      await ipcService.invokeDomain(IPC_DOMAINS.AGENT, 'continue', payload);
       void useSessionStore.getState().loadSessions({ silent: true });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      inFlightRef.current = false;
     }
-  }, [sessionId]);
+  }, [sessionId, expectedRunId]);
 }
 
 /**
@@ -98,12 +114,12 @@ export function useDurableResumeContinuation(sessionId?: string | null): () => P
 export function useGuardedDurableContinue(
   interruptCause: string | undefined,
   onContinue: () => Promise<void>,
-): { onContinue: () => void; confirmDialog: React.ReactNode } {
+): { onContinue: () => void | Promise<void>; confirmDialog: React.ReactNode } {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const guarded = interruptCause === 'guard_halt';
   return {
-    onContinue: () => (guarded ? setConfirming(true) : void onContinue()),
+    onContinue: () => (guarded ? setConfirming(true) : onContinue()),
     confirmDialog: guarded ? (
       <ConfirmDialog
         isOpen={confirming}
@@ -130,13 +146,40 @@ export const DurableResumeNotice: React.FC<{ text: string }> = ({ text }) => (
 
 type EnvBlock = NonNullable<DurableResumeState['envBlocked']>;
 
-/** 停住的任务输入框上方那一句原因：谁/为什么停；环境授权停车说在等什么。 */
-export const DurableParkedNotice: React.FC<{ interruptCause?: string; envBlocked?: EnvBlock }> = ({ interruptCause, envBlocked }) => {
+/** 停住的任务输入框上方那一句原因：谁/为什么停；环境授权停车说在等什么。
+ *  日历已允许但重启后自动续查失败/超时时，在这里给出唯一可点的重试入口。 */
+export const DurableParkedNotice: React.FC<{
+  interruptCause?: string;
+  envBlocked?: EnvBlock;
+  canContinue?: boolean;
+  onRetry?: () => void | Promise<void>;
+}> = ({ interruptCause, envBlocked, canContinue = true, onRetry }) => {
   const { t } = useI18n();
   const target = useEnvTargetLabel(envBlocked);
   const s = t.durableStopped;
+  const calendarFallback = interruptCause === 'env_blocked' && hasCalendarAutoRecoveryFallback(envBlocked);
+  const fallbackStamp = calendarFallback && 'autoRecoveryFallback' in (envBlocked ?? {})
+    ? (envBlocked as { autoRecoveryFallback?: { at?: number } }).autoRecoveryFallback?.at
+    : undefined;
+  const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
+  useEffect(() => {
+    retryingRef.current = false;
+    setRetrying(false);
+  }, [fallbackStamp, calendarFallback]);
+  const handleRetry = useCallback(() => {
+    if (!onRetry || retryingRef.current) return;
+    retryingRef.current = true;
+    setRetrying(true);
+    void Promise.resolve(onRetry()).finally(() => {
+      retryingRef.current = false;
+      setRetrying(false);
+    });
+  }, [onRetry]);
   const text = interruptCause === 'env_blocked'
-    ? (envBlocked && isModelEnvBlockerClass(envBlocked.class) && envBlocked.class !== 'offline'
+    ? (calendarFallback
+      ? s.calendarRestartFallback
+      : envBlocked && isModelEnvBlockerClass(envBlocked.class) && envBlocked.class !== 'offline'
       ? s.envWaitingModel
       : envBlocked?.class === 'login_expired'
       ? s.loginWaiting.replace('{target}', target ?? s.loginTargetFallback)
@@ -147,7 +190,20 @@ export const DurableParkedNotice: React.FC<{ interruptCause?: string; envBlocked
           : s.otherStop;
   return (
     <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 px-4 text-xs text-zinc-400" data-testid="durable-stopped-notice">
-      <span className="min-w-0 truncate" title={text}>{text}</span>
+      <span className={calendarFallback ? 'min-w-0' : 'min-w-0 truncate'} title={text}>{text}</span>
+      {calendarFallback && canContinue && onRetry && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="shrink-0"
+          disabled={retrying}
+          onClick={handleRetry}
+          data-testid="calendar-restart-retry-button"
+        >
+          {s.calendarRestartRetry}
+        </Button>
+      )}
     </div>
   );
 };

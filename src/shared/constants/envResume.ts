@@ -4,6 +4,12 @@ import { MCP_TIMEOUTS } from './timeouts';
 export const ENV_RESUME_POLL_INTERVAL_MS = 1_000;
 export const ENV_RESUME_TIMEOUT_MS = 120_000;
 /**
+ * Bound on a single post-restart Calendar automatic recovery attempt after grant is confirmed.
+ * Strictly below ENV_ASSIST_BRIDGE_TIMEOUT_MS (15s) so a stalled native calendar read transitions
+ * to the manual Retry fallback instead of hanging behind the generic bridge timeout.
+ */
+export const ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS = 10_000;
+/**
  * A runtime Neo installs itself (ADR-090 §3 row 7) has no hard window: a ~300 MB download legitimately takes minutes.
  * The wait only ends when the install reports failure, or when its progress has not moved for this long.
  */

@@ -102,6 +102,9 @@ export interface NativeRecoveryOperationInput {
   descriptor: NativeRecoveryDescriptor;
   operation: PendingOperation;
   onAutoResumeStart?: () => void;
+  /** Optional attempt fence for bounded automatic recovery: aborts/throws when superseded or timed out. */
+  attemptSignal?: AbortSignal;
+  assertAttemptActive?: () => void;
 }
 
 export function isNativeRecoveryDescriptor(value: unknown): value is NativeRecoveryDescriptor {

@@ -1,8 +1,23 @@
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
-import { continueEnvBlockedRun } from './envBlockedContinuation';
+import {
+  CalendarAutoRecoveryError,
+  CalendarNotAuthorizedRecoveryError,
+  continueEnvBlockedRun,
+  type ContinuationAttemptFence,
+} from './envBlockedContinuation';
+import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import type { NativeRecoveryHostPorts } from '../runtime/nativeRecoveryHost';
 import type { Message } from '../../shared/contract';
-import { getRunInterruptCause } from '../../shared/contract/durableRun';
+import {
+  getRunInterruptCause,
+  hasCalendarAutoRecoveryFallback,
+  isCalendarEnvBlock,
+  type RunEnvelope,
+} from '../../shared/contract/durableRun';
+import { ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS } from '../../shared/constants/envResume';
+import { IPC_CHANNELS } from '../../shared/ipc';
+import { broadcastToRenderer } from '../platform/windowBridge';
+import { mapDurableRunView, projectDurableRunToSessionPayload } from './durableRunReadService';
 import { getSessionManager } from '../services';
 import { getChannelCloudRunPort } from '../channels/channelCloudRunPort';
 import type { TaskManager } from '../task';
@@ -31,6 +46,35 @@ type DurableContinuationTaskManager = Pick<TaskManager,
 
 const continuingSessions = new Set<string>();
 const continuingRunIds = new Map<string, string>();
+const continuingAttempts = new Map<string, symbol>();
+
+function stripCalendarFallback(envBlocked: RunEnvelope['envBlocked']): RunEnvelope['envBlocked'] {
+  if (!isCalendarEnvBlock(envBlocked) || !envBlocked.autoRecoveryFallback) return envBlocked;
+  const { autoRecoveryFallback: _dropped, ...rest } = envBlocked;
+  return rest;
+}
+
+function broadcastReparkedEnvState(sessionId: string, envelope: RunEnvelope | undefined): void {
+  if (!envelope || envelope.terminal) return;
+  const projected = projectDurableRunToSessionPayload({
+    ...mapDurableRunView('session_replay', envelope),
+    continuable: true,
+  });
+  broadcastToRenderer(IPC_CHANNELS.SESSION_UPDATED, {
+    sessionId,
+    updates: {
+      status: projected.status,
+      updatedAt: envelope.updatedAt,
+      durableResume: projected.durableResume,
+    },
+  });
+  broadcastToRenderer(IPC_CHANNELS.SESSION_STATUS_UPDATE, {
+    sessionId,
+    status: 'idle',
+    activeAgentCount: 0,
+  });
+  broadcastToRenderer(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
+}
 
 /**
  * Continue a parked durable foreground run without creating a new user turn.
@@ -46,12 +90,15 @@ export async function continueParkedDurableRun(input: {
   expectedRunId?: string;
   envRecoveryPorts?: NativeRecoveryHostPorts;
   onResumeStarted?: () => void;
+  autoRecovery?: { calendarFallback?: boolean; timeoutMs?: number };
 }): Promise<{ runId: string; alreadyContinuing?: boolean }> {
   const { sessionId, runRegistry, taskManager } = input;
   if (continuingSessions.has(sessionId)) {
     return { runId: continuingRunIds.get(sessionId) ?? '', alreadyContinuing: true };
   }
+  const attemptToken = Symbol('durable-continuation');
   continuingSessions.add(sessionId);
+  continuingAttempts.set(sessionId, attemptToken);
   try {
     const recovered = runRegistry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) throw new Error(`No parked durable run is available for session ${sessionId}`);
@@ -83,17 +130,78 @@ export async function continueParkedDurableRun(input: {
       ? partial.content.match(/^([\s\S]+)\[cancelled\]\s*$/i)?.[1].trim()
       : undefined;
     const quotaDueAt = parkedCause === 'quota_wait' ? parked?.quotaWaitDueAt : undefined;
+    const calendarFallbackEligible = Boolean(
+      input.autoRecovery?.calendarFallback
+      && parkedCause === 'env_blocked'
+      && isCalendarEnvBlock(parked?.envBlocked)
+      && !(parked?.pendingOperations ?? []).some((operation) => operation.kind === 'tool_call' && operation.sideEffect),
+    );
+    const preserveCalendarFallback = Boolean(
+      parkedCause === 'env_blocked'
+      && hasCalendarAutoRecoveryFallback(parked?.envBlocked),
+    );
     clearEnvResumeWaiter(recovered.runId);
     clearQuotaWaitTimer(recovered.runId);
     if (parkedCause !== 'env_blocked') await runRegistry.resetDurableResumeBudget(recovered.runId);
+
+    const controller = new AbortController();
+    let timedOut = false;
+    let liveStarted = false;
+    let attemptTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearAttemptTimer = () => {
+      if (attemptTimer) clearTimeout(attemptTimer);
+      attemptTimer = undefined;
+    };
+    const fence: ContinuationAttemptFence = {
+      signal: controller.signal,
+      isActive: () => !timedOut && !controller.signal.aborted && continuingAttempts.get(sessionId) === attemptToken,
+      throwIfFenced: () => {
+        if (!fence.isActive()) {
+          throw new CalendarAutoRecoveryError(timedOut ? 'timeout' : 'failed', 'Calendar automatic recovery attempt was fenced');
+        }
+      },
+    };
+    const onResumeStarted = () => {
+      liveStarted = true;
+      clearAttemptTimer();
+      input.onResumeStarted?.();
+    };
+
     try {
       if (parkedCause === 'env_blocked') {
-        await continueEnvBlockedRun({
+        const continuationPromise = continueEnvBlockedRun({
           runId: recovered.runId, registry: runRegistry as RunRegistry, tasks: taskManager,
           getMessages: input.getMessages ?? ((id) => getSessionManager().getMessages(id)),
           ports: input.envRecoveryPorts,
-          onResumeStarted: input.onResumeStarted,
+          onResumeStarted,
+          attemptFence: fence,
         });
+        if (calendarFallbackEligible) {
+          const timeoutMs = input.autoRecovery?.timeoutMs ?? ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS;
+          const timeoutPromise = new Promise<never>((_resolve, reject) => {
+            attemptTimer = setTimeout(() => {
+              if (liveStarted || !fence.isActive()) return;
+              timedOut = true;
+              const timeoutError = new CalendarAutoRecoveryError(
+                'timeout',
+                `Calendar automatic recovery timed out after ${timeoutMs}ms`,
+              );
+              logger.warn('Calendar automatic recovery timed out', {
+                runId: recovered.runId,
+                sessionId,
+                timeoutMs,
+              });
+              controller.abort(timeoutError);
+              reject(timeoutError);
+            }, timeoutMs);
+            attemptTimer.unref?.();
+          });
+          // Avoid unhandled rejections if a fenced/timed-out continuation rejects after losing the race.
+          void continuationPromise.catch(() => undefined);
+          await Promise.race([continuationPromise, timeoutPromise]);
+        } else {
+          await continuationPromise;
+        }
       } else await taskManager.resumeExistingDurableRun(
         sessionId,
         recovered.runId,
@@ -103,28 +211,73 @@ export async function continueParkedDurableRun(input: {
         source.id,
       );
     } catch (error) {
-      // 回停失败只降级不吞主错误（下方照常 throw）；但降级本身要留痕，否则 run 停在
-      // running 却无人续跑时没有任何线索（降级路径留痕错题本）。
-      await runRegistry.parkDurable(
-        recovered.runId,
-        parkedCause === 'env_blocked'
-          ? { reason: 'env_blocked', envBlocked: parked?.envBlocked, armEnvWaiter: false }
-          : parkedCause === 'quota_wait'
-          ? { reason: 'quota_wait', ...(quotaDueAt !== undefined ? { dueAt: quotaDueAt } : {}) }
-          : { reason: 'user_stop' },
-      ).catch((parkError: unknown) => {
-        logger.warn('[DurableRunContinuation] park-back after failed resume failed', {
-          runId: recovered.runId,
-          sessionId,
-          reason: parkError instanceof Error ? parkError.message : String(parkError),
+      clearAttemptTimer();
+      const latestEnvelope = runRegistry.getDurableEnvelope?.(recovered.runId);
+      if (!latestEnvelope?.terminal) {
+        const fallbackAt = Math.max(Date.now(), (latestEnvelope?.updatedAt ?? parked?.updatedAt ?? 0) + 1);
+        let nextEnvBlocked = parked?.envBlocked;
+        if (parkedCause === 'env_blocked' && isCalendarEnvBlock(parked?.envBlocked)) {
+          if (error instanceof CalendarNotAuthorizedRecoveryError || error instanceof EnvBlockedError) {
+            nextEnvBlocked = stripCalendarFallback(parked.envBlocked);
+          } else if (!liveStarted && (calendarFallbackEligible || preserveCalendarFallback)) {
+            const fallbackReason: 'failed' | 'timeout' = error instanceof CalendarAutoRecoveryError
+              ? error.fallbackReason
+              : 'failed';
+            nextEnvBlocked = {
+              ...parked.envBlocked,
+              autoRecoveryFallback: { reason: fallbackReason, at: fallbackAt },
+            };
+          }
+        }
+        const calendarToolCallId = parkedCause === 'env_blocked' && !liveStarted && isCalendarEnvBlock(parked?.envBlocked)
+          ? parked.envBlocked.toolCallId
+          : undefined;
+        const resetPendingOperations = calendarToolCallId
+          ? (latestEnvelope?.pendingOperations ?? parked?.pendingOperations ?? []).map((operation) => (
+              operation.kind === 'tool_call'
+              && !operation.sideEffect
+              && (operation.operationId === `tool:${calendarToolCallId}` || operation.operationId === calendarToolCallId)
+                ? { ...operation, status: 'prepared' as const, resultRef: undefined, updatedAt: fallbackAt }
+                : operation
+            ))
+          : undefined;
+        // 回停失败只降级不吞主错误（下方照常 throw）；但降级本身要留痕，否则 run 停在
+        // running 却无人续跑时没有任何线索（降级路径留痕错题本）。
+        await runRegistry.parkDurable(
+          recovered.runId,
+          parkedCause === 'env_blocked'
+            ? {
+                reason: 'env_blocked',
+                envBlocked: nextEnvBlocked,
+                armEnvWaiter: false,
+                now: fallbackAt,
+                ...(resetPendingOperations ? { pendingOperations: resetPendingOperations } : {}),
+              }
+            : parkedCause === 'quota_wait'
+            ? { reason: 'quota_wait', ...(quotaDueAt !== undefined ? { dueAt: quotaDueAt } : {}) }
+            : { reason: 'user_stop' },
+        ).catch((parkError: unknown) => {
+          logger.warn('[DurableRunContinuation] park-back after failed resume failed', {
+            runId: recovered.runId,
+            sessionId,
+            reason: parkError instanceof Error ? parkError.message : String(parkError),
+          });
         });
-      });
+        if (parkedCause === 'env_blocked') {
+          broadcastReparkedEnvState(sessionId, runRegistry.getDurableEnvelope?.(recovered.runId));
+        }
+      }
       throw error;
+    } finally {
+      clearAttemptTimer();
     }
     return { runId: recovered.runId };
   } finally {
-    continuingSessions.delete(sessionId);
-    continuingRunIds.delete(sessionId);
+    if (continuingAttempts.get(sessionId) === attemptToken) {
+      continuingSessions.delete(sessionId);
+      continuingRunIds.delete(sessionId);
+      continuingAttempts.delete(sessionId);
+    }
   }
 }
 
