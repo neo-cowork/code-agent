@@ -31,11 +31,11 @@ function makeTool(name: string, extra?: Record<string, unknown>): ToolDefinition
   } as ToolDefinition;
 }
 
-function textResponse(content: string, usage?: { inputTokens: number; outputTokens: number }): ModelResponse {
+function textResponse(content: string, usage?: ModelResponse['usage']): ModelResponse {
   return { type: 'text', content, usage };
 }
 
-function toolResponse(toolName: string, usage?: { inputTokens: number; outputTokens: number }): ModelResponse {
+function toolResponse(toolName: string, usage?: ModelResponse['usage']): ModelResponse {
   return {
     type: 'tool_use',
     toolCalls: [{ id: `call-${toolName}`, name: toolName, arguments: { path: 'a.ts' } }],
