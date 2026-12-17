@@ -36,7 +36,7 @@ const settings = {
       code: { provider: 'deepseek', model: DEFAULT_MODELS.reasoning },
       vision: { provider: 'zhipu', model: DEFAULT_MODELS.vision },
       fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
-      gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+      gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
     },
     taskStrategy: strategy,
   },
