@@ -4,8 +4,7 @@ import type * as lark from '@larksuiteoapi/node-sdk';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { ChannelManager } from '../../../../src/host/channels/channelManager';
 import { ChannelAgentBridge } from '../../../../src/host/channels/channelAgentBridge';
-import { createFeishuChannelFactory, createLarkChannelFactory } from '../../../../src/host/channels/feishu/feishuChannel';
-import { createTelegramChannelFactory, TelegramChannel } from '../../../../src/host/channels/telegram/telegramChannel';
+import { TelegramChannel } from '../../../../src/host/channels/telegram/telegramChannel';
 import { reportTarget as telegramReportTarget } from '../../../../src/host/channels/telegram/reportTarget';
 import { getHostUiLocale } from '../../../../src/host/config/hostUiLocale';
 import {
@@ -244,9 +243,6 @@ describe('Feishu role report delivery & card callback through ChannelManager / C
     }
     vi.spyOn(manager, 'loadAccounts').mockResolvedValue(undefined);
     vi.spyOn(manager as unknown as { saveAccounts: () => void }, 'saveAccounts').mockImplementation(() => undefined);
-    manager.registerPlugin('feishu', createFeishuChannelFactory());
-    manager.registerPlugin('lark', createLarkChannelFactory());
-    manager.registerPlugin('telegram', createTelegramChannelFactory());
 
     const config: FeishuChannelConfig = {
       type: 'feishu',
@@ -262,7 +258,6 @@ describe('Feishu role report delivery & card callback through ChannelManager / C
 
     bridge = new ChannelAgentBridge({
       configService: {} as never,
-      agentOrchestrator: {} as never,
     });
     // Prevent real agent turn dispatch on inbound DM confirmation messages
     vi.spyOn(
