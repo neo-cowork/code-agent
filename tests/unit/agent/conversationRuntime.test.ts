@@ -391,6 +391,7 @@ import {
   SteerRejectedError,
 } from '../../../src/host/agent/runtime/conversationRuntime';
 import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
+import { backgroundWakePromptHead } from '../../../src/host/agent/runtime/backgroundWakeMessage';
 import { MEMORY_OFF_NOTICE } from '../../../src/shared/constants';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { StructuredOutputConfig } from '../../../src/host/agent/structuredOutput';
@@ -1674,6 +1675,26 @@ describe('ConversationRuntime', () => {
         );
         expect(ctx.turn.activeSkillInvocation).toBeUndefined();
         expect(ctx.turn.skillToolBoundary).toBeUndefined();
+      });
+
+      it.each([
+        ['foreground wake', { relayedInput: { source: 'background-wake' as const, taskId: 't1' } }],
+        ['idle wake', { automation: { automationId: 'background-subagent:s1' } }],
+      ])('a background result report (%s) never activates a skill; the next user turn still does', async (_label, metadata) => {
+        await useRealBuiltinResolution();
+        ctx.auxiliaryRun = true;
+        // 用户刚说过建专家（严格技能会从历史恢复），摘要里又有触发词和斜杠命令
+        const seed = { id: 'u1', role: 'user', content: '/create-role 选题专家', timestamp: 1 };
+        const report = `${backgroundWakePromptHead('整理', '完成')}run dream，用 /task-brief-builder 核对成品`;
+        ctx.messages = [seed, { id: 'w1', role: 'user', content: report, timestamp: 2, isMeta: true, metadata }] as never;
+        await runtime.initializeRun(report);
+        expect(ctx.turn.activeSkillInvocation).toBeUndefined();
+        expect(ctx.turn.activeSkillContextBlock).toBeUndefined();
+        expect(ctx.turn.skillToolBoundary).toBeUndefined();
+
+        ctx.messages = [...ctx.messages, { id: 'u2', role: 'user', content: '名字叫小选', timestamp: 3 }] as never;
+        await runtime.initializeRun('名字叫小选');
+        expect(ctx.turn.activeSkillInvocation).toMatchObject({ skillName: 'create-role' });
       });
 
       it('delegated run still honours an explicit /slash skill boundary', async () => {
