@@ -359,6 +359,53 @@ describe('compactModelSummarize', () => {
     );
   });
 
+  it('rebuilds the prompt for the main model via buildFallbackPrompt when compact model overflows context length', async () => {
+    setExplicitFallback({
+      provider: 'moonshot',
+      model: 'kimi-k2.5',
+      maxTokens: 2048,
+    });
+    compactModelMocks.apiKeys = {
+      moonshot: 'moonshot-key',
+      xiaomi: 'xiaomi-key',
+    };
+    compactModelMocks.inference
+      .mockRejectedValueOnce(Object.assign(new Error('maximum context length exceeded'), {
+        code: 'CONTEXT_LENGTH_EXCEEDED',
+        name: 'ContextLengthExceededError',
+      }))
+      .mockResolvedValueOnce({ type: 'text', content: '重建后的主模型摘要', finishReason: 'stop' });
+
+    const buildFallbackPrompt = vi.fn(() => '按主模型窗口重建的提示词');
+    const result = await compactModelSummarizeWithMetadata('初始超长提示词', 500, {
+      buildFallbackPrompt,
+    });
+
+    expect(result.summary).toBe('重建后的主模型摘要');
+    expect(buildFallbackPrompt).toHaveBeenCalledWith({
+      provider: 'xiaomi',
+      model: 'mimo-v2.5-pro',
+    });
+    expect(compactModelMocks.inference).toHaveBeenNthCalledWith(
+      1,
+      [{ role: 'user', content: '初始超长提示词' }],
+      [],
+      expect.objectContaining({ provider: 'moonshot', model: 'kimi-k2.5' }),
+      undefined,
+      undefined,
+      { cacheRetention: 'none', cacheScopeId: 'compact-summary' },
+    );
+    expect(compactModelMocks.inference).toHaveBeenNthCalledWith(
+      2,
+      [{ role: 'user', content: '按主模型窗口重建的提示词' }],
+      [],
+      expect.objectContaining({ provider: 'xiaomi', model: 'mimo-v2.5-pro' }),
+      undefined,
+      undefined,
+      { cacheRetention: 'none', cacheScopeId: 'compact-summary' },
+    );
+  });
+
   it('returns provider-reported usage and logs it without changing the inference request', async () => {
     setExplicitFallback({
       provider: 'moonshot',
