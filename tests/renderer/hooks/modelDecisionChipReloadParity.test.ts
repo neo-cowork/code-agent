@@ -131,6 +131,54 @@ describe('route chip live/reload parity (real-shape fixture)', () => {
     expect(reloadedChipCount(messages)).toBe(1);
   });
 
+  it('live decision to committed fallback projection keeps one chip and preserves the structured route', () => {
+    const turnId = 'fallback-turn-1';
+    const liveDecision: NonNullable<Message['modelDecision']> = {
+      turnId,
+      requestedProvider: 'custom-provider',
+      requestedModel: 'relay-text',
+      resolvedProvider: 'custom-provider',
+      resolvedModel: 'relay-text',
+      role: null,
+      reason: 'user-selected',
+      billingMode: 'plan',
+      fallbackFrom: null,
+      strategySummary: '用户指定模型，未做自动切换。',
+    };
+    const committedDecision: NonNullable<Message['modelDecision']> = {
+      ...liveDecision,
+      resolvedProvider: 'xiaomi',
+      resolvedModel: 'neohorse-1.5-flash-preview',
+      reason: 'fallback-availability',
+      fallbackFrom: 'custom-provider/relay-text',
+      fallbackRoute: {
+        from: { provider: 'custom-provider', model: 'relay-text' },
+        to: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      },
+      fallbackKind: 'availability',
+      speedPolicy: 'fallback-recovery',
+    };
+    const h = streamHarness(seed);
+
+    h.apply({ type: 'turn_start', data: { turnId } });
+    h.apply({ type: 'model_decision', data: liveDecision });
+    h.apply({
+      type: 'message',
+      data: {
+        id: 'committed-fallback-1',
+        turnId,
+        content: 'Follow up with the customer to confirm the correct invoice address.',
+        modelDecision: committedDecision,
+        metadata: { correlation: { turnId } },
+      },
+    });
+
+    expect(h.messages().filter((message) => message.role === 'assistant')).toHaveLength(1);
+    const chips = decisionNodes(h.messages());
+    expect(chips).toHaveLength(1);
+    expect(chips[0].modelDecision?.fallbackRoute).toEqual(committedDecision.fallbackRoute);
+  });
+
   it('a mid-turn health flip does not erase the final reply chip (empty carriers still advance the dedup ledger)', () => {
     // 工具循环里健康采样 healthy→degraded→healthy：degraded 决策落在空正文的中间轮
     // 载体上（重放侧中间轮正文不落库）。账本必须把这条决策记入 run 边界——否则回到

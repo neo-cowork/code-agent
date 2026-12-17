@@ -142,6 +142,8 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
     digest?: {
       artifactCount: number;
       summaryLine?: string;
+      /** Explicit item labels in a triage summary. Review and notification remain per run. */
+      triage?: { items: Array<{ urgency: CronUrgency; text: string }>; notes?: string };
       /** Complete result summary for click-to-expand, without the urgency header. */
       summaryText?: string;
       notDone?: true;

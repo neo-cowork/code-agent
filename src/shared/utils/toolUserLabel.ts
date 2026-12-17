@@ -6,7 +6,7 @@
 // 原始命令只放在审批卡的可展开详情里，通知只说动作。
 // ============================================================================
 
-import { APPROVAL_NOTIFICATION_TEXT } from '../i18n/approvalNotification';
+import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '../i18n/approvalNotification';
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
 import { findConnectorToolMetadata, isMcpToolName } from '../contract/workbenchTools';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
@@ -97,6 +97,8 @@ const TOOL_USER_LABELS: Record<string, string> = {
   screenshotpage: '截取网页内容',
   sendinput: '给助手发送指令',
   setroleproactivity: '调整专家主动工作设置',
+  viewsettings: '查看设置',
+  changesetting: '修改设置',
   sleepuntil: '定时恢复工作',
   spacecreate: '创建空间',
   spawnagent: '启动协作助手',
@@ -115,6 +117,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
 };
 
 const TOOL_USER_LABELS_EN: Record<string, string> = {
+  viewsettings: 'View settings', changesetting: 'Change a setting',
   bash: 'Run command', write: 'Write file', writefile: 'Write file', edit: 'Edit file', editfile: 'Edit file',
   append: 'Append to file', multiedit: 'Edit file', notebookedit: 'Edit notebook',
   listdirectory: 'View directory', ls: 'View directory',
@@ -225,7 +228,7 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
 export function permissionNotice(
   toolName: string | undefined,
   language: 'zh' | 'en',
-  context: 'approval' | 'parked' | 'first_wake' = 'approval',
+  context: ApprovalNotificationContext = 'approval',
   sessionTitle?: string,
 ): { title: string; body: string } {
   const copy = APPROVAL_NOTIFICATION_TEXT[language];

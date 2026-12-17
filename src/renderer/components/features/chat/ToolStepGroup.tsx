@@ -156,7 +156,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           stepStatus,
           tc.stepLabel,
           { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
-            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined, resultMetadata: tc.metadata },
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result, metadata: tc.metadata }) : undefined, resultMetadata: tc.metadata },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({
@@ -680,7 +680,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
                 {t.decisionCard.permission.deniedNextStep}
               </p>
             )}
-            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface-primary px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
+            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
               {details}
             </pre>
           </details>

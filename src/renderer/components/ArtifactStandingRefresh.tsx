@@ -8,18 +8,27 @@
 // 一个文件只挂一条常设指令。到点重写、留版本、失败回滚由 host 侧负责。
 // ============================================================================
 
+import type { ArtifactAction, DeliverablePublishInfo } from '@shared/contract/deliverable';
+import { CRON_PREVIEW_RECEIPT_POLL_MS } from '@shared/constants/cronSchedule';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
+import { cronFailureSentence } from './features/cron/cronFailureNotice';
+import { getLatestExecutionStatus } from './features/cron/types';
 import { formatDateTime } from '../utils/formatDateTime';
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertTriangle, CalendarClock } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { CreateCronJobDefinition } from '@shared/contract/cron';
 import {
   buildStandingRefreshJobInput,
   describeStandingRefreshSchedule,
+  STANDING_REFRESH_FAILURE,
+  standingRefreshNeedsCheck,
   type StandingRefreshCadence,
   type StandingRefreshJobView,
 } from '@shared/artifactStandingRefresh';
 import { useI18n } from '../hooks/useI18n';
+import type { Language, Translations } from '../i18n';
 import { cronClient } from '../services/cronClient';
 import { createLogger } from '../utils/logger';
 import { Button } from './primitives/Button';
@@ -37,6 +46,25 @@ function parseCadence(value: string | undefined): StandingRefreshCadence {
 function withoutSchedule(input: CreateCronJobDefinition): Omit<CreateCronJobDefinition, 'scheduleType' | 'schedule'> {
   const { scheduleType: _scheduleType, schedule: _schedule, ...rest } = input;
   return rest;
+}
+
+/** 落库的失败原因是英文原文，这里换成界面语言；认不出的不显示原文，指到运行记录。 */
+function refreshFailureReason(stored: string, t: Translations, language: Language): string {
+  const pv = t.previewWorkspace.preview;
+  const known = STANDING_REFRESH_FAILURE;
+  const restoreFailed = stored.endsWith(known.restoreFailedSuffix);
+  const raw = restoreFailed ? stored.slice(0, -known.restoreFailedSuffix.length) : stored;
+  let reason = pv.standingRefreshReasonOther;
+  if (raw === known.noResultFileChanged) reason = pv.standingRefreshReasonFileChanged;
+  else if (raw === known.noResult) reason = pv.standingRefreshReasonNoResult;
+  else if (raw === known.fileMissing) reason = pv.standingRefreshReasonMissing;
+  else if (raw === known.fileEmpty) reason = pv.standingRefreshReasonEmpty;
+  else if (raw === known.officeBroken || raw.startsWith(known.jsonBrokenPrefix)) reason = pv.standingRefreshReasonBroken;
+  else if (raw.startsWith(known.runFailedPrefix)) {
+    const classified = classifyCronFailure(raw.slice(known.runFailedPrefix.length));
+    if (classified.kind !== 'other') reason = cronFailureSentence(classified.kind, classified, t.cronCenter, language);
+  }
+  return restoreFailed ? pv.standingRefreshRestoreFailed.replace('{reason}', () => reason.replace(/[。.]$/, '')) : reason;
 }
 
 function workingDirectoryOf(filePath: string): string {
@@ -58,10 +86,18 @@ export interface ArtifactStandingRefreshHandle {
   open: () => void;
 }
 
-export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, { filePath: string }>(({ filePath }, ref) => {
+interface Props {
+  filePath: string;
+  reloadNonce?: number;
+  onUpdated?: () => void;
+}
+
+export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, Props>(({ filePath, reloadNonce: externalReload, onUpdated }, ref) => {
   const { t, language } = useI18n();
   const pv = t.previewWorkspace.preview;
   const [standingRefresh, setStandingRefresh] = useState<StandingRefreshJobView | undefined>(undefined);
+  const [actions, setActions] = useState<ArtifactAction[]>([]);
+  const includeActions = !!onUpdated;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [instruction, setInstruction] = useState('');
   // undefined = 真实调度非预设且用户未另选（三个节奏按钮都不按，保存保留现调度）
@@ -75,11 +111,16 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
   useEffect(() => {
     let cancelled = false;
     setStandingRefresh(undefined);
-    void invokeWorkspace<{ standingRefresh?: StandingRefreshJobView }>('getPublishInfo', { filePath })
-      .then((info) => { if (!cancelled) setStandingRefresh(info?.standingRefresh); })
+    setActions([]);
+    void invokeWorkspace<DeliverablePublishInfo>('getPublishInfo', { filePath, ...(includeActions && { includeActions }) })
+      .then((info) => {
+        if (cancelled) return;
+        setStandingRefresh(info?.standingRefresh);
+        setActions(info?.artifactActions ?? []);
+      })
       .catch(() => { if (!cancelled) setStandingRefresh(undefined); });
     return () => { cancelled = true; };
-  }, [filePath, reloadNonce]);
+  }, [filePath, reloadNonce, externalReload, includeActions]);
 
   const openDialog = useCallback(() => {
     setInstruction(standingRefresh?.instruction ?? '');
@@ -102,7 +143,9 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
         { path: filePath, instruction: trimmed, cadence: cadence ?? parseCadence(standingRefresh?.cadence) },
         workingDirectoryOf(filePath),
       );
-      if (standingRefresh?.jobId) {
+      if (/\.html?$/i.test(filePath)) {
+        await cronClient.saveArtifactRefresh({ filePath, jobId: standingRefresh?.jobId, instruction: trimmed, cadence, language });
+      } else if (standingRefresh?.jobId) {
         // 未另选节奏（非预设调度）：不带 scheduleType/schedule，host 浅合并保留现调度
         const updated = await cronClient.updateJob(
           standingRefresh.jobId,
@@ -141,7 +184,8 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
   const failure = standingRefresh?.lastRefreshFailed;
   // 失败态 chip 只放短状态（不含时间——长标签撞上 max-w 会被截掉「已保留上一版」）；
   // 时间与原因都进 title；zh/en 使用同一 24 小时时间格式。
-  const failureChipLabel = failure ? pv.standingRefreshFailedChip : undefined;
+  const needsCheck = standingRefreshNeedsCheck(failure?.reason);
+  const failureChipLabel = needsCheck ? pv.standingRefreshUnfinishedChip : pv.standingRefreshFailedChip;
   const failureTime = failure ? formatDateTime(failure.at, language) : undefined;
 
   return (
@@ -152,9 +196,9 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
         data-testid="artifact-standing-refresh-chip"
         aria-label={failure ? failureChipLabel : chipLabel}
         title={failure
-          ? pv.standingRefreshFailedDetail
+          ? (needsCheck ? pv.standingRefreshUnfinishedDetail : pv.standingRefreshFailedDetail)
             .replace('{time}', failureTime ?? '')
-            .replace('{reason}', failure.reason)
+            .replace('{reason}', () => refreshFailureReason(failure.reason, t, language))
           : chipLabel}
         className={`inline-flex ${failure ? '' : 'max-w-96'} items-center gap-1 rounded border px-1.5 py-0.5 text-xs transition-colors ${
           failure
@@ -167,6 +211,17 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
           : <CalendarClock className="h-3 w-3 shrink-0" />}
         <span className={failure ? undefined : 'truncate'}>{failure ? failureChipLabel : chipLabel}</span>
       </button>
+
+      {onUpdated && (
+        <ArtifactButtons
+          filePath={filePath}
+          actions={actions}
+          onSettled={(refresh) => {
+            setReloadNonce((nonce) => nonce + 1);
+            if (refresh) onUpdated();
+          }}
+        />
+      )}
 
       <Modal
         isOpen={dialogOpen}
@@ -228,3 +283,79 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
     </>
   );
 });
+
+function ArtifactButtons({ filePath, actions, onSettled }: {
+  filePath: string;
+  actions: ArtifactAction[];
+  onSettled: (refresh: boolean) => void;
+}) {
+  const { t, language } = useI18n();
+  const pv = t.previewWorkspace.preview;
+  const [selected, setSelected] = useState<ArtifactAction>();
+  const [running, setRunning] = useState<ArtifactAction>();
+  const [receipt, setReceipt] = useState<{ name: string; status: string }>();
+  const busy = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const label = (action: ArtifactAction) => action.kind === 'refresh' ? pv.artifactUpdate : pv.artifactRun;
+
+  const confirm = async () => {
+    if (!selected || busy.current) return;
+    busy.current = true;
+    setRunning(selected);
+    setSelected(undefined);
+    const { jobId, name, revision, kind, updatedAt } = selected;
+    try {
+      const info = await invokeWorkspace<DeliverablePublishInfo>('getPublishInfo', { filePath, includeActions: true });
+      const current = info.artifactActions?.some(action => action.kind === kind && action.jobId === jobId
+        && action.revision === revision && action.updatedAt === updatedAt && action.name === name);
+      if (!mounted.current) return;
+      let result = current ? await cronClient.triggerJob(jobId, { filePath, kind, revision, updatedAt }) : null;
+      // A cloud trigger can acknowledge a run before its terminal event.
+      // Keep the button locked and follow that exact execution, never the latest one.
+      while (result?.jobId === jobId && (result.status === 'running' || result.status === 'pending')) {
+        const executionId = result.id;
+        await new Promise(resolve => setTimeout(resolve, CRON_PREVIEW_RECEIPT_POLL_MS));
+        if (!mounted.current) return;
+        const runs = await cronClient.getExecutions(jobId);
+        result = runs.find(run => run.id === executionId) ?? null;
+      }
+      if (result?.jobId !== jobId) {
+        setReceipt({ name, status: pv.artifactChanged });
+      } else if (kind === 'task' || result.status !== 'completed' || isIncompleteCronResult(result.result)) {
+        const { label: outcome } = getLatestExecutionStatus(result, t.cronCenter, t.cronWakeCadence);
+        setReceipt({ name, status: `${outcome} · ${formatDateTime(result.completedAt ?? result.scheduledAt, language)}` });
+      }
+    } catch {
+      setReceipt({ name, status: pv.artifactFailed });
+    } finally {
+      busy.current = false;
+      if (mounted.current) {
+        setRunning(undefined);
+        onSettled(kind === 'refresh');
+      }
+    }
+  };
+
+  return (
+    <>
+      {actions.map(action => (
+        <Button key={action.kind} size="sm" variant="secondary" disabled={!!running}
+          loading={running?.kind === action.kind} onClick={() => setSelected(action)}>
+          {label(action)}
+        </Button>
+      ))}
+      <Modal isOpen={!!selected} title={selected ? label(selected) : ''} onClose={() => setSelected(undefined)}
+        footer={<ModalFooter onCancel={() => setSelected(undefined)} onConfirm={() => void confirm()} confirmText={pv.artifactConfirm} />}>
+        <p className="break-words">{selected?.name}</p>
+      </Modal>
+      <Modal isOpen={!!receipt} title={receipt?.status ?? ''} onClose={() => setReceipt(undefined)}
+        footer={<Button onClick={() => setReceipt(undefined)}>{t.common.close}</Button>}>
+        <p role="status" className="break-words">{receipt?.name}</p>
+      </Modal>
+    </>
+  );
+}

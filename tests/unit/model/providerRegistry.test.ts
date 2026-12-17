@@ -244,6 +244,25 @@ describe('ProviderRegistry', () => {
         seen.add(key);
       }
     });
+
+    it('filters provider-scoped retired models out while keeping active and deprecated-not-retired models selectable', () => {
+      const models = getAvailableModels();
+      const keys = new Set(models.map((entry) => `${entry.provider}/${entry.model}`));
+
+      // Retired models must not be returned as available choices
+      expect(keys.has('moonshot/kimi-k2.5')).toBe(false);
+      expect(keys.has('minimax/MiniMax-M2.7')).toBe(false);
+      expect(keys.has('minimax/MiniMax-M2.5')).toBe(false);
+      expect(keys.has('perplexity/sonar-reasoning')).toBe(false);
+      expect(keys.has('xiaomi/mimo-v2.5-pro')).toBe(false);
+
+      // Active replacements and still-serving deprecated models remain selectable
+      expect(keys.has('moonshot/kimi-k3.1-pro')).toBe(true);
+      expect(keys.has('moonshot/kimi-k2.6')).toBe(true);
+      expect(keys.has('minimax/MiniMax-M4')).toBe(true);
+      expect(keys.has('openai/gpt-6.2-sol')).toBe(true);
+      expect(keys.has('openai/gpt-5.4-nano')).toBe(true);
+    });
   });
 
   // --------------------------------------------------------------------------

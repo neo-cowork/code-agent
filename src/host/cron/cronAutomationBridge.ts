@@ -13,6 +13,7 @@ import type {
 } from '../../shared/contract/cron';
 import { getSessionAutomationService } from '../services/sessionAutomation';
 import type {
+  CronUrgency,
   SessionAutomationConfig,
   SessionAutomationNextStageConfig,
   SessionAutomationStatus,
@@ -70,17 +71,40 @@ function readCronReviewSummaryLine(summary: string | undefined): string | undefi
   return line ? truncateSummaryAtBoundary(line, 120) : undefined;
 }
 
+const triageLabels = new Map<string, CronUrgency>([
+  ['今日必办', 'must_today'], ['可以稍后', 'can_wait'], ['仅供参考', 'fyi'],
+  ['must do today', 'must_today'], ['can wait', 'can_wait'], ['fyi', 'fyi'],
+]);
+
+function readReviewTriage(summary: string | undefined, urgency: CronUrgency | undefined) {
+  if (!summary || !urgency) return undefined;
+  const items: Array<{ urgency: CronUrgency; text: string }> = [];
+  const notes: string[] = [];
+  for (const line of summary.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:[-*]\s+)?([^:：]{1,24})[:：]\s*(.+)$/);
+    const tier = match && triageLabels.get(match[1].trim().toLowerCase());
+    if (tier && match[2].trim()) items.push({ urgency: tier, text: match[2].trim() });
+    else if (line.trim()) notes.push(line);
+  }
+  // Never hide the run-level urgency when a model returns contradictory labels.
+  if (items.length < 2 || !items.some(item => item.urgency === urgency)) return undefined;
+  return { items, ...(notes.length ? { notes: notes.join('\n') } : {}) };
+}
+
 function readCronReviewDigest(
   value: unknown,
+  urgency: CronUrgency | undefined,
   cwd: string | undefined,
 ): NonNullable<SessionAutomationConfig['pendingReview']>['digest'] | undefined {
   if (!isRecord(value) || !Array.isArray(value.artifacts)) return undefined;
   const summaryText = readCronDigestReason(value);
   const summaryLine = readCronReviewSummaryLine(summaryText);
+  const triage = readReviewTriage(summaryText, urgency);
   const artifacts = resolveCronArtifactsForReview(value.artifacts, cwd);
   if (artifacts.length === 0 && !summaryLine && value.notDone !== true) return undefined;
   return {
     artifactCount: artifacts.length > 0 ? artifacts.length : value.artifacts.length,
+    ...(triage ? { triage } : {}),
     ...(summaryLine ? { summaryLine } : {}),
     ...(summaryText && summaryText !== summaryLine ? { summaryText } : {}),
     ...(value.notDone === true ? { notDone: true } : {}),
@@ -325,6 +349,7 @@ export async function recordCronAutomationExecution(
     const urgencyRaw = typeof resultRecord?.urgencyRaw === 'string' ? resultRecord.urgencyRaw : undefined;
     const digest = readCronReviewDigest(
       resultRecord?.digest,
+      urgency,
       readRunSessionWorkingDirectory(execution.sessionId),
     );
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction

@@ -138,6 +138,62 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
     return absorbers;
   }
 
+  it.each([
+    { streaming: false, tall: false, expected: 3020 },
+    { streaming: true, tall: false, expected: 3000 },
+    { streaming: false, tall: true, expected: 3000 },
+  ])('换窗只补偿落点上方新行，不追视口内或底部增长 streaming=$streaming tall=$tall', async ({ streaming, expected, tall }) => {
+    const props = setup('s1', turns(45));
+    const scroller = props.scrollerElementRef.current;
+    Object.defineProperty(scroller, 'scrollHeight', { value: 5000, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 800 });
+    const list = document.createElement('div');
+    list.dataset.testid = 'virtuoso-item-list';
+    scroller.append(list);
+    const row = (index: number, top: number, height: number, estimate = 100) => {
+      const element = document.createElement('div');
+      element.dataset.index = String(index);
+      element.dataset.knownSize = String(estimate);
+      element.getBoundingClientRect = () => ({ top, height }) as DOMRect;
+      return element;
+    };
+    list.append(row(35, 0, 100));
+    scroller.style.paddingTop = '12px';
+    document.body.append(scroller);
+    expect(getComputedStyle(scroller).paddingTop).toBe('12px');
+    const listeners: Array<(event: WheelEvent) => void> = [];
+    const add = scroller.addEventListener.bind(scroller);
+    vi.spyOn(scroller, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'wheel' && typeof options === 'object' && options.passive && !options.capture) {
+        listeners.push(listener as (event: WheelEvent) => void);
+      }
+      add(type, listener, options);
+    });
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    act(() => { result.current.noteRange(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(result.current.entryHidden).toBe(false);
+    scroller.scrollTop = 3000;
+    listeners.forEach(listener => listener({
+      isTrusted: true, ctrlKey: false, deltaMode: 0, deltaY: -1200,
+    } as WheelEvent));
+    if (tall) {
+      // Both estimates end above the padded edge (12), but the first card
+      // crosses it and the second is already visible.
+      list.replaceChildren(row(22, -160, 320, 80), row(23, 160, 240, 80));
+    } else {
+      const above = row(22, -96, 100);
+      list.replaceChildren(above, row(23, 24, 240));
+      await Promise.resolve(); // The virtual window mounts before the final row height is known.
+      above.getBoundingClientRect = () => ({ top: -96, height: 120 }) as DOMRect;
+    }
+    props.outputFollowStreamingRef.current = streaming;
+    Object.defineProperty(scroller, 'scrollHeight', { value: 5400 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    scroller.remove();
+    expect(scroller.scrollTop).toBe(expected);
+  });
+
   it('列表隐藏、落底没收敛时的真实上翻不取消落底，收敛后相对底部补上、停止跟随并揭示', async () => {
     const props = setup('s1', turns(45));
     const scroller = props.scrollerElementRef.current;

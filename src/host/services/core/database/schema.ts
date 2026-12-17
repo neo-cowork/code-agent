@@ -711,6 +711,15 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
     )
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS artifact_action_confirmations (
+      job_id TEXT PRIMARY KEY REFERENCES cron_jobs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      revision TEXT NOT NULL
+    )
+  `);
+
   // N-L3-MINLOOP：一次补齐执行位置、单次预算槽位和位置派生的频率下限。
   // max_run_budget 是 unattended 全局预算池之上的每任务闸，绝不替代全局池。
   safeAlter(db, "ALTER TABLE cron_jobs ADD COLUMN runs_on TEXT NOT NULL DEFAULT 'local' CHECK (runs_on IN ('local', 'cloud'))", logger);

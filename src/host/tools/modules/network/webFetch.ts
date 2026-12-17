@@ -14,6 +14,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import { readForegroundPage } from '../../web/readForegroundPage';
 import { webFetchTool } from '../../web/webFetch';
 import { buildLegacyCtxFromProtocol, adaptLegacyResult } from '../_helpers/legacyAdapter';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
@@ -48,7 +49,9 @@ class WebFetchHandler implements ToolHandler<Record<string, unknown>, string> {
     const url = typeof args.url === 'string' ? args.url : undefined;
     onProgress?.({ stage: 'starting', detail: url ? `web_fetch ${url}` : 'web_fetch' });
 
-    const legacyResult = await webFetchTool.execute(args, buildLegacyCtxFromProtocol(ctx, canUseTool));
+    const legacyResult = ctx.foregroundToolFace
+      ? await readForegroundPage(url)
+      : await webFetchTool.execute(args, buildLegacyCtxFromProtocol(ctx, canUseTool));
     onProgress?.({ stage: 'completing', percent: 100 });
     ctx.logger.debug('web_fetch done', { url, ok: legacyResult.success });
     const result = adaptLegacyResult(legacyResult);

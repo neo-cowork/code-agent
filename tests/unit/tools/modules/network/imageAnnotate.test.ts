@@ -95,6 +95,7 @@ describe('image_annotate — execute', () => {
     toFileMock.mockResolvedValue({ size: 2048 });
     compositeMock.mockReturnValue(sharpInstanceMock);
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue(undefined),
     });
     delete process.env.BAIDU_OCR_API_KEY;
@@ -170,6 +171,7 @@ describe('image_annotate — execute', () => {
 
   it('falls back to vision_llm when baidu not configured but zhipu present', async () => {
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue('zhipu-key'),
     });
 
@@ -232,6 +234,7 @@ describe('image_annotate — execute', () => {
     process.env.BAIDU_OCR_API_KEY = 'baidu-key';
     process.env.BAIDU_OCR_SECRET_KEY = 'baidu-secret';
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue('zhipu-key'),
     });
 
@@ -264,6 +267,7 @@ describe('image_annotate — execute', () => {
 
   it('vision_llm sniffs SSE chat completions into description, not a JSON.parse exception', async () => {
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue('zhipu-key'),
     });
     const sse = [

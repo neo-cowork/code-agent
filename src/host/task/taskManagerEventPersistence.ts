@@ -60,6 +60,16 @@ export async function persistTaskManagerEvent(
   eventKey = sessionId,
 ): Promise<void> {
   try {
+    // run 级终态 error/goal_complete 记账必须在首个 await 之前同步落账：主跑抛错时
+    // AgentOrchestrator.finally 会同步调用 takeApprovedRmLeftovers(check=false) 清掉删除记录，
+    // 等动态 import 回来再拍快照就晚了（可恢复 error 不记，r4 决策表见 backgroundTaskTerminal）。
+    if (event.type === 'goal_complete' && eventKey === sessionId) {
+      trackBackgroundRunGoalAbort(deps.backgroundRunTerminalErrors, sessionId, event.data);
+    }
+    if (event.type === 'error' && eventKey === sessionId) {
+      trackBackgroundRunTerminalError(deps.backgroundRunTerminalErrors, sessionId, event.data, deps.primaryRunId);
+    }
+
     const { getSessionManager, notificationService } = await import('../services');
 
     const sessionManager = getSessionManager();
@@ -192,13 +202,6 @@ export async function persistTaskManagerEvent(
       if (terminalConclusion.status !== 'error' || foregroundFailure) {
         await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId, deps.backgroundRunTerminalErrors.get(sessionId));
       }
-    }
-    // run 级终态 error 记账（可恢复 error 不记）；agent 终态到点仍 running → 收线（r4 决策表见 backgroundTaskTerminal）。
-    if (event.type === 'goal_complete' && eventKey === sessionId) {
-      trackBackgroundRunGoalAbort(deps.backgroundRunTerminalErrors, sessionId, event.data);
-    }
-    if (event.type === 'error' && eventKey === sessionId) {
-      trackBackgroundRunTerminalError(deps.backgroundRunTerminalErrors, sessionId, event.data);
     }
     if ((event.type === 'agent_complete' || event.type === 'agent_cancelled') && eventKey === sessionId) {
       // 主跑终态先落 session 状态并广播（settlePrimaryRunSessionStatus 只读 error 账，

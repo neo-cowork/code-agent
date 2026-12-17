@@ -5,9 +5,13 @@ import type { ToolResult } from '../../../shared/contract';
 import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkItem, VoiceWorkItemStatus, VoiceWorkNarration } from '../../../shared/contract/voice';
 import type { AppshotCapture } from '../../../shared/contract/appshot';
 import type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
+import type { VoiceFirstStepClock } from './voiceFirstStepClock';
 import type { VoiceSpawnRequest } from './voiceSpawnRequest';
 import type { VoiceTaskSlotLedger } from './voiceTaskSlotLedger';
 import type { getVoiceTaskManager } from './voiceTaskManagerBridge';
+import type { VoiceEarlyFirstStepLedger } from './voiceEarlyFirstStepCoordinator';
+import type { EarlyFirstStepRetractionKind } from './voiceEarlyFirstStepJev';
+import type { EarlyFirstStepAction } from './voiceEarlyFirstStepPolicy';
 
 /** 方案 §6.3。share_context 归批 H 的焦点上报（文本焦点，不含像素）。 */
 export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
@@ -31,6 +35,22 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       laneKey?: string;
       submissionKey?: string;
       replaceCurrent?: boolean;
+      utteranceId?: string;
+    }
+  | {
+      kind: 'early_first_step';
+      utteranceId: string;
+      turnId?: string;
+      action: EarlyFirstStepAction;
+      transcript: string;
+      speakerMismatch?: boolean;
+    }
+  | {
+      kind: 'retract_early_first_step';
+      utteranceId: string;
+      turnId?: string;
+      mode: EarlyFirstStepRetractionKind | 'cancel_pending';
+      fallbackToRecent?: boolean;
     }
   /**
    * `target`：用户点名了要作用在哪一件活上（task_status 列出的编号）。
@@ -110,6 +130,9 @@ export interface LedgerState {
   items: Map<string, VoiceWorkItem>;
   slots: VoiceTaskSlotLedger;
   runRequests: Map<string, VoiceSpawnRequest>;
+  speechStoppedAt?: number;
+  firstStepClocks: Map<string, VoiceFirstStepClock>;
+  earlyFirstStep: VoiceEarlyFirstStepLedger;
   pendingStartedAtById: Map<string, number>;
   runConclusions: Map<string, { content: string; messageId: string }>;
   runToolResults: Map<string, ToolResult[]>;

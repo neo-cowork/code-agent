@@ -94,7 +94,7 @@
     "src/host/plugins/builtin/browserControl/index.ts": 1,
     "src/host/plugins/builtin/computerUse/index.ts": 1,
     "src/host/plugins/builtin/computerUse/ocrSearch.ts": 4,
-    "src/host/plugins/builtin/imageCreation/imageAnnotate.ts": 15,
+    "src/host/plugins/builtin/imageCreation/imageAnnotate.ts": 14,
     "src/host/plugins/builtin/imageCreation/imageGenerate.ts": 8,
     "src/host/plugins/builtin/imageCreation/index.ts": 1,
     "src/host/plugins/builtin/imageProcess/imageProcess.ts": 9,

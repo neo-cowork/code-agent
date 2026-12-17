@@ -903,6 +903,22 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'view_settings',
+    shortDescription: 'Show Agent Neo app settings that can be changed from chat',
+    tags: ['planning'],
+    aliases: ['settings', 'preferences', '查看设置', '偏好设置', '快捷键'],
+    source: 'builtin',
+    omitFromPromptSummary: true,
+  },
+  {
+    name: 'change_setting',
+    shortDescription: 'Change an Agent Neo app setting (theme, language, shortcuts, default model, voice) or undo it',
+    tags: ['planning'],
+    aliases: ['change settings', 'dark mode', '改设置', '深色模式', '字太小', '改快捷键', '换默认模型', '撤销设置'],
+    source: 'builtin',
+    omitFromPromptSummary: true,
+  },
+  {
     name: 'propose_team_recipe',
     shortDescription: '对话式建配方：把专家团或专家小组定义入队为草稿，等用户确认入库',
     tags: ['planning'],

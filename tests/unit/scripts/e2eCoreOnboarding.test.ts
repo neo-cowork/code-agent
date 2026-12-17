@@ -69,6 +69,25 @@ describe('nightly F18 onboarding', () => {
     await expect(f18.prepare!(server)).rejects.toThrow(/F18 prepare.*completedAt=1001/);
   });
 
+  it('F18 rejects a retained partial first answer with a failed terminal row', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter } }));
+    const failed = { role: 'assistant', content: 'partial', metadata: JSON.stringify({ agentError: { code: 'RUN_FAILED' } }) };
+    const messages = [
+      { session_id: 'first', role: 'assistant', content: 'partial' },
+      { session_id: 'first', ...failed },
+      { session_id: 'older', ...failed },
+    ];
+    const env = {
+      server, note: vi.fn(), sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+    await expect(f18.steps[3].run(env)).rejects.toThrow(/RUN_FAILED/);
+    messages.splice(1, 1);
+    await expect(f18.steps[3].run(env)).resolves.toBeUndefined();
+  });
+
   it('rejects a stale completion in step 4 and accepts the exact restart threshold', async () => {
     await f18.prepare!(server);
     const env = {
@@ -87,5 +106,97 @@ describe('nightly F18 onboarding', () => {
     expect(env.page.reload).not.toHaveBeenCalled();
     await expect(check(forcedAfter)).resolves.toBeUndefined();
     expect(env.page.reload).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes an empty-content first-turn terminal agentError from missing reply and redacts secrets', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter + 6050 } }));
+    const syntheticBearer = ['sk', 'fixture', 'credential'].join('-');
+    const messages: Array<Record<string, unknown>> = [
+      { session_id: 'first', role: 'user', content: '你好，用一句话说说你能帮我做什么', metadata: null },
+      { session_id: 'first', role: 'assistant', content: '', metadata: '{broken' },
+      {
+        session_id: 'first',
+        role: 'assistant',
+        content: '',
+        metadata: JSON.stringify({
+          agentError: {
+            code: 'RUN_FAILED',
+            rawMessage: `first-byte timeout Authorization=Bearer ${syntheticBearer}`,
+            modelId: 'neohorse-1.5-flash-preview',
+            provider: 'custom',
+            category: 'network',
+          },
+        }),
+      },
+    ];
+    const note = vi.fn();
+    const env = {
+      server,
+      note,
+      sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+
+    let thrownMessage = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      thrownMessage = (err as Error).message;
+    }
+    expect(thrownMessage).toMatch(/首条消息终态报错.*RUN_FAILED/);
+    expect(thrownMessage).toContain('provider=custom');
+    expect(thrownMessage).toContain('model=neohorse-1.5-flash-preview');
+    expect(thrownMessage).toContain('category=network');
+    expect(thrownMessage).toContain('first-byte timeout');
+    expect(thrownMessage).not.toContain('完成引导后第一条消息没有收到回复');
+    expect(thrownMessage).not.toContain('credential');
+    expect(note).toHaveBeenCalledWith(`config.json onboarding.completedAt=${forcedAfter + 6050}, forcedAfter=${forcedAfter}`);
+    expect(note).toHaveBeenCalledWith('重开后引导未再出现');
+
+    // Without agentError and without assistant content, the original no-reply assertion still fires
+    messages.splice(2, 1);
+    await expect(f18.steps[3].run(env)).rejects.toThrow('完成引导后第一条消息没有收到回复');
+  });
+
+  it('rejects unparseable assistant metadata and truthy non-object agentError when retained partial text exists without exposing raw metadata', async () => {
+    await f18.prepare!(server);
+    writeFileSync(join(server.dir, 'config.json'), JSON.stringify({ onboarding: { completedAt: forcedAfter + 10 } }));
+    const rawSecret = ['raw', 'meta', 'secret'].join('-');
+    const messages: Array<Record<string, unknown>> = [
+      { session_id: 'first', role: 'assistant', content: 'retained partial reply', metadata: `{broken:${rawSecret}` },
+    ];
+    const env = {
+      server,
+      note: vi.fn(),
+      sessionIds: ['first'],
+      page: { reload: vi.fn(), getByTestId: () => ({ waitFor: vi.fn(), isVisible: async () => false }) },
+      readDb: async () => ({ data: { messages } }),
+    } as unknown as AttemptEnv;
+
+    let malformedErr = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      malformedErr = (err as Error).message;
+    }
+    expect(malformedErr).toMatch(/助手元数据损坏/);
+    expect(malformedErr).not.toContain(rawSecret);
+
+    messages[0] = {
+      session_id: 'first',
+      role: 'assistant',
+      content: 'retained partial reply',
+      metadata: JSON.stringify({ agentError: `non-object-${rawSecret}` }),
+    };
+    let nonObjectErr = '';
+    try {
+      await f18.steps[3].run(env);
+    } catch (err) {
+      nonObjectErr = (err as Error).message;
+    }
+    expect(nonObjectErr).toMatch(/首条消息终态报错.*unknown/);
+    expect(nonObjectErr).not.toContain(rawSecret);
   });
 });

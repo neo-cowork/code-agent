@@ -184,6 +184,14 @@ describe('inferenceViaAiSdk provider options', () => {
       return (streaming ? vi.mocked(streamText).mock.calls : vi.mocked(generateText).mock.calls).at(-1)?.[0];
     }
 
+    it('F18 custom NeoHorse skips unsupported effort without changing other custom models', async () => {
+      const options = await request({ provider: 'custom', model: 'neohorse-1.5-flash-preview' } as ModelConfig, 'high');
+      expect(options).toBeDefined();
+      expect(options).not.toHaveProperty('reasoning');
+      const other = await request({ provider: 'custom', model: 'other-model' } as ModelConfig, 'high');
+      expect(other).toHaveProperty('reasoning', 'high');
+    });
+
     it.each(['config', 'per-request'])('NeoHorse omits reasoning and reasoning_effort from %s effort', async (source) => {
       const options = await request({ provider: 'xiaomi', model: 'neohorse-1.5-flash-preview',
         reasoningEffort: source === 'config' ? 'high' : 'low' } as ModelConfig,

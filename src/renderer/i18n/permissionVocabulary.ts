@@ -6,14 +6,17 @@
 // 用户要学两遍；「YOLO 模式」还用玩笑词命名了风险最高的那一档。
 //
 // 现在两边都 import 这里。作用域说明（「这次对话」vs「这个专家」）各自保留在
-// 对应的 description/hint 里，但**主标签只有一套**——结构上不可能再分叉。
+// 对应的 description/hint 里；行为相同的档位共用一个主标签，行为不同的各起各名
+// （会话 default 只在文件夹外问，专家 strict 每步都问）。
 //
 // 词汇取业界通行叫法（Cursor / Claude Code / Codex 用户已经见过），不自造词。
 // ============================================================================
 
 export const permissionVocabularyZh = {
-  /** 动手前都先问你 —— 会话档 default / 专家档 strict */
+  /** 每一步都先问你 —— 专家档 strict */
   ask: '每次先问我',
+  /** 工作文件夹内直接写，命令关在沙盒里直接跑；写到别处、删除和网络操作才问 —— 会话档 default。和 strict 行为不同，别再并回一个词 */
+  askOutsideFolder: '文件夹外先问我',
   /** 只看不动 —— 会话档 readOnly（专家档没有这一档） */
   readOnly: '只读',
   /** 常规操作自己来，风险操作才问你 —— 会话档 acceptEdits / 专家档 development */
@@ -28,6 +31,7 @@ export const permissionVocabularyZh = {
 
 export const permissionVocabularyEn: typeof permissionVocabularyZh = {
   ask: 'Ask every time',
+  askOutsideFolder: 'Ask outside folder',
   readOnly: 'Read only',
   autoApprove: 'Approve for me',
   fullAccess: 'Full access',

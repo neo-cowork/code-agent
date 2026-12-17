@@ -53,7 +53,8 @@ import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
 import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
 import { kickoffWebStartupServices } from './webStartupServices';
-import { killPortHolder } from './portCleanup';
+import { cleanupPortBeforeStandaloneStart } from './standalonePortCleanup';
+import { writeWebServerOwnerRecord } from './webServerOwner';
 import { setDelegationEnqueueSignal } from '../host/services/delegation/delegationEnqueueSignal';
 
 const logger = createLogger('WebServer');
@@ -487,6 +488,7 @@ async function initializeServices(): Promise<void> {
   const { initConfigService } = await import('../host/services/core/configService');
   configService = initConfigService();
   await configService.initialize().then(() => logger.info('ConfigService initialized'));
+  (await import('../host/services/settings/applySettingsUpdate')).installSettingsSync(configService);
   configService.startWatchingConfigFile();
   process.once('exit', () => configService.stopWatchingConfigFile());
   (await import('../host/observability/privacyGate')).installPrivacyGate(configService);
@@ -1095,9 +1097,10 @@ async function main(): Promise<void> {
 
   // ADR-083 常驻宿主单实例锁：同数据目录只允许一个执行体。必须先于 killPortHolder
   // ——已有活实例占着端口时，先探锁直接让位退出，而不是把还活着的 daemon 杀掉。
-  const daemonLock = acquireDaemonLock(resolveCodeAgentDataDir());
+  const dataDir = resolveCodeAgentDataDir();
+  const daemonLock = acquireDaemonLock(dataDir);
   if (!daemonLock.acquired) {
-    console.error(`Another instance holds the daemon lock (pid ${daemonLock.existingPid ?? 'unknown, starting'}) in ${resolveCodeAgentDataDir()} — exiting.`);
+    console.error(`Another instance holds the daemon lock (pid ${daemonLock.existingPid ?? 'unknown, starting'}) in ${dataDir} — exiting.`);
     process.exit(1);
   }
 
@@ -1110,9 +1113,7 @@ async function main(): Promise<void> {
   // 这一步必须早于服务初始化，否则新壳进程 healthcheck 会先撞到旧 boot token。
   // 被 Tauri spawn 时（有 boot token）壳已在 spawn 前 clear_stale_web_server_port
   // 清过端口（release 路径；debug 仅在无 server 运行时才 spawn），此处 lsof 纯冗余，跳过省 ~35ms。
-  if (!process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
-    await killPortHolder(port);
-  }
+  await cleanupPortBeforeStandaloneStart(port, process.argv[1], process.env, { dataDir });
   bootMark('killPortHolder');
 
   // 1. 初始化后端服务
@@ -1169,8 +1170,8 @@ async function main(): Promise<void> {
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`\n  ❌ Port ${port} is still in use after cleanup attempt.`);
-      console.error(`     Run: lsof -ti:${port} | xargs kill -9`);
+      console.error(`\n  ❌ Port ${port} is already in use by another program.`);
+      console.error('     Agent Neo left that program running. Quit that program, then start Agent Neo again.');
       process.exit(1);
     }
     throw err;
@@ -1178,6 +1179,7 @@ async function main(): Promise<void> {
 
   server.listen(port, host, () => {
     bootMark('listen'); devFaultAfterListen();
+    writeWebServerOwnerRecord(dataDir, port, process.argv[1], (message, error) => logger.warn(message, error));
     dumpBootTiming();
     // Service secrets remain memory-only. Desktop/dev retains the existing mirror
     // file because Tauri and Vite use it to survive backend restarts.

@@ -1,7 +1,7 @@
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 import { defaultLanguage } from '../i18n';
 import { isUserDeniedStep } from './hostReasonPresentation';
-import { classifyToolSteps, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
+import { classifyToolSteps, hasPendingDelegatedTask, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { getLastConversationTurnIndex, latestUserTurnItems } from './conversationTurns';
@@ -193,9 +193,11 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
   const runId = turn?.turnId ?? args.sessionId ?? null;
   const steps = finishedToolSteps(turn);
   // 账本是全部会话的任务；toolCallId 只在会话内去重，跨会话对上的不算本轮的。
-  const delegatedTerminal = resolveDelegatedTerminalKey(steps, args.backgroundTasks?.filter((task) => (
+  const sessionBackgroundTasks = args.backgroundTasks?.filter((task) => (
     task.sessionId === undefined || task.sessionId === args.sessionId
-  )));
+  ));
+  const delegatedTerminal = resolveDelegatedTerminalKey(steps, sessionBackgroundTasks);
+  const delegatedPending = hasPendingDelegatedTask(steps, sessionBackgroundTasks);
 
   return {
     identity: {
@@ -214,6 +216,7 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
     completionSignal: completionSignal(turn),
     ...(status === 'cancelled' && turn ? { terminalReason: turn.nodes.some((node) => node.metadata?.workbench?.runCancellation?.reason === 'client_disconnect') ? 'client_disconnect' as const : isIdleReapedRun(turn) ? 'idle_reaped' as const : undefined } : {}),
     toolStepOutcome: classifyToolSteps(steps, args.backgroundTasks),
+    delegatedPending,
     ...(delegatedTerminal ? { delegatedTerminal } : {}),
     startedAt: turn?.startTime,
     endedAt: turn?.endTime,

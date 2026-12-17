@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readModelCredentialsFromDataDir } from '../../src/host/services/core/secureStorage';
 import { getSettings, putSettings } from './api';
-import { lastAssistantText } from './db';
+import { inSessions, lastAssistantText } from './db';
 import type { FlowDef, ServerInfo } from './types';
 import { driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
@@ -58,6 +58,68 @@ function relayConfig(server: ServerInfo): { baseUrl: string; apiKey: string; mod
 }
 
 let forcedAfter: number;
+
+interface FirstTurnAgentError {
+  code?: unknown;
+  category?: unknown;
+  provider?: unknown;
+  modelId?: unknown;
+  httpStatus?: unknown;
+  rawMessage?: unknown;
+}
+
+function redactErrorText(value: string): string {
+  return value
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, 'sk-[REDACTED]')
+    .replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)\S+/gi, '$1[REDACTED]')
+    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+function findFirstTurnAgentError(rows: Array<Record<string, unknown>>): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+    let parsed: { agentError?: FirstTurnAgentError } | null;
+    try {
+      parsed = JSON.parse(row.metadata) as { agentError?: FirstTurnAgentError } | null;
+    } catch {
+      continue;
+    }
+    const err = parsed?.agentError;
+    if (!err || typeof err !== 'object' || Array.isArray(err)) continue;
+    const code = typeof err.code === 'string' && err.code.trim() ? redactErrorText(err.code) : 'unknown';
+    const tags: string[] = [];
+    if (typeof err.provider === 'string' && err.provider.trim()) tags.push(`provider=${redactErrorText(err.provider)}`);
+    if (typeof err.modelId === 'string' && err.modelId.trim()) tags.push(`model=${redactErrorText(err.modelId)}`);
+    if (typeof err.category === 'string' && err.category.trim()) tags.push(`category=${redactErrorText(err.category)}`);
+    if (typeof err.httpStatus === 'number' && Number.isFinite(err.httpStatus)) tags.push(`httpStatus=${err.httpStatus}`);
+    if (typeof err.rawMessage === 'string' && err.rawMessage.trim()) {
+      tags.push(`reason=${redactErrorText(err.rawMessage)}`);
+    }
+    const detail = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+    return `首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：${code}${detail}`;
+  }
+  return null;
+}
+
+function assertValidAssistantMetadata(rows: Array<Record<string, unknown>>): void {
+  for (const row of rows) {
+    if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+    let parsed: { agentError?: unknown } | null;
+    try {
+      parsed = JSON.parse(row.metadata) as { agentError?: unknown } | null;
+    } catch {
+      throw new Error('首条消息助手元数据损坏（JSON 解析失败）');
+    }
+    if (parsed?.agentError) {
+      throw new Error('首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：unknown');
+    }
+  }
+}
 
 async function prepare(server: ServerInfo): Promise<void> {
   // kill9 而不是 stop：stop 等 SIGTERM 收尾，超时后进程可能还活着，restart 会拒绝启动
@@ -146,10 +208,17 @@ export const f18: FlowDef = {
         await page.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
         await sleep(6_000);
         if (await page.getByTestId('onboarding-welcome').isVisible().catch(() => false)) throw new Error('完成引导并重开后，首启引导又弹出来了');
+        env.note('重开后引导未再出现');
         const { data } = await env.readDb();
+        const sessionMessages = inSessions(data.messages, env.sessionIds);
+        // 先判结构化终态 agentError 再判空正文：首字节超时等零输出终错 content 为空，先判 !reply 会误报成引导未生效或页面丢事件。
+        const terminalError = findFirstTurnAgentError(sessionMessages);
+        if (terminalError) throw new Error(terminalError);
         const reply = lastAssistantText(data, env.sessionIds);
         if (!reply) throw new Error('完成引导后第一条消息没有收到回复');
-        env.note('重开后引导未再出现，数据库中有首条消息的回复');
+        // 放行保留正文前拒绝损坏的助手 metadata 或非对象真值 agentError，且不外泄原始 metadata。
+        assertValidAssistantMetadata(sessionMessages);
+        env.note('数据库中有首条消息的回复');
       },
     },
   ],

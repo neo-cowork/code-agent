@@ -304,10 +304,49 @@ describe('ArtifactStandingRefresh chip 状态', () => {
     // 原因属工程细节：进 tooltip，不进可见文案
     expect(chip.textContent).not.toContain('boom');
     const title = chip.getAttribute('title') ?? '';
-    expect(title).toContain('boom');
+    expect(title).toContain('原因：运行出错，详情见这个定时任务的运行记录');
+    expect(title).not.toContain('boom');
     // 时间包含本地年月日与时分，且 zh 界面不出 AM/PM
     expect(title).toMatch(/(?<!\d)2026\/10\/0?4 01:02(?::03)?(?!\d)/);
     expect(title).not.toMatch(/\b[AP]M\b/);
+  });
+
+  it.each([
+    ['zh', 'agent run ended without any reply or change', '这次运行没有回复，也没有改动文件'],
+    ['zh', 'agent run failed: 429 {"code":"1308","message":"usage limit"}', '模型额度/余额用完了。恢复时间以服务商为准'],
+    ['zh', 'agent run failed: Cron job run exceeded its 900s time limit.', '这次运行超时被停了'],
+    ['zh', 'refreshed file is missing', '更新后找不到这份文件'],
+    ['zh', 'refreshed file is empty', '更新后的文件是空的'],
+    ['zh', 'refreshed json does not parse: Unexpected end of JSON input', '更新后的文件已损坏，打不开'],
+    ['zh', 'refreshed office file does not start with the zip magic bytes', '更新后的文件已损坏，打不开'],
+    ['zh', 'refreshed file is empty; pre-run snapshot restore also failed', '更新后的文件是空的；上一版也没能恢复'],
+    ['zh', 'agent run ended without any reply, but the file changed during the run', '这次运行没有回复，但期间文件有改动，可能只改了一半'],
+    ['zh', 'some future reason', '运行出错，详情见这个定时任务的运行记录'],
+    ['en', 'agent run ended without any reply or change', 'The run ended without a reply or any change to the file'],
+    ['en', 'agent run failed: Cron job run exceeded its 900s time limit.; pre-run snapshot restore also failed', 'This run was stopped because it timed out. The previous version could not be restored either'],
+  ] as const)('失败原因跟随界面语言（%s）：%s', async (language, reason, expected) => {
+    mockPublishInfo({ jobId: 'job-1', enabled: true, cadence: 'daily', instruction: 'x', lastRefreshFailed: { at: 1, reason } });
+    useAppStore.getState().setLanguage(language);
+    try {
+      render(<ArtifactStandingRefresh filePath="/tmp/wt/a.json" />);
+      const label = language === 'zh' ? '原因：' : 'Reason: ';
+      await waitFor(() => expect(screen.getByTestId('artifact-standing-refresh-chip').getAttribute('title')?.split(label)[1]).toBe(expected));
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+    }
+  });
+
+  it.each([
+    ['agent run ended without any reply or change', '更新失败·已保留上一版', '文件保持上一版本'],
+    ['agent run ended without any reply, but the file changed during the run', '更新没做完·请检查文件', '请检查文件内容'],
+    ['refreshed file is empty; pre-run snapshot restore also failed', '更新没做完·请检查文件', '请检查文件内容'],
+  ])('文件没停在上一版时，不说「已保留上一版」：%s', async (reason, label, detail) => {
+    mockPublishInfo({ jobId: 'job-1', enabled: true, cadence: 'daily', instruction: 'x', lastRefreshFailed: { at: 1, reason } });
+    render(<ArtifactStandingRefresh filePath="/tmp/wt/a.json" />);
+
+    const chip = screen.getByTestId('artifact-standing-refresh-chip');
+    await waitFor(() => expect(chip.textContent).toBe(label));
+    expect(chip.getAttribute('title')).toContain(detail);
   });
 
   it('en 语言：失败 chip 是英文短状态，title 用 en-US 格式化时间', async () => {

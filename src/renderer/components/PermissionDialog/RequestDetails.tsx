@@ -129,7 +129,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -233,9 +233,6 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         </p>
       )}
 
-      {/* N-MEDIA-GEN-PRICE-CARD：付费生成工具（image/video/music_generate）的按次计费参考价 */}
-      <MediaPriceNotice request={request} />
-
       {/* 文件路径 */}
       {filePath && type !== 'directory_access' && kind !== 'local_connector' && (
         <DetailItem
@@ -259,7 +256,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         />
       )}
 
-      {details.sandbox && (
+      {/* 沙盒正常生效不用说，只在没有生效时提醒。 */}
+      {details.sandbox && (details.sandbox.degraded || !details.sandbox.applied) && (
         <p
           className={`text-xs leading-5 ${details.sandbox.degraded ? 'text-badge-warning' : 'text-zinc-400'}`}
           data-testid="permission-sandbox-status"
@@ -318,6 +316,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
+            && details.preview.summary !== question
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
@@ -460,7 +459,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
-function MediaPriceNotice({ request }: { request: PermissionRequest }) {
+export function MediaPriceNotice({ request }: { request: PermissionRequest }) {
   const { t } = useI18n();
   const labels = t.decisionCard.permission;
   const pending = useAppStore((s) => s.pendingPermissionRequest);
