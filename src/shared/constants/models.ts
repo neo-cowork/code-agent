@@ -48,7 +48,7 @@ export const VISION_DEFAULT_MODELS: Partial<Record<string, string>> = catalogTab
 
 /**
  * 智谱官方端点（open.bigmodel.cn + ZHIPU_OFFICIAL_API_KEY）上的免费快模型。
- * DEFAULT_MODELS.quick 已切到 0ki 专属 glm-5.3-flash，官方端点上不存在该 id；
+ * DEFAULT_MODELS.quick 使用 0ki 的 glm-5.3-flash，官方 Coding 支持看图不代表免费档可用；
  * 写死官方端点的调用方（视频提示词扩写、语音粘贴）必须用这个，不能复用 DEFAULT_MODELS.quick。
  */
 export const ZHIPU_OFFICIAL_QUICK_MODEL = 'glm-4-flash';
@@ -503,7 +503,7 @@ export const MODEL_ABBREV: Record<string, string> = {
 
 /**
  * 直连智谱的看图工具（标注、截图分析、PPT 审查等）用的型号。这些工具默认打 0ki 中转，
- * 中转收不收 visionDefaults.zhipu（glm-5.4）的图还没核过，核过再换（N-FIX-VISION-ZHIPU-BASEURL-IGNORED）。
+ * 中转账号可能无权访问 visionDefaults.zhipu，工具保留独立型号。
  */
 export const ZHIPU_VISION_MODEL = 'glm-4.1v-thinking-flash' as const;
 
