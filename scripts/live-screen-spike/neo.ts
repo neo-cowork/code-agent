@@ -1,4 +1,6 @@
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Context } from './execute';
 import type { Command } from './ear';
 
@@ -9,11 +11,15 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream',
       ...(ctx.keys.neo ? { Authorization: 'Bearer ' + ctx.keys.neo } : {}) },
   });
+  // Before its first model call Neo trust-checks the project and its parents by walking
+  // them. Under the shared temp root that cost 30s per run; a .git marker stops the climb.
+  const project = mkdtempSync(join(tmpdir(), 'live-spike-'));
+  mkdirSync(join(project, '.git'));
   const response = await post('/api/run', {
     // A plain message reaches the foreground face, which may only delegate. The slash
     // selects the full executor, as a voice call does when it starts background work.
     prompt: '/ Use only computer_use within ' + ctx.targetApp + '. ' + JSON.stringify(goal),
-    project: tmpdir(),
+    project,
   });
   if (!response.ok || !response.body) throw Error('Neo run failed');
   const calls = new Map<string, { start: number; target: unknown; action: string; elements: unknown[]; at: number }>();
