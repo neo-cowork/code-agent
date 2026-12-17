@@ -70,7 +70,7 @@ describe('Git forced branch deletion', () => {
 
 it.each([
   'git branch', 'git branch -d already-merged', 'git branch --delete already-merged',
-  'git branch --list -- -D', 'git branch --format=-D', 'git branch -d --force --no-force merged',
+  'git branch --list -- -D', 'git branch --format -D', 'git branch -uDemo', 'git branch --format=-D', 'git branch -d --force --no-force merged',
   'git config --get core.editor', 'git config get --all core.editor', 'git config core.editor',
   'git config --get-regexp core.editor fixture', 'git config --get-urlmatch core.editor fixture',
   'git config list --global', 'git config user.name core.editor',
@@ -78,4 +78,13 @@ it.each([
   const result = await classify(command);
   expect(result.decision).toBe('approve');
   expect(result.traceStep).toBeUndefined();
+});
+
+it('keeps the existing two-operand credential query boundary', async () => {
+  await expectBoundary('git config --get-urlmatch credential.helper fixture', 'B1: git_remote_or_credential_write');
+});
+
+it('checks a scoped invocation and leaves stronger denials intact', async () => {
+  await expectBoundary('git -C "scratch project" branch -D old-review', 'B1: git_forced_branch_delete');
+  expect((await classify('git branch -D old-review && rm -rf /')).decision).toBe('deny');
 });

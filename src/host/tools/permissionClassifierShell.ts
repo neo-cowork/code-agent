@@ -151,13 +151,16 @@ function executionConfig(key: string, section: boolean): boolean {
     family.test(prefix) && (section || variable.test(key.slice(dot + 1))));
 }
 
-const configReads = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color',
-  '--get-colorbool', '--list', '-l', '--edit', '-e']);
+const configReads = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l', '--edit', '-e']);
+// These queries may take a second operand. Keep the pre-existing credential
+// gate for those operands, without treating them as execution config writes.
+const legacyQueries = new Set(['--get-urlmatch', '--get-color', '--get-colorbool']);
 const configWrites = new Set(['add', 'replace-all', 'unset', 'unset-all', 'remove-section', 'rename-section']);
 const configValues = ['--file', '--blob', '--type', '--default', '--comment', '--value', '--url'];
 
 function configWrite(args: string[]) {
   let action = '';
+  let query = false;
   let i = 0;
   // Git stops parsing options at the key. In particular a value like "--get"
   // is data, even when shell quoting has already been removed.
@@ -172,6 +175,7 @@ function configWrite(args: string[]) {
       continue;
     }
     if (configReads.has(arg)) return null;
+    if (legacyQueries.has(arg)) query = true;
     // Value options accept attached values or an unambiguous long prefix.
     if (/^-z*[ft]$/.test(arg) || (arg.startsWith('--') && configValues.some(opt => opt.startsWith(arg)))) {
       i++;
@@ -183,23 +187,34 @@ function configWrite(args: string[]) {
   if (i >= args.length || (!action && i + 1 >= args.length)) return null;
   const section = action.endsWith('-section');
   const keys = args.slice(i, i + (action === 'rename-section' ? 2 : 1)).map(key => key.toLowerCase());
-  return { keys, section };
+  return { keys, section, query };
 }
 
 function forcedBranchDelete(args: string[]): boolean {
   let deletion = false;
   let force = false;
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === '--') break;
-    if (arg.length >= 5 && '--delete'.startsWith(arg)) deletion = true;
+    if (['--format', '--sort', '--points-at', '--set-upstream-to'].includes(arg)) {
+      i++;
+      continue;
+    }
+    // Older Git releases accept unique prefixes of --delete and --force.
+    if (arg.length >= 3 && '--delete'.startsWith(arg)) deletion = true;
     else if (arg === '--forc' || arg === '--force') force = true;
     else if (arg === '--no-force') force = false;
     else if (arg === '--no-delete') deletion = false;
     else if (/^-[^-]/.test(arg)) {
-      for (const flag of arg.slice(1)) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j];
         if (flag === 'D') return true;
         if (flag === 'd') deletion = true;
         if (flag === 'f') force = true;
+        if (flag === 'u') {
+          if (j === arg.length - 1) i++;
+          break;
+        }
         if (flag === 't') break; // optional attached tracking mode
       }
     }
@@ -230,7 +245,7 @@ export function gitMutationReason(command: string): { rule: string; reason: stri
     || key === 'http.proxy' || key === 'https.proxy')) {
     return { rule: remoteRule, reason: '修改 git 远端或凭据配置' };
   }
-  if (write.keys.some(key => executionConfig(key, write.section))) {
+  if (!write.query && write.keys.some(key => executionConfig(key, write.section))) {
     return { rule: 'B1: git_execution_config', reason: '修改可让 Git 运行外部程序的配置' };
   }
   return null;
