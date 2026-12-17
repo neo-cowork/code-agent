@@ -6,7 +6,7 @@ import ScreenCaptureKit
 
 // "App=title part,App" draws only those windows on gray. Unset draws the whole primary display.
 let only = ProcessInfo.processInfo.environment["LIVE_SPIKE_WINDOWS"]?.split(separator: ",").map { rule -> (String, String) in
-  let parts = rule.split(separator: "=", maxSplits: 1).map(String.init)
+  let parts = rule.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
   return (parts[0], parts.count > 1 ? parts[1] : "")
 }
 let gray = CGColor(gray: 0.45, alpha: 1) // ScreenCaptureKit does not retain it
@@ -40,6 +40,9 @@ var paths = CommandLine.arguments.dropFirst().makeIterator()
 let once = CommandLine.arguments.count > 1
 while let path = once ? paths.next() : readLine() {
   if waiting() { print("approval"); exit(3) }
-  try await shoot(path)
+  do { try await shoot(path) } catch {
+    if waiting() { print("approval"); exit(3) }
+    throw error
+  }
   print("ok")
 }

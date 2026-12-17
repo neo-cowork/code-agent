@@ -111,8 +111,9 @@ export async function batch(args: string[], deps: { source?: ReturnType<typeof c
       }
       const stop = new AbortController();
       const signal = stop.signal;
-      const started = Date.now();
-      const timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
+      // Compiling the Swift capture helper can take a minute, so the cell clock starts with the first frame.
+      let started = Date.now();
+      let timer = setTimeout(() => stop.abort(), 180_000);
       const recorder = new Recorder(dir, deps.source ?? capture(), signal);
       let success = false;
       let turns: Turn[] | undefined;
@@ -122,6 +123,10 @@ export async function batch(args: string[], deps: { source?: ReturnType<typeof c
           const jpeg = await sharp({ create: { width: 854, height: 480, channels: 3, background: 'blue' } }).jpeg().toBuffer();
           frame = () => ({ at: Date.now(), jpeg });
         } else if (cell.video) frame = await recorder.start();
+        signal.throwIfAborted();
+        clearTimeout(timer);
+        started = Date.now();
+        timer = setTimeout(() => stop.abort(), cell.seconds * 1000);
         if (cell.clips) turns = await converse({
           ear: cell.ear, key: keys[cell.ear], endpoint: cell.ear === 'qwen' ? o['qwen-url'] : o['seed-url'],
           signal, clips: cell.clips, frame, ledger, bound: bound.realtime, log,
@@ -142,8 +147,10 @@ export async function batch(args: string[], deps: { source?: ReturnType<typeof c
         signal.throwIfAborted();
         success = true;
       } catch (error) {
-        if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(() => undefined);
-        const message = error instanceof Error ? error.message : '';
+        let message = error instanceof Error ? error.message : '';
+        if (!signal.aborted && recorder.steps.length) await recorder.settle().catch(late => {
+          if (late instanceof Error && late.message === APPROVAL) message = APPROVAL;
+        });
         // Nobody answered the system prompt. Stop the batch and leave this cell unscored so it reruns.
         if (message === APPROVAL) {
           log({ reason: APPROVAL });

@@ -485,6 +485,19 @@ it('cuts stalled control sockets at the configured deadline', async () => {
   expect(journal().filter(r => r.kind === 'call')).toHaveLength(8);
 });
 
+it('starts the cell clock after the capture helper delivers its first frame', async () => {
+  stall = true;
+  let waited = false;
+  const slow = async () => {
+    if (!waited) { waited = true; await new Promise(done => setTimeout(done, 1500)); }
+    return source();
+  };
+  const [first] = await batch([...flags, '--out', out, '--tasks', tasks, ...ready, '--recordings', manifest(4), '--calls', '8', '--max-call-s', '0.4'],
+    { source: slow, port });
+  expect(first.elapsedMs).toBeLessThan(1200);
+  expect(sessions.length).toBe(8);
+});
+
 it('summarizes ten Neo cells and skips all completed records', async () => {
   const args = [...ready, ...allow, '--ear', 'qwen', '--executor', 'neo'];
   const results = await run(args);
@@ -590,8 +603,16 @@ for await (const path of createInterface({ input: process.stdin })) {
     // The long recording keeps the second case on air until the prompt appears.
     await expect(batch([...flags, '--out', out, '--tasks', tasks, '--ear', 'qwen', '--executor', 'neo', '--cell', 'qwen:neo:find:1', ...ready], { port }))
       .rejects.toThrow('screen recording approval pending');
+    expect(readFileSync(starts, 'utf8')).toBe('x');
+    if (asksAt === 1) {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/live-screen-spike/index.ts', ...flags, '--out', out,
+        '--tasks', tasks, '--cell', 'qwen:neo:find:1', ...ready], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let shown = '';
+      child.stderr.on('data', chunk => { shown += chunk; });
+      await once(child, 'close');
+      expect(shown).toContain('answer the macOS prompt on this Mac, then rerun');
+    }
   } finally { vi.stubEnv('LIVE_SPIKE_CAPTURE', undefined); }
-  expect(readFileSync(starts, 'utf8')).toBe('x');
   expect(sessions).toHaveLength(asksAt === 1 ? 0 : 1);
   expect(journal().at(-1).kind).toBe('release');
   expect(existsSync(join(out, 'qwen:neo:find:1.json'))).toBe(false);
