@@ -2300,6 +2300,8 @@ export class ToolExecutor {
               if (
                 classification.traceStep?.rule === 'B1: sensitive_credential_read'
                 || classification.traceStep?.rule === 'B1: git_remote_or_credential_write'
+                || classification.traceStep?.rule === 'B1: git_execution_config'
+                || classification.traceStep?.rule === 'B1: git_forced_branch_delete'
               ) {
                 deterministicAskReason = classification.reason;
               }

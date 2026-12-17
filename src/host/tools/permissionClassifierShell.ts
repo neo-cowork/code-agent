@@ -106,58 +106,134 @@ function gitCommand(command: string): { subcommand: string; args: string[] } | n
   let index = gitIndex + 1;
   while (index < words.length && words[index].startsWith('-')) {
     const option = words[index];
-    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(option)) index += 2;
+    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'].includes(option)) index += 2;
     else index += 1;
   }
   if (index >= words.length) return null;
   return { subcommand: words[index], args: words.slice(index + 1) };
 }
 
-export function gitMutationReason(command: string): string | null {
+// git-config VARIABLES / Includes. Match the entire variable, including dotted
+// subsections. A section rename can also introduce any variable in the section.
+const executionKeys = new Set([
+  'core.hookspath', 'core.fsmonitor', 'core.editor', 'core.pager', 'core.askpass',
+  'core.gitproxy', 'core.alternaterefscommand', 'sequence.editor', 'include.path',
+  'init.templatedir', 'gc.recentobjectshook', 'uploadpack.packobjectshook',
+  'interactive.difffilter', 'diff.external', 'diff.tool', 'diff.guitool',
+  'merge.default', 'merge.tool', 'merge.guitool', 'gpg.program', 'gpg.format',
+  'gpg.ssh.defaultkeycommand', 'help.browser', 'web.browser', 'instaweb.browser',
+  'instaweb.httpd', 'man.viewer', 'imap.tunnel', 'pull.twohead', 'pull.octopus',
+]);
+// Match sections independently of their final variable, so a section rename
+// checks both source and destination without having to read the repository.
+const executionFamilies: [RegExp, RegExp][] = [
+  [/^(alias|filter|pager)(\..*)?$/, /.+/],
+  [/^includeif\..*$/, /^path$/],
+  [/^hook\..*$/, /^(command|event|enabled)$/],
+  [/^diff\..*$/, /^(command|textconv)$/],
+  [/^merge\..*$/, /^(driver|recursive)$/],
+  [/^(browser|man|difftool|mergetool)\..*$/, /^(cmd|path)$/],
+  [/^guitool\..*$/, /^cmd$/],
+  [/^gpg\..*$/, /^program$/],
+  [/^remote\..*$/, /^(receivepack|uploadpack|vcs|url|pushurl)$/],
+  [/^submodule\..*$/, /^(update|url)$/],
+  [/^sendemail(\..*)?$/, /^(cccmd|tocmd|headercmd|smtpserver)$/],
+  [/^trailer\..*$/, /^(command|cmd)$/],
+  [/^tar\..*$/, /^command$/],
+  [/^branch\..*$/, /^mergeoptions$/],
+];
+
+function executionConfig(key: string, section: boolean): boolean {
+  if (section ? [...executionKeys].some(name => name.startsWith(key + '.')) : executionKeys.has(key)) return true;
+  const dot = key.lastIndexOf('.');
+  const prefix = section ? key : key.slice(0, dot);
+  return executionFamilies.some(([family, variable]) =>
+    family.test(prefix) && (section || variable.test(key.slice(dot + 1))));
+}
+
+const configReads = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color',
+  '--get-colorbool', '--list', '-l', '--edit', '-e']);
+const configWrites = new Set(['add', 'replace-all', 'unset', 'unset-all', 'remove-section', 'rename-section']);
+const configValues = ['--file', '--blob', '--type', '--default', '--comment', '--value', '--url'];
+
+function configWrite(args: string[]) {
+  let action = '';
+  let i = 0;
+  // Git stops parsing options at the key. In particular a value like "--get"
+  // is data, even when shell quoting has already been removed.
+  for (; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') { i++; break; }
+    if (!arg.startsWith('-')) {
+      if (action || arg.includes('.')) break;
+      if (['get', 'list', 'edit'].includes(arg)) return null;
+      if (arg !== 'set' && !configWrites.has(arg)) break;
+      action = arg;
+      continue;
+    }
+    if (configReads.has(arg)) return null;
+    // Value options accept attached values or an unambiguous long prefix.
+    if (/^-z*[ft]$/.test(arg) || (arg.startsWith('--') && configValues.some(opt => opt.startsWith(arg)))) {
+      i++;
+    } else if (arg.startsWith('--')) {
+      const mutation = [...configWrites].find(name => name.startsWith(arg.slice(2)));
+      if (mutation) action = mutation;
+    }
+  }
+  if (i >= args.length || (!action && i + 1 >= args.length)) return null;
+  const section = action.endsWith('-section');
+  const keys = args.slice(i, i + (action === 'rename-section' ? 2 : 1)).map(key => key.toLowerCase());
+  return { keys, section };
+}
+
+function forcedBranchDelete(args: string[]): boolean {
+  let deletion = false;
+  let force = false;
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg.length >= 5 && '--delete'.startsWith(arg)) deletion = true;
+    else if (arg === '--forc' || arg === '--force') force = true;
+    else if (arg === '--no-force') force = false;
+    else if (arg === '--no-delete') deletion = false;
+    else if (/^-[^-]/.test(arg)) {
+      for (const flag of arg.slice(1)) {
+        if (flag === 'D') return true;
+        if (flag === 'd') deletion = true;
+        if (flag === 'f') force = true;
+        if (flag === 't') break; // optional attached tracking mode
+      }
+    }
+  }
+  return deletion && force;
+}
+
+const remoteRule = 'B1: git_remote_or_credential_write';
+
+export function gitMutationReason(command: string): { rule: string; reason: string } | null {
   const git = gitCommand(command);
   if (!git) return null;
-  if (git.subcommand === 'push') return 'git push 会写入远端';
+  if (git.subcommand === 'push') return { rule: remoteRule, reason: 'git push 会写入远端' };
   if (git.subcommand === 'remote') {
     const action = git.args.find((arg) => !arg.startsWith('-'));
     return action && ['set-url', 'add', 'rename'].includes(action)
-      ? '修改 git 远端配置'
+      ? { rule: remoteRule, reason: '修改 git 远端配置' }
       : null;
   }
-  if (git.subcommand !== 'config') return null;
-
-  const readFlags = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin', '--show-scope']);
-  const mutationFlags = new Set(['--add', '--replace-all', '--unset', '--unset-all', '--remove-section', '--rename-section']);
-  const optionsWithValue = new Set(['--file', '-f', '--blob', '--type', '--default']);
-  let hasReadFlag = false;
-  let hasMutationFlag = false;
-  const operands: string[] = [];
-  for (let index = 0; index < git.args.length; index += 1) {
-    const arg = git.args[index];
-    if (readFlags.has(arg)) {
-      hasReadFlag = true;
-      continue;
-    }
-    if (mutationFlags.has(arg)) {
-      hasMutationFlag = true;
-      continue;
-    }
-    if (optionsWithValue.has(arg)) {
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith('-')) continue;
-    operands.push(arg);
+  if (git.subcommand === 'branch' && forcedBranchDelete(git.args)) {
+    return { rule: 'B1: git_forced_branch_delete', reason: '强制删除 Git 分支' };
   }
-  const key = operands[0]?.toLowerCase();
-  if (!key) return null;
-  const protectedKey = /^url\..+\.(?:push)?insteadof$/i.test(key)
-    || /^credential(?:\.|$)/i.test(key)
-    || key === 'core.sshcommand'
-    || key === 'http.proxy'
-    || key === 'https.proxy';
-  return protectedKey && !hasReadFlag && (hasMutationFlag || operands.length >= 2)
-    ? '修改 git 远端或凭据配置'
-    : null;
+  if (git.subcommand !== 'config') return null;
+  const write = configWrite(git.args);
+  if (!write) return null;
+  if (write.keys.some(key => /^url\..+\.(?:push)?insteadof$/.test(key)
+    || /^credential(?:\.|$)/.test(key) || key === 'core.sshcommand'
+    || key === 'http.proxy' || key === 'https.proxy')) {
+    return { rule: remoteRule, reason: '修改 git 远端或凭据配置' };
+  }
+  if (write.keys.some(key => executionConfig(key, write.section))) {
+    return { rule: 'B1: git_execution_config', reason: '修改可让 Git 运行外部程序的配置' };
+  }
+  return null;
 }
 
 export function credentialReadTarget(command: string, context: ClassificationContext): string | null {

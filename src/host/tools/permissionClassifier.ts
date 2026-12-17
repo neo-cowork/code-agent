@@ -710,13 +710,13 @@ export class PermissionClassifier {
 
     const gitReason = gitMutationReason(command);
     if (gitReason) {
-      const reason = `${gitReason}，需要用户确认`;
+      const reason = `${gitReason.reason}，需要用户确认`;
       return {
         decision: 'ask',
         reason,
         confidence: 1,
         cached: false,
-        traceStep: createTraceStep('permission_classifier', 'B1: git_remote_or_credential_write', 'ask', reason, startTime),
+        traceStep: createTraceStep('permission_classifier', gitReason.rule, 'ask', reason, startTime),
         trustBoundary: true,
       };
     }
