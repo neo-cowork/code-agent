@@ -20,7 +20,7 @@ export function SchedulePlannedActions({ action }: Pick<CreateCronJobInput, 'act
     'file.write': toolUserLabel('Write', language),
   };
   return (
-    <section aria-label={copy.planTitle} className="space-y-1 rounded-md bg-indigo-500/5 px-2.5 py-2 text-xs">
+    <section aria-label={copy.planTitle} className="shrink-0 space-y-1 rounded-md bg-indigo-500/5 px-2.5 py-2 text-xs">
       <h4 className="font-medium text-badge-accent">{copy.planTitle}</h4>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         {(['mail', 'file'] as const).map((group) => {
