@@ -501,8 +501,11 @@ export const MODEL_ABBREV: Record<string, string> = {
   'claude-opus-4-20250514': 'opus-4',
 };
 
-/** 直连智谱的看图工具（标注、截图分析、PPT 审查等）用的型号，跟着智谱的看图默认走。 */
-export const ZHIPU_VISION_MODEL: string = catalogTables.visionDefaults.zhipu;
+/**
+ * 直连智谱的看图工具（标注、截图分析、PPT 审查等）用的型号。这些工具默认打 0ki 中转，
+ * 中转收不收 visionDefaults.zhipu（glm-5.4）的图还没核过，核过再换（N-FIX-VISION-ZHIPU-BASEURL-IGNORED）。
+ */
+export const ZHIPU_VISION_MODEL = 'glm-4.1v-thinking-flash' as const;
 
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。
