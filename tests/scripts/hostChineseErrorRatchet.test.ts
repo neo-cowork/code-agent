@@ -4,13 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error -- 纯 JS 静态门脚本，无类型声明
-import {
-  BASELINE_MAX,
-  assertChannelBridgeNoHanSendLiterals,
-  assertHostChineseErrorBaseline,
-  scanChannelBridgeHanSendLiterals,
-  scanHostChineseErrorLiterals,
-} from '../../scripts/host-chinese-error-ratchet.mjs';
+import { BASELINE_MAX, assertChannelBridgeNoHanSendLiterals, assertHostChineseErrorBaseline, scanChannelBridgeHanSendLiterals, scanHostChineseErrorLiterals } from '../../scripts/host-chinese-error-ratchet.mjs';
 
 type ScanReport = {
   fileCount: number;
