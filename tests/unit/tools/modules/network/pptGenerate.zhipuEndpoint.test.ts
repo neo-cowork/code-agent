@@ -146,7 +146,9 @@ describe('ppt_generate VLM callback endpoint', () => {
       };
       return {
         on: vi.fn().mockReturnThis(),
-        write: vi.fn().mockReturnThis(),
+        write: vi.fn((body: unknown) => {
+          expect(JSON.parse(String(body))).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
+        }),
         destroy: vi.fn(),
         end: vi.fn(() => {
           cb(res);
