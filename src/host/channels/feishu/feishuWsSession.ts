@@ -45,6 +45,7 @@ interface OpenFeishuWebSocketInput {
   channelName: string;
   onStatus: (status: ChannelAccountStatus, message?: string) => void;
   onEvent: (data: unknown) => Promise<void>;
+  onCardAction?: (data: unknown) => Promise<unknown>;
   attach: (client: lark.WSClient) => void;
   detach: () => void;
   isCurrent: (client: lark.WSClient) => boolean;
@@ -150,7 +151,12 @@ export function openFeishuWebSocket(input: OpenFeishuWebSocketInput): FeishuWsSe
     verificationToken: input.config.verificationToken,
   }).register({
     'im.message.receive_v1': async (data) => {
+      if (!current()) return;
       await input.onEvent(data);
+    },
+    'card.action.trigger': async (data) => {
+      if (!current()) return;
+      return input.onCardAction ? await input.onCardAction(data) : undefined;
     },
   });
   const startParams = {
