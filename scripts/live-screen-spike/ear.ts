@@ -153,7 +153,9 @@ export async function listen(options: {
                 status.functionReceived = true;
                 if (probe && /blue|蓝/i.test(command.target_description)) status.frameAccepted = true;
                 execution = options.execute(command, decidedAt || sentAt, Date.now(), lifetime);
-                // Seed only proves it read the frame in the usage that follows the call.
+                // Seed only proves it read the frame in the usage of the turn that follows the tool result.
+                if (seed && probe) send('conversation.item.create', { items: [
+                  { call_id: item.call_id, role: 'tool', content: [{ type: 'input_text', text: '已完成' }] }] });
                 if (seed) void execution.then(async () => {
                   for (let i = 0; probe && !status.frameAccepted && i < 50; i++) await sleep(100, undefined, { signal: lifetime });
                   done = true; ok();

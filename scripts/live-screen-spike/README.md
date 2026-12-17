@@ -4,7 +4,9 @@ Run from the repo root with Node 24 and npm. The script defaults to a zero
 budget and denies input. The following command is for the **later** approved
 experiment, on a dedicated test desktop with only test content visible.
 It sends primary-display frames, spoken prompts and possibly AX labels and
-window screenshots to the selected services. Clear unrelated windows first.
+window screenshots to the selected services. Clear unrelated windows first,
+or set LIVE_SPIKE_CAPTURE to a program that writes a JPEG of only the test
+windows to the path it is given.
 
 ```sh
 npx tsx scripts/live-screen-spike/index.ts --init-ledger --cap-cny 50 --approve allow-listed

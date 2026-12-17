@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import type { Context } from './execute';
 import type { Command } from './ear';
 
@@ -9,8 +10,10 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
       ...(ctx.keys.neo ? { Authorization: 'Bearer ' + ctx.keys.neo } : {}) },
   });
   const response = await post('/api/run', {
-    prompt: 'Use only computer_use within ' + ctx.targetApp + '. ' + JSON.stringify(goal),
-    project: process.cwd(),
+    // A plain message reaches the foreground face, which may only delegate. The slash
+    // selects the full executor, as a voice call does when it starts background work.
+    prompt: '/ Use only computer_use within ' + ctx.targetApp + '. ' + JSON.stringify(goal),
+    project: tmpdir(),
   });
   if (!response.ok || !response.body) throw Error('Neo run failed');
   const calls = new Map<string, { start: number; target: unknown; action: string; elements: unknown[]; at: number }>();
@@ -54,7 +57,8 @@ export async function neo(ctx: Context, goal: Command, captured: number, ready: 
           runId = data.runId;
         } else if (event === 'permission_request' && !data.resolved) {
           if (!sessionId || data.sessionId !== sessionId || !data.id) throw Error('unbound request');
-          const allow = ctx.permit(data.tool, data.details?.targetApp?.name, data.forceConfirm, data.id);
+          const app = data.details?.targetApp;
+          const allow = ctx.permit(data.tool, app?.name ?? app, data.forceConfirm, data.id);
           const reply = await post('/api/agent/permission-response', [data.id, allow ? 'allow' : 'deny', sessionId]);
           const result = await reply.json();
           if (!reply.ok || !result.success || result.data?.closed) throw Error('permission undelivered');
