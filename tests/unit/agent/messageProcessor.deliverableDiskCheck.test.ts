@@ -196,6 +196,10 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
       expect.stringContaining(path.join(workRoot, 'ghost.html')),
       'deliverable-disk-check',
     );
+    expect(ctx.onEvent).toHaveBeenCalledWith({
+      type: 'message_delta',
+      data: expect.objectContaining({ role: 'assistant', path: 'content', op: 'replace', text: '', turnId: 'turn-1' }),
+    });
     // 补轮拦截发生在落库前：幻觉回复不进账本。
     expect(contextAssembly.addAndPersistMessage).not.toHaveBeenCalled();
   });

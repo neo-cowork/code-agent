@@ -532,6 +532,11 @@ export class MessageProcessor {
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
+        // The rejected text may already be visible. Retract only this turn's draft before retrying.
+        const turnId = this.ctx.turn.currentTurnId;
+        if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
+          type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
+        });
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
@@ -570,10 +575,8 @@ export class MessageProcessor {
     if (isForcedFinalTextPass && finalContent.trim().length === 0 && iterations >= this.ctx.maxIterations) {
       langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'text_response' });
       this.ctx.telemetryAdapter?.onTurnEnd(this.ctx.turn.currentTurnId, '', response.thinking, this.ctx.contextHealth.currentSystemPromptHash);
-      this.ctx.onEvent({
-        type: 'turn_end',
-        data: { turnId: this.ctx.turn.currentTurnId },
-      });
+      this.ctx.onEvent({ type: 'turn_end',
+        data: { turnId: this.ctx.turn.currentTurnId } });
       this.contextAssembly.updateContextHealth();
       if (typeof this.contextAssembly.checkAndAutoCompress === 'function') {
         await this.contextAssembly.checkAndAutoCompress();
@@ -583,9 +586,7 @@ export class MessageProcessor {
 
     // Artifact extraction
     const artifacts = extractArtifacts(finalContent);
-    if (artifacts.length > 0) {
-      assistantMessage.artifacts = artifacts;
-    }
+    if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 
     if (this.ctx.control.isCancelled) {
       logger.info('[AgentLoop] Skipping final text persistence after late cancellation', {
