@@ -19,17 +19,18 @@ export function qwen(audioIn: number, visualAndText: number, audioOut: number, t
 }
 
 // N-VOICE-LIVE-SCREEN-SPIKE-PRICE-2026-12-14 §5.2 High, scope cut.
+// spoken: greeting plus answers may fill the call with audio output (12.5 tokens/s), both directions doubled.
 // R replies re-bill media (R+1)/2 times, prior text 180 per turn.
 // Bound even silence as audio and allow the entire reply budget as text OR audio.
 // GUI: 15 calls, 181.5K cumulative input + 16.5K output, conservatively
 // charge at the aggregate tier. Judge uses one bounded Seed-lite request.
-export function estimate(ear: Ear, seconds: number, video: boolean, executor?: Executor) {
+export function estimate(ear: Ear, seconds: number, video: boolean, executor?: Executor, spoken = false) {
   const replies = executor ? 4 : 3;
   const history = (replies + 1) / 2;
   const input = replies * 2000 + 90 * replies * (replies - 1)
     + (video ? Math.ceil(seconds) * 405 * history : 0);
   const realtime = ear === 'seed' ? seconds / 60 * (video ? 0.4 : 0.2)
-    : qwen(7 * Math.max(1, seconds) * history, input, 28 * 12.5, replies * 512);
+    : qwen(7 * Math.max(1, seconds) * history, input, spoken ? 25 * seconds : 28 * 12.5, replies * 512);
   const chat = executor === 'seed-gui' ? ark(181500, 16500)
     : executor === 'resolve' ? ark(32768, 128) : 0;
   return { realtime, chat, replies };
@@ -52,7 +53,7 @@ function reservation(cell: string, seconds: number) {
     || (matrix ? seconds !== 120 || !['neo', 'seed-gui', 'resolve'].includes(executor!)
       : !['check', 'replay', 'call'].includes(mode))) throw Error('invalid reservation');
   const video = mode !== 'replay';
-  const bound = estimate(ear, seconds, video, executor);
+  const bound = estimate(ear, seconds, video, executor, mode === 'replay' || mode === 'call');
   return { cell, ear, video, executor, realtime: bound.realtime, remaining: bound.realtime + bound.chat };
 }
 

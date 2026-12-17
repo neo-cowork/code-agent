@@ -155,6 +155,7 @@ describe('live-screen-spike 92-row turn-taking replay arms verify', () => {
       '--import', 'tsx', 'scripts/live-screen-spike/standin.ts',
       '--port', '0',
       '--receipts', receiptsFile,
+      '--manifest', manifestFile,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
 
     try {
@@ -184,6 +185,7 @@ describe('live-screen-spike 92-row turn-taking replay arms verify', () => {
       });
       expect(replayRun.code, replayRun.stderr).toBe(0);
       expect(replayRun.stdout).toContain('100.0% | 0.000000');
+      expect(replayRun.stdout).toContain('{"key":"seed interrupt","good":1,"valid":1,"total":1,"stopped":1,"replied":1');
       expect(replayRun.stdout).toContain('ledger {"aliyun":0,"volc":0,"combined":0}');
       const ledgerLines = readFileSync(join(runOut, 'ledger.jsonl'), 'utf8').trim().split('\n');
       expect(ledgerLines[0]).toBe('{"version":1,"offline":true}');
@@ -279,5 +281,5 @@ describe('live-screen-spike 92-row turn-taking replay arms verify', () => {
     expect(bytesCheck.code).toBe(1);
     expect(bytesCheck.stderr).toContain(affectedMissingRow.sessionId);
     expect(bytesCheck.stderr).toContain(`arm ${bytesMutated[0].ear}`);
-  }, 45000);
+  }, 90000);
 });

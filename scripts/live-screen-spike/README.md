@@ -23,13 +23,16 @@ the text to speech in the private run directory. No resets are performed.
   `--executor`. Repetition numbers are 1 and 2.
 - Use `--self-check seed` or `--self-check qwen` for a synthetic frame and
   short silence. A frame needs an explicit acknowledgement or image usage.
-- Use `--audio-replay FILE` for audio-only input to both ears. Use
-  `--calls 8 --max-call-s 90 --recordings FILE` for the first four recorded
-  clips with video for each ear. Both accept either the legacy `interrupts`
-  manifest shape (top-level `format` plus `interrupts`, PCM paths relative to
-  `audio/`) or the 92-row `rows` manifest shape (top-level `format`, `sets`,
-  `rows`, PCM paths relative to the manifest folder). `playedMs` is the pre-roll
-  delay. Neither mode performs desktop actions.
+- Use `--audio-replay FILE` for audio-only input to both ears. The assistant
+  reads a greeting, the recording starts once it has been audible for
+  `playedMs`, and the run records whether playback stopped and whether a new
+  answer followed. Use `--calls 8 --max-call-s 90 --recordings FILE` for four
+  calls with video for each ear, each playing a nod, a bystander and two
+  interruptions. Both accept either the legacy `interrupts` manifest shape
+  (top-level `format` plus `interrupts`, PCM paths relative to `audio/`) or the
+  92-row `rows` manifest shape (top-level `format`, `sets`, `rows`, PCM paths
+  relative to the manifest folder). Neither mode performs desktop actions.
+  The `turns` lines count only recordings that met a speaking assistant.
 - Set DASHSCOPE_API_KEY, VOLC_SPEECH_API_KEY and ARK_API_KEY in the environment.
   Override complete endpoints with `--qwen-url`, `--seed-url`, `--ark-url`
   and `--judge-url`. A custom judge uses JUDGE_API_KEY and must serve Seed
@@ -52,7 +55,7 @@ loopback stand-in, replay at zero cap, and check the recorded receipts:
 ```sh
 OUT=~/work/out/replay-arms-verify-$(date +%m%d%H%M)
 export DASHSCOPE_API_KEY=offline-dummy VOLC_SPEECH_API_KEY=offline-dummy
-npx tsx scripts/live-screen-spike/standin.ts --port 18765 --receipts "$OUT/receipts.jsonl" &
+npx tsx scripts/live-screen-spike/standin.ts --port 18765 --receipts "$OUT/receipts.jsonl" --manifest tests/eval/voice/fixtures/audio/turnTakingReplay.json &
 STANDIN_PID=$!
 npx tsx scripts/live-screen-spike/index.ts --offline --init-ledger --cap-cny 0 --out "$OUT/run" --audio-replay tests/eval/voice/fixtures/audio/turnTakingReplay.json --qwen-url ws://127.0.0.1:18765/qwen --seed-url ws://127.0.0.1:18765/seed
 npx tsx scripts/live-screen-spike/replayCheck.ts --manifest tests/eval/voice/fixtures/audio/turnTakingReplay.json --receipts "$OUT/receipts.jsonl" > "$OUT/check.txt"
