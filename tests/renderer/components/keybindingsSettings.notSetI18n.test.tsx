@@ -19,13 +19,27 @@ beforeEach(() => {
   invokeDomain.mockResolvedValue(undefined);
   useBundledCapabilityStore.setState({ installed: { 'builtin.voice-live': true, 'builtin.voice-input': true } });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('快捷键页未绑定项的「未设置」跟随界面语言（FB-1293）', () => {
   it('英文界面显示 Not set，整页没有中文', async () => {
     useAppStore.setState({ language: 'en' });
     const { container } = render(<KeybindingsSettings />);
     await waitFor(() => expect(container.textContent).toContain('Default: Not set'));
+    expect(container.textContent).not.toMatch(HAN);
+  });
+
+  it('shows both conflicting actions and the reserved key reason in English', async () => {
+    useAppStore.setState({ language: 'en' });
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const binding = { enabled: true, accelerator: 'Cmd+Space' };
+    invokeDomain.mockResolvedValue({ keybindings: {
+      version: 1, bindings: { 'app.toggle': binding, 'app.quickAsk': binding },
+    } });
+    const { container } = render(<KeybindingsSettings />);
+    await waitFor(() => expect(container.textContent).toContain('Reserved by macOS Spotlight by default'));
+    expect(container.textContent).toContain('Shortcut conflicts found');
+    expect(container.textContent).toMatch(/Open \/ hide app.{1,5}Quick ask/);
     expect(container.textContent).not.toMatch(HAN);
   });
 

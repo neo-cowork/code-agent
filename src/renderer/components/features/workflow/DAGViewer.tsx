@@ -26,10 +26,11 @@ import { TaskDetailPanel } from './TaskDetailPanel';
 import { useDAGLayout } from './useDAGLayout';
 import type {
   DAGLayoutOptions,
+  DAGVisualizationState,
   TaskNodeData,
   DependencyEdgeData,
 } from '../../../../shared/contract/dagVisualization';
-import type { DAGStatus, DAGStatistics } from '../../../../shared/contract/taskDAG';
+import type { DAGStatus } from '../../../../shared/contract/taskDAG';
 import {
   TASK_STATUS_COLORS,
   formatDuration,
@@ -67,23 +68,6 @@ const defaultEdgeOptions = {
     color: '#4B5563',
   },
 };
-
-/**
- * DAG 可视化状态（简化版，用于组件 props）
- */
-export interface DAGVisualizationState {
-  dagId: string;
-  name: string;
-  description?: string;
-  status: DAGStatus;
-  statistics: DAGStatistics;
-  nodes: TaskNodeFlowType[];
-  edges: DependencyEdgeFlowType[];
-  criticalPath?: string[];
-  startedAt?: number;
-  completedAt?: number;
-  error?: string;
-}
 
 interface DAGViewerProps {
   dagState: DAGVisualizationState | null;
@@ -261,15 +245,19 @@ export const DAGViewer = memo(({
             />
           )}
 
-          {/* 状态面板 */}
-          <Panel position="top-left" className="!m-2">
-            <DAGStatusPanel dagState={dagState} />
-          </Panel>
+          {/* The chat header and single node already show the complete run. */}
+          {!dagState.chatTurn && (
+            <>
+              <Panel position="top-left" className="!m-2">
+                <DAGStatusPanel dagState={dagState} />
+              </Panel>
 
-          {/* 统计面板 */}
-          <Panel position="top-right" className="!m-2">
-            <DAGStatisticsPanel dagState={dagState} />
-          </Panel>
+              {/* 统计面板 */}
+              <Panel position="top-right" className="!m-2">
+                <DAGStatisticsPanel dagState={dagState} />
+              </Panel>
+            </>
+          )}
         </ReactFlow>
       </div>
 
