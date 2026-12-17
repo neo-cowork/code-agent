@@ -25,20 +25,24 @@ function withOrderedToolResults(messages: readonly Message[]): Message[] {
   }));
 }
 
-export function resolveBrowserTakeoverTaskHandoff(
-  sessionId: string | undefined,
-  messages: readonly Message[],
-  deliveryFailure: ReturnType<typeof getTaskDeliveryFailure>,
-): string | undefined {
-  if (!sessionId || deliveryFailure !== undefined) return undefined;
+export function hasBrowserTakeoverRefusal(messages: readonly Message[]): boolean {
   const results = withOrderedToolResults(messages).flatMap((message) => message.toolResults ?? []);
   const lastError = results.findLast((result) => {
     const metadata = result.metadata;
     const surfaceError = metadata?.surfaceExecutionErrorV1 as { code?: unknown } | undefined;
     return !result.success && (metadata?.code ?? surfaceError?.code) !== 'SURFACE_SESSION_BUSY';
   });
-  if (lastError?.metadata?.code !== 'SECRET_REF_ORIGIN_MISMATCH'
-    || lastError.metadata.surfaceSessionState !== 'waiting_human') return undefined;
+  return lastError?.metadata?.code === 'SECRET_REF_ORIGIN_MISMATCH'
+    && lastError.metadata.surfaceSessionState === 'waiting_human';
+}
+
+export function resolveBrowserTakeoverTaskHandoff(
+  sessionId: string | undefined,
+  messages: readonly Message[],
+  deliveryFailure: ReturnType<typeof getTaskDeliveryFailure>,
+): string | undefined {
+  if (!sessionId || deliveryFailure !== undefined) return undefined;
+  if (!hasBrowserTakeoverRefusal(messages)) return undefined;
   return getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)?.serviceKey;
 }
 

@@ -6,6 +6,8 @@ import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../..
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
+const userWantsApproval = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
 const request = '帮我做一份 8 页的季度汇报 PPT（Q3 业务回顾：营收、用户增长、产品进展、风险、Q4 计划）。先给我看 3 种不同风格的样张图，我选一个后再出完整 8 页 PPTX。';
 const namedCandidates = request
   .replace('3 种不同风格', 'corporate、minimal、bold-editorial 三种风格')
@@ -21,7 +23,19 @@ const args = { title: '制作样张', short_name: '样张', lane_key: 'slides', 
 const allow: CanUseToolFn = async () => ({ allow: true });
 const first = { id: 'first', role: 'user', content: request };
 
-afterEach(() => { vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
+afterEach(() => { userWantsApproval.mockReset(); vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
+
+it('keeps the user approval decision when replacing a delegated PPT preview plan', async () => {
+  messages.getMessages.mockResolvedValue([first]);
+  userWantsApproval.mockResolvedValue(true);
+  await executeDelegateTask({ ...args, confirm_before_run: false }, ctx, allow);
+  expect(userWantsApproval).toHaveBeenCalledWith([first], args.prompt, {
+    working: ctx.workingDir, project: scope.primaryRoot,
+  }, ctx.sessionId, ctx.abortSignal);
+  const child = getSessionCommandCenter().list('chat')[0];
+  expect(child.options?.confirmBeforeRun).toBe(true);
+  expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
+});
 
 it.each([
   request,

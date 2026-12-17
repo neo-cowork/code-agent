@@ -210,6 +210,7 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
       // Services

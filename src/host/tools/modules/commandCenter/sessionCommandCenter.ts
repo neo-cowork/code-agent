@@ -13,6 +13,7 @@ import type {
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
 import { approvalReceipt } from '../../../task/backgroundApproval';
+import { userWantsApproval } from '../../../task/userApprovalRequest';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -220,6 +221,7 @@ export async function executeDelegateTask(
 
   let pptSample: PptSampleJob | undefined;
   let originalRequest: string | undefined;
+  let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
       const messages = await getSessionManager().getMessages(session);
@@ -240,6 +242,12 @@ export async function executeDelegateTask(
           );
         }
       }
+      // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
+      const wanted = source && await userWantsApproval(messages, rawPrompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal);
+      if (wanted !== undefined && wanted !== confirmBeforeRun) {
+        confirmBeforeRun = wanted;
+        ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
+      }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
@@ -257,6 +265,8 @@ export async function executeDelegateTask(
       ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
     }
   }
+  // 上面的判断要等几秒，期间用户可能点了停止；任务还没登记，停止取消不到它，所以这里不能再建。
+  if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
   // 模型说「用户要排队」不算数：本轮发起话得是用户照未答回执回的一句「排队」，且对得上同一件任务。
   // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
   let queueWhenFull = options.handoffQueueWhenFull === true;
@@ -297,7 +307,7 @@ export async function executeDelegateTask(
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
-      ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
+      ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
       ...(pptSample ? { pptSample } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',

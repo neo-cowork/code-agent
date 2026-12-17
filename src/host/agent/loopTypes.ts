@@ -143,6 +143,8 @@ export interface AgentLoopConfig {
   effortLevel?: import('../../shared/contract/agent').EffortLevel;
   /** /goal 自治模式契约；存在则激活 goal 模式（设 ctx.goalMode + maxIterations=maxTurns） */
   goalContract?: GoalContract;
+  /** Text preceding the cancellation marker on an explicit user-stop resume. */
+  readonly stoppedListPrefix?: string;
   /** Rebuilt /goal controller state after a durable native recovery. */
   goalRecoverySnapshot?: import('./goalModeController').GoalRecoverySnapshot;
   /** Approved Neo Tag work card context for this run. */
