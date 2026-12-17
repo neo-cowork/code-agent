@@ -469,7 +469,6 @@ fn run_osascript(script: &str) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
@@ -646,9 +645,9 @@ fn probe_accessibility_permission() -> NativePermissionStatus {
 
 #[cfg(target_os = "macos")]
 fn probe_screen_capture_permission() -> NativePermissionStatus {
-    // Call CGPreflightScreenCaptureAccess() directly via FFI — checks THIS process's TCC record
+    // Own preflight first, then a fresh process: this one keeps reading a stale "denied" after a mid-run grant.
     let bundle_id = current_bundle_id();
-    let granted = unsafe { CGPreflightScreenCaptureAccess() };
+    let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
     if granted {
         permission_status(
             "screenCapture",
@@ -657,16 +656,6 @@ fn probe_screen_capture_permission() -> NativePermissionStatus {
             false,
             Some("CGPreflightScreenCaptureAccess() returned true.".to_string()),
             None,
-            bundle_id,
-        )
-    } else if SCREEN_CAPTURE_REQUESTED.load(Ordering::SeqCst) {
-        permission_status(
-            "screenCapture",
-            "Screen Recording",
-            "needs_restart",
-            false,
-            Some("Screen Recording was requested in this session. Restart Agent Neo after granting it in System Settings.".to_string()),
-            Some("restart_after_grant".to_string()),
             bundle_id,
         )
     } else {
@@ -1545,18 +1534,18 @@ fn capture_screenshot_to_path(output_path: &PathBuf, silent: bool) -> Result<Scr
 
     #[cfg(target_os = "macos")]
     {
-        // Check permission via FFI — runs in THIS process so TCC checks the correct app bundle.
-        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        // Checks this app bundle's own grant (see check_screen_capture for why a second process may answer).
+        let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
         if !granted {
             // First time this session: trigger the system permission dialog via CGRequestScreenCaptureAccess().
             // This shows the popup ONCE; subsequent calls just return the cached result.
             if !SCREEN_CAPTURE_REQUESTED.swap(true, Ordering::SeqCst) {
                 let requested = unsafe { CGRequestScreenCaptureAccess() };
                 if !requested {
-                    return Err("Screen Recording permission not granted. A permission dialog should appear — please allow it and restart the app.".to_string());
+                    return Err("Screen Recording permission not granted. A permission dialog should appear — please allow it and try again.".to_string());
                 }
             } else {
-                return Err("Screen Recording permission not granted. Enable in System Settings > Privacy > Screen Recording, then restart the app.".to_string());
+                return Err("Screen Recording permission not granted. Enable in System Settings > Privacy > Screen Recording, then try again.".to_string());
             }
         }
 
@@ -2260,13 +2249,11 @@ pub fn desktop_update_analyze_text(
 pub fn desktop_open_system_settings(request: OpenSystemSettingsRequest) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
+        // 辅助功能和录屏的列表支持拖入 App：带上拖拽浮条，用户不用自己去找 Neo。
+        if let Some(pane) = crate::permission_guide::Pane::parse(&request.kind) {
+            return crate::permission_guide::show(pane, None).map(|()| true);
+        }
         let url = match request.kind.as_str() {
-            "screenCapture" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            }
-            "accessibility" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            }
             "microphone" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             }

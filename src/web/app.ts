@@ -267,6 +267,7 @@ export function createApp(deps: CreateAppDeps): express.Express {
     getBuildInfo,
     getPersistenceHealth,
     getDurableRunReady: () => isDurableRunGateOpen(getDurableRunRollout()),
+    getDataDir: resolveCodeAgentDataDir,
     getRendererServeDecision: getRendererServeDecision ?? (() => resolveRendererServeDecision(
       resolveCodeAgentDataDir(),
       path.resolve(__dirname, '..', 'renderer'),
