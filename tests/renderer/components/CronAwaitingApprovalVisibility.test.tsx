@@ -168,6 +168,24 @@ describe('visible run history', () => {
     expect(awaitingCalls()).toHaveLength(count);
   });
 
+  it('resolves an externally created job once and keeps genuinely deleted jobs distinct', async () => {
+    const catalog = vi.mocked(cronClient.listJobs);
+    const jobs = useCronStore.getState().allJobs;
+    const added = { ...jobs[0], id: 'new-job', name: '会议议程预览' };
+    catalog.mockClear().mockResolvedValueOnce([...jobs, added]);
+    const external = { ...next, jobId: added.id };
+    const deleted = { ...prior, id: 'older', jobId: 'deleted-job' };
+    history.mockResolvedValue([external, prior, deleted]);
+    await advance(4000);
+    expect(first()).toContain('会议议程预览运行中');
+    expect(screen.getAllByText('已删除的任务')).toHaveLength(1);
+    history.mockResolvedValue([{ ...external, status: 'completed', completedAt: 9 }, prior, deleted]);
+    await advance(2000);
+    expect(first()).toContain('会议议程预览完成');
+    await advance(8000);
+    expect(catalog).toHaveBeenCalledTimes(1);
+  });
+
   it('skips busy ticks, catches up on return and stops when hidden or unmounted', async () => {
     let finish!: () => void;
     history.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([prior]); }));

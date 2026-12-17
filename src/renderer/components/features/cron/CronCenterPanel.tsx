@@ -350,6 +350,26 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     [allJobs, jobs, language]
   );
 
+  // A run can precede the next catalog load when another window creates
+  // its job. Check missing IDs once, even if a deleted job stays in history.
+  const [checkedCatalog, setCheckedCatalog] = useState(() => ({
+    jobs: allJobs,
+    ids: new Set<string>(),
+  }));
+  const missingJobIds = useMemo(() => recentExecutions
+    .map(({ jobId }) => jobId)
+    .filter((id) => !Object.hasOwn(jobNameById, id)), [recentExecutions, jobNameById]);
+  const needsCatalog = checkedCatalog.jobs === allJobs
+    && missingJobIds.some((id) => !checkedCatalog.ids.has(id));
+  useEffect(() => {
+    if (!jobNamesLoaded || isLoading) return;
+    if (checkedCatalog.jobs !== allJobs || needsCatalog) {
+      setCheckedCatalog({ jobs: allJobs, ids: new Set(missingJobIds) });
+      if (needsCatalog) void useCronStore.getState().loadJobs();
+    }
+  }, [allJobs, checkedCatalog, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
+  const namesReady = jobNamesLoaded && !isLoading && !needsCatalog;
+
   const runsOnByJobId = useMemo(
     () => Object.fromEntries(jobs.map((job) => [job.id, job.runsOn])),
     [jobs]
@@ -534,7 +554,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                 selectedExecutionId={selectedExecutionId}
                 onSelectExecution={setSelectedExecutionId}
                 jobNameById={jobNameById}
-                jobNamesLoaded={jobNamesLoaded}
+                jobNamesLoaded={namesReady}
                 runsOnByJobId={runsOnByJobId}
                 awaitingByJobId={awaitingByJobId}
               />
@@ -542,7 +562,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                 <CronExecutionDetail
                   execution={selectedExecution}
                   jobName={selectedExecution ? jobNameById[selectedExecution.jobId] : undefined}
-                  jobNamesLoaded={jobNamesLoaded}
+                  jobNamesLoaded={namesReady}
                   runsOn={selectedExecution?.runsOn ?? (selectedExecution ? runsOnByJobId[selectedExecution.jobId] : undefined)}
                   hasRunBudget={selectedExecution ? (allJobs.find((job) => job.id === selectedExecution.jobId)?.maxRunBudget ?? 0) > 0 : false}
                   awaitingRun={selectedExecution ? awaitingByJobId.get(selectedExecution.jobId) ?? null : null}
