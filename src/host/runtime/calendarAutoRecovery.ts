@@ -2,15 +2,33 @@ import { ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS } from '../../shared/constants/envR
 import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { envBlockedNotes } from '../agent/runtime/envBlockedNotes';
 
-interface ActiveCalendarAutoRecovery {
+export interface ActiveCalendarAutoRecovery {
   readonly runId: string;
   readonly sessionId: string;
   readonly timeoutMs: number;
+  readonly signal: AbortSignal;
   currentToolCallId: string;
   fenced: boolean;
+  released: boolean;
 }
 
-const activeRecoveries = new Map<string, ActiveCalendarAutoRecovery>();
+export class CalendarAutoRecoveryFallbackParkError extends EnvBlockedError {
+  readonly fallbackReason: 'failed' | 'timeout';
+
+  constructor(toolCallId: string, fallbackReason: 'failed' | 'timeout') {
+    super('perm_calendars', 'calendar', toolCallId);
+    this.name = 'CalendarAutoRecoveryFallbackParkError';
+    this.fallbackReason = fallbackReason;
+    this.noticePublished = true;
+  }
+}
+
+interface StoredCalendarAutoRecovery {
+  readonly entry: ActiveCalendarAutoRecovery;
+  readonly controller: AbortController;
+}
+
+const activeRecoveries = new Map<string, StoredCalendarAutoRecovery>();
 
 /** Track an active post-restart Calendar automatic recovery attempt across the resumed turn. */
 export function beginCalendarAutoRecovery(input: {
@@ -19,39 +37,60 @@ export function beginCalendarAutoRecovery(input: {
   toolCallId: string;
   timeoutMs?: number;
 }): () => void {
+  clearCalendarAutoRecovery(input.runId);
+  const controller = new AbortController();
   const entry: ActiveCalendarAutoRecovery = {
     runId: input.runId,
     sessionId: input.sessionId,
     timeoutMs: input.timeoutMs ?? ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS,
+    signal: controller.signal,
     currentToolCallId: input.toolCallId,
     fenced: false,
+    released: false,
   };
-  activeRecoveries.set(input.runId, entry);
+  const stored: StoredCalendarAutoRecovery = { entry, controller };
+  activeRecoveries.set(input.runId, stored);
   return () => {
-    if (activeRecoveries.get(input.runId) === entry) {
+    if (activeRecoveries.get(input.runId) === stored) {
       activeRecoveries.delete(input.runId);
+    }
+    if (!entry.released) {
+      entry.released = true;
+      controller.abort();
     }
   };
 }
 
 export function getActiveCalendarAutoRecovery(runId: string | undefined): ActiveCalendarAutoRecovery | undefined {
-  return runId ? activeRecoveries.get(runId) : undefined;
+  return runId ? activeRecoveries.get(runId)?.entry : undefined;
+}
+
+export function isCalendarAutoRecoveryCurrent(entry: ActiveCalendarAutoRecovery | undefined): boolean {
+  if (!entry || entry.released || entry.fenced || entry.signal.aborted) return false;
+  return activeRecoveries.get(entry.runId)?.entry === entry;
 }
 
 export function setCalendarAutoRecoveryToolCallId(runId: string | undefined, toolCallId: string | undefined): void {
   if (!runId || !toolCallId) return;
-  const entry = activeRecoveries.get(runId);
+  const entry = activeRecoveries.get(runId)?.entry;
   if (entry) entry.currentToolCallId = toolCallId;
 }
 
 export function markCalendarAutoRecoveryFenced(runId: string | undefined): void {
   if (!runId) return;
-  const entry = activeRecoveries.get(runId);
+  const entry = activeRecoveries.get(runId)?.entry;
   if (entry) entry.fenced = true;
 }
 
 export function clearCalendarAutoRecovery(runId: string | undefined): void {
-  if (runId) activeRecoveries.delete(runId);
+  if (!runId) return;
+  const stored = activeRecoveries.get(runId);
+  if (!stored) return;
+  activeRecoveries.delete(runId);
+  if (!stored.entry.released) {
+    stored.entry.released = true;
+    stored.controller.abort();
+  }
 }
 
 /**
@@ -63,7 +102,7 @@ export function buildCalendarFallbackParkError(input: {
   toolCallId: string;
   reason: 'failed' | 'timeout';
   now?: number;
-}): EnvBlockedError {
+}): CalendarAutoRecoveryFallbackParkError {
   const at = input.now ?? Date.now();
   envBlockedNotes.set(input.runId, {
     class: 'perm_calendars',
@@ -71,7 +110,5 @@ export function buildCalendarFallbackParkError(input: {
     toolCallId: input.toolCallId,
     autoRecoveryFallback: { reason: input.reason, at },
   });
-  const error = new EnvBlockedError('perm_calendars', 'calendar', input.toolCallId);
-  error.noticePublished = true;
-  return error;
+  return new CalendarAutoRecoveryFallbackParkError(input.toolCallId, input.reason);
 }

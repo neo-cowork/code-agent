@@ -19,10 +19,19 @@ import { isCalendarFailure } from '../../../connectors/native/calendar';
 import { EnvBlockedError } from '../../../permissions/envAssist/EnvBlockedError';
 import {
   buildCalendarFallbackParkError,
+  CalendarAutoRecoveryFallbackParkError,
   clearCalendarAutoRecovery,
   getActiveCalendarAutoRecovery,
+  isCalendarAutoRecoveryCurrent,
   markCalendarAutoRecoveryFenced,
 } from '../../../runtime/calendarAutoRecovery';
+
+class CalendarRecoveryCancelledError extends Error {
+  constructor() {
+    super('Calendar automatic recovery cancelled');
+    this.name = 'CalendarRecoveryCancelledError';
+  }
+}
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { calendarSchema as schema } from './calendar.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
@@ -139,17 +148,31 @@ async function executeCalendar(
   try {
     let result: Awaited<ReturnType<typeof connector.execute>>;
     if (autoRecovery && recoveryRunId) {
-      if (autoRecovery.fenced) {
-        throw buildCalendarFallbackParkError({
-          runId: recoveryRunId,
-          toolCallId: autoRecovery.currentToolCallId,
-          reason: 'timeout',
-        });
+      if (ctx.abortSignal.aborted || autoRecovery.signal.aborted || autoRecovery.released) {
+        return { ok: false, error: 'aborted', code: 'ABORTED' };
+      }
+      if (!isCalendarAutoRecoveryCurrent(autoRecovery)) {
+        throw new CalendarAutoRecoveryFallbackParkError(autoRecovery.currentToolCallId, 'timeout');
       }
       const readPromise = connector.execute(action, connectorArgs);
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      let onCancelled: (() => void) | undefined;
+      const timeoutOrCancelPromise = new Promise<never>((_resolve, reject) => {
+        onCancelled = () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          reject(new CalendarRecoveryCancelledError());
+        };
+        ctx.abortSignal.addEventListener('abort', onCancelled, { once: true });
+        autoRecovery.signal.addEventListener('abort', onCancelled, { once: true });
         timer = setTimeout(() => {
+          timer = undefined;
+          if (!isCalendarAutoRecoveryCurrent(autoRecovery) || ctx.abortSignal.aborted) {
+            reject(new CalendarRecoveryCancelledError());
+            return;
+          }
           markCalendarAutoRecoveryFenced(recoveryRunId);
           ctx.logger.warn('Calendar automatic recovery read timed out', {
             runId: recoveryRunId,
@@ -167,16 +190,19 @@ async function executeCalendar(
       });
       void readPromise.catch(() => undefined);
       try {
-        result = await Promise.race([readPromise, timeoutPromise]);
+        result = await Promise.race([readPromise, timeoutOrCancelPromise]);
       } finally {
         if (timer) clearTimeout(timer);
+        if (onCancelled) {
+          ctx.abortSignal.removeEventListener('abort', onCancelled);
+          autoRecovery.signal.removeEventListener('abort', onCancelled);
+        }
       }
-      if (autoRecovery.fenced) {
-        throw buildCalendarFallbackParkError({
-          runId: recoveryRunId,
-          toolCallId: autoRecovery.currentToolCallId,
-          reason: 'timeout',
-        });
+      if (ctx.abortSignal.aborted || autoRecovery.signal.aborted || autoRecovery.released) {
+        return { ok: false, error: 'aborted', code: 'ABORTED' };
+      }
+      if (!isCalendarAutoRecoveryCurrent(autoRecovery)) {
+        throw new CalendarAutoRecoveryFallbackParkError(autoRecovery.currentToolCallId, 'timeout');
       }
       clearCalendarAutoRecovery(recoveryRunId);
     } else {
@@ -218,6 +244,9 @@ async function executeCalendar(
       meta: buildCalendarMeta(ctx, action, output, { count: events.length, events }, copy.read.items),
     };
   } catch (error) {
+    if (error instanceof CalendarRecoveryCancelledError) {
+      return { ok: false, error: 'aborted', code: 'ABORTED' };
+    }
     if (error instanceof EnvBlockedError) throw error;
     // EventKit 失败带机器码（not_authorized 走授权卡 / 停车续做）；文案不含原生细节
     const calendarFailure = isCalendarFailure(error);
@@ -228,6 +257,8 @@ async function executeCalendar(
     if (
       autoRecovery
       && ctx.runId
+      && isCalendarAutoRecoveryCurrent(autoRecovery)
+      && !ctx.abortSignal.aborted
       && (!calendarFailure || (error.code !== 'not_authorized' && error.code !== 'not_found'))
     ) {
       markCalendarAutoRecoveryFenced(ctx.runId);

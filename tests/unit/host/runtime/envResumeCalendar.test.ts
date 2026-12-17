@@ -41,6 +41,8 @@ import { harness, databasePorts, type EnvResumeHarnessOptions } from './envResum
 import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, registerEnvResumeContinuer } from '../../../../src/host/runtime/envResumeWaiter';
 import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
 import { continueParkedDurableRun } from '../../../../src/host/app/durableRunContinuation';
+import { buildCalendarFallbackParkError } from '../../../../src/host/runtime/calendarAutoRecovery';
+import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../src/host/agent/runtime/envBlockedNotes';
 import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS } from '../../../../src/shared/constants/envResume';
 import { envResumeProbeFactory, registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ipc';
@@ -301,6 +303,34 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
       },
     })).rejects.toThrow('port dispatch exploded');
     expect((await f.repository.get('env-run'))?.envBlocked).toMatchObject({ autoRecoveryFallback: { reason: 'failed' } });
+
+    // 1b. CalendarAutoRecoveryFallbackParkError (subclass of EnvBlockedError thrown by real calendar.ts)
+    // must preserve failed fallback rather than being stripped as not_authorized, and must clear envBlockedNotes.
+    await f.registry.parkDurable('env-run', {
+      reason: 'env_blocked',
+      envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: 'env-call' },
+      armEnvWaiter: false,
+    });
+    await expect(continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+      autoRecovery: { calendarFallback: true },
+      envRecoveryPorts: {
+        ...f.ports,
+        tool: {
+          ...f.ports.tool,
+          dispatchPrepared: async () => {
+            throw buildCalendarFallbackParkError({ runId: 'env-run', toolCallId: 'env-call', reason: 'failed' });
+          },
+        },
+      },
+    })).rejects.toThrow();
+    expect((await f.repository.get('env-run'))?.envBlocked).toMatchObject({ autoRecoveryFallback: { reason: 'failed' } });
+    expect(peekEnvBlockedNote('env-run')).toBeUndefined();
+    clearEnvBlockedNote('env-run');
 
     // 2. Re-park cleanly (without fallback) to test timeout through session return.
     await f.registry.parkDurable('env-run', {

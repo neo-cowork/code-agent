@@ -1,5 +1,10 @@
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
-import { beginCalendarAutoRecovery, clearCalendarAutoRecovery } from '../runtime/calendarAutoRecovery';
+import {
+  beginCalendarAutoRecovery,
+  CalendarAutoRecoveryFallbackParkError,
+  clearCalendarAutoRecovery,
+} from '../runtime/calendarAutoRecovery';
+import { clearEnvBlockedNote } from '../agent/runtime/envBlockedNotes';
 import {
   CalendarAutoRecoveryError,
   CalendarNotAuthorizedRecoveryError,
@@ -143,6 +148,7 @@ export async function continueParkedDurableRun(input: {
     );
     clearEnvResumeWaiter(recovered.runId);
     clearQuotaWaitTimer(recovered.runId);
+    clearEnvBlockedNote(recovered.runId);
     if (parkedCause !== 'env_blocked') await runRegistry.resetDurableResumeBudget(recovered.runId);
 
     const controller = new AbortController();
@@ -192,6 +198,7 @@ export async function continueParkedDurableRun(input: {
             attemptTimer = setTimeout(() => {
               if (liveStarted || !fence.isActive()) return;
               timedOut = true;
+              releaseCalendarAutoRecovery?.();
               const timeoutError = new CalendarAutoRecoveryError(
                 'timeout',
                 `Calendar automatic recovery timed out after ${timeoutMs}ms`,
@@ -222,12 +229,21 @@ export async function continueParkedDurableRun(input: {
       );
     } catch (error) {
       clearAttemptTimer();
+      releaseCalendarAutoRecovery?.();
+      if (!liveStarted) clearEnvBlockedNote(recovered.runId);
       const latestEnvelope = runRegistry.getDurableEnvelope?.(recovered.runId);
       if (!latestEnvelope?.terminal) {
         const fallbackAt = Math.max(Date.now(), (latestEnvelope?.updatedAt ?? parked?.updatedAt ?? 0) + 1);
         let nextEnvBlocked = parked?.envBlocked;
         if (parkedCause === 'env_blocked' && isCalendarEnvBlock(parked?.envBlocked)) {
-          if (error instanceof CalendarNotAuthorizedRecoveryError || error instanceof EnvBlockedError) {
+          if (error instanceof CalendarAutoRecoveryFallbackParkError) {
+            if (!liveStarted && (calendarFallbackEligible || preserveCalendarFallback)) {
+              nextEnvBlocked = {
+                ...parked.envBlocked,
+                autoRecoveryFallback: { reason: error.fallbackReason, at: fallbackAt },
+              };
+            }
+          } else if (error instanceof CalendarNotAuthorizedRecoveryError || error instanceof EnvBlockedError) {
             nextEnvBlocked = stripCalendarFallback(parked.envBlocked);
           } else if (!liveStarted && (calendarFallbackEligible || preserveCalendarFallback)) {
             const fallbackReason: 'failed' | 'timeout' = error instanceof CalendarAutoRecoveryError
