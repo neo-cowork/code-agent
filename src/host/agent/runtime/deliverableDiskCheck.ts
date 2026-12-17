@@ -26,7 +26,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWritesWithRunStartEvidence } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -966,19 +966,8 @@ export function appendRequestedNoneProduced(
     });
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
-    const evidenceUse = { boundedAbsentFiles: 0 };
-    const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
-      lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, evidenceUse);
-    if (files.length && input.runStartEvidence && evidenceUse.boundedAbsentFiles > 0) {
-      logger.info('close-out: bounded run-start file evidence credited', {
-        event: 'deliverable_run_start_evidence_used',
-        taskId: input.taskId ?? null,
-        probeBudget: input.runStartEvidence.probeBudget,
-        probed: input.runStartEvidence.probed,
-        affirmativeAbsentFiles: evidenceUse.boundedAbsentFiles,
-        unknownEntries: [...input.runStartEvidence.entries.values()].filter((state) => state === 'unknown').length,
-      });
-    }
+    const files = verifyRequestedWritesWithRunStartEvidence(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
+      lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;
