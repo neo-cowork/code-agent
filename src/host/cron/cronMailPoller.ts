@@ -12,6 +12,7 @@
 //   幂等去重 —— key = mail 订阅 id + account|mailbox|id，共用 BoundedDedupeSet。
 // ============================================================================
 
+import { mailEventKey } from './mailEventKey';
 import { createHash } from 'crypto';
 import { createLogger } from '../services/infra/logger';
 import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../shared/contract/cron';
@@ -147,11 +148,6 @@ function mailSubscriptionId(jobId: string, schedule: EventConnectorMailScheduleC
   return createHash('sha256')
     .update(`${jobId}|${schedule.accountId}|${mailbox}|${schedule.eventName}|mail`)
     .digest('hex');
-}
-
-/** mail 去重/溯源键：account|mailbox|id（id 是 per-mailbox 数值，必须带上定位两元组）。 */
-function mailEventKey(account: string, mailbox: string, messageId: number): string {
-  return `${account}|${mailbox}|${messageId}`;
 }
 
 /** 取定义里的 mail 源调度；不是 connector:mail|mailbox + message 的事件源返回 undefined。 */

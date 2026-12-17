@@ -68,6 +68,7 @@ import {
   contentHasImageParts,
   resolveVisionNoticeLocale,
   runVisionPreflightCandidates,
+  writeVisionPreflightFailedNotice,
 } from './visionPreflight';
 import { formatVisionToolUnsupportedNotice } from '../../../../shared/i18n/visionPreflight';
 import {
@@ -604,6 +605,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         category: visionPreflightHadCandidates ? 'vision_unavailable' : 'vision_no_key',
         attempts: visionPreflightAttempts,
       });
+      await writeVisionPreflightFailedNotice(
+        ctx, visionPreflightAttempts, userRequestText, builtModelMessages.modelMessageSourceIds?.[lastUserIndex],
+      );
     }
 
     const hasUnprocessedImages = effectiveConfig === ctx.runtime.modelConfig
