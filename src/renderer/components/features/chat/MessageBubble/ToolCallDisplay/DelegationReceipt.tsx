@@ -1,3 +1,4 @@
+import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { Translations } from '../../../../../i18n';
@@ -28,12 +29,16 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
   const { t } = useI18n();
   const waitingApproval = useAppStore((state) => presentation.state === 'working'
     && hasPendingActivityApproval(presentation.activityIds, presentation.sessionId, state));
-  const template = waitingApproval
-    ? t.chat.delegationReceipt.headlines.waitingApproval
-    : presentation.outcomeKey
-      ? t.outcomeWords[presentation.outcomeKey].assistant.label
-      : t.chat.delegationReceipt.headlines[presentation.state];
-  const [prefix, suffix = ''] = template.replace('{n}', String(presentation.cloudQueuePosition)).split('{name}');
+  const { cloudQueuePosition, queuedAhead } = presentation;
+  // Older receipts may pair a cloud position with a local queue count.
+  const template = presentation.state === 'queued' && queuedAhead !== undefined && cloudQueuePosition === queuedAhead + 1
+    ? interpolatePlural(t.chat.delegationReceipt.queuedWithAhead, queuedAhead)
+    : waitingApproval
+      ? t.chat.delegationReceipt.headlines.waitingApproval
+      : presentation.outcomeKey
+        ? t.outcomeWords[presentation.outcomeKey].assistant.label
+        : t.chat.delegationReceipt.headlines[presentation.state];
+  const [prefix, suffix = ''] = template.replace('{n}', String(cloudQueuePosition)).split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
@@ -76,6 +81,8 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
     : describeLastToolFailure(presentation.toolFailure, t);
 
   const guiDisclosures = <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />;
+
+  if (presentation.budgetBlock) return <CloudBudgetNotice block={presentation.budgetBlock} />;
 
   if (presentation.outcomeKey === 'waiting-user-action') {
     return (

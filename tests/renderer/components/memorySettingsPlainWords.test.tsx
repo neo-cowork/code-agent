@@ -96,7 +96,7 @@ function buildSettings(): AppSettings {
         code: { provider: 'xiaomi', model: DEFAULT_MODELS.code },
         vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
         fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
-        gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+        gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
       },
       taskStrategy: strategy,
     },

@@ -10,6 +10,7 @@
 //   - workItemId：`voice-work-<ts>-<rand>` 合成 id，不含任何用户内容；
 //   - status / reason / phase：受控词表（union），不是自由文本——遥测那边要按它们分组，
 //     一旦允许拼字符串，维度就废了，还会变成内容泄漏的口子。
+//   - first_cua_action 只收毫秒数与去掉驱动前缀的工具标识。
 // title / summary / prompt / 路径一律不在这个类型里，想传也传不进来。
 // ============================================================================
 
@@ -53,6 +54,20 @@ export type VoiceScreenCaptureOutcome =
 type VoiceWorkEvent =
   /** 一件活派出去了 */
   | { phase: 'dispatch'; workItemId: string }
+  | {
+      phase: 'first_cua_action';
+      workItemId: string;
+      turnId?: string;
+      speechStoppedAt: number;
+      firstCuaAt: number;
+      speechToDispatchMs: number;
+      speechToFirstCuaMs: number;
+      speechToFirstActionMs: number;
+      observeMs: number;
+      thinkMs: number;
+      actMs: number;
+      firstAction: string;
+    }
   /**
    * 通话里采了一次屏幕上下文。**没有 workItemId**——采集发生在派活之前，此刻还没有活；
    * 维度换成 voiceSessionId（`voice-<ts>-<seq>` 合成串，同样不含用户内容）。
@@ -184,6 +199,18 @@ export function recordVoiceWorkEvent(event: VoiceWorkEvent): void {
             'voice_work.capture_outcome': event.outcome,
           }
         : { 'voice_work.work_item_id': event.workItemId }),
+      ...(event.phase === 'first_cua_action' ? {
+        ...(event.turnId ? { 'voice_work.turn_id': event.turnId } : {}),
+        'voice_work.speech_stopped_at': event.speechStoppedAt,
+        'voice_work.first_cua_at': event.firstCuaAt,
+        'voice_work.speech_to_dispatch_ms': event.speechToDispatchMs,
+        'voice_work.speech_to_first_cua_ms': event.speechToFirstCuaMs,
+        'voice_work.speech_to_first_action_ms': event.speechToFirstActionMs,
+        'voice_work.observe_ms': event.observeMs,
+        'voice_work.think_ms': event.thinkMs,
+        'voice_work.act_ms': event.actMs,
+        'voice_work.first_action': event.firstAction,
+      } : {}),
       ...(event.phase === 'narration_spoken' || event.phase === 'narration_dropped' ? {
         'voice_work.narration_status': event.status,
         'voice_work.worth_hearing': event.worthHearing,

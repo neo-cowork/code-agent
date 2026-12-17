@@ -83,6 +83,7 @@ export async function finalizeOrParkDurableRun(
   input: DurableRunTerminalInput,
   terminal: (input: DurableRunTerminalInput) => Promise<void> = finalizeDurableRun,
 ): Promise<void> {
+  const timedOut = input.handle.acceptedCancelReason === 'time-limit';
   const envBlocked = peekEnvBlockedNote(input.runId);
   const dueAt = peekQuotaWaitDueAt(input.runId);
   if (input.sessionId) {
@@ -91,7 +92,7 @@ export async function finalizeOrParkDurableRun(
   const parkable = envBlocked !== undefined || dueAt !== undefined
     ? canParkResumableUserStop({ ...input, cancelled: true })
     : canParkResumableUserStop(input);
-  if (parkable) {
+  if (!timedOut && parkable) {
     try {
       await input.registry.parkDurable(
         input.runId,
@@ -121,7 +122,7 @@ export async function finalizeOrParkDurableRun(
   clearParkedCallApprovals(input.runId);
   clearHelperBlockerParks(input.runId);
   if (dueAt !== undefined) clearQuotaWaitNote(input.runId);
-  await terminal(input);
+  await terminal(timedOut ? { ...input, cancelled: false, completed: false } : input);
 }
 
 export interface TerminalEventTracker {

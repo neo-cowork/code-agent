@@ -96,6 +96,8 @@ export type SessionCommandService = Pick<
   | 'repairConversationLineage'
   | 'recordConversationEvaluationAttribution'
   | 'listConversationEvaluationAttributions'
+  | 'listLostFiles'
+  | 'restoreLostFiles'
   | 'restoreWorkspaceFilesAtCheckpoint'
   | 'turnCheckout'
   | 'turnRedo'
@@ -433,6 +435,19 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     const sessionId = requireTrimmed(p?.sessionId, message);
     const rewindId = requireTrimmed(p?.rewindId, message);
     return ctx.restoreConversationRewind({ sessionId, rewindId });
+  },
+
+  listLostFiles: async (ctx, payload) => (await ctx.sessions()).listLostFiles(
+    requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
+  ),
+
+  restoreLostFiles: async (ctx, payload) => {
+    const p = payload as { sessionId?: string; recordId?: string } | undefined;
+    const message = 'sessionId and recordId are required';
+    return (await ctx.sessions()).restoreLostFiles({
+      sessionId: requireTrimmed(p?.sessionId, message),
+      recordId: requireTrimmed(p?.recordId, message),
+    });
   },
 
   restoreWorkspaceFilesAtCheckpoint: async (ctx, payload) => {

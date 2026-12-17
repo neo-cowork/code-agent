@@ -17,6 +17,7 @@ export const WEB_SERVER_DEFAULTS = {
 export const WEB_SERVER_SERVICE = {
   MODE_ENV: 'CODE_AGENT_SERVICE_MODE',
   AUTH_TOKEN_ENV: 'CODE_AGENT_WEB_AUTH_TOKEN',
+  DATA_DIR_HEADER: 'X-Code-Agent-Data-Dir',
 } as const;
 
 /**

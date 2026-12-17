@@ -48,6 +48,7 @@ for (const locale of ['zh', 'en'] as const) {
       const headline = view.getByTestId('delegation-headline').textContent;
       expect(headline).toContain(locale === 'zh' ? chinese : english);
       expect(headline).not.toMatch(/已完成|finished/);
+      expect(headline).not.toMatch(/前面还有|ahead/);
     });
     it('parses one task ahead and shows position two in the card title', () => {
       mocks.language = locale;
@@ -55,6 +56,15 @@ for (const locale of ['zh', 'en'] as const) {
       expect(parseDelegateSessionReceipt(tc.result)).toMatchObject({ cloudQueuePosition: 2, queuedAhead: 1 });
       const view = render(<ToolCallDisplay toolCall={tc} index={0} total={1} />);
       expect(view.getByTestId('delegation-headline').textContent).toContain(locale === 'zh' ? '第 2 位' : 'position 2');
+      expect(view.getByTestId('delegation-headline').textContent).toContain(locale === 'zh' ? '前面还有 1 条' : '1 task ahead');
+    });
+    it.each([0, 2])('shows the matching cloud count for %i tasks ahead', (queuedAhead) => {
+      mocks.language = locale;
+      const tc = tool({ cloudQueuePosition: queuedAhead + 1, queuedAhead });
+      const view = render(<ToolCallDisplay toolCall={tc} index={0} total={1} />);
+      expect(view.getByTestId('delegation-headline').textContent).toContain(
+        locale === 'zh' ? `前面还有 ${queuedAhead} 条` : `${queuedAhead} tasks ahead`,
+      );
     });
     it('routes a single trace receipt through the delegation card', () => {
       mocks.language = locale;

@@ -162,7 +162,16 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v204: derive the short name from the task title in the same language.
 // sys-v205: enclose absolute PNG destinations in slide preview reports.
 // sys-v206: keep the preview instructions within the existing reminder budget.
-export const PROMPT_VERSION = 'sys-v206' as const;
+// sys-v207: add view_settings / change_setting, loaded only when the user talks about Neo settings.
+// sys-v208: view_settings no longer covers the start folder (it decides which scheduled tasks load).
+// sys-v209: view_settings / change_setting declare step labels; model-visible wording unchanged.
+// sys-v210: view_settings also covers the design canvas default image and video models.
+// sys-v211: the canvas proposal tool says a selected image is used as the reference automatically.
+// sys-v212: schedule_task can suggest change tracking for recurring checks.
+// sys-v213: ProposeCanvasOps asks only on the canvas, not through the permission card; model-visible wording unchanged.
+// sys-v214: foreground static reads of a single user-supplied public page.
+// sys-v215: decide defaults to a 0.85 confidence floor, matching Jev 1.16.
+export const PROMPT_VERSION = 'sys-v215' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

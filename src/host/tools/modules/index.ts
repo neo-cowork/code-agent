@@ -161,6 +161,8 @@ import { proposeTeamRecipeSchema } from './teamAuthoring/proposeTeamRecipe.schem
 import { listExpertsSchema } from './teamAuthoring/listExperts.schema';
 import { exitRoleFlowSchema } from './roleAuthoring/exitRoleFlow.schema';
 import { setRoleProactivitySchema } from './roleAuthoring/setRoleProactivity.schema';
+import { viewSettingsSchema } from './settings/viewSettings.schema';
+import { changeSettingSchema } from './settings/changeSetting.schema';
 
 // planning/
 import { planModeFacadeSchema } from './planning/planModeFacade.schema';
@@ -870,6 +872,16 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
   registry.register(
     listExpertsSchema,
     async () => (await import('./teamAuthoring/listExperts')).listExpertsModule,
+  );
+
+  // settings (2): view_settings / change_setting —— 对话里查看和修改应用设置（名单见 agentSettings.ts）
+  registry.register(
+    viewSettingsSchema,
+    async () => (await import('./settings/viewSettings')).viewSettingsModule,
+  );
+  registry.register(
+    changeSettingSchema,
+    async () => (await import('./settings/changeSetting')).changeSettingModule,
   );
 
   // network (2): ppt_generate / ppt_edit

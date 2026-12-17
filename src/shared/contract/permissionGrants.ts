@@ -10,7 +10,7 @@ import type { ConnectorPresetRule } from './connectorPresets';
 
 /** 授权条目的种类：按应用的操作授权 / automation 上的 (tool,target) 长期授权 / 会话内工具放行 /
  * 工具授权两档（N-PERM-GRANT-TIERS，source 区分 run / 24h）。 */
-type PermissionGrantKind = 'app' | 'tool-target' | 'tool-session' | 'tool-timed';
+type PermissionGrantKind = 'app' | 'tool-target' | 'tool-session' | 'tool-timed' | 'tool-always';
 
 /**
  * 归一化授权条目。

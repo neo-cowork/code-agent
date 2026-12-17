@@ -38,6 +38,7 @@ function getConnectivityFixCode(errorCode: string | undefined): DoctorFixCode {
  *   - 其他 → warn
  */
 export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
+  const copy = doctorCopy().network;
   const config = getConfigService();
   const settings = config.getSettings();
   const providerEntries = Object.entries(PROVIDER_REGISTRY) as Array<
@@ -59,7 +60,7 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           category: 'network',
           name: info.displayName,
           status: 'skip',
-          message: doctorCopy().network.noApiKey,
+          message: copy.noApiKey,
         };
       }
 
@@ -84,7 +85,8 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           };
         }
 
-        const code = result.error?.code;
+        const { error } = result;
+        const code = error?.code;
         const isFail = code === 'AUTH_FAILED' || code === 'FORBIDDEN';
         const health = getProviderHealthMonitor().getHealth(providerId);
         if (isFail && health && health.lastSuccessAt > 0
@@ -101,22 +103,29 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
             durationMs,
           };
         }
+        const message = error ? copy.summary(error.code, error.message) : copy.connectFailed;
+        const cause = error && message !== error.message ? error.message : undefined;
         return {
           category: 'network',
           name: info.displayName,
           status: isFail ? 'fail' : 'warn',
-          message: result.error?.message ?? doctorCopy().network.connectFailed,
-          suggestion: result.error?.suggestion,
-          details: code,
+          message,
+          suggestion: error && copy.suggestion(error.code, error.suggestion),
+          details: cause ? `${code}\n${cause}` : code,
+          includeDetailsInText: cause ? true : undefined,
           durationMs,
           fix: { code: getConnectivityFixCode(code) },
         };
       } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        const separateCause = settings.ui?.language !== 'en';
         return {
           category: 'network',
           name: info.displayName,
           status: 'warn',
-          message: doctorCopy().network.internalError(err instanceof Error ? err.message : String(err)),
+          message: copy.internalError(raw),
+          details: separateCause ? raw : undefined,
+          includeDetailsInText: separateCause ? true : undefined,
           durationMs: Date.now() - started,
           fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
         };
@@ -131,7 +140,7 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           category: 'network' as const,
           name: providerEntries[i][1].displayName,
           status: 'warn' as const,
-          message: doctorCopy().network.checkException,
+          message: copy.checkException,
           details: r.reason instanceof Error ? r.reason.message : String(r.reason),
           fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
         },

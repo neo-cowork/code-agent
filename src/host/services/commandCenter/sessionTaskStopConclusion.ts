@@ -78,6 +78,7 @@ export function resolveStoppedTaskOutcome(input: {
   stepCap?: { max: number };
   /** detail 已是宿主按结构化结局写好的折叠句（见 backgroundRunOutcome）：原样当失败说明，不再按措辞改写。 */
   hostWritten?: boolean;
+  requestedFileDelivered?: boolean;
 }): StoppedTaskOutcome {
   const raw = input.detail?.trim() ?? '';
   if (input.status === 'completed') {
@@ -91,6 +92,7 @@ export function resolveStoppedTaskOutcome(input: {
       });
       return { status: 'failed', detail: detail ? `${head}\n\n它停下前留下的说明：${detail}` : head, notice: head, kind: 'step_cap' };
     }
+    if (!detail && input.requestedFileDelivered) return { status: 'completed', detail };
     if (!detail) {
       const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl });
       return { status: 'failed', detail: notice, notice, kind: 'no_conclusion' };

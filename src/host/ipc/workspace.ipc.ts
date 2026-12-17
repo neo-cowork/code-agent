@@ -20,6 +20,7 @@ import { handleGetConfigScope } from './workspaceConfigScope';
 import { handleExportBundle, handleInspectArchive, handleInspectPresentation, handlePreviewPresentation, type WorkspaceExportBundlePayload } from './workspaceArchive.ipc';
 import { classifyPreviewFile, previewHeic, previewLegacyOffice, readTextPreview } from './workspacePreviewFormats';
 import { getPublishState, listPublishedVersions, publishVersion } from '../tools/modules/document/publishedVersions';
+import { artifactActions } from '../cron/artifactActions';
 import { resolveArtifactStandingRefresh } from '../cron/artifactStandingRefresh';
 import { getShareLink, pushLatestToShareLink } from '../tools/modules/document/shareLink';
 import { handleWorkspaceShareLinkAction } from './workspaceShareLink.ipc';
@@ -33,15 +34,10 @@ import type { AgentApplicationService } from '../../shared/contract/appService';
 import type { ConfigService } from '../services';
 import { readDesignMdSummary } from '../../design/design-md-loader';
 import { IMAGE_MODELS, VIDEO_MODELS } from '../../shared/constants/visualModels';
-import { getConfigService } from '../services/core/configService';
 import {
-  getDashscopeApiKey,
-  getZhipuOfficialApiKey,
-  getGptImageConfig,
   getMinimaxApiKey,
-  getGeminiApiKey,
-  getArkApiKey,
 } from '../services/media/imageGenerationService';
+import { visualProviderConfigured } from '../services/media/imageModelHealth';
 import {
   getCustomModelApiKey,
   listCustomImageModels,
@@ -96,7 +92,7 @@ export {
   handleGenerateDesignVideo,
   handleGenerateDesignMusic,
 } from './workspaceDesignMedia.ipc';
-// 列出视频模型 + 可用性（D6/D7：复用 providerKeyConfigured；P2 全 dashscope）。
+// 列出视频模型 + 可用性（D6/D7：复用 visualProviderConfigured；P2 全 dashscope）。
 export async function handleListVisualVideoModels(
   getSettings: () => AppSettings | null = () => null,
   isProviderKeyConfigured: (provider: string) => boolean = () => false,
@@ -107,7 +103,7 @@ export async function handleListVisualVideoModels(
     id: m.id,
     label: m.label,
     provider: m.provider,
-    available: providerKeyConfigured(m.provider),
+    available: visualProviderConfigured(m.provider),
     caps: [...m.caps],
     minDurationSec: m.minDurationSec,
     maxDurationSec: m.maxDurationSec,
@@ -525,18 +521,6 @@ async function handleGetDesignMdSummary(payload: { cwd?: string | null }): Promi
 }
 
 
-// 视觉模型可用性：key 逻辑只在主进程；按 provider 复用现有 getter，绝不向 renderer 暴露 key 值。
-function providerKeyConfigured(provider: string): boolean {
-  if (provider === 'dashscope') return !!getDashscopeApiKey();
-  if (provider === 'zhipu') return !!getZhipuOfficialApiKey();
-  if (provider === 'openrouter') return !!getConfigService().getApiKey('openrouter');
-  if (provider === 'gptimage') return !!getGptImageConfig();
-  if (provider === 'minimax') return !!getMinimaxApiKey();
-  if (provider === 'google') return !!getGeminiApiKey();
-  if (provider === 'ark') return !!getArkApiKey();
-  return false;
-}
-
 // 列出注册表全部生图模型（内置 + 自定义），并按用户是否已配对应 key 标 available。
 // 出参只含 id/label/provider/available——绝不回传 key 值/baseUrl（信任边界）。
 export async function handleListVisualImageModels(
@@ -549,7 +533,7 @@ export async function handleListVisualImageModels(
     id: m.id,
     label: m.label,
     provider: m.provider as string,
-    available: providerKeyConfigured(m.provider),
+    available: visualProviderConfigured(m.provider),
     source: 'builtin' as const,
   }));
   // 自定义模型（借鉴项①）：available = 该模型是否已配 key（每模型独立 key）。
@@ -869,7 +853,11 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
   getPublishInfo: async (_ctx, payload) => {
     const { filePath } = payload as { filePath: string };
     const standingRefresh = await resolveArtifactStandingRefresh(filePath);
+    const actions = (payload as { includeActions?: boolean }).includeActions === true
+      ? await artifactActions((await import('../cron/cronService')).getCronService(), filePath)
+      : undefined;
     return {
+      ...(actions && { artifactActions: actions }),
       publishState: getPublishState(filePath),
       publishedVersions: listPublishedVersions(filePath),
       ...(standingRefresh ? { standingRefresh } : {}),

@@ -22,6 +22,7 @@
 //     一处不另起炉灶）。
 // ============================================================================
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { createHash } from 'crypto';
 import type { ChannelMessage } from '../../shared/contract/channel';
 import type {
@@ -145,7 +146,7 @@ export interface CronEventTriggerOptions {
 /** 缺省预筛评审：走快速小模型（动态加载，避免事件触发器的纯逻辑测试拉起模型栈）。 */
 const quickModelJudge: CronPrefilterJudge = async (prompt, signal) => {
   const { quickTask } = await import('../model/quickModel');
-  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal);
+  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal, { lane: 'background' });
 };
 
 interface JobEventState {
@@ -246,7 +247,7 @@ function eventLabelsFor(events: readonly ChannelEventRecord[]): Record<string, s
 }
 
 function truncate(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…[truncated]`;
+  return text.length <= maxChars ? text : `${truncateForOutbound(text, maxChars)}…[truncated]`;
 }
 
 /**

@@ -185,6 +185,7 @@ export const IPC_CHANNELS = {
   // 会话级自动化回流消息：主进程写入 automation 通知后实时推渲染端
   // （打开中的源会话即时 append，其他会话标记未读）
   SESSION_AUTOMATION_MESSAGE: 'sessionAutomation:message',
+  CRON_EXECUTION_SETTLED: 'cron:executionSettled',
 
   // Security channels (API Key setup, tool create confirm)
   SECURITY_CHECK_API_KEY_CONFIGURED: 'security:check-api-key-configured',
@@ -333,6 +334,8 @@ export const IPC_CHANNELS = {
   // In-App HTML validation
   IN_APP_VALIDATION_REQUEST: 'in-app-validation:request',
   STALL_NOTICE: 'agent:stall-notice',
+  // 设置变化 / 外部编辑 config.json 有问题（host → renderer）
+  SETTINGS_EVENT: 'settings:event',
   // 同会话其他窗口的审批同步：不进 agent:event 的会话序号账（见 agentRunController.emitSSE）
   PERMISSION_SYNC: 'agent:permission-sync',
   IN_APP_VALIDATION_RESULT: 'in-app-validation:result',

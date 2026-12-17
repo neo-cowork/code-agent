@@ -53,6 +53,8 @@ interface DoctorItem {
   message: string;
   probeHttpStatus?: 401 | 403;
   details?: string;
+  /** Text-only reports need the cause that was moved out of the row summary. */
+  includeDetailsInText?: boolean;
   suggestion?: string;
   durationMs?: number;
 }

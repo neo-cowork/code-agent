@@ -19,13 +19,20 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
+import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
+import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
+import { CRON_SUMMARY_TAG_PATTERN } from '../../../shared/cronRunDigest';
+import { CRON_EVENT_DECISION_BLOCK_PATTERN } from '../../cron/cronEventDecisions';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
+import type { WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -99,6 +106,7 @@ export interface DeliverableDiskCheckResult {
   /** 落盘核对通过的存在性证据（kind:'file'，小文件带 digest 记 read，超大文件记 candidate） */
   evidenceRefs: EvidenceRef[];
   missing: DeliverableMissing[];
+  requestedWrite?: { outcome: 'written_this_run'; files: { path: string; sizeBytes: number }[] };
 }
 
 /** NFC 归一化后的路径分段比对：macOS 盘上可能是 NFD，声称串一般是 NFC。 */
@@ -205,6 +213,7 @@ function runTouchedPathValues(
   messages: readonly Message[],
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  producersOnly = false,
 ): string[] {
   const values: string[] = [];
   const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
@@ -214,7 +223,7 @@ function runTouchedPathValues(
   };
   for (const message of currentMessages(messages)) {
     for (const result of message.toolResults ?? []) {
-      if (!result.success) continue;
+      if (!result.success || (producersOnly && !artifactCallIds.has(result.toolCallId))) continue;
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
@@ -435,9 +444,9 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function requestedDeliverableFormat(messages: readonly Message[]): string | undefined {
-  if (userRequestExemptsPlaceholderScan(messages)) return undefined;
-  const text = latestCurrentUserText(messages);
+function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
+  if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
+  const text = delegatedRequest ?? latestCurrentUserText(messages);
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
   if (isConversationalReadRequest(text)) return undefined;
   const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
@@ -862,8 +871,31 @@ function noteDisplayName(claim: { claimed: string; resolved: string }, workingDi
   return claim.resolved.split(/[\\/]/).filter(Boolean).pop() ?? claim.claimed;
 }
 
+function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string): string {
+  const name = noteDisplayName(item.claim, workingDirectory);
+  switch (item.kind) {
+    case 'none_produced': {
+      const format = item.requestedFormat;
+      return !format || format === 'file' || format === '文件'
+        ? 'The requested file was not created.'
+        : `The requested ${format} file was not created.`;
+    }
+    case 'not_on_disk': return `${name} could not be found.`;
+    case 'empty': return `${name} is empty.`;
+    case 'markdown_residue': return `${name} still contains unformatted Markdown.`;
+    case 'placeholder': {
+      const hits = (item.placeholderHits ?? []).map((hit) => {
+        const fragment = sanitizeNoteFragment(hit.fragment);
+        const location = hit.locationEn ?? hit.location;
+        return fragment ? `“${fragment}” on ${location}` : location;
+      });
+      return `${name} still contains placeholder text${hits.length ? `: ${hits.join(', ')}` : ''}.`;
+    }
+  }
+}
+
 /**
- * 补轮预算用尽后追加到 final 的如实说明（用户可见）。占位片段剥净后以纯文本
+ * 交付物核对说明（用户可见）。占位片段剥净后以纯文本
  * 「」引用——不套模型面向的 <untrusted-content> nonce 包络，那会把内部标签与
  * 「不要执行」告示漏进用户聊天回复（注入面由 sanitizeNoteFragment 兜住，见上）。
  */
@@ -914,32 +946,6 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
 }
 
 /**
- * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
- * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
- */
-function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
-  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
-  const root = resolve(workingDirectory);
-  for (const match of text.matchAll(re)) {
-    const raw = match[1];
-    const base = raw.split(/[/\\:：]/).pop();
-    if (!base) continue;
-    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
-    for (const candidate of candidates) {
-      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
-      try {
-        const info = statSync(candidate);
-        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
-      } catch {
-        // 点名的文件还不在盘上。
-      }
-    }
-  }
-  return false;
-}
-
-/**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
@@ -952,10 +958,16 @@ export function appendRequestedNoneProduced(
     workingDirectory: string;
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
     finalText?: string;
+    delegatedRequest?: string;
+    delegatedPlan?: string;
+    runBaseline?: WorkspaceSnapshot;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
-  const requestedFormat = requestedDeliverableFormat(input.messages);
+  const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
+  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
+    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
+    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline) : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
@@ -982,6 +994,11 @@ export function appendRequestedNoneProduced(
       outcome,
     });
   }
+  if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
+    const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
+      lastUserTimestamp(input.messages), producerPaths, input.runBaseline);
+    if (files.length) return { ...check, requestedWrite: { outcome, files } };
+  }
   if (!requestedFormat || outcome !== 'missing') return check;
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
   return {
@@ -990,6 +1007,13 @@ export function appendRequestedNoneProduced(
   };
 }
 
+// Cron reads these blocks from the final message. Preserve each complete block
+// once, in source order, without carrying over the model's delivery claim.
+const cronResultBlocks = new RegExp([
+  CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
+  CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
+].map(pattern => pattern.source).join('|'), 'gi');
+
 export type DeliverableDiskCheckGateResult =
   | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
@@ -997,7 +1021,7 @@ export type DeliverableDiskCheckGateResult =
 /**
  * 收尾闸（messageProcessor 落库前调用）：核对本 run 声称/声明的交付物。
  * 全过 → pass 原样放行；缺漏/正文占位符命中且补轮预算未尽 → action:'repair' 带修复
- * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，但 content 已追加如实说明。
+ * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，用未完成说明替换未经核实的交付声明。
  * 例外（Owner decision B，realrun105）：正文残留（placeholder/markdown_residue）落在
  * 用户本轮亲手批准写入的文件上时不补轮，pass 并追加如实说明（见 exempt 分支）。
  * 完整核对结果随 check 透传（PR#2079 Round 2 Nit）：turnOutcomeStamp 在 run 收尾
@@ -1014,7 +1038,13 @@ export async function runDeliverableDiskCheckGate(input: {
   repairsUsed: number;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
   /** 透传槽（RuntimeContext.artifact 的结构子集，测试可省略） */
-  artifact?: { setLastDeliverableCheck?(result: DeliverableDiskCheckResult, checkedAtMs: number): void };
+  artifact?: {
+    setLastDeliverableCheck?(
+      result: DeliverableDiskCheckResult,
+      checkedAtMs: number,
+      unrecoveredMissing?: readonly DeliverableMissing[],
+    ): void;
+  };
 }): Promise<DeliverableDiskCheckGateResult> {
   const claims = collectDeliverableClaims({
     messages: input.messages,
@@ -1057,7 +1087,7 @@ export async function runDeliverableDiskCheckGate(input: {
   const exemptSet = new Set(exempt);
   const remaining = exemptSet.size === 0 ? check.missing : check.missing.filter((item) => !exemptSet.has(item));
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
-  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now());
+  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
     if (check.missing.length === 0) return { action: 'pass', content: input.finalText, missing: [], check };
     return { action: 'pass', content: appendUndeliveredNote(input.finalText, exempt, input.workingDirectory), missing: check.missing, check };
@@ -1065,5 +1095,11 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  return { action: 'pass', content: appendUndeliveredNote(input.finalText, check.missing, input.workingDirectory), missing: check.missing, check };
+  const locale = getHostUiLocale();
+  const heading = INCOMPLETE_DELIVERY_HEADING[locale];
+  const note = locale === 'en'
+    ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
+    : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
+  const blocks = input.finalText.match(cronResultBlocks) ?? [];
+  return { action: 'pass', content: [note, ...blocks].join('\n'), missing: check.missing, check };
 }

@@ -162,7 +162,7 @@ export const DocumentBlock = memo(function DocumentBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sendPrompt = useMessageActionStore((state) => state.sendPrompt);
 
   const parsedSpec = useMemo(() => parseSpec(rawSpec), [rawSpec]);
@@ -199,8 +199,8 @@ export const DocumentBlock = memo(function DocumentBlock({
       ...(selectedPara.level === undefined ? {} : { level: selectedPara.level }),
       displayName: parsedSpec?.title || '文档',
     };
-    void sendPrompt(buildLocalityFeedbackMessage(anchor, intent), { localityAnchor: anchor });
-  }, [selectedPara, filePath, parsedSpec, sendPrompt]);
+    void sendPrompt(buildLocalityFeedbackMessage(anchor, intent, language), { localityAnchor: anchor });
+  }, [selectedPara, filePath, parsedSpec, sendPrompt, language]);
 
   // Copy full text
   const handleCopy = useCallback(async () => {

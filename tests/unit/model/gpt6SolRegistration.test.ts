@@ -33,9 +33,9 @@ describe('GPT-6 Sol catalogue entries', () => {
       expect(entry!.maxTokens).toBe(128000);
       expect(entry!.supportsTool).toBe(true);
       expect(entry!.supportsStreaming).toBe(true);
-      // 官方输入为 Text+Image，但 Responses 的 input 转换目前只送文本——协议能送图前不标 vision。
-      expect(entry!.supportsVision).toBe(false);
-      expect(entry!.capabilities).toEqual(['general', 'code', 'reasoning']);
+      // 官方输入为 Text+Image，responsesProvider 以 input_image 送图。
+      expect(entry!.supportsVision).toBe(true);
+      expect(entry!.capabilities).toEqual(['general', 'code', 'vision', 'reasoning']);
       expect(entry!.thinking).toEqual({
         kind: 'effort',
         levels: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -77,7 +77,7 @@ describe('GPT-6 Sol catalogue entries', () => {
       cacheWrite: 2.5,
       longContext: { thresholdPromptTokens: 272000, inputMultiplier: 2, outputMultiplier: 1.5, cacheMultiplier: 2 },
     });
-    expect(PRICING_TABLE_VERSION).toBe(3);
+    expect(PRICING_TABLE_VERSION).toBe(4);
   });
 
   it('switches both Sol ids onto the responses protocol while gpt-5.5 stays chat-completions', () => {

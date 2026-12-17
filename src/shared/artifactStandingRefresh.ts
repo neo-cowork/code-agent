@@ -11,6 +11,7 @@
 import type { AgentAction, CreateCronJobDefinition, CronScheduleConfig } from './contract/cron';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from './cronHumanize';
 import { formatCronTimeZoneSuffix } from './cronTimeZone';
+import { standingRefreshJobName } from './i18n/artifactStandingRefresh';
 
 export type StandingRefreshCadence = 'hourly' | 'daily' | 'weekly';
 
@@ -27,6 +28,27 @@ export interface StandingRefreshRef {
  */
 export interface ArtifactRefreshMetadata extends StandingRefreshRef {
   lastRefreshFailed?: { at: number; reason: string };
+}
+
+/**
+ * lastRefreshFailed.reason 的固定写法：host 落库用，界面按它换成界面语言的说法。
+ * 已落库的任务也靠这些原文识别，改字会让旧提示认不出来。
+ */
+export const STANDING_REFRESH_FAILURE = {
+  runFailedPrefix: 'agent run failed: ',
+  noResult: 'agent run ended without any reply or change',
+  noResultFileChanged: 'agent run ended without any reply, but the file changed during the run',
+  fileMissing: 'refreshed file is missing',
+  fileEmpty: 'refreshed file is empty',
+  jsonBrokenPrefix: 'refreshed json does not parse: ',
+  officeBroken: 'refreshed office file does not start with the zip magic bytes',
+  restoreFailedSuffix: '; pre-run snapshot restore also failed',
+} as const;
+
+/** 文件没有停在可靠的上一版（可能只改了一半，或恢复失败）：要提醒用户检查，不能说「已保留上一版」。 */
+export function standingRefreshNeedsCheck(reason: string | undefined): boolean {
+  return reason === STANDING_REFRESH_FAILURE.noResultFileChanged
+    || reason?.endsWith(STANDING_REFRESH_FAILURE.restoreFailedSuffix) === true;
 }
 
 /** getPublishInfo 挂出的常设刷新视图（DeliverablePublishInfo.standingRefresh）。 */
@@ -113,10 +135,11 @@ function buildStandingRefreshPrompt(ref: StandingRefreshRef, workingDirectory: s
 export function buildStandingRefreshJobInput(
   ref: StandingRefreshRef,
   workingDirectory: string,
+  language: 'zh' | 'en' = 'en',
 ): CreateCronJobDefinition {
   const preset = CADENCE_PRESETS[ref.cadence];
   return {
-    name: `Refresh ${fileNameOf(ref.path)}`,
+    name: standingRefreshJobName[language](fileNameOf(ref.path)),
     scheduleType: preset.scheduleType,
     schedule: preset.schedule,
     action: {

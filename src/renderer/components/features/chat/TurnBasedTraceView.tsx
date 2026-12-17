@@ -23,7 +23,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
 import { recordStreamingPerformanceCounter } from '../../../utils/streamingPerformanceMetrics';
-import { I18nKeyCacheProvider, useI18n } from '../../../hooks/useI18n';
+import { useI18n } from '../../../hooks/useI18n';
 import { useScrollEdgeFade } from '../../../hooks/useScrollEdgeFade';
 import { SessionModelsContext } from './sessionModelsContext';
 import { hasIncompleteStreamSnapshot } from '../../../utils/streamingStatePresentation';
@@ -1097,6 +1097,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
+              nextTurnStartTime={isLast ? undefined : projection.turns.slice(index + 1).find((next) => !next.standalone)?.startTime}
               sessionStatus={exposesSessionRuntime ? sessionStatus : null}
               isSessionProcessing={exposesSessionRuntime ? isProjectionSessionProcessing : false}
               streamSnapshot={projectionStreamSnapshot}
@@ -1138,7 +1139,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   ), []);
 
   return (
-    <I18nKeyCacheProvider enabled={projection.turns.length >= 40}><SessionModelsContext.Provider value={sessionModels}>
+    <SessionModelsContext.Provider value={sessionModels}>
     <SearchToolRevealProvider turns={projection.turns} activeMatch={searchMatches[activeMatchIndex]}>
     <ConversationTurnTailSlotHost />
     <div className="relative h-full min-h-0 @container" data-virtuoso-first-item-index={firstItemIndex}>
@@ -1185,7 +1186,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         startReached={handleStartReached}
         overscan={300}
         increaseViewportBy={{ top: 200, bottom: 200 }}
-        defaultItemHeight={80}
+        // Let Virtuoso measure a real turn for its initial estimate before a large wheel.
         components={{
           Header,
           Footer,
@@ -1204,6 +1205,6 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} onJumpToNode={handleRailNodeJump} />
     </div>
     </SearchToolRevealProvider>
-    </SessionModelsContext.Provider></I18nKeyCacheProvider>
+    </SessionModelsContext.Provider>
   );
 };

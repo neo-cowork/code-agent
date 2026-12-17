@@ -6,7 +6,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BackgroundFailureActions } from '../../../src/renderer/components/features/background/BackgroundFailureActions';
@@ -49,6 +49,7 @@ function renderFailedRow(completionMessage: string | undefined, language: Langua
     backgroundSessions: [backgroundTask({ status: 'failed', title: TITLES[language], completionMessage, ...overrides })],
   });
   render(<BackgroundSessionPanel />);
+  fireEvent.click(screen.getByTestId('background-session-panel-collapsed'));
   return screen.getByTestId('background-session-item');
 }
 
@@ -157,6 +158,11 @@ describe('failed background panel row: collapsed state hides the raw error, the 
     expect(itemLine()).toBe('Something went wrong on the AI model side');
     expect(screen.getByTestId('background-session-next-step').textContent)
       .toBe('RetryOpen settings');
+    cleanup();
+
+    renderFailedRow('未认证或登录已过期', 'en');
+    expect(itemLine()).toBe(languages.en.taskPanel.taskBlockedReason.permission);
+    expect(itemLine()).not.toContain(languages.en.taskPanel.taskBlockedReason.unknown);
   });
 
   it('a short reason that already is the whole message has a next step but no toggle', () => {
@@ -353,4 +359,49 @@ it('a 503 reported by a delegated tool names that operation and never opens mode
   await waitFor(() => expect(itemLine()).toBe('「网页抓取」失败。外部服务暂时出错（503），可以稍后重试'));
   expect(row.textContent).not.toMatch(/模型|WebFetch/);
   expect(screen.queryByRole('button', { name: '打开设置' })).toBeNull();
+});
+
+describe('background summary', () => {
+  it.each([
+    ['en', '2 background tasks', ' · 1 failed', 'Click a task to bring it back'],
+    ['zh', '2 个后台任务', ' · 1 个失败', '点击任务切换到前台'],
+  ] as const)('%s defaults to a single summary and expands in place', (language, total, clause, hint) => {
+    useAppStore.setState({ language });
+    const first = backgroundTask({ sessionId: 'a', status: 'running' });
+    const second = backgroundTask({ sessionId: 'b', status: 'failed', completionMessage: TYPE_ERROR });
+    useSessionStore.setState({ backgroundSessions: [first, second] });
+    render(<BackgroundSessionPanel />);
+    const root = screen.getByTestId('background-session-panel');
+    const summary = screen.getByTestId('background-session-panel-collapsed');
+    expect(root.textContent).toBe(total + clause);
+    expect(root.querySelectorAll('button')).toHaveLength(1);
+    expect(screen.queryByTestId('background-session-item')).toBeNull();
+    expect(root.querySelector('.w-80')).toBeNull();
+    expect(summary.classList.contains('w-full')).toBe(true);
+    fireEvent.click(summary);
+    expect(screen.getByTestId('background-session-panel')).toBe(root);
+    expect(root.querySelectorAll('[data-testid="background-session-item"]')).toHaveLength(2);
+    expect(root.querySelector('.w-80')).toBeNull();
+    expect(document.body.textContent).not.toContain(hint);
+    fireEvent.click(screen.getByRole('button', { name: languages[language].backgroundPanel.collapseAria }));
+    act(() => useSessionStore.setState({ backgroundSessions: [first, { ...second, status: 'completed' }] }));
+    expect(screen.getByTestId('background-session-panel-collapsed').textContent).toBe(total);
+  });
+
+  it('uses the same body size and leading, with small actions and raw text', () => {
+    useSessionStore.setState({ backgroundSessions: [backgroundTask({ title: 'Weekly', status: 'failed', completionMessage: TYPE_ERROR })] });
+    render(<BackgroundSessionPanel />);
+    const summary = screen.getByTestId('background-session-panel-collapsed');
+    fireEvent.click(summary);
+    const toggle = screen.getByTestId('background-session-raw-error-toggle');
+    for (const element of [summary, screen.getByRole('heading'), screen.getByText('Weekly'),
+      screen.getByTestId('background-session-item-line'), screen.getByTestId('background-session-next-step'), toggle]) {
+      expect(element.classList.contains('text-sm')).toBe(true);
+      expect(element.classList.contains('leading-5')).toBe(true);
+      expect(element.classList.contains('text-xs')).toBe(false);
+    }
+    expect(screen.getByTestId('background-session-next-step').querySelector('button')?.classList.contains('text-xs')).toBe(true);
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('background-session-raw-error').classList.contains('text-xs')).toBe(true);
+  });
 });

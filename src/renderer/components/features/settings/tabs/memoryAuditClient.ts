@@ -101,7 +101,16 @@ export interface MemoryAuditPayload {
 
 export interface MemoryInjectionTrace {
   id: string;
-  blockType: 'user-directives' | 'user-memory' | 'seed-memory' | 'memory_index' | 'memory_hint' | 'recent_conversations';
+  blockType:
+    | 'user-directives'
+    | 'user-memory'
+    | 'seed-memory'
+    | 'memory_index'
+    | 'memory_hint'
+    | 'recent_conversations'
+    | 'failure_journal'
+    | 'library_pins'
+    | 'automatic_memory';
   trigger: string;
   chars: number;
   injected: boolean;

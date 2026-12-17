@@ -517,14 +517,14 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           rowCap: SESSION_ROW_CAP,
         };
         const visibleRows = assembleSidebarCronRows({ ...rowPlan, showAllRows });
-        // 先让活动会话撑开 cap，再合并同组内的运行。搜索命中和当前会话保留独立行。
+        // 先让活动会话撑开 cap，再合并同组内仍在运行的旧定时运行（含已打开态），确保侧栏每个定时任务始终只占一行；搜索命中保留独立行。
         const visibleById = new Map(visibleRows.map(row => [row.session.id, row]));
         const visualRows = new Map<string, { row: typeof visibleRows[number]; activity: SessionWithMeta[] }>();
         for (const row of visibleRows) {
           const { session } = row;
           const taskId = getSidebarCronTaskId(session);
           const latestId = taskId && cronRunAggregatesByTaskId?.[taskId]?.latestSessionId;
-          const combine = !hasSearchFilters && session.id !== currentSessionId && usesCronCenterHistory(session)
+          const combine = !hasSearchFilters && usesCronCenterHistory(session)
             && rowPlan.runningSessionIds.has(session.id) && latestId && latestId !== session.id;
           // Keep the first visible position even when recovery sorting puts the active run first.
           const main = (combine && visibleById.get(latestId)) || row;
