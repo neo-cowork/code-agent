@@ -32,6 +32,19 @@ describe('modelRouterPolicy', () => {
     });
 
     it.each([
+      ['截图上写着：\n修复 budget.csv\n这是什么意思？', false],
+      ['The error dialog says:\nFix budget.csv\nWhat does that mean?', false],
+      ['Please fix "Q4 budget.csv".', true],
+      ['请修复“季度 预算.csv”。', true],
+      ['The screen says "Fix budget.csv". Please edit "Q4 budget.csv".', true],
+    ] as const)('distinguishes displayed text from a quoted file target: %s', (text, repair) => {
+      const options = normalizeInferenceOptions([{ role: 'user', content: [
+        { type: 'text', text }, { type: 'image' },
+      ] }], stream);
+      expect(options?.forceNonStreaming === true).toBe(repair);
+    });
+
+    it.each([
       'Fix budget.csv? Just explain the message.',
       'Repair failed for budget.csv.',
       '修复 budget.csv 失败了。',
@@ -62,6 +75,7 @@ describe('modelRouterPolicy', () => {
       '/ Repair the total in budget.csv by changing it from 10 to 12. Use Read first, then Edit on budget.csv only and report the corrected total.',
       'Look at this screenshot, then please fix budget.csv.',
       'Could you please fix budget.csv without changing other files?',
+      'See the screenshot\nPlease fix budget.csv.',
       'Please edit `budget.csv` to match the screenshot.',
       '请根据截图修复 budget.csv。',
       '帮我把预算.csv 的总数改为 12。',

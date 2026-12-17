@@ -243,9 +243,16 @@ const diagnostic = /\b(?:how|why|whether|should i)\b|怎么|如何|为什么|是
 function requestsFileRepair(text: string): boolean {
   const request = stripAppshotBlocks(extractUserRequest(text))
     .replace(/^\/\s+/, '')
-    // Keep quoted paths as objects, but never parse a quotation as a command.
-    .replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`|'[^'\n]*'/g, quote =>
-      repairTarget.test(quote) && !/\s/.test(quote) && !chineseRepair.test(quote.slice(1)) ? quote : ' ');
+    // A line break after an attribution can introduce screen text, not a new command.
+    .replace(/(?:(?:\b(?:says?|reads?|shows?|displays?)|写着|显示|提示|报错)[：:]?|(?:\b(?:screen(?:shot)?|error|message)|截图|屏幕文字)[：:])[ \t]*\r?\n[^\n]*/gi, ' ')
+    // Treat a quoted filename as one object, including spaces. Never split
+    // the contents of a quotation into independent instructions.
+    .replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`|'[^'\n]*'/g, quote => {
+      const body = quote.slice(1, -1).trim();
+      if (englishRepair.test(body) || chineseRepair.test(body) || body.includes('\n')) return ' ';
+      const target = repairTarget.exec(body);
+      return target && body.endsWith(target[0]) ? target[0] : ' ';
+    });
   if (noEdit.test(request) || explainOnly.test(request)) return false;
 
   return request.split(/[。！？；，,;!\n]|\.\s+/).some(part => {
