@@ -18,7 +18,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import { getRendererInstanceId } from './rendererInstanceId';
 import { createBackgroundRunAdmissions } from './backgroundRunAdmissions';
-import { RENDERER_POLLING } from '../../shared/constants';
+import { RENDERER_POLLING, WEB_SERVER_SERVICE } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
 import { createSSEEventDelivery } from './sseEventDelivery';
@@ -97,7 +97,32 @@ function parseJsonValue(raw: string): unknown | undefined {
   }
 }
 
+function syncRuntimeDataDir(rawDataDir: string | null | undefined): void {
+  if (typeof window === 'undefined' || typeof rawDataDir !== 'string') return;
+  const trimmed = rawDataDir.trim();
+  if (!trimmed) return;
+  const win = window as unknown as Record<string, unknown>;
+  const existing = win.__CODE_AGENT_DATA_DIR__;
+  if (typeof existing === 'string' && existing.trim() === trimmed) return;
+  try {
+    win.__CODE_AGENT_DATA_DIR__ = trimmed;
+  } catch {
+    // Ignore read-only window property in custom test harnesses.
+  }
+}
+
+function syncRuntimeDataDirFromResponse(response: Response): void {
+  const encoded = response.headers?.get?.(WEB_SERVER_SERVICE.DATA_DIR_HEADER);
+  if (!encoded) return;
+  try {
+    syncRuntimeDataDir(decodeURIComponent(encoded));
+  } catch {
+    // Ignore malformed header values.
+  }
+}
+
 function readJsonResponse(response: Response): Promise<unknown> {
+  syncRuntimeDataDirFromResponse(response);
   return response.json() as Promise<unknown>;
 }
 
@@ -450,6 +475,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       const payload = parseSSEPayload(eventData);
       if (payload) {
         if (payload.channel === 'connected' && isRecord(payload.args)) {
+          syncRuntimeDataDir(getStringField(payload.args, 'dataDir'));
           const streamEpoch = getStringField(payload.args, 'streamEpoch');
           const sessionId = getStringField(payload.args, 'sessionId');
           const watermark = getNumberField(payload.args, 'seq');
@@ -832,6 +858,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           ) as ReturnType<IpcInvokeHandlers[K]>;
         }
 
+        syncRuntimeDataDirFromResponse(response);
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
           const json = await readJsonResponse(response);
