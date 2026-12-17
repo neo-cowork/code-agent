@@ -283,6 +283,9 @@ export class LSPServer extends EventEmitter {
       this.process = spawned;
       this.spawnedExecutable = resolved.command;
       this.messageBuffer = '';
+      spawned.on('error', (err) => {
+        this.handleChildProcessError(spawned, err);
+      });
       if (typeof spawned.pid === 'number') {
         const ownership = registerOwnedLanguageServer({
           pid: spawned.pid,
@@ -340,10 +343,6 @@ export class LSPServer extends EventEmitter {
         if (childWasReady && !wasStopping && code !== 0 && this.config.restartOnCrash) {
           this.handleCrash();
         }
-      });
-
-      spawned.on('error', (err) => {
-        this.handleChildProcessError(spawned, err);
       });
 
       // Send initialize request

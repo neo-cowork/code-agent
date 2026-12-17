@@ -249,7 +249,11 @@ async function terminateVerifiedTree(record: OwnedLspProcessRecord): Promise<voi
   if (!isPosixGroupPlatform()) {
     if (process.platform === 'win32' && isAlive(record.pid)) {
       try {
-        spawn('taskkill', ['/pid', String(record.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        const killer = spawn('taskkill', ['/pid', String(record.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        killer.on?.('error', () => {
+          // Best effort only; startup cleanup records the skip if the root is already gone.
+        });
+        killer.unref?.();
       } catch {
         // Best effort only; startup cleanup records the skip if the root is already gone.
       }
@@ -378,21 +382,43 @@ function ensureWatchdog(paths: OwnershipPaths): void {
   if (!isPosixGroupPlatform()) return;
   if (watchdogPid !== undefined && isAlive(watchdogPid)) return;
   const host = hostIdentity();
-  const child = spawn(process.execPath, [
-    '-e',
-    WATCHDOG_SCRIPT,
-    String(host.pid),
-    host.startTime ?? '',
-    paths.records,
-    paths.actions,
-    String(LSP_PROCESS.WATCHDOG_POLL_MS),
-    String(LSP_PROCESS.TERMINATE_GRACE_MS),
-  ], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-  watchdogPid = child.pid;
+  try {
+    const child = spawn(process.execPath, [
+      '-e',
+      WATCHDOG_SCRIPT,
+      String(host.pid),
+      host.startTime ?? '',
+      paths.records,
+      paths.actions,
+      String(LSP_PROCESS.WATCHDOG_POLL_MS),
+      String(LSP_PROCESS.TERMINATE_GRACE_MS),
+    ], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    const spawnedPid = child.pid;
+    child.on?.('error', (error: Error) => {
+      if (spawnedPid === undefined || watchdogPid === spawnedPid) {
+        watchdogPid = undefined;
+      }
+      appendAction(paths, {
+        action: 'watchdog-error',
+        reason: (error as NodeJS.ErrnoException).code ?? 'spawn-error',
+        error: error.message,
+        hostPid: host.pid,
+      });
+    });
+    child.unref?.();
+    watchdogPid = typeof spawnedPid === 'number' ? spawnedPid : undefined;
+  } catch (error) {
+    watchdogPid = undefined;
+    appendAction(paths, {
+      action: 'watchdog-error',
+      reason: (error as NodeJS.ErrnoException)?.code ?? 'spawn-throw',
+      error: error instanceof Error ? error.message : String(error),
+      hostPid: host.pid,
+    });
+  }
 }
 
 /**
