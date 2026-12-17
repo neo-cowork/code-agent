@@ -547,6 +547,7 @@ export class SessionManager implements Disposable {
               deletedAt: cloudSession.updated_at,
               syncOrigin: 'remote'
             });
+            releaseLspOwnerBestEffort(cloudSession.id, 'session-deleted');
             clearScheduleDraftRequest(cloudSession.id);
             this.sessionCache.delete(cloudSession.id);
           }
