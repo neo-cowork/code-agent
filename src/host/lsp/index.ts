@@ -8,6 +8,11 @@ export {
   defaultLSPConfigs,
   initializeLSPManager,
   getLSPManager,
+  getLSPManagerForFile,
+  releaseLSPWorkspaceOwner,
+  shutdownLSPManager,
+  lspOwnerIdForSession,
+  stopLSPWorkspaceIdleReaper,
   checkLSPServerInstalled,
 } from './manager';
 

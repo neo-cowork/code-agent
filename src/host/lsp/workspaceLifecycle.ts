@@ -1,0 +1,303 @@
+// ============================================================================
+// LSP workspace lifecycle — per-workspace/language reuse and owner release
+// ============================================================================
+// Ownership is deliberately separate from LSPServerManager: a manager owns one
+// workspace's protocol state, while this module coalesces concurrent workspace
+// activation, reference-counts session owners, reaps idle references, and clears
+// the process-global manager during bounded host shutdown.
+// ============================================================================
+
+import * as path from 'path';
+import { realpathSync } from 'fs';
+import { defaultLSPConfigs, LSPServerManager } from './manager';
+import type { LSPServer } from './server';
+import { beginLspInitialization } from '../services/infra/loopBreadcrumbs';
+import { LSP_PROCESS } from '../../shared/constants/timeouts';
+
+export type LSPReleaseReason =
+  | 'session-close'
+  | 'session-archived'
+  | 'session-deleted'
+  | 'workspace-switch'
+  | 'idle-timeout'
+  | 'host-shutdown'
+  | 'manager-shutdown'
+  | (string & {});
+
+type WorkspaceEntryState = 'starting' | 'ready' | 'closing';
+
+interface WorkspaceOwner {
+  ownerId: string;
+  lastActivityAt: number;
+}
+
+interface WorkspaceEntry {
+  key: string;
+  workspaceRoot: string;
+  normalizedWorkspaceRoot: string;
+  workspaceFolders: string[];
+  folderFingerprint: string;
+  manager: LSPServerManager;
+  state: WorkspaceEntryState;
+  owners: Map<string, WorkspaceOwner>;
+  initializePromise: Promise<LSPServerManager>;
+  closePromise: Promise<void> | null;
+}
+
+const workspaceEntries = new Map<string, WorkspaceEntry>();
+let latestManager: LSPServerManager | null = null;
+let idleReaperTimer: ReturnType<typeof setInterval> | undefined;
+let idleSweepInProgress = false;
+
+function normalizeWorkspacePath(input: string): string {
+  const resolved = path.resolve(input);
+  try {
+    return realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function normalizeWorkspaceFolders(workspaceRoot: string, workspaceFolders: string[]): string[] {
+  const folders = workspaceFolders.length > 0 ? workspaceFolders : [workspaceRoot];
+  return Array.from(new Set(folders.map(normalizeWorkspacePath)));
+}
+
+function workspaceKey(normalizedRoot: string, normalizedFolders: string[]): string {
+  return `${normalizedRoot}\n${normalizedFolders.join('\n')}`;
+}
+
+function configuredPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function idleTtlMs(): number {
+  return configuredPositiveInt('CODE_AGENT_LSP_IDLE_REAP_TTL_MS', LSP_PROCESS.IDLE_REAP_TTL_MS);
+}
+
+function idleScanMs(): number {
+  return configuredPositiveInt('CODE_AGENT_LSP_IDLE_REAP_SCAN_MS', LSP_PROCESS.IDLE_REAP_SCAN_MS);
+}
+
+function serverRows(manager: LSPServerManager): Array<{
+  language: string;
+  serverName: string;
+  executable: string;
+  pid: number | 'none';
+  state: string;
+}> {
+  return Array.from(manager.getAllServers().values(), (server: LSPServer) => ({
+    language: server.getLanguageKey(),
+    serverName: server.getConfig().name,
+    executable: server.getExecutable(),
+    pid: server.getProcessPid() ?? 'none',
+    state: server.getState(),
+  }));
+}
+
+function logLifecycleRows(entry: WorkspaceEntry, reason: string, ownerId: string): void {
+  const rows = serverRows(entry.manager);
+  if (rows.length === 0) {
+    console.log(`[LSP lifecycle] reason=${reason} workspace=${entry.normalizedWorkspaceRoot} language=none server=none executable=none pid=none owner=${ownerId} owners=${entry.owners.size}`);
+    return;
+  }
+  for (const row of rows) {
+    console.log(`[LSP lifecycle] reason=${reason} workspace=${entry.normalizedWorkspaceRoot} language=${row.language} server=${row.serverName} executable=${row.executable} pid=${row.pid} owner=${ownerId} owners=${entry.owners.size} state=${row.state}`);
+  }
+}
+
+function forgetLatestManager(manager: LSPServerManager): void {
+  if (latestManager === manager) {
+    latestManager = null;
+  }
+}
+
+function rememberLatestManager(manager: LSPServerManager): void {
+  latestManager = manager;
+}
+
+function createWorkspaceEntry(workspaceRoot: string, workspaceFolders: string[], displayRoot?: string): WorkspaceEntry {
+  const normalizedRoot = normalizeWorkspacePath(workspaceRoot);
+  const normalizedFolders = normalizeWorkspaceFolders(workspaceRoot, workspaceFolders);
+  const key = workspaceKey(normalizedRoot, normalizedFolders);
+  const manager = new LSPServerManager(normalizedRoot, normalizedFolders);
+  for (const config of defaultLSPConfigs) {
+    manager.registerServer(config);
+  }
+
+  const entry: WorkspaceEntry = {
+    key,
+    workspaceRoot: normalizedRoot,
+    normalizedWorkspaceRoot: normalizedRoot,
+    workspaceFolders: normalizedFolders,
+    folderFingerprint: normalizedFolders.join('\n'),
+    manager,
+    state: 'starting',
+    owners: new Map(),
+    initializePromise: Promise.resolve(manager),
+    closePromise: null,
+  };
+
+  const endInitialization = beginLspInitialization(displayRoot ?? normalizedRoot);
+  entry.initializePromise = (async () => {
+    try {
+      await manager.initialize();
+      if (entry.state === 'starting') entry.state = 'ready';
+      return manager;
+    } catch (error) {
+      if (workspaceEntries.get(key) === entry) workspaceEntries.delete(key);
+      forgetLatestManager(manager);
+      console.error(`[LSP lifecycle] reason=initialization-failed workspace=${normalizedRoot} error=${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    } finally {
+      endInitialization();
+    }
+  })();
+  return entry;
+}
+
+async function closeEntry(entry: WorkspaceEntry, reason: LSPReleaseReason, ownerId: string): Promise<void> {
+  if (entry.closePromise) return entry.closePromise;
+  entry.state = 'closing';
+  workspaceEntries.delete(entry.key);
+  forgetLatestManager(entry.manager);
+  logLifecycleRows(entry, `release-start:${reason}`, ownerId);
+  entry.closePromise = entry.manager.shutdown(reason).then(() => {
+    console.log(`[LSP lifecycle] reason=release-complete:${reason} workspace=${entry.normalizedWorkspaceRoot} owner=${ownerId} owners=0`);
+  });
+  return entry.closePromise;
+}
+
+function findEntriesForWorkspace(workspaceRoot: string): WorkspaceEntry[] {
+  const normalizedRoot = normalizeWorkspacePath(workspaceRoot);
+  return Array.from(workspaceEntries.values()).filter((entry) => entry.normalizedWorkspaceRoot === normalizedRoot);
+}
+
+function ensureIdleReaper(): void {
+  if (idleReaperTimer) return;
+  idleReaperTimer = setInterval(() => {
+    if (idleSweepInProgress) return;
+    idleSweepInProgress = true;
+    void sweepIdleWorkspaceOwners().finally(() => {
+      idleSweepInProgress = false;
+    });
+  }, idleScanMs());
+  (idleReaperTimer as { unref?: () => void }).unref?.();
+}
+
+async function sweepIdleWorkspaceOwners(): Promise<void> {
+  const expiresBefore = Date.now() - idleTtlMs();
+  const sweeps: Promise<void>[] = [];
+  for (const entry of Array.from(workspaceEntries.values())) {
+    for (const owner of Array.from(entry.owners.values())) {
+      if (owner.lastActivityAt <= expiresBefore) {
+        sweeps.push(releaseOwnerFromEntry(entry, owner.ownerId, 'idle-timeout'));
+      }
+    }
+  }
+  await Promise.all(sweeps);
+}
+
+/**
+ * Acquire the shared manager for a normalized workspace-folder configuration.
+ * Concurrent callers for the same key attach to the same in-flight initialization.
+ */
+export async function initializeLSPManager(
+  workspaceRoot: string,
+  workspaceFolders: string[] = [workspaceRoot],
+  options: { ownerId?: string } = {},
+): Promise<LSPServerManager> {
+  const normalizedRoot = normalizeWorkspacePath(workspaceRoot);
+  const normalizedFolders = normalizeWorkspaceFolders(workspaceRoot, workspaceFolders);
+  const key = workspaceKey(normalizedRoot, normalizedFolders);
+  const ownerId = options.ownerId ?? `manual:${normalizedRoot}`;
+
+  let entry = workspaceEntries.get(key);
+  while (entry?.state === 'closing') {
+    await entry.closePromise;
+    entry = workspaceEntries.get(key);
+  }
+  if (entry?.manager.isShutdown()) {
+    // 直接 manager.shutdown()（不停 lifecycle）的旧式关停：条目里的 server 已
+    // retired，复用它等于交付死管理器。当作已关闭处理，下一位获取者起新实例。
+    workspaceEntries.delete(key);
+    forgetLatestManager(entry.manager);
+    entry = undefined;
+  }
+
+  const reused = Boolean(entry);
+  if (!entry) {
+    entry = createWorkspaceEntry(normalizedRoot, normalizedFolders, workspaceRoot);
+    workspaceEntries.set(key, entry);
+  }
+
+  const hadOwner = entry.owners.has(ownerId);
+  entry.owners.set(ownerId, { ownerId, lastActivityAt: Date.now() });
+  rememberLatestManager(entry.manager);
+  ensureIdleReaper();
+
+  const manager = await entry.initializePromise;
+  // 只在「初次创建」或「新属主挂到既有条目」时打行——每轮 lease 刷新也走这里，
+  // 全量打行会把宿主日志刷成噪声。验收所需的 reuse/acquire 证据形状不受影响：
+  // N 个会话依次挂上同一工作区 => 1 行 acquire + N-1 行 reuse。
+  if (entry.state !== 'closing' && (!reused || !hadOwner)) {
+    logLifecycleRows(entry, reused ? 'reuse' : 'acquire', ownerId);
+  }
+  return manager;
+}
+
+/** Legacy ambient manager lookup; workspace-aware consumers pass workspaceRoot. */
+export function getLSPManager(workspaceRoot?: string): LSPServerManager | null {
+  if (workspaceRoot) {
+    const candidates = findEntriesForWorkspace(workspaceRoot).filter((entry) => entry.state !== 'closing' && !entry.manager.isShutdown());
+    if (candidates.length > 0) return candidates[candidates.length - 1].manager;
+    return null;
+  }
+  return latestManager?.isShutdown() === false ? latestManager : null;
+}
+
+/** Pick the manager whose normalized workspace contains the file, preferring the longest root. */
+export function getLSPManagerForFile(filePath: string): LSPServerManager | null {
+  const normalizedFile = normalizeWorkspacePath(filePath);
+  const candidates = Array.from(workspaceEntries.values())
+    .filter((entry) => entry.state !== 'closing' && !entry.manager.isShutdown())
+    .filter((entry) => normalizedFile === entry.normalizedWorkspaceRoot
+      || normalizedFile.startsWith(`${entry.normalizedWorkspaceRoot}${path.sep}`))
+    .sort((a, b) => b.normalizedWorkspaceRoot.length - a.normalizedWorkspaceRoot.length);
+  return candidates[0]?.manager ?? null;
+}
+
+function releaseOwnerFromEntry(entry: WorkspaceEntry, ownerId: string, reason: LSPReleaseReason): Promise<void> {
+  if (!entry.owners.delete(ownerId)) return Promise.resolve();
+  console.log(`[LSP lifecycle] reason=release-owner:${reason} workspace=${entry.normalizedWorkspaceRoot} owner=${ownerId} owners=${entry.owners.size}`);
+  if (entry.owners.size === 0) {
+    return closeEntry(entry, reason, ownerId);
+  }
+  return Promise.resolve();
+}
+
+/** Release every workspace reference held by an owner. Shared owners keep the server alive. */
+export async function releaseLSPWorkspaceOwner(ownerId: string, reason: LSPReleaseReason): Promise<void> {
+  const closing: Promise<void>[] = [];
+  for (const entry of Array.from(workspaceEntries.values())) {
+    closing.push(releaseOwnerFromEntry(entry, ownerId, reason));
+  }
+  await Promise.all(closing);
+}
+
+/** Bounded host-exit shutdown: stop every workspace manager and clear ambient references. */
+export async function shutdownLSPManager(reason: LSPReleaseReason = 'host-shutdown'): Promise<void> {
+  const entries = Array.from(workspaceEntries.values());
+  await Promise.all(entries.map((entry) => closeEntry(entry, reason, 'host')));
+  latestManager = null;
+}
+
+/** Stop the idle scan during the final host shutdown; tests use the same production function. */
+export function stopLSPWorkspaceIdleReaper(): void {
+  if (!idleReaperTimer) return;
+  clearInterval(idleReaperTimer);
+  idleReaperTimer = undefined;
+}

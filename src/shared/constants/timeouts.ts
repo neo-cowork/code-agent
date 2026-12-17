@@ -69,6 +69,23 @@ export const MCP_TIMEOUTS = {
   APP_HANDSHAKE: 15_000,
 } as const;
 
+export const LSP_PROCESS = {
+  /** graceful shutdown/exit 请求等待上限；超过后直接按进程树终止，避免吞掉宿主 1s 停机步预算 */
+  SHUTDOWN_REQUEST_MS: 500,
+  /** 进程树 SIGTERM 后升级 SIGKILL 的宽限 */
+  TERMINATE_GRACE_MS: 250,
+  /** 进程树存活探测间隔 */
+  TERMINATE_POLL_MS: 50,
+  /** 确认进程树退出的总上限 */
+  TERMINATE_CONFIRM_MS: 1_000,
+  /** 宿主崩溃看门狗探活间隔 */
+  WATCHDOG_POLL_MS: 500,
+  /** 会话 LSP 引用无活动后的默认回收等待 */
+  IDLE_REAP_TTL_MS: 15 * 60_000,
+  /** 空闲回收扫描间隔 */
+  IDLE_REAP_SCAN_MS: 30_000,
+} as const;
+
 export const CUA_APP_NAME_TIMEOUTS = {
   PLIST_READ_MS: 1_000,
 } as const;

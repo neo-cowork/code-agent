@@ -23,6 +23,7 @@ import { resolveSessionTitle, type SessionTitleModelAnswer, isProvisionalAutoTit
 import { deriveSessionWorkbenchSnapshot, toSessionWorkbenchProvenance } from '../../../shared/contract/sessionWorkspace';
 import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './logger';
+import { releaseLspOwnerBestEffort } from './lspSessionOwnerRelease';
 import { initMemorySessionTitle } from './sessionFolderName';
 import { pushSessionTitleToCloud } from './sessionTitleCloudPush';
 import { isCloudSessionListSkipped } from './cloudSessionListGate';
@@ -822,6 +823,8 @@ export class SessionManager implements Disposable {
       this.currentSessionId = null;
     }
 
+    releaseLspOwnerBestEffort(sessionId, 'session-deleted');
+
     // 通知前端
     this.notifySessionListUpdated();
 
@@ -848,6 +851,8 @@ export class SessionManager implements Disposable {
 
     // 归档会话
     if (commit) commit(() => db.archiveSession(sessionId)); else db.archiveSession(sessionId);
+
+    releaseLspOwnerBestEffort(sessionId, 'session-archived');
 
     // 清除缓存
     this.sessionCache.delete(sessionId);

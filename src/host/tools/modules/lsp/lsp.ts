@@ -34,7 +34,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { getLSPManager } from '../../../lsp';
+import { getLSPManager, getLSPManagerForFile } from '../../../lsp';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { lspSchema as schema } from './lsp.schema';
 
@@ -230,7 +230,12 @@ export async function executeLsp(
   onProgress?.({ stage: 'starting', detail: `lsp ${operation}` });
 
   // ── 取 manager / 解析路径 ──────────────────────────────
-  const manager = getLSPManager();
+  // 先按工作区精确路由，再按目标文件归属，最后才落全局兜底：
+  // 多会话并存时裸全局指针会把请求打到别的工作区的 server 上。
+  const resolvedInputPath = resolveInputPath(filePath, ctx.workingDir);
+  const manager = getLSPManager(ctx.workingDir)
+    ?? getLSPManagerForFile(path.resolve(resolvedInputPath))
+    ?? getLSPManager();
   if (!manager) {
     return {
       ok: false,
@@ -241,7 +246,7 @@ export async function executeLsp(
     };
   }
 
-  const resolvedPath = path.resolve(resolveInputPath(filePath, ctx.workingDir));
+  const resolvedPath = path.resolve(resolvedInputPath);
   const workingDir = ctx.workingDir;
 
   const uri = pathToFileURL(resolvedPath).href;

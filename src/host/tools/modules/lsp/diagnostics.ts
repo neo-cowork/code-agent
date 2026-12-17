@@ -22,7 +22,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { getLSPManager, type LSPDiagnostic } from '../../../lsp';
+import { getLSPManager, getLSPManagerForFile, type LSPDiagnostic } from '../../../lsp';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { diagnosticsSchema as schema } from './diagnostics.schema';
 
@@ -85,7 +85,11 @@ export async function executeDiagnostics(
 
   onProgress?.({ stage: 'starting', detail: 'lsp diagnostics' });
 
-  const manager = getLSPManager();
+  const manager = typeof filePath === 'string'
+    ? getLSPManager(ctx.workingDir)
+      ?? getLSPManagerForFile(path.resolve(resolveInputPath(filePath, ctx.workingDir)))
+      ?? getLSPManager()
+    : getLSPManager(ctx.workingDir) ?? getLSPManager();
   if (!manager) {
     return {
       ok: false,
