@@ -15,14 +15,17 @@ export const BASE_PROVIDER_REGISTRY: Record<string, ProviderConfig> = {
       {
         id: 'deepseek-flash',
         name: 'DeepSeek V4.1 Flash',
-        capabilities: ['general', 'code'],
+        capabilities: ['general', 'code', 'vision'],
         maxTokens: 32768,
         supportsTool: true,
-        // 模型本身原生视觉，但 Responses 输入转换目前会丢掉非文本 part。
-        // 在 responsesProvider 能传图之前，不能让 UI 以为能发图。
-        supportsVision: false,
+        supportsVision: true,
         supportsStreaming: true,
         costType: 'payg',
+        visionCapabilities: {
+          supportsBase64: true,
+          supportsUrl: true,
+          supportedFormats: ['png', 'jpeg', 'gif', 'webp'],
+        },
       },
       {
         id: 'deepseek-v4-flash',
