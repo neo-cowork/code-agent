@@ -49,8 +49,16 @@ wss.on('connection', (socket, req) => {
   let firstAudioAt: number | null = null;
   let lastAudioAt: number | null = null;
   let recorded = false;
+  // Keep both loopback endpoints resident across multi-second pre-roll sleeps under host load.
+  const keepWarm = setInterval(() => {
+    if (firstAudioAt === null && socket.readyState === WebSocket.OPEN) {
+      socket.ping();
+    }
+  }, 200);
+  keepWarm.unref();
 
   const writeReceipt = () => {
+    clearInterval(keepWarm);
     if (recorded) return;
     recorded = true;
     appendFileSync(receiptsFile, JSON.stringify({
