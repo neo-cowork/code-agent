@@ -16,7 +16,11 @@ function isChineseSendInstruction(clause: string): boolean {
     .replace(/^(?:请帮我|请|帮我)?(?:每天|每日|每周[一二三四五六日天]?)?(?:早上|上午|下午|晚上)?(?:[0-9一二三四五六七八九十]{1,3}点)?/, '')
     .replace(/^(?:读取|查看|起草|草拟)(?:一封)?邮件(?:并且|并|后)/, '')
     .replace(/^(?:然后|接着|再|并)/, '');
-  return /^(?:(?:给|向)(?:我|客户|团队|同事))?(?:发送|发出)(?:一封)?邮件(?:给(?:我|客户|团队|同事))?$/.test(command);
+  // Accept a recipient on either side of the verb, without assuming a role.
+  const send = /^(?:[给向](.+?))?(?:发送|发出)(?:一封)?邮件(?:给(.+))?$/.exec(command);
+  if (!send || (send[1] && send[2])) return false;
+  const recipient = send[1] ?? send[2];
+  return !recipient || !/(?:的时间|的日期|的记录|时长|提取|统计|记录|发送|发出)/.test(recipient);
 }
 
 const saveFile = /\b(?:save|write|create|store|record)\b|保存|写入|写到|新建|存为|存到/i;
