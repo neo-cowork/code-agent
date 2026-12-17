@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-16",
+  "updated": "2026-12-17",
   "providers": [
     {
       "id": "openai",
@@ -202,7 +202,7 @@
         {
           "id": "deepseek-flash",
           "label": "DeepSeek V4.1 Flash",
-          "desc": "1M · 552B MoE · 官方当前 Flash（模型支持视觉，Responses 传图未接完所以 UI 不标视觉）"
+          "desc": "1M · 552B MoE · 官方当前 Flash，能看图"
         },
         {
           "id": "deepseek-v4-pro",

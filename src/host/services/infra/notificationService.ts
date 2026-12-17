@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
+import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
 import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
 // ============================================================================
@@ -523,7 +524,14 @@ class NotificationService implements Disposable {
    * dedupeKey：同一条逻辑请求可能从两个发送口到达（停车通知 + 事件落库通知），
    * 携带同一键的第二次调用在门后、投递前被丢弃；无键 = 行为不变。
    */
-  notifyNeedsInput(data: { sessionId: string; title: string; body: string; dedupeKey?: string; tool?: string }): void {
+  notifyNeedsInput(data: {
+    sessionId: string;
+    title: string;
+    body: string;
+    dedupeKey?: string;
+    tool?: string;
+    context?: ApprovalNotificationContext;
+  }): void {
     if (!this.isIntentAllowed('needs_input')) return;
     if (!this.shouldNotify(true)) return;
 
