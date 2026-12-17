@@ -25,9 +25,10 @@ the text to speech in the private run directory. No resets are performed.
   short silence. A frame needs an explicit acknowledgement or image usage.
 - Use `--audio-replay FILE` for audio-only input to both ears. Use
   `--calls 8 --max-call-s 90 --recordings FILE` for the first four recorded
-  clips with video for each ear. Both take the turn-taking manifest shape:
-  top-level `format` plus an `interrupts` array. PCM paths are relative to
-  the manifest's `audio/` directory unless absolute. playedMs is the pre-roll
+  clips with video for each ear. Both accept either the legacy `interrupts`
+  manifest shape (top-level `format` plus `interrupts`, PCM paths relative to
+  `audio/`) or the 92-row `rows` manifest shape (top-level `format`, `sets`,
+  `rows`, PCM paths relative to the manifest folder). `playedMs` is the pre-roll
   delay. Neither mode performs desktop actions.
 - Set DASHSCOPE_API_KEY, VOLC_SPEECH_API_KEY and ARK_API_KEY in the environment.
   Override complete endpoints with `--qwen-url`, `--seed-url`, `--ark-url`
@@ -43,6 +44,20 @@ a loopback hostname (`127.0.0.0/8`, `[::1]` or `localhost`), or it stops before
 opening the ledger with `offline endpoint not loopback`. `--init-ledger --offline`
 writes `{"version":1,"offline":true}` and records `0` CNY on reserve and call
 rows while keeping usage fields; offline and paid ledgers cannot share `--out`.
+
+To audit offline two-ear replay parity across all 92 turn-taking recordings
+(received SHA-256, byte length and start-time skew against `playedMs`), run the
+loopback stand-in, replay at zero cap, and check the recorded receipts:
+
+```sh
+OUT=~/work/out/replay-arms-verify-$(date +%m%d%H%M)
+export DASHSCOPE_API_KEY=offline-dummy VOLC_SPEECH_API_KEY=offline-dummy
+npx tsx scripts/live-screen-spike/standin.ts --port 18765 --receipts "$OUT/receipts.jsonl" &
+STANDIN_PID=$!
+npx tsx scripts/live-screen-spike/index.ts --offline --init-ledger --cap-cny 0 --out "$OUT/run" --audio-replay tests/eval/voice/fixtures/audio/turnTakingReplay.json --qwen-url ws://127.0.0.1:18765/qwen --seed-url ws://127.0.0.1:18765/seed
+npx tsx scripts/live-screen-spike/replayCheck.ts --manifest tests/eval/voice/fixtures/audio/turnTakingReplay.json --receipts "$OUT/receipts.jsonl" > "$OUT/check.txt"
+kill "$STANDIN_PID"
+```
 
 Use the same `--out` directory for the whole budget (default
 `~/work/out/live-screen-spike`). The cap covers the ledger in that directory.
