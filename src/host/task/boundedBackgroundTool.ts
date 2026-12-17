@@ -83,10 +83,17 @@ export async function runBoundedBackgroundTool(
   let emittedToolStart = false;
   let cancelledInDispatch = false;
 
-  const { ToolExecutor } = await import('../tools/toolExecutor');
+  const [{ ToolExecutor }, { getApplicationRunRegistry }, { getConfiguredSurfaceExecutionRuntime }] =
+    await Promise.all([
+      import('../tools/toolExecutor'),
+      import('../app/applicationRunRegistry'),
+      import('../services/surfaceExecution/SurfaceExecutionRuntime'),
+    ]);
+  const registry = getApplicationRunRegistry();
+  const cwd = orchestrator.getWorkingDirectory();
   const executor = new ToolExecutor({
     requestPermission: (request) => orchestrator.requestInteractiveToolPermission(request),
-    workingDirectory: orchestrator.getWorkingDirectory(),
+    workingDirectory: cwd,
     ledgerOrigin: 'desktop',
     dispatchTool: async (executionToolName, executionParams) => {
       const boundary = validateToolCall(executionToolName, executionParams);
@@ -115,7 +122,10 @@ export async function runBoundedBackgroundTool(
     },
   });
 
+  let owner: ReturnType<typeof registry.startAuxiliary> | undefined;
   try {
+    owner = registry.startAuxiliary({ runId: taskId, sessionId, cwd });
+    await owner.attach({ cancel: () => abortController.abort() });
     const raw = await executor.execute(toolName, params, {
       sessionId,
       runId: taskId,
@@ -170,7 +180,16 @@ export async function runBoundedBackgroundTool(
       metadata: { executionStarted: emittedToolStart },
     };
   } finally {
-    activeBoundedAborts.delete(taskId);
-    deps.release(taskId);
+    try {
+      if (owner) {
+        await getConfiguredSurfaceExecutionRuntime()?.endRun({
+          conversationId: sessionId, runId: taskId, agentId: 'primary',
+        });
+      }
+    } finally {
+      if (owner) registry.unregister(taskId, owner);
+      activeBoundedAborts.delete(taskId);
+      deps.release(taskId);
+    }
   }
 }
