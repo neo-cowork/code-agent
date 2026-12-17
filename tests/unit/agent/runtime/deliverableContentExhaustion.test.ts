@@ -81,6 +81,8 @@ import { MessageProcessor } from '../../../../src/host/agent/runtime/messageProc
 import { ContextAssembly } from '../../../../src/host/agent/runtime/contextAssembly';
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
 import { resolveStoredRunTerminalConclusion } from '../../../../src/host/task/runTerminalConclusion';
+import { resolveBackgroundRunTerminal } from '../../../../src/host/task/backgroundRunOutcome';
+import { TASK_OUTCOME_MARKER, withoutTaskOutcomeMarker } from '../../../../src/host/task/taskOutcomeMarkerStrip';
 import { persistTaskManagerEvent } from '../../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../../src/host/protocol/messageDeltaAccumulator';
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
@@ -436,7 +438,17 @@ describe('deliverable content exhaustion terminal outcome', () => {
 
     expect(result.conclusion).toMatchObject({ status: 'error', code: 'delivery_failure', detail: 'write_failed' });
     expect(result.persistedStatus).toBe('error');
+    expect(result.sessionUpdatedBroadcast.at(-1)).toMatchObject({
+      sessionId: h.sessionId,
+      updates: { status: 'error' },
+    });
     expect(result.notices).toEqual([]);
+    const finalMsg = result.finalMessage!;
+    expect(finalMsg.content).toContain('office-sales.pptx');
+    expect(finalMsg.content).toContain('第 1 页');
+    expect(finalMsg.content).toContain('[TODO]');
+    expect(finalMsg.content).toContain('没有按成品交付');
+    expect(finalMsg.content).not.toContain('I saved the finished PowerPoint');
   });
 
   it('③ sibling DOCX placeholder at exhaustion ends error with no task_complete notice', async () => {
@@ -554,5 +566,58 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(await h.respond(1, claimReply)).toBe('break');
     expect(h.stored.at(-1)?.metadata?.taskOutcome).toBeUndefined();
     expect(h.stored.at(-1)?.content).toBe(claimReply);
+  });
+
+  it('background task outcome marker is preserved/upgraded to partial so resolveBackgroundRunTerminal returns task_error', async () => {
+    const h = await createHarness({
+      prompt: 'Turn office-sales.xlsx into a finished PowerPoint sales summary and save it as office-sales.pptx',
+      locale: 'zh',
+    });
+    const deckPath = path.join(h.dir, 'office-sales.pptx');
+    await writeRealPptx(deckPath, '[TODO]');
+    await h.recordProducedFile(deckPath, { toolName: 'Bash' });
+
+    const bgClaim = `${TASK_OUTCOME_MARKER} {"status":"partial","reason":"still TODO"}\nI saved the finished PowerPoint sales summary as office-sales.pptx.`;
+    expect(await h.respond(1, bgClaim)).toBe('continue');
+    expect(await h.respond(2, bgClaim)).toBe('break');
+
+    const rawFinal = h.stored.at(-1)!;
+    const bgTerminal = resolveBackgroundRunTerminal({
+      messages: h.stored,
+      finalText: rawFinal.content,
+      artifactCount: 1,
+      sessionId: h.sessionId,
+      workingDirectory: h.dir,
+      locale: 'zh',
+    });
+    expect(bgTerminal.type).toBe('task_error');
+
+    const stripped = withoutTaskOutcomeMarker(rawFinal);
+    expect(stripped.content).not.toContain(TASK_OUTCOME_MARKER);
+    expect(stripped.content).toContain('office-sales.pptx');
+    expect(stripped.content).toContain('第 1 页');
+    expect(stripped.content).toContain('[TODO]');
+    expect(stripped.content).not.toContain('I saved the finished PowerPoint');
+    expect(stripped.metadata?.taskOutcome?.status).toBe('partial');
+  });
+
+  it('simultaneous missing file note is preserved alongside unfinished content reply', async () => {
+    const h = await createHarness({
+      prompt: 'Save sales deck as office-sales.pptx and summary as ghost.html',
+      locale: 'zh',
+    });
+    const deckPath = path.join(h.dir, 'office-sales.pptx');
+    await writeRealPptx(deckPath, '[TODO]');
+    await h.recordProducedFile(deckPath);
+
+    const claimReply = '已生成 `office-sales.pptx` 和 `ghost.html`，请查收。';
+    expect(await h.respond(1, claimReply)).toBe('continue');
+    expect(await h.respond(2, claimReply)).toBe('break');
+
+    const finalMsg = h.stored.at(-1)!;
+    expect(finalMsg.content).toContain('office-sales.pptx');
+    expect(finalMsg.content).toContain('第 1 页');
+    expect(finalMsg.content).toContain('ghost.html（文件不存在）');
+    expect(finalMsg.content).not.toContain('请查收');
   });
 });

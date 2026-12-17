@@ -12,6 +12,12 @@ export interface DeliverableContentExhaustedItem {
   hits: readonly { location: string; fragment: string }[];
 }
 
+export interface DeliverableOtherMissingItem {
+  fileName: string;
+  kind: 'not_on_disk' | 'empty' | 'none_produced';
+  requestedFormat?: string;
+}
+
 function localizeLocation(location: string, locale: 'zh' | 'en'): string {
   if (locale === 'zh') return location;
   const trimmed = location.trim();
@@ -95,11 +101,36 @@ function formatItemReason(item: DeliverableContentExhaustedItem, locale: 'zh' | 
     : `${item.fileName} (${locations.join(', ')}) still has unfinished text`;
 }
 
+function formatOtherMissingSentence(
+  locale: 'zh' | 'en',
+  otherMissing: readonly DeliverableOtherMissingItem[] | undefined,
+): string {
+  if (!otherMissing || otherMissing.length === 0) return '';
+  const parts = otherMissing.map((item) => {
+    if (item.kind === 'none_produced') {
+      const label = item.requestedFormat && item.requestedFormat !== 'file' && item.requestedFormat !== '文件'
+        ? item.requestedFormat
+        : undefined;
+      if (locale === 'zh') return label ? `请求的 ${label} 文件未生成` : '请求的文件未生成';
+      return label ? `requested ${label} file was not created` : 'requested file was not created';
+    }
+    if (item.kind === 'empty') {
+      return locale === 'zh' ? `${item.fileName}（文件为空）` : `${item.fileName} (empty file)`;
+    }
+    return locale === 'zh' ? `${item.fileName}（文件不存在）` : `${item.fileName} (not found)`;
+  });
+  return locale === 'zh'
+    ? ` 另外，以下文件也未交付：${parts.join('、')}。`
+    : ` Also not delivered: ${parts.join(', ')}.`;
+}
+
 export function formatDeliverableContentExhaustedReply(
   locale: 'zh' | 'en',
   items: readonly DeliverableContentExhaustedItem[],
+  otherMissing?: readonly DeliverableOtherMissingItem[],
 ): { reply: string; reason: string } {
   const reason = items.map((item) => formatItemReason(item, locale)).join(locale === 'zh' ? '；' : '; ');
+  const extra = formatOtherMissingSentence(locale, otherMissing);
   if (items.length === 1) {
     const item = items[0];
     const subject = deliverableSubject(item.fileName, locale);
@@ -109,7 +140,7 @@ export function formatDeliverableContentExhaustedReply(
         ? '告诉我这里该怎么调整，或者直接回复让我再补一次。'
         : '告诉我这里该填什么，或者直接回复让我再补一次。';
       return {
-        reply: `${subject}还没做完：${detail}，所以这次没有按成品交付。${nextStep}`,
+        reply: `${subject}还没做完：${detail}，所以这次没有按成品交付。${nextStep}${extra}`,
         reason,
       };
     }
@@ -117,19 +148,19 @@ export function formatDeliverableContentExhaustedReply(
       ? 'Tell me how you would like it adjusted, or reply to let me try once more.'
       : 'Tell me what should go there, or reply to let me try once more.';
     return {
-      reply: `${subject} is not finished: ${detail}, so it was not delivered as finished. ${nextStep}`,
+      reply: `${subject} is not finished: ${detail}, so it was not delivered as finished. ${nextStep}${extra}`,
       reason,
     };
   }
   const details = items.map((item) => formatItemDetail(item, locale));
   if (locale === 'zh') {
     return {
-      reply: `以下文件还没做完：${details.join('；')}，所以这次没有按成品交付。告诉我这些位置该填什么，或者直接回复让我再补一次。`,
+      reply: `以下文件还没做完：${details.join('；')}，所以这次没有按成品交付。告诉我这些位置该填什么，或者直接回复让我再补一次。${extra}`,
       reason,
     };
   }
   return {
-    reply: `The files are not finished: ${details.join('; ')}, so they were not delivered as finished. Tell me what should go there, or reply to let me try once more.`,
+    reply: `The files are not finished: ${details.join('; ')}, so they were not delivered as finished. Tell me what should go there, or reply to let me try once more.${extra}`,
     reason,
   };
 }

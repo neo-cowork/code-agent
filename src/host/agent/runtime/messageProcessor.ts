@@ -537,7 +537,7 @@ export class MessageProcessor {
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
-      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings);
+      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, { originalContent: gated.content, otherMissing: gate.otherMissing });
       deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
       // 最终回复链接到、本轮工具结果没报过的新文件（例如派出去的后台任务在别的记录里写的）挂到
       // 这条消息上：宿主在盘上核对过（存在、非空、不早于本轮），聊天流和概览按同一条产物链列出。
