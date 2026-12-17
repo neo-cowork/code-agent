@@ -70,6 +70,7 @@ describe('model capability matrix', () => {
     expect(resolveModelCapabilities('xiaomi', 'neohorse-1.5-flash-preview').requestCompat).toEqual({
       describeThinkTags: true,
       singleSystemMessage: true,
+      thinkingOffViaReasoningEffort: true,
     });
     for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-user-relay']) {
       expect(resolveModelCapabilities(provider, 'neohorse-1.5-flash-preview').requestCompat, provider).toBeUndefined();

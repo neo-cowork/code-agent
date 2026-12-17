@@ -18,7 +18,7 @@ import { IngressPipeline, type IngressMessage, type IngressMessagePart } from '.
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { summarizeUserFacingError } from '../security/userFacingError';
 import type { ChannelResponseCallback } from './channelInterface';
-import { summarizeChannelError } from './channelErrorSummary';
+import { channelFailureReply, channelNoResponseReply } from './channelFallbackReply';
 import { CHANNEL_INGRESS } from '../../shared/constants';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
@@ -554,17 +554,15 @@ export class ChannelAgentBridge {
           : softLimitChannelReply);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
       } else {
-        const result = await send('处理完成，但没有生成响应。');
+        const result = await send(channelNoResponseReply(this.resolveChannelLocale()));
         logCollector.log('agent', 'INFO', `[Channel] Default response sent: success=${result.success}`);
       }
       return true;
     } catch (error) {
       if (consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '')) return true;
       const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-      const { summary, retryHint } = summarizeUserFacingError(error, { surface: 'channel_reply' });
-      const channelSummary = summarizeChannelError(error).message;
       logCollector.log('agent', 'ERROR', `[Channel] Error: ${errorMsg}`);
-      await send(`处理失败: ${summary || channelSummary}${retryHint ? `\n${retryHint}` : ''}`);
+      await send(channelFailureReply(error, this.resolveChannelLocale()));
       return false;
     } finally {
       await this.stopTyping(responseCallback);

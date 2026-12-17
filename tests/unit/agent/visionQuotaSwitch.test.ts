@@ -33,10 +33,12 @@ vi.mock('../../../src/host/services', () => ({
 }));
 
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { resolveModelInfo } from '../../../src/host/model/modelInfo';
+import { findCapableModels } from '../../../src/host/model/modelCapabilities';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { runWithQuotaWaitSuspendEligibility } from '../../../src/host/model/providers/quotaWaitSuspend';
 import { runVisionPreflightCandidates, writeVisionPreflightFailedNotice } from '../../../src/host/agent/runtime/contextAssembly/visionPreflight';
-import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, MODEL_API_ENDPOINTS, VISION_DEFAULT_MODELS, ZHIPU_VISION_MODEL } from '../../../src/shared/constants';
 
 const QUOTA_BODY = JSON.stringify({
   error: { code: '1308', message: '已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。' },
@@ -176,6 +178,38 @@ describe('看图这一步智谱额度用完', () => {
 });
 
 describe('看图候选顺序', () => {
+  it.each([MODEL_API_ENDPOINTS.zhipuOfficial.replace('/api/', '/api/coding/'), MODEL_API_ENDPOINTS.zhipu, ''])(
+    'GLM-5.3 Flash accepts Base64 and takes priority when selected (%s)',
+    (baseUrl) => {
+      const picked = { provider: 'zhipu', model: 'glm-5.3-flash' };
+      state.providers.zhipu = { baseUrl };
+      state.routing.vision = picked;
+      expect(resolveModelInfo(picked.provider, picked.model)).toMatchObject({
+        supportsVision: true,
+        visionCapabilities: { supportsBase64: true },
+      });
+      expect(findCapableModels('vision')).toContainEqual(picked);
+      expect(candidates()[0]).toMatchObject({ ...picked, baseUrl, adaptive: false });
+    },
+  );
+
+  it.each([
+    [undefined, ZHIPU_VISION_MODEL],
+    ['', ZHIPU_VISION_MODEL],
+    [MODEL_API_ENDPOINTS.zhipu, ZHIPU_VISION_MODEL],
+    [MODEL_API_ENDPOINTS.zhipuCoding, ZHIPU_VISION_MODEL],
+    [MODEL_API_ENDPOINTS.zhipuOfficial, VISION_DEFAULT_MODELS.zhipu],
+    [MODEL_API_ENDPOINTS.zhipuOfficial.replace('/api/', '/api/coding/'), VISION_DEFAULT_MODELS.zhipu],
+  ])('智谱地址是 %s 时先用 %s：0ki 中转拒绝 glm-5.4', (baseUrl, expected) => {
+    state.providers.zhipu = { baseUrl };
+    expect(candidates()[0]).toMatchObject({ provider: 'zhipu', model: expected });
+    // 主模型是别家、智谱只当备用时也一样
+    expect(candidates({ ...MAIN, provider: 'deepseek', model: 'deepseek-v4-pro' } as ModelConfig)
+      .find((c) => c.provider === 'zhipu')?.model).toBe(expected);
+    // 预处理都没成、主循环整轮切换时也一样
+    expect(new ModelRouter().getFallbackConfig('vision', { ...MAIN, baseUrl })?.model).toBe(expected);
+  });
+
   it('同一家先用最新的看图型号，再轮到旧型号；候选不带自动降级', () => {
     const list = candidates();
     expect(list[0]).toMatchObject({ provider: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu, adaptive: false });

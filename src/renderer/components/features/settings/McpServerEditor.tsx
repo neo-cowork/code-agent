@@ -343,6 +343,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
 
   // Switch between form and JSON views
   const handleViewModeChange = useCallback((mode: ViewMode) => {
+    if (mode === viewMode) return;
     if (mode === 'json') {
       setJsonText(configToJson(config));
       setJsonError(null);
@@ -368,7 +369,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       }
     }
     setViewMode(mode);
-  }, [config, jsonText, configToJson, editorText.jsonError]);
+  }, [viewMode, config, jsonText, configToJson, editorText.jsonError]);
 
   // Validation
   const isValid = useCallback((): boolean => {
