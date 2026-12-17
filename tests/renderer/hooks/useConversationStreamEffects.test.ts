@@ -1727,7 +1727,7 @@ describe('turn cost stream wiring', () => {
     });
 
     applyConversationStreamEvent(
-      { type: 'stream_usage', sessionId: 's1', data: { inputTokens: 1_000_000, outputTokens: 0 } } as never,
+      { type: 'stream_usage', sessionId: 's1', data: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 1_000_000 } } as never,
       state as never,
       actions as never,
     );
