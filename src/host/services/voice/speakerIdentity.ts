@@ -164,7 +164,7 @@ export function createSpeakerIdentityTracker(opts: SpeakerIdentityOptions): Spea
 
     evaluatePartial(candidateId, startedAt, now = Date.now()) {
       const existing = candidates.get(candidateId);
-      if (existing && existing.verdict !== 'unknown') return Promise.resolve(existing.verdict);
+      if (existing) return Promise.resolve(existing.verdict);
       const running = partialInFlight.get(candidateId);
       if (running) return running;
       const refs = [...activeSet, ...opts.ownerEmbeddings];
@@ -182,6 +182,10 @@ export function createSpeakerIdentityTracker(opts: SpeakerIdentityOptions): Spea
         } catch (error) {
           logger.warn('voiceprint partial embed failed', { message: error instanceof Error ? error.message : 'unknown' });
         }
+        // Speech stop installs the authoritative entry before awaiting its embedding.
+        // A late partial must not publish a verdict or recognize the owner.
+        const stopped = candidates.get(candidateId);
+        if (stopped) return stopped.verdict;
         if (!embedding) return 'unknown';
         const currentRefs = [...activeSet, ...opts.ownerEmbeddings];
         if (!currentRefs.length) return 'unknown';
@@ -190,11 +194,8 @@ export function createSpeakerIdentityTracker(opts: SpeakerIdentityOptions): Spea
         recognizeOwnerIfHit(ownerSim);
         const sim = maxSim(embedding, currentRefs);
         const verdict: SpeakerVerdict = sim >= VOICEPRINT_MATCH_THRESHOLD ? 'match' : 'mismatch';
-        const prior = candidates.get(candidateId);
-        if (!prior || prior.verdict === 'unknown') {
-          candidates.set(candidateId, { verdict, embedding, ownerHit });
-        }
-        return candidates.get(candidateId)?.verdict ?? verdict;
+        candidates.set(candidateId, { verdict, embedding, ownerHit });
+        return verdict;
       })().finally(() => {
         partialInFlight.delete(candidateId);
       });
