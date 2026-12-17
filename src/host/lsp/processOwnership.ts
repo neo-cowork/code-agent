@@ -79,6 +79,19 @@ function isGroupAlive(pid: number): boolean {
   }
 }
 
+/**
+ * 解释器shebang 脚本（typescript-language-server / pyright-langserver 都是
+ * `#!/usr/bin/env node` 脚本）在 spawn 后的几十到几百毫秒内，ps command 还是
+ * `/usr/bin/env node <script>`，env 定位到解释器后改写成 `node <script>`。
+ * 注册瞬间采到的多是前者，终止时读到的是后者——不做归一化，身份核验永远
+ * mismatch，ownership 路径等于虚设（实测 r1 release 行全是
+ * skipped-identity-mismatch，真杀靠的是 child.kill 兜底）。归一化不影响
+ * rust-analyzer/gopls 这类编译二进制（无前缀，原样通过）。
+ */
+function normalizeCommandIdentity(command: string): string {
+  return command.replace(/^\/usr\/bin\/env\s+/, '');
+}
+
 function readProcessIdentity(pid: number): ProcessIdentity | null {
   if (!isPosixGroupPlatform()) return null;
   try {
@@ -87,7 +100,7 @@ function readProcessIdentity(pid: number): ProcessIdentity | null {
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     const parsed = /^(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S.*)$/.exec(raw);
-    return parsed ? { startTime: parsed[1], command: parsed[2] } : null;
+    return parsed ? { startTime: parsed[1], command: normalizeCommandIdentity(parsed[2]) } : null;
   } catch {
     return null;
   }
@@ -242,11 +255,14 @@ function alive(pid) {
 function groupAlive(pid) {
   try { process.kill(-pid, 0); return true; } catch (error) { return error && error.code === 'EPERM'; }
 }
+function normalizeCommandIdentity(command) {
+  return command.replace(/^\/usr\/bin\/env\s+/, '');
+}
 function identity(pid) {
   try {
     const raw = execFileSync('ps', ['-p', String(pid), '-o', 'lstart=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     const parsed = /^(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S.*)$/.exec(raw);
-    return parsed ? { startTime: parsed[1], command: parsed[2] } : null;
+    return parsed ? { startTime: parsed[1], command: normalizeCommandIdentity(parsed[2]) } : null;
   } catch { return null; }
 }
 function parentGone() {
