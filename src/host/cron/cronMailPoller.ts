@@ -264,7 +264,7 @@ export class CronMailPoller {
   syncJob(jobId: string, definition?: CronJobDefinition): void {
     const digestState = this.digestStates.get(jobId);
     if (digestState) {
-      const digestSub = isCronJobRunnable(definition) ? digestSubscriptionOf(definition) : undefined;
+      const digestSub = definition && isCronJobRunnable(definition) ? digestSubscriptionOf(definition) : undefined;
       if (!digestSub || mailboxDigestBindingKey(digestSub) !== digestState.bindingKey) {
         this.digestStates.delete(jobId);
       }
