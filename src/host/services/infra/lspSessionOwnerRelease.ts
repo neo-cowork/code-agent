@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { createLogger } from './logger';
+import { invalidateLSPSessionWork } from '../../lsp/lspSessionWork';
 
 const logger = createLogger('SessionManager');
 
@@ -11,6 +12,10 @@ const logger = createLogger('SessionManager');
  * LSP 模块未初始化或释放失败都不许阻断会话删除/归档主链。
  */
 export function releaseLspOwnerBestEffort(sessionId: string, reason: 'session-deleted' | 'session-archived'): void {
+  const invalidated = invalidateLSPSessionWork(sessionId);
+  if (invalidated > 0) {
+    logger.info('Invalidated outstanding LSP workspace work', { sessionId, reason, count: invalidated });
+  }
   void import('../../lsp').then(({ releaseLSPWorkspaceOwner, lspOwnerIdForSession }) =>
     releaseLSPWorkspaceOwner(lspOwnerIdForSession(sessionId), reason),
   ).catch((error: unknown) => {
