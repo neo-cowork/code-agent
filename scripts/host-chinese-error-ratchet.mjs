@@ -15,8 +15,14 @@
 // 误报边界：initializer 内嵌的回调、对象或函数调用参数若含中文，也会归到外层 error；
 // 这是有意偏保守，新增时应人工确认该中文是否真的不会进入 error。
 // 漏报边界：间接引用常量（error: SOME_MESSAGE）、变量赋值、throw new Error(...)、运行时
-// 拼出的中文，以及 src/host 其他目录不在本门口径内。P2 只锁事实源点名的 tools + memory
-// `error:` 字面量，不把它扩成 P3 长尾迁移或全 host 文案治理。
+// 拼出的中文，以及 src/host 其他目录不在 error 属性棘轮口径内。P2 只锁事实源点名的
+// tools + memory `error:` 字面量，不把它扩成 P3 长尾迁移或全 host 文案治理。
+//
+// 同步通道桥专项（零容忍，独立于上面的 146 基线）：解析 src/host/channels/channelAgentBridge.ts
+// 的 handleSyncMessage，识别封装 responseCallback.sendText/sendMessage 的本地 send helper，
+// 扫描这些 helper 调用与直接 sendText 调用的实参；字符串、无插值模板串、带插值模板串中
+// 出现汉字即失败。它只堵同步桥两条兜底出站回复回潮，不扫描入站 orchestrator.sendMessage，
+// 也不要求把旧 error 属性基线一起清零。
 //
 // Fail loud：扫描 0 文件、0 目标、任一文件解析失败、根路径配置失效或 TypeScript parser
 // 无法加载都会非零退出。低于基线时只提示、不要求本卡下调：基线调整由队列基线单统一处理，
@@ -34,6 +40,7 @@ const repoRoot = path.resolve(path.dirname(scriptPath), '..');
 
 export const SCAN_ROOTS = ['src/host/tools', 'src/host/memory'];
 export const BASELINE_MAX = 146;
+export const CHANNEL_BRIDGE_FILE = 'src/host/channels/channelAgentBridge.ts';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx']);
 const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
@@ -109,6 +116,141 @@ function formatParseDiagnostic(diagnostic, sourceFile) {
   if (typeof diagnostic.start !== 'number') return message;
   const { line, character } = sourceFile.getLineAndCharacterOfPosition(diagnostic.start);
   return `${line + 1}:${character + 1} ${message}`;
+}
+
+
+function staticNameText(name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+  return undefined;
+}
+
+function callTargetsOutboundSendMethod(node) {
+  return ts.isCallExpression(node)
+    && ts.isPropertyAccessExpression(node.expression)
+    && (node.expression.name.text === 'sendText' || node.expression.name.text === 'sendMessage');
+}
+
+function collectOutboundSendHelpers(handleSyncMethod) {
+  const helpers = new Set();
+  const visit = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      let wrapsOutboundSend = false;
+      const inspect = (candidate) => {
+        if (callTargetsOutboundSendMethod(candidate)) wrapsOutboundSend = true;
+        if (!wrapsOutboundSend) ts.forEachChild(candidate, inspect);
+      };
+      inspect(node.initializer);
+      if (wrapsOutboundSend) helpers.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  if (handleSyncMethod.body) visit(handleSyncMethod.body);
+  return helpers;
+}
+
+function isSynchronousBridgeSendCall(node, helpers) {
+  if (!ts.isCallExpression(node)) return false;
+  if (ts.isIdentifier(node.expression)) return helpers.has(node.expression.text);
+  return ts.isPropertyAccessExpression(node.expression)
+    && node.expression.name.text === 'sendText';
+}
+
+function parseSingleSource(rootDir, relFile) {
+  const file = path.resolve(rootDir, relFile);
+  if (!fs.existsSync(file)) {
+    throw new Error(`同步通道桥文件不存在：${relFile}`);
+  }
+  const source = fs.readFileSync(file, 'utf8');
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const parseDiagnostics = sourceFile.parseDiagnostics ?? [];
+  if (parseDiagnostics.length > 0) {
+    const details = parseDiagnostics
+      .slice(0, 5)
+      .map((diagnostic) => formatParseDiagnostic(diagnostic, sourceFile))
+      .join('\n  ');
+    throw new Error(`TypeScript 解析失败：${relFile}\n  ${details}`);
+  }
+  return sourceFile;
+}
+
+export function scanChannelBridgeHanSendLiterals(options = {}) {
+  const rootDir = path.resolve(options.repoRoot ?? repoRoot);
+  const relFile = options.bridgeFile ?? CHANNEL_BRIDGE_FILE;
+  const sourceFile = parseSingleSource(rootDir, relFile);
+
+  let handleSyncMethod;
+  const findMethod = (node) => {
+    if (handleSyncMethod) return;
+    if (
+      ts.isMethodDeclaration(node) &&
+      staticNameText(node.name) === 'handleSyncMessage'
+    ) {
+      handleSyncMethod = node;
+      return;
+    }
+    ts.forEachChild(node, findMethod);
+  };
+  findMethod(sourceFile);
+  if (!handleSyncMethod?.body) {
+    throw new Error(`同步通道桥缺少 handleSyncMessage 方法体：${relFile}`);
+  }
+
+  const sendHelpers = collectOutboundSendHelpers(handleSyncMethod);
+  if (sendHelpers.size === 0) {
+    throw new Error(`同步通道桥缺少封装 responseCallback.sendText/sendMessage 的出站 send helper：${relFile}`);
+  }
+
+  const findings = [];
+  let sendCallCount = 0;
+  const visit = (node) => {
+    if (isSynchronousBridgeSendCall(node, sendHelpers)) {
+      sendCallCount += 1;
+      const hanArgument = node.arguments?.find((argument) => expressionContainsHanLiteral(argument));
+      if (hanArgument) {
+        const { line, character } = sourceFile.getLineAndCharacterOfPosition(hanArgument.getStart(sourceFile));
+        findings.push({
+          file: relFile,
+          line: line + 1,
+          column: character + 1,
+          preview: hanArgument.getText(sourceFile).replace(/\s+/g, ' ').slice(0, 180),
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(handleSyncMethod.body);
+
+  if (sendCallCount === 0) {
+    throw new Error(`同步通道桥 handleSyncMessage 内扫描到 0 个出站 send 调用；扫描器或口径可能已失效：${relFile}`);
+  }
+
+  return {
+    file: relFile,
+    sendCallCount,
+    helperCount: sendHelpers.size,
+    findings,
+  };
+}
+
+export function assertChannelBridgeNoHanSendLiterals(report) {
+  if (!Number.isInteger(report.sendCallCount) || report.sendCallCount <= 0) {
+    throw new Error(`同步通道桥出站 send 扫描计数无效：${String(report.sendCallCount)}`);
+  }
+  if (report.findings.length > 0) {
+    const sample = report.findings
+      .slice(0, 20)
+      .map((finding) => `  ${finding.file}:${finding.line}:${finding.column}\t${finding.preview}`)
+      .join('\n');
+    throw new Error(
+      `同步通道桥出站 send 调用含内联中文文案 ${report.findings.length} 处（baseline=0）\n` +
+      `两处兜底回复必须走 channelFallbackReply 的稳定双语 copy；命中：\n${sample}`,
+    );
+  }
 }
 
 export function scanHostChineseErrorLiterals(options = {}) {
@@ -199,6 +341,9 @@ function runCli() {
     console.log(`[host-chinese-error-ratchet] 扫描 ${report.fileCount} 个 host 源文件`);
     console.log(`[host-chinese-error-ratchet] 中文 error 字面量 current=${report.targetCount} baseline=${BASELINE_MAX}`);
     assertHostChineseErrorBaseline(report);
+    const bridgeReport = scanChannelBridgeHanSendLiterals();
+    console.log(`[host-chinese-error-ratchet] 同步通道桥出站 send 调用 ${bridgeReport.sendCallCount} 个，内联中文 current=${bridgeReport.findings.length} baseline=0`);
+    assertChannelBridgeNoHanSendLiterals(bridgeReport);
     if (report.targetCount < BASELINE_MAX) {
       console.log(`[host-chinese-error-ratchet] ✓ 低于基线 ${BASELINE_MAX - report.targetCount} 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线`);
     } else {
