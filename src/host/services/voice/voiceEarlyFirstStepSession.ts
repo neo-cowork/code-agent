@@ -45,7 +45,7 @@ async function resolveSpeakerVerifiedForEarlyOpen(
   return false;
 }
 
-function isSpeakerReadySync(
+export function isSpeakerReadySync(
   session: ActiveSession,
   candidateId: string,
   speakerMismatch: boolean,

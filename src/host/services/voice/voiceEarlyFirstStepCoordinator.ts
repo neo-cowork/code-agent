@@ -1,7 +1,6 @@
-import { explicitVoiceWebOpen } from './voiceWebDestination';
+import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
-import { getConfigService } from '../core/configService';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import type { LedgerState, VoiceIntent } from './voiceDispatchTypes';
@@ -69,24 +68,6 @@ export function createVoiceEarlyFirstStepLedger(): VoiceEarlyFirstStepLedger {
     retractedUtterances: new Map(),
     speechStoppedAtByUtterance: new Map(),
   };
-}
-
-function readBrowserWorkbenchPolicy(): { allowedHosts: string[]; blockedHosts: string[] } {
-  try {
-    const settings = getConfigService().getSettings() as {
-      browserWorkbench?: { allowedHosts?: string[]; blockedHosts?: string[] };
-    };
-    return {
-      allowedHosts: Array.isArray(settings.browserWorkbench?.allowedHosts)
-        ? settings.browserWorkbench.allowedHosts
-        : [],
-      blockedHosts: Array.isArray(settings.browserWorkbench?.blockedHosts)
-        ? settings.browserWorkbench.blockedHosts
-        : [],
-    };
-  } catch {
-    return { allowedHosts: [], blockedHosts: [] };
-  }
 }
 
 export function noteEarlyUtteranceStarted(state: LedgerState, utteranceId: string): void {
@@ -291,10 +272,11 @@ export async function dispatchEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_CANCELLED';
   }
 
+  const keepManagedPage = record.action.kind === 'navigate' && Boolean(explicitVoiceWebOpen(intent.transcript));
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
-    shortName: record.title.slice(0, 6),
+    shortName: keepManagedPage ? '打开网页' : record.title.slice(0, 6),
     laneKey: `early:${intent.utteranceId}`,
     submissionKey: `early:${intent.utteranceId}:${record.actionKey}`,
     dispatchOrigin: 'host_routed',
@@ -329,6 +311,7 @@ export async function dispatchEarlyFirstStepIntent(
       sessionId: state.neoSessionId,
       toolName: resolved.call.toolName,
       params: resolved.call.params,
+      keepManagedPage,
       title: record.title,
       turnId,
       validateToolCall: (toolName, params) => assertAllowedBoundedEarlyToolCall(toolName, params, workbenchPolicy),
@@ -567,7 +550,7 @@ function delegateTargetsSupersededRecord(
 
 type FinalDelegateReconciliation =
   | { decision: 'proceed' }
-  | { decision: 'blocked_retracted'; speech: string }
+  | { decision: 'blocked_retracted' | 'blocked_denied'; speech: string }
   | { decision: 'deduplicated_completed'; speech: string }
   | { decision: 'deduplicated_in_flight'; speech: string }
   | { decision: 'pending_approval'; speech: string }
@@ -598,6 +581,9 @@ export function reconcileFinalDelegateWithEarlyStep(
       };
     }
     return { decision: 'proceed' };
+  }
+  if (record.status === 'denied' && record.action.kind === 'navigate' && isPureSameOpenPrompt(record, input.prompt)) {
+    return { decision: 'blocked_denied', speech: '打开网页未获批准。' };
   }
   if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {
     return { decision: 'proceed' };

@@ -140,7 +140,7 @@ export function extractEarlyFirstStepCandidates(text: string): EarlyFirstStepCan
     const raw = stripTrailingPunctuation(match[0]);
     if (!raw) continue;
     webSpans.push({ start: match.index, end: match.index + raw.length });
-    const url = raw.replace(/^(https?:\/\/)(.+)$/i, (_, scheme, rest) => {
+    const url = raw.replace(/^(https?:\/\/)(.+)$/i, (_, scheme: string, rest: string) => {
       const [domain] = voiceDomains(rest);
       return domain?.raw === rest ? scheme + domain.url.slice('https://'.length) : raw;
     });

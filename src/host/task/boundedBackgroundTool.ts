@@ -19,6 +19,7 @@ export interface BoundedBackgroundToolInput {
   params: Record<string, unknown>;
   title?: string;
   turnId?: string;
+  keepManagedPage?: boolean;
   validateToolCall: (toolName: string, params: Record<string, unknown>) => BoundedToolBoundaryCheck;
 }
 
@@ -136,6 +137,21 @@ export async function runBoundedBackgroundTool(
       currentToolCallId: toolCallId,
       abortSignal: abortController.signal,
     });
+    // The isolated surface otherwise dies in endRun immediately after navigation.
+    // Keep only this run's successful result, using the standard ownership and profile checks.
+    if (input.keepManagedPage && raw.success && emittedToolStart && getConfiguredSurfaceExecutionRuntime()
+      && params.action === 'navigate' && params.engine === 'managed') {
+      const { getManagedBrowserProviderAdapter } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+      const { executeKeepResultPage } = await import('../tools/vision/browserKeepResultPage');
+      const identity = { conversationId: sessionId, runId: taskId, agentId: 'primary', turnId };
+      const binding = getManagedBrowserProviderAdapter().getBinding(identity);
+      if (binding?.browserService.listTabs().length === 1) {
+        const kept = await executeKeepResultPage({
+          identity, browserService: binding.browserService, context: { sessionId }, params,
+        });
+        if (!kept.success) logger.warn('Could not retain bounded navigation result', { taskId, reason: kept.error });
+      }
+    }
     const result: ToolExecutionResult = {
       ...raw,
       metadata: {
