@@ -8,6 +8,9 @@ describe('scheduled inventory foreground routing', () => {
     '设计师名下在跑什么', '我有哪些定时任务', '查看分析师的定时任务', '列出已暂停的自动化任务',
     "Use list_scheduled_tasks to show the Designer's scheduled tasks, including paused ones and their next run when scheduled.",
     'Which scheduled tasks do I have?', 'List my routines',
+    '定时任务清单', '帮我查一下定时任务，详细一点', '查看每天的定时任务',
+    '我有哪些每周一的定时任务', '我今天有哪些定时任务', '给我一个定时任务清单',
+    'Show my daily scheduled tasks', 'List my weekly routines',
   ])('queries live inventory without exposing a draft for %s', prompt => {
     const face = getTextForegroundToolNamesForPrompt(prompt);
     const preload = getDeferredToolsToPreloadForTurn({
@@ -20,6 +23,40 @@ describe('scheduled inventory foreground routing', () => {
       expect(names).not.toContain('schedule_task');
     }
     expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('call list_scheduled_tasks');
+  });
+
+  it.each([
+    '帮我设一个定时任务，每天早上8点查一下天气',
+    'Set up a scheduled task to show me the news every morning',
+    '定时任务：每天早上8点查一下天气',
+    'Scheduled task: show me the news every morning',
+    '帮我定个定时任务，每周五下午5点列出本周待办',
+    '帮我安排一个定时任务，明天早上9点查看邮件',
+    'Schedule a recurring task to find top news at 9am',
+    'A scheduled task to show me the news daily',
+    '帮我设一个定时任务：查一下天气',
+    'Set up a scheduled task to show me the news',
+  ])('routes schedule creation with lookup/display verbs to schedule_task instead of inventory: %s', prompt => {
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    const preload = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    });
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    for (const names of [face, preload]) {
+      expect(names).toContain('schedule_task');
+      expect(names).not.toContain('list_scheduled_tasks');
+    }
+    expect(rules).toContain('<schedule_task_draft>');
+    expect(rules).not.toContain('list_scheduled_tasks');
+  });
+
+  it('keeps direct schedule creation withholding delegate_task when payload contains 查一下', () => {
+    const face = getTextForegroundToolNamesForPrompt('帮我设一个定时任务，每天早上8点查一下天气');
+    expect(face).toContain('schedule_task');
+    expect(face).not.toContain('list_scheduled_tasks');
+    expect(face).not.toContain('delegate_task');
   });
 
   it.each([
