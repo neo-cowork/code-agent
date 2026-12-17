@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { WebSocketServer } from 'ws';
@@ -67,7 +67,7 @@ const server = createServer(async (req, res) => {
     emit('task_start', { runId: 'r' });
     if (!compact) emit('tool_call_end', { metadata: { computerUseStateV1: { elements: [{ label: 'Submit' }] } } });
     emit('tool_call_start', { id: 't', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'click', elementRef: 'e1' } } });
-    emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: app } });
+    emit('permission_request', { id: 'p', tool: 'computer_use', details: { targetApp: compact ? app : { name: app } } });
     setTimeout(() => {
       emit('tool_call_end', { toolCallId: 't', success: true });
       if (!compact) {
@@ -434,6 +434,15 @@ it('kills a running CLI replay then resumes only incomplete rows with real pacin
   expect(sessions.every(s => !s.images.length)).toBe(true);
   expect(sessions.filter(s => s.end).length).toBeGreaterThanOrEqual(4);
   for (const s of sessions.filter(s => s.end)) expect(s.end - s.start).toBeGreaterThanOrEqual(s.bytes / 32 - 40);
+  // Waiting sends silence too, so check separately that each recording waited for playedMs.
+  const clips = readdirSync(out).filter(id => existsSync(join(out, id, 'events.jsonl')))
+    .flatMap(id => readFileSync(join(out, id, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
+    .filter(e => e.clip);
+  expect(clips.length).toBeGreaterThanOrEqual(4);
+  for (const c of clips) {
+    const row = upstream.rows.find(r => c.clip.includes(r.sessionId));
+    expect(c.playedMs).toBeGreaterThanOrEqual(row.playedMs);
+  }
   console.log('killed/resumed upstream interrupts replay', JSON.stringify(sessions));
 }, 45000);
 
