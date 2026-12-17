@@ -806,7 +806,7 @@ export const useConversationStreamEffects = ({
             break;
           }
           // Flush pending appends before a replacement, including a retraction to empty text.
-          if (event.type === 'stream_reconnecting' || (event.type === 'message_delta' && event.data.op === 'replace')) {
+          if (event.type === 'stream_reconnecting' || (event.type === 'message_delta' && normalizeMessageDeltaPayload(event.data)?.op === 'replace')) {
             // 断流判定前先把流式缓冲落地：delta 走 accumulator（setTimeout 定时 flush 进
             // messages），断流事件同步到达时 PART1 可能还在缓冲里——不冲掉就当「空断点」
             // 处理，B2 不切段、续答 append 进断点段拼缝（D2，e2e stream-resume 抓到的
