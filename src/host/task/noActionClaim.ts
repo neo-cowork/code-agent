@@ -6,6 +6,7 @@
 
 import type { Message } from '../../shared/contract';
 import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
+import { isDelegatedTaskPrompt } from '../services/commandCenter/delegationGuidance';
 import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 import { extractTaskOutcome, removeTaskOutcomeMarkerTokens } from './taskOutcomeMarkerStrip';
@@ -29,14 +30,23 @@ function completedAnyAction(messages: readonly Message[]): boolean {
 }
 
 /**
- * messages 只含这个任务自己的消息。自述承认没做成的不算自称做完：下游看第一行改判失败，提示句不能挡在前面。
- * 上下文压缩会把早先的执行记录从内存里拿掉，压缩过就不下结论。
+ * 上下文压缩有没有拿掉这个任务的执行记录。压缩总是从最前面一段压起，所以任务书没被压掉，后面的记录就都在；
+ * 长会话里压掉的多是继承来的旧历史，那种照常核对。任务书已不在、只剩中途补的要求时也算拿掉了。
  */
+function lostTaskRecords(messages: readonly Message[]): boolean {
+  const compactions = messages.flatMap((message) => message.compaction ?? []);
+  if (!compactions.length) return false;
+  const brief = messages.find((message) => message.role === 'user');
+  return !brief || !(isDelegatedTaskPrompt(brief.content) || brief.metadata?.voiceDispatch)
+    || compactions.some(({ compactedMessageIds }) => !compactedMessageIds || compactedMessageIds.includes(brief.id));
+}
+
+/** messages 只含这个任务自己的消息。自述承认没做成的不算自称做完：下游看第一行改判失败，提示句不能挡在前面。 */
 export function claimsDoneWithoutAction(messages: readonly Message[], finalText: string | undefined): boolean {
   const { text, outcome, otherWork } = extractTaskOutcome(finalText);
   if (outcome && outcome.status !== 'done') return false;
   const account = text || removeTaskOutcomeMarkerTokens(otherWork ?? '') || outcome?.reason;
-  if (!account || messages.some((message) => message.compaction) || completedAnyAction(messages)) return false;
+  if (!account || lostTaskRecords(messages) || completedAnyAction(messages)) return false;
   return resolveStoppedTaskOutcome({ status: 'completed', detail: account }).status === 'completed';
 }
 
@@ -54,9 +64,8 @@ export function messagesOfCurrentTask(history: readonly Message[]): Message[] | 
   const taskId = latest && taskIdOf(latest);
   if (!taskId) return undefined;
   const start = history.findIndex((message) => message.role === 'user' && taskIdOf(message) === taskId);
-  const startedAt = history[start].timestamp;
-  // 压缩后的摘要插在最前面，任务书可能留在它后面：按时间把本任务期间的压缩也带上。
-  return [...history.slice(0, start).filter((message) => message.compaction && message.timestamp >= startedAt), ...history.slice(start)];
+  // 压缩摘要插在最前面，任务书留在它后面：一并带上，供判断压掉的是不是本任务的记录。
+  return [...history.slice(0, start).filter((message) => message.compaction), ...history.slice(start)];
 }
 
 /** 收尾前该不该退回重做。被权限拦过的不退：再做一次等于再弹一次授权。 */

@@ -21,6 +21,7 @@ import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealt
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
+import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
 
 const M = '__NEO_TASK_OUTCOME__';
@@ -34,7 +35,12 @@ const LEAD = '这个任务没有完成任何实际操作，下面是它自己写
 
 let clock = 1000;
 const user = (id: string, metadata?: Message['metadata']): Message => ({ id, role: 'user', content: '用终端命令运行 python3 整理.py', timestamp: (clock += 1), metadata });
-const brief = (id = 'brief', taskId = TASK) => user(id, { relayedInput: { source: 'delegated-task', taskId } });
+const steer = (id = 'steer', taskId = TASK) => user(id, { relayedInput: { source: 'delegated-task', taskId } });
+const brief = (id = 'brief', taskId = TASK): Message => ({ ...steer(id, taskId), content: buildDelegatedTaskPrompt('用终端命令运行 python3 整理.py') });
+const compacted = (...compactedMessageIds: string[]): Message => {
+  const timestamp = (clock += 1);
+  return { id: `c-${timestamp}`, role: 'system', content: '摘要', timestamp, compaction: { type: 'compaction', content: '摘要', timestamp, compactedMessageCount: compactedMessageIds.length, compactedTokenCount: 900, compactedMessageIds } };
+};
 const tool = (id: string, name: string, result: Partial<NonNullable<Message['toolResults']>[number]> = {}): Message[] => [
   { id: `${id}-a`, role: 'assistant', content: '', timestamp: (clock += 1), toolCalls: [{ id, name, arguments: {} }] },
   { id: `${id}-t`, role: 'tool', content: '', timestamp: (clock += 1), toolResults: [{ toolCallId: id, success: true, output: 'ok', ...result }] },
@@ -101,6 +107,16 @@ describe('后台任务没动手却自称做完', () => {
     expect(await reply(FABRICATED)).toBe('continue');
   });
 
+  it.each([
+    ['派活', () => brief()],
+    ['语音派活', () => user('brief', { voiceDispatch: { title: '跑脚本', workItemId: TASK } })],
+  ])('压掉的只是继承来的旧历史时照常核对（%s）', async (_name, start) => {
+    const { ctx, reply } = setup([compacted('old-brief', 'old-a', 'old-t'), start()]);
+    expect(await reply(IN_MARKER)).toBe('continue');
+    expect(await reply(IN_MARKER, 2)).toBe('break');
+    expect(deliver(ctx.messages)).toMatchObject({ type: 'task_completed', data: { conclusion: `${LEAD}\n\n${FABRICATED}` } });
+  });
+
   it('桌面类任务只走这一道，交付时标记仍在第一行、只有一句提示', async () => {
     const start = { ...brief(), content: '打开备忘录，看看屏幕上有什么' };
     const { ctx, reply } = setup([start]);
@@ -130,10 +146,13 @@ describe('不该退回、也不该标的', () => {
     unlabeled(await passes([brief()], IN_BODY, {}, { responsesOutput: [{ type: 'web_search_call' }, { type: 'message' }] }));
   });
 
-  it('上下文压缩过、执行记录不全时不下结论', async () => {
-    const start = brief();
-    const summary = { id: 'c', role: 'system', content: '摘要', timestamp: (clock += 1), compaction: { type: 'compaction' } } as unknown as Message;
-    unlabeled(await passes([summary, start]));
+  it('压缩拿掉了本任务的执行记录时不下结论', async () => {
+    // 任务书被压进摘要，只因是最近一条用户消息才留了副本
+    unlabeled(await passes([compacted('brief', 'w-a', 'w-t'), brief()]));
+    // 任务书已经不在，只剩中途补的要求
+    unlabeled(await passes([compacted('brief', 'w-a', 'w-t'), steer()]));
+    // 看不出压了哪些
+    unlabeled(await passes([{ ...compacted(), compaction: { type: 'compaction' } } as unknown as Message, brief()]));
   });
 
   it('被权限拦过的不退回，免得再弹一次授权', async () => {
