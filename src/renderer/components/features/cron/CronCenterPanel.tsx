@@ -362,12 +362,14 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   const needsCatalog = checkedCatalog.jobs === allJobs
     && missingJobIds.some((id) => !checkedCatalog.ids.has(id));
   useEffect(() => {
-    if (!jobNamesLoaded || isLoading) return;
+    // loadJobs replaces the editor's job/copySource. Leave missing IDs
+    // unchecked until close so the pending lookup resumes without losing a draft.
+    if (isEditorOpen || !jobNamesLoaded || isLoading) return;
     if (checkedCatalog.jobs !== allJobs || needsCatalog) {
       setCheckedCatalog({ jobs: allJobs, ids: new Set(missingJobIds) });
       if (needsCatalog) void useCronStore.getState().loadJobs();
     }
-  }, [allJobs, checkedCatalog, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
+  }, [allJobs, checkedCatalog, isEditorOpen, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
   const namesReady = jobNamesLoaded && !isLoading && !needsCatalog;
 
   const runsOnByJobId = useMemo(

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // N-CRON-UNATTENDED-BASH-PARK-STUCK-VISIBLE：无人值守任务停在审批时，任务行/详情/运行记录
 // 都要能看到 amber「等你确认」，且「去处理」把用户带到运行记录 tab（审批卡在收件箱顶部）。
-// 面板级走真子组件（CronJobList/CronJobDetail/CronExecutionList），只打桩编辑器/收件箱/横幅。
+// 面板级走真子组件（CronJobList/CronJobDetail/CronExecutionList），只打桩收件箱/横幅和传输边界。
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,9 +38,6 @@ vi.mock('../../../src/renderer/components/features/cron/AutomationReviewInbox', 
     inboxSignals.push(props.refreshSignal);
     return <div data-testid="stub-inbox" />;
   },
-}));
-vi.mock('../../../src/renderer/components/features/cron/CronJobEditor', () => ({
-  CronJobEditor: () => null,
 }));
 vi.mock('../../../src/renderer/components/features/settings/WebModeBanner', () => ({
   WebModeBanner: () => null,
@@ -185,6 +182,33 @@ describe('visible run history', () => {
     await advance(8000);
     expect(catalog).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['openEditEditor', 'openCopyEditor'] as const)(
+    'keeps the unsaved draft in %s when another window creates a scheduled run',
+    async (open) => {
+      fireEvent.click(screen.getByTestId('cron-center-tab-jobs'));
+      const store = useCronStore.getState();
+      await act(async () => { store[open]('job-1'); });
+      const draft = '周一会议议程（尚未保存）';
+      fireEvent.change(screen.getByDisplayValue(/^每日晨报/), { target: { value: draft } });
+      expect(screen.getByDisplayValue(draft)).toBeTruthy();
+
+      // IPC deserializes fresh objects even for unchanged jobs.
+      const added = { ...store.jobs[0], id: 'external-job', name: '会议议程预览' };
+      const catalog = vi.mocked(cronClient.listJobs).mockClear();
+      catalog.mockResolvedValueOnce([...store.jobs.map(job => ({ ...job })), added]);
+      history.mockResolvedValue([{ ...next, jobId: added.id }, prior]);
+      await advance(4000);
+      expect(useCronStore.getState().recentExecutions[0].jobId).toBe(added.id);
+      expect((screen.getByDisplayValue(/每日晨报|周一会议议程/) as HTMLInputElement).value).toBe(draft);
+
+      expect(catalog).not.toHaveBeenCalled();
+      await act(async () => { store.closeEditor(); });
+      expect(catalog).toHaveBeenCalledTimes(1);
+      await act(async () => { fireEvent.click(screen.getByTestId('cron-center-tab-runs')); });
+      expect(first()).toContain('会议议程预览运行中');
+    },
+  );
 
   it('skips busy ticks, catches up on return and stops when hidden or unmounted', async () => {
     let finish!: () => void;
