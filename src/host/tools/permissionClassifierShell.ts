@@ -2,6 +2,7 @@
  * Pure file-level shell/path helpers split out of permissionClassifier.ts (max-lines).
  * Moved verbatim; permissionClassifier.ts re-exports bashCommandRequiresPermission.
  */
+import type { gitMutationCopy } from '../../shared/i18n/gitMutation';
 import * as os from 'os';
 import * as path from 'path';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
@@ -224,18 +225,18 @@ function forcedBranchDelete(args: string[]): boolean {
 
 const remoteRule = 'B1: git_remote_or_credential_write';
 
-export function gitMutationReason(command: string): { rule: string; reason: string } | null {
+export function gitMutationReason(command: string): { rule: string; reason: keyof typeof gitMutationCopy.zh } | null {
   const git = gitCommand(command);
   if (!git) return null;
-  if (git.subcommand === 'push') return { rule: remoteRule, reason: 'git push 会写入远端' };
+  if (git.subcommand === 'push') return { rule: remoteRule, reason: 'push' };
   if (git.subcommand === 'remote') {
     const action = git.args.find((arg) => !arg.startsWith('-'));
     return action && ['set-url', 'add', 'rename'].includes(action)
-      ? { rule: remoteRule, reason: '修改 git 远端配置' }
+      ? { rule: remoteRule, reason: 'remote' }
       : null;
   }
   if (git.subcommand === 'branch' && forcedBranchDelete(git.args)) {
-    return { rule: 'B1: git_forced_branch_delete', reason: '强制删除 Git 分支' };
+    return { rule: 'B1: git_forced_branch_delete', reason: 'forceDelete' };
   }
   if (git.subcommand !== 'config') return null;
   const write = configWrite(git.args);
@@ -243,10 +244,10 @@ export function gitMutationReason(command: string): { rule: string; reason: stri
   if (write.keys.some(key => /^url\..+\.(?:push)?insteadof$/.test(key)
     || /^credential(?:\.|$)/.test(key) || key === 'core.sshcommand'
     || key === 'http.proxy' || key === 'https.proxy')) {
-    return { rule: remoteRule, reason: '修改 git 远端或凭据配置' };
+    return { rule: remoteRule, reason: 'credentials' };
   }
   if (!write.query && write.keys.some(key => executionConfig(key, write.section))) {
-    return { rule: 'B1: git_execution_config', reason: '修改可让 Git 运行外部程序的配置' };
+    return { rule: 'B1: git_execution_config', reason: 'executionConfig' };
   }
   return null;
 }
