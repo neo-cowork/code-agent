@@ -39,11 +39,12 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
     /\.(?:md|txt|csv|json|pdf|docx|xlsx)[”’"」']$/i.exec(quoted)?.[0] ?? ' ');
   // Scope prohibitions before splitting coordinated actions. A comma or
   // list item need not repeat "do not", so resume only at a new sentence.
-  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|不|禁|无需|避免|如果|是否|别|勿|切忌|严防/i;
-  const postposedBan = /(?:都|均)?(?:不允许|不可以|不可|被禁止|不准|不得)|\b(?:is|are|was|were)\s+(?:not|forbidden|prohibited)\b/i;
+  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|避免|如果|是否|别|勿|切忌|严防/i;
+  const postposedBan = /不|无需|禁|排除|\b(?:is|are|was|were)(?:n['’]t|\s+(?:not|forbidden|prohibited|excluded|outside|out of scope))\b/i;
   for (const sentence of prompt.split(/[。！!？?]|\.(?=\s|$)/)) {
-    for (const part of sentence.split(/[；;，,\n]/)) {
-      // A trailing restriction qualifies the preceding verbs as well.
+    // A contrast or a direct prohibition starts a new instruction. Otherwise a negative predicate
+    // can qualify the whole clause, so never turn its prefix into a command.
+    for (const part of sentence.split(/[；;，,\n]|但是?(?=不|无需)|(?=不要(?:发送|发出|起草|草拟))/)) {
       if (postposedBan.test(part)) break;
       const clause = part.split(uncertain, 1)[0];
       collectActions(clause.trim(), ids);
