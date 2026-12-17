@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/ipc';
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
+import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
@@ -141,10 +142,14 @@ export function useCronOsNotification(
     const routeClick = async (event: NotificationShowEvent) => {
       const needsInput = event.urgent === true && event.failure !== true;
       if (needsInput && event.sessionId) {
-        // 用户发起的会话和专家首次见面的审批都可在原对话处理，点击直接回该对话。
+        // 用户发起的会话、专家首次见面、以及专家主动巡检唤醒的审批都可在原对话处理，点击直接回该对话。
         const session = useSessionStore.getState().sessions?.find((s) => s.id === event.sessionId);
         const kind = session?.origin?.kind;
-        if (session && (session.origin?.metadata?.trigger === 'first_wake' || (kind !== 'cron' && kind !== 'heartbeat'))) {
+        if (session && (
+          session.origin?.metadata?.trigger === 'first_wake'
+          || resolveUnattendedRunIdentity(session)?.kind === 'role_wake'
+          || (kind !== 'cron' && kind !== 'heartbeat')
+        )) {
           onOpenSessionRef.current(event.sessionId);
           return;
         }
@@ -157,7 +162,7 @@ export function useCronOsNotification(
           console.warn('[useCronOsNotification] listParkedApprovals failed, falling back to session', err);
         }
         // A cold notification click can arrive before the session list has loaded.
-        if (parked && !parked.startedByFirstWake) useAppStore.getState().openCronCenterRuns();
+        if (parked && !parked.startedByFirstWake && !parked.startedByRoleWake) useAppStore.getState().openCronCenterRuns();
         else onOpenSessionRef.current(event.sessionId);
         return;
       }
