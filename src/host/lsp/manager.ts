@@ -150,7 +150,14 @@ export class LSPServerManager extends EventEmitter {
     const now = Date.now();
     for (const config of this.serverConfigs) {
       const languageKey = lspLanguageKey(config);
-      if (this.servers.has(languageKey)) continue;
+      // 在表但已死（崩溃重启次数耗尽、error/stopped）的 server 同样要补——
+      // 只看「在不在表」会把失效条目复用到底，该语言工具永远 NOT_INITIALIZED。
+      const existing = this.servers.get(languageKey);
+      if (existing) {
+        if (existing.getState() === 'ready' || existing.getState() === 'initializing') continue;
+        this.servers.delete(languageKey);
+        void existing.stop('retry-replacing-dead-server').catch(() => undefined);
+      }
       if (this.retryingServers.has(languageKey)) continue;
       const last = this.lastRetryAt.get(languageKey) ?? 0;
       if (now - last < LSP_PROCESS.FAILED_SERVER_RETRY_MIN_INTERVAL_MS) continue;

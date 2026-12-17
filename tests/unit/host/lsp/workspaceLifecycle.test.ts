@@ -376,5 +376,63 @@ function driveRequests(proc: FakeProcess, method: string): void {
       expect(proc.kill).toHaveBeenCalled();
     }
   });
+
+  it('release of a pending waiter before close settles cancels its replacement (reopen-cancel race)', async () => {
+    // 验收②重开窗口：A 关停期间 B/C 都在等 closePromise；B 在窗口内被删除，
+    // 关停落地后不许为 B 起替代进程；C 不受影响，仍共享唯一替代实例。
+    mocks.spawn.mockImplementation(() => makeFakeProcess(false));
+
+    const first = initializeLSPManager(workspace, undefined, { ownerId: 'session:a' });
+    first.catch(() => undefined);
+    for (let i = 0; i < 4; i++) {
+      await vi.waitFor(() => {
+        expect(spawnedServers().length).toBeGreaterThan(i);
+      });
+      driveRequests(spawnedServers()[i], 'initialize');
+    }
+    await first;
+
+    const releaseA = releaseLSPWorkspaceOwner('session:a', 'session-close');
+
+    const reopenB = initializeLSPManager(workspace, undefined, { ownerId: 'session:b' });
+    const reopenBResult = reopenB.then(
+      () => 'resolved',
+      (error: unknown) => `rejected:${error instanceof Error ? error.message : String(error)}`,
+    );
+    const reopenC = initializeLSPManager(workspace, undefined, { ownerId: 'session:c' });
+    reopenC.catch(() => undefined);
+
+    // 给两个等待者一排微任务时间挂上 closePromise，然后在窗口内删除 B。
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await releaseLSPWorkspaceOwner('session:b', 'session-deleted');
+
+    // 放行 A 的 shutdown：close 落地。
+    for (const proc of spawnedServers()) driveRequests(proc, 'shutdown');
+    await releaseA;
+
+    // B 的获取必须作废——不许 resolve 出 manager。
+    const bOutcome = await reopenBResult;
+    expect(bOutcome).toMatch(/^rejected:.*cancelled/);
+
+    // C 的替代实例照常起来：逐个驱动握手。
+    for (let i = 4; i < 8; i++) {
+      await vi.waitFor(() => {
+        expect(spawnedServers().length).toBeGreaterThan(i);
+      });
+      driveRequests(spawnedServers()[i], 'initialize');
+    }
+    const managerC = await reopenC;
+    expect(managerC.getAllServers().size).toBe(4);
+    // 8 = 4 旧 + 4 新：B 没有造成任何额外 spawn（若漏作废会是 12）。
+    expect(spawnedServers()).toHaveLength(8);
+
+    // C 释放后立即归零——条目里没有 B 残留的 stale owner 占着引用计数。
+    await releaseLSPWorkspaceOwner('session:c', 'session-close');
+    expect(getLSPManager(workspace)).toBeNull();
+    for (const proc of spawnedServers().slice(4)) {
+      expect(proc.kill).toHaveBeenCalled();
+    }
+  });
 });
+
 

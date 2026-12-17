@@ -48,6 +48,16 @@ interface WorkspaceEntry {
 }
 
 const workspaceEntries = new Map<string, WorkspaceEntry>();
+
+/** 还在等 closePromise 的获取登记。owner 在等待窗口内被删除/归档时必须能
+ * 作废这次获取——否则关停落地后它会照样起替代进程、挂上 stale owner，
+ * 无使用者也要等空闲超时才回收（验收②重开窗口缺口）。 */
+interface PendingAcquisition {
+  ownerId: string;
+  cancelled: boolean;
+}
+const pendingAcquisitions = new Set<PendingAcquisition>();
+
 let latestManager: LSPServerManager | null = null;
 let idleReaperTimer: ReturnType<typeof setInterval> | undefined;
 let idleSweepInProgress = false;
@@ -236,10 +246,32 @@ export async function initializeLSPManager(
   const key = workspaceKey(normalizedRoot, normalizedFolders);
   const ownerId = options.ownerId ?? `manual:${normalizedRoot}`;
 
+  const acquisition: PendingAcquisition = { ownerId, cancelled: false };
+  pendingAcquisitions.add(acquisition);
+  try {
+    return await acquireWorkspaceEntry(normalizedRoot, normalizedFolders, key, ownerId, workspaceRoot, acquisition);
+  } finally {
+    pendingAcquisitions.delete(acquisition);
+  }
+}
+
+async function acquireWorkspaceEntry(
+  normalizedRoot: string,
+  normalizedFolders: string[],
+  key: string,
+  ownerId: string,
+  displayRoot: string,
+  acquisition: PendingAcquisition,
+): Promise<LSPServerManager> {
   let entry = workspaceEntries.get(key);
   while (entry?.state === 'closing') {
     await entry.closePromise;
     entry = workspaceEntries.get(key);
+  }
+  if (acquisition.cancelled) {
+    // 等待期间 owner 已被终局释放：不许起替代进程、不许挂 stale owner。
+    // 其它等待者不受影响——它们各自持有自己的 acquisition。
+    throw new Error(`LSP acquisition cancelled for owner ${ownerId}`);
   }
   if (entry?.manager.isShutdown()) {
     // 直接 manager.shutdown()（不停 lifecycle）的旧式关停：条目里的 server 已
@@ -251,7 +283,7 @@ export async function initializeLSPManager(
 
   const reused = Boolean(entry);
   if (!entry) {
-    entry = createWorkspaceEntry(normalizedRoot, normalizedFolders, workspaceRoot);
+    entry = createWorkspaceEntry(normalizedRoot, normalizedFolders, displayRoot);
     workspaceEntries.set(key, entry);
   }
 
@@ -281,7 +313,10 @@ export async function initializeLSPManager(
 export function getLSPManager(workspaceRoot?: string): LSPServerManager | null {
   if (workspaceRoot) {
     const candidates = findEntriesForWorkspace(workspaceRoot).filter((entry) => entry.state !== 'closing' && !entry.manager.isShutdown());
-    if (candidates.length > 0) return candidates[candidates.length - 1].manager;
+    // 与 getLSPManagerForFile 同一偏向：目录数更少（更专一）者优先、插入序兜底，
+    // 保证按工作区查询与按文件路由选中同一个管理器。
+    candidates.sort((a, b) => a.workspaceFolders.length - b.workspaceFolders.length);
+    if (candidates.length > 0) return candidates[0].manager;
     return null;
   }
   return latestManager?.isShutdown() === false ? latestManager : null;
@@ -302,7 +337,12 @@ export function getLSPManagerForFile(filePath: string): LSPServerManager | null 
       }
     }
   }
-  scored.sort((a, b) => b.rootLength - a.rootLength);
+  // 同主根的单根/多根条目并存时必须有确定性且与 getLSPManager(workspaceRoot)
+  // 一致的偏向，否则诊断写入和查询会落到不同管理器（ai-review 预审）。
+  // 根更长者优先；并列时目录数更少（更专一）者优先；再并列按插入序（sort 稳定）。
+  scored.sort((a, b) =>
+    b.rootLength - a.rootLength
+    || a.entry.workspaceFolders.length - b.entry.workspaceFolders.length);
   return scored[0]?.entry.manager ?? null;
 }
 
@@ -317,6 +357,12 @@ function releaseOwnerFromEntry(entry: WorkspaceEntry, ownerId: string, reason: L
 
 /** Release every workspace reference held by an owner. Shared owners keep the server alive. */
 export async function releaseLSPWorkspaceOwner(ownerId: string, reason: LSPReleaseReason): Promise<void> {
+  // 先作废还在等 close 的挂起获取——它们还没挂上任何条目，下面的条目遍历
+  // 看不见；不作废的话关停落地后替代进程照样起来（验收②重开窗口缺口）。
+  // 之后的真实重新点火会走新的 acquisition，不受这次作废影响。
+  for (const pending of pendingAcquisitions) {
+    if (pending.ownerId === ownerId) pending.cancelled = true;
+  }
   const closing: Promise<void>[] = [];
   for (const entry of Array.from(workspaceEntries.values())) {
     closing.push(releaseOwnerFromEntry(entry, ownerId, reason));

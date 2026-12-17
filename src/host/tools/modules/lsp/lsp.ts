@@ -256,11 +256,11 @@ export async function executeLsp(
   };
 
   try {
-    // 打开文件（如未打开）
-    if (!manager.isFileOpen(resolvedPath)) {
-      const content = await withAbort(fs.readFile(resolvedPath, 'utf-8'), ctx.abortSignal);
-      await withAbort(manager.openFile(resolvedPath, content), ctx.abortSignal);
-    }
+    // 复用型管理器跨轮持有已开文档——不能用 isFileOpen 跳过，否则外部编辑
+    // （终端/其它编辑器）永远进不了服务器，符号/引用全是旧内容。每轮重新读盘，
+    // 服务器端对内容一致的重复打开是 no-op，不一致才 close+reopen。
+    const content = await withAbort(fs.readFile(resolvedPath, 'utf-8'), ctx.abortSignal);
+    await withAbort(manager.openFile(resolvedPath, content), ctx.abortSignal);
 
     // 一阶请求
     const { method, requestParams } = buildLSPRequest(operation, uri, position);

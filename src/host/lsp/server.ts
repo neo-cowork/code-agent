@@ -661,7 +661,11 @@ export class LSPServer extends EventEmitter {
   async openDocument(filePath: string, content: string, languageId: string): Promise<void> {
     const uri = pathToFileURL(filePath).href;
 
-    if (this.openDocuments.has(filePath)) {
+    const existing = this.openDocuments.get(filePath);
+    if (existing) {
+      // 内容没变就什么也不做——复用型管理器下消费方每轮都会重新投递磁盘内容，
+      // 无变化重开只会白白重parse；有变化才 close+reopen 同步给服务器。
+      if (existing.content === content) return;
       await this.closeDocument(filePath);
     }
 
