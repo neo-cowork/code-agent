@@ -119,8 +119,8 @@ const reasons = [
   {
     reasonCode: 'missing-start-script',
     framework: 'vite',
-    en: 'The project is missing a startup script. Add a dev or start script to package.json, then choose the folder again.',
-    zh: '项目缺少启动脚本。请在 package.json 中添加 dev 或 start 脚本后重新选择文件夹。',
+    en: 'The project is missing a startup script. Add a dev script to package.json, then choose the folder again.',
+    zh: '项目缺少启动脚本。请在 package.json 中添加 dev 脚本后重新选择文件夹。',
   },
 ] satisfies Array<Record<'en' | 'zh', string> & {
   reasonCode: FrameworkDetectionReason;

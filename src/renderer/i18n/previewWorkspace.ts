@@ -24,7 +24,7 @@ export const previewWorkspaceZh = {
         'package-json-unavailable': '无法读取 package.json。请选择包含有效 package.json 的项目文件夹。',
         'next-not-supported': '暂不支持自动预览 Next.js 项目。请改选 Vite 或 Create React App 项目。',
         'unknown-framework': '无法识别这个项目的框架。请选择 Vite 或 Create React App 项目。',
-        'missing-start-script': '项目缺少启动脚本。请在 package.json 中添加 dev 或 start 脚本后重新选择文件夹。',
+        'missing-start-script': '项目缺少启动脚本。请在 package.json 中添加 dev 脚本后重新选择文件夹。',
       } satisfies Record<FrameworkDetectionReason, string>,
       errors: {
         pick: '无法打开文件夹选择器。请重试。',
@@ -147,7 +147,7 @@ export const previewWorkspaceEn: typeof previewWorkspaceZh = {
         'package-json-unavailable': 'Could not read package.json. Choose a project folder with a valid package.json.',
         'next-not-supported': 'Next.js projects cannot be previewed automatically yet. Choose a Vite or Create React App project.',
         'unknown-framework': 'The project framework could not be identified. Choose a Vite or Create React App project.',
-        'missing-start-script': 'The project is missing a startup script. Add a dev or start script to package.json, then choose the folder again.',
+        'missing-start-script': 'The project is missing a startup script. Add a dev script to package.json, then choose the folder again.',
       } satisfies Record<FrameworkDetectionReason, string>,
       errors: {
         pick: 'Could not open the folder picker. Try again.',
