@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { applySaveDraftRoleMailPermission, buildSaveDraftRoleMailPermissionContext } from '../../host/app/roleMailPermissionContext';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
@@ -1425,6 +1426,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_history_load');
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
+      const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
       const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       if (commandCenterBrain) {
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
@@ -1446,7 +1448,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
         config.systemPrompt = [
           config.systemPrompt,
-          ...getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+          ...applySaveDraftRoleMailPermission(getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
         ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
@@ -1572,7 +1574,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
       capabilityContextLines.push(
-        ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+        ...applySaveDraftRoleMailPermission(getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
       );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
