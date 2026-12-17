@@ -10,7 +10,7 @@ import type { JevAnswers, JevQuestionSpec } from '../../src/shared/constants/jev
 import type { PermissionAskResult, ToolDefinition } from '../../src/shared/contract';
 import type { ToolExecutionResult } from '../../src/host/tools/types';
 import type { BoundedBackgroundToolInput } from '../../src/host/task/boundedBackgroundTool';
-import { runBoundedBackgroundTool, abortBoundedBackgroundTool } from '../../src/host/task/boundedBackgroundTool';
+import { runBoundedBackgroundTool, cancelBackgroundRun } from '../../src/host/task/boundedBackgroundTool';
 
 type FakeTaskEvent = { type: string; sessionId: string; data: Record<string, unknown> };
 type Observer = (session: string, event: AgentEvent, taskId?: string) => void;
@@ -353,14 +353,7 @@ vi.mock('../../src/host/task', () => ({
     },
     getSessionState: () => ({ status: 'idle' }),
     startBackgroundTask: harness.startBackgroundTask,
-    cancelBackgroundTask: async (taskId: string) => {
-      const run = harness.backgroundRuns.get(taskId);
-      if (!run) return false;
-      abortBoundedBackgroundTool(taskId);
-      run.status = 'cancelling';
-      await run.orchestrator.cancel();
-      return true;
-    },
+    cancelBackgroundTask: (taskId: string) => cancelBackgroundRun(harness.backgroundRuns as never, taskId),
     executeBoundedBackgroundTool: (input: BoundedBackgroundToolInput) =>
       runBoundedBackgroundTool({
         backgroundRuns: harness.backgroundRuns as never,
