@@ -499,7 +499,12 @@ export async function applyDeliverableCloseGates(input: {
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
     readonly renderReview?: ArtifactRenderReviewStamp;
-    setLastDeliverableCheck?(result: DeliverableDiskCheckResult, checkedAtMs: number): void;
+    setLastDeliverableCheck?(
+      result: DeliverableDiskCheckResult,
+      checkedAtMs: number,
+      unrecoveredMissing?: readonly DeliverableMissing[],
+    ): void;
+    clearPendingDeliverableFailure?(): void;
   };
   abortSignal?: AbortSignal;
   deps?: ArtifactRenderReviewDeps;
@@ -549,6 +554,7 @@ export async function applyDeliverableCloseGates(input: {
   });
   input.artifact?.setRenderReview?.(visual.stamp);
   if (visual.action === 'repair') {
+    input.artifact?.clearPendingDeliverableFailure?.();
     return {
       action: 'repair',
       kind: 'visual',

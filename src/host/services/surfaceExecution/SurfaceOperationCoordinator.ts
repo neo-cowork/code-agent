@@ -41,6 +41,19 @@ interface SessionQueue {
   entries: QueueEntry<unknown>[];
 }
 
+/**
+ * Reject from a timer or abort listener. Building the error looks up the session owner,
+ * which throws once the run has already ended; thrown from a listener it would be an
+ * uncaught exception and take the whole host process down.
+ */
+function rejectWith(reject: (error: unknown) => void, buildError: () => unknown): void {
+  try {
+    reject(buildError());
+  } catch (error) {
+    reject(error);
+  }
+}
+
 export class SurfaceOperationCoordinator {
   private readonly queues = new Map<string, SessionQueue>();
 
@@ -191,7 +204,7 @@ export class SurfaceOperationCoordinator {
           const index = queue.entries.indexOf(entry as QueueEntry<unknown>);
           if (index >= 0) {
             queue.entries.splice(index, 1);
-            reject(this.abortError({
+            rejectWith(reject, () => this.abortError({
               subject: input.subject,
               operationId: input.operationId,
               target: this.sessions.requireOwned(input.subject.sessionId, input.subject).activeTarget,
@@ -259,11 +272,11 @@ export class SurfaceOperationCoordinator {
       const timer = setTimeout(() => {
         timedOut = true;
         providerController.abort('surface-deadline');
-        reject(this.runtimeError(input, 'SURFACE_REQUEST_TIMEOUT', 'Surface operation timed out.', 'Inspect successor state before retrying.'));
+        rejectWith(reject, () => this.runtimeError(input, 'SURFACE_REQUEST_TIMEOUT', 'Surface operation timed out.', 'Inspect successor state before retrying.'));
       }, input.deadlineMs);
       const onAbort = () => {
         providerController.abort(signal.reason || 'surface-cancelled');
-        reject(this.abortError(input, signal.reason));
+        rejectWith(reject, () => this.abortError(input, signal.reason));
       };
       signal.addEventListener('abort', onAbort, { once: true });
       input.dispatch(providerController.signal).then(resolve, (error) => {

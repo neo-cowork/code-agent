@@ -318,7 +318,8 @@ describe('deliverable content exhaustion terminal outcome', () => {
 
     expect(result.terminalEvents.map((e) => e.type)).toEqual(['task_complete', 'agent_complete']);
     expect(result.conclusion.status).toBe('error');
-    expect(result.conclusion.code).toBe('outcome_not_done');
+    expect(result.conclusion.code).toBe('delivery_failure');
+    expect(result.conclusion.detail).toBe('deliverable_incomplete');
     expect(result.persistedStatus).toBe('error');
     expect(result.sessionUpdatedBroadcast.at(-1)).toMatchObject({
       sessionId: h.sessionId,
@@ -361,14 +362,15 @@ describe('deliverable content exhaustion terminal outcome', () => {
     const finalMsg = result.finalMessage!;
     expect(finalMsg.metadata?.taskOutcome).toEqual({
       status: 'partial',
-      reason: 'office-sales.pptx page 1 still has unfinished text',
+      reason: 'office-sales.pptx slide 1 still has unfinished text',
     });
     expect(finalMsg.content).toContain('office-sales.pptx');
-    expect(finalMsg.content).toContain('page 1');
+    expect(finalMsg.content).toContain('slide 1');
     expect(finalMsg.content).toContain('"[TODO]"');
-    expect(finalMsg.content).toContain('not delivered as finished');
+    expect(finalMsg.content).toMatch(/^Delivery is incomplete\./);
+    expect(finalMsg.content).toContain('reply to let me try once more');
     expect(finalMsg.content).not.toContain('I saved the finished PowerPoint');
-    expect(finalMsg.content.toLowerCase()).not.toContain('placeholder');
+    expect(finalMsg.content).toContain('still contains placeholder text');
     expect(finalMsg.content).not.toContain('deliverable-disk-check');
     expect(finalMsg.content).not.toContain(h.dir);
     expect(/[\u4e00-\u9fff]/.test(finalMsg.content)).toBe(false);
@@ -462,7 +464,7 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(await h.respond(2, claimReply)).toBe('break');
     const result = await h.finalizeAndPersist(2);
 
-    expect(result.conclusion).toMatchObject({ status: 'error', code: 'outcome_not_done' });
+    expect(result.conclusion).toMatchObject({ status: 'error', code: 'delivery_failure', detail: 'deliverable_incomplete' });
     expect(result.persistedStatus).toBe('error');
     expect(result.notices).toEqual([]);
     expect(result.finalMessage?.metadata?.taskOutcome?.status).toBe('partial');
@@ -482,15 +484,15 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(await h.respond(2, claimReply)).toBe('break');
     const result = await h.finalizeAndPersist(2);
 
-    expect(result.conclusion).toMatchObject({ status: 'error', code: 'outcome_not_done' });
+    expect(result.conclusion).toMatchObject({ status: 'error', code: 'delivery_failure', detail: 'deliverable_incomplete' });
     expect(result.persistedStatus).toBe('error');
     expect(result.notices).toEqual([]);
     expect(result.finalMessage?.metadata?.taskOutcome).toEqual({
       status: 'partial',
-      reason: 'sales.xlsx Sales, row 2 still has unfinished text',
+      reason: 'sales.xlsx Sales row 2 still has unfinished text',
     });
     expect(result.finalMessage?.content).toContain('sales.xlsx');
-    expect(result.finalMessage?.content).toContain('Sales, row 2');
+    expect(result.finalMessage?.content).toContain('Sales row 2');
     expect(result.finalMessage?.content).toContain('[TODO]');
     expect(/[\u4e00-\u9fff]/.test(result.finalMessage?.content ?? '')).toBe(false);
   });
@@ -506,7 +508,7 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect(await h.respond(2, claimReply)).toBe('break');
     const result = await h.finalizeAndPersist(2);
 
-    expect(result.conclusion).toMatchObject({ status: 'error', code: 'outcome_not_done' });
+    expect(result.conclusion).toMatchObject({ status: 'error', code: 'delivery_failure', detail: 'deliverable_incomplete' });
     expect(result.persistedStatus).toBe('error');
     expect(result.notices).toEqual([]);
     expect(result.finalMessage?.metadata?.taskOutcome).toEqual({
@@ -612,7 +614,8 @@ describe('deliverable content exhaustion terminal outcome', () => {
     const report = path.join(h.dir, 'report.html');
     await fs.writeFile(report, '<h1>Sales</h1>');
 
-    const reply = 'Finished [deck](office-sales.pptx) and [report.html](report.html).';
+    const blocks = '<cron_summary>outcome: not_done</cron_summary>\n<cron_alert>Deck unfinished</cron_alert>';
+    const reply = `Finished [deck](office-sales.pptx) and [report.html](report.html).\n${blocks}`;
     expect(await h.respond(1, reply)).toBe('continue');
     expect(await h.respond(2, reply)).toBe('break');
     const result = await h.finalizeAndPersist(2);
@@ -620,6 +623,7 @@ describe('deliverable content exhaustion terminal outcome', () => {
     expect.soft(message.content).toContain('[report.html](report.html)');
     expect.soft(message.metadata?.replyFileArtifacts).toEqual([expect.objectContaining({ path: report })]);
     expect(message.content).toContain('[TODO]');
+    expect(message.content.split(blocks)).toHaveLength(2);
     expect(message.content).not.toContain('](office-sales.pptx)');
     expect(message.content).not.toContain('Finished');
     expect(message.content).not.toContain(h.dir);

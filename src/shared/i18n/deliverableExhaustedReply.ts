@@ -6,6 +6,8 @@
 // the model's premature completion claim with one clear unfinished reply.
 // ============================================================================
 
+import { INCOMPLETE_DELIVERY_HEADING } from './sessionTaskDeliveryFailure';
+
 export interface DeliverableContentExhaustedItem {
   fileName: string;
   kind: 'placeholder' | 'markdown_residue';
@@ -18,27 +20,13 @@ export interface DeliverableOtherMissingItem {
   requestedFormat?: string;
 }
 
-function localizeLocation(location: string, locale: 'zh' | 'en'): string {
-  if (locale === 'zh') return location;
-  const trimmed = location.trim();
-  const pageMatch = /^第\s*(\d+)\s*页$/.exec(trimmed);
-  if (pageMatch) return `page ${pageMatch[1]}`;
-  const rowColMatch = /^第\s*(\d+)\s*行第\s*(\d+)\s*列$/.exec(trimmed);
-  if (rowColMatch) return `row ${rowColMatch[1]}, column ${rowColMatch[2]}`;
-  const sheetRowMatch = /^(.+?)\s+第\s*(\d+)\s*行$/.exec(trimmed);
-  if (sheetRowMatch) return `${sheetRowMatch[1]}, row ${sheetRowMatch[2]}`;
-  const lineMatch = /^第\s*(\d+)\s*行$/.exec(trimmed);
-  if (lineMatch) return `line ${lineMatch[1]}`;
-  return trimmed;
-}
-
-function deliverableSubject(fileName: string, locale: 'zh' | 'en'): string {
+function chineseSubject(fileName: string): string {
   const dot = fileName.lastIndexOf('.');
   const ext = dot >= 0 ? fileName.slice(dot + 1).toLowerCase() : '';
-  if (ext === 'pptx' || ext === 'ppt') return locale === 'zh' ? '演示稿' : 'The presentation';
-  if (ext === 'docx' || ext === 'doc') return locale === 'zh' ? '文档' : 'The document';
-  if (ext === 'xlsx' || ext === 'xls') return locale === 'zh' ? '表格' : 'The spreadsheet';
-  return locale === 'zh' ? '文件' : 'The file';
+  if (ext === 'pptx' || ext === 'ppt') return '演示稿';
+  if (ext === 'docx' || ext === 'doc') return '文档';
+  if (ext === 'xlsx' || ext === 'xls') return '表格';
+  return '文件';
 }
 
 function formatItemDetail(item: DeliverableContentExhaustedItem, locale: 'zh' | 'en'): string {
@@ -49,14 +37,14 @@ function formatItemDetail(item: DeliverableContentExhaustedItem, locale: 'zh' | 
   }
   const hits = item.hits
     .map((hit) => ({
-      location: localizeLocation(hit.location, locale),
+      location: hit.location,
       fragment: hit.fragment.trim(),
     }))
     .filter((hit) => hit.location || hit.fragment);
   if (hits.length === 0) {
     return locale === 'zh'
       ? `${item.fileName} 还有未替换的占位文字`
-      : `${item.fileName} still has unfinished text`;
+      : `${item.fileName} still contains placeholder text`;
   }
   if (hits.length === 1) {
     const { location, fragment } = hits[0];
@@ -68,15 +56,15 @@ function formatItemDetail(item: DeliverableContentExhaustedItem, locale: 'zh' | 
     }
     const locPrefix = location ? ` ${location}` : '';
     return fragment
-      ? `${item.fileName}${locPrefix} still has unfinished text "${fragment}"`
-      : `${item.fileName}${locPrefix} still has unfinished text`;
+      ? `${item.fileName}${locPrefix} still contains placeholder text "${fragment}"`
+      : `${item.fileName}${locPrefix} still contains placeholder text`;
   }
   if (locale === 'zh') {
     const parts = hits.map((hit) => (hit.fragment ? `${hit.location}「${hit.fragment}」` : hit.location));
     return `${item.fileName} 还有未替换的占位文字：${parts.join('、')}`;
   }
   const parts = hits.map((hit) => (hit.fragment ? `${hit.location}: "${hit.fragment}"` : hit.location));
-  return `${item.fileName} still has unfinished text (${parts.join('; ')})`;
+  return `${item.fileName} still contains placeholder text (${parts.join('; ')})`;
 }
 
 function formatItemReason(item: DeliverableContentExhaustedItem, locale: 'zh' | 'en'): string {
@@ -85,7 +73,7 @@ function formatItemReason(item: DeliverableContentExhaustedItem, locale: 'zh' | 
       ? `${item.fileName} 正文仍有未转换的格式符号`
       : `${item.fileName} still has raw formatting symbols`;
   }
-  const locations = [...new Set(item.hits.map((hit) => localizeLocation(hit.location, locale)).filter(Boolean))];
+  const locations = [...new Set(item.hits.map((hit) => hit.location).filter(Boolean))];
   if (locations.length === 0) {
     return locale === 'zh'
       ? `${item.fileName} 仍有未替换内容`
@@ -133,14 +121,13 @@ export function formatDeliverableContentExhaustedReply(
   const extra = formatOtherMissingSentence(locale, otherMissing);
   if (items.length === 1) {
     const item = items[0];
-    const subject = deliverableSubject(item.fileName, locale);
     const detail = formatItemDetail(item, locale);
     if (locale === 'zh') {
       const nextStep = item.kind === 'markdown_residue'
         ? '告诉我这里该怎么调整，或者直接回复让我再补一次。'
         : '告诉我这里该填什么，或者直接回复让我再补一次。';
       return {
-        reply: `${subject}还没做完：${detail}，所以这次没有按成品交付。${nextStep}${extra}`,
+        reply: `${chineseSubject(item.fileName)}还没做完：${detail}，所以这次没有按成品交付。${nextStep}${extra}`,
         reason,
       };
     }
@@ -148,7 +135,7 @@ export function formatDeliverableContentExhaustedReply(
       ? 'Tell me how you would like it adjusted, or reply to let me try once more.'
       : 'Tell me what should go there, or reply to let me try once more.';
     return {
-      reply: `${subject} is not finished: ${detail}, so it was not delivered as finished. ${nextStep}${extra}`,
+      reply: `${INCOMPLETE_DELIVERY_HEADING.en} ${detail}. ${nextStep}${extra}`,
       reason,
     };
   }
@@ -160,7 +147,7 @@ export function formatDeliverableContentExhaustedReply(
     };
   }
   return {
-    reply: `The files are not finished: ${details.join('; ')}, so they were not delivered as finished. Tell me what should go there, or reply to let me try once more.${extra}`,
+    reply: `${INCOMPLETE_DELIVERY_HEADING.en} ${details.join('; ')}. Tell me what should go there, or reply to let me try once more.${extra}`,
     reason,
   };
 }

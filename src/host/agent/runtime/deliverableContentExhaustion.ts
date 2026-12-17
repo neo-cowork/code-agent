@@ -20,7 +20,7 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { stripSpecialTokenLiterals } from '../../security/untrustedContentBoundary';
 import { extractTaskOutcome, TASK_OUTCOME_MARKER } from '../../task/taskOutcomeMarkerStrip';
-import type { DeliverableMissing } from './deliverableDiskCheck';
+import { withCronResultBlocks, type DeliverableMissing } from './deliverableDiskCheck';
 
 const BOUNDARY_TAG_PATTERN = /<\/?(?:untrusted-content|security-warning|deliverable-disk-check)(?=[\s/>]|$)[^>]*>?/gi;
 
@@ -57,11 +57,12 @@ export function resolveDeliverableContentExhaustion(
   options: {
     workingDirectory: string;
     replyFileArtifacts?: readonly ToolArtifact[];
-    originalContent?: string;
+    originalContent: string;
     otherMissing?: readonly DeliverableMissing[];
   },
 ): DeliverableContentExhaustionResolution | undefined {
   if (!findings || findings.length === 0) return undefined;
+  const locale = getHostUiLocale();
   const items: DeliverableContentExhaustedItem[] = [];
   for (const finding of findings) {
     if (finding.kind !== 'placeholder' && finding.kind !== 'markdown_residue') continue;
@@ -69,7 +70,7 @@ export function resolveDeliverableContentExhaustion(
       fileName: fileNameOnly(finding.claim),
       kind: finding.kind,
       hits: (finding.placeholderHits ?? []).map((hit) => ({
-        location: hit.location,
+        location: locale === 'en' ? hit.locationEn ?? hit.location : hit.location,
         fragment: sanitizeFragment(hit.fragment),
       })),
     });
@@ -84,7 +85,7 @@ export function resolveDeliverableContentExhaustion(
       requestedFormat: finding.requestedFormat,
     });
   }
-  const formatted = formatDeliverableContentExhaustedReply(getHostUiLocale(), items, otherItems);
+  const formatted = formatDeliverableContentExhaustedReply(locale, items, otherItems);
   const existingOutcome = extractTaskOutcome(options.originalContent);
   const status: TaskOutcome['status'] = existingOutcome.outcome?.status === 'failed' ? 'failed' : 'partial';
   const taskOutcome: TaskOutcome = { status, reason: formatted.reason };
@@ -95,5 +96,6 @@ export function resolveDeliverableContentExhaustion(
       ...(existingOutcome.otherWork ? { otherWork: existingOutcome.otherWork } : {}),
     })}\n${formatted.reply}`
     : formatted.reply;
-  return { content: content + siblingLinks(options.replyFileArtifacts ?? [], options.workingDirectory), taskOutcome };
+  const reply = content + siblingLinks(options.replyFileArtifacts ?? [], options.workingDirectory);
+  return { content: withCronResultBlocks(reply, options.originalContent), taskOutcome };
 }
