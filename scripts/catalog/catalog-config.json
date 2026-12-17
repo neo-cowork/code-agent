@@ -17,8 +17,7 @@
           "group": "GPT 系列",
           "desc": "1.05M · Sol 最新旗舰，Agent 编码与多步任务",
           "scaffoldTier": "strong",
-          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" },
-          "supportsVisionOverride": false
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
         },
         {
           "id": "gpt-6.3-astra",
@@ -26,8 +25,7 @@
           "group": "GPT 系列",
           "desc": "1.05M · Astra 顶级推理旗舰",
           "scaffoldTier": "strong",
-          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" },
-          "supportsVisionOverride": false
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
         },
         {
           "id": "gpt-6.1-sol",
@@ -35,8 +33,7 @@
           "group": "GPT 系列",
           "desc": "1.05M · Sol 旗舰，推理档位到 max",
           "scaffoldTier": "strong",
-          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" },
-          "supportsVisionOverride": false
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
         },
         {
           "id": "gpt-6-sol",
@@ -44,8 +41,7 @@
           "group": "GPT 系列",
           "desc": "1.05M · Sol 标准档",
           "scaffoldTier": "strong",
-          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" },
-          "supportsVisionOverride": false
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
         },
         {
           "id": "gpt-6.1-terra",
@@ -222,8 +218,7 @@
         {
           "id": "deepseek-flash",
           "label": "DeepSeek V4.1 Flash",
-          "desc": "1M · 552B MoE · 官方当前 Flash（模型支持视觉，Responses 传图未接完所以 UI 不标视觉）",
-          "featuresOverride": ["tool", "reasoning"],
+          "desc": "1M · 552B MoE · 官方当前 Flash，能看图",
           "maxOutputOverride": 64000
         },
         {
@@ -289,7 +284,7 @@
           "desc": "1M · 极速非思考 · 意图分类/短任务（0ki）",
           "evalEligible": false,
           "pricingOverride": { "input": 0, "output": 0 },
-          "featuresOverride": ["tool"]
+          "featuresOverride": ["tool", "vision"]
         },
         {
           "id": "glm-4-flash",

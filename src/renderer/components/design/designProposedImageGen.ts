@@ -68,7 +68,7 @@ async function ensureRunDir(): Promise<string | null> {
 export async function generateProposedImage(
   op: ProposeGenerateImageOp,
   opts?: { parentId?: string },
-): Promise<{ ok: boolean; costCny?: number; nodeId?: string; error?: string }> {
+): Promise<{ ok: boolean; costCny?: number; nodeId?: string; path?: string; error?: string }> {
   // 全程包在 try 内（审计 HIGH-2）：ensureRunDir/resolveDesignDir 也可能抛（FS/权限），
   // 任何抛错都收敛成 { ok:false }，绝不让异常冒泡到 controller 把整批拖垮 / 吞掉 respond。
   try {
@@ -143,7 +143,7 @@ export async function generateProposedImage(
     };
     // addNode 不落盘不清史：controller 在整批生成毕统一 save + 条件 clearEditHistory（混批顺序写死）。
     useDesignCanvasStore.getState().addNode(node, 'agent');
-    return { ok: true, nodeId, ...(typeof costCny === 'number' && costCny >= 0 ? { costCny } : {}) };
+    return { ok: true, nodeId, path: assetAbs, ...(typeof costCny === 'number' && costCny >= 0 ? { costCny } : {}) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

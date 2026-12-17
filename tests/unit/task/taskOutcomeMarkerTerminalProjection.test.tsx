@@ -10,6 +10,9 @@
 // 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
 // ============================================================================
 
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -22,6 +25,10 @@ import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
 const host = vi.hoisted(() => ({
+  workspace: '',
+  /** Files the scripted run writes: after TaskManager took its pre-run listing, as in a real run. */
+  duringRun: undefined as (() => void) | undefined,
+  final: undefined as Message | undefined,
   replies: [] as Array<string | Error>,
   toolMessages: [] as Message[],
   addMessage: vi.fn(),
@@ -46,9 +53,11 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private readonly reply = host.replies.shift();
     private readonly messages: Message[] = typeof this.reply === 'string'
-      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
+      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: host.workspace ? Date.now() : 3 }]
       : [];
     sendMessage = vi.fn(async () => {
+      host.duringRun?.();
+      host.final = this.messages.at(-1);
       if (this.reply instanceof Error) throw this.reply;
     });
     resumeExistingDurableRun = vi.fn(async () => {
@@ -69,7 +78,7 @@ vi.mock('../../../src/host/platform', () => ({
 }));
 
 vi.mock('../../../src/host/task/backgroundTaskSessionContext', () => ({
-  getBackgroundTaskSessionContext: () => undefined,
+  getBackgroundTaskSessionContext: () => host.workspace ? { workingDirectory: host.workspace, messages: [] } : undefined,
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -117,6 +126,9 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+import { captureWorkspaceSnapshot } from '../../../src/host/agent/workspaceSnapshot';
+import { namedCreatedFormat, verifyRequestedWrites } from '../../../src/host/agent/runtime/deliverableProducedFiles';
+import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
@@ -232,13 +244,13 @@ async function project(modelReply: string | Error, expectedStatus: 'completed' |
   });
   const spawned = await center.spawn({
     sessionId: SESSION_ID,
-    title: TITLE,
+    title: host.workspace ? '整理会议行动项' : TITLE,
     shortName: SHORT_NAME,
     laneKey: 'weekly',
     submissionKey: 'weekly-1',
-    prompt: TITLE,
+    prompt: host.workspace ? host.toolMessages[0].content : TITLE,
     workspaceScope: createWorkspaceScope('project-1', [{
-      sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+      sourceId: 'primary', path: host.workspace || '/work', role: 'primary', access: 'read_write',
     }]),
     toolCallId: TOOL_CALL_ID,
   });
@@ -329,6 +341,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (host.workspace) rmSync(host.workspace, { recursive: true, force: true });
+  host.workspace = '';
+  host.duringRun = undefined;
   cleanup();
   getBackgroundTaskLedger().setStore(null);
   db.close();
@@ -493,6 +508,7 @@ describe('terminal projection of a background reply whose outcome reason repeats
   });
 
   it('zh done with the marker inside the reason: status stays completed and the persisted result keeps the clean reason', async () => {
+    host.toolMessages = [{ id: 'w', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'w', success: true, output: 'ok' }] }];
     const projection = await project(reply('done', `周报已生成，格式符合${MARKER}要求`, '周报已写到 周报.md。'), 'completed');
     const cleanReason = '周报已生成，格式符合要求';
 
@@ -570,5 +586,304 @@ describe('a thrown error text that carries the marker, on the foreground and the
     expect.soft(errors[0]?.data, 'task_error event carries the clean error to every subscriber').toMatchObject({ error: THROWN_CLEAN });
     expect.soft(`${JSON.stringify(state)}${JSON.stringify(errors[0])}`, 'session state and task_error event must not carry the outcome marker')
       .not.toContain(MARKER_CORE);
+  });
+});
+
+describe('delegated empty final file receipt', () => {
+  it.each([
+    ['rewritten in a folder the listing skips', true, []],
+    ['created in a folder the run made', false, ['out/notes.csv']],
+  ] as [string, boolean, string[]][])('notes.csv %s', (_name, existing, expected) => {
+    const root = mkdtempSync(join(tmpdir(), 'delegated-unlisted-'));
+    const path = join(root, 'out', 'notes.csv');
+    if (existing) {
+      mkdirSync(dirname(path));
+      writeFileSync(path, 'old');
+    }
+    const since = Date.now() - 100;
+    const baseline = captureWorkspaceSnapshot(root);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'owner\nAlex\n');
+    const request = existing ? 'Generate a CSV report from out/notes.csv' : 'Generate a CSV report at out/notes.csv';
+    const files = verifyRequestedWrites(request, request, 'csv', root, since, [path], baseline);
+    expect(files.map((file) => file.path)).toEqual(expected.map((file) => join(root, file)));
+    expect(namedCreatedFormat(request, root, [path], baseline)).toBe(existing ? undefined : 'csv');
+  });
+
+  function stageSource(name: string) {
+    const path = join(host.workspace, name);
+    writeFileSync(path, 'source');
+    utimesSync(path, 1, 1);
+  }
+
+  const cameraRequest = '用 camera-front.jpg、camera-back.jpg、camera-top.jpg 按这个顺序当图1、图2、图3，合成一张相机商品展示图：图1的正面放中间最大，图2的背面放左边、图3的顶面放右边，都小一些，浅灰色摄影棚背景，光线统一，机身细节和文字保持原样。出图只提交一条描述，总共只要 1 张，花费不超过 0.5 元。';
+  const cameraPlan = [
+    '在工作目录下有三张相机照片：', '- camera-front.jpg（相机正面）', '- camera-back.jpg（相机背面）', '- camera-top.jpg（相机顶面）',
+    '目标：合成 1 张相机商品展示图，输出到该工作目录，文件名 camera-product-showcase.png（PNG 或 JPG 均可，必须 >1KB 且格式正确）。',
+    '图1 = camera-front.jpg 的正面，放在画面正中间。只生成 1 张。',
+  ].join('\n');
+
+  const labelledRequest = '请生成相机商品展示图，文件名：camera-product-showcase.png。';
+  const inlineNameRequest = '请生成相机商品展示图 camera-product-showcase.png。';
+  const outputFilenameRequest = '请生成相机商品展示图，输出文件名为camera-product-showcase.png。';
+  const literalRequest = '请生成相机商品展示图，文件名： 输出结果.png。';
+  it.each([
+    ['wrapped brackets', '请生成相机商品展示图，文件名：相机展示图【终稿】.png。', '相机展示图【终稿】.png'],
+    ['wrapped quotes', '请生成相机商品展示图，文件名：相机 "正面" 图.png。', '相机 "正面" 图.png'],
+    ['wrapped suffix', '请生成相机商品展示图，文件名：相机图.png。', '相机图.png', '图.png'],
+    ['wrapped suffix plan', '请生成相机商品展示图，文件名：相机图.png。', '相机图.png', '图.png'],
+    ['wrapped NFC', '请生成相机商品展示图，文件名：cafe\u0301.png。', 'café.png'],
+    ['wrapped stale', labelledRequest],
+    ['wrapped convert source', 'convert a.csv to b.csv', 'b.csv', 'a.csv'],
+    ['wrapped unnamed', 'Generate a PNG image.'],
+    ['plan', cameraRequest],
+    ['wrapped literal', literalRequest],
+    ['wrapped literal truncated', literalRequest],
+    ['wrapped literal adjacent', '请生成相机商品展示图，文件名：输出结果.png。'],
+    ['wrapped output filename literal', '请生成相机商品展示图，输出文件名为输出结果.png。'],
+    ['wrapped inline literal', '请生成相机商品展示图 输出结果.png。'],
+    ['wrapped', cameraRequest],
+    ['wrapped inline name', inlineNameRequest],
+    ['wrapped output filename', outputFilenameRequest],
+    ['wrapped output file colon', '请生成相机商品展示图，输出文件：camera-product-showcase.png。'],
+    ['wrapped label', labelledRequest],
+    ['wrapped save', '请生成相机商品展示图，保存为camera-product-showcase.png。'],
+    ['wrapped save to', '请生成相机商品展示图，保存到camera-product-showcase.png。'],
+    ['wrapped ASCII colon', '请生成相机商品展示图，文件名:camera-product-showcase.png。'],
+    ['wrapped plan names unwritten file', labelledRequest],
+    ['wrapped adjacent label', '请生成相机商品展示图，文件名camera-product-showcase.png。'],
+    ['wrapped source label', '请生成相机商品展示图，输入文件名：camera-front.jpg，保存为camera-product-showcase.png。'],
+    ['rewritten input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
+    ['in-place edit', 'Edit and save the image camera-front.jpg in place.', 'camera-front.jpg'],
+    ['replaced input', cameraRequest, 'camera-product-showcase.png', 'camera-front.jpg'],
+    ['untouched inputs', cameraRequest, 'camera-product-showcase.png'],
+    ['all inputs replaced, showcase absent', cameraRequest],
+    ['all inputs replaced', cameraRequest],
+    ['single input replaced, showcase absent', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['input named only by request, showcase absent', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['input named only by request', 'Use camera.jpg to make the showcase image.', 'showcase.png'],
+    ['in-place edit of three inputs', 'Edit and save the images camera-front.jpg, camera-back.jpg and camera-top.jpg in place.', 'camera-front.jpg'],
+    ['extra ancestor', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/final/camera.png'],
+    ['missing ancestor', 'Save the image to draft/final/camera.png.', 'draft/final/camera.png', 'final/camera.png'],
+    ['nested duplicates', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['space directory', 'Save the image to final shots/camera.png.', 'final shots/camera.png'],
+    ['absolute nested', 'Save the image to WORKSPACE/draft/final/camera.png.', 'draft/final/camera.png'],
+    ['dot directory', 'Save the image to ./final/camera.png.', 'final/camera.png'],
+    ['workspace directory', 'Save the image to ROOTNAME/final/camera.png.', 'final/camera.png'],
+    ['wrong directory', 'Save the image to final/camera.png.', 'final/camera.png', 'draft/camera.png'],
+    ['right directory', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['both directories', 'Save the image to final/camera.png.', 'final/camera.png'],
+    ['backslash directory', 'Save the image to final\\camera.png.', 'final/camera.png', 'draft/camera.png'],
+    ['relative root', 'Save the image to ./camera.png.', 'camera.png'],
+    ['absolute path', 'Save the image to WORKSPACE/final/camera.png.', 'final/camera.png'],
+    ['input only', cameraRequest],
+    ['unrelated image', cameraRequest],
+    ['label absent', labelledRequest],
+    ['label unrelated', labelledRequest],
+    ['inline name absent', inlineNameRequest],
+    ['inline name unrelated', inlineNameRequest],
+    ['output filename absent', outputFilenameRequest],
+    ['output filename unrelated', outputFilenameRequest],
+  ] as [string, string, string?, string?][])('camera %s', async (scenario, request, filename, written) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-image-'));
+    request = request.replace('WORKSPACE', host.workspace).replace('ROOTNAME', basename(host.workspace));
+    const cameraInputs = ['front', 'back', 'top'].map((view) => `camera-${view}.jpg`);
+    cameraInputs.forEach(stageSource);
+    const inputs = scenario.startsWith('single input') || scenario.startsWith('input named only') ? ['camera.jpg']
+      : scenario.startsWith('all inputs') || scenario.endsWith('three inputs') ? cameraInputs : [];
+    inputs.forEach(stageSource);
+    const name = filename ?? (scenario.includes('literal') ? '输出结果.png' : 'camera-product-showcase.png');
+    const target = written ?? (scenario === 'input only' ? 'camera-front.jpg'
+      : scenario === 'wrapped literal truncated' ? '结果.png'
+        : scenario.includes('unrelated') ? 'draft.png' : name);
+    const path = join(host.workspace, target);
+    mkdirSync(dirname(path), { recursive: true });
+    const rewrite = scenario === 'rewritten input' || scenario.startsWith('in-place edit');
+    const timestamp = rewrite ? Math.floor(statSync(path).birthtimeMs) + 1 : Date.now() - 100;
+    const absent = scenario.endsWith('absent');
+    const stale = scenario === 'wrapped stale';
+    const csv = target.endsWith('.csv');
+    const tool = csv ? 'Write' : 'image_generate';
+    // A same-named file left over from an earlier turn is on disk before the run starts.
+    if (stale) stageSource(target);
+    const draft = scenario === 'both directories' || scenario === 'nested duplicates'
+      ? join(host.workspace, 'draft', scenario === 'nested duplicates' ? name : 'camera.png') : undefined;
+    const writesTarget = !csv && !stale && !absent && scenario !== 'input only';
+    // The run writes these after TaskManager listed the workspace.
+    host.duringRun = () => {
+      if (csv) writeFileSync(path, 'owner\nAlex\n');
+      if (writesTarget) {
+        // copyFileSync can preserve the icon's old birthtime on macOS.
+        const temp = scenario === 'replaced input' ? path + '.tmp' : path;
+        writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+        if (temp !== path) renameSync(temp, path);
+        if (rewrite) utimesSync(path, new Date(timestamp + 10), new Date(timestamp + 10));
+      }
+      // Inputs are edited in place or replaced by renaming a new file over them.
+      for (const input of inputs) {
+        const file = join(host.workspace, input);
+        const temp = rewrite ? file : file + '.tmp';
+        writeFileSync(temp, readFileSync(join(process.cwd(), 'resources/icon.png')));
+        if (temp !== file) renameSync(temp, file);
+      }
+      if (draft) {
+        mkdirSync(dirname(draft), { recursive: true });
+        copyFileSync(path, draft);
+      }
+    };
+    const plan = csv || scenario.startsWith('in-place edit') || scenario === 'wrapped unnamed' ? request
+      : scenario.startsWith('single input') ? 'Input image: camera.jpg. Save the generated showcase image as showcase.png.'
+      // This plan does not repeat the input name.
+      : scenario.startsWith('input named only') ? 'Save the generated showcase image as showcase.png.'
+      : cameraPlan.replace('camera-product-showcase.png', scenario === 'wrapped plan names unwritten file' ? 'draft.png' : scenario === 'wrapped suffix plan' ? target : name);
+    const content = scenario === 'plan' ? cameraPlan : buildDelegatedTaskPrompt(plan, request);
+    host.toolMessages = [
+      { id: 'request', role: 'user', content, timestamp },
+      { id: 'call', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'image', name: tool, arguments: csv ? { file_path: path } : { output_path: target } }] },
+      { id: 'result', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'image', success: true, metadata: {
+          outputPath: path, artifact: { kind: csv ? 'text' : 'image', sourceTool: tool, name: target, path, mimeType: csv ? 'text/csv' : 'image/png' },
+        },
+      }] },
+    ];
+    for (const [index, input] of inputs.entries()) {
+      const file = join(host.workspace, input);
+      host.toolMessages.push(
+        { id: `input-call-${index}`, role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: `input-${index}`, name: tool, arguments: { output_path: input } }] },
+        { id: `input-result-${index}`, role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: `input-${index}`, success: true, metadata: { outputPath: file } }] },
+      );
+    }
+    if (draft) {
+      host.toolMessages.splice(1, 0,
+        { id: 'draft-call', role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: 'draft', name: tool, arguments: { output_path: draft } }] },
+        { id: 'draft-result', role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: 'draft', success: true, metadata: { outputPath: draft } }] },
+      );
+    }
+    // A plan file that was never written keeps the task failed even when the request's file was.
+    const delivered = !absent && !stale && target === name && scenario !== 'wrapped plan names unwritten file';
+    const projection = await project('', delivered ? 'completed' : 'failed', delivered);
+    expect(host.final).toMatchObject({ role: 'assistant', content: '' });
+    // Rewrites in place keep the old birthtime; a file renamed over an input gets a new one.
+    if (writesTarget) expect(statSync(path).birthtimeMs < timestamp).toBe(rewrite);
+    for (const input of inputs) expect(statSync(join(host.workspace, input)).birthtimeMs < timestamp).toBe(rewrite);
+    if (!delivered) {
+      expect(projection.row.status).toBe('failed');
+      expect(projection.event.data).not.toHaveProperty('requestedWrite');
+      expect(projection.parentChat).toContain('重试');
+      expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
+      expect(projection.stored.outputRefs).toEqual([]);
+      return;
+    }
+    const outputs = scenario === 'in-place edit of three inputs' ? inputs.map((input) => join(host.workspace, input)) : [path];
+    expect(projection.row.status).toBe('completed');
+    expect(projection.event).toMatchObject({ type: 'task_completed', data: {
+      requestedWrite: { outcome: 'written_this_run', files: outputs.map((file) => ({ path: file })) },
+    } });
+    expect(projection.stored.outputRefs).toHaveLength(outputs.length);
+    expect(projection.stored.outputRefs).toMatchObject(outputs.map((file) => ({ path: file, label: basename(file) })));
+    expect(projection.headline).toContain('已完成');
+    expect(projection.parentChat).toContain(basename(name));
+    expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
+    expect(projection.stopNote).toBeUndefined();
+    expect(projection.stopNoteBlock).toBeUndefined();
+  });
+
+  it('projects both requested CSVs, excluding the source and unrelated output', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-multiple-'));
+    const timestamp = Date.now() - 100;
+    stageSource('notes.csv');
+    const content = `Export notes.csv to actions.csv and owners.csv. Output file: ${join(host.workspace, 'actions.csv')}`;
+    host.toolMessages = [{ id: 'request', role: 'user', content, timestamp }];
+    const outputs = ['actions.csv', 'draft.csv', 'owners.csv'].map((name) => join(host.workspace, name));
+    host.duringRun = () => outputs.forEach((path) => writeFileSync(path, 'owner\nAlex\n'));
+    for (const path of outputs) {
+      const name = basename(path);
+      host.toolMessages.push(
+        { id: name, role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: name, name: 'Write', arguments: { file_path: path } }] },
+        { id: name + '-result', role: 'tool', content: '', timestamp,
+          toolResults: [{ toolCallId: name, success: true, metadata: { outputPath: path } }] },
+      );
+    }
+    const projection = await project('', 'completed');
+    expect(projection.stored.outputRefs.map((ref) => ref.label)).toEqual(['actions.csv', 'owners.csv']);
+  });
+
+  const sourceRequests: Record<string, string> = {
+    'source only': '把 notes.csv 转成 meeting-actions.csv',
+    'source with stale destination': '把 notes.csv 转成 meeting-actions.csv',
+    'existing export': 'Create a CSV deliverable from the meeting. The existing export is notes.csv and must not be modified.',
+    'source mention': '请生成周报，数据见 notes.csv',
+    'inline source': '请生成基于 notes.csv 的周报',
+    'english from source': 'Generate a CSV report from notes.csv',
+  };
+  // The child prompt of a real run (workspace path removed): no creation verb sits next to 「CSV」.
+  const chinesePlan = [
+    '在工作区下，把源文件 会议纪要.md 的行动项整理成一个新的 CSV 文件 meeting-actions.csv（写在同一工作区目录）。',
+    'CSV 要求：', '1. 表头三列，顺序为 owner, due_date, action（英文表头，UTF-8 编码，不要带 BOM）',
+    '4. 写完后重新 Read 一次 meeting-actions.csv，确认文件非空、行数正确、三条行动项和负责人、截止日期都在',
+    '交付方式：把完成的文件本身作为产物展示出来（任务卡片上呈现 meeting-actions.csv 这个文件），最终的文字回复留空，不要写任何总结或说明。',
+  ].join('\n');
+  it.each(['chinese plan', 'chinese plan absent', 'source only', 'source with stale destination', 'existing export', 'source mention', 'inline source', 'english from source', 'written', 'absent', 'stale', 'empty', 'unrelated', 'generic', 'failed write'])('%s', async (scenario) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'delegated-output-'));
+    const name = 'meeting-actions.csv';
+    const path = join(host.workspace, scenario === 'unrelated' ? 'draft.csv' : sourceRequests[scenario] ? 'notes.csv' : name);
+    const timestamp = Date.now() - 100;
+    const request = scenario.startsWith('chinese plan') ? chinesePlan : sourceRequests[scenario] ?? buildDelegatedTaskPrompt(
+      'Create a CSV deliverable. Output file to create: meeting-actions.csv',
+      'Use delegate_task to turn 会议纪要.md into the CSV file meeting-actions.csv in the background. Include the three action items with owners and due dates. Let the task card present the finished file and leave the final background reply empty.',
+    );
+    host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
+    if (!scenario.endsWith('absent')) {
+      const contents = scenario === 'empty' ? '' : 'owner,due\nAlex,2026-12-14\n';
+      // A mentioned input or a leftover same-named file is on disk before the run. The conversion
+      // cases then overwrite their source during the run and leave the named destination missing
+      // or as an untouched file from an earlier turn.
+      const old = scenario === 'stale' || scenario in sourceRequests;
+      const converts = scenario === 'source only' || scenario === 'source with stale destination';
+      for (const file of scenario === 'source with stale destination' ? [path, join(host.workspace, name)] : old ? [path] : []) {
+        writeFileSync(file, contents);
+        utimesSync(file, 1, 1);
+      }
+      if (!old || converts) host.duringRun = () => writeFileSync(path, contents);
+      const tool = scenario === 'generic' ? 'Read' : 'Write';
+      host.toolMessages.push({
+        id: 'call', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'file', name: tool, arguments: { file_path: path } }],
+      }, {
+        id: 'result', role: 'tool', content: '', timestamp,
+        toolResults: [{
+          toolCallId: 'file', success: scenario !== 'failed write',
+          metadata: { outputPath: path, artifact: { kind: 'text', role: 'deliverable', path, sourceTool: tool } },
+        }],
+      });
+    }
+    const written = scenario === 'written' || scenario === 'chinese plan';
+    const projection = await project('', written ? 'completed' : 'failed', written);
+    expect(host.final).toMatchObject({ role: 'assistant', content: '' });
+    expect(projection.row.status).toBe(written ? 'completed' : 'failed');
+    if (written) {
+      expect(projection.event).toMatchObject({
+        type: 'task_completed', data: { requestedWrite: { outcome: 'written_this_run', files: [{ path }] } },
+      });
+      expect(projection.stored.outputRefs).toMatchObject([{ path, label: name }]);
+      expect(projection.headline).toContain('已完成');
+      expect(projection.parentChat).toContain(name);
+      expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
+      expect(projection.stopNote).toBeUndefined();
+      expect(projection.stopNoteBlock).toBeUndefined();
+    } else {
+      expect(projection.event.data).not.toHaveProperty('requestedWrite');
+      expect(projection.stored.outputRefs).toEqual([]);
+      expect(projection.headline).toContain('没有完成');
+      expect(projection.parentChat).toContain('重试');
+      expect(projection.parentChat).toContain('没有留下最终结果');
+      expect(projection.stopNote?.metadata?.backgroundTaskStopped?.kind).toBe('no_conclusion');
+    }
   });
 });

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-15",
+  "updated": "2026-12-17",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -18,6 +18,21 @@
     "volcengine": "doubao-seed-2-1-pro-260915",
     "grok": "grok-4.7",
     "custom": "custom-model"
+  },
+  "visionDefaults": {
+    "openai": "gpt-6.2-sol",
+    "claude": "claude-haiku-5-5",
+    "gemini": "gemini-4-hydrogen",
+    "deepseek": "deepseek-flash",
+    "zhipu": "glm-5.4",
+    "qwen": "qwen4-35b-a3b",
+    "moonshot": "kimi-k3.1-pro",
+    "minimax": "MiniMax-M4-Highspeed",
+    "longcat": "LongCat-2.5",
+    "xiaomi": "mimo-v2.6-flash",
+    "openrouter": "openai/gpt-6.2-sol",
+    "volcengine": "doubao-seed-2-1-lite-260915",
+    "grok": "grok-4.7"
   },
   "contextWindows": {
     "gpt-6.2-sol": 1050000,
@@ -732,8 +747,8 @@
       "cacheRead": 0.018
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.613616,
-      "output": 1.5075,
+      "input": 0.62375,
+      "output": 1.5086,
       "cacheRead": 0.22
     },
     "sonar-pro": {
@@ -847,18 +862,22 @@
   "features": {
     "gpt-6.2-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.3-astra": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.1-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.1-terra": [
@@ -978,6 +997,7 @@
     ],
     "deepseek-flash": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "deepseek-v4-pro": [
@@ -1015,7 +1035,8 @@
       "reasoning"
     ],
     "glm-5.3-flash": [
-      "tool"
+      "tool",
+      "vision"
     ],
     "glm-4-flash": [
       "tool"

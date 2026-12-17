@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({
   isAdmin: true,
   adminAccessError: null as IPCResponse | null,
   config: {
+    isConfigFileUnreadable: vi.fn(() => false),
     getSettings: vi.fn(() => ({}) as Record<string, unknown>),
     updateSettings: vi.fn(async () => {}),
     setServiceApiKey: vi.fn(async () => {}),
@@ -395,6 +396,11 @@ describe('devMode', () => {
     // Codex 审计：同步点是 payload 本身——丢掉既有 permissions 或没写 devModeAutoApprove 不能绿
     expect(env.config.updateSettings).toHaveBeenCalledWith({ permissions: { permissionMode: 'default', devModeAutoApprove: true } });
   });
+});
+
+it('isConfigFileUnreadable 原样转给界面', async () => {
+  env.config.isConfigFileUnreadable.mockReturnValueOnce(true);
+  expect((await callSettings('isConfigFileUnreadable')).data).toBe(true);
 });
 
 describe('checkApiKeyConfigured', () => {

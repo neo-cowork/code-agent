@@ -40,6 +40,7 @@ interface ApprovalRequestDetailsInputs {
   options: Pick<ToolContext, 'currentToolCallId'>;
   cuaSensitiveStep: CuaSensitiveStep | null;
   exactCommandTarget: string | null | undefined;
+  folderGrant: string | undefined;
   standingGrantTarget: string | null;
   preAskBlocked: boolean;
   computerApp: ComputerTargetApp | null;
@@ -74,6 +75,7 @@ export async function decorateApprovalRequest(
     options,
     cuaSensitiveStep,
     exactCommandTarget,
+    folderGrant,
     standingGrantTarget,
     preAskBlocked,
     computerApp,
@@ -111,8 +113,9 @@ export async function decorateApprovalRequest(
     try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
     catch (error) { return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } }; }
   }
-  // 邮件草稿没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
-  const mailRecipientError = executionToolName === 'mail_draft' ? mailDraftRecipientError(params) : null;
+  // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
+  const mailRecipientTool = executionToolName === 'mail_draft' || executionToolName === 'mail_send' ? executionToolName : null;
+  const mailRecipientError = mailRecipientTool ? mailDraftRecipientError(params, mailRecipientTool) : null;
   if (mailRecipientError) return { kind: 'early', result: { success: false, error: mailRecipientError, metadata: { code: 'MAIL_RECIPIENT_REQUIRED' } } };
   // Never trust an identically named model argument in the default request branch.
   delete permissionRequest.details.scheduleWriteTargets;
@@ -209,6 +212,8 @@ export async function decorateApprovalRequest(
     permissionRequest.argsFingerprint = survival.argsFingerprint;
     permissionRequest.ledgerFaithful = survival.ledgerFaithful;
   }
+  if (folderGrant === undefined) delete permissionRequest.details.folderGrant;
+  else permissionRequest.details.folderGrant = folderGrant;
   if (exactCommandTarget === undefined) delete permissionRequest.details.commandGrantTarget;
   else permissionRequest.details.commandGrantTarget = exactCommandTarget;
   if (standingGrantTarget) permissionRequest.details.standingGrantTarget = standingGrantTarget;

@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { applySaveDraftRoleMailPermission, buildSaveDraftRoleMailPermissionContext } from '../../host/app/roleMailPermissionContext';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
@@ -80,10 +81,11 @@ import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { getTaskManager } from '../../host/task/TaskManager';
 import { beginSteerSupersede, clearSteerSupersede } from '../../host/agent/steerSupersedeRegistry';
-import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
+import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
+import { BrowserTakeoverErrors } from '../../host/task/browserTakeoverErrors';
 import { readStoredBrowserTakeoverTaskHandoff } from '../../host/services/commandCenter/browserTakeoverTaskHandoff';
 import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
@@ -1039,7 +1041,25 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // try 块内装配（那里才有 runModelConfig/history/userMsg 这些块内 const），
     // catch 里调用：引擎失败在 finalize 后会再抛，try 的 commitTurn 被跳过，
     // 不补 commit 失败就只活在内存事件里，刷新后「无回复也无失败提示」。
-    let commitFailedTurn: ((fallbackMessage: string) => Promise<void>) | null = null;
+    // 交接时传 null，保留本轮消息和投影，不附加失败信息。
+    let commitThrownTurn: ((fallbackMessage: string | null) => Promise<void>) | null = null;
+    // runEventCollector 是 try 块内 const，catch 读不到。取消事件在这里留一笔，抛错收线时不把取消改成接管。
+    let backgroundRunCancelled = false;
+    let takeoverErrors: BrowserTakeoverErrors | undefined;
+    const readErrorHandoff = async () => {
+      // A live browser alone cannot replace a foreground failure. Only a
+      // running background task has a waiting row to own the handoff.
+      const takeoverBlocked = !takeoverErrors || !getBackgroundTaskManager().isTaskRunning(sessionId)
+        || backgroundRunCancelled
+        || runController.backgroundSettlementInput({
+          status: 'error',
+          errorCode: typeof runController.lastTerminalErrorData?.code === 'string'
+            ? runController.lastTerminalErrorData.code
+            : undefined,
+        }).errorCode === RUN_ERROR_CODE_MAX_ITERATIONS
+        || hasApprovedRmSettlementTargets(sessionId, runContext?.runId);
+      return takeoverBlocked ? undefined : readStoredBrowserTakeoverTaskHandoff(sessionId);
+    };
     let finishOpeningUserMessage: ((ready: boolean) => void) | undefined;
 
     try {
@@ -1406,6 +1426,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_history_load');
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
+      const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
       const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       if (commandCenterBrain) {
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
@@ -1427,7 +1448,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
         config.systemPrompt = [
           config.systemPrompt,
-          ...getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+          ...applySaveDraftRoleMailPermission(getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
         ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
@@ -1553,7 +1574,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
       capabilityContextLines.push(
-        ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+        ...applySaveDraftRoleMailPermission(getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
       );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
@@ -1616,12 +1637,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         emitToolWarning: (data) => runController.emitSSE('tool_warning', data),
       });
 
+      takeoverErrors = new BrowserTakeoverErrors(() => messages.slice(history.length));
       const agentLoop = createAgentLoop(config, (event) => {
+        if (event.type === 'error' && getBackgroundTaskManager().isTaskRunning(sessionId) && takeoverErrors?.hold(event)) return;
         // Loop failures can be recoverable (context overflow). Forward the error,
         // but only the stored verdict may publish failed progress before completion.
         if (event.type === 'agent_complete' || (event.type === 'task_progress' && event.data.phase === 'failed')) return;
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
+        if (runEventCollector.runCancelled) backgroundRunCancelled = true;
         if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);
         // 终态（完成/取消/失败）只由本路由收尾处发一次：引擎失败时 runFinalizer 先发 error 再抛出，
         // 这里再转一遍手机就收到两条 error ⇒ 两条「任务失败」推送（FB-193，爸 build 51 真机）。
@@ -1747,11 +1771,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
       // 失败收口的 commit 装配点：此后任何一步抛错（含 agentLoop.run），catch 里都能
       // 用这组块内 const 补落失败终态。
-      commitFailedTurn = async (fallbackMessage: string) => {
+      commitThrownTurn = async (fallbackMessage) => {
         // 守卫放闭包内：catch 里只能引用外层名字（runEventCollector 等都是 try 块内 const，
         // 在 catch 侧求值是编译错/ReferenceError）。取消轮不落（用户主动停，不算失败）。
         if (runEventCollector.runCancelled || turnCommitted) return;
-        const terminalFailure = buildTurnTerminalFailure({
+        const terminalFailure = fallbackMessage === null ? null : buildTurnTerminalFailure({
           errorData: runController.lastTerminalErrorData,
           fallbackMessage,
           modelId: runModelConfig.model,
@@ -1792,6 +1816,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         await agentLoop.run(modelFacePrompt, visiblePrompt);
       }
 
+      // Some loops emit their failure and return instead of rethrowing.
+      const heldHandoff = takeoverErrors.hasPending ? await readErrorHandoff() : undefined;
+      for (const event of takeoverErrors.settle(Boolean(heldHandoff))) {
+        runEventCollector.observe(event, runController.emitAgentEvent(event));
+      }
+
       // 终态失败记录（N-CHAT-EMPTY-FINAL-NO-EXIT）：run 没抛但以失败收场
       // （空最终回复被 runFinalizer 转失败等）时，把 agentError 交给 commitTurn
       // 落库，刷新后失败卡与重试入口不丢。
@@ -1817,7 +1847,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 原来排在云同步之后——未登录时每次访问云端都要先失败一轮恢复登录，回复早已显示，
       // 手机上的执行条却要多挂 3 秒左右（爸 2026-09-16 真机「回复都出了，正在处理没及时消失」）。
       // 云同步自带 try/catch，失败不改变这一轮的结果。
-      const terminalConclusion = runEventCollector.runCancelled || runController.hadTerminalError
+      const terminalConclusion = heldHandoff || runEventCollector.runCancelled || runController.hadTerminalError
         ? { status: 'completed' as const }
         : await resolveStoredRunTerminalConclusion(sessionId, runContext.runId);
       const finalStatus: SessionStatus = runEventCollector.runCancelled
@@ -1840,8 +1870,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const isBackground = backgroundManager.isTaskRunning(sessionId);
       // 判决翻成失败的轮同样要核对已批准的删除目标：还在磁盘上的路径随失败行一起落
       // （与 closeBackgroundRunAtTerminal 的桌面口径一致），只有取消/运行时终态 error 不核对。
-      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
-        isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error'));
+      // take(check=false) 也会清掉记录：出错轮先拍下快照，防止未核对的已批删除被接管覆盖。
+      const checkApprovedRm = isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error');
+      const approvedRmOnError = (runController.hadTerminalError || !checkApprovedRm)
+        && hasApprovedRmSettlementTargets(sessionId, runContext.runId);
+      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web', checkApprovedRm);
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
@@ -1853,9 +1886,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
-      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !runController.hadTerminalError
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !approvedRmOnError
         && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
-        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
+        ? heldHandoff ?? await readStoredBrowserTakeoverTaskHandoff(sessionId)
         : undefined;
       const closeResult = await closeBackgroundRunAtTerminal(
         sessionId,
@@ -1937,7 +1970,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     } catch (error) {
       finishOpeningUserMessage?.(false);
       const message = error instanceof Error ? error.message : 'Unknown error';
-      cloudRunTerminalState = 'failed';
       if (externalEngineFailureContext) {
         recordExternalEngineFailure({
           sessionId,
@@ -1945,17 +1977,30 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           context: externalEngineFailureContext,
         }, logger);
       }
+      // try 路径没走到终态收线就抛出（引擎在 finalize 后把模型错误再抛出来）：后台条目同样要收线。
+      // 浏览器已交给用户时按接管收线，否则仍按失败收线。撞顶 / 取消 / 已批删除不改口。
+      const thrownTakeoverKey = await readErrorHandoff();
+      for (const event of takeoverErrors?.settle(Boolean(thrownTakeoverKey)) ?? []) runController.emitAgentEvent(event);
+      if (thrownTakeoverKey) {
+        try {
+          await commitThrownTurn?.(null);
+        } catch (commitError) {
+          logger.warn('[AgentRouter] Failed to commit handoff turn:', (commitError as Error).message);
+        }
+        cloudRunTerminalState = 'succeeded';
+        await runController.updateSessionStatus('completed');
+        await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId,
+          { status: 'completed', browserTakeoverServiceKey: thrownTakeoverKey });
+        await durableRunLifecycle.markSuccess({ finalStatus: 'completed' });
+        runController.emitAgentEvent({ type: 'agent_complete', data: null });
+        deps.publishCompanionEvent?.(sessionId, 'agent_complete', { event: null, runId: runContext?.runId });
+        return;
+      }
+      cloudRunTerminalState = 'failed';
       await runController.updateSessionStatus('error');
-      await durableRunLifecycle.markFailure({
-        disconnected: false,
-        message,
-      });
-      // try 路径没走到终态收线就抛出（引擎/落库异常）：后台条目同样要收线，否则
-      // spinner 永挂。markFailed 自带 running-guard，与 try 路径的收线互为幂等。
-      await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId, {
-        status: 'error',
-        errorMessage: message,
-      });
+      await durableRunLifecycle.markFailure({ disconnected: false, message });
+      await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId,
+        { status: 'error', errorMessage: message });
       // 引擎发过终态 error 时它的 failure 优先：那条带着这一轮真正跑的模型（provider/model），
       // 抛出的原始错误上通常没有——这里是手机唯一收到的那条 error，丢了「换走失败模型收起卡片」就失效。
       const failure = getProjectSourceTrustFailureMarker(error) ?? runController.lastTerminalFailure ?? getModelAuthFailureMarker(error) ?? getModelUsageLimitFailureMarker(error);
@@ -1976,9 +2021,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 刷新后「无回复也无失败提示」。放在 publish/emit 之后：失败通知先走，
       // 落库（真 DB，可能慢）不许拖住手机错误推送（FB-193 只保一条，没保时延）。
       // 取消轮不落（用户主动停，不算失败）。
-      if (commitFailedTurn) {
+      if (commitThrownTurn) {
         try {
-          await commitFailedTurn(message);
+          await commitThrownTurn(message);
         } catch (commitError) {
           logger.warn('[AgentRouter] Failed to commit failed turn:', (commitError as Error).message);
         }

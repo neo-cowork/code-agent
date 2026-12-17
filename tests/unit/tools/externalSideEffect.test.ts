@@ -137,10 +137,13 @@ describe('mustAskUnderAcceptEdits (acceptEdits 档仍必须询问清单)', () =>
     expect(mustAskUnderAcceptEdits('mcp_add_server')).toBe(true);
   });
 
-  it('可逆 / 草稿 / 只读浏览 / 截图类不在清单上', () => {
-    expect(mustAskUnderAcceptEdits('reminders_create')).toBe(false);
-    expect(mustAskUnderAcceptEdits('reminders_update')).toBe(false);
-    expect(mustAskUnderAcceptEdits('mail_draft')).toBe(false);
+  it('连接器写入其他应用的工具在清单上：reminders_create / reminders_update / mail_draft', () => {
+    expect(mustAskUnderAcceptEdits('reminders_create')).toBe(true);
+    expect(mustAskUnderAcceptEdits('reminders_update')).toBe(true);
+    expect(mustAskUnderAcceptEdits('mail_draft')).toBe(true);
+  });
+
+  it('只读浏览 / 截图类不在清单上', () => {
     expect(mustAskUnderAcceptEdits('browser_navigate')).toBe(false);
     expect(mustAskUnderAcceptEdits('screenshot')).toBe(false);
   });
