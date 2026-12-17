@@ -26,7 +26,7 @@ const logger = createLogger('VoiceEarlyFirstStepJev');
 const VOICE_EARLY_FIRST_STEP_ENV_FLAG = 'CODE_AGENT_VOICE_EARLY_FIRST_STEP';
 const ASSISTANT_TAIL_CHARS = 80;
 
-function isVoiceEarlyFirstStepEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isVoiceEarlyFirstStepEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env[VOICE_EARLY_FIRST_STEP_ENV_FLAG];
   if (raw === undefined) return true;
   const normalized = raw.trim().toLowerCase();
@@ -264,7 +264,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     }
     if (
       kindAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
-      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
+      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minTargetConfidence
       || readyNoul < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minReadyNoul
     ) {
       return null;

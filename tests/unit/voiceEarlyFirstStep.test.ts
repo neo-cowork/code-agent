@@ -408,7 +408,7 @@ vi.mock('../../src/host/task', () => ({
 await import('../../src/host/tools/toolExecutor');
 const { attachVoiceClient, endActiveVoiceSession } = await import('../../src/host/services/voice/voiceSessionService');
 const { createSpeakerIdentityTracker } = await import('../../src/host/services/voice/speakerIdentity');
-const { detectEarlyFirstStepRetraction } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
+const { detectEarlyFirstStepRetraction, judgeVoiceEarlyFirstStepWithJev } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
 const { dispatchVoiceIntent, noteVoiceSpeechStopped } = await import('../../src/host/services/voice/voiceAgentCoordinator');
 const { assertAllowedBoundedEarlyToolCall } = await import('../../src/host/services/voice/voiceEarlyFirstStepPolicy');
 const { voiceEarlyFirstStepJudgeReady } = await import('../../src/host/services/voice/voiceEarlyFirstStepJev');
@@ -733,6 +733,17 @@ describe('Voice early first-step open (production path)', () => {
             early_first_step_kind: { choice: 'open_app', confidence: 0.4 },
             early_first_step_target: { choice: 'app_1', confidence: 0.9 },
             early_first_step_confident: { noul: 0.5 },
+          });
+        },
+      },
+      {
+        id: 'u-weak-target',
+        text: 'Open Calculator',
+        setup: () => {
+          harness.jevResponder = async () => ({
+            early_first_step_kind: { choice: 'open_app', confidence: 0.98 },
+            early_first_step_target: { choice: 'app_1', confidence: 0.45 },
+            early_first_step_confident: { noul: 0.95 },
           });
         },
       },
@@ -1757,5 +1768,20 @@ describe('Voice early first-step open (production path)', () => {
     if (process.env.VOICE_EARLY_TRACE === '1') {
       process.stdout.write(`TRACE_ORDINARY_ORIGIN=${JSON.stringify({ workIdA, aStop, bStop, telemetryA: spansA[0].attributes, workIdC, cStop, telemetryC: spansC[0].attributes })}\n`);
     }
+  });
+
+  it('opens on a correctly picked target whose confidence sits in the usual jev-1.16 range (0.62), but not below 0.5', async () => {
+    // 1.16 回放实录：「打开计算器，帮我算一下这个月的房租」目标 0.64、意图 0.98、就绪 0.97。
+    const judge = (kind: number, target: number) => judgeVoiceEarlyFirstStepWithJev(
+      { text: 'Open Calculator', stage: 'partial' },
+      async () => ({
+        early_first_step_kind: { choice: 'open_app', confidence: kind },
+        early_first_step_target: { choice: 'app_1', confidence: target },
+        early_first_step_confident: { noul: 0.95 },
+      }) as JevAnswers,
+    );
+    expect((await judge(0.98, 0.62))?.action).toEqual({ kind: 'open_application', targetApp: 'Calculator' });
+    expect(await judge(0.98, 0.45)).toBeNull();
+    expect(await judge(0.62, 0.98)).toBeNull();
   });
 });

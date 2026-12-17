@@ -476,7 +476,7 @@ type DeliverableRepairLogItem = {
 };
 
 export type DeliverableCloseGateResult =
-  | { action: 'pass'; content: string }
+  | { action: 'pass'; content: string; exhaustedContentFindings?: DeliverableMissing[]; otherMissing?: DeliverableMissing[] }
   | {
     action: 'repair';
     kind: 'disk' | 'visual';
@@ -499,7 +499,12 @@ export async function applyDeliverableCloseGates(input: {
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
     readonly renderReview?: ArtifactRenderReviewStamp;
-    setLastDeliverableCheck?(result: DeliverableDiskCheckResult, checkedAtMs: number): void;
+    setLastDeliverableCheck?(
+      result: DeliverableDiskCheckResult,
+      checkedAtMs: number,
+      unrecoveredMissing?: readonly DeliverableMissing[],
+    ): void;
+    clearPendingDeliverableFailure?(): void;
   };
   abortSignal?: AbortSignal;
   deps?: ArtifactRenderReviewDeps;
@@ -549,6 +554,7 @@ export async function applyDeliverableCloseGates(input: {
   });
   input.artifact?.setRenderReview?.(visual.stamp);
   if (visual.action === 'repair') {
+    input.artifact?.clearPendingDeliverableFailure?.();
     return {
       action: 'repair',
       kind: 'visual',
@@ -557,5 +563,14 @@ export async function applyDeliverableCloseGates(input: {
       logMessage: '[ArtifactRenderReview] visual issues, bounded repair round fed back',
     };
   }
-  return { action: 'pass', content: visual.content };
+  const exhausted = disk.exhaustedContentFindings;
+  const otherMissing = exhausted?.length
+    ? disk.missing.filter((item) => !exhausted.includes(item))
+    : undefined;
+  return {
+    action: 'pass',
+    content: visual.content,
+    ...(exhausted?.length ? { exhaustedContentFindings: exhausted } : {}),
+    ...(otherMissing?.length ? { otherMissing } : {}),
+  };
 }
