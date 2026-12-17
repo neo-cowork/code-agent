@@ -7,13 +7,14 @@ import { estimateTokens } from '../../context/tokenEstimator';
 
 type Route = { model: string; provider: string };
 type Observed = Pick<ModelResponse, 'actualModel' | 'actualProvider' | 'fallback' | 'usage' | 'content' | 'toolCalls'>;
+type Usage = NonNullable<ModelResponse['usage']>;
 type RequestMessages = Parameters<typeof estimateModelMessageTokens>[0];
 /** What a request sent, what has streamed back so far, and live update hooks. */
 interface CloudRequest {
   messages: RequestMessages;
   streamed: () => string;
   liveOutputTokens?: () => number;
-  streamUsage?: () => ModelResponse['usage'] | undefined;
+  streamUsage?: () => Partial<Usage> | undefined;
   subscribe?: (listener: () => void) => () => void;
 }
 
@@ -25,11 +26,8 @@ function streamedText(chunk: string | StreamChunk): string {
   return '';
 }
 
-function hasProviderUsage(usage: ModelResponse['usage'] | undefined): usage is NonNullable<ModelResponse['usage']> {
-  return Boolean(
-    usage
-    && (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheCreationTokens),
-  );
+function completeUsage(usage?: Partial<Usage>): usage is Usage {
+  return usage?.inputTokens !== undefined && usage.outputTokens !== undefined;
 }
 
 function resolvedRoute(requested: Route, response: Observed): Route {
@@ -60,13 +58,19 @@ export function trackCloudRequest(messages: RequestMessages, onStream: StreamCal
   let streamed = '';
   let outputTokens = 0;
   let charsSinceExact = 0;
-  let reportedUsage: ModelResponse['usage'] | undefined;
+  let reportedUsage: Partial<Usage> | undefined;
+  // A count received before further output cannot settle that output.
+  let reportedOutput = 0;
+  const outputAdvanced = () => {
+    if (reportedUsage) reportedUsage.outputTokens = undefined;
+    notify();
+  };
   let listener: (() => void) | undefined;
   const notify = () => { listener?.(); };
   return {
     messages,
     streamed: () => streamed,
-    liveOutputTokens: () => outputTokens || estimateTokens(streamed),
+    liveOutputTokens: () => Math.max(reportedOutput, outputTokens || estimateTokens(streamed)),
     streamUsage: () => reportedUsage,
     subscribe: (fn: () => void) => {
       listener = fn;
@@ -75,19 +79,18 @@ export function trackCloudRequest(messages: RequestMessages, onStream: StreamCal
     // A non-streaming request stays non-streaming.
     onStream: onStream && ((chunk: string | StreamChunk) => {
       if (typeof chunk !== 'string' && chunk.type === 'usage') {
-        if (chunk.inputTokens || chunk.outputTokens || chunk.cacheReadTokens || chunk.cacheCreationTokens) {
-          reportedUsage = {
-            inputTokens: chunk.inputTokens ?? reportedUsage?.inputTokens ?? 0,
-            outputTokens: chunk.outputTokens ?? reportedUsage?.outputTokens ?? 0,
-            cacheReadTokens: chunk.cacheReadTokens ?? reportedUsage?.cacheReadTokens,
-            cacheCreationTokens: chunk.cacheCreationTokens ?? reportedUsage?.cacheCreationTokens,
-          };
-          notify();
-        }
+        reportedUsage = {
+          inputTokens: chunk.inputTokens ?? reportedUsage?.inputTokens,
+          outputTokens: chunk.outputTokens ?? reportedUsage?.outputTokens,
+          cacheReadTokens: chunk.cacheReadTokens ?? reportedUsage?.cacheReadTokens,
+          cacheCreationTokens: chunk.cacheCreationTokens ?? reportedUsage?.cacheCreationTokens,
+        };
+        reportedOutput = Math.max(reportedOutput, chunk.outputTokens ?? 0);
+        notify();
       } else if (typeof chunk !== 'string' && chunk.type === 'token_estimate') {
         if (typeof chunk.outputTokens === 'number' && Number.isFinite(chunk.outputTokens) && chunk.outputTokens > outputTokens) {
           outputTokens = Math.ceil(chunk.outputTokens);
-          notify();
+          outputAdvanced();
         }
       } else {
         const delta = streamedText(chunk);
@@ -100,7 +103,7 @@ export function trackCloudRequest(messages: RequestMessages, onStream: StreamCal
           } else {
             outputTokens += estimateTokens(delta);
           }
-          notify();
+          outputAdvanced();
         }
       }
       return onStream(chunk);
@@ -114,8 +117,8 @@ function finalTokenUsage(
   request: CloudRequest,
   inputTokens: number,
 ): TokenUsage {
-  const usage = hasProviderUsage(response.usage) ? response.usage : request.streamUsage?.();
-  if (hasProviderUsage(usage)) {
+  const usage = completeUsage(response.usage) ? response.usage : request.streamUsage?.();
+  if (completeUsage(usage)) {
     return providerTokenUsage(requested, response, usage);
   }
   const { provider, model } = resolvedRoute(requested, response);
@@ -146,10 +149,11 @@ export async function observeCloudRequest<T extends Observed>(
     const streamed = request.streamed();
     const outputTokens = request.liveOutputTokens ? request.liveOutputTokens() : estimateTokens(streamed);
     const streamUsage = request.streamUsage?.();
-    if (hasProviderUsage(streamUsage)) {
+    if (streamUsage) {
       return providerTokenUsage(requested, {}, {
         ...streamUsage,
-        outputTokens: Math.max(streamUsage.outputTokens, outputTokens),
+        inputTokens: streamUsage.inputTokens ?? inputTokens,
+        outputTokens: Math.max(streamUsage.outputTokens ?? 0, outputTokens),
       });
     }
     return {

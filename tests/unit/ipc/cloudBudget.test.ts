@@ -187,6 +187,53 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
     }
   });
 
+  it.each(['completion', 'abort'])('denies both grants after input-only usage on %s', async mode => {
+    const { db, begin, release, deny, rows } = crossing();
+    try {
+      const { stream, pending, controller, result } = begin();
+      await stream.onStream!({ type: 'text', content: ' token' });
+      await stream.onStream!({ type: 'token_estimate', outputTokens: 60000 });
+      await stream.onStream!({ type: 'usage', inputTokens: 400 });
+      expect(rows()).toEqual([{ cost_usd: expect.closeTo(0.601, 6), fault: null, in_flight: 1 }]);
+      release();
+      if (mode === 'abort') {
+        controller.abort();
+        pending.reject(new Error('stopped'));
+        await expect(result).rejects.toThrow('stopped');
+      } else {
+        pending.resolve({ content: 'done' });
+        await result;
+      }
+      deny('incomplete');
+      expect(rows()).toEqual([{ cost_usd: null, fault: 'incomplete', in_flight: 0 }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('distinguishes explicit zero from an absent count and invalidates a report overtaken by output', async () => {
+    const { db, begin, release, rows, deny } = crossing();
+    try {
+      const zero = begin();
+      await zero.stream.onStream!({ type: 'usage', inputTokens: 0 });
+      await zero.stream.onStream!({ type: 'usage', outputTokens: 0 });
+      zero.pending.resolve({});
+      await zero.result;
+      expect(rows()).toEqual([{ cost_usd: 0, fault: null, in_flight: 0 }]);
+
+      const partial = begin();
+      await partial.stream.onStream!({ type: 'usage', inputTokens: 100, outputTokens: 0 });
+      await partial.stream.onStream!('more');
+      await partial.stream.onStream!({ type: 'usage', inputTokens: 110 });
+      partial.pending.resolve({});
+      await partial.result;
+      release();
+      deny('incomplete');
+    } finally {
+      db.close();
+    }
+  });
+
   it('isolates post-reset final faults and late corrections per request', async () => {
     const { db, begin, release, reset, deny, rows, ledger, queued } = crossing();
     try {
@@ -445,7 +492,7 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
     expect(request.messages).toBe(messages);
     expect(request.streamed()).toBe('a b cRead{"x":1}');
     expect(request.liveOutputTokens()).toBeGreaterThanOrEqual(9);
-    expect(request.streamUsage()).toEqual({ inputTokens: 1, outputTokens: 0, cacheReadTokens: undefined, cacheCreationTokens: undefined });
+    expect(request.streamUsage()).toStrictEqual({ inputTokens: 1, outputTokens: undefined, cacheReadTokens: undefined, cacheCreationTokens: undefined });
     expect(trackCloudRequest(messages, undefined).onStream).toBeUndefined();
   });
 });
