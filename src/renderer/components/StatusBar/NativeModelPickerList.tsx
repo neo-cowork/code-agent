@@ -154,7 +154,7 @@ export function NativeModelPickerList({
         <div
           role="status"
           data-testid="model-retired-banner"
-          className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
+          className="mx-2 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
         >
           <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
             {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}
