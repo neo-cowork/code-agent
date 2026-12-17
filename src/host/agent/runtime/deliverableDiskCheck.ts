@@ -1014,8 +1014,12 @@ const cronResultBlocks = new RegExp([
   CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
 ].map(pattern => pattern.source).join('|'), 'gi');
 
+export function withCronResultBlocks(note: string, original: string): string {
+  return [note, ...(original.match(cronResultBlocks) ?? [])].join('\n');
+}
+
 export type DeliverableDiskCheckGateResult =
-  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult }
+  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
 
 /**
@@ -1100,6 +1104,6 @@ export async function runDeliverableDiskCheckGate(input: {
   const note = locale === 'en'
     ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
     : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
-  const blocks = input.finalText.match(cronResultBlocks) ?? [];
-  return { action: 'pass', content: [note, ...blocks].join('\n'), missing: check.missing, check };
+  const exhaustedContentFindings = remaining.filter((item) => item.kind === 'placeholder' || item.kind === 'markdown_residue');
+  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
 }

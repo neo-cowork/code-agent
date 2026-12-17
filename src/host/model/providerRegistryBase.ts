@@ -450,10 +450,11 @@ export const BASE_PROVIDER_REGISTRY: Record<string, ProviderConfig> = {
         // 非 thinking、实测短分类 ~1.6s，满足 3s timeout；不得换 glm-4.7-flash（thinking 档，27-40s）。
         id: 'glm-5.3-flash',
         name: 'GLM-5.3 Flash (快速判断)',
-        capabilities: ['general', 'code', 'fast'],
+        capabilities: ['general', 'code', 'fast', 'vision'],
         maxTokens: 8192,
         supportsTool: true,
-        supportsVision: false,
+        supportsVision: true,
+        visionCapabilities: { supportsBase64: true, supportsUrl: true, supportedFormats: ['png', 'jpeg', 'gif', 'webp'] },
         supportsStreaming: true,
         thinking: { kind: 'none' },
         costType: 'yearly',
