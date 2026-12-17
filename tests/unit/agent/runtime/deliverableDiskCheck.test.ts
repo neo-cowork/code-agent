@@ -346,11 +346,13 @@ describe('repair prompt and undelivered note (via runDeliverableDiskCheckGate)',
     expect(result.prompt).toContain(path.join(workRoot, 'output/周报.html'));
   });
 
-  it('undelivered note is appended to the final reply when the repair budget is exhausted', async () => {
+  it('undelivered note replaces the false delivery claim when the repair budget is exhausted', async () => {
     mkdirSync(workRoot, { recursive: true });
     const result = await gate('已生成 output/周报.html。', 1);
     if (result.action !== 'pass') throw new Error('expected pass action');
-    expect(result.content).toContain('已生成 output/周报.html。');
+    expect(result.content).toMatch(/^交付尚未完成/);
+    expect(result.content).not.toContain('已生成 output/周报.html。');
+    expect(result.content).toContain('output/周报.html（文件不存在）');
     expect(result.content).toContain('本轮实际未交付');
     expect(result.content).toContain('output/周报.html');
   });

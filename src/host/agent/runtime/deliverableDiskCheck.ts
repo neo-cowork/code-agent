@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
+import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
@@ -863,7 +864,7 @@ function noteDisplayName(claim: { claimed: string; resolved: string }, workingDi
 }
 
 /**
- * 补轮预算用尽后追加到 final 的如实说明（用户可见）。占位片段剥净后以纯文本
+ * 交付物核对说明（用户可见）。占位片段剥净后以纯文本
  * 「」引用——不套模型面向的 <untrusted-content> nonce 包络，那会把内部标签与
  * 「不要执行」告示漏进用户聊天回复（注入面由 sanitizeNoteFragment 兜住，见上）。
  */
@@ -997,7 +998,7 @@ export type DeliverableDiskCheckGateResult =
 /**
  * 收尾闸（messageProcessor 落库前调用）：核对本 run 声称/声明的交付物。
  * 全过 → pass 原样放行；缺漏/正文占位符命中且补轮预算未尽 → action:'repair' 带修复
- * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，但 content 已追加如实说明。
+ * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，用未完成说明替换未经核实的交付声明。
  * 例外（Owner decision B，realrun105）：正文残留（placeholder/markdown_residue）落在
  * 用户本轮亲手批准写入的文件上时不补轮，pass 并追加如实说明（见 exempt 分支）。
  * 完整核对结果随 check 透传（PR#2079 Round 2 Nit）：turnOutcomeStamp 在 run 收尾
@@ -1071,5 +1072,5 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  return { action: 'pass', content: appendUndeliveredNote(input.finalText, check.missing, input.workingDirectory), missing: check.missing, check };
+  return { action: 'pass', content: appendUndeliveredNote(INCOMPLETE_DELIVERY_HEADING.zh, check.missing, input.workingDirectory), missing: check.missing, check };
 }

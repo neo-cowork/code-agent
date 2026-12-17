@@ -1,6 +1,11 @@
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../constants/circuitBreaker';
 import { formatConnectorPresetBlockSentence } from './connectorPresetBlock';
 
+export const INCOMPLETE_DELIVERY_HEADING = {
+  zh: '交付尚未完成。',
+  en: 'Delivery is incomplete.',
+} as const;
+
 /**
  * Who stopped an unsent mail (verdict mail_send_blocked). `chat` / `unattended` follow the gate's marker for the
  * Connectors page's own Block row (a chat, or a scheduled run that runs again); `rule` is any other user rule.

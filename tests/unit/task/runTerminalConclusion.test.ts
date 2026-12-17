@@ -801,6 +801,10 @@ describe('run terminal conclusion through the production event entry', () => {
 
       await ca.addAndPersistMessage(assistantMessage(exhaustedGate.content));
       messages = [promptMsg, callMsg, resultMsg, ...stored];
+      const reply = stored.at(-1)?.content;
+      expect(reply).toContain('office-sales.pptx（正文仍有未替换的占位符：第 1 页：「[TODO]」）');
+      expect(reply).not.toContain('I saved the finished PowerPoint sales summary');
+      expect(reply).toMatch(/^交付尚未完成/);
 
       expect(resolveRunTerminalConclusion(messages)).toEqual({
         status: 'error',
@@ -885,6 +889,7 @@ describe('run terminal conclusion through the production event entry', () => {
       expect(fixedGate.action).toBe('pass');
       if (fixedGate.action !== 'pass') return;
       await ca.addAndPersistMessage(assistantMessage(fixedGate.content));
+      expect(stored.at(-1)?.content).toBe('Saved [office-sales.pptx](office-sales.pptx).');
       messages = [...runtime.messages.slice(0, 3), ...stored];
       await persistTerminal();
       expect(terminalUpdateStatus()).toBe('completed');
@@ -919,6 +924,7 @@ describe('run terminal conclusion through the production event entry', () => {
       if (exemptGate.action !== 'pass') return;
       expect(exemptGate.content).toContain('⚠️ 交付物核对说明');
       await exemptEnv.ca.addAndPersistMessage(assistantMessage(exemptGate.content));
+      expect(exemptEnv.stored.at(-1)?.content).toContain('已生成 `本周周报.md`，请查收。');
       messages = [...exemptEnv.runtime.messages.slice(0, 3), ...exemptEnv.stored];
       await persistTerminal();
       expect(terminalUpdateStatus()).toBe('completed');
