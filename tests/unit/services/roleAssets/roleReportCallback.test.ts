@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { Bot, type Transformer } from 'grammy';
+import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { reportHarness } from './reportHarness';
 import { beginReportRouting, installReportDelivery, settleReport } from '../../../../src/host/services/roleAssets/roleReportRouting';
 import { getHostUiLocale } from '../../../../src/host/config/hostUiLocale';
@@ -20,9 +21,7 @@ beforeEach(async () => {
   sent.length = answers.length = 0;
   vi.mocked(getHostUiLocale).mockReturnValue('en');
   db = new Database(':memory:');
-  db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, origin TEXT, is_deleted INTEGER DEFAULT 0);
-    CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, content TEXT, role TEXT DEFAULT 'assistant',
-      is_meta INTEGER DEFAULT 0, visibility TEXT DEFAULT 'active');`);
+  applyTestSessionSchema(db);
   h = await reportHarness(db);
   bot = new Bot(h.config.botToken);
   bot.botInfo = me as typeof bot.botInfo;
@@ -47,9 +46,10 @@ afterEach(() => {
 
 async function deliver(id = 'first', text = 'Original') {
   const raw = text + '\n<decision>report</decision>';
-  db.prepare('INSERT INTO sessions(id,origin) VALUES(?,?)').run(id,
+  db.prepare(`INSERT INTO sessions(id,origin,title,model_provider,model_name,created_at,updated_at)
+    VALUES(?,?,'Wake','test','test',1,1)`).run(id,
     JSON.stringify({ kind: 'cron', name: 'role-cadence', metadata: { roleId: 'editor' } }));
-  db.prepare('INSERT INTO messages(id,session_id,content) VALUES(?,?,?)').run(id + '-message', id, raw);
+  db.prepare("INSERT INTO messages(id,session_id,content,role,timestamp) VALUES(?,?,?,'assistant',1)").run(id + '-message', id, raw);
   const finish = beginReportRouting(id, 'editor');
   settleReport('editor', id, 'report', raw, id + '-message');
   finish();
@@ -78,7 +78,7 @@ it('reopens every original part after a follow-up and a newer same-role report',
   expect(sent[2].reply_markup?.inline_keyboard).toEqual([[{
     text: 'View original report', callback_data: expect.stringMatching(/^rr:[0-9a-f-]{36}$/),
   }]]);
-  db.prepare("INSERT INTO messages(id,session_id,content) VALUES('later','first','Follow-up')").run();
+  db.prepare("INSERT INTO messages(id,session_id,content,role,timestamp) VALUES('later','first','Follow-up','assistant',2)").run();
   await deliver('second', 'Newer');
   await tap();
   expect(answers).toHaveLength(1);
@@ -126,5 +126,17 @@ it('rechecks both gates and the wake role, with localized copy', async () => {
   db.exec("UPDATE sessions SET origin=replace(origin,'editor','other')");
   await tap();
   expect(answers).toMatchObject(Array(3).fill({ text: '这份报告已不可用。', show_alert: true }));
+  expect(sent).toHaveLength(1);
+});
+
+it('stops before sending if consent is withdrawn while acknowledging the callback', async () => {
+  const tap = await deliver();
+  bot.api.config.use(async (prev, method, payload, signal) => {
+    if (method === 'answerCallbackQuery') h.service.set('editor', null);
+    return prev(method, payload, signal);
+  });
+  await tap();
+  expect(answers).toHaveLength(1);
+  expect(answers[0].text).toBeUndefined();
   expect(sent).toHaveLength(1);
 });
