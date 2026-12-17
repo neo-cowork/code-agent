@@ -805,8 +805,9 @@ export class TerminalOutput {
       // stream_usage — 实时 token 用量
       case 'stream_usage': {
         const su = event.data;
-        if (su?.inputTokens || su?.outputTokens) {
-          this.addTokenUsage(su?.inputTokens || 0, su?.outputTokens || 0);
+        const input = (su?.inputTokens || 0) + (su?.cacheCreationTokens ?? 0);
+        if (input || su?.outputTokens) {
+          this.addTokenUsage(input, su?.outputTokens || 0);
         }
         break;
       }

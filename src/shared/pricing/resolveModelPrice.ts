@@ -13,7 +13,7 @@
 // 快照刷新：scripts/generate-litellm-snapshot.mjs。
 // ============================================================================
 
-import { getCuratedModelPricing } from '../constants/pricing';
+import { computeUsageCostUsd, getCuratedModelPricing } from '../constants/pricing';
 import litellmSnapshot from './litellmSnapshot.json';
 
 export type PriceSource = 'litellm' | 'openrouter' | 'catalog' | 'user' | 'unknown';
@@ -25,6 +25,9 @@ export interface ModelPrice {
   inputPerMTok?: number;
   /** 每 1M output tokens 的 USD；unknown 时缺省 */
   outputPerMTok?: number;
+  /** 缓存读/写单价；缺省按输入价的默认比例 */
+  cacheReadPerMTok?: number;
+  cacheWritePerMTok?: number;
   /** 价目数据时间（litellm 快照抓取日 / catalog 为发版内置） */
   updatedAt?: string;
 }
@@ -59,7 +62,8 @@ export function resolveModelPrice(
   // catalog 纠错表：策展价（含免费档 0 与 Token Plan 包月 0——是「已知为 0」，不是未知）。
   const curated = getCuratedModelPricing(provider, modelId);
   if (curated) {
-    return { modelId, source: 'catalog', inputPerMTok: curated.input, outputPerMTok: curated.output };
+    return { modelId, source: 'catalog', inputPerMTok: curated.input, outputPerMTok: curated.output,
+      cacheReadPerMTok: curated.cacheRead, cacheWritePerMTok: curated.cacheWrite };
   }
 
   // 本地推理不产生 API 账单
@@ -105,9 +109,11 @@ export function formatCoefLabel(coef: number | null): string | null {
 /** 本轮 USD 估算（仅文本 token，P0 范围）；无价 → null，禁止用兜底价装精确 */
 export function estimateTurnCostUsd(
   price: ModelPrice,
-  usage: { inputTokens: number; outputTokens: number },
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number },
 ): number | null {
   if (price.inputPerMTok === undefined || price.outputPerMTok === undefined) return null;
-  return (usage.inputTokens / 1e6) * price.inputPerMTok
-    + (usage.outputTokens / 1e6) * price.outputPerMTok;
+  return computeUsageCostUsd({
+    input: price.inputPerMTok, output: price.outputPerMTok,
+    cacheRead: price.cacheReadPerMTok, cacheWrite: price.cacheWritePerMTok,
+  }, usage);
 }

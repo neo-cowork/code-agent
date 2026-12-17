@@ -540,7 +540,7 @@ export function reduceAgentEvent(state: ChatState, event: AgentEvent, now: numbe
       if (!data) return state;
       return {
         ...state,
-        inputTokens: state.inputTokens + (data.inputTokens || 0),
+        inputTokens: state.inputTokens + (data.inputTokens || 0) + (data.cacheCreationTokens ?? 0),
         outputTokens: state.outputTokens + (data.outputTokens || 0),
       };
     }

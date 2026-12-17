@@ -21,14 +21,15 @@ export function isServiceTierEligibleProvider(provider: string): boolean {
 }
 
 /**
- * 档位 → 计费倍率（只作用于 computeUsageCostUsd 的 input/output 合计；cacheRead/
- * cacheWrite 不折价——缓存项随档折价同样无实测证据，宁可高估不让预算线晚触发）。
+ * 档位 → 计费倍率（作用于 computeUsageCostUsd 的输入、输出、缓存读、缓存写四项）。
  * 表外档位（standard/缺席及未知值）一律 1x：只有实测过的折价档才进表，绝不按档位名猜价。
  *
  * flex = 0.5：N-MODELCAT-SERVICE-TIER-REALCALL（PR #2406，真调用 gpt-6.1-sol
  * /v1/responses）——flex 请求返回 service_tier='flex'、usage 9 in / 6 out，
  * 按 input $1/M、output $5/M 计费，恰为标准价（$2/M、$10/M）的 0.5x。
- * 实测只覆盖 input/output 单价；cache 项的 flex 价未实测，故倍率不外推到缓存项。
+ * 缓存写：2026-12-17 真调用写入 20679 token，OpenAI 账单 "flex | gpt-6.1-sol, cache
+ * writes" 记 $0.03（半价 $0.0258，原价 $0.0517）。缓存读：官方价目 flex 同 Batch 价，
+ * 也是半价，未用账单核对。
  */
 export const SERVICE_TIER_COST_MULTIPLIER: Readonly<Record<string, number>> = {
   flex: 0.5,

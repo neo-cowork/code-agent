@@ -424,7 +424,7 @@ describe('runMaxModeStep', () => {
         return { ...textResponse('WINNER: 0', { inputTokens: 5, outputTokens: 1 }), actualProvider: 'zhipu', actualModel: 'glm-free' };
       }
       n++;
-      return { ...textResponse(`c${n}`, { inputTokens: 10, outputTokens: n }), actualProvider: n === 2 ? 'zhipu' : undefined, actualModel: n === 2 ? 'glm-free' : undefined };
+      return { ...textResponse(`c${n}`, { inputTokens: 10, outputTokens: n, cacheReadTokens: 3, cacheCreationTokens: 4 }), actualProvider: n === 2 ? 'zhipu' : undefined, actualModel: n === 2 ? 'glm-free' : undefined };
     });
     const { stats } = await runMaxModeStep(
       { silentEngine, streamingEngine: vi.fn() },
@@ -432,7 +432,7 @@ describe('runMaxModeStep', () => {
     );
     // 赢家 = c1；entries = 落选 c2 + judge
     expect(stats.overheadEntries).toEqual([
-      { inputTokens: 10, outputTokens: 2, actualProvider: 'zhipu', actualModel: 'glm-free' },
+      { inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 4, actualProvider: 'zhipu', actualModel: 'glm-free' },
       { inputTokens: 5, outputTokens: 1, actualProvider: 'zhipu', actualModel: 'glm-free' },
     ]);
     // 汇总字段仍在（诊断用）

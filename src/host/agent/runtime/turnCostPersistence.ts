@@ -20,6 +20,8 @@ interface PendingTurnCost {
   modelId?: string;
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
 }
 
 const previousPromptBySession = new Map<string, CachePromptSample>();
@@ -102,6 +104,8 @@ export function createTurnCostEventHandler(options: {
         usd: estimateTurnCostUsd(price, {
           inputTokens: turn.inputTokens,
           outputTokens: turn.outputTokens,
+          cacheReadTokens: turn.cacheReadTokens,
+          cacheCreationTokens: turn.cacheCreationTokens,
         }),
         source: price.source,
         cacheBreakReason,
@@ -141,6 +145,8 @@ export function createTurnCostEventHandler(options: {
         ) {
           const turn = getTurn(turnId);
           // Provider 的 usage 事件是本次调用的最终累计值；保留末值，避免重复块双计。
+          turn.cacheReadTokens = event.data.cacheReadTokens;
+          turn.cacheCreationTokens = event.data.cacheCreationTokens;
           turn.inputTokens = event.data.inputTokens;
           turn.outputTokens = event.data.outputTokens;
         }

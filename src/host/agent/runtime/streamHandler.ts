@@ -57,7 +57,7 @@ export class StreamHandler {
     });
 
     // Accumulate token usage for task stats
-    const inputTokens = response.usage?.inputTokens || 0;
+    const inputTokens = (response.usage?.inputTokens || 0) + (response.usage?.cacheCreationTokens ?? 0);
     const outputTokens = response.usage?.outputTokens || 0;
     this.ctx.stats.addTokenUsage(inputTokens, outputTokens);
   }
