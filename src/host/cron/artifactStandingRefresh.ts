@@ -12,6 +12,7 @@ import type { CronJobDefinition } from '../../shared/contract/cron';
 import {
   findStandingRefreshJob,
   getArtifactRefreshMetadata,
+  STANDING_REFRESH_FAILURE,
   type ArtifactRefreshMetadata,
   type StandingRefreshJobView,
 } from '../../shared/artifactStandingRefresh';
@@ -86,14 +87,14 @@ export function beginArtifactRefresh(definition: CronJobDefinition): ArtifactRef
  * 魔数 PK 开头）。返回 undefined 表示通过，否则返回英文失败原因。
  */
 function verifyRefreshedArtifact(filePath: string): string | undefined {
-  if (!fs.existsSync(filePath)) return 'refreshed file is missing';
-  if (fs.statSync(filePath).size === 0) return 'refreshed file is empty';
+  if (!fs.existsSync(filePath)) return STANDING_REFRESH_FAILURE.fileMissing;
+  if (fs.statSync(filePath).size === 0) return STANDING_REFRESH_FAILURE.fileEmpty;
   const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
   if (ext === '.json') {
     try {
       JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     } catch (error) {
-      return `refreshed json does not parse: ${errorText(error)}`;
+      return `${STANDING_REFRESH_FAILURE.jsonBrokenPrefix}${errorText(error)}`;
     }
   }
   if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx') {
@@ -102,7 +103,7 @@ function verifyRefreshedArtifact(filePath: string): string | undefined {
       const magic = Buffer.alloc(2);
       const bytesRead = fs.readSync(fd, magic, 0, 2, 0);
       if (bytesRead < 2 || magic[0] !== 0x50 || magic[1] !== 0x4b) {
-        return 'refreshed office file does not start with the zip magic bytes';
+        return STANDING_REFRESH_FAILURE.officeBroken;
       }
     } finally {
       fs.closeSync(fd);
@@ -120,6 +121,9 @@ async function markRefresh(
 ): Promise<void> {
   const base = getArtifactRefreshMetadata(metadataBase);
   if (!base) return;
+  // 「文件可能只改了一半」要留到刷新成功为止：后面再失败，保住的也是那份没确认过的内容。
+  const unfinished = STANDING_REFRESH_FAILURE.noResultFileChanged;
+  if (failure && failure.reason !== unfinished && base.lastRefreshFailed?.reason === unfinished) return;
   const next: ArtifactRefreshMetadata = {
     path: base.path,
     instruction: base.instruction,
@@ -139,13 +143,15 @@ async function markRefresh(
  * 结果会不投递、失败告警会触发；也不写 lastRefreshFailed，那会谎报"产物保持上一版"）；
  * 内容没变不留版；之前有失败标注则清掉（只在确有标注时写回，避免每趟成功都重启 cron 实例）。
  * 失败（运行失败或校验不过）：restoreSnapshot 回滚到跑前字节，再标注 lastRefreshFailed。
+ * 空跑（没有回复也没有一步改动成功）且校验通过：标注失败但不回滚。文件若变了，分不清是命令改了
+ * 一半还是用户自己改的，回滚可能盖掉用户的内容，所以照常留版、保留现状，由标注提醒用户检查。
  * 标注写回的底稿是结算时重读的任务当前 metadata——一趟 agent 跑数分钟，用户可能中途
  * 在产物弹窗保存过新指令/节奏（updateJob 对 metadata 是顶层整体替换），拿跑前快照写回
  * 会静默回退这些在途修改；重读失败（任务已删/读取异常）才回退跑前快照。
  */
 export async function finishArtifactRefresh(
   state: ArtifactRefreshRunState,
-  outcome: { runFailed: boolean; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
+  outcome: { runFailed: boolean; leftNoResult?: boolean; error?: unknown; updateJob?: JobUpdater; loadJob?: JobLoader },
 ): Promise<void> {
   let metadataBase = state.metadata;
   if (outcome.loadJob) {
@@ -156,15 +162,22 @@ export async function finishArtifactRefresh(
     }
   }
   const failure = outcome.runFailed
-    ? `agent run failed: ${errorText(outcome.error)}`
+    ? `${STANDING_REFRESH_FAILURE.runFailedPrefix}${errorText(outcome.error)}`
     : verifyRefreshedArtifact(state.path);
   if (!failure) {
+    let changed = false;
     try {
-      if (sha256OfFile(state.path) !== state.preRunSha256) {
+      changed = sha256OfFile(state.path) !== state.preRunSha256;
+      if (changed) {
         publishVersion(state.path, `standing refresh ${new Date().toISOString()}`);
       }
     } catch (error) {
       console.error('[ArtifactStandingRefresh] refresh succeeded but storing the published version failed:', error);
+    }
+    if (outcome.leftNoResult) {
+      const reason = changed ? STANDING_REFRESH_FAILURE.noResultFileChanged : STANDING_REFRESH_FAILURE.noResult;
+      await markRefresh(state, { at: Date.now(), reason }, outcome.updateJob, metadataBase);
+      return;
     }
     const base = getArtifactRefreshMetadata(metadataBase);
     if (base?.lastRefreshFailed) await markRefresh(state, undefined, outcome.updateJob, metadataBase);
@@ -176,7 +189,7 @@ export async function finishArtifactRefresh(
   }
   await markRefresh(state, {
     at: Date.now(),
-    reason: restored ? failure : `${failure}; pre-run snapshot restore also failed`,
+    reason: restored ? failure : `${failure}${STANDING_REFRESH_FAILURE.restoreFailedSuffix}`,
   }, outcome.updateJob, metadataBase);
 }
 
