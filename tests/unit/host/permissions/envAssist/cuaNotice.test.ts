@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { envAssistZh } from '../../../../../src/renderer/i18n/envAssist';
+import { createShellPermissionGuide, type PermissionGuide } from '../../../../../src/host/permissions/envAssist/grants/permissionGuide';
 import { createCuaHelperGrantBridge } from '../../../../../src/host/permissions/envAssist/grants/cuaHelperGrantBridge';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentEvent, Message, ToolResult } from '../../../../../src/shared/contract';
@@ -121,7 +122,7 @@ describe('② act on a cua notice uses the helper bridge only', () => {
   const grantBridge = new Proxy({}, { get: () => async () => { shell.prompting++; } }) as unknown as PromptingBridge;
 
   let runSeq = 0;
-  async function setup(screenAfterGrant: boolean, pane: 'screenCapture' | 'accessibility' = 'screenCapture', now?: () => number) {
+  async function setup(screenAfterGrant: boolean, pane: 'screenCapture' | 'accessibility' = 'screenCapture', now?: () => number, guide?: PermissionGuide) {
     shell.passive = 0; shell.prompting = 0;
     vi.spyOn(ipcHost, 'handle').mockImplementation((_c, fn) => { handler = fn; });
     const screen = pane === 'screenCapture';
@@ -138,7 +139,7 @@ describe('② act on a cua notice uses the helper bridge only', () => {
     registerEnvAssistHandlers({
       available: () => true, open, now,
       findNotice: async (id) => mocks.messages.find((message) => message.id === `env-assist:${id}`)?.metadata?.envAssist,
-      passiveBridge, grantBridge, cuaHelperGrantBridge: { requestHelperGrant: helperGrant },
+      passiveBridge, grantBridge, cuaHelperGrantBridge: { requestHelperGrant: helperGrant }, guide,
     });
     const act = () => handler!({} as never, { action: 'act', payload: { noticeId: notice.id, actionKind: 'request_grant', payload: { pane } } });
     return { act, helperGrant, open, notice, republish };
@@ -161,6 +162,29 @@ describe('② act on a cua notice uses the helper bridge only', () => {
     expect(helperGrant).toHaveBeenCalledTimes(1);
     expect(open).toHaveBeenCalledExactlyOnceWith('screenCapture');
     expect(shell).toEqual({ passive: 0, prompting: 0 });
+  });
+
+  it('drag panel: offers the helper icon (not Neo), replaces plain Settings, and closes once the helper reads granted', async () => {
+    const post = vi.fn(async () => ({ opened: true }));
+    const guide = createShellPermissionGuide({ post } as never, async () => '/A/Helper.app');
+    const { act, open, notice } = await setup(false, 'screenCapture', undefined, guide);
+    expect(await act()).toMatchObject({ data: { status: 'opened', outcome: { status: 'denied' } } });
+    expect(post.mock.calls).toEqual([['/v1/guide/show', { pane: 'screenCapture', appPath: '/A/Helper.app' }]]);
+    expect(open).not.toHaveBeenCalled();
+
+    mocks.structured = { accessibility: true, screen_recording: true };
+    await handler!({} as never, { action: 'recheck', payload: { noticeId: notice.id } });
+    expect(post).toHaveBeenLastCalledWith('/v1/guide/hide', { pane: 'screenCapture' });
+  });
+  it.each([
+    ['the helper bundle is missing', async (): Promise<string | null> => null, async (): Promise<unknown> => ({ opened: true }), 0],
+    ['the shell fails', async (): Promise<string | null> => '/A/Helper.app', async (): Promise<unknown> => { throw new Error('bridge_unreachable'); }, 1],
+  ] as const)('drag panel: plain Settings opens when %s', async (_why, appDir, reply, posts) => {
+    const post = vi.fn(reply);
+    const { act, open } = await setup(false, 'screenCapture', undefined, createShellPermissionGuide({ post } as never, appDir));
+    expect(await act()).toMatchObject({ data: { status: 'opened' } });
+    expect(post).toHaveBeenCalledTimes(posts);
+    expect(open).toHaveBeenCalledExactlyOnceWith('screenCapture');
   });
 
   it.each([

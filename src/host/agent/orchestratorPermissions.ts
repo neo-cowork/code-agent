@@ -43,7 +43,7 @@ import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
-import { buildApprovalNotification } from '../services/infra/approvalNotification';
+import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
 // 通知链测试（parkedApprovalBannerClickRoute）装载顺序错乱。
@@ -950,7 +950,7 @@ export class OrchestratorPermissionIsland {
         const ownChat = this.isDetachedRun()
           && !modes.isUnattendedSession(fullRequest.sessionId)
           && !modes.isLiveVoiceSession(fullRequest.sessionId);
-        const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : 'parked';
+        const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : resolveParkedNoticeContext(fullRequest.sessionId);
         try {
           // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
           // 同键去重，用户只看到这一条更具体的横幅。
@@ -960,7 +960,7 @@ export class OrchestratorPermissionIsland {
             sessionId: fullRequest.sessionId,
             ...(fullRequest.handback
               ? { title: NL_RULE_K2_TEXT.notify.title, body: NL_RULE_K2_TEXT.notify.body(fullRequest.tool) }
-              : buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId)),
+              : { ...buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId), ...(noticeContext === 'role_wake' ? { context: noticeContext } : {}) }),
             tool: fullRequest.tool,
             dedupeKey: fullRequest.id,
           });

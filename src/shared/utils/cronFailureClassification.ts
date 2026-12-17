@@ -122,6 +122,10 @@ export function matchProjectTrustFailure(text: string): ProjectTrustFailureMatch
 }
 
 const CRON_TIME_LIMIT_TEXT = /Cron job run exceeded its (\d+(?:\.\d+)?)s time limit\./;
+export function cronTimeLimitSeconds(error?: string): string | undefined {
+  return error?.match(CRON_TIME_LIMIT_TEXT)?.[1];
+}
+
 const QUOTA_TEXT = /\b1308\b|\b1310\b|usage limit/i;
 // 国内 provider 的 401 文案是中文（GLM 实测「令牌已过期或验证不正确」），classifyAgentError
 // 的英文关键词认不出就会漏成 other，这里补认这些**成句的鉴权措辞**。裸 401 不扫：错误原文是
@@ -193,7 +197,7 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   // （fetch failed / 401 等）追加在句子后面，先认固定句才不会被底因冲掉。
   if (isCronCloudUnavailableError(text)) return { kind: 'cloud_unavailable' };
   if (isCronRuntimeNotReadyError(text)) return { kind: 'runtime_starting' };
-  if (CRON_TIME_LIMIT_TEXT.test(text)) return { kind: 'timeout' };
+  if (cronTimeLimitSeconds(text)) return { kind: 'timeout' };
   // 额度报文经常带着 HTTP 429。先认额度，避免被 classifyAgentError 收成 rate_limited。
   if (QUOTA_TEXT.test(text)) return quotaResult(text);
   const statusLine = source.match(MODEL_HTTP_STATUS_LINE);

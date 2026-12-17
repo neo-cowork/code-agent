@@ -427,7 +427,8 @@ describe('diagnoseBashFailure TCC privacy hint', () => {
     const lines = run('screencapture -x /tmp/a.png', SCREENCAPTURE_DENIED);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo');
-    expect(lines[0]).toContain('重启 Neo');
+    // 授权后新起的 screencapture 进程立即可用（macOS 27 实测），不再让用户重启。
+    expect(lines[0]).not.toContain('重启');
   });
 
   it('-1743 names Automation and is not classed as Screen Recording', () => {

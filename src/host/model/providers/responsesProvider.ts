@@ -21,6 +21,27 @@ function resolveResponsesEndpoint(baseUrl: string, atApiRoot: boolean): string {
   return `${atApiRoot ? trimmed.replace(/\/v\d+$/, '') : trimmed}/responses`;
 }
 
+/**
+ * 没有图的消息照旧压成纯文本字符串（请求体逐字节不变）；带图才换成 Responses 的 content parts。
+ * 图片格式两家官方一致：{type:'input_image', image_url:'data:…;base64,…'}
+ *   https://developers.openai.com/api/docs/guides/images-vision
+ *   https://api-docs.deepseek.com（Responses API，user/system/developer 消息与 function_call_output.output）
+ * assistant 消息带图会被 DeepSeek 400，只送文本。
+ */
+function toResponsesContent(message: ModelMessage): string | Array<Record<string, unknown>> {
+  if (typeof message.content === 'string') return message.content;
+  const hasImage = message.role !== 'assistant'
+    && message.content.some((part) => part.type === 'image' && part.source?.data);
+  if (!hasImage) return message.content.map((part) => part.type === 'text' ? part.text ?? '' : '').join('');
+  return message.content.flatMap((part): Array<Record<string, unknown>> => {
+    if (part.type === 'text' && part.text) return [{ type: 'input_text', text: part.text }];
+    if (part.type === 'image' && part.source?.data) {
+      return [{ type: 'input_image', image_url: `data:${part.source.media_type};base64,${part.source.data}` }];
+    }
+    return [];
+  });
+}
+
 function buildResponsesInput(messages: ModelMessage[], options?: { dropUnencryptedReasoning?: boolean }): unknown[] {
   type LocatedInput = {
     item: Record<string, unknown>;
@@ -105,9 +126,7 @@ function buildResponsesInput(messages: ModelMessage[], options?: { dropUnencrypt
       }
       return items;
     }
-    const content = typeof message.content === 'string'
-      ? message.content
-      : message.content.map((part) => part.type === 'text' ? part.text ?? '' : '').join('');
+    const content = toResponsesContent(message);
     if (message.role === 'tool' && message.toolCallId) {
       return [{
         item: { type: 'function_call_output', call_id: message.toolCallId, output: content },
@@ -279,6 +298,7 @@ async function parseResponsesStream(
   let buffer = '';
   const functionCalls = new Map<number, { id?: string; name?: string; arguments: string }>();
   let completed: unknown | undefined;
+  let failure: { code: string; message: string } | undefined;
 
   // 流式下无法在 message 开始时就知道它是不是最后一条（后面还会不会再来 call）。
   // 所以把当前 message 的正文攒起来：一旦下一个 output item 开始，就说明刚才那条是过程旁白
@@ -349,6 +369,12 @@ async function parseResponsesStream(
       return;
     }
     if (type === 'response.completed') completed = event.response;
+    // HTTP 200 之后才失败（额度用完、限流、服务端出错）只在流里说。留住原因，下游才分得清换人还是重试。
+    if (type === 'error' || type === 'response.failed') {
+      const response = event.response as { error?: unknown } | undefined;
+      const detail = (response?.error ?? event.error ?? event) as { code?: unknown; message?: unknown };
+      failure = { code: String(detail.code ?? type), message: String(detail.message ?? '') };
+    }
   };
 
   for await (const chunk of chunksOf(body)) {
@@ -360,6 +386,9 @@ async function parseResponsesStream(
       if (!data || data === '[DONE]') continue;
       try { handle(JSON.parse(data) as Record<string, unknown>); } catch { logger.debug('[Responses] skipping malformed SSE event'); }
     }
+  }
+  if (failure) {
+    throw Object.assign(new Error(`Responses API (${failure.code}): ${failure.message.slice(0, 500)}`), { code: failure.code });
   }
   if (!completed || typeof completed !== 'object') throw new Error('Responses stream completed without response payload');
   const result = parseResponsesResponse(completed);
