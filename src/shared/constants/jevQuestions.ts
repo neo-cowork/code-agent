@@ -845,13 +845,15 @@ export function isJevWardenEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 // ============================================================================
 // Voice early first-step open question (N-VOICE-CUA-EARLY-FIRST-STEP)
 // Separate from VOICE_INTERRUPT_JEV_QUESTIONS (speech_kind remains untouched).
-// Thresholds pinned to JEV_MODEL (jev-1.13.0).
+// Thresholds pinned to JEV_MODEL (jev-1.16.0).
 // ============================================================================
 
 export const VOICE_EARLY_FIRST_STEP_TARGET_NONE = 'none';
 
 export const VOICE_EARLY_FIRST_STEP_THRESHOLDS = {
   minChoiceConfidence: 0.75,
+  // 1.16 选对目标时把握也常只有 0.6～0.7：沿用 0.75 该开的只开 7/16，0.5 时 14～15/16（1.13 是 14～15）。
+  minTargetConfidence: 0.5,
   minReadyNoul: 0.75,
   timeoutMs: 1_500,
 } as const;
