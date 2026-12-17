@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,14 +13,30 @@ export type Step = {
   nextFrameAt?: number; screenSettledAt?: number;
 };
 
-export async function capture(signal: AbortSignal, dir: string) {
-  const file = join(dir, 'capture.jpg');
-  try {
-    // On a shared desktop, point this at a program that draws only the test windows.
-    const custom = process.env.LIVE_SPIKE_CAPTURE;
-    await promisify(execFile)(custom ?? '/usr/sbin/screencapture', custom ? [file] : ['-x', '-m', '-t', 'jpg', file], { signal });
-    return readFileSync(file);
-  } finally { rmSync(file, { force: true }); }
+export const APPROVAL = 'screen recording approval pending';
+
+/** One helper process for the whole cell: a new process per frame stacks macOS recording prompts. */
+export function capture() {
+  let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
+  let replies: AsyncIterator<string>;
+  return async (signal: AbortSignal, dir: string) => {
+    const file = join(dir, 'capture.jpg');
+    if (!child) {
+      const custom = process.env.LIVE_SPIKE_CAPTURE;
+      child = spawn(custom ?? 'swift', custom ? [] : [join(import.meta.dirname, 'capture.swift')],
+        { signal, stdio: ['pipe', 'pipe', 'inherit'] });
+      child.on('error', () => undefined);
+      child.stdin.on('error', () => undefined);
+      replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    }
+    try {
+      child.stdin.write(file + '\n');
+      const { value } = await replies.next();
+      if (value === 'approval') throw Error(APPROVAL);
+      if (value !== 'ok') throw Error('screen capture stopped');
+      return readFileSync(file);
+    } finally { rmSync(file, { force: true }); }
+  };
 }
 
 export class Recorder {
@@ -27,7 +44,7 @@ export class Recorder {
   private latest!: Frame;
   private previous?: Buffer;
   private failure?: unknown;
-  constructor(private dir: string, private source: typeof capture, private signal: AbortSignal) {}
+  constructor(private dir: string, private source: ReturnType<typeof capture>, private signal: AbortSignal) {}
 
   async start() {
     const sample = async () => {
