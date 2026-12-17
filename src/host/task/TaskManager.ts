@@ -49,6 +49,7 @@ import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxilia
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { BrowserTakeoverErrors } from './browserTakeoverErrors';
 import { BackgroundDenialTimeout } from './backgroundDenialTimeout';
+import { captureWorkspaceSnapshot } from '../agent/workspaceSnapshot';
 import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion, resolveParkedBrowserTakeoverCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
@@ -371,8 +372,10 @@ export class TaskManager extends EventEmitter {
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
+    // The workspace as this run found it: files listed there are inputs, not new outputs.
+    const baseline = session?.workingDirectory ? captureWorkspaceSnapshot(session.workingDirectory) : undefined;
     const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> =>
-      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
+      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId, baseline);
     const denial = new BackgroundDenialTimeout(taskId, completionForRun);
     const takeover = new BrowserTakeoverErrors((): Message[] => orchestrator.getMessages().filter(m => !inheritedMessageIds.has(m.id)));
     const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial, takeover);
