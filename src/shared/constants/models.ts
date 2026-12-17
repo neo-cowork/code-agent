@@ -507,6 +507,9 @@ export const MODEL_ABBREV: Record<string, string> = {
  */
 export const ZHIPU_VISION_MODEL = 'glm-5.3-flash' as const;
 
+/** 它不能关思考，思考也占输出额度：实测抄 30 行小票用 1402（其中思考 824），2048 抄长一点的图会断。 */
+export const ZHIPU_VISION_MAX_TOKENS = 8192;
+
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。
  * TEXT 路径：无截图时纯文本推理（source + intent）
