@@ -1097,6 +1097,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
+              nextTurnStartTime={isLast ? undefined : projection.turns.slice(index + 1).find((next) => !next.standalone)?.startTime}
               sessionStatus={exposesSessionRuntime ? sessionStatus : null}
               isSessionProcessing={exposesSessionRuntime ? isProjectionSessionProcessing : false}
               streamSnapshot={projectionStreamSnapshot}
@@ -1185,7 +1186,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         startReached={handleStartReached}
         overscan={300}
         increaseViewportBy={{ top: 200, bottom: 200 }}
-        defaultItemHeight={80}
+        // Let Virtuoso measure a real turn for its initial estimate before a large wheel.
         components={{
           Header,
           Footer,

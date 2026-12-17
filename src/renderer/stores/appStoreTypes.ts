@@ -113,7 +113,7 @@ export interface SettingsCapabilityFocus {
   id: string;
   nonce: number;
   /** 深链来源决定落页横幅文案，缺省为会话页。 */
-  source?: 'onboarding' | 'external-import' | 'cron-connector-lost';
+  source?: 'onboarding' | 'external-import' | 'cron-connector-lost' | 'schedule-confirm';
 }
 
 /** /goal 自治模式的前端运行态（per-session，由 SSE goal_* 事件驱动）。 */

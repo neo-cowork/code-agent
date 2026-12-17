@@ -311,7 +311,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         {status.approval.command !== undefined && expandedApprovalId === status.approval.id && (
           <pre
             id={`cron-command-${status.approval.id}`}
-            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-secondary p-2 text-xs text-zinc-300"
+            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-subtle p-2 text-xs text-zinc-300"
             data-testid="cron-run-command"
           >{status.approval.command}</pre>
         )}
@@ -347,10 +347,13 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
     status?.kind === 'approval-expired'
     || status?.kind === 'interrupted'
     || status?.kind === 'failed-denied'
+    || status?.kind === 'failed-timeout'
     || status?.kind === 'failed-generic'
     || status?.kind === 'cancelled'
   ) {
-    const label = status.kind === 'approval-expired' ? copy.approvalExpired : status.kind === 'failed-denied'
+    const label = status.kind === 'failed-timeout'
+      ? (status.seconds ? t.cronCenter.runTimeExceeded.replace('{seconds}', status.seconds) : t.cronCenter.failureTimeout)
+      : status.kind === 'approval-expired' ? copy.approvalExpired : status.kind === 'failed-denied'
       ? copy.failedDenied
       : status.kind === 'failed-generic'
         ? copy.failedGeneric

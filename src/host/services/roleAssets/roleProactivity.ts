@@ -25,12 +25,14 @@ import {
   topicExcludeHits,
 } from './wakeRationale';
 import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
+import { beginReportRouting, settleReport } from './roleReportRouting';
 import { withRoleWakeAutomation } from './roleWakeAutomation';
 import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { resolveTurnToolFace } from '../../agent/runtime/turnToolFace';
-import { correctDecisionForUnreadableSources, lastWakeDateFromHistory, resolveWakeExternalDelta, storeWakeProposalsFromWake } from './roleWakeFindWork';
+import { preflightCadence } from './roleWakePreflight';
+import { correctDecisionForUnreadableSources, type ResolvedWakeExternalDelta, storeWakeProposalsFromWake } from './roleWakeFindWork';
 import {
   abortedWakeGoal,
   observeGoalPauseFromEvents,
@@ -304,22 +306,18 @@ export async function wakeRole(
   const recordDecision = (input: Parameters<typeof recordWakeDecision>[4]) =>
     recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), input);
 
-  // ---- 步骤 2：空产物守卫（成本闸）+ 外部增量巡检 ----
-  // cadence 醒来的输入是"自己经手过的产物"；履历里没有任何产物条目（排除醒来记录本身）
-  // 就没有东西可巡检，确定性静默，不烧模型 token。event 触发不受此限（run 总结的输入是 runSummary）。
-  let externalDelta: Awaited<ReturnType<typeof resolveWakeExternalDelta>> | undefined;
+  // Event wakes have a run summary of their own and never consume cadence checkpoints.
+  let preflight: Awaited<ReturnType<typeof preflightCadence>> | undefined;
+  let externalDelta: ResolvedWakeExternalDelta | undefined;
   if (trigger === 'cadence') {
-    const allHistory = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER);
-    const productEntries = allHistory.filter((l) => !l.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
-    const { allowedToolNames: declaredWakeTools } = await resolveWakeRunToolScope(roleId);
-    externalDelta = await resolveWakeExternalDelta({
-      roleId,
-      hasProducts: productEntries.length > 0,
-      lastWakeDate: lastWakeDateFromHistory(allHistory),
-      config,
-      ...(declaredWakeTools ? { roleToolNames: declaredWakeTools } : {}),
-    });
-    if (productEntries.length === 0 && externalDelta.sourceNames.length === 0) {
+    const { allowedToolNames } = await resolveWakeRunToolScope(roleId);
+    preflight = await preflightCadence(roleId, workspacePath, config, allowedToolNames);
+    if (preflight.skipReason) {
+      if (preflight.skipReason === 'no_delta') await recordDecision({ decision: 'silence', silenceReason: 'no_delta' });
+      return { roleId, trigger, status: 'skipped', skipReason: preflight.skipReason };
+    }
+    externalDelta = preflight.externalDelta;
+    if (preflight.empty) {
       logger.info('Wake resolved to silence: no products in history', { roleId, trigger });
       await appendRoleHistory(roleId, {
         date: new Date().toISOString().slice(0, 10),
@@ -360,6 +358,7 @@ export async function wakeRole(
     },
   });
 
+  const finishRouting = beginReportRouting(session.id, roleId);
   return withRoleWakeAutomation({
     sessionId: session.id, roleId, trigger, sourceSessionId: options?.sourceSessionId,
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, handoffPrompt: options?.handoffPrompt,
@@ -473,11 +472,16 @@ export async function wakeRole(
 
     const committedDecision = await recordDecision({
       decision, finalOutput, rationale: parsedRationale.rationale, summary,
-      preserveReport: parsedDecision === 'silence',
+      preserveReport: parsedDecision === 'silence' || preflight?.unreadable,
+      ...(preflight?.unreadable ? { preflightUnreadable: true } : {}),
       ...(excluded ? { silenceReason: 'excluded_topic' } : {}),
     });
     if (committedDecision !== decision) summary = '';
     decision = committedDecision;
+    const last = sessionWithMessages?.messages?.at(-1);
+    if (last?.role === 'assistant' && !last.isMeta && !last.toolCalls?.length && last.content === finalOutput) {
+      settleReport(roleId, session.id, decision, finalOutput);
+    }
 
     // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----
     if (decision === 'silence') {
@@ -533,6 +537,9 @@ export async function wakeRole(
       } : {}),
     });
 
+    if (!advanceSuppressed && !advanceGoal.advanceGoalPauseReason && advanceGoal.advanceGoalStatus !== 'aborted') {
+      await preflight?.commit?.(finalOutput, sessionWithMessages?.messages ?? []);
+    }
     if (decision !== 'silence') {
       // 记忆写回异步执行（quick model 判断 + write gate），失败只记日志
       runRoleWriteBack({
@@ -540,6 +547,7 @@ export async function wakeRole(
         workspacePath,
         taskPrompt: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`,
         finalOutput,
+        sessionId: session.id,
       }).catch((err) => logger.warn('Wake write-back failed', { roleId, error: String(err) }));
     }
 
@@ -562,7 +570,7 @@ export async function wakeRole(
         rationaleMissing: parsedRationale.missing,
       } : {}),
     };
-  });
+  }).finally(finishRouting);
 }
 
 // event 入口：长任务跑完触发（设计 §2.2）

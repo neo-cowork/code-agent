@@ -1,8 +1,9 @@
+import catalogTables from '../model-catalog-tables.json';
 import { normalizeProviderId } from './providers';
 import { SERVICE_TIER_COST_MULTIPLIER } from './serviceTier';
 
 /** 改动 MODEL_PRICING_PER_1M 中任一价格时必须同步递增。 */
-export const PRICING_TABLE_VERSION = 3;
+export const PRICING_TABLE_VERSION = 4;
 
 /** 模型定价条目（每 1M tokens，美元）。cacheRead/cacheWrite 缺省时按比例回退（见下方 ratio 常量）。 */
 export interface ModelPricingEntry {
@@ -104,66 +105,26 @@ export function computeUsageCostUsd(pricing: ModelPricingEntry, usage: UsageCost
 
 /** 模型定价（每 1M tokens，美元）— 仅包含 PROVIDER_REGISTRY 中注册的模型 */
 export const MODEL_PRICING_PER_1M: Record<string, ModelPricingEntry> = {
-  // DeepSeek — V4.1 Flash 官方峰时刊例（2026-09-10）：cache hit $0.006 / miss $0.30 / out $1.20
-  // 兼容名 deepseek-v4-flash 已路由到 V4.1 Flash，按 Flash 价计费。
-  'deepseek-flash': { input: 0.3, output: 1.2, cacheRead: 0.006 },
-  'deepseek-v4-flash': { input: 0.3, output: 1.2, cacheRead: 0.006 },
-  'deepseek-v4-pro': { input: 0.55, output: 2.19, cacheRead: 0.055 },
+  ...(catalogTables.pricingPer1M as Record<string, ModelPricingEntry>),
+  // Runtime-only / legacy models kept aligned 1:1 with CONTEXT_WINDOWS
+  'deepseek-v4-flash': { input: 0.15, output: 0.6, cacheRead: 0.003 },
   'deepseek-chat': { input: 0.14, output: 0.28, cacheRead: 0.014 },
   'deepseek-coder': { input: 0.14, output: 0.28, cacheRead: 0.014 },
   'deepseek-reasoner': { input: 0.55, output: 2.19, cacheRead: 0.055 },
-  // OpenAI — cached input 为 0.5x 档
   'gpt-4o': { input: 2.5, output: 10, cacheRead: 1.25 },
   'gpt-4o-mini': { input: 0.15, output: 0.6, cacheRead: 0.075 },
-  // OpenAI GPT-6 Sol 系列 — 官方模型页（抓取 2026-09-30）：
-  //   https://developers.openai.com/api/docs/models/gpt-6.1-sol
-  //   https://developers.openai.com/api/docs/models/gpt-6-sol
-  // 输入 $2 / 输出 $10；缓存读 6.1 为 $0.10、6 为 $0.20；缓存写 $2.50。
-  // 单次请求 prompt 超 272K tokens 时整单按输入 ×2、缓存 ×2、输出 ×1.5 计价。
-  'gpt-6.1-sol': {
-    input: 2,
-    output: 10,
-    cacheRead: 0.1,
-    cacheWrite: 2.5,
-    longContext: { thresholdPromptTokens: 272_000, inputMultiplier: 2, outputMultiplier: 1.5, cacheMultiplier: 2 },
-  },
-  'gpt-6-sol': {
-    input: 2,
-    output: 10,
-    cacheRead: 0.2,
-    cacheWrite: 2.5,
-    longContext: { thresholdPromptTokens: 272_000, inputMultiplier: 2, outputMultiplier: 1.5, cacheMultiplier: 2 },
-  },
-  // Anthropic — cacheRead 0.1x / cacheWrite(5m ephemeral) 1.25x
   'claude-sonnet-4-20250514': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
   'claude-3-5-sonnet-20241022': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
   'claude-3-5-haiku-20241022': { input: 0.25, output: 1.25, cacheRead: 0.025, cacheWrite: 0.3125 },
-  // Zhipu
-  'glm-5': { input: 0.05, output: 0.05 },
-  // N-CRON-RUN-LEDGER-VISIBLE：coding 端点 glm-5.3 暂无官方价目，按同系 glm-5 计价（运行账本读数可记非零成本）。
+  // N-CRON-RUN-LEDGER-VISIBLE：coding 端点 glm-5.3 暂无官方价目，按同系计价（运行账本读数可记非零成本）。
   'glm-5.3': { input: 0.05, output: 0.05 },
-  'glm-4.7': { input: 0.05, output: 0.05 },
-  'glm-4.6v': { input: 0.05, output: 0.05 },
-  // glm-5.3-flash：0ki 年卡包月模型，不按 token 计费，额度按次扣
-  'glm-5.3-flash': { input: 0, output: 0 },
-  'glm-4.7-flash': { input: 0, output: 0 },
-  'glm-4-flash': { input: 0, output: 0 },
-  'glm-4.6v-flash': { input: 0, output: 0 },
-  // Moonshot — K2 系缓存命中为 $0.15/M 档
-  'kimi-k2.6': { input: 0.6, output: 2.5, cacheRead: 0.15 },
   'kimi-k2.5': { input: 0, output: 0 },
   'moonshot-v1-8k': { input: 0.12, output: 0.12 },
   'moonshot-v1-32k': { input: 0.24, output: 0.24 },
   'moonshot-v1-128k': { input: 0.6, output: 0.6 },
   // 小米 MiMo（Token Plan Max 包月，配额内不计费）
   'neohorse-1.5-flash-preview': { input: 0, output: 0 },
-  'mimo-v2.6-flash': { input: 0, output: 0 },
   'mimo-v2.5-pro': { input: 0, output: 0 },
-  'mimo-v2.5': { input: 0, output: 0 },
-  'mimo-v2-pro': { input: 0, output: 0 },
-  'mimo-v2-omni': { input: 0, output: 0 },
-  // LongCat（开放平台免费额度，quota 内不计费）
-  'LongCat-2.0': { input: 0, output: 0 },
   // Fallback
   'default': { input: 1, output: 3 },
 };

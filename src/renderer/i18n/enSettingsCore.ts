@@ -250,8 +250,8 @@ export const enSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyEn.askOutsideFolder,
-            description: 'Creates or edits files in the work folder and runs read-only commands without asking. Asks before writing elsewhere, running commands that change things, or network actions. Best for everyday work.',
-            operationScope: 'Work-folder edits and read-only commands run without asking; other writes / commands / network ask first',
+            description: 'Edits files and runs commands in the work folder without asking; commands are isolated and cannot change anything elsewhere. Asks before writing elsewhere, deleting files, downloading, or sending data out. Best for everyday work.',
+            operationScope: 'Work-folder edits and commands run without asking; writing elsewhere / deleting / network ask first',
             riskLabel: 'Low risk',
           },
           readOnly: {
@@ -380,6 +380,10 @@ export const enSettingsCore = {
         description: 'New model calls stop at the limit and resume after the next automatic reset. Leave blank for no limit.',
         foregroundLabel: 'Foreground chat · daily limit',
         foregroundDescription: 'Spending from conversations you run directly in the app',
+        cloudLabel: 'Cloud unattended tasks · daily limit',
+        cloudDescription: 'Applies to this account across cloud tasks. Enter 0 for no limit. Running tasks continue.',
+        cloudAction: 'Adjust cloud budget',
+        cloudError: 'Could not access this account’s cloud budget. Check your sign-in and try again.',
         unattendedLabel: 'Unattended · daily limit',
         unattendedDescription: 'Spending from scheduled jobs and server-side Agents running in the background',
         currency: 'USD',

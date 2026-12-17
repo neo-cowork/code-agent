@@ -1,0 +1,880 @@
+{
+  "sourceUrl": "https://models.dev/api.json",
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "description": "GPT / o series models",
+      "apiUrl": "https://api.openai.com/v1",
+      "apiKeyHint": "your-api-key",
+      "modelsDevProvider": "openai",
+      "docUrl": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "default": "gpt-6.2-sol",
+      "models": [
+        {
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2 Sol",
+          "group": "GPT 系列",
+          "desc": "1.05M · Sol 最新旗舰，Agent 编码与多步任务",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "label": "GPT-6.3 Astra",
+          "group": "GPT 系列",
+          "desc": "1.05M · Astra 顶级推理旗舰",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "label": "GPT-6.1 Sol",
+          "group": "GPT 系列",
+          "desc": "1.05M · Sol 旗舰，推理档位到 max",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
+        },
+        {
+          "id": "gpt-6-sol",
+          "label": "GPT-6 Sol",
+          "group": "GPT 系列",
+          "desc": "1.05M · Sol 标准档",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" }
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra",
+          "group": "GPT 系列",
+          "desc": "1.05M · 高性价比日常主力",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high"] }
+        },
+        {
+          "id": "gpt-6-luna",
+          "label": "GPT-6 Luna",
+          "group": "GPT 系列",
+          "desc": "1.05M · 超轻量高速档"
+        },
+        {
+          "id": "gpt-5.5",
+          "label": "GPT-5.5",
+          "group": "GPT 系列",
+          "desc": "1.05M · 全面升级 writing/coding/research/agent",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "effort", "levels": ["low", "medium", "high"] }
+        },
+        {
+          "id": "gpt-5.5-pro",
+          "label": "GPT-5.5 Pro",
+          "group": "GPT 系列",
+          "desc": "1.05M · Pro/Business/Enterprise 专享",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gpt-5.4",
+          "label": "GPT-5.4",
+          "group": "GPT 系列",
+          "desc": "1.05M · 上一代旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "label": "GPT-5.4 Mini",
+          "group": "GPT 系列",
+          "desc": "400K · 高性价比"
+        },
+        {
+          "id": "gpt-5.4-nano",
+          "label": "GPT-5.4 Nano",
+          "group": "GPT 系列",
+          "desc": "400K · 超轻量快速",
+          "uncertainReason": "Deprecated by OpenAI on 2026-10-01 with scheduled API shutdown on 2027-04-01 (still serving on 2026-12-15); kept selectable and excluded from MODEL_MIGRATIONS"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "label": "GPT-5.3 Codex",
+          "group": "Codex 系列",
+          "desc": "400K · 编码模型",
+          "uncertainReason": "Deprecated by OpenAI on 2026-10-01 with scheduled API shutdown on 2027-04-01 (still serving on 2026-12-15); kept selectable and excluded from MODEL_MIGRATIONS"
+        },
+        {
+          "id": "gpt-5.2",
+          "label": "GPT-5.2",
+          "group": "GPT 系列",
+          "desc": "400K · 旧旗舰"
+        }
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Anthropic",
+      "description": "Claude series models",
+      "apiUrl": "https://api.anthropic.com",
+      "apiKeyHint": "your-anthropic-key",
+      "modelsDevProvider": "anthropic",
+      "docUrl": "https://platform.claude.com/docs/en/docs/about-claude/models/overview",
+      "default": "claude-opus-5-5",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Claude Opus 5.5",
+          "desc": "1M · 最新旗舰 Agentic 编码与深度推理",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Claude Sonnet 5.5",
+          "desc": "1M · 新一代速度与智能平衡",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Claude Haiku 5.5",
+          "desc": "1M · 极速高性价比"
+        },
+        {
+          "id": "claude-fable-5-2",
+          "label": "Claude Fable 5.2",
+          "desc": "1M · 顶级复杂推理与创作"
+        },
+        {
+          "id": "claude-opus-4-7",
+          "label": "Claude Opus 4.7",
+          "desc": "1M · 上一代旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-sonnet-4-6",
+          "label": "Claude Sonnet 4.6",
+          "desc": "1M · 速度与智能平衡",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "label": "Claude Haiku 4.5",
+          "desc": "200K · 近前沿智能"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "description": "Google Gemini series",
+      "apiUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "modelsDevProvider": "google",
+      "docUrl": "https://ai.google.dev/gemini-api/docs/models",
+      "default": "gemini-4-hydrogen",
+      "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "label": "Gemini 4 Hydrogen",
+          "desc": "1M · Gemini 4 主力全能档",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gemini-4-neon",
+          "label": "Gemini 4 Neon",
+          "desc": "1M · Gemini 4 高性能推理"
+        },
+        {
+          "id": "gemini-4-carbon",
+          "label": "Gemini 4 Carbon",
+          "desc": "1M · Gemini 4 旗舰档"
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "label": "Gemini 3.8 Flash",
+          "desc": "1M · 快速多模态"
+        },
+        {
+          "id": "gemini-3.5-flash-lite",
+          "label": "Gemini 3.5 Flash Lite",
+          "desc": "1M · 极速轻量"
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 Pro",
+          "desc": "1M · 上一代推理",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "label": "Gemini 3 Flash",
+          "desc": "1M · 上一代快速"
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "description": "DeepSeek models",
+      "apiUrl": "https://api.deepseek.com",
+      "apiKeyHint": "your-api-key",
+      "modelsDevProvider": "deepseek",
+      "docUrl": "https://api-docs.deepseek.com/quick_start/pricing",
+      "default": "deepseek-flash",
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "label": "DeepSeek V4.1 Flash",
+          "desc": "1M · 552B MoE · 官方当前 Flash，能看图",
+          "maxOutputOverride": 64000
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "label": "DeepSeek V4 Pro (Reasoning)",
+          "desc": "1M · 1.6T/49B MoE 深度思考旗舰",
+          "scaffoldTier": "strong",
+          "maxOutputOverride": 64000
+        }
+      ]
+    },
+    {
+      "id": "zhipu",
+      "name": "Zhipu GLM",
+      "description": "GLM series models",
+      "apiUrl": "https://api.0ki.cn/api/paas/v4",
+      "modelsDevProvider": "zhipuai",
+      "docUrl": "https://docs.bigmodel.cn/cn/guide/start/model-overview",
+      "default": "glm-5.4",
+      "models": [
+        {
+          "id": "glm-5.4",
+          "label": "GLM-5.4",
+          "desc": "1M · 最新旗舰，多模态深度推理",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "glm-5.1",
+          "label": "GLM-5.1",
+          "desc": "200K · 稳定旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "glm-5",
+          "label": "GLM-5",
+          "desc": "200K · 中文专家",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "glm-5v-turbo",
+          "label": "GLM-5V Turbo",
+          "desc": "200K · 新一代视觉理解",
+          "evalEligible": false
+        },
+        {
+          "id": "glm-4.7",
+          "label": "GLM-4.7",
+          "desc": "200K · 上一代"
+        },
+        {
+          "id": "glm-4.7-flash",
+          "label": "GLM-4.7 Flash (Free)",
+          "desc": "200K · 快速任务"
+        },
+        {
+          "id": "glm-4.7-flashx",
+          "label": "GLM-4.7 FlashX",
+          "desc": "200K · 增强快速"
+        },
+        {
+          "id": "glm-5.3-flash",
+          "label": "GLM-5.3 Flash",
+          "desc": "1M · 极速非思考 · 意图分类/短任务（0ki）",
+          "evalEligible": false,
+          "pricingOverride": { "input": 0, "output": 0 },
+          "featuresOverride": ["tool"],
+          "noVisionReason": "官方能看图；Neo 这边用它读图还没真跑通过（N-FIX-VISION-ZHIPU-BASEURL-IGNORED），通过后再标"
+        },
+        {
+          "id": "glm-4-flash",
+          "label": "GLM-4 Flash (Free)",
+          "desc": "128K · 极速非思考 · 意图分类/短任务",
+          "evalEligible": false,
+          "uncertainReason": "Not listed on models.dev zhipuai (starts at glm-4.5-flash), kept as ZHIPU_OFFICIAL_QUICK_MODEL on open.bigmodel.cn free tier",
+          "contextWindowOverride": 128000,
+          "maxOutputOverride": 128000,
+          "pricingOverride": { "input": 0, "output": 0 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "glm-4.6v",
+          "label": "GLM-4.6V (Vision)",
+          "desc": "128K · 视觉理解",
+          "evalEligible": false,
+          "featuresOverride": ["vision", "reasoning"]
+        },
+        {
+          "id": "glm-4.6v-flash",
+          "label": "GLM-4.6V Flash",
+          "desc": "128K · 视觉快速",
+          "evalEligible": false,
+          "featuresOverride": ["vision"]
+        }
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen",
+      "description": "Alibaba Cloud Qwen models",
+      "apiUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "modelsDevProvider": "alibaba",
+      "docUrl": "https://www.alibabacloud.com/help/en/model-studio/models",
+      "default": "qwen4-max",
+      "models": [
+        {
+          "id": "qwen4-max",
+          "label": "Qwen4 Max",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "qwen3.8-max",
+          "label": "Qwen3.8 Max",
+          "desc": "1M · 推理旗舰"
+        },
+        {
+          "id": "qwen3.7-plus",
+          "label": "Qwen3.7 Plus",
+          "desc": "1M · 均衡主力"
+        },
+        {
+          "id": "qwen3.6-plus",
+          "label": "Qwen 3.6 Plus (1M)",
+          "desc": "1M · 稳定版"
+        },
+        {
+          "id": "qwen3.8-flash",
+          "label": "Qwen3.8 Flash",
+          "desc": "1M · 快速低成本"
+        },
+        {
+          "id": "qwen3.8-omni-flash",
+          "label": "Qwen3.8 Omni Flash",
+          "desc": "1M · 全模态（图像/音频/视频）",
+          "evalEligible": false
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "label": "Qwen4 35B-A3B",
+          "desc": "1M · 轻量高性价比"
+        },
+        {
+          "id": "qwen3-max",
+          "label": "Qwen3 Max",
+          "desc": "256K · 推理旗舰",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 1.2, "output": 6, "cacheRead": 0.24 },
+          "featuresOverride": ["reasoning", "tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen-plus-latest",
+          "label": "Qwen Plus Latest",
+          "desc": "1M · 稳定版",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 1000000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.4, "output": 1.2, "cacheRead": 0.08 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen3-coder",
+          "label": "Qwen3 Coder",
+          "desc": "256K · 编码专用",
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 131072,
+          "pricingOverride": { "input": 0.22, "output": 0.95 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "qwen-vl-max",
+          "label": "Qwen VL Max (Vision)",
+          "desc": "多模态",
+          "evalEligible": false,
+          "uncertainReason": "Absent from models.dev alibaba without confirmed official discontinuation or live /models rejection; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 32768,
+          "maxOutputOverride": 8192,
+          "pricingOverride": { "input": 0.43, "output": 1.3 },
+          "featuresOverride": ["vision", "tool"],
+          "temperatureSupportedOverride": true
+        }
+      ]
+    },
+    {
+      "id": "moonshot",
+      "name": "Kimi",
+      "description": "Moonshot AI models",
+      "apiUrl": "https://cn.haioi.net/v1",
+      "modelsDevProvider": "moonshotai",
+      "docUrl": "https://platform.kimi.com/docs/api/chat",
+      "default": "kimi-k3.1-pro",
+      "models": [
+        {
+          "id": "kimi-k3.1-pro",
+          "label": "Kimi K3.1 Pro",
+          "desc": "1M · 最新多模态推理与 Agent 旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "kimi-k3.1-pro-highspeed",
+          "label": "Kimi K3.1 Pro Highspeed",
+          "desc": "1M · 高速推理旗舰"
+        },
+        {
+          "id": "kimi-k3",
+          "label": "Kimi K3",
+          "desc": "1M · 深度推理"
+        },
+        {
+          "id": "kimi-k2.6",
+          "label": "Kimi K2.6",
+          "desc": "256K · 上一代推理旗舰",
+          "uncertainReason": "Marked deprecated on models.dev moonshotai but still listed in official platform.kimi.com/docs/api/chat without a confirmed shutdown date; kept selectable and excluded from MODEL_MIGRATIONS",
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "kimi-k2-turbo-preview",
+          "label": "Kimi K2 Turbo",
+          "desc": "256K · 快速",
+          "uncertainReason": "Absent from models.dev moonshotai without live /models rejection or verbatim EOS date; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 1.15, "output": 8 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "kimi-k2-thinking",
+          "label": "Kimi K2 Thinking",
+          "desc": "256K · 深度推理",
+          "uncertainReason": "Absent from models.dev moonshotai without live /models rejection or verbatim EOS date; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 262144,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.6, "output": 2.5 },
+          "featuresOverride": ["reasoning", "tool"],
+          "temperatureSupportedOverride": true
+        }
+      ]
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "description": "MiniMax Hailuo AI",
+      "apiUrl": "https://api.minimaxi.com/v1",
+      "modelsDevProvider": "minimax",
+      "docUrl": "https://platform.minimax.io/docs/guides/quickstart",
+      "default": "MiniMax-M4",
+      "models": [
+        {
+          "id": "MiniMax-M4",
+          "label": "MiniMax M4",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "MiniMax-M4-Highspeed",
+          "label": "MiniMax M4 Highspeed",
+          "desc": "1M · 高速旗舰"
+        },
+        {
+          "id": "MiniMax-M3",
+          "label": "MiniMax M3",
+          "desc": "1M · 高性价比多模态"
+        },
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "label": "MiniMax M3.1 Flash",
+          "desc": "1M · 极速轻量"
+        }
+      ]
+    },
+    {
+      "id": "longcat",
+      "name": "LongCat",
+      "description": "LongCat API open platform (OpenAI / Claude compatible)",
+      "apiUrl": "https://api.longcat.chat/openai/v1",
+      "apiKeyHint": "sk-...",
+      "modelsDevProvider": "longcat",
+      "docUrl": "https://longcat.chat/platform/docs/",
+      "default": "LongCat-2.5",
+      "models": [
+        {
+          "id": "LongCat-2.5",
+          "label": "LongCat 2.5",
+          "desc": "1M · 官方开放平台最新多模态 Agent 模型",
+          "scaffoldTier": "strong",
+          "thinking": { "kind": "toggle", "defaultEnabled": true }
+        },
+        {
+          "id": "LongCat-2.0",
+          "label": "LongCat 2.0",
+          "desc": "1M · 官方开放平台模型 · 支持 OpenAI / Claude 兼容协议",
+          "scaffoldTier": "lite",
+          "thinking": { "kind": "toggle", "defaultEnabled": true }
+        }
+      ]
+    },
+    {
+      "id": "xiaomi",
+      "name": "Xiaomi MiMo",
+      "description": "Xiaomi Token Plan monthly subscription (OpenAI compatible)",
+      "apiUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "apiKeyHint": "tp-...",
+      "modelsDevProvider": "xiaomi",
+      "pricingModelsDevProvider": "xiaomi-token-plan-sgp",
+      "docUrl": "https://platform.xiaomimimo.com/#/docs",
+      "default": "mimo-v2.6-pro",
+      "models": [
+        {
+          "id": "mimo-v2.6-pro",
+          "label": "MiMo v2.6 Pro",
+          "desc": "1M · 全模态（图片/视频/音频）+ thinking + tool call 旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "mimo-v2.6-pro-ultraspeed",
+          "label": "MiMo v2.6 Pro UltraSpeed",
+          "desc": "1M · 超高速全模态旗舰"
+        },
+        {
+          "id": "mimo-v2.6-flash",
+          "label": "MiMo v2.6 Flash",
+          "desc": "1M · 全模态（图片/视频/音频）+ tool call"
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "description": "Multi-model routing service",
+      "apiUrl": "https://openrouter.ai/api/v1",
+      "modelsDevProvider": "openrouter",
+      "docUrl": "https://openrouter.ai/models",
+      "default": "anthropic/claude-opus-5.5",
+      "models": [
+        {
+          "id": "anthropic/claude-opus-5.5",
+          "label": "Claude Opus 5.5",
+          "group": "Anthropic Claude",
+          "desc": "1M · 最新旗舰",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5.5",
+          "label": "Claude Sonnet 5.5",
+          "group": "Anthropic Claude",
+          "desc": "1M · 速度与智能平衡",
+          "evalEligible": false
+        },
+        {
+          "id": "anthropic/claude-opus-4.7",
+          "label": "Claude Opus 4.7",
+          "group": "Anthropic Claude",
+          "desc": "1M · 上一代旗舰",
+          "evalEligible": false
+        },
+        {
+          "id": "anthropic/claude-sonnet-4.6",
+          "label": "Claude Sonnet 4.6",
+          "group": "Anthropic Claude",
+          "desc": "1M · 性价比",
+          "evalEligible": false
+        },
+        {
+          "id": "openai/gpt-6.2-sol",
+          "label": "GPT-6.2 Sol",
+          "group": "OpenAI",
+          "desc": "1.05M · Sol 最新旗舰",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "openai/gpt-5.5",
+          "label": "GPT-5.5",
+          "group": "OpenAI",
+          "desc": "1.05M · 通用旗舰",
+          "evalEligible": false
+        },
+        {
+          "id": "openai/gpt-5.4",
+          "label": "GPT-5.4",
+          "group": "OpenAI",
+          "desc": "1.05M · 上一代旗舰",
+          "evalEligible": false
+        },
+        {
+          "id": "openai/gpt-5.4-mini",
+          "label": "GPT-5.4 Mini",
+          "group": "OpenAI",
+          "desc": "400K · 轻量",
+          "evalEligible": false
+        },
+        {
+          "id": "google/gemini-4-hydrogen",
+          "label": "Gemini 4 Hydrogen",
+          "group": "Google Gemini",
+          "desc": "1M · Gemini 4 主力档",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "google/gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 Pro",
+          "group": "Google Gemini",
+          "desc": "1M · 上一代推理",
+          "evalEligible": false
+        },
+        {
+          "id": "google/gemini-3-flash-preview",
+          "label": "Gemini 3 Flash",
+          "group": "Google Gemini",
+          "desc": "1M · 快速",
+          "evalEligible": false
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash",
+          "label": "DeepSeek V4.1 Flash",
+          "group": "DeepSeek",
+          "desc": "1M · 552B MoE · 原生视觉",
+          "evalEligible": false
+        },
+        {
+          "id": "deepseek/deepseek-v4-pro",
+          "label": "DeepSeek V4 Pro",
+          "group": "DeepSeek",
+          "desc": "1M · 1.6T MoE 推理",
+          "evalEligible": false,
+          "scaffoldTier": "strong"
+        }
+      ]
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "description": "AI search service",
+      "apiUrl": "https://api.perplexity.ai",
+      "modelsDevProvider": "perplexity",
+      "docUrl": "https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview",
+      "default": "sonar-pro",
+      "defaultUncertainReason": "Deprecated on models.dev; official Perplexity migration guide states Sonar Chat Completions support ended 2026-09-27 while synchronous/streaming requests keep working via Agent API reformulation (no drop-in /chat/completions successor id)",
+      "models": [
+        {
+          "id": "sonar-pro",
+          "label": "Sonar Pro",
+          "desc": "200K · 搜索+引用",
+          "evalEligible": false,
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation while Agent API (POST /v1/agent) has no drop-in /chat/completions id"
+        },
+        {
+          "id": "sonar",
+          "label": "Sonar",
+          "desc": "128K · 基础搜索",
+          "evalEligible": false,
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
+        },
+        {
+          "id": "sonar-reasoning-pro",
+          "label": "Sonar Reasoning Pro",
+          "desc": "128K · 搜索+推理",
+          "evalEligible": false,
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
+        },
+        {
+          "id": "sonar-deep-research",
+          "label": "Sonar Deep Research",
+          "desc": "128K · 深度研究",
+          "evalEligible": false,
+          "uncertainReason": "Deprecated on models.dev; official Perplexity docs state sync/streaming /chat/completions keep working via Agent API reformulation"
+        }
+      ]
+    },
+    {
+      "id": "local",
+      "name": "Local (Ollama)",
+      "description": "Local Ollama models",
+      "apiUrl": "http://localhost:11434/v1",
+      "modelsDevProvider": null,
+      "docUrl": null,
+      "default": "qwen3.5:9b",
+      "models": [
+        {
+          "id": "qwen3.5:9b",
+          "label": "Qwen3.5 9B (Original)",
+          "group": "Qwen",
+          "desc": "256K 多模态 · 通用 baseline"
+        },
+        {
+          "id": "huihui_ai/qwen3.5-abliterated:9b-Qwopus-q4_K",
+          "label": "Qwen3.5 9B Qwopus (Agent-tuned)",
+          "group": "Qwen-Abliterated",
+          "desc": "Claude-style agent SFT · uncensored · 9B Q4_K"
+        },
+        {
+          "id": "gemma4-e4b-uncensored:q4km",
+          "label": "Gemma4 E4B Uncensored",
+          "group": "Gemma",
+          "desc": "SWA + ALTUP · 7.5B/4B-active · uncensored Q4_K_M"
+        }
+      ]
+    },
+    {
+      "id": "volcengine",
+      "name": "Volcengine (Doubao)",
+      "description": "ByteDance Doubao series models",
+      "apiUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "apiKeyHint": "your-volcengine-key",
+      "modelsDevProvider": "volcengine",
+      "docUrl": "https://www.volcengine.com/docs/82379/1330310",
+      "default": "doubao-seed-2-1-pro-260915",
+      "models": [
+        {
+          "id": "doubao-seed-2-1-pro-260915",
+          "label": "Doubao Seed 2.1 Pro",
+          "desc": "1M · 最新多模态推理旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "doubao-seed-2-1-turbo-260628",
+          "label": "Doubao Seed 2.1 Turbo",
+          "desc": "256K · 高速多模态"
+        },
+        {
+          "id": "doubao-seed-2-1-lite-260915",
+          "label": "Doubao Seed 2.1 Lite",
+          "desc": "1M · 轻量高性价比"
+        },
+        {
+          "id": "doubao-seed-2-0-mini-260428",
+          "label": "Doubao Seed 2.0 Mini",
+          "desc": "256K · 超轻量经济档"
+        },
+        {
+          "id": "doubao-seed-1-6",
+          "label": "Doubao Seed 1.6",
+          "desc": "256K · 全能多模态",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.12, "output": 1.16 },
+          "featuresOverride": ["tool", "vision"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-thinking",
+          "label": "Doubao Seed 1.6 Thinking",
+          "desc": "256K · 深度思考",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.12, "output": 1.16 },
+          "featuresOverride": ["reasoning", "vision"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-flash",
+          "label": "Doubao Seed 1.6 Flash",
+          "desc": "256K · 极速 10ms",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.02, "output": 0.22 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        },
+        {
+          "id": "doubao-seed-1-6-lite",
+          "label": "Doubao Seed 1.6 Lite",
+          "desc": "256K · 高性价比",
+          "uncertainReason": "Absent from models.dev volcengine without live /models rejection or verbatim EOS proof for bare alias; kept in catalog and excluded from MODEL_MIGRATIONS",
+          "contextWindowOverride": 256000,
+          "maxOutputOverride": 32768,
+          "pricingOverride": { "input": 0.04, "output": 0.28 },
+          "featuresOverride": ["tool"],
+          "temperatureSupportedOverride": true
+        }
+      ]
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "description": "xAI Grok series",
+      "apiUrl": "https://api.x.ai/v1",
+      "modelsDevProvider": "xai",
+      "docUrl": "https://docs.x.ai/docs/models",
+      "default": "grok-4.7",
+      "models": [
+        {
+          "id": "grok-4.7",
+          "label": "Grok 4.7",
+          "desc": "500K · 最新推理与 Agent 编码旗舰",
+          "scaffoldTier": "strong"
+        },
+        {
+          "id": "grok-4.6",
+          "label": "Grok 4.6",
+          "desc": "500K · 上一代旗舰"
+        },
+        {
+          "id": "grok-4.3",
+          "label": "Grok 4.3",
+          "desc": "1M · 长上下文推理"
+        },
+        {
+          "id": "grok-4.20-0309-reasoning",
+          "label": "Grok 4.20 Reasoning",
+          "desc": "1M · 含推理链"
+        },
+        {
+          "id": "grok-4.20-0309-non-reasoning",
+          "label": "Grok 4.20 Non-Reasoning",
+          "desc": "1M · 快速非推理"
+        }
+      ]
+    },
+    {
+      "id": "custom",
+      "name": "Custom Provider",
+      "description": "OpenAI-compatible custom provider",
+      "apiUrl": "https://api.example.com/v1",
+      "modelsDevProvider": null,
+      "docUrl": null,
+      "default": "custom-model",
+      "models": [
+        {
+          "id": "custom-model",
+          "label": "Custom Model",
+          "desc": "通过 Provider 地址发现后替换"
+        }
+      ]
+    }
+  ],
+  "retired": [
+    { "id": "gemini-3-pro-preview", "provider": "gemini", "label": "Gemini 3 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Officially shut down per ai.google.dev/gemini-api/docs/deprecations and removed from models.dev google" },
+    { "id": "gemini-2.5-pro", "provider": "gemini", "label": "Gemini 2.5 Pro", "migrateTo": "gemini-4-hydrogen", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
+    { "id": "gemini-2.5-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "migrateTo": "gemini-3.8-flash", "reason": "Official ai.google.dev/gemini-api/docs/deprecations states no longer available; deprecated on models.dev google" },
+    { "id": "deepseek-v4-flash", "provider": "deepseek", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek-flash", "reason": "Retired and replaced by deepseek-flash (V4.1 Flash) on api-docs.deepseek.com; deprecated on models.dev deepseek" },
+    { "id": "kimi-k2.5", "provider": "moonshot", "label": "Kimi K2.5", "migrateTo": "kimi-k3.1-pro", "reason": "Deprecated on models.dev alibaba-cn, absent from models.dev moonshotai and official platform.kimi.com/docs/api/chat" },
+    { "id": "MiniMax-M2.7", "provider": "minimax", "label": "MiniMax M2.7", "migrateTo": "MiniMax-M4", "reason": "Officially shut down by MiniMax on 2026-11-18 and marked deprecated on models.dev minimax" },
+    { "id": "MiniMax-M2.5", "provider": "minimax", "label": "MiniMax M2.5", "migrateTo": "MiniMax-M3", "reason": "Officially shut down by MiniMax on 2026-11-18 and marked deprecated on models.dev minimax" },
+    { "id": "mimo-v2.5-pro", "provider": "xiaomi", "label": "MiMo v2.5 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models (returns only mimo-v2.6-pro, mimo-v2.6-flash)" },
+    { "id": "mimo-v2.5", "provider": "xiaomi", "label": "MiMo v2.5", "migrateTo": "mimo-v2.6-flash", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "mimo-v2-pro", "provider": "xiaomi", "label": "MiMo v2 Pro", "migrateTo": "mimo-v2.6-pro", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "mimo-v2-omni", "provider": "xiaomi", "label": "MiMo v2 Omni", "migrateTo": "mimo-v2.6-flash", "reason": "Verified absent from live GET $XIAOMI_API_URL/models" },
+    { "id": "anthropic/claude-opus-4-7", "provider": "openrouter", "label": "Claude Opus 4.7", "migrateTo": "anthropic/claude-opus-4.7", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; dot id is canonical" },
+    { "id": "anthropic/claude-sonnet-4-6", "provider": "openrouter", "label": "Claude Sonnet 4.6", "migrateTo": "anthropic/claude-sonnet-4.6", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; dot id is canonical" },
+    { "id": "deepseek/deepseek-flash", "provider": "openrouter", "label": "DeepSeek V4.1 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; v4.1-flash is canonical" },
+    { "id": "deepseek/deepseek-v4-flash", "provider": "openrouter", "label": "DeepSeek V4 Flash", "migrateTo": "deepseek/deepseek-v4.1-flash", "reason": "Verified absent from live GET https://openrouter.ai/api/v1/models; deprecated upstream" },
+    { "id": "sonar-reasoning", "provider": "perplexity", "label": "Sonar Reasoning", "migrateTo": "sonar-reasoning-pro", "reason": "Removed from Perplexity API and absent from both models.dev perplexity and Perplexity Sonar migration table" },
+    { "id": "grok-4-1-fast-reasoning", "provider": "grok", "label": "Grok 4.1 Fast Reasoning", "migrateTo": "grok-4.20-0309-reasoning", "reason": "Officially retired by xAI effective 2026-05-15 and removed from models.dev xai" },
+    { "id": "grok-4-1-fast-non-reasoning", "provider": "grok", "label": "Grok 4.1 Fast", "migrateTo": "grok-4.20-0309-non-reasoning", "reason": "Officially retired by xAI effective 2026-05-15 and removed from models.dev xai" }
+  ]
+}

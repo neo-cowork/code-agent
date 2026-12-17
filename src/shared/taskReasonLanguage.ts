@@ -55,8 +55,8 @@ function collapseWhitespace(text: string): string {
 }
 
 /**
- * 类别识别只认英文机器特征——中文散文原因会落到 unknown，正是我们想要的：
- * 认不出来就别猜，保留模型自己的话。
+ * 类别识别以英文机器特征为主，外加常见中文认证/鉴权报错词（供中英文后台提示归类）；
+ * 普通中文散文原因仍会落到 unknown，正是我们想要的：认不出来就别猜，保留模型自己的话。
  *
  * 没有复用已删除的 src/host/errors/errorClassifier.ts：那整个 errors/ 模块当年就是
  * 死代码（knip unused files，2026-10 孤儿清理已删），为了一次类别查表把 484 行
@@ -72,7 +72,7 @@ const MISSING_RESOURCE = /\b404\b|\b(?:file|path|directory|folder|page|pptx|temp
 
 const CATEGORY_PATTERNS: Array<[TaskBlockedCategory, RegExp]> = [
   ['rate_limit', /\b429\b|rate.?limit|too many requests|quota/i],
-  ['permission', /\b40[13]\b|forbidden|unauthorized|permission denied|access denied|EACCES|requires? (?:a )?(?:login|sign.?in)/i],
+  ['permission', /\b40[13]\b|forbidden|unauthorized|permission denied|access denied|EACCES|requires? (?:a )?(?:login|sign.?in)|未认证|登录已?过期|认证失败|鉴权失败|令牌已过期/i],
   ['model', SERVICE_STATUS],
   ['model', SERVICE_FAILURE],
   ['resource', MISSING_RESOURCE],
