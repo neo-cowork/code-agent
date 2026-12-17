@@ -179,6 +179,12 @@ async function closeEntry(entry: WorkspaceEntry, reason: LSPReleaseReason, owner
     if (workspaceEntries.get(entry.key) === entry) workspaceEntries.delete(entry.key);
     forgetLatestManager(entry.manager);
     console.log(`[LSP lifecycle] reason=release-complete:${reason} workspace=${entry.normalizedWorkspaceRoot} owner=${ownerId} owners=0`);
+  }, (error: unknown) => {
+    // shutdown 理论上不拒（per-server 错误已内化），但万一拒了，条目不许永远卡在
+    // closing——否则后来的 acquire 会全部挂在 rejected promise 上。删行放行重建。
+    if (workspaceEntries.get(entry.key) === entry) workspaceEntries.delete(entry.key);
+    forgetLatestManager(entry.manager);
+    console.error(`[LSP lifecycle] reason=release-failed:${reason} workspace=${entry.normalizedWorkspaceRoot} owner=${ownerId} error=${error instanceof Error ? error.message : String(error)}`);
   });
   return entry.closePromise;
 }
