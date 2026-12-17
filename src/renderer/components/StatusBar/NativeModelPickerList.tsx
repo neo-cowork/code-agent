@@ -154,16 +154,16 @@ export function NativeModelPickerList({
         <div
           role="status"
           data-testid="model-retired-banner"
-          className="mx-2 mb-1.5 flex items-center justify-between gap-2 whitespace-nowrap rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
+          className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded border border-badge-warning/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-badge-warning"
         >
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
             {interpolate(panelText.retiredModelNotice, { model: retiredDisplayName })}
           </span>
           <button
             type="button"
             data-testid="model-retired-choose-button"
             onClick={onChooseRetiredAlternative}
-            className="shrink-0 cursor-pointer rounded border border-badge-warning/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-badge-warning hover:bg-amber-500/25"
+            className="shrink-0 whitespace-nowrap cursor-pointer rounded border border-badge-warning/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-badge-warning hover:bg-amber-500/25"
           >
             {panelText.chooseAvailableModel}
           </button>
