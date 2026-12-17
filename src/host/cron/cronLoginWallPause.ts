@@ -118,19 +118,26 @@ export async function settleCronLoginWallPause(
   }
 }
 
-/** Clear login-wall pause on disable, or clear and start a fresh streak on re-enable. */
+/** Clear login-wall pause on disable, or reset an active login-wall streak on re-enable. */
 export function syncLoginWallPauseOnEnabledChange(
   updatedJob: CronJobDefinition,
   wasEnabled: boolean,
   enabledUpdate: boolean | undefined,
 ): void {
   if (enabledUpdate === false) {
-    updatedJob.metadata = clearCronLoginWallPauseMetadata(updatedJob.metadata);
+    if (updatedJob.metadata && 'loginWallPause' in updatedJob.metadata) {
+      updatedJob.metadata = clearCronLoginWallPauseMetadata(updatedJob.metadata);
+    }
   } else if (enabledUpdate === true && !wasEnabled) {
-    updatedJob.metadata = clearCronLoginWallPauseMetadata(updatedJob.metadata, {
-      at: updatedJob.updatedAt,
-      afterExecutionId: loadCronExecutionsByJob(updatedJob.id, 1).at(-1)?.id,
-    });
+    const hadPause = Boolean(updatedJob.metadata && 'loginWallPause' in updatedJob.metadata);
+    const history = loadCronExecutionsByJob(updatedJob.id, 100);
+    const hasWallStreak = countTrailingCronLoginWallStops(history, getCronLoginWallStreakReset(updatedJob)) > 0;
+    if (hadPause || hasWallStreak) {
+      updatedJob.metadata = clearCronLoginWallPauseMetadata(updatedJob.metadata, {
+        at: updatedJob.updatedAt,
+        afterExecutionId: history.at(-1)?.id,
+      });
+    }
   }
 }
 
