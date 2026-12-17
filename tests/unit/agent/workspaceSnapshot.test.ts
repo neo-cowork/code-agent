@@ -75,6 +75,10 @@ describe('captureWorkspaceSnapshot / diffWorkspaceSnapshots', () => {
     expect(isUnlistedInSnapshot(snap, 'out/notes.csv')).toBe(true);
     expect(isUnlistedInSnapshot(snap, 'outline.csv')).toBe(false);
     expect(isUnlistedInSnapshot(snap, 'a/notes.csv')).toBe(false);
+    mkdirSync(join(ws, 'cafe\u0301', 'out'), { recursive: true });
+    const accented = captureWorkspaceSnapshot(ws);
+    expect(isUnlistedInSnapshot(accented, 'caf\u00e9/out/notes.csv')).toBe(true);
+    expect(isUnlistedInSnapshot(accented, 'cafe\u0301/out/notes.csv')).toBe(true);
   });
 
   it('超出 maxEntries → truncated=true（调用方应跳过 diff 防误报）', () => {

@@ -32,7 +32,11 @@ export interface WorkspaceSnapshot {
 
 /** 「不在快照里」只有在扫描过的位置才等于「当时不存在」。 */
 export function isUnlistedInSnapshot(snapshot: WorkspaceSnapshot, path: string): boolean {
-  return snapshot.unlisted.some((entry) => !entry || path === entry || path.startsWith(entry + '/'));
+  const target = path.normalize('NFC');
+  return snapshot.unlisted.some((raw) => {
+    const entry = raw.normalize('NFC');
+    return !entry || target === entry || target.startsWith(entry + '/');
+  });
 }
 
 export interface CaptureOptions {
