@@ -5,18 +5,27 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import type { ModelProvider } from '../../shared/contract/model';
+import { modelHasCapability } from '../../shared/constants/models';
 import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
+import { resolveModelCapabilities } from '../model/modelCapabilityMatrix';
 import { isDelegatedTaskPrompt } from '../services/commandCenter/delegationGuidance';
 import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 import { extractTaskOutcome, removeTaskOutcomeMarkerTokens } from './taskOutcomeMarkerStrip';
 
-/** 服务商在自己那边执行的工具（如联网搜索）只留在 responsesOutput 里，没有对应的 toolResults。 */
+/** Responses 协议下服务商自己执行的工具（如联网搜索）只留在 responsesOutput 里，没有对应的 toolResults。 */
 function ranProviderSideTool(message: Message): boolean {
   return message.responsesOutput?.some((item) => {
     const type = (item as { type?: unknown } | null)?.type;
     return typeof type === 'string' && type.endsWith('_call') && type !== 'function_call';
   }) === true;
+}
+
+/** 百炼内置搜索、sonar 这类自带搜索的模型，查没查过在回复里不留任何记录。 */
+function mayHaveSearchedUnrecorded({ modelDecision }: Message): boolean {
+  return !!modelDecision && (modelHasCapability(modelDecision.resolvedModel, 'search')
+    || resolveModelCapabilities(modelDecision.resolvedProvider as ModelProvider, modelDecision.resolvedModel).search?.mode === 'bailian-enable-search');
 }
 
 /** 有没有一次实际操作成功；搜工具、改清单、挂唤醒、被跳过的不算。 */
@@ -47,6 +56,8 @@ export function claimsDoneWithoutAction(messages: readonly Message[], finalText:
   if (outcome && outcome.status !== 'done') return false;
   const account = text || removeTaskOutcomeMarkerTokens(otherWork ?? '') || outcome?.reason;
   if (!account || lostTaskRecords(messages) || completedAnyAction(messages)) return false;
+  // 正文可能就是搜来的答案，不能说它没动手；正文空着、只在标记里自述的仍要标明。
+  if (text && messages.some(mayHaveSearchedUnrecorded)) return false;
   return resolveStoppedTaskOutcome({ status: 'completed', detail: account }).status === 'completed';
 }
 
@@ -81,7 +92,7 @@ export function shouldSendBackForAction(messages: readonly Message[], reply: Mes
 
 export const NO_ACTION_REPAIR_PROMPT = [
   '<no-action-guard>',
-  'You reported this task as done, but this run has no successful tool call. Nothing has been executed, read, written or looked up, so that reply was not delivered.',
+  'You reported this task as done, but this run has no successful tool call, so that reply was not delivered.',
   'If the task needs any real action, call the tools now and report only what the tool results show. Never write command output, file contents or search results from memory.',
   'If you cannot do it, say so and set the outcome status to failed.',
   'If the task is pure writing that needs no action, send the full reply again.',

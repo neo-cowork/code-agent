@@ -464,7 +464,7 @@ export class MessageProcessor {
     const taskMessages = this.ctx.auxiliaryRun ? messagesOfCurrentTask(this.ctx.messages) : undefined;
     if (
       taskMessages && !isForcedFinalTextPass && iterations < this.ctx.maxIterations && this.guardState.noActionRetryCount < 1
-      && shouldSendBackForAction(taskMessages, { id: '', role: 'assistant', content: strippedContent, timestamp: Date.now(), responsesOutput: response.responsesOutput })
+      && shouldSendBackForAction(taskMessages, { id: '', role: 'assistant', content: strippedContent, timestamp: Date.now(), responsesOutput: response.responsesOutput, modelDecision: response.runtimeDiagnostics?.modelDecision })
     ) {
       this.guardState.noActionRetryCount += 1;
       logger.warn('[NoActionClaimGate] sending back a background task that reported done without any successful action', { sessionId: this.ctx.sessionId });

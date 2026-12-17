@@ -146,6 +146,17 @@ describe('不该退回、也不该标的', () => {
     unlabeled(await passes([brief()], IN_BODY, {}, { responsesOutput: [{ type: 'web_search_call' }, { type: 'message' }] }));
   });
 
+  it.each([['qwen', 'qwen3.6-plus'], ['perplexity', 'sonar-pro']])('自带搜索又不留记录的模型（%s）：正文照常交付，只写在标记里的仍标明', async (resolvedProvider, resolvedModel) => {
+    const extra = { runtimeDiagnostics: { modelDecision: { resolvedProvider, resolvedModel } } };
+    const searched = setup([brief()]);
+    expect(await searched.reply(IN_BODY, 1, extra)).toBe('break');
+    unlabeled(deliver(searched.ctx.messages));
+    const empty = setup([brief()]);
+    expect(await empty.reply(IN_MARKER, 1, extra)).toBe('continue');
+    expect(await empty.reply(IN_MARKER, 2, extra)).toBe('break');
+    expect(deliver(empty.ctx.messages)).toMatchObject({ data: { conclusion: `${LEAD}\n\n${FABRICATED}` } });
+  });
+
   it('压缩拿掉了本任务的执行记录时不下结论', async () => {
     // 任务书被压进摘要，只因是最近一条用户消息才留了副本
     unlabeled(await passes([compacted('brief', 'w-a', 'w-t'), brief()]));
