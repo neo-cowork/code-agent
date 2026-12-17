@@ -95,10 +95,10 @@ function probeLoopback(url: string): Promise<'responded' | 'refused'> {
   });
 }
 
-async function waitForLoopbackClosed(url: string, boundMs: number): Promise<void> {
+async function waitForLoopbackClosed(url: string, boundMs: number): Promise<boolean> {
   const deadline = Date.now() + boundMs;
   for (;;) {
-    if (await probeLoopback(url) === 'refused') return;
+    if (await probeLoopback(url) === 'refused') return true;
     if (Date.now() >= deadline) throw new Error(`OAuth loopback listener was still reachable after ${boundMs}ms`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -143,9 +143,10 @@ describe('MCPClient production OAuth path when no callback arrives', () => {
     await client.waitForPendingOAuthAuthorization(serverName);
     const settlementMs = Date.now() - settlementStarted;
     expect(settlementMs).toBeLessThan(2_000);
-    expect(identity ? coordinator.getFlowForServerIdentity(identity) : undefined).toBeUndefined();
+    const flowRemovedAfterTimeout = (identity ? coordinator.getFlowForServerIdentity(identity) : undefined) === undefined;
+    expect(flowRemovedAfterTimeout).toBe(true);
     if (!firstFlow) throw new Error('expected first OAuth flow');
-    await waitForLoopbackClosed(firstFlow.redirectUrl, 1_000);
+    const oldListenerClosed = await waitForLoopbackClosed(firstFlow.redirectUrl, 1_000);
 
     await connectExpectingAuthorization(client, config);
     const replacementFlow = identity ? coordinator.getFlowForServerIdentity(identity) : undefined;
@@ -168,8 +169,8 @@ describe('MCPClient production OAuth path when no callback arrives', () => {
       firstBrowser,
       secondBrowser,
       timeoutSettlementMs: settlementMs,
-      flowRemovedAfterTimeout: (identity ? coordinator.getFlowForServerIdentity(identity) : undefined) === undefined,
-      oldListenerClosed: true,
+      flowRemovedAfterTimeout,
+      oldListenerClosed,
       freshBrowser,
       connectedAfterFreshCallback: client.isConnected(serverName),
     });
