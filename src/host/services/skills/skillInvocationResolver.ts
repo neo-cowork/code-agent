@@ -227,7 +227,9 @@ function extractDirectSlashInvocation(message: string): { command: string; args?
 
 function includesInlineSlashSkill(message: string, skillName: string): boolean {
   if (URL_LIKE_SLASH_PATTERN.test(message)) return false;
-  return message.toLowerCase().includes(`/${skillName.toLowerCase()}`);
+  // 文件路径里的一段不是命令：「/Users/me/Neo-dev/…」曾被当成用户敲了 /neo，技能说明按「用户明确要求」灌进后台任务。
+  // ponytail: 中文目录后直接跟技能名（「我的项目/neo」）和「就是/neo啊」字面上分不开，仍按命令算。
+  return new RegExp(`(?<![\\w.~}-]|/[^\\s/]*)/${escapeRegExp(skillName)}(?![\\w/-]|\\.\\w)`, 'i').test(message);
 }
 
 function aliasScore(source: AliasSource, exactWholeMessage: boolean, alias: string): number {

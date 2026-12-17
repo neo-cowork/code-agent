@@ -80,6 +80,7 @@ import {
 import { isStartupAborted, raceStartupStep, startupStepAbandoned } from './startupAssemblyGuard';
 import { watchFirstModelRequest, noteFirstModelRequestPhase } from './firstModelRequestWatch';
 import { resolveStickyStrictSkillInvocation, resolveNaturalLanguageCreateRoleInvocation, dropDelegatedPromptAliasHit } from './conversationRuntimeStickySkill';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { buildStrictToolsetNotice } from '../../tools/skillBoundaryScope';
 import { extractUserRequest } from '../turnScaffold';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
@@ -886,7 +887,9 @@ export class ConversationRuntime {
     try {
       // 委派后台轮里机器拼装提示词（带 <drafted_task_plan> 信封）的裸词别名命中不是用户意图，
       // 见 dropDelegatedPromptAliasHit；其他辅助轮文本的别名命中维持原行为。
-      const directSkillHit = await raceStartupStep(
+      // 汇报后台结果的轮，整段输入都是宿主拼的（汇报规则 + 任务自述），里面没有用户要调的技能。
+      const reportsBackgroundResult = isBackgroundWakeMessage(this.ctx.messages?.findLast((message) => message.role === 'user') ?? {});
+      const directSkillHit = reportsBackgroundResult ? null : await raceStartupStep(
         this.ctx,
         resolveSkillInvocation(userRequest, this.ctx.workingDirectory, {
           sessionId: this.ctx.sessionId,
@@ -894,7 +897,7 @@ export class ConversationRuntime {
         }),
         'skill_discovery',
       );
-      const resolvedSkill = dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
+      const resolvedSkill = reportsBackgroundResult ? null : dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
         ?? await raceStartupStep(this.ctx, resolveStickyStrictSkillInvocation(this.ctx, userRequest), 'skill_discovery')
         ?? await raceStartupStep(this.ctx, resolveNaturalLanguageCreateRoleInvocation(this.ctx, userRequest), 'skill_discovery');
       if (isStartupAborted(this.ctx)) return null;

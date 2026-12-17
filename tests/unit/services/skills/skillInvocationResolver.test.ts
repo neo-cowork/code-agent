@@ -216,6 +216,19 @@ describe('skillInvocationResolver', () => {
     expect(resolved?.matchKind).toBe('inline-slash');
   });
 
+  // 2026-12-16 真机：任务书和结果摘要里的工作目录 …/Neo-dev/… 被当成用户敲了 /neo，27 次。
+  it('a path segment is not an inline slash command, a typed one still is', () => {
+    const neo = skill({ name: 'neo', description: 'Neo project helper.' });
+    for (const path of [
+      '在当前工作目录 /Users/linchen/Neo-dev/任务_1216_写一份示例周报 下完成两件事',
+      '目录（/Users/me/Neo-dev/a）', '打开 /tmp/neo 看看', '读 ./neo', '看 ~/neo', '读 ${HOME}/neo',
+      'cat /neo/readme', 'cat /neo.md', '看 /资料/neo', '跑 /neo-2',
+    ]) expect(resolveSkillInvocationFromSkills(path, [neo]), path).toBeNull();
+    for (const typed of ['用 /neo 看一下', '就是/neo啊', '先跑（/neo）', '请用：/neo。', '看 /tmp/a.txt 然后 /Neo']) {
+      expect(resolveSkillInvocationFromSkills(typed, [neo])?.matchKind, typed).toBe('inline-slash');
+    }
+  });
+
   it('uses metadata and frontmatter aliases without hardcoded product names', async () => {
     const deploy = skill({
       name: 'deploy-box',
