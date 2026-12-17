@@ -2692,13 +2692,16 @@ describe('ConversationRuntime', () => {
       );
     });
 
-    it('executes the compaction path when the current response is under context pressure', async () => {
+    it.each([
+      ['plain input', { inputTokens: 120_000, outputTokens: 1 }],
+      ['cache writes', { inputTokens: 0, outputTokens: 1, cacheCreationTokens: 120_000 }],
+    ])('executes the compaction path when the current response is under context pressure (%s)', async (_label, usage) => {
       activityMocks.formatActivityPromptContext.mockReturnValueOnce({ mode: 'none' });
       modules.contextAssembly.inference.mockResolvedValue({
         type: 'text',
         content: 'Done!',
         finishReason: 'end_turn',
-        usage: { inputTokens: 120_000, outputTokens: 1 },
+        usage,
       });
 
       await runtime.run('context pressure');

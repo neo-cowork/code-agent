@@ -57,6 +57,7 @@ type VoiceWorkEvent =
   | {
       phase: 'first_cua_action';
       workItemId: string;
+      turnId?: string;
       speechStoppedAt: number;
       firstCuaAt: number;
       speechToDispatchMs: number;
@@ -199,6 +200,7 @@ export function recordVoiceWorkEvent(event: VoiceWorkEvent): void {
           }
         : { 'voice_work.work_item_id': event.workItemId }),
       ...(event.phase === 'first_cua_action' ? {
+        ...(event.turnId ? { 'voice_work.turn_id': event.turnId } : {}),
         'voice_work.speech_stopped_at': event.speechStoppedAt,
         'voice_work.first_cua_at': event.firstCuaAt,
         'voice_work.speech_to_dispatch_ms': event.speechToDispatchMs,

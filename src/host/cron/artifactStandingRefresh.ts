@@ -13,10 +13,12 @@ import {
   findStandingRefreshJob,
   getArtifactRefreshMetadata,
   STANDING_REFRESH_FAILURE,
+  standingRefreshNeedsCheck,
   type ArtifactRefreshMetadata,
   type StandingRefreshJobView,
 } from '../../shared/artifactStandingRefresh';
 import { cronWriteScopeFolder } from '../../shared/cronWriteScope';
+import { cronFailureSourceText } from '../../shared/utils/cronFailureClassification';
 import {
   createSnapshot,
   publishVersion,
@@ -121,9 +123,8 @@ async function markRefresh(
 ): Promise<void> {
   const base = getArtifactRefreshMetadata(metadataBase);
   if (!base) return;
-  // 「文件可能只改了一半」要留到刷新成功为止：后面再失败，保住的也是那份没确认过的内容。
-  const unfinished = STANDING_REFRESH_FAILURE.noResultFileChanged;
-  if (failure && failure.reason !== unfinished && base.lastRefreshFailed?.reason === unfinished) return;
+  // 「请检查文件」要留到刷新成功为止：后面再失败，保住的也是那份没确认过的内容。
+  if (failure && !standingRefreshNeedsCheck(failure.reason) && standingRefreshNeedsCheck(base.lastRefreshFailed?.reason)) return;
   const next: ArtifactRefreshMetadata = {
     path: base.path,
     instruction: base.instruction,
@@ -162,7 +163,7 @@ export async function finishArtifactRefresh(
     }
   }
   const failure = outcome.runFailed
-    ? `${STANDING_REFRESH_FAILURE.runFailedPrefix}${errorText(outcome.error)}`
+    ? `${STANDING_REFRESH_FAILURE.runFailedPrefix}${cronFailureSourceText(outcome.error ?? 'unknown error')}`
     : verifyRefreshedArtifact(state.path);
   if (!failure) {
     let changed = false;

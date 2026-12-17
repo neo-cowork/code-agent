@@ -837,3 +837,51 @@ export const JEV_WARDEN_LIMITS = {
 export function isJevWardenEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.CODE_AGENT_JEV_WARDEN === '1';
 }
+
+// ============================================================================
+// Voice early first-step open question (N-VOICE-CUA-EARLY-FIRST-STEP)
+// Separate from VOICE_INTERRUPT_JEV_QUESTIONS (speech_kind remains untouched).
+// Thresholds pinned to JEV_MODEL (jev-1.13.0).
+// ============================================================================
+
+export const VOICE_EARLY_FIRST_STEP_TARGET_NONE = 'none';
+
+export const VOICE_EARLY_FIRST_STEP_THRESHOLDS = {
+  minChoiceConfidence: 0.75,
+  minReadyNoul: 0.75,
+  timeoutMs: 1_500,
+} as const;
+
+export function buildVoiceEarlyFirstStepQuestions(
+  candidateCriteria: Record<string, string>,
+): Record<string, JevQuestionSpec> {
+  return {
+    early_first_step_kind: {
+      type: 'choice',
+      instructions:
+        'In a live voice call, the user is speaking (`utterance_text` may be a partial ASR transcript). Has the current speaker already clearly and unambiguously asked Neo to perform ONE reversible first step right now — specifically opening one named desktop application or navigating to one explicit web destination — without retracting, negating, hedging, or naming conflicting targets?',
+      criteria: {
+        open_app:
+          'The speaker explicitly and unambiguously asks to open or launch one specific named desktop application as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
+        navigate_url:
+          'The speaker explicitly and unambiguously asks to open or go to one specific explicit web URL or domain as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
+        defer:
+          'No clear reversible open yet: ambiguous, incomplete, unrelated, asking a question, discussing without requesting an open, requesting a non-open action (click, type, delete, send, submit), naming multiple targets, or withdrawing/stopping.',
+      },
+    },
+    early_first_step_target: {
+      type: 'choice',
+      instructions:
+        'Pick the single candidate key from `candidates` that the speaker explicitly named to open or navigate to right now. Pick `none` unless `early_first_step_kind` is `open_app` or `navigate_url` and exactly one candidate matches unambiguously.',
+      criteria: {
+        ...candidateCriteria,
+        [VOICE_EARLY_FIRST_STEP_TARGET_NONE]: 'No single unambiguous named app or web destination.',
+      },
+    },
+    early_first_step_confident: {
+      type: 'noul',
+      instructions:
+        'Has the speaker clearly and unambiguously named one reversible app open or web navigation that is safe to start before they finish speaking, with no retraction, hesitation, or conflicting targets?',
+    },
+  };
+}
