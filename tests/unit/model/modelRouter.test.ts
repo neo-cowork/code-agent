@@ -9,6 +9,7 @@ import { PROVIDER_REGISTRY } from '../../../src/host/model/providerRegistry';
 import {
   DEFAULT_PROVIDER,
   DEFAULT_MODELS,
+  MODEL_API_ENDPOINTS,
   PROVIDER_FALLBACK_CHAIN,
   VISION_DEFAULT_MODELS,
 } from '../../../src/shared/constants';
@@ -476,7 +477,9 @@ describe('ModelRouter', () => {
     });
 
     it('picks the latest vision model of the same provider, not the first id that contains flash', () => {
-      const fallback = router.getFallbackConfig('vision', { provider: 'zhipu', model: 'glm-5.3', maxTokens: 8192 });
+      const fallback = router.getFallbackConfig('vision', {
+        provider: 'zhipu', model: 'glm-5.3', maxTokens: 8192, baseUrl: MODEL_API_ENDPOINTS.zhipuOfficial,
+      });
       expect(fallback).toMatchObject({ provider: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu });
     });
 
