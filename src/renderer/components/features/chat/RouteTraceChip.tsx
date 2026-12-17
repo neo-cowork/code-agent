@@ -26,7 +26,7 @@ import { routeTraceDiagnosticsEn, routeTraceDiagnosticsZh } from '../../../i18n/
  * 只有真正发生路由/降级/外部引擎问题时才显示。
  */
 export function shouldRenderModelDecisionChip(decision: ModelDecisionEventData): boolean {
-  if (decision.fallbackFrom) return true;
+  if (decision.fallbackFrom || decision.fallbackRoute) return true;
   if (decision.externalEngine?.failure) return true;
   if (
     decision.resolvedModel
@@ -192,13 +192,19 @@ type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
 
 type FallbackEndpoint = NonNullable<ModelDecisionEventData['fallbackRoute']>['from'];
 
+function replaceTemplateValues(template: string, values: Record<string, string>): string {
+  return template.replace(/\{([a-zA-Z]+)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
+}
+
 function parseLegacyFallbackEndpoint(value: string): FallbackEndpoint | null {
-  const slash = value.indexOf('/');
-  const provider = slash < 0 ? value : value.slice(0, slash);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const slash = trimmed.indexOf('/');
+  const provider = (slash < 0 ? trimmed : trimmed.slice(0, slash)).trim();
   if (!provider) return null;
   if (slash < 0) return { provider };
-  const model = value.slice(slash + 1);
-  return model ? { provider, model } : null;
+  const model = trimmed.slice(slash + 1).trim();
+  return model ? { provider, model } : { provider };
 }
 
 function formatFallbackEndpointLabel(
@@ -211,6 +217,17 @@ function formatFallbackEndpointLabel(
   return endpoint.model ? `${provider}/${endpoint.model}` : provider;
 }
 
+function isFallbackDecision(decision: ModelDecisionEventData): boolean {
+  return Boolean(
+    decision.fallbackRoute
+    || decision.fallbackFrom
+    || decision.fallbackKind
+    || decision.fallbackCapability
+    || decision.reason === 'fallback-availability'
+    || decision.reason === 'capability-vision',
+  );
+}
+
 /**
  * 当前回落记录带结构化 fallbackRoute；旧记录只有 fallbackFrom 与 resolved*。
  * 两种来源都在渲染层按界面语言和服务名组句，类别不明的旧记录只说是中性切换。
@@ -220,11 +237,26 @@ function formatFallbackSummary(
   copy: RouteTraceCopy,
   language: Language,
   providerNames: ProviderDisplayNames,
+  changed: boolean,
 ): string | null {
+  const structuredFrom = decision.fallbackRoute?.from?.provider?.trim()
+    ? decision.fallbackRoute.from
+    : null;
   const legacyFrom = decision.fallbackFrom ? parseLegacyFallbackEndpoint(decision.fallbackFrom) : null;
-  const fromEndpoint = decision.fallbackRoute?.from ?? legacyFrom;
+  const hasExplicitFallbackMetadata = Boolean(
+    decision.fallbackKind
+    || decision.fallbackCapability
+    || (typeof decision.fallbackFrom === 'string' && decision.fallbackFrom.trim().length > 0),
+  );
+  const inferredFrom = hasExplicitFallbackMetadata && changed && decision.requestedProvider
+    ? { provider: decision.requestedProvider, ...(decision.requestedModel ? { model: decision.requestedModel } : {}) }
+    : null;
+  const fromEndpoint = structuredFrom ?? legacyFrom ?? inferredFrom;
   if (!fromEndpoint) return null;
-  const toEndpoint = decision.fallbackRoute?.to ?? { provider: decision.resolvedProvider, model: decision.resolvedModel };
+  const structuredTo = decision.fallbackRoute?.to?.provider?.trim()
+    ? decision.fallbackRoute.to
+    : null;
+  const toEndpoint = structuredTo ?? { provider: decision.resolvedProvider, model: decision.resolvedModel };
   const from = formatFallbackEndpointLabel(fromEndpoint, decision, language, providerNames);
   const to = formatFallbackEndpointLabel(toEndpoint, decision, language, providerNames);
   const capability = decision.fallbackCapability ?? (decision.reason === 'capability-vision' ? 'vision' : undefined);
@@ -232,14 +264,86 @@ function formatFallbackSummary(
   const capabilityLabel = capability === 'vision' || capability === 'reasoning'
     ? copy.fallbackCapabilities[capability]
     : copy.fallbackCapabilities.other;
-  const values: Record<string, string> = { from, to, capability: capabilityLabel };
   const template = kind === 'capability'
     ? copy.fallbackCapability
     : kind === 'availability'
       ? copy.fallbackUnavailable
       : copy.fallbackSwitch;
   // 一次替换完所有占位：用户起的服务名里带 {to} 这类字样时原样显示。
-  return template.replace(/\{(from|to|capability)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
+  return replaceTemplateValues(template, { from, to, capability: capabilityLabel });
+}
+
+function formatNonFallbackSummary(
+  decision: ModelDecisionEventData,
+  copy: RouteTraceCopy,
+  requested: string,
+  resolved: string,
+  changed: boolean,
+): string {
+  const summaries = copy.summaries;
+  if (decision.externalEngine) {
+    const engine = decision.externalEngine.label
+      || ENGINE_KIND_LABELS[decision.externalEngine.kind]
+      || decision.externalEngine.kind;
+    const model = decision.externalEngine.model || decision.resolvedModel;
+    if (decision.externalEngine.failure) {
+      return replaceTemplateValues(summaries.externalEngineFailure, { engine, model });
+    }
+    return replaceTemplateValues(summaries.externalEngineActive, { engine, model });
+  }
+
+  switch (decision.reason) {
+    case 'role-tier':
+      return replaceTemplateValues(summaries.roleTier, {
+        role: decision.role?.trim() || summaries.defaultRole,
+      });
+    case 'simple-task-free':
+      return summaries.simpleTaskFree;
+    case 'billing-gate-skip':
+      return decision.billingMode === 'unknown'
+        ? summaries.billingGateUnknown
+        : summaries.billingGateNoSavings;
+    case 'strategy-fast':
+      return summaries.strategyFast;
+    case 'strategy-main':
+      return summaries.strategyMain;
+    case 'strategy-deep':
+      return summaries.strategyDeep;
+    case 'strategy-vision':
+      return summaries.strategyVision;
+    case 'default-model':
+      return changed
+        ? replaceTemplateValues(summaries.defaultModelResolved, { from: requested, to: resolved })
+        : summaries.defaultModel;
+    case 'user-selected':
+    default:
+      if (changed) {
+        return replaceTemplateValues(summaries.userSelectedResolved, { from: requested, to: resolved });
+      }
+      if (decision.costPolicy === 'user-locked' || !decision.taskClass) {
+        return summaries.userSelectedLocked;
+      }
+      if (decision.taskClass !== 'simple' && decision.taskClass !== 'unknown') {
+        return summaries.userSelectedQuality;
+      }
+      return summaries.userSelectedKeep;
+  }
+}
+
+function resolveRouteSummary(
+  decision: ModelDecisionEventData,
+  copy: RouteTraceCopy,
+  language: Language,
+  providerNames: ProviderDisplayNames,
+  requested: string,
+  resolved: string,
+  changed: boolean,
+): string {
+  if (isFallbackDecision(decision)) {
+    return formatFallbackSummary(decision, copy, language, providerNames, changed)
+      ?? (changed ? `${requested} -> ${resolved}` : resolved);
+  }
+  return formatNonFallbackSummary(decision, copy, requested, resolved, changed);
 }
 
 function formatComplexityScore(score?: number): string | null {
@@ -483,9 +587,7 @@ export const RouteTraceChip: React.FC<{
   const changed = decision.requestedProvider !== decision.resolvedProvider
     || decision.requestedModel !== decision.resolvedModel;
   const label = routeCopy.reasons[decision.reason];
-  const summary = formatFallbackSummary(decision, routeCopy, language, providerNames)
-    ?? decision.strategySummary
-    ?? (changed ? `${requested} -> ${resolved}` : resolved);
+  const summary = resolveRouteSummary(decision, routeCopy, language, providerNames, requested, resolved, changed);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
   const complexityScore = formatComplexityScore(decision.complexityScore);
   const providerHealth = formatProviderHealth(decision, language, providerNames);
