@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { scheduledTaskLabels } from '../i18n/scheduledTasks';
-import { APPROVAL_NOTIFICATION_TEXT } from '../i18n/approvalNotification';
+import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '../i18n/approvalNotification';
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
 import { findConnectorToolMetadata, isMcpToolName } from '../contract/workbenchTools';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
@@ -231,7 +231,7 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
 export function permissionNotice(
   toolName: string | undefined,
   language: 'zh' | 'en',
-  context: 'approval' | 'parked' | 'first_wake' = 'approval',
+  context: ApprovalNotificationContext = 'approval',
   sessionTitle?: string,
 ): { title: string; body: string } {
   const copy = APPROVAL_NOTIFICATION_TEXT[language];

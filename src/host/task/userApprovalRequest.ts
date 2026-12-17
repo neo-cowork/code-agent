@@ -11,6 +11,8 @@ import { APPROVAL_REQUEST_JUDGE } from '../../shared/constants/sessionCommandCen
 import { getProjectConfigDir, getUserConfigDir } from '../config/configPaths';
 import { discoverAgentFilesCached } from '../context/agentsDiscovery';
 import { MAX_AGENT_FILES_TO_INJECT } from '../hooks/builtins/agentsHooks';
+import { loadAllHooksConfig } from '../hooks/configParser';
+import { hasHooksForEvent, mergeHooks } from '../hooks/merger';
 import { loadMemoryIndexForSession } from '../lightMemory/indexLoader';
 import { quickTask } from '../model/quickModel';
 import { loadProjectSystemPrompt } from '../prompts/projectSystemPrompt';
@@ -59,7 +61,7 @@ async function loadStandingRequests(dirs: ApprovalRequestDirs, sessionId: string
 
 /**
  * true = 要求过或拿不准，false = 没要求过，undefined = 判断不了（看不全、没配快模型、调用失败），由调用方沿用前台模型标的。
- * 前台模型看到的材料这里没有全给：用过工具（读过的文件等）或有命中的记忆时，「没要求过」不可信，只采信「要求过」。
+ * 前台模型看到的材料这里没有全给：用过工具（读过的文件等）、有命中的记忆、用户配了会附加文字的 hook 时，「没要求过」不可信，只采信「要求过」。
  */
 export async function userWantsApproval(history: readonly Message[], task: string, dirs: ApprovalRequestDirs, sessionId: string, abortSignal: AbortSignal): Promise<boolean | undefined> {
   const visible = history.filter((message) => !message.isMeta && message.visibility !== 'rewound' && !isRelayedInputMessage(message) && (message.role === 'user' || (message.role === 'assistant' && message.content.trim())));
@@ -69,7 +71,9 @@ export async function userWantsApproval(history: readonly Message[], task: strin
       || message.toolCalls?.some((call) => ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === call.name)))) return undefined;
   const query = visible.findLast((message) => message.role === 'user')?.content ?? '';
   const { standing, memoryHit } = await loadStandingRequests(dirs, sessionId, query);
-  const sawEverything = !memoryHit && !history.some((message) => message.toolCalls?.some((call) => call.name !== 'delegate_task'));
+  const hooks = mergeHooks(await loadAllHooksConfig(dirs.project));
+  const hookText = hasHooksForEvent(hooks, 'UserPromptSubmit') || hasHooksForEvent(hooks, 'SessionStart');
+  const sawEverything = !memoryHit && !hookText && !history.some((message) => message.toolCalls?.some((call) => call.name !== 'delegate_task'));
   const prompt = buildApprovalRequestPrompt(visible, standing, task);
   if (prompt.length > APPROVAL_REQUEST_JUDGE.MAX_PROMPT_CHARS) return undefined;
   const answer = await quickTask(prompt, APPROVAL_REQUEST_JUDGE.MAX_TOKENS,

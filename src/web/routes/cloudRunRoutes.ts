@@ -1,3 +1,7 @@
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
+import { CloudBudgetError } from '../../host/services/cloudRun/cloudBudget';
+import { cloudBudgetReason } from '../../shared/i18n/cloudBudget';
+import { getHostUiLocale } from '../../host/config/hostUiLocale';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
 
@@ -53,6 +57,7 @@ interface CloudRunRuntimeDeps {
    * 通道入站接线（IngressPipeline）是另一张单。
    */
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
+  onChannelBudgetBlocked?: (record: CloudRunRecord, block: CloudBudgetBlock) => void;
   canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
   onChannelReady?: (listener: (accountId: string) => void) => void;
   /** A channel row the startup sweep interrupted; the channel wiring reclaims it once its channel is back. */
@@ -155,6 +160,7 @@ export class CloudRunRouteRuntime {
         record.trigger !== 'channel' || !this.deps.executeChannelRun
           ? true
           : (this.deps.canPromoteChannelRun?.(record) ?? true),
+      account => this.promoteAccount(account, 'budget'),
       );
       ledger.onTransition((transition) => {
         const releasedClaim = transition.toState === 'queued';
@@ -218,10 +224,13 @@ export class CloudRunRouteRuntime {
       }
       return ready;
     };
-    let promoted = this.ledger().promoteNext(accountId, canPromote);
+    const promote = () => this.ledger().promoteNext(accountId, canPromote, (record, block) => {
+      if (record.trigger === 'channel') this.deps.onChannelBudgetBlocked?.(record, block);
+    });
+    let promoted = promote();
     while (promoted) {
       this.startPromoted(promoted);
-      promoted = this.ledger().promoteNext(accountId, canPromote);
+      promoted = promote();
     }
   }
 
@@ -409,6 +418,11 @@ export async function admitDelegatedTurn(input: {
     }
     return 'ran';
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      input.logger.warn('[CloudRun] admitDelegatedTurn denied', { code: error.block.code });
+      reportCloudAdmission(id, { kind: 'blocked', block: error.block });
+      throw error;
+    }
     reportCloudAdmission(id, { kind: 'unknown' });
     if (error instanceof CloudRunAccountRequiredError) {
       input.logger.warn('[CloudRun] Delegated delivery to cloud-marked session refused: no verified account (fail-closed)', {
@@ -449,6 +463,12 @@ export async function handleCloudRunAdmission(input: {
       throw error;
     }
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      input.res.status(error.block.code === 'CLOUD_BUDGET_REACHED' ? 429 : 503).json({
+        ...error.block, error: cloudBudgetReason(error.block, getHostUiLocale()),
+      });
+      return;
+    }
     if (error instanceof CloudRunAccountRequiredError) {
       sendAccountRequired(input.res);
       return;

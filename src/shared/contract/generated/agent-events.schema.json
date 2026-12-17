@@ -5,7 +5,7 @@
       "$ref": "#/$defs/__schema0"
     },
     {
-      "$ref": "#/$defs/__schema257"
+      "$ref": "#/$defs/__schema258"
     }
   ],
   "title": "AgentEventEnvelope",
@@ -35,229 +35,229 @@
           "$ref": "#/$defs/__schema23"
         },
         {
-          "$ref": "#/$defs/__schema26"
+          "$ref": "#/$defs/__schema27"
         },
         {
-          "$ref": "#/$defs/__schema29"
+          "$ref": "#/$defs/__schema30"
         },
         {
-          "$ref": "#/$defs/__schema32"
+          "$ref": "#/$defs/__schema33"
         },
         {
-          "$ref": "#/$defs/__schema35"
+          "$ref": "#/$defs/__schema36"
         },
         {
-          "$ref": "#/$defs/__schema38"
+          "$ref": "#/$defs/__schema39"
         },
         {
-          "$ref": "#/$defs/__schema41"
+          "$ref": "#/$defs/__schema42"
         },
         {
-          "$ref": "#/$defs/__schema44"
+          "$ref": "#/$defs/__schema45"
         },
         {
-          "$ref": "#/$defs/__schema47"
+          "$ref": "#/$defs/__schema48"
         },
         {
-          "$ref": "#/$defs/__schema50"
+          "$ref": "#/$defs/__schema51"
         },
         {
-          "$ref": "#/$defs/__schema53"
+          "$ref": "#/$defs/__schema54"
         },
         {
-          "$ref": "#/$defs/__schema56"
+          "$ref": "#/$defs/__schema57"
         },
         {
-          "$ref": "#/$defs/__schema60"
+          "$ref": "#/$defs/__schema61"
         },
         {
-          "$ref": "#/$defs/__schema64"
+          "$ref": "#/$defs/__schema65"
         },
         {
-          "$ref": "#/$defs/__schema67"
+          "$ref": "#/$defs/__schema68"
         },
         {
-          "$ref": "#/$defs/__schema70"
+          "$ref": "#/$defs/__schema71"
         },
         {
-          "$ref": "#/$defs/__schema74"
+          "$ref": "#/$defs/__schema75"
         },
         {
-          "$ref": "#/$defs/__schema77"
+          "$ref": "#/$defs/__schema78"
         },
         {
-          "$ref": "#/$defs/__schema80"
+          "$ref": "#/$defs/__schema81"
         },
         {
-          "$ref": "#/$defs/__schema83"
+          "$ref": "#/$defs/__schema84"
         },
         {
-          "$ref": "#/$defs/__schema86"
+          "$ref": "#/$defs/__schema87"
         },
         {
-          "$ref": "#/$defs/__schema89"
+          "$ref": "#/$defs/__schema90"
         },
         {
-          "$ref": "#/$defs/__schema92"
+          "$ref": "#/$defs/__schema93"
         },
         {
-          "$ref": "#/$defs/__schema96"
+          "$ref": "#/$defs/__schema97"
         },
         {
-          "$ref": "#/$defs/__schema99"
+          "$ref": "#/$defs/__schema100"
         },
         {
-          "$ref": "#/$defs/__schema102"
+          "$ref": "#/$defs/__schema103"
         },
         {
-          "$ref": "#/$defs/__schema105"
+          "$ref": "#/$defs/__schema106"
         },
         {
-          "$ref": "#/$defs/__schema108"
+          "$ref": "#/$defs/__schema109"
         },
         {
-          "$ref": "#/$defs/__schema111"
+          "$ref": "#/$defs/__schema112"
         },
         {
-          "$ref": "#/$defs/__schema114"
+          "$ref": "#/$defs/__schema115"
         },
         {
-          "$ref": "#/$defs/__schema117"
+          "$ref": "#/$defs/__schema118"
         },
         {
-          "$ref": "#/$defs/__schema120"
+          "$ref": "#/$defs/__schema121"
         },
         {
-          "$ref": "#/$defs/__schema123"
+          "$ref": "#/$defs/__schema124"
         },
         {
-          "$ref": "#/$defs/__schema126"
+          "$ref": "#/$defs/__schema127"
         },
         {
-          "$ref": "#/$defs/__schema133"
+          "$ref": "#/$defs/__schema134"
         },
         {
-          "$ref": "#/$defs/__schema136"
+          "$ref": "#/$defs/__schema137"
         },
         {
-          "$ref": "#/$defs/__schema139"
+          "$ref": "#/$defs/__schema140"
         },
         {
-          "$ref": "#/$defs/__schema142"
+          "$ref": "#/$defs/__schema143"
         },
         {
-          "$ref": "#/$defs/__schema145"
+          "$ref": "#/$defs/__schema146"
         },
         {
-          "$ref": "#/$defs/__schema148"
+          "$ref": "#/$defs/__schema149"
         },
         {
-          "$ref": "#/$defs/__schema151"
+          "$ref": "#/$defs/__schema152"
         },
         {
-          "$ref": "#/$defs/__schema154"
+          "$ref": "#/$defs/__schema155"
         },
         {
-          "$ref": "#/$defs/__schema157"
+          "$ref": "#/$defs/__schema158"
         },
         {
-          "$ref": "#/$defs/__schema160"
+          "$ref": "#/$defs/__schema161"
         },
         {
-          "$ref": "#/$defs/__schema163"
+          "$ref": "#/$defs/__schema164"
         },
         {
-          "$ref": "#/$defs/__schema166"
+          "$ref": "#/$defs/__schema167"
         },
         {
-          "$ref": "#/$defs/__schema169"
+          "$ref": "#/$defs/__schema170"
         },
         {
-          "$ref": "#/$defs/__schema172"
+          "$ref": "#/$defs/__schema173"
         },
         {
-          "$ref": "#/$defs/__schema175"
+          "$ref": "#/$defs/__schema176"
         },
         {
-          "$ref": "#/$defs/__schema178"
+          "$ref": "#/$defs/__schema179"
         },
         {
-          "$ref": "#/$defs/__schema181"
+          "$ref": "#/$defs/__schema182"
         },
         {
-          "$ref": "#/$defs/__schema184"
+          "$ref": "#/$defs/__schema185"
         },
         {
-          "$ref": "#/$defs/__schema187"
+          "$ref": "#/$defs/__schema188"
         },
         {
-          "$ref": "#/$defs/__schema190"
+          "$ref": "#/$defs/__schema191"
         },
         {
-          "$ref": "#/$defs/__schema193"
+          "$ref": "#/$defs/__schema194"
         },
         {
-          "$ref": "#/$defs/__schema196"
+          "$ref": "#/$defs/__schema197"
         },
         {
-          "$ref": "#/$defs/__schema198"
+          "$ref": "#/$defs/__schema199"
         },
         {
-          "$ref": "#/$defs/__schema200"
+          "$ref": "#/$defs/__schema201"
         },
         {
-          "$ref": "#/$defs/__schema203"
+          "$ref": "#/$defs/__schema204"
         },
         {
-          "$ref": "#/$defs/__schema206"
+          "$ref": "#/$defs/__schema207"
         },
         {
-          "$ref": "#/$defs/__schema209"
+          "$ref": "#/$defs/__schema210"
         },
         {
-          "$ref": "#/$defs/__schema212"
+          "$ref": "#/$defs/__schema213"
         },
         {
-          "$ref": "#/$defs/__schema215"
+          "$ref": "#/$defs/__schema216"
         },
         {
-          "$ref": "#/$defs/__schema218"
+          "$ref": "#/$defs/__schema219"
         },
         {
-          "$ref": "#/$defs/__schema221"
+          "$ref": "#/$defs/__schema222"
         },
         {
-          "$ref": "#/$defs/__schema224"
+          "$ref": "#/$defs/__schema225"
         },
         {
-          "$ref": "#/$defs/__schema227"
+          "$ref": "#/$defs/__schema228"
         },
         {
-          "$ref": "#/$defs/__schema230"
+          "$ref": "#/$defs/__schema231"
         },
         {
-          "$ref": "#/$defs/__schema233"
+          "$ref": "#/$defs/__schema234"
         },
         {
-          "$ref": "#/$defs/__schema236"
+          "$ref": "#/$defs/__schema237"
         },
         {
-          "$ref": "#/$defs/__schema239"
+          "$ref": "#/$defs/__schema240"
         },
         {
-          "$ref": "#/$defs/__schema242"
+          "$ref": "#/$defs/__schema243"
         },
         {
-          "$ref": "#/$defs/__schema245"
+          "$ref": "#/$defs/__schema246"
         },
         {
-          "$ref": "#/$defs/__schema248"
+          "$ref": "#/$defs/__schema249"
         },
         {
-          "$ref": "#/$defs/__schema251"
+          "$ref": "#/$defs/__schema252"
         },
         {
-          "$ref": "#/$defs/__schema254"
+          "$ref": "#/$defs/__schema255"
         }
       ],
       "title": "AgentEvent",
@@ -1594,6 +1594,22 @@
             }
           ]
         },
+        "fallbackRoute": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/__schema26"
+            },
+            "to": {
+              "$ref": "#/$defs/__schema26"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "additionalProperties": false
+        },
         "turnId": {
           "type": "string"
         },
@@ -1616,11 +1632,26 @@
     "__schema26": {
       "type": "object",
       "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "__schema27": {
+      "type": "object",
+      "properties": {
         "type": {
-          "$ref": "#/$defs/__schema27"
+          "$ref": "#/$defs/__schema28"
         },
         "data": {
-          "$ref": "#/$defs/__schema28"
+          "$ref": "#/$defs/__schema29"
         }
       },
       "required": [
@@ -1631,11 +1662,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema27": {
+    "__schema28": {
       "type": "string",
       "const": "hook_trigger"
     },
-    "__schema28": {
+    "__schema29": {
       "type": "object",
       "properties": {
         "timestamp": {
@@ -1714,14 +1745,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema29": {
+    "__schema30": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema30"
+          "$ref": "#/$defs/__schema31"
         },
         "data": {
-          "$ref": "#/$defs/__schema31"
+          "$ref": "#/$defs/__schema32"
         }
       },
       "required": [
@@ -1732,11 +1763,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema30": {
+    "__schema31": {
       "type": "string",
       "const": "hook_started"
     },
-    "__schema31": {
+    "__schema32": {
       "type": "object",
       "properties": {
         "timestamp": {
@@ -1767,14 +1798,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema32": {
+    "__schema33": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema33"
+          "$ref": "#/$defs/__schema34"
         },
         "data": {
-          "$ref": "#/$defs/__schema34"
+          "$ref": "#/$defs/__schema35"
         }
       },
       "required": [
@@ -1785,11 +1816,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema33": {
+    "__schema34": {
       "type": "string",
       "const": "error"
     },
-    "__schema34": {
+    "__schema35": {
       "type": "object",
       "properties": {
         "message": {
@@ -1819,14 +1850,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema35": {
+    "__schema36": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema36"
+          "$ref": "#/$defs/__schema37"
         },
         "data": {
-          "$ref": "#/$defs/__schema37"
+          "$ref": "#/$defs/__schema38"
         }
       },
       "required": [
@@ -1837,11 +1868,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema36": {
+    "__schema37": {
       "type": "string",
       "const": "message_delta"
     },
-    "__schema37": {
+    "__schema38": {
       "type": "object",
       "properties": {
         "role": {
@@ -1886,14 +1917,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema38": {
+    "__schema39": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema39"
+          "$ref": "#/$defs/__schema40"
         },
         "data": {
-          "$ref": "#/$defs/__schema40"
+          "$ref": "#/$defs/__schema41"
         }
       },
       "required": [
@@ -1904,11 +1935,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema39": {
+    "__schema40": {
       "type": "string",
       "const": "message_snapshot"
     },
-    "__schema40": {
+    "__schema41": {
       "type": "object",
       "properties": {
         "role": {
@@ -1942,14 +1973,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema41": {
+    "__schema42": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema42"
+          "$ref": "#/$defs/__schema43"
         },
         "data": {
-          "$ref": "#/$defs/__schema43"
+          "$ref": "#/$defs/__schema44"
         }
       },
       "required": [
@@ -1960,33 +1991,33 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema42": {
+    "__schema43": {
       "type": "string",
       "const": "stream_chunk"
-    },
-    "__schema43": {
-      "type": "object",
-      "properties": {
-        "content": {
-          "type": "string"
-        },
-        "turnId": {
-          "type": "string"
-        },
-        "parentToolUseId": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
     },
     "__schema44": {
       "type": "object",
       "properties": {
+        "content": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "parentToolUseId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "__schema45": {
+      "type": "object",
+      "properties": {
         "type": {
-          "$ref": "#/$defs/__schema45"
+          "$ref": "#/$defs/__schema46"
         },
         "data": {
-          "$ref": "#/$defs/__schema46"
+          "$ref": "#/$defs/__schema47"
         }
       },
       "required": [
@@ -1997,11 +2028,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema45": {
+    "__schema46": {
       "type": "string",
       "const": "stream_reasoning"
     },
-    "__schema46": {
+    "__schema47": {
       "type": "object",
       "properties": {
         "content": {
@@ -2016,14 +2047,14 @@
       },
       "additionalProperties": false
     },
-    "__schema47": {
+    "__schema48": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema48"
+          "$ref": "#/$defs/__schema49"
         },
         "data": {
-          "$ref": "#/$defs/__schema49"
+          "$ref": "#/$defs/__schema50"
         }
       },
       "required": [
@@ -2034,11 +2065,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema48": {
+    "__schema49": {
       "type": "string",
       "const": "stream_tool_call_start"
     },
-    "__schema49": {
+    "__schema50": {
       "type": "object",
       "properties": {
         "index": {
@@ -2059,14 +2090,14 @@
       },
       "additionalProperties": false
     },
-    "__schema50": {
+    "__schema51": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema51"
+          "$ref": "#/$defs/__schema52"
         },
         "data": {
-          "$ref": "#/$defs/__schema52"
+          "$ref": "#/$defs/__schema53"
         }
       },
       "required": [
@@ -2077,11 +2108,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema51": {
+    "__schema52": {
       "type": "string",
       "const": "stream_tool_call_delta"
     },
-    "__schema52": {
+    "__schema53": {
       "type": "object",
       "properties": {
         "index": {
@@ -2102,14 +2133,14 @@
       },
       "additionalProperties": false
     },
-    "__schema53": {
+    "__schema54": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema54"
+          "$ref": "#/$defs/__schema55"
         },
         "data": {
-          "$ref": "#/$defs/__schema55"
+          "$ref": "#/$defs/__schema56"
         }
       },
       "required": [
@@ -2120,11 +2151,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema54": {
+    "__schema55": {
       "type": "string",
       "const": "todo_update"
     },
-    "__schema55": {
+    "__schema56": {
       "type": "array",
       "items": {
         "type": "object",
@@ -2152,14 +2183,14 @@
         "additionalProperties": false
       }
     },
-    "__schema56": {
+    "__schema57": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema57"
+          "$ref": "#/$defs/__schema58"
         },
         "data": {
-          "$ref": "#/$defs/__schema58"
+          "$ref": "#/$defs/__schema59"
         }
       },
       "required": [
@@ -2170,11 +2201,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema57": {
+    "__schema58": {
       "type": "string",
       "const": "task_update"
     },
-    "__schema58": {
+    "__schema59": {
       "type": "object",
       "properties": {
         "tasks": {
@@ -2247,7 +2278,7 @@
               "evidenceRefs": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/$defs/__schema59"
+                  "$ref": "#/$defs/__schema60"
                 }
               },
               "metadata": {
@@ -2301,7 +2332,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema59": {
+    "__schema60": {
       "type": "object",
       "properties": {
         "id": {
@@ -2379,14 +2410,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema60": {
+    "__schema61": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema61"
+          "$ref": "#/$defs/__schema62"
         },
         "data": {
-          "$ref": "#/$defs/__schema62"
+          "$ref": "#/$defs/__schema63"
         }
       },
       "required": [
@@ -2397,11 +2428,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema61": {
+    "__schema62": {
       "type": "string",
       "const": "plan_approval_update"
     },
-    "__schema62": {
+    "__schema63": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -2433,13 +2464,13 @@
             "steps": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema63"
+                "$ref": "#/$defs/__schema64"
               }
             },
             "removedSteps": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema63"
+                "$ref": "#/$defs/__schema64"
               }
             },
             "reordered": {
@@ -2484,7 +2515,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema63": {
+    "__schema64": {
       "type": "object",
       "properties": {
         "id": {
@@ -2507,14 +2538,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema64": {
+    "__schema65": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema65"
+          "$ref": "#/$defs/__schema66"
         },
         "data": {
-          "$ref": "#/$defs/__schema66"
+          "$ref": "#/$defs/__schema67"
         }
       },
       "required": [
@@ -2525,11 +2556,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema65": {
+    "__schema66": {
       "type": "string",
       "const": "turn_diff"
     },
-    "__schema66": {
+    "__schema67": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -2605,14 +2636,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema67": {
+    "__schema68": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema68"
+          "$ref": "#/$defs/__schema69"
         },
         "data": {
-          "$ref": "#/$defs/__schema69"
+          "$ref": "#/$defs/__schema70"
         }
       },
       "required": [
@@ -2623,11 +2654,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema68": {
+    "__schema69": {
       "type": "string",
       "const": "notification"
     },
-    "__schema69": {
+    "__schema70": {
       "type": "object",
       "properties": {
         "message": {
@@ -2642,14 +2673,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema70": {
+    "__schema71": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema71"
+          "$ref": "#/$defs/__schema72"
         },
         "data": {
-          "$ref": "#/$defs/__schema72"
+          "$ref": "#/$defs/__schema73"
         }
       },
       "required": [
@@ -2660,11 +2691,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema71": {
+    "__schema72": {
       "type": "string",
       "const": "routing_resolved"
     },
-    "__schema72": {
+    "__schema73": {
       "type": "object",
       "properties": {
         "mode": {
@@ -2686,7 +2717,7 @@
               "type": "string"
             },
             {
-              "$ref": "#/$defs/__schema73"
+              "$ref": "#/$defs/__schema74"
             }
           ]
         },
@@ -2712,7 +2743,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema73": {
+    "__schema74": {
       "type": "object",
       "properties": {
         "code": {
@@ -2750,14 +2781,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema74": {
+    "__schema75": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema75"
+          "$ref": "#/$defs/__schema76"
         },
         "data": {
-          "$ref": "#/$defs/__schema76"
+          "$ref": "#/$defs/__schema77"
         }
       },
       "required": [
@@ -2768,11 +2799,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema75": {
+    "__schema76": {
       "type": "string",
       "const": "connector_required"
     },
-    "__schema76": {
+    "__schema77": {
       "type": "object",
       "properties": {
         "connectors": {
@@ -2822,14 +2853,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema77": {
+    "__schema78": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema78"
+          "$ref": "#/$defs/__schema79"
         },
         "data": {
-          "$ref": "#/$defs/__schema79"
+          "$ref": "#/$defs/__schema80"
         }
       },
       "required": [
@@ -2840,11 +2871,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema78": {
+    "__schema79": {
       "type": "string",
       "const": "env_assist_notice"
     },
-    "__schema79": {
+    "__schema80": {
       "type": "object",
       "properties": {
         "id": {
@@ -3090,14 +3121,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema80": {
+    "__schema81": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema81"
+          "$ref": "#/$defs/__schema82"
         },
         "data": {
-          "$ref": "#/$defs/__schema82"
+          "$ref": "#/$defs/__schema83"
         }
       },
       "required": [
@@ -3108,11 +3139,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema81": {
+    "__schema82": {
       "type": "string",
       "const": "artifact_locator"
     },
-    "__schema82": {
+    "__schema83": {
       "type": "object",
       "properties": {
         "state": {
@@ -3142,14 +3173,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema83": {
+    "__schema84": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema84"
+          "$ref": "#/$defs/__schema85"
         },
         "data": {
-          "$ref": "#/$defs/__schema85"
+          "$ref": "#/$defs/__schema86"
         }
       },
       "required": [
@@ -3160,21 +3191,21 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema84": {
+    "__schema85": {
       "type": "string",
       "const": "agent_complete"
     },
-    "__schema85": {
+    "__schema86": {
       "type": "null"
     },
-    "__schema86": {
+    "__schema87": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema87"
+          "$ref": "#/$defs/__schema88"
         },
         "data": {
-          "$ref": "#/$defs/__schema88"
+          "$ref": "#/$defs/__schema89"
         }
       },
       "required": [
@@ -3185,11 +3216,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema87": {
+    "__schema88": {
       "type": "string",
       "const": "agent_cancelled"
     },
-    "__schema88": {
+    "__schema89": {
       "anyOf": [
         {
           "type": "object",
@@ -3213,14 +3244,14 @@
         }
       ]
     },
-    "__schema89": {
+    "__schema90": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema90"
+          "$ref": "#/$defs/__schema91"
         },
         "data": {
-          "$ref": "#/$defs/__schema91"
+          "$ref": "#/$defs/__schema92"
         }
       },
       "required": [
@@ -3231,11 +3262,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema90": {
+    "__schema91": {
       "type": "string",
       "const": "goal_iteration"
     },
-    "__schema91": {
+    "__schema92": {
       "type": "object",
       "properties": {
         "turn": {
@@ -3282,14 +3313,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema92": {
+    "__schema93": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema93"
+          "$ref": "#/$defs/__schema94"
         },
         "data": {
-          "$ref": "#/$defs/__schema94"
+          "$ref": "#/$defs/__schema95"
         }
       },
       "required": [
@@ -3300,11 +3331,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema93": {
+    "__schema94": {
       "type": "string",
       "const": "goal_gate"
     },
-    "__schema94": {
+    "__schema95": {
       "type": "object",
       "properties": {
         "gate": {
@@ -3367,13 +3398,13 @@
         "evidenceRefs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema59"
+            "$ref": "#/$defs/__schema60"
           }
         },
         "skippedChecks": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema95"
+            "$ref": "#/$defs/__schema96"
           }
         },
         "plannedOptionalCommands": {
@@ -3546,7 +3577,7 @@
             "skippedChecks": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema95"
+                "$ref": "#/$defs/__schema96"
               }
             }
           },
@@ -3568,7 +3599,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema95": {
+    "__schema96": {
       "type": "object",
       "properties": {
         "id": {
@@ -3591,14 +3622,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema96": {
+    "__schema97": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema97"
+          "$ref": "#/$defs/__schema98"
         },
         "data": {
-          "$ref": "#/$defs/__schema98"
+          "$ref": "#/$defs/__schema99"
         }
       },
       "required": [
@@ -3609,11 +3640,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema97": {
+    "__schema98": {
       "type": "string",
       "const": "goal_complete"
     },
-    "__schema98": {
+    "__schema99": {
       "type": "object",
       "properties": {
         "status": {
@@ -3629,7 +3660,7 @@
               "type": "string"
             },
             {
-              "$ref": "#/$defs/__schema73"
+              "$ref": "#/$defs/__schema74"
             }
           ]
         },
@@ -3656,14 +3687,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema99": {
+    "__schema100": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema100"
+          "$ref": "#/$defs/__schema101"
         },
         "data": {
-          "$ref": "#/$defs/__schema101"
+          "$ref": "#/$defs/__schema102"
         }
       },
       "required": [
@@ -3674,11 +3705,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema100": {
+    "__schema101": {
       "type": "string",
       "const": "agent_thinking"
     },
-    "__schema101": {
+    "__schema102": {
       "type": "object",
       "properties": {
         "message": {
@@ -3699,14 +3730,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema102": {
+    "__schema103": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema103"
+          "$ref": "#/$defs/__schema104"
         },
         "data": {
-          "$ref": "#/$defs/__schema104"
+          "$ref": "#/$defs/__schema105"
         }
       },
       "required": [
@@ -3717,11 +3748,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema103": {
+    "__schema104": {
       "type": "string",
       "const": "turn_start"
     },
-    "__schema104": {
+    "__schema105": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -3745,14 +3776,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema105": {
+    "__schema106": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema106"
+          "$ref": "#/$defs/__schema107"
         },
         "data": {
-          "$ref": "#/$defs/__schema107"
+          "$ref": "#/$defs/__schema108"
         }
       },
       "required": [
@@ -3763,11 +3794,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema106": {
+    "__schema107": {
       "type": "string",
       "const": "turn_end"
     },
-    "__schema107": {
+    "__schema108": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -3788,14 +3819,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema108": {
+    "__schema109": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema109"
+          "$ref": "#/$defs/__schema110"
         },
         "data": {
-          "$ref": "#/$defs/__schema110"
+          "$ref": "#/$defs/__schema111"
         }
       },
       "required": [
@@ -3806,11 +3837,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema109": {
+    "__schema110": {
       "type": "string",
       "const": "subagent_activity"
     },
-    "__schema110": {
+    "__schema111": {
       "type": "object",
       "properties": {
         "agentId": {
@@ -3836,14 +3867,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema111": {
+    "__schema112": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema112"
+          "$ref": "#/$defs/__schema113"
         },
         "data": {
-          "$ref": "#/$defs/__schema113"
+          "$ref": "#/$defs/__schema114"
         }
       },
       "required": [
@@ -3854,11 +3885,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema112": {
+    "__schema113": {
       "type": "string",
       "const": "subagent_run_end"
     },
-    "__schema113": {
+    "__schema114": {
       "type": "object",
       "properties": {
         "agentId": {
@@ -3889,14 +3920,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema114": {
+    "__schema115": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema115"
+          "$ref": "#/$defs/__schema116"
         },
         "data": {
-          "$ref": "#/$defs/__schema116"
+          "$ref": "#/$defs/__schema117"
         }
       },
       "required": [
@@ -3907,11 +3938,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema115": {
+    "__schema116": {
       "type": "string",
       "const": "skill_activated"
     },
-    "__schema116": {
+    "__schema117": {
       "type": "object",
       "properties": {
         "name": {
@@ -3923,14 +3954,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema117": {
+    "__schema118": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema118"
+          "$ref": "#/$defs/__schema119"
         },
         "data": {
-          "$ref": "#/$defs/__schema119"
+          "$ref": "#/$defs/__schema120"
         }
       },
       "required": [
@@ -3941,11 +3972,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema118": {
+    "__schema119": {
       "type": "string",
       "const": "memory_injected"
     },
-    "__schema119": {
+    "__schema120": {
       "type": "object",
       "properties": {
         "id": {
@@ -3960,14 +3991,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema120": {
+    "__schema121": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema121"
+          "$ref": "#/$defs/__schema122"
         },
         "data": {
-          "$ref": "#/$defs/__schema122"
+          "$ref": "#/$defs/__schema123"
         }
       },
       "required": [
@@ -3978,11 +4009,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema121": {
+    "__schema122": {
       "type": "string",
       "const": "memory_written"
     },
-    "__schema122": {
+    "__schema123": {
       "type": "object",
       "properties": {
         "files": {
@@ -4007,14 +4038,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema123": {
+    "__schema124": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema124"
+          "$ref": "#/$defs/__schema125"
         },
         "data": {
-          "$ref": "#/$defs/__schema125"
+          "$ref": "#/$defs/__schema126"
         }
       },
       "required": [
@@ -4025,11 +4056,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema124": {
+    "__schema125": {
       "type": "string",
       "const": "tool_schema_snapshot"
     },
-    "__schema125": {
+    "__schema126": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -4072,14 +4103,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema126": {
+    "__schema127": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema127"
+          "$ref": "#/$defs/__schema128"
         },
         "data": {
-          "$ref": "#/$defs/__schema128"
+          "$ref": "#/$defs/__schema129"
         }
       },
       "required": [
@@ -4090,11 +4121,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema127": {
+    "__schema128": {
       "type": "string",
       "const": "model_response"
     },
-    "__schema128": {
+    "__schema129": {
       "type": "object",
       "properties": {
         "model": {
@@ -4121,6 +4152,12 @@
         "outputTokens": {
           "type": "number"
         },
+        "cacheReadTokens": {
+          "type": "number"
+        },
+        "cacheCreationTokens": {
+          "type": "number"
+        },
         "requestedModel": {
           "type": "string"
         },
@@ -4131,40 +4168,16 @@
           "type": "object",
           "properties": {
             "from": {
-              "type": "object",
-              "properties": {
-                "provider": {
-                  "type": "string"
-                },
-                "model": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "provider"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/__schema26"
             },
             "to": {
-              "type": "object",
-              "properties": {
-                "provider": {
-                  "type": "string"
-                },
-                "model": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "provider"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/__schema26"
             },
             "fromIdentity": {
-              "$ref": "#/$defs/__schema129"
+              "$ref": "#/$defs/__schema130"
             },
             "toIdentity": {
-              "$ref": "#/$defs/__schema129"
+              "$ref": "#/$defs/__schema130"
             },
             "reason": {
               "type": "string"
@@ -4173,22 +4186,22 @@
               "type": "string"
             },
             "strategy": {
-              "$ref": "#/$defs/__schema130"
+              "$ref": "#/$defs/__schema131"
             },
             "tried": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema131"
+                "$ref": "#/$defs/__schema132"
               }
             },
             "skipped": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema131"
+                "$ref": "#/$defs/__schema132"
               }
             },
             "toolPolicy": {
-              "$ref": "#/$defs/__schema132"
+              "$ref": "#/$defs/__schema133"
             }
           },
           "required": [
@@ -4318,7 +4331,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema129": {
+    "__schema130": {
       "type": "object",
       "properties": {
         "provider": {
@@ -4345,7 +4358,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema130": {
+    "__schema131": {
       "type": "string",
       "enum": [
         "adaptive-provider-fallback",
@@ -4353,7 +4366,7 @@
         "adaptive-main-task-recovery"
       ]
     },
-    "__schema131": {
+    "__schema132": {
       "type": "object",
       "properties": {
         "provider": {
@@ -4363,7 +4376,7 @@
           "type": "string"
         },
         "providerIdentity": {
-          "$ref": "#/$defs/__schema129"
+          "$ref": "#/$defs/__schema130"
         },
         "status": {
           "type": "string",
@@ -4391,7 +4404,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema132": {
+    "__schema133": {
       "type": "object",
       "properties": {
         "status": {
@@ -4423,14 +4436,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema133": {
+    "__schema134": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema134"
+          "$ref": "#/$defs/__schema135"
         },
         "data": {
-          "$ref": "#/$defs/__schema135"
+          "$ref": "#/$defs/__schema136"
         }
       },
       "required": [
@@ -4441,11 +4454,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema134": {
+    "__schema135": {
       "type": "string",
       "const": "model_fallback"
     },
-    "__schema135": {
+    "__schema136": {
       "type": "object",
       "properties": {
         "reason": {
@@ -4464,28 +4477,28 @@
           "type": "string"
         },
         "strategy": {
-          "$ref": "#/$defs/__schema130"
+          "$ref": "#/$defs/__schema131"
         },
         "tried": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema131"
+            "$ref": "#/$defs/__schema132"
           }
         },
         "skipped": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema131"
+            "$ref": "#/$defs/__schema132"
           }
         },
         "toolPolicy": {
-          "$ref": "#/$defs/__schema132"
+          "$ref": "#/$defs/__schema133"
         },
         "fromIdentity": {
-          "$ref": "#/$defs/__schema129"
+          "$ref": "#/$defs/__schema130"
         },
         "toIdentity": {
-          "$ref": "#/$defs/__schema129"
+          "$ref": "#/$defs/__schema130"
         },
         "turnId": {
           "type": "string"
@@ -4497,14 +4510,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema136": {
+    "__schema137": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema137"
+          "$ref": "#/$defs/__schema138"
         },
         "data": {
-          "$ref": "#/$defs/__schema138"
+          "$ref": "#/$defs/__schema139"
         }
       },
       "required": [
@@ -4515,11 +4528,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema137": {
+    "__schema138": {
       "type": "string",
       "const": "api_key_required"
     },
-    "__schema138": {
+    "__schema139": {
       "type": "object",
       "properties": {
         "provider": {
@@ -4539,14 +4552,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema139": {
+    "__schema140": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema140"
+          "$ref": "#/$defs/__schema141"
         },
         "data": {
-          "$ref": "#/$defs/__schema141"
+          "$ref": "#/$defs/__schema142"
         }
       },
       "required": [
@@ -4557,11 +4570,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema140": {
+    "__schema141": {
       "type": "string",
       "const": "task_progress"
     },
-    "__schema141": {
+    "__schema142": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -4603,14 +4616,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema142": {
+    "__schema143": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema143"
+          "$ref": "#/$defs/__schema144"
         },
         "data": {
-          "$ref": "#/$defs/__schema144"
+          "$ref": "#/$defs/__schema145"
         }
       },
       "required": [
@@ -4621,11 +4634,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema143": {
+    "__schema144": {
       "type": "string",
       "const": "task_complete"
     },
-    "__schema144": {
+    "__schema145": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -4651,14 +4664,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema145": {
+    "__schema146": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema146"
+          "$ref": "#/$defs/__schema147"
         },
         "data": {
-          "$ref": "#/$defs/__schema147"
+          "$ref": "#/$defs/__schema148"
         }
       },
       "required": [
@@ -4669,11 +4682,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema146": {
+    "__schema147": {
       "type": "string",
       "const": "background_task_ledger_changed"
     },
-    "__schema147": {
+    "__schema148": {
       "type": "object",
       "properties": {
         "taskId": {
@@ -4706,14 +4719,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema148": {
+    "__schema149": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema149"
+          "$ref": "#/$defs/__schema150"
         },
         "data": {
-          "$ref": "#/$defs/__schema150"
+          "$ref": "#/$defs/__schema151"
         }
       },
       "required": [
@@ -4724,11 +4737,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema149": {
+    "__schema150": {
       "type": "string",
       "const": "memory_learned"
     },
-    "__schema150": {
+    "__schema151": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -4752,14 +4765,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema151": {
+    "__schema152": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema152"
+          "$ref": "#/$defs/__schema153"
         },
         "data": {
-          "$ref": "#/$defs/__schema153"
+          "$ref": "#/$defs/__schema154"
         }
       },
       "required": [
@@ -4770,11 +4783,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema152": {
+    "__schema153": {
       "type": "string",
       "const": "skill_draft_pending"
     },
-    "__schema153": {
+    "__schema154": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -4830,14 +4843,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema154": {
+    "__schema155": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema155"
+          "$ref": "#/$defs/__schema156"
         },
         "data": {
-          "$ref": "#/$defs/__schema156"
+          "$ref": "#/$defs/__schema157"
         }
       },
       "required": [
@@ -4848,11 +4861,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema155": {
+    "__schema156": {
       "type": "string",
       "const": "schedule_draft_requested"
     },
-    "__schema156": {
+    "__schema157": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -4875,14 +4888,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema157": {
+    "__schema158": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema158"
+          "$ref": "#/$defs/__schema159"
         },
         "data": {
-          "$ref": "#/$defs/__schema159"
+          "$ref": "#/$defs/__schema160"
         }
       },
       "required": [
@@ -4893,11 +4906,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema158": {
+    "__schema159": {
       "type": "string",
       "const": "role_draft_pending"
     },
-    "__schema159": {
+    "__schema160": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -4943,14 +4956,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema160": {
+    "__schema161": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema161"
+          "$ref": "#/$defs/__schema162"
         },
         "data": {
-          "$ref": "#/$defs/__schema162"
+          "$ref": "#/$defs/__schema163"
         }
       },
       "required": [
@@ -4961,11 +4974,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema161": {
+    "__schema162": {
       "type": "string",
       "const": "role_created_direct"
     },
-    "__schema162": {
+    "__schema163": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -4993,14 +5006,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema163": {
+    "__schema164": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema164"
+          "$ref": "#/$defs/__schema165"
         },
         "data": {
-          "$ref": "#/$defs/__schema165"
+          "$ref": "#/$defs/__schema166"
         }
       },
       "required": [
@@ -5011,11 +5024,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema164": {
+    "__schema165": {
       "type": "string",
       "const": "team_recipe_draft_pending"
     },
-    "__schema165": {
+    "__schema166": {
       "type": "object",
       "properties": {
         "sessionId": {
@@ -5093,14 +5106,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema166": {
+    "__schema167": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema167"
+          "$ref": "#/$defs/__schema168"
         },
         "data": {
-          "$ref": "#/$defs/__schema168"
+          "$ref": "#/$defs/__schema169"
         }
       },
       "required": [
@@ -5111,11 +5124,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema167": {
+    "__schema168": {
       "type": "string",
       "const": "research_mode_started"
     },
-    "__schema168": {
+    "__schema169": {
       "type": "object",
       "properties": {
         "topic": {
@@ -5146,14 +5159,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema169": {
+    "__schema170": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema170"
+          "$ref": "#/$defs/__schema171"
         },
         "data": {
-          "$ref": "#/$defs/__schema171"
+          "$ref": "#/$defs/__schema172"
         }
       },
       "required": [
@@ -5164,11 +5177,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema170": {
+    "__schema171": {
       "type": "string",
       "const": "research_progress"
     },
-    "__schema171": {
+    "__schema172": {
       "type": "object",
       "properties": {
         "phase": {
@@ -5238,14 +5251,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema172": {
+    "__schema173": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema173"
+          "$ref": "#/$defs/__schema174"
         },
         "data": {
-          "$ref": "#/$defs/__schema174"
+          "$ref": "#/$defs/__schema175"
         }
       },
       "required": [
@@ -5256,11 +5269,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema173": {
+    "__schema174": {
       "type": "string",
       "const": "research_complete"
     },
-    "__schema174": {
+    "__schema175": {
       "type": "object",
       "properties": {
         "success": {
@@ -5308,14 +5321,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema175": {
+    "__schema176": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema176"
+          "$ref": "#/$defs/__schema177"
         },
         "data": {
-          "$ref": "#/$defs/__schema177"
+          "$ref": "#/$defs/__schema178"
         }
       },
       "required": [
@@ -5326,11 +5339,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema176": {
+    "__schema177": {
       "type": "string",
       "const": "research_error"
     },
-    "__schema177": {
+    "__schema178": {
       "type": "object",
       "properties": {
         "error": {
@@ -5342,14 +5355,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema178": {
+    "__schema179": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema179"
+          "$ref": "#/$defs/__schema180"
         },
         "data": {
-          "$ref": "#/$defs/__schema180"
+          "$ref": "#/$defs/__schema181"
         }
       },
       "required": [
@@ -5360,11 +5373,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema179": {
+    "__schema180": {
       "type": "string",
       "const": "research_detected"
     },
-    "__schema180": {
+    "__schema181": {
       "type": "object",
       "properties": {
         "intent": {
@@ -5393,14 +5406,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema181": {
+    "__schema182": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema182"
+          "$ref": "#/$defs/__schema183"
         },
         "data": {
-          "$ref": "#/$defs/__schema183"
+          "$ref": "#/$defs/__schema184"
         }
       },
       "required": [
@@ -5411,54 +5424,54 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema182": {
+    "__schema183": {
       "type": "string",
       "const": "budget_warning"
-    },
-    "__schema183": {
-      "type": "object",
-      "properties": {
-        "currentCost": {
-          "type": "number"
-        },
-        "maxBudget": {
-          "type": "number"
-        },
-        "usagePercentage": {
-          "type": "number"
-        },
-        "remaining": {
-          "type": "number"
-        },
-        "alertLevel": {
-          "type": "string",
-          "enum": [
-            "silent",
-            "warning",
-            "blocked"
-          ]
-        },
-        "message": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "currentCost",
-        "maxBudget",
-        "usagePercentage",
-        "remaining",
-        "alertLevel"
-      ],
-      "additionalProperties": false
     },
     "__schema184": {
       "type": "object",
       "properties": {
+        "currentCost": {
+          "type": "number"
+        },
+        "maxBudget": {
+          "type": "number"
+        },
+        "usagePercentage": {
+          "type": "number"
+        },
+        "remaining": {
+          "type": "number"
+        },
+        "alertLevel": {
+          "type": "string",
+          "enum": [
+            "silent",
+            "warning",
+            "blocked"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "currentCost",
+        "maxBudget",
+        "usagePercentage",
+        "remaining",
+        "alertLevel"
+      ],
+      "additionalProperties": false
+    },
+    "__schema185": {
+      "type": "object",
+      "properties": {
         "type": {
-          "$ref": "#/$defs/__schema185"
+          "$ref": "#/$defs/__schema186"
         },
         "data": {
-          "$ref": "#/$defs/__schema186"
+          "$ref": "#/$defs/__schema187"
         }
       },
       "required": [
@@ -5469,11 +5482,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema185": {
+    "__schema186": {
       "type": "string",
       "const": "budget_exceeded"
     },
-    "__schema186": {
+    "__schema187": {
       "type": "object",
       "properties": {
         "currentCost": {
@@ -5509,14 +5522,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema187": {
+    "__schema188": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema188"
+          "$ref": "#/$defs/__schema189"
         },
         "data": {
-          "$ref": "#/$defs/__schema189"
+          "$ref": "#/$defs/__schema190"
         }
       },
       "required": [
@@ -5527,11 +5540,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema188": {
+    "__schema189": {
       "type": "string",
       "const": "context_compressed"
     },
-    "__schema189": {
+    "__schema190": {
       "type": "object",
       "properties": {
         "savedTokens": {
@@ -5550,14 +5563,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema190": {
+    "__schema191": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema191"
+          "$ref": "#/$defs/__schema192"
         },
         "data": {
-          "$ref": "#/$defs/__schema192"
+          "$ref": "#/$defs/__schema193"
         }
       },
       "required": [
@@ -5568,11 +5581,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema191": {
+    "__schema192": {
       "type": "string",
       "const": "context_compression_signal"
     },
-    "__schema192": {
+    "__schema193": {
       "type": "object",
       "properties": {
         "signalId": {
@@ -5645,14 +5658,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema193": {
+    "__schema194": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema194"
+          "$ref": "#/$defs/__schema195"
         },
         "data": {
-          "$ref": "#/$defs/__schema195"
+          "$ref": "#/$defs/__schema196"
         }
       },
       "required": [
@@ -5663,11 +5676,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema194": {
+    "__schema195": {
       "type": "string",
       "const": "interrupt_start"
     },
-    "__schema195": {
+    "__schema196": {
       "type": "object",
       "properties": {
         "message": {
@@ -5682,14 +5695,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema196": {
+    "__schema197": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema197"
+          "$ref": "#/$defs/__schema198"
         },
         "data": {
-          "$ref": "#/$defs/__schema195"
+          "$ref": "#/$defs/__schema196"
         }
       },
       "required": [
@@ -5700,18 +5713,18 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema197": {
+    "__schema198": {
       "type": "string",
       "const": "interrupt_acknowledged"
     },
-    "__schema198": {
+    "__schema199": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema199"
+          "$ref": "#/$defs/__schema200"
         },
         "data": {
-          "$ref": "#/$defs/__schema195"
+          "$ref": "#/$defs/__schema196"
         }
       },
       "required": [
@@ -5722,18 +5735,18 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema199": {
+    "__schema200": {
       "type": "string",
       "const": "interrupt_complete"
     },
-    "__schema200": {
+    "__schema201": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema201"
+          "$ref": "#/$defs/__schema202"
         },
         "data": {
-          "$ref": "#/$defs/__schema202"
+          "$ref": "#/$defs/__schema203"
         }
       },
       "required": [
@@ -5744,11 +5757,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema201": {
+    "__schema202": {
       "type": "string",
       "const": "input_redirected"
     },
-    "__schema202": {
+    "__schema203": {
       "type": "object",
       "properties": {
         "receiptId": {
@@ -5789,14 +5802,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema203": {
+    "__schema204": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema204"
+          "$ref": "#/$defs/__schema205"
         },
         "data": {
-          "$ref": "#/$defs/__schema205"
+          "$ref": "#/$defs/__schema206"
         }
       },
       "required": [
@@ -5807,11 +5820,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema204": {
+    "__schema205": {
       "type": "string",
       "const": "citations_updated"
     },
-    "__schema205": {
+    "__schema206": {
       "type": "object",
       "properties": {
         "citations": {
@@ -5879,14 +5892,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema206": {
+    "__schema207": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema207"
+          "$ref": "#/$defs/__schema208"
         },
         "data": {
-          "$ref": "#/$defs/__schema208"
+          "$ref": "#/$defs/__schema209"
         }
       },
       "required": [
@@ -5897,11 +5910,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema207": {
+    "__schema208": {
       "type": "string",
       "const": "model_switched"
     },
-    "__schema208": {
+    "__schema209": {
       "type": "object",
       "properties": {
         "from": {
@@ -5920,14 +5933,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema209": {
+    "__schema210": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema210"
+          "$ref": "#/$defs/__schema211"
         },
         "data": {
-          "$ref": "#/$defs/__schema211"
+          "$ref": "#/$defs/__schema212"
         }
       },
       "required": [
@@ -5938,11 +5951,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema210": {
+    "__schema211": {
       "type": "string",
       "const": "tool_progress"
     },
-    "__schema211": {
+    "__schema212": {
       "type": "object",
       "properties": {
         "toolCallId": {
@@ -5968,14 +5981,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema212": {
+    "__schema213": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema213"
+          "$ref": "#/$defs/__schema214"
         },
         "data": {
-          "$ref": "#/$defs/__schema214"
+          "$ref": "#/$defs/__schema215"
         }
       },
       "required": [
@@ -5986,11 +5999,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema213": {
+    "__schema214": {
       "type": "string",
       "const": "tool_output_delta"
     },
-    "__schema214": {
+    "__schema215": {
       "type": "object",
       "properties": {
         "toolCallId": {
@@ -6024,14 +6037,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema215": {
+    "__schema216": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema216"
+          "$ref": "#/$defs/__schema217"
         },
         "data": {
-          "$ref": "#/$defs/__schema217"
+          "$ref": "#/$defs/__schema218"
         }
       },
       "required": [
@@ -6042,11 +6055,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema216": {
+    "__schema217": {
       "type": "string",
       "const": "tool_timeout"
     },
-    "__schema217": {
+    "__schema218": {
       "type": "object",
       "properties": {
         "toolCallId": {
@@ -6070,14 +6083,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema218": {
+    "__schema219": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema219"
+          "$ref": "#/$defs/__schema220"
         },
         "data": {
-          "$ref": "#/$defs/__schema220"
+          "$ref": "#/$defs/__schema221"
         }
       },
       "required": [
@@ -6088,11 +6101,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema219": {
+    "__schema220": {
       "type": "string",
       "const": "plan_mode_entered"
     },
-    "__schema220": {
+    "__schema221": {
       "type": "object",
       "properties": {
         "reason": {
@@ -6104,14 +6117,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema221": {
+    "__schema222": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema222"
+          "$ref": "#/$defs/__schema223"
         },
         "data": {
-          "$ref": "#/$defs/__schema223"
+          "$ref": "#/$defs/__schema224"
         }
       },
       "required": [
@@ -6122,11 +6135,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema222": {
+    "__schema223": {
       "type": "string",
       "const": "plan_mode_exited"
     },
-    "__schema223": {
+    "__schema224": {
       "type": "object",
       "properties": {
         "plan": {
@@ -6138,14 +6151,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema224": {
+    "__schema225": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema225"
+          "$ref": "#/$defs/__schema226"
         },
         "data": {
-          "$ref": "#/$defs/__schema226"
+          "$ref": "#/$defs/__schema227"
         }
       },
       "required": [
@@ -6156,11 +6169,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema225": {
+    "__schema226": {
       "type": "string",
       "const": "task_stats"
     },
-    "__schema226": {
+    "__schema227": {
       "type": "object",
       "properties": {
         "elapsed_ms": {
@@ -6192,14 +6205,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema227": {
+    "__schema228": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema228"
+          "$ref": "#/$defs/__schema229"
         },
         "data": {
-          "$ref": "#/$defs/__schema229"
+          "$ref": "#/$defs/__schema230"
         }
       },
       "required": [
@@ -6210,11 +6223,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema228": {
+    "__schema229": {
       "type": "string",
       "const": "context_compacting"
     },
-    "__schema229": {
+    "__schema230": {
       "type": "object",
       "properties": {
         "tokensBefore": {
@@ -6230,14 +6243,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema230": {
+    "__schema231": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema231"
+          "$ref": "#/$defs/__schema232"
         },
         "data": {
-          "$ref": "#/$defs/__schema232"
+          "$ref": "#/$defs/__schema233"
         }
       },
       "required": [
@@ -6248,11 +6261,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema231": {
+    "__schema232": {
       "type": "string",
       "const": "context_compacted"
     },
-    "__schema232": {
+    "__schema233": {
       "type": "object",
       "properties": {
         "tokensBefore": {
@@ -6276,14 +6289,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema233": {
+    "__schema234": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema234"
+          "$ref": "#/$defs/__schema235"
         },
         "data": {
-          "$ref": "#/$defs/__schema235"
+          "$ref": "#/$defs/__schema236"
         }
       },
       "required": [
@@ -6294,11 +6307,11 @@
       "stability": "stable",
       "description": "Stable event. Its shape is additive-only: fields may be added, but existing fields are not changed or removed."
     },
-    "__schema234": {
+    "__schema235": {
       "type": "string",
       "const": "stream_usage"
     },
-    "__schema235": {
+    "__schema236": {
       "type": "object",
       "properties": {
         "inputTokens": {
@@ -6323,14 +6336,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema236": {
+    "__schema237": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema237"
+          "$ref": "#/$defs/__schema238"
         },
         "data": {
-          "$ref": "#/$defs/__schema238"
+          "$ref": "#/$defs/__schema239"
         }
       },
       "required": [
@@ -6341,11 +6354,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema237": {
+    "__schema238": {
       "type": "string",
       "const": "stream_token_estimate"
     },
-    "__schema238": {
+    "__schema239": {
       "type": "object",
       "properties": {
         "inputTokens": {
@@ -6364,14 +6377,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema239": {
+    "__schema240": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema240"
+          "$ref": "#/$defs/__schema241"
         },
         "data": {
-          "$ref": "#/$defs/__schema241"
+          "$ref": "#/$defs/__schema242"
         }
       },
       "required": [
@@ -6382,11 +6395,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema240": {
+    "__schema241": {
       "type": "string",
       "const": "tool_call_local"
     },
-    "__schema241": {
+    "__schema242": {
       "type": "object",
       "properties": {
         "toolCallId": {
@@ -6434,14 +6447,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema242": {
+    "__schema243": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema243"
+          "$ref": "#/$defs/__schema244"
         },
         "data": {
-          "$ref": "#/$defs/__schema244"
+          "$ref": "#/$defs/__schema245"
         }
       },
       "required": [
@@ -6452,11 +6465,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema243": {
+    "__schema244": {
       "type": "string",
       "const": "tool_cancel_local"
     },
-    "__schema244": {
+    "__schema245": {
       "type": "object",
       "properties": {
         "toolCallId": {
@@ -6476,14 +6489,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema245": {
+    "__schema246": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema246"
+          "$ref": "#/$defs/__schema247"
         },
         "data": {
-          "$ref": "#/$defs/__schema247"
+          "$ref": "#/$defs/__schema248"
         }
       },
       "required": [
@@ -6494,11 +6507,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema246": {
+    "__schema247": {
       "type": "string",
       "const": "suggestions_update"
     },
-    "__schema247": {
+    "__schema248": {
       "type": "array",
       "items": {
         "type": "object",
@@ -6521,14 +6534,14 @@
         "additionalProperties": false
       }
     },
-    "__schema248": {
+    "__schema249": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema249"
+          "$ref": "#/$defs/__schema250"
         },
         "data": {
-          "$ref": "#/$defs/__schema250"
+          "$ref": "#/$defs/__schema251"
         }
       },
       "required": [
@@ -6539,11 +6552,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema249": {
+    "__schema250": {
       "type": "string",
       "const": "stream_reconnecting"
     },
-    "__schema250": {
+    "__schema251": {
       "type": "object",
       "properties": {
         "turnId": {
@@ -6574,14 +6587,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema251": {
+    "__schema252": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema252"
+          "$ref": "#/$defs/__schema253"
         },
         "data": {
-          "$ref": "#/$defs/__schema253"
+          "$ref": "#/$defs/__schema254"
         }
       },
       "required": [
@@ -6592,11 +6605,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema252": {
+    "__schema253": {
       "type": "string",
       "const": "doom_loop_handback"
     },
-    "__schema253": {
+    "__schema254": {
       "type": "object",
       "properties": {
         "reason": {
@@ -6612,14 +6625,14 @@
       ],
       "additionalProperties": false
     },
-    "__schema254": {
+    "__schema255": {
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/__schema255"
+          "$ref": "#/$defs/__schema256"
         },
         "data": {
-          "$ref": "#/$defs/__schema256"
+          "$ref": "#/$defs/__schema257"
         }
       },
       "required": [
@@ -6630,11 +6643,11 @@
       "stability": "experimental",
       "description": "Experimental event. Its shape may change or be removed."
     },
-    "__schema255": {
+    "__schema256": {
       "type": "string",
       "const": "cua_grace_countdown"
     },
-    "__schema256": {
+    "__schema257": {
       "type": "object",
       "properties": {
         "phase": {
@@ -6666,7 +6679,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema257": {
+    "__schema258": {
       "type": "object",
       "properties": {
         "streamEpoch": {
