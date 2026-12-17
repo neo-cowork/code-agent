@@ -2,6 +2,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
 import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendingApproval';
 import { AutomationReviewInbox } from '../../../src/renderer/components/features/cron/AutomationReviewInbox';
 
@@ -29,6 +30,45 @@ function row(title: string, id = title): ParkedApprovalInboxItem {
     voidReason: '这一步等你确认超过 24 小时，已自动作废，没有执行。' };
 }
 const names = ['Bash', 'Write', 'Edit', 'Read', 'Glob', 'Grep', 'ListDirectory', 'WebFetch', 'WebSearch', 'mail_send', 'mcp__private__operation'];
+
+const { expiredAfterRestart24h: expired, runEndedAfterRestart: ended, argsUnavailable: incomplete } = PARKED_APPROVAL_CLOSURE_SENTENCES;
+const unknown = 'expired_after_restart_24h';
+
+describe.each(['zh', 'en'] as const)('collapsed void reasons (%s)', (language) => {
+  it.each([
+    { name: 'matching', reasons: [expired, expired],
+      zh: '2 条已作废的审批，没有执行。原因是等待确认超过 24 小时',
+      en: '2 approvals were voided and did not run. No confirmation within 24 hours' },
+    { name: 'mixed', reasons: [ended, expired, incomplete, expired],
+      zh: '4 条已作废的审批，没有执行。已知有 3 种原因，其中 2 条等待确认超过 24 小时',
+      en: '4 approvals were voided and did not run. 3 known reasons. No confirmation within 24 hours (2 of 4)' },
+    { name: 'tie follows expanded order', reasons: [ended, expired, expired, ended],
+      zh: '4 条已作废的审批，没有执行。已知有 2 种原因，其中 2 条所属运行已结束',
+      en: '4 approvals were voided and did not run. 2 known reasons. The run had ended (2 of 4)' },
+    { name: 'partially missing', reasons: [unknown, undefined, expired, unknown],
+      zh: '4 条已作废的审批，没有执行。其中 1 条等待确认超过 24 小时',
+      en: '4 approvals were voided and did not run. No confirmation within 24 hours (1 of 4)' },
+    { name: 'absent', reasons: [undefined, ''],
+      zh: '2 条已作废的审批，没有执行', en: '2 approvals were voided and did not run' },
+    { name: 'unrecognized', reasons: [unknown, 'raw unknown reason'],
+      zh: '2 条已作废的审批，没有执行', en: '2 approvals were voided and did not run' },
+  ])('$name', async ({ reasons, zh, en }) => {
+    state.language = language;
+    state.rows = reasons.map((voidReason, index) => ({ ...row('Read', String(index)), voidReason }));
+    render(<AutomationReviewInbox />);
+    const summary = await screen.findByTestId('parked-approval-voided-summary');
+    const toggle = within(summary).getByRole('button');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(summary.firstElementChild?.textContent).toBe(language === 'zh' ? zh : en);
+    fireEvent.click(toggle);
+    const details = screen.getAllByTestId('parked-approval-voided');
+    expect(details).toHaveLength(reasons.length);
+    for (const detail of details) expect(detail.textContent).not.toMatch(/expired_after_restart_24h|raw unknown reason/);
+    if (reasons[0] === expired) {
+      expect(details[0].textContent).toContain(language === 'zh' ? expired : 'This step waited for your confirmation for over 24 hours');
+    }
+  });
+});
 
 describe('voided approval history through the real inbox', () => {
   it.each(['zh', 'en'] as const)('11 rows collapsed, expand and collapse, pending stays visible (%s)', async (language) => {

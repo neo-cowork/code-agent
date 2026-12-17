@@ -36,7 +36,7 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
@@ -48,6 +48,32 @@ import { AutomationRoleChip } from './AutomationRoleChip';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
 
 const logger = createLogger('AutomationReviewInbox');
+
+function voidedSummary(rows: ParkedApprovalInboxItem[], t: ReturnType<typeof useI18n>['t']): string {
+  const copy = t.cronCenter.parkedVoided;
+  const summary = interpolatePlural(copy.summary, rows.length);
+  const counts = new Map<string, number>();
+  for (const { voidReason } of rows) {
+    if (voidReason) counts.set(voidReason, (counts.get(voidReason) ?? 0) + 1);
+  }
+
+  // Map preserves expanded row order. Only a strictly larger group breaks a tie.
+  let distinct = 0;
+  let affected = 0;
+  let reason = '';
+  for (const [text, count] of counts) {
+    const localized = localizeParkedApprovalClosureText(text, t, copy.reasons);
+    if (!localized) continue;
+    distinct++;
+    if (count > affected) {
+      affected = count;
+      reason = localized;
+    }
+  }
+  if (!affected) return summary;
+  const template = affected === rows.length ? copy.shared : distinct > 1 ? copy.mixed : copy.partial;
+  return interpolate(template, { summary, reason, affected, distinct, total: rows.length });
+}
 
 // Decode only the persisted restart marker; never change host/storage titles.
 function voidedToolTitle(title: string, copy: ReturnType<typeof useI18n>['t']['cronCenter']['parkedVoided']): string {
@@ -578,8 +604,8 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                 })}
                 {foldVoided && (
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-1 text-xs text-zinc-500" data-testid="parked-approval-voided-summary">
-                    <span>{interpolatePlural(cc.parkedVoided.summary, voided.length)}</span>
-                    <Button variant="ghost" size="sm" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
+                    <span className="min-w-0 break-words">{voidedSummary(voided, t)}</span>
+                    <Button variant="ghost" size="sm" className="shrink-0 whitespace-nowrap" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
                       {voidedExpanded ? cc.parkedVoided.collapse : cc.parkedVoided.expand}
                     </Button>
                   </div>
@@ -593,7 +619,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                     </div>
                     {parkedArgs(item)}
                     <div className="text-[11px] text-zinc-500">
-                      {cc.parkedVoidedLabel}{localizeParkedApprovalClosureText(item.voidReason, t) ?? item.voidReason}
+                      {cc.parkedVoidedLabel}{localizeParkedApprovalClosureText(item.voidReason, t) ?? cc.parkedVoided.unknown}
                     </div>
                   </div>
                 ))}
