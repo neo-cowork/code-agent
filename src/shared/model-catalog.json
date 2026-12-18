@@ -160,7 +160,7 @@
         },
         {
           "id": "gemini-helium",
-          "label": "Gemini Helium",
+          "label": "Google Gemini Helium",
           "desc": "1M · 多模态推理",
           "evalEligible": false
         },
@@ -542,7 +542,7 @@
         },
         {
           "id": "google/gemini-helium",
-          "label": "Gemini Helium",
+          "label": "Google Gemini Helium",
           "group": "Google Gemini",
           "desc": "1M · 多模态推理",
           "evalEligible": false
