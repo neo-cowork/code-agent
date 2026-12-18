@@ -110,7 +110,55 @@ function requestedBy(assertions: readonly JevPageAssertion[], field: JevFieldVal
   ));
 }
 
+type RequestedField = Pick<JevFieldValue, 'name' | 'value'>;
+
+function unquote(text: string): string {
+  return text.trim().replace(/^["'“‘`]|["'”’`]$/g, '');
+}
+
+// Task literals constrain the verdict, never supply evidence. Split at instruction
+// boundaries outside quoted spans, preserving punctuation inside names and values.
+function requestedFields(task: string): RequestedField[] {
+  const fields: RequestedField[] = [];
+  const boundary = /"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’|`[^`\n]*`|[,;\n]|\.(?=\s|$)|\s+(?:and|then)\s+|$/gi;
+  let start = 0;
+  for (const match of task.matchAll(boundary)) {
+    if (/^["'“‘`]/.test(match[0])) continue;
+    const clause = task.slice(start, match.index).trim();
+    start = match.index + match[0].length;
+    const action = /\b(fill|type|enter)\s+(.+)$/i.exec(clause);
+    if (!action || /\b(?:not|never|press|hit|don't)\s+$/i.test(clause.slice(0, action.index))) continue;
+    const fill = action[1].toLowerCase() === 'fill';
+    const parts = action[2].split(fill ? /\s+with\s+/i : /\s+(?:into|in|for)\s+/i);
+    if (parts.length !== 2) continue;
+    const [label, literal] = fill ? parts : parts.reverse();
+    const name = unquote(label.replace(/^the\s+/i, '').replace(/\s+(?:(?:text|input)\s+)?field$/i, ''));
+    const value = unquote(literal.replace(/^exactly:?\s+/i, ''));
+    if (name && value) fields.push({ name, value });
+  }
+  return fields;
+}
+
+// A receipt need not echo a field. If it does, every explicit echo must agree.
+// innerText renders description lists as alternating label and value lines.
+function receiptConflicts(lines: string[], field: JevFieldValue): boolean {
+  return lines.some((line, index) => {
+    const colon = line.search(/[:：\t]/);
+    const label = colon < 0 ? line : line.slice(0, colon);
+    if (!label || !fieldMatches({ name: label }, field)) return false;
+    const inline = colon < 0 ? '' : line.slice(colon + 1).trim();
+    const echo = inline || lines[index + 1];
+    return echo !== undefined && echo !== field.value;
+  });
+}
+
 export class JevFormLedger {
+  private readonly requested: RequestedField[];
+
+  constructor(task: string) {
+    this.requested = requestedFields(task);
+  }
+
   private readonly pending = new Map<string, TypedField>();
   private readonly sent: JevFieldValue[] = [];
   private readonly problems: string[] = [];
@@ -164,7 +212,7 @@ export class JevFormLedger {
    * page checks alone, and page checks that were already true before typing and never
    * turned false say nothing about the form: one must have been seen false since typing.
    */
-  check(formValues: Record<string, string>, assertions: readonly JevPageAssertion[]): JevFormLedgerCheck {
+  check(formValues: Record<string, string>, assertions: readonly JevPageAssertion[], visibleText: string): JevFormLedgerCheck {
     const unconfirmed = [...this.problems];
     let waiting = false;
     for (const field of this.pending.values()) {
@@ -182,9 +230,23 @@ export class JevFormLedger {
     if (pageOnly && pageGoals.length > 0 && !pageGoals.some((assertion) => this.unmetAfterTyping.has(assertion.id))) {
       waiting = true;
     }
+    if (waiting && !unconfirmed.length) return { settled: false, waiting: true, unconfirmed };
+    const lines = visibleText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    for (const field of this.sent) {
+      if (receiptConflicts(lines, field)) unconfirmed.push(`${field.name}: conflicting receipt value`);
+    }
+    for (const requested of this.requested) {
+      const matches = (field: JevFieldValue) => fieldMatches(requested, field) && field.value === requested.value;
+      if (this.sent.some(matches)) continue;
+      // Preserve explicit live-field checks for fill-only tasks. A page-only
+      // assertion can never substitute for a missing accepted submission.
+      const live = [...this.pending.values()].some(field => matches(field) && field.readBack
+        && formValues[field.key] === field.value && requestedBy(assertions, field));
+      if (!live) unconfirmed.push(`${requested.name}: requested value was not confirmed`);
+    }
     return {
-      settled: !waiting && unconfirmed.length === 0,
-      waiting: waiting && unconfirmed.length === 0,
+      settled: unconfirmed.length === 0,
+      waiting: false,
       unconfirmed,
     };
   }

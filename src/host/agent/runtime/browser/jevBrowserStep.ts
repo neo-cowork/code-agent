@@ -308,11 +308,13 @@ async function evidenceFrom(host: JevBrowserHost, captured: JevCapturedSnapshot,
     formValuesError = error instanceof Error ? error.message : String(error);
   }
   const downloads = await host.listDownloads();
+  const pageText = visibleText ?? await host.getVisibleText();
   return {
     url: captured.snapshot.url,
     title: captured.snapshot.title,
     // Page copy is what the user sees: hidden headings are not evidence.
-    headings: visibleHeadings(captured.snapshot.headings, visibleText ?? await host.getVisibleText()),
+    pageText,
+    headings: visibleHeadings(captured.snapshot.headings, pageText),
     elements: captured.snapshot.interactiveElements.map((element) => ({
       text: element.text,
       ariaLabel: element.ariaLabel,
@@ -375,7 +377,7 @@ async function runJevBrowserStepLoop(
   let carriedSnapshot: JevCapturedSnapshot | undefined;
   let carriedPrepared: PreparedJevSnapshot | undefined;
   let retriedFirstCapture = false;
-  const ledger = new JevFormLedger();
+  const ledger = new JevFormLedger(typeof input.task === 'string' ? input.task : '');
 
   const finish = (
     status: JevBrowserStepStatus,
@@ -410,11 +412,11 @@ async function runJevBrowserStepLoop(
   // Page checks alone cannot certify form data: each value this run typed must be settled too.
   const verdict = (
     evaluated: ReturnType<typeof evaluateJevAssertions>,
-    formValues: Record<string, string>,
+    { formValues, pageText }: { formValues: Record<string, string>; pageText: string },
   ): JevBrowserStepResult | undefined => {
     ledger.observe(evaluated.results);
     if (!evaluated.allMet || steps === 0) return undefined;
-    const form = ledger.check(formValues, assertions);
+    const form = ledger.check(formValues, assertions, pageText);
     if (form.settled) return finish('done_verified', undefined, { assertions: evaluated.results });
     // Values still waiting in the form: keep going so the form gets sent.
     if (form.waiting) return undefined;
@@ -522,7 +524,7 @@ async function runJevBrowserStepLoop(
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
     // assertion like url_includes:'/' and skip the action.
-    const settled = verdict(evaluated, evidence.formValues);
+    const settled = verdict(evaluated, evidence);
     if (settled) return settled;
 
     if (prepared.selected.length === 0) {
@@ -758,7 +760,7 @@ async function runJevBrowserStepLoop(
       fields: liveFormFields(afterPrepared.collected, afterEvidence.formValues),
       submittedFields: ledger.submitted,
     });
-    const afterSettled = verdict(afterEvaluated, afterEvidence.formValues);
+    const afterSettled = verdict(afterEvaluated, afterEvidence);
     if (afterSettled) return afterSettled;
     carriedPrepared = mutate === 'empty-window' ? undefined : afterPrepared;
     const inView = afterPrepared.collected
