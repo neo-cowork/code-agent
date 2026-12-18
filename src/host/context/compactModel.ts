@@ -319,6 +319,12 @@ function toSummaryResult(
   };
 }
 
+function applySummaryInstructions(prompt: string, instructions?: string): string {
+  return instructions
+    ? prompt.replace(/^.*?(?=\n\n对话历史：)/s, instructions)
+    : prompt;
+}
+
 /**
  * Generate AI summary and return the actual model used.
  */
@@ -331,6 +337,8 @@ interface CompactSummaryCallOptions {
   cacheScopeId?: string;
   /** 传给推理层。缺省保持 provider 的搜索默认。 */
   searchEnabled?: boolean;
+  /** 上下文超长切换到主模型时，按主模型实际窗口重建摘要 prompt */
+  buildFallbackPrompt?: (fallbackModel: Pick<ModelConfig, 'provider' | 'model'>) => string;
 }
 
 export async function compactModelSummarizeWithMetadata(
@@ -339,9 +347,7 @@ export async function compactModelSummarizeWithMetadata(
   options?: CompactSummaryCallOptions,
 ): Promise<CompactModelSummaryResult> {
   // 如果提供了自定义指令，替换 prompt 中的默认指令部分
-  const finalPrompt = options?.instructions
-    ? prompt.replace(/^.*?(?=\n\n对话历史：)/s, options.instructions)
-    : prompt;
+  const finalPrompt = applySummaryInstructions(prompt, options?.instructions);
 
   if (process.env.CODE_AGENT_E2E === '1' && process.env.CODE_AGENT_E2E_LOCAL_COMPACT_MODEL === '1') {
     const e2e = await import('../testing/e2e/e2eLocalCompactModel');
@@ -388,18 +394,25 @@ export async function compactModelSummarizeWithMetadata(
         mainResolution
         && (mainResolution.config.provider !== resolution.config.provider || mainResolution.config.model !== resolution.config.model)
       ) {
+        const rawFallbackPrompt = options?.buildFallbackPrompt
+          ? options.buildFallbackPrompt({
+            provider: mainResolution.config.provider,
+            model: mainResolution.config.model,
+          })
+          : prompt;
+        const fallbackPrompt = applySummaryInstructions(rawFallbackPrompt, options?.instructions);
         logger.warn('Compact model context window exceeded, retrying with main model', {
           compactProvider: resolution.config.provider,
           compactModel: resolution.config.model,
           mainProvider: mainResolution.config.provider,
           mainModel: mainResolution.config.model,
-          promptLength: finalPrompt.length,
+          promptLength: fallbackPrompt.length,
         });
         try {
           const summary = await requestSummary(
             modelRouter,
             mainResolution.config,
-            finalPrompt,
+            fallbackPrompt,
             maxTokens,
             true,
             options?.cacheScopeId ?? 'compact-summary',

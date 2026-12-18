@@ -33,6 +33,8 @@ const logger = createLogger('VoiceprintService');
 export interface VoiceprintCallState {
   tracker: SpeakerIdentityTracker | null;
   embedder: SpeakerEmbedder | null;
+  /** True while voiceprint is enabled and the async embedder/tracker is still initializing. */
+  pendingActivation?: boolean;
   /** 已注册本人时扣住的个性化上下文，认出本人才交还给通话（B4/B5）。 */
   heldContinuity: VoiceContinuityContext | null;
 }
@@ -67,10 +69,12 @@ export function prepareVoiceprintForCall(enabled: boolean): VoiceprintCallSetup 
     initialState: (continuity) => ({
       tracker: null,
       embedder: null,
+      pendingActivation: enabled,
       heldContinuity: withholdContinuity ? continuity : null,
     }),
     activate({ state, isCurrent, attachContinuity }) {
       void embedderPromise.then((embedder) => {
+        state.pendingActivation = false;
         if (!embedder) return;
         if (!isCurrent()) {
           embedder.dispose();

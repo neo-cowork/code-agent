@@ -34,6 +34,9 @@ describe('harnessKnobs', () => {
           'subagent.compactionThreshold': 0.6,
           'context.persistentSystemContextTokens': 1200,
           'context.systemPromptMinTokens': 7000,
+          'readLoop.noveltyRoundLimit': 60,
+          'readLoop.repeatRoundLimit': 15,
+          'readLoop.readCallBackstop': 120,
         });
       });
       expect(getHarnessKnob('subagent.compactionThreshold')).toBe(0.5);

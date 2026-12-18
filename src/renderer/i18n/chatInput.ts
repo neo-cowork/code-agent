@@ -24,6 +24,7 @@ export const chatInputZh = {
   ...scheduleConfirmZh,
   ...neoContinuationZh,
   chatInput: {
+    promptSuffix: '（{source} · {hint}）',
     stepLimitContinue: '继续',
     viewPlan: '查看实现计划',
     processingFiles: '文件处理中…',
@@ -403,6 +404,8 @@ export const chatInputZh = {
     loopDurableUnavailable: '可恢复循环的账本还没就绪，这次没有启动。请稍后重试，或加 --ephemeral。',
   },
   waitingInputTray: {
+    cloudLimit: '发送时已达云端预算上限',
+    cloudMeter: '发送时无法核对云端用量',
     cloudQueue: '云端排队中（第 {n} 位），轮到会自动开始',
     cloudQueueWithEta: '云端排队中：排第 {n} 位，预计 {time} 开始',
     title: '排队中 · {count}',
@@ -415,7 +418,7 @@ export const chatInputZh = {
     retry: '重试',
     delete: '删除',
     editing: '编辑中',
-    editGone: '这条排队消息已经发出，你的修改还留在输入框里，再按发送会作为新消息发出。',
+    editGone: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
     editFailed: '没改成，请再试一次。',
   },
   voiceInputButton: {
@@ -506,6 +509,7 @@ export const chatInputEn: typeof chatInputZh = {
   ...scheduleConfirmEn,
   ...neoContinuationEn,
   chatInput: {
+    promptSuffix: ' ({source} · {hint})',
     stepLimitContinue: 'Continue',
     viewPlan: 'View implementation plan',
     processingFiles: 'Processing files…',
@@ -882,6 +886,8 @@ export const chatInputEn: typeof chatInputZh = {
     loopDurableUnavailable: 'The recoverable-loop ledger is not ready. Try again in a moment, or pass --ephemeral.',
   },
   waitingInputTray: {
+    cloudLimit: 'Cloud limit reached when sent',
+    cloudMeter: 'Could not check cloud spending when sent',
     cloudQueue: 'Queued in the cloud (position {n}) — starts automatically when its turn comes',
     cloudQueueWithEta: 'Queued in the cloud: #{n} in line, expected to start around {time}',
     title: 'Lined up · {count}',
@@ -894,7 +900,7 @@ export const chatInputEn: typeof chatInputZh = {
     retry: 'Retry',
     delete: 'Delete',
     editing: 'Editing',
-    editGone: 'That queued message already went out. Your edit is still in the box; send it to post it as a new message.',
+    editGone: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
     editFailed: "Couldn't save the edit. Please try again.",
   },
   voiceInputButton: {

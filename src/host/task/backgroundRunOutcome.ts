@@ -8,7 +8,6 @@
 import type { Message } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
 import { DECLINED_COMMAND_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
-import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -23,7 +22,6 @@ import {
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
-import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
@@ -52,6 +50,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 }
 
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
+import { claimsDoneWithoutAction } from './noActionClaim';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 
 export { stripTaskOutcomeMarker };
@@ -173,15 +172,6 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
-/** 有没有一次实际操作成功；搜工具、改清单、挂唤醒、被跳过的不算。 */
-function completedAnyAction(messages: readonly Message[]): boolean {
-  const names = new Map(messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call.name]));
-  return messages.some((message) => message.toolResults?.some(({ success, toolCallId, metadata }) => {
-    const name = names.get(toolCallId);
-    return success && metadata?.skipped !== true && name !== 'ToolSearch' && !isPlanningBookkeepingToolName(name);
-  }));
-}
-
 function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
   const pending = new Set<string>();
   let declined = false;
@@ -202,6 +192,21 @@ function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boole
     }
   }
   return declined && pending.size === 0;
+}
+
+/**
+ * 模型轮抛错后没有可接受的最终回复。只保留仍活着的浏览器接管；
+ * 没有接管时调用方继续按这次抛错收成失败，不能把空回合当成完成。
+ */
+export function resolveParkedBrowserTakeoverOnRunError(input: {
+  messages: readonly Message[];
+  artifactCount: number;
+  sessionId?: string;
+  workingDirectory: string | undefined;
+  locale: SessionTaskResultStatusWordLocale;
+}): Extract<BackgroundRunTerminal, { type: 'task_waiting_for_user' }> | undefined {
+  const terminal = resolveBackgroundRunTerminal({ ...input, finalText: undefined });
+  return terminal.type === 'task_waiting_for_user' ? terminal : undefined;
 }
 
 /**
@@ -270,12 +275,11 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
-    // 真机见过命令没跑、整段输出是编的还自称 done；但按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
-    // 自述开头就承认没做成的不加：下游看第一行改判失败，提示句挡在前面会让它变回「已完成」。
-    const account = markerNote || outcome?.reason;
-    const unverified = !text && account && !completedAnyAction(messages)
-      && resolveStoppedTaskOutcome({ status: 'completed', detail: account }).status === 'completed';
-    const conclusion = text || (unverified ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account);
+    // 真机见过命令没跑、整段输出是编的还自称 done（写在正文里、写在标记里都有）。收尾前已退回重做过一次；
+    // 按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
+    const account = text || markerNote || outcome?.reason;
+    const conclusion = !handback && account && input.artifactCount === 0 && claimsDoneWithoutAction(messages, input.finalText)
+      ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account;
     return { type: 'task_completed', data: { ...reportField, conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
@@ -316,6 +320,7 @@ export function resolveBackgroundRunTerminal(input: {
         ?? (deliveryFailure
           ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
           : sharedFailureSentence ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed'))),
+      ...(verdict === 'deliverable_incomplete' && text ? { rawDetail: text } : {}),
       ...(verdict ? { verdict } : {}),
     },
   };

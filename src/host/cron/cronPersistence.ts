@@ -46,7 +46,7 @@ export function patchCachedCronExecutionResult(
 /**
  * 短缓存（任务列表 limit=1）盖不住请求的窗口时，与库里的页合并。
  * 同 id 保留内存对象：刚跑完、尚未落库，或 executeJob 还在原地改的那一条不能被库里的旧行换掉。
- * 不把合并结果写回内存历史——连败计数只看本进程推进过的尾部，一次历史读取不能把旧失败灌进去。
+ * 不把合并结果写回内存历史——内存只做展示缓存，停用判定的连败计数直接查库。
  */
 export function mergeCronExecutionWindow(
   cached: readonly CronJobExecution[],
@@ -291,18 +291,21 @@ export function createCronExecutionCostWriter(
 export function loadCronExecutionsByJob(jobId: string, limit: number): CronJobExecution[] {
   try {
     const db = getDatabase().getDb();
-    if (!db) return [];
+    if (!db) {
+      console.warn('[CronService] Failed to load executions from database: database unavailable');
+      return [];
+    }
     const rows = db.prepare(`
       SELECT cron_executions.*, cron_jobs.runs_on AS runs_on
       FROM cron_executions
       JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
       WHERE cron_executions.job_id = ?
-      ORDER BY cron_executions.scheduled_at DESC
+      ORDER BY cron_executions.scheduled_at DESC, cron_executions.rowid DESC
       LIMIT ?
     `).all(jobId, limit) as unknown[];
     return mapCronExecutionRows(rows.reverse());
   } catch (error) {
-    console.error('[CronService] Failed to load executions from database:', error);
+    console.warn('[CronService] Failed to load executions from database:', error);
     return [];
   }
 }

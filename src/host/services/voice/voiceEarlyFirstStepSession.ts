@@ -1,0 +1,285 @@
+import { createLogger } from '../infra/logger';
+import { dispatchVoiceIntent, hasLiveNonEarlyVoiceWork } from './voiceAgentCoordinator';
+import type { VoiceInterruptCandidate } from './voiceInterruptCandidates';
+import type { ActiveSession } from './voiceSessionTypes';
+import {
+  detectEarlyFirstStepRetraction,
+  extractEarlyFirstStepCandidates,
+  judgeVoiceEarlyFirstStepWithJev,
+  voiceEarlyFirstStepJudgeReady,
+} from './voiceEarlyFirstStepJev';
+import { canonicalEarlyActionKey } from './voiceEarlyFirstStepPolicy';
+
+const logger = createLogger('VoiceSession');
+
+interface EarlyFirstStepTranscriptOutcome {
+  suppressResponse: boolean;
+}
+
+/**
+ * Speaker verification gate for speculative early execution:
+ * - While voiceprint is still loading (`pendingActivation === true`): fail-closed (`false`).
+ * - When voiceprint is disabled/unavailable (`tracker === null` and `!pendingActivation`):
+ *   speaker verification does not apply (`true`).
+ * - When `tracker` is active: require an actual `'match'` verdict (computed via pre-stop
+ *   `evaluatePartial` on buffered audio or prior evaluation). `'unknown'` and `'mismatch'`
+ *   both stay fail-closed and defer to the full turn.
+ */
+async function resolveSpeakerVerifiedForEarlyOpen(
+  session: ActiveSession,
+  candidateId: string,
+  candidate: VoiceInterruptCandidate,
+  speakerMismatch: boolean,
+): Promise<boolean> {
+  if (speakerMismatch) return false;
+  if (session.speaker.pendingActivation) return false;
+  const tracker = session.speaker.tracker;
+  if (!tracker) return true;
+  const current = tracker.verdictFor(candidateId);
+  if (current === 'match') return true;
+  if (current === 'mismatch') return false;
+  if (typeof tracker.evaluatePartial === 'function') {
+    const partialVerdict = await tracker.evaluatePartial(candidateId, candidate.startedAt);
+    return partialVerdict === 'match';
+  }
+  return false;
+}
+
+export function isSpeakerReadySync(
+  session: ActiveSession,
+  candidateId: string,
+  speakerMismatch: boolean,
+): boolean {
+  if (speakerMismatch) return false;
+  if (session.speaker.pendingActivation) return false;
+  const tracker = session.speaker.tracker;
+  if (!tracker) return true;
+  return tracker.verdictFor(candidateId) === 'match';
+}
+
+export function handleVoiceEarlyFirstStepTranscript(input: {
+  isSessionLive: (session: ActiveSession) => boolean;
+  session: ActiveSession;
+  candidateId: string;
+  candidate: VoiceInterruptCandidate;
+  text: string;
+  stage: 'partial' | 'final';
+  assistantSaying: string;
+  speakerMismatch: boolean;
+}): EarlyFirstStepTranscriptOutcome {
+  const { isSessionLive, session, candidateId, candidate, text, stage, assistantSaying, speakerMismatch } = input;
+  const trimmed = text.trim();
+  if (stage === 'partial' && candidate.finalReceived) return { suppressResponse: false };
+  if (trimmed) candidate.latestTranscriptText = trimmed;
+  if (stage === 'final') candidate.finalReceived = true;
+
+  const latestCandidates = trimmed ? extractEarlyFirstStepCandidates(trimmed) : [];
+
+  // 1) Explicit retraction or replacement cue.
+  const retraction = trimmed ? detectEarlyFirstStepRetraction(trimmed) : null;
+  const hasPriorEarlyOpen = [...session.interruption.candidates.entries()].some(
+    ([otherId, other]) => otherId !== candidateId && other.earlyOpenDispatched && !other.earlyOpenRetracted,
+  );
+  if (retraction && (
+    candidate.earlyOpenDispatched
+    || candidate.earlyOpenJudging
+    || candidate.earlyOpenRetracted
+    || (retraction === 'stop' && hasPriorEarlyOpen)
+  )) {
+    // Cumulative deltas can still extend "cancel" into "cancel my meeting".
+    // Abort speculative work now, but only a final stop can silence this turn.
+    if (stage === 'partial' && retraction === 'stop') {
+      void dispatchVoiceIntent({
+        kind: 'retract_early_first_step',
+        utteranceId: candidateId,
+        mode: 'cancel_pending',
+        fallbackToRecent: !candidate.earlyOpenDispatched && !candidate.earlyOpenJudging,
+      });
+      return { suppressResponse: false };
+    }
+    candidate.earlyOpenRetracted = true;
+    candidate.earlyOpenRetractionMode = retraction;
+    const isFollowUpStop = retraction === 'stop' && !candidate.earlyOpenDispatched && !candidate.earlyOpenJudging;
+    if (isFollowUpStop) {
+      for (const [otherId, other] of session.interruption.candidates.entries()) {
+        if (otherId !== candidateId && other.earlyOpenDispatched && !other.earlyOpenRetracted) {
+          other.earlyOpenRetracted = true;
+          other.earlyOpenRetractionMode = 'stop';
+        }
+      }
+    }
+    void dispatchVoiceIntent({
+      kind: 'retract_early_first_step',
+      utteranceId: candidateId,
+      ...(candidate.itemId ? { turnId: candidate.itemId } : {}),
+      mode: retraction,
+      ...(isFollowUpStop ? { fallbackToRecent: true } : {}),
+    });
+    if (retraction === 'stop' && !hasLiveNonEarlyVoiceWork()) {
+      return { suppressResponse: true };
+    }
+    return { suppressResponse: false };
+  }
+
+  // 2) Substantive transcript revision without cue words: if the target was rewritten
+  //    ("Open Calendar" -> "Open Notes"), became ambiguous ("Open Calendar or Notes"),
+  //    or was removed entirely ("What time is it?"), cancel any superseded pending work.
+  if (candidate.earlyOpenDispatched && !candidate.earlyOpenRetracted && candidate.earlyOpenActionKey && trimmed) {
+    const retainsTarget = latestCandidates.some(
+      ({ action }) => canonicalEarlyActionKey(action) === candidate.earlyOpenActionKey,
+    );
+    // A choice suspends speculation, but doesn't supersede either option.
+    // An additional requested open leaves the original approval/dedup intact.
+    const offersChoice = /\bor\b|\u6216\u8005|\u8fd8\u662f/i.test(trimmed);
+    if (retainsTarget ? offersChoice : stage === 'partial') {
+      void dispatchVoiceIntent({
+        kind: 'retract_early_first_step', utteranceId: candidateId, mode: 'cancel_pending',
+      });
+    } else if (!retainsTarget) {
+      candidate.earlyOpenRetracted = true;
+      candidate.earlyOpenRetractionMode = 'replace';
+      void dispatchVoiceIntent({
+        kind: 'retract_early_first_step',
+        utteranceId: candidateId,
+        ...(candidate.itemId ? { turnId: candidate.itemId } : {}),
+        mode: 'replace',
+      });
+    }
+  }
+
+  if (stage === 'final') {
+    if (
+      candidate.earlyOpenRetracted
+      && candidate.earlyOpenRetractionMode === 'stop'
+      && retraction !== 'replace'
+      && !hasLiveNonEarlyVoiceWork()
+    ) {
+      return { suppressResponse: true };
+    }
+    return { suppressResponse: false };
+  }
+
+  // 3) Partial stage: consider triggering one bounded reversible early open.
+  if (
+    !trimmed
+    || speakerMismatch
+    || session.speaker.pendingActivation
+    || candidate.speechStopped
+    || candidate.finalReceived
+    || candidate.earlyOpenRetracted
+    || candidate.earlyOpenDispatched
+    || candidate.earlyOpenJudging
+    || session.interruption.currentCandidateId !== candidateId
+    || !voiceEarlyFirstStepJudgeReady()
+  ) {
+    return { suppressResponse: false };
+  }
+
+  // Require a single unambiguous candidate before calling the judge.
+  if (latestCandidates.length !== 1) {
+    return { suppressResponse: false };
+  }
+
+  // Avoid repeating the same Jev call on identical text unless speaker verification was
+  // previously unknown and more audio has since arrived for pre-stop partial verification.
+  const tracker = session.speaker.tracker;
+  const needsPartialSpeakerCheck = Boolean(tracker?.verdictFor(candidateId) === 'unknown');
+  if (candidate.earlyOpenLastEvaluatedText === trimmed && !needsPartialSpeakerCheck) {
+    return { suppressResponse: false };
+  }
+
+  candidate.earlyOpenJudging = true;
+  candidate.earlyOpenLastEvaluatedText = trimmed;
+  const snapshotItemId = candidate.itemId;
+  const snapshotCandidateKey = canonicalEarlyActionKey(latestCandidates[0].action);
+
+  void (async () => {
+    try {
+      const speakerOk = await resolveSpeakerVerifiedForEarlyOpen(session, candidateId, candidate, speakerMismatch);
+      if (!speakerOk) return;
+      if (
+        !isSessionLive(session)
+        || session.ending
+        || session.interruption.currentCandidateId !== candidateId
+        || candidate.speechStopped
+        || candidate.finalReceived
+        || candidate.earlyOpenRetracted
+        || candidate.earlyOpenDispatched
+      ) {
+        return;
+      }
+
+      const verdict = await judgeVoiceEarlyFirstStepWithJev({
+        text: trimmed,
+        stage: 'partial',
+        assistantSaying,
+        candidates: latestCandidates,
+      });
+      if (!verdict) return;
+
+      // Re-check all stale / speaker / transcript guards after async judge completion.
+      if (
+        !isSessionLive(session)
+        || session.ending
+        || session.interruption.currentCandidateId !== candidateId
+        || candidate.speechStopped
+        || candidate.finalReceived
+        || candidate.earlyOpenRetracted
+        || candidate.earlyOpenDispatched
+        || !isSpeakerReadySync(
+          session,
+          candidateId,
+          session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+        )
+      ) {
+        logger.info('voice early first step verdict ignored as stale', {
+          voiceSessionId: session.id,
+          candidateId,
+        });
+        return;
+      }
+
+      const latestText = candidate.latestTranscriptText ?? trimmed;
+      if (detectEarlyFirstStepRetraction(latestText) !== null) {
+        return;
+      }
+      const currentCandidates = extractEarlyFirstStepCandidates(latestText);
+      const chosenKey = canonicalEarlyActionKey(verdict.action);
+      const singleUnchangedTarget =
+        currentCandidates.length === 1
+        && canonicalEarlyActionKey(currentCandidates[0].action) === chosenKey
+        && snapshotCandidateKey === chosenKey;
+      if (!singleUnchangedTarget) {
+        logger.info('voice early first step verdict invalidated by updated transcript', {
+          voiceSessionId: session.id,
+          candidateId,
+        });
+        return;
+      }
+
+      candidate.earlyOpenDispatched = true;
+      candidate.earlyOpenActionKey = chosenKey;
+      logger.info('voice early first step accepted', {
+        voiceSessionId: session.id,
+        candidateId,
+        actionKind: verdict.action.kind,
+        transcriptUpdated: latestText !== trimmed,
+        kindConfidence: verdict.kindConfidence,
+        targetConfidence: verdict.targetConfidence,
+        readyNoul: verdict.readyNoul,
+      });
+      void dispatchVoiceIntent({
+        kind: 'early_first_step',
+        utteranceId: candidateId,
+        ...((candidate.itemId ?? snapshotItemId) ? { turnId: candidate.itemId ?? snapshotItemId } : {}),
+        action: verdict.action,
+        transcript: latestText,
+        speakerMismatch: false,
+      });
+    } finally {
+      candidate.earlyOpenJudging = false;
+    }
+  })();
+
+  return { suppressResponse: false };
+}

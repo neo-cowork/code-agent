@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
-import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
+import type { CompactionSource, Message, ToolCall, ToolResult } from '../../../../shared/contract';
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
 import type { ModelDecisionEventData } from '../../../../shared/contract/modelDecision';
 import type { RetryFingerprintScope } from '../../../model/providers/retryStrategy';
@@ -117,6 +117,7 @@ export interface ContextTranscriptEntry extends ProjectableMessage {
   evidenceKind?: string;
   filePath?: string;
   toolResultMetadata?: Record<string, unknown>;
+  compactionSource?: CompactionSource;
 }
 
 export type CurrentAttachment = {

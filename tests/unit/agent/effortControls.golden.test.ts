@@ -40,6 +40,9 @@ describe('applyEffortControls golden registry outputs', () => {
               expect(actual).toEqual({
                 provider: providerId,
                 model: model.id,
+                ...(providerId === 'xiaomi' && model.id === 'neohorse-1.5-flash-preview'
+                  ? { thinkingEnabled }
+                  : {}),
                 thinkingBudget: recorded.thinkingBudget,
                 reasoningEffort: recorded.reasoningEffort,
               });

@@ -137,6 +137,8 @@ export interface CanvasProposalDecision {
   skippedCount?: number;
   /** 二刀：本批付费生成的实际合计花费（¥）。仅含真出图的成本，让 agent 知道真烧了多少。 */
   costCny?: number;
+  /** 本批成功落地的生成图片本地绝对路径与单张成本，供 agent 回复前看图核验（绝不暴露给用户）。 */
+  generatedImages?: { path: string; costCny?: number }[];
   /** 出图失败（非用户取消）：失败张数（已含在 skippedCount 内）+ 首个原因，让 agent 能如实告诉用户。 */
   generateFailure?: { count: number; reason: string };
   /**

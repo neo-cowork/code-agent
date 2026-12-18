@@ -359,7 +359,7 @@ export const TEST_TIMEOUTS = {
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
   /** Bound the advisory judgment before the first main-model request. */
-  PARALLEL_JUDGMENT_MS: 10_000,
+  PARALLEL_JUDGMENT_MS: 5_000,
   /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
   SLOW_START_NOTICE_MS: 10_000,
   /** Warn once when an accepted send has not dispatched its first main-model request. */
@@ -691,6 +691,8 @@ export const CRON_GUARDRAILS = {
   FIRE_JITTER_CRON_MAX_MS: 30_000,
   /** 循环任务连续失败达到此次数后自动停用（防静默烧钱死循环）——退避 exhausted 后的最终停用档 */
   MAX_CONSECUTIVE_FAILURES: 5,
+  /** 循环任务连续撞到网站登录墙达到此次数后自动暂停（保留排程，用户登录后手动恢复） */
+  MAX_CONSECUTIVE_LOGIN_WALL_STOPS: 3,
   /** 失败退避基数：第 n 次重试前等待 min(BASE × FACTOR^(n-1), MAX_INTERVAL) */
   RETRY_BACKOFF_BASE_MS: 30_000,
   /** 失败退避倍率：每多重试一次，下一次间隔 × 此值 */
@@ -810,6 +812,12 @@ export const JEV_HOSTED_TIMEOUTS = {
   SERVICE_FAILURE_BACKOFF: 5 * 60_000,
 } as const;
 
+/** Visible Automation history, independent of inbox discovery. */
+export const CRON_HISTORY_TIMEOUTS = {
+  IDLE: 4_000,
+  ACTIVE: 2_000,
+} as const;
+
 /** 自动化页「待过目」收件箱的后台刷新（N-CRON-REVIEW-COUNT-LIVE） */
 export const CRON_REVIEW_INBOX_TIMEOUTS = {
   /** 页面可见时的轮询间隔：定时任务在页面停着时跑完，数字无需切页就更新 */
@@ -860,4 +868,16 @@ export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
 
 export const DELEGATION_TIMEOUTS = {
   CLOUD_ADMISSION_WAIT_MS: 3_000,
+} as const;
+
+/** Host-side persisted live model catalog cache (N-MODELCAT-LIVE-REFRESH-HOST). */
+export const LIVE_MODEL_CATALOG_TIMEOUTS = {
+  /** On-disk cache TTL before refetching `/models`. */
+  PERSISTENCE_TTL_MS: 6 * 60 * 60_000,
+  /** Initial failure backoff hold duration (`BASE * 2^(n-1)`). */
+  FAILURE_BACKOFF_BASE_MS: 30_000,
+  /** Upper cap for exponential failure backoff hold. */
+  FAILURE_BACKOFF_MAX_MS: 15 * 60_000,
+  /** Wait before rechecking after a shorter or empty provider listing. */
+  SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;

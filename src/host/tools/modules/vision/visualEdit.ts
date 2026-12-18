@@ -27,6 +27,7 @@ import type {
 import {
   VISUAL_EDIT_MODEL_TEXT,
   VISUAL_EDIT_MODEL_VISION,
+  ZHIPU_VISION_MAX_TOKENS,
   MODEL_MAX_TOKENS,
 } from '../../../../shared/constants';
 import { resolveZhipuVisionFallbackBaseUrl } from '../../../model/providers/providerResolution';
@@ -224,7 +225,7 @@ async function callZhipuVision(args: {
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: contentParts },
     ],
-    max_tokens: MODEL_MAX_TOKENS.VISION,
+    max_tokens: hasScreenshot ? ZHIPU_VISION_MAX_TOKENS : MODEL_MAX_TOKENS.VISION,
     temperature: 0.2,
   };
 
