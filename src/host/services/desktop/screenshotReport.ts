@@ -35,14 +35,17 @@ export function screenshotTaskReport(result: ToolResult): string {
   const meta = result.metadata as Record<string, unknown> | undefined;
   const scopeLabel = copy.scopes[resolveScope(meta)];
   if (!result.success && meta?.captureFailure === 'window_unverified') return copy.unverified;
-  if (!result.success && meta?.captureFailure === 'unverified_destination') return copy.unavailable;
   const approved = formatRecipient(meta?.approvedRecipient as RecipientRecord | undefined);
   const analysis = typeof meta?.analysis === 'string' ? meta.analysis.trim() : '';
   if (result.success && approved && analysis) {
-    return copy.sent(scopeLabel, approved, analysis.slice(0, 1500));
+    return copy.sent(scopeLabel, approved, analysis);
   }
+  // Check earlier approved egress BEFORE unverified_destination / not_approved:
+  // if candidate 1 already received an approved image POST and failed, a blocked
+  // or declined fallback candidate must never emit a false zero-send claim.
   const attempted = formatRecipient(meta?.attemptedRecipient as RecipientRecord | undefined);
   if (!result.success && attempted) return copy.attempted(scopeLabel, attempted);
+  if (!result.success && meta?.captureFailure === 'unverified_destination') return copy.unavailable;
   const visionReason = (meta?.visionAnalysis as { reason?: unknown } | undefined)?.reason;
   if (!result.success && visionReason === 'not_approved') return copy.declined(scopeLabel);
   return copy.stopped;
