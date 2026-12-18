@@ -45,7 +45,7 @@ async function resolveSpeakerVerifiedForEarlyOpen(
   return false;
 }
 
-function isSpeakerReadySync(
+export function isSpeakerReadySync(
   session: ActiveSession,
   candidateId: string,
   speakerMismatch: boolean,
@@ -263,6 +263,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
         voiceSessionId: session.id,
         candidateId,
         actionKind: verdict.action.kind,
+        transcriptUpdated: latestText !== trimmed,
         kindConfidence: verdict.kindConfidence,
         targetConfidence: verdict.targetConfidence,
         readyNoul: verdict.readyNoul,

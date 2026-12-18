@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
     createJob: vi.fn(async (..._a: unknown[]) => ({ id: 'j1' })),
     updateJob: vi.fn(async (..._a: unknown[]) => ({ id: 'j1', updated: true })),
     grantLoginPassThrough: vi.fn(async (..._a: unknown[]) => ({ id: 'j1', granted: true })),
+    resumeJob: vi.fn(async (..._a: unknown[]) => ({ id: 'j1', resumed: true })),
     deleteJob: vi.fn(async (..._a: unknown[]) => true),
     triggerJob: vi.fn(async (..._a: unknown[]) => ({ executionId: 'e1' })),
     getJobExecutions: vi.fn((..._a: unknown[]) => ['exec']),
@@ -321,6 +322,18 @@ describe('任务管理委派', () => {
       data: { id: 'j1', granted: true },
     });
     expect(h.service.grantLoginPassThrough).toHaveBeenCalledWith('j1', 'https://example.test/path');
+  });
+
+  it('resumeJob：需要 jobId，并调用 cronService.resumeJob', async () => {
+    expect(await call('resumeJob', {})).toEqual({
+      success: false,
+      error: { code: 'CRON_ERROR', message: 'Invalid cron job id' },
+    });
+    expect(await call('resumeJob', { jobId: 'j1' })).toEqual({
+      success: true,
+      data: { id: 'j1', resumed: true },
+    });
+    expect(h.service.resumeJob).toHaveBeenCalledWith('j1');
   });
 
   it.each(['deleteJob', 'triggerJob', 'getExecutions', 'getGroupListenCheck', 'startGroupListenCheck'])('%s：缺 jobId → CRON_ERROR Invalid cron job id', async (action) => {

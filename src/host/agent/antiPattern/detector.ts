@@ -2,6 +2,7 @@
 // Anti-Pattern Detector - Detect and prevent common loop patterns
 // ============================================================================
 
+import { createHash } from 'node:crypto';
 import type { ToolCall } from '../../../shared/contract';
 import type { AntiPatternState, FailedToolCallMatch } from '../loopTypes';
 import { READ_ONLY_TOOLS, WRITE_TOOLS } from '../loopTypes';
@@ -10,6 +11,10 @@ import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
 import { isBashToolName } from '../../tools/toolNames';
 import { createLogger } from '../../services/infra/logger';
 import { logCollector } from '../../mcp/logCollector';
+import { getHarnessKnob } from '../runtime/harnessKnobs';
+import type { HarnessKnobKey } from '../../../shared/constants/harnessKnobs';
+import type { GuardCallResult } from '../runtime/doomLoopGuard';
+import { isReadLikeToolCall } from '../runtime/readLoopSeal';
 
 const logger = createLogger('AntiPatternDetector');
 
@@ -45,10 +50,12 @@ export interface AntiPatternConfig {
   maxConsecutiveReadsBeforeWrite: number;
   /** Max consecutive reads before warning (after first write) */
   maxConsecutiveReadsAfterWrite: number;
-  /** Hard limit - force stop after this many consecutive reads */
-  maxConsecutiveReadsHardLimit: number;
-  /** Independent raw-call backstop for a large parallel-read round sequence. */
-  maxConsecutiveReadCallsBackstop: number;
+  /** Repeat rounds (no unseen read result) allowed in one read streak. Unset: knob readLoop.repeatRoundLimit. */
+  maxConsecutiveReadsHardLimit?: number;
+  /** All rounds, new or repeat, allowed in one read streak. Unset: knob readLoop.noveltyRoundLimit. */
+  maxReadStreakRounds?: number;
+  /** Independent raw-call backstop for a large parallel-read round sequence. Unset: knob readLoop.readCallBackstop. */
+  maxConsecutiveReadCallsBackstop?: number;
   /** Max times same tool can fail with same error */
   maxSameToolFailures: number;
   /** Max duplicate successful calls with same args */
@@ -89,11 +96,29 @@ export const TOOL_ALTERNATIVES: Record<string, { alternative: string; reason: st
   },
 };
 
+// Read-streak limits come from harness knobs at check time unless the
+// constructor config overrides them. Default values and their rationale live in
+// HARNESS_KNOB_DEFAULTS.
+const READ_LIMIT_KNOBS = {
+  maxConsecutiveReadsHardLimit: 'readLoop.repeatRoundLimit',
+  maxReadStreakRounds: 'readLoop.noveltyRoundLimit',
+  maxConsecutiveReadCallsBackstop: 'readLoop.readCallBackstop',
+} as const satisfies Record<string, HarnessKnobKey>;
+
+type ReadHardLimit = 'repeatRoundLimit' | 'noveltyRoundLimit' | 'readCallBackstop';
+
+const READ_HARD_LIMIT_UNITS: Record<ReadHardLimit, string> = {
+  repeatRoundLimit: 'read-only rounds without new results',
+  noveltyRoundLimit: 'consecutive read-only rounds',
+  readCallBackstop: 'consecutive read-only calls',
+};
+
+/** Rounds before the streak limit at which the one-time budget notice is sent. */
+const READ_BUDGET_NOTICE_LEAD = 10;
+
 export const DEFAULT_ANTI_PATTERN_CONFIG: AntiPatternConfig = {
   maxConsecutiveReadsBeforeWrite: 5,
   maxConsecutiveReadsAfterWrite: 10,
-  maxConsecutiveReadsHardLimit: 15,
-  maxConsecutiveReadCallsBackstop: 40,
   maxSameToolFailures: 3,
   maxDuplicateCalls: 3,
   maxFailuresBeforeAlternative: 2,
@@ -124,6 +149,12 @@ export class AntiPatternDetector {
   private readRoundSawRead = false;
   private readRoundSawSuccessfulWrite = false;
   private readRoundGuardEvaluated = false;
+  /** Digests of successful read results seen since the read streak last reset. */
+  private readonly readStreakDigests = new Set<string>();
+  private newReadRounds = 0;
+  private repeatReadRounds = 0;
+  /** The last closed round was charged as a repeat and may still be credited as new. */
+  private readRoundAwaitingResults = false;
 
   constructor(config: Partial<AntiPatternConfig> = {}) {
     this.config = { ...DEFAULT_ANTI_PATTERN_CONFIG, ...config };
@@ -220,6 +251,7 @@ export class AntiPatternDetector {
     this.readRoundSawRead = false;
     this.readRoundSawSuccessfulWrite = false;
     this.readRoundGuardEvaluated = false;
+    this.readRoundAwaitingResults = false;
   }
 
   /**
@@ -232,11 +264,39 @@ export class AntiPatternDetector {
       this.resetReadCounters();
     } else if (this.readRoundSawRead) {
       this.state.consecutiveReadOps++;
+      // Charged as a repeat until recordReadRoundResults proves unseen content,
+      // so a round whose results never arrive keeps the old counting.
+      this.repeatReadRounds++;
+      this.readRoundAwaitingResults = true;
     }
     this.readRoundActive = false;
     this.readRoundSawRead = false;
     this.readRoundSawSuccessfulWrite = false;
     this.readRoundGuardEvaluated = false;
+  }
+
+  /**
+   * Classify the round just closed by result novelty. `results` is the step's
+   * collectGuardStepResults output, or [] when results were missing or did not
+   * match the calls; then the round stays a repeat.
+   */
+  recordReadRoundResults(results: readonly GuardCallResult[]): void {
+    if (!this.readRoundAwaitingResults) return;
+    this.readRoundAwaitingResults = false;
+    let sawNew = false;
+    for (const call of results) {
+      if (!call.success || !call.summary.trim()) continue;
+      if (!isReadLikeToolCall({ antiPatternDetector: this }, { name: call.name, arguments: call.arguments ?? {} })) continue;
+      const digest = createHash('sha256').update(call.summary).digest('hex');
+      if (!this.readStreakDigests.has(digest)) {
+        this.readStreakDigests.add(digest);
+        sawNew = true;
+      }
+    }
+    if (sawNew) {
+      this.repeatReadRounds--;
+      this.newReadRounds++;
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -271,22 +331,31 @@ export class AntiPatternDetector {
     this.state.consecutiveReadCalls++;
 
     let warning: string | null = null;
-    if (this.state.consecutiveReadCalls >= this.config.maxConsecutiveReadCallsBackstop) {
-      warning = this.hardLimit(toolName, 'calls');
+    if (this.state.consecutiveReadCalls >= this.readLimit('maxConsecutiveReadCallsBackstop')) {
+      warning = this.hardLimit(toolName, 'readCallBackstop', this.state.consecutiveReadCalls);
     } else if (!this.readRoundGuardEvaluated) {
+      // Judge the round about to run before its results exist: count it in the
+      // streak and assume it repeats, so the repeat limit fires on the same
+      // round as the old all-rounds limit did.
       const projectedRounds = this.state.consecutiveReadOps + 1;
+      const projectedRepeats = this.repeatReadRounds + 1;
+      const streakLimit = this.readLimit('maxReadStreakRounds');
       this.readRoundGuardEvaluated = true;
-      if (projectedRounds >= this.config.maxConsecutiveReadsHardLimit) {
-        warning = this.hardLimit(toolName, 'rounds', projectedRounds);
+      if (projectedRounds >= streakLimit) {
+        warning = this.hardLimit(toolName, 'noveltyRoundLimit', projectedRounds);
+      } else if (projectedRepeats >= this.readLimit('maxConsecutiveReadsHardLimit')) {
+        warning = this.hardLimit(toolName, 'repeatRoundLimit', projectedRepeats);
+      } else if (projectedRounds === streakLimit - READ_BUDGET_NOTICE_LEAD) {
+        warning = this.generateReadBudgetNotice(streakLimit);
       } else {
         const warningThreshold = this.state.hasWrittenFile
           ? this.config.maxConsecutiveReadsAfterWrite
           : this.config.maxConsecutiveReadsBeforeWrite;
-        if (projectedRounds >= warningThreshold) {
-          logger.debug(`WARNING: ${projectedRounds} consecutive read-only rounds! hasWritten=${this.state.hasWrittenFile}`, {
+        if (projectedRepeats >= warningThreshold) {
+          logger.debug(`WARNING: ${projectedRepeats} read-only rounds without new results! hasWritten=${this.state.hasWrittenFile}`, {
             toolName,
           });
-          warning = this.generateReadLoopWarning(projectedRounds);
+          warning = this.generateReadLoopWarning(projectedRepeats);
         }
       }
     }
@@ -295,23 +364,41 @@ export class AntiPatternDetector {
     return warning;
   }
 
-  private hardLimit(toolName: string, unit: 'rounds' | 'calls', roundCount = this.state.consecutiveReadOps + 1): 'HARD_LIMIT' {
-    logger.error(`HARD LIMIT: ${roundCount} consecutive read-only ${unit}! Force stopping.`, {
+  private readLimit(key: keyof typeof READ_LIMIT_KNOBS): number {
+    return this.config[key] ?? getHarnessKnob(READ_LIMIT_KNOBS[key]);
+  }
+
+  private hardLimit(toolName: string, limit: ReadHardLimit, count: number): 'HARD_LIMIT' {
+    const unit = READ_HARD_LIMIT_UNITS[limit];
+    logger.error(`HARD LIMIT: ${count} ${unit}! Force stopping.`, {
       toolName,
+      limit,
+      newRounds: this.newReadRounds,
+      repeatRounds: this.repeatReadRounds,
       consecutiveReadCalls: this.state.consecutiveReadCalls,
     });
-    logCollector.agent('ERROR', `Hard limit reached: ${roundCount} consecutive read-only ${unit}, forcing stop`);
+    logCollector.agent('ERROR', `Hard limit reached: ${count} ${unit}, forcing stop`);
     return 'HARD_LIMIT';
+  }
+
+  private generateReadBudgetNotice(streakLimit: number): string {
+    return (
+      `<reading-budget-notice>\n` +
+      `Reading stops for this run after ${READ_BUDGET_NOTICE_LEAD} more rounds (budget: ${streakLimit} rounds in a row).\n` +
+      `Finish only the reads you still need, then answer.\n` +
+      `If you cannot finish, start the reply by saying the reading is unfinished and name what is still unread.\n` +
+      `</reading-budget-notice>`
+    );
   }
 
   /**
    * Generate warning message for read loop
    */
-  private generateReadLoopWarning(readRoundCount = this.state.consecutiveReadOps): string {
+  private generateReadLoopWarning(readRoundCount: number): string {
     if (this.state.hasWrittenFile) {
       return (
         `<critical-warning>\n` +
-        `WARNING: You have performed ${readRoundCount} consecutive read-only rounds!\n` +
+        `WARNING: ${readRoundCount} read-only rounds returned nothing new!\n` +
         `You have ALREADY created/modified files. The task may be COMPLETE.\n` +
         `Options:\n` +
         `1. If the task is done, respond with a completion message\n` +
@@ -323,7 +410,7 @@ export class AntiPatternDetector {
 
     return (
       `<critical-warning>\n` +
-      `WARNING: You have performed ${readRoundCount} read/search rounds without producing an answer!\n` +
+      `WARNING: ${readRoundCount} read/search rounds returned nothing new and you have not answered yet!\n` +
       `The likely issue is evidence drift: previously observed file or search content is being lost in context.\n` +
       `1. STOP reading or re-searching the same material again\n` +
       `2. Use the evidence you have ALREADY gathered to answer now, or make the next concrete edit\n` +
@@ -1030,6 +1117,7 @@ export class AntiPatternDetector {
       toolFailureTracker: new Map(),
       duplicateCallTracker: new Map(),
     };
+    this.resetReadCounters();
     this.rereadCounter.clear();
     this.successWriteTracker.clear();
     this.readRoundActive = false;
@@ -1052,6 +1140,10 @@ export class AntiPatternDetector {
   private resetReadCounters(): void {
     this.state.consecutiveReadOps = 0;
     this.state.consecutiveReadCalls = 0;
+    this.readStreakDigests.clear();
+    this.newReadRounds = 0;
+    this.repeatReadRounds = 0;
+    this.readRoundAwaitingResults = false;
   }
 
   /**
