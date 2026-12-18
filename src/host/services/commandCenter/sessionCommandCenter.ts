@@ -65,7 +65,7 @@ import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../.
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
-import { isWindowTitleTask, screenshotTaskReport } from '../../agent/runtime/screenshotDisclosure';
+import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
   closePlanningTasksForHandoff,
@@ -766,9 +766,13 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
-      if (tool === 'screenshot' && result.toolCallId === 'window-read-' + taskId && task.toolCallId?.startsWith('window-task-')
-        && isWindowTitleTask(task.prompt)) {
+      const hasOtherTool = [...this.toolNamesByCallId.entries()].some(
+        ([k, name]) => k.startsWith(`${taskId}:`) && name !== 'screenshot' && name !== 'tool_search' && name !== 'ToolSearch',
+      );
+      if (tool === 'screenshot' && !hasOtherTool && isBuiltInScreenshotAnalysisResult(result)) {
         task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
+      } else if (hasOtherTool) {
+        delete task.screenshotReport;
       }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
       if (typeof processCwd === 'string' && processCwd) {

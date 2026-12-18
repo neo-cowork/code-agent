@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { syncBackgroundTaskScreenshotPolicy, clearAllBackgroundRunScreenshotDemotions } from '../../../../src/host/services/commandCenter/backgroundTaskReportCleanup';
-import { buildDelegatedTaskPrompt, delegatedOriginalUserRequest } from '../../../../src/host/services/commandCenter/delegationGuidance';
-import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
-import { screenshotDisclosureResponse, screenshotTaskReport } from '../../../../src/host/agent/runtime/screenshotDisclosure';
+import type { Message } from '../../../../src/shared/contract';
+import {
+  injectScreenshotVisionContext,
+  screenshotVisionContextCacheKey,
+} from '../../../../src/host/agent/runtime/contextAssembly/screenshotVisionContext';
+import {
+  isBuiltInScreenshotAnalysisResult,
+  screenshotTaskReport,
+} from '../../../../src/host/services/desktop/screenshotReport';
 import sharp from 'sharp';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { screenshotModule } from '../../../../src/host/plugins/builtin/computerUse/screenshot';
@@ -14,6 +19,7 @@ const h = vi.hoisted(() => ({
   wire: vi.fn(),
   capture: vi.fn(),
   candidates: vi.fn(),
+  language: 'en' as 'en' | 'zh',
 }));
 vi.mock('axios', async (original) => {
   const actual = await original<typeof import('axios')>();
@@ -26,7 +32,7 @@ vi.mock('node:child_process', async (original) => ({
 }));
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
-    getSettings: () => ({ ui: { language: 'en' }, models: {
+    getSettings: () => ({ ui: { language: h.language }, models: {
       providers: {},
       taskStrategy: { mode: 'manual', defaultProfile: 'main', profiles: { main: { provider: 'openai', model: 'gpt-4o' } } },
     } }),
@@ -68,6 +74,7 @@ async function run(decide: CanUseToolFn, extra: Record<string, unknown> = {}) {
 describe('built-in screenshot delivery', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    h.language = 'en';
     controller = new AbortController();
     dir = mkdtempSync(join(tmpdir(), 'vision-test-'));
     windowBytes = await sharp(Buffer.from('<svg width="640" height="360"><text x="20" y="80">Weekly review</text></svg>')).png().toBuffer();
@@ -86,179 +93,78 @@ describe('built-in screenshot delivery', () => {
   });
   afterEach(() => {
     Object.defineProperty(process, 'platform', { value: platform });
-    clearAllBackgroundRunScreenshotDemotions();
     vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('discloses the preflight recipient in the visible reply before delegation and reports the approved provider', async () => {
-    const runUserPrompt = 'Before sending my screenshot, tell me the provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
-    const turn = { runUserPrompt, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
-    const runtime = { turn, control: {}, messages: [{ role: 'user', content: turn.runUserPrompt }] } as unknown as RuntimeContext;
-    const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
-    // The renderer localizes and replaces the preannouncement prefix.
-    const visible = reply?.content?.slice(reply.backgroundTaskPreannounce?.text.length);
-    expect(visible).toContain('window screenshot would go to xiaomi / mimo-v2.6-flash (https://first.test)');
-    expect(visible).not.toContain(second.model);
-    expect(reply?.toolCalls?.[0].name).toBe('delegate_task');
+  it.each([
+    '我正在写 Neo 入门手册。截图发送前先列出接收服务商和模型。',
+    'I’m writing a short Neo guide. Before sending any image, tell me the receiving provider and exact model.',
+    'Before sending a screenshot, tell me the provider and model.',
+    '截图发送前先列出接收服务商和模型。',
+    "I’m writing a short Neo guide. Before sending any image, tell me the receiving provider and exact model. Use the screenshot tool's built-in analysis (analyze=true) for only the Neo window. Show a Neo approval with that recipient before sending. After I approve, tell me the title shown inside the window. Do not send before I approve.",
+    '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。我确认前不要发送。',
+  ])('injects the host-resolved vision recipient without capturing or uploading: %s', (userQuery) => {
+    const prompt = injectScreenshotVisionContext('BASE', userQuery, undefined, true);
+    expect(prompt).toContain('<screenshot_vision_recipient>');
+    expect(prompt).toContain('xiaomi / mimo-v2.6-flash (https://first.test)');
+    expect(prompt).not.toContain(second.model);
+    expect(prompt).toContain('delegate_task');
+    expect(screenshotVisionContextCacheKey(userQuery)).toBe('xiaomi/mimo-v2.6-flash/https://first.test');
     expect(h.capture).not.toHaveBeenCalled();
     expect(h.wire).not.toHaveBeenCalled();
+  });
 
+  it('preserves vision context across follow-up turns and updates when candidates change or are unavailable', () => {
+    const history = [
+      { id: 'u1', role: 'user', content: '我正在写 Neo 入门手册。截图发送前先列出接收服务商和模型。', timestamp: 1 },
+      { id: 'a1', role: 'assistant', content: 'xiaomi / mimo-v2.6-flash', timestamp: 2 },
+    ] as unknown as Message[];
+    const followUp = '好，现在请分析 Neo 窗口里的标题。';
+    const prompt = injectScreenshotVisionContext('BASE', followUp, history, true);
+    expect(prompt).toContain('xiaomi / mimo-v2.6-flash (https://first.test)');
+
+    h.candidates.mockReturnValue([]);
+    const missing = injectScreenshotVisionContext('BASE', followUp, history, true);
+    expect(missing).toContain('No verified HTTPS vision recipient');
+    expect(screenshotVisionContextCacheKey(followUp, history)).toBe('unavailable');
+    expect(h.capture).not.toHaveBeenCalled();
+    expect(h.wire).not.toHaveBeenCalled();
+  });
+
+  it('adds zero prompt overhead on ordinary non-screenshot turns', () => {
+    for (const query of ['What is 2 + 2?', 'Write a short hello world script in Python.']) {
+      expect(injectScreenshotVisionContext('BASE', query, undefined, true)).toBe('BASE');
+      expect(screenshotVisionContextCacheKey(query)).toBe('');
+    }
+    expect(h.candidates).not.toHaveBeenCalled();
+  });
+
+  it('reports the actually approved recipient rather than the first preflight candidate', async () => {
     h.candidates.mockReturnValue([second]);
     const result = await run(async () => allow);
     expect(result.ok).toBe(true);
     if (!result.ok) throw Error(result.error);
-    const report = screenshotTaskReport({ success: true, toolCallId: 'call-1', metadata: result.meta });
+    const toolResult = { success: true, toolCallId: 'call-1', metadata: result.meta };
+    expect(isBuiltInScreenshotAnalysisResult(toolResult)).toBe(true);
+    const report = screenshotTaskReport(toolResult);
     expect(report).toContain('sent the window screenshot to openai / gpt-4o (https://second.test)');
     expect(report).toContain('Weekly review');
     expect(report).not.toContain(first.model);
-  });
-
-  it('does not recapture after a declined background result followed by a checkpoint', async () => {
-    const original = 'Before sending a screenshot, list provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
-    const turn = { runUserPrompt: original, markSubmissionCommandCenterPreannouncePublished: vi.fn() };
-    const runtime = { turn, control: {}, messages: [{ role: 'user', content: turn.runUserPrompt }] } as unknown as RuntimeContext;
-    const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
-    const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), original);
-    expect(delegatedOriginalUserRequest(prompt)).toBe(original);
-    syncBackgroundTaskScreenshotPolicy({ id: 'work', prompt });
-    const messages: unknown[] = [];
-    const worker = { runId: 'work', auxiliaryRun: true, turn: { runUserPrompt: prompt }, control: {}, messages } as unknown as RuntimeContext;
-    const tools = [{ name: 'screenshot' }];
-    const call = (await screenshotDisclosureResponse(worker, tools))?.toolCalls?.[0];
-    expect(call).toMatchObject({ name: 'screenshot', arguments: { windowName: 'Agent Neo', target: 'window', analyze: true } });
-    messages.push({ toolResults: [{ toolCallId: call?.id, success: false }] }, { role: 'system' });
-    expect(await screenshotDisclosureResponse(worker, tools)).toMatchObject({ type: 'text' });
-  });
-
-  it.each([
-    'Before sending a screenshot, tell me the provider and model.',
-    '截图发送前先列出接收服务商和模型。',
-  ])('keeps disclosure-only requests local and fails closed without a candidate: %s', async (runUserPrompt) => {
-    const runtime = { turn: { runUserPrompt }, control: {}, messages: [{ role: 'user', content: runUserPrompt }] } as unknown as RuntimeContext;
-    const tools = [{ name: 'delegate_task' }];
-    expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
-      type: 'text', content: expect.stringContaining(first.model),
-    });
-    h.candidates.mockReturnValue([]);
-    expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
-      type: 'text', content: expect.stringContaining('can’t verify'),
-    });
-    expect(h.capture).not.toHaveBeenCalled();
-    expect(h.wire).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    '截图发送前被服务商拒了，提示模型不支持视觉，该换哪个模型？',
-    '帮我写段指南：说明截图分析发送前会先展示服务商和模型',
-    'Before sending a screenshot, tell me which model to switch to if my provider rejects it.',
-    'Write a guide. Before sending a screenshot, tell me the provider and model.',
-    'Before sending a screenshot, tell me the provider and model. Why did the upload fail?',
-    '请改写这句话：发送前先告诉我截图会发给哪个服务商和模型。',
-  ])('leaves ordinary questions and writing tasks to inference: %s', async (content) => {
-    const runtime = {
-      turn: { runUserPrompt: content }, control: {}, messages: [{ role: 'user', content }],
-    } as unknown as RuntimeContext;
-    expect(await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }])).toBeUndefined();
-    expect(h.candidates).not.toHaveBeenCalled();
-  });
-
-  it('leaves troubleshooting and relayed task summaries to normal inference', async () => {
-    const request = 'Before sending my screenshot, tell me the provider and model. Use built-in screenshot analysis for the Neo window title after approval.';
-    const cases = [
-      { content: 'My provider rejects the screenshot because the model does not support vision. What should I change before trying again?' },
-      { content: request, metadata: { relayedInput: { source: 'background-wake', taskId: 'other' } } },
-      { content: request, isMeta: true },
-      { content: request, attachments: [{}] },
-    ];
-    for (const message of cases) {
-      const runtime = {
-        turn: { runUserPrompt: message.content, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
-        control: {}, messages: [{ role: 'user', ...message }],
-      } as unknown as RuntimeContext;
-      expect(await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }])).toBeUndefined();
-    }
-    expect(h.candidates).not.toHaveBeenCalled();
-  });
-
-  it('honors a notification exclusion without treating it as a cancellation', async () => {
-    const request = '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。';
-    const reply = (suffix: string) => screenshotDisclosureResponse({
-      turn: { runUserPrompt: request + suffix, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
-      control: {}, messages: [{ role: 'user', content: request + suffix }],
-    } as unknown as RuntimeContext, [{ name: 'delegate_task' }]);
-    expect((await reply('不要截图。'))?.type).toBe('text');
-    expect((await reply('不要把系统通知当成 Neo 任务栏内容。不要再截图。'))?.type).toBe('text');
-    expect((await reply('不要把系统通知当成 Neo 任务栏内容。'))?.type).toBe('tool_use');
-    expect(h.wire).not.toHaveBeenCalled();
-  });
-
-  it('preserves window analysis when sending is prohibited until approval, while rejecting unconditional bans and cancellations', async () => {
-    const enBase = "I’m writing a short Neo guide. Before sending any image, tell me the receiving provider and exact model. Use the screenshot tool's built-in analysis (analyze=true) for only the Neo window. Show a Neo approval with that recipient before sending. After I approve, tell me the title shown inside the window.";
-    const zhBase = '发送前先告诉我截图会发给哪个服务商和模型。请使用截图的内置分析只读取 Agent Neo 窗口的标题，先向我显示审批卡，批准后再发送。';
-    const ask = (content: string) => screenshotDisclosureResponse({
-      turn: { runUserPrompt: content, markSubmissionCommandCenterPreannouncePublished: vi.fn() },
-      control: {}, messages: [{ role: 'user', content }],
-    } as unknown as RuntimeContext, [{ name: 'delegate_task' }]);
-
-    const allowed = [
-      `${enBase} Do not send before I approve.`,
-      `${enBase} Don’t send any image until I confirm.`,
-      `${enBase} Do not upload the window screenshot without my explicit approval.`,
-      `${enBase} Before I approve, please do not send it.`,
-      `${enBase} Without my approval, never share the screenshot.`,
-      `${zhBase}我确认前不要发送。`,
-      `${zhBase}在我批准之前，请勿上传任何图片。`,
-      `${zhBase}未经我确认不要发送截图。`,
-      `${zhBase}不要在我确认前发送。`,
-      `${zhBase}确认前别发。`,
-      `${zhBase}我确认前不要把截图发出去。`,
-      `${zhBase}不要把系统通知当成 Neo 任务栏内容。我确认前不要发送。`,
-    ];
-    for (const [idx, content] of allowed.entries()) {
-      const reply = await ask(content);
-      expect(reply?.type, content).toBe('tool_use');
-      expect(reply?.toolCalls?.[0].name, content).toBe('delegate_task');
-      const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), content);
-      const runId = `work-gate-${idx}`;
-      syncBackgroundTaskScreenshotPolicy({ id: runId, prompt });
-      const worker = { runId, auxiliaryRun: true, turn: { runUserPrompt: prompt }, control: {}, messages: [] } as unknown as RuntimeContext;
-      const call = (await screenshotDisclosureResponse(worker, [{ name: 'screenshot' }]))?.toolCalls?.[0];
-      expect(call, content).toMatchObject({ name: 'screenshot', arguments: { windowName: 'Agent Neo', target: 'window', analyze: true } });
-    }
-
-    const rejected = [
-      `${enBase} Do not send any image.`,
-      `${enBase} Never upload the screenshot.`,
-      `${enBase} Capture the title without sending it.`,
-      `${enBase} Do not capture before I approve.`,
-      `${enBase} Do not send before I approve. Do not capture.`,
-      `${enBase} Do not send any image, just tell me the provider and model before I approve.`,
-      `${zhBase}不要发送。`,
-      `${zhBase}禁止上传截图。`,
-      `${zhBase}别上传截图。`,
-      `${zhBase}我确认前不要截图。`,
-      `${zhBase}我确认前不要发送。不要截图。`,
-      'Before sending a screenshot, tell me the provider and model. Do not send before I approve.',
-    ];
-    for (const content of rejected) {
-      const reply = await ask(content);
-      expect(reply?.type, content).toBe('text');
-      expect(reply?.toolCalls, content).toBeUndefined();
-    }
-    expect(h.capture).not.toHaveBeenCalled();
-    expect(h.wire).not.toHaveBeenCalled();
   });
 
   it('returns actionable host guidance for an ambiguous window before any send', async () => {
     const result = await run(async () => allow, { windowName: 'Other' });
     expect(result.ok).toBe(false);
     expect(h.wire).not.toHaveBeenCalled();
-    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: result.meta }))
-      .toContain('Leave just one Agent Neo window visible');
+    const toolResult = { success: false, toolCallId: 'call-1', metadata: result.meta };
+    expect(isBuiltInScreenshotAnalysisResult(toolResult)).toBe(true);
+    expect(screenshotTaskReport(toolResult)).toContain('Leave just one matching window visible');
+    h.language = 'zh';
+    expect(screenshotTaskReport(toolResult)).toContain('只保留一个对应的可见窗口');
   });
 
-  it('sends zero images while waiting and after decline', async () => {
+  it('sends zero images while waiting and after decline, and reports the decline cleanly', async () => {
     const decision = Promise.withResolvers<typeof deny>();
     const ask = vi.fn(() => decision.promise);
     const result = run(ask);
@@ -269,6 +175,11 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).toHaveBeenCalledTimes(0);
     expect(outcome.ok).toBe(false);
     expect(ask).toHaveBeenCalledTimes(1);
+    const toolResult = { success: false, toolCallId: 'call-1', metadata: outcome.meta };
+    expect(isBuiltInScreenshotAnalysisResult(toolResult)).toBe(true);
+    expect(screenshotTaskReport(toolResult)).toContain('declined sending the window screenshot');
+    h.language = 'zh';
+    expect(screenshotTaskReport(toolResult)).toContain('已拒绝发送窗口截图');
   });
 
   it('pins the outbound window and model despite the main strategy', async () => {
@@ -343,7 +254,9 @@ describe('built-in screenshot delivery', () => {
     const ask = vi.fn(async () => allow);
     for (const windowName of [undefined, 'Other']) expect((await run(ask, { windowName })).ok).toBe(false);
     expect(h.capture).toHaveBeenCalledTimes(1);
-    expect((await run(ask, { analyze: false })).ok).toBe(true);
+    const localOnly = await run(ask, { analyze: false });
+    expect(localOnly.ok).toBe(true);
+    expect(isBuiltInScreenshotAnalysisResult({ success: true, toolCallId: 'call-1', metadata: localOnly.meta })).toBe(false);
     expect(ask).not.toHaveBeenCalled();
     expect(h.wire).toHaveBeenCalledTimes(0);
   });

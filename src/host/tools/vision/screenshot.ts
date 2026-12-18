@@ -233,7 +233,14 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         }
         if (!capture) {
           return {
-            success: false, metadata: { captureFailure: 'window_unverified' },
+            success: false,
+            metadata: {
+              captureFailure: 'window_unverified',
+              target,
+              windowName,
+              scope: 'window',
+              analysisRequested: !!analyze,
+            },
             error: 'Cannot verify the window. Specify a unique visible app or window title on macOS without a screen region.',
           };
         }
@@ -357,6 +364,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
               size: stats.size,
               target,
               windowName,
+              scope: capture ? 'window' : region ? 'region' : 'screen',
               analyzed: false,
               analysisRequested: true,
               analysis: null,
@@ -413,6 +421,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
           size: stats.size,
           target,
           windowName,
+          scope: capture ? 'window' : region ? 'region' : 'screen',
           ...(approvedRecipient ? { approvedRecipient } : {}),
           analyzed: !!analysis,
           analysisRequested: !!analyze,
