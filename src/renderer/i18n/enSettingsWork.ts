@@ -680,7 +680,9 @@ export const enSettingsWork = {
         stats: {
           total: 'Total',
           currentMatched: 'Current matches',
-          totalCaption: '{files} from memory files · {db} from in-app memory',
+          totalCaptionManual: '{count} added manually',
+          totalCaptionFiles: '{count} from memory files',
+          totalCaptionDb: '{count} from in-app memory',
           filteredCaption: 'Affected by search and filters',
           active: 'Active',
           activeCaption: 'Neo can use these in conversations',
