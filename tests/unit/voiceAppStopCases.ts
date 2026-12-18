@@ -38,7 +38,7 @@ const cases = [
 export function registerAppStopCases(h: Harness, start: () => Promise<{
   ws: EventEmitter & { sent: VoiceEvent[] };
   onEvent: (event: VoiceEvent) => void;
-  onToolCall: Parameters<VoiceTransport['connect']>[0]['onToolCall'];
+  onToolCall: NonNullable<Parameters<VoiceTransport['connect']>[0]['onToolCall']>;
 }>, grant: (name: string) => void) {
   it.each(cases)('app correction through relay %s', async (id, prefix, suffix, app, title, expected) => {
     process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP = '1';
