@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { ModelConfig } from '../../../shared/contract/model';
 import type { ToolContext } from '../../tools/types';
+import { getConfigService } from '../core/configService';
+import { resolveModelCapabilities } from '../../model/modelCapabilityMatrix';
 import { resolveProviderBaseUrl } from '../../model/providers/providerResolution';
 
 export interface ScreenshotConsent {
@@ -8,6 +10,25 @@ export interface ScreenshotConsent {
   signal?: AbortSignal;
   scope: 'screen' | 'window' | 'region';
   toolCallId?: string;
+}
+
+function usesResponsesProtocol(config: ModelConfig): boolean {
+  const matrixProtocol = resolveModelCapabilities(config.provider, config.model).protocol;
+  const effective = matrixProtocol === 'responses' && config.protocol !== 'claude'
+    ? 'responses'
+    : config.protocol ?? matrixProtocol;
+  if (effective === 'responses') return true;
+  if (config.protocol) return false;
+  try {
+    return getConfigService().getSettings().models?.providers?.[config.provider]?.protocol === 'responses';
+  } catch {
+    return false;
+  }
+}
+
+function expectedResponsesEndpoint(baseUrl: string, atApiRoot: boolean): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  return `${atApiRoot ? trimmed.replace(/\/v\d+$/, '') : trimmed}/responses`;
 }
 
 export function resolveScreenshotRecipient(candidate: ModelConfig) {
@@ -32,6 +53,10 @@ export async function approveScreenshot(
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
   const config = { ...candidate, baseUrl, maxTokens: Math.min(candidate.maxTokens || 2048, 2048) };
+  const isResponses = usesResponsesProtocol(config);
+  const responsesUrl = isResponses
+    ? expectedResponsesEndpoint(baseUrl, resolveModelCapabilities(provider, model).responsesAtApiRoot === true)
+    : null;
   const approved = await consent.requestPermission({
     type: 'network', tool: 'screenshot.analyze', forceConfirm: true, dangerLevel: 'warning',
     reason: `Send this ${consent.scope} screenshot once to ${provider} / ${model} at ${endpoint.host} for analysis?`,
@@ -44,26 +69,33 @@ export async function approveScreenshot(
     const payload = typeof body === 'string' ? JSON.parse(body) as { model?: unknown } | null : null;
     const modelMatches = payload?.model === model || (provider === 'gemini'
       && !payload?.model && destination.pathname.endsWith('/models/' + model + ':generateContent'));
+    const pathMatches = responsesUrl ? url === responsesUrl : url.startsWith(baseUrl + '/');
     if (used || consent.signal?.aborted || destination.origin !== endpoint.origin
-      || !url.startsWith(baseUrl + '/') || !modelMatches
+      || !pathMatches || !modelMatches
       || typeof body !== 'string' || !body.includes(image)) {
       throw new Error('Screenshot request does not match approval');
     }
     used = true;
   }
 
-  // The normal chat router can change provider/model. Use its SDK transport
-  // directly with the preflight candidate and keep the standard secret mask.
+  // The normal chat router can change provider/model. Use the pinned transport
+  // directly (ResponsesProvider for /responses, AI SDK otherwise) and keep the
+  // standard secret mask and one-use guard.
   return {
     recipient: { provider, model, origin: endpoint.origin },
     async send(prompt: string, timeout: AbortSignal) {
-      const { inferenceViaAiSdk } = await import('../../model/adapters/aiSdkAdapter');
       const signal = consent.signal ? AbortSignal.any([timeout, consent.signal]) : timeout;
       signal.throwIfAborted();
-      return inferenceViaAiSdk([{ role: 'user', content: [
-        { type: 'text', text: prompt },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
-      ] }], [], config, undefined, signal, { disableProviderTransientRetry: true, checkScreenshot });
+      const messages = [{ role: 'user' as const, content: [
+        { type: 'text' as const, text: prompt },
+        { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png', data: image } },
+      ] }];
+      if (isResponses) {
+        const { ResponsesProvider } = await import('../../model/providers/responsesProvider');
+        return new ResponsesProvider().inference(messages, [], config, undefined, signal, { searchEnabled: false, checkScreenshot });
+      }
+      const { inferenceViaAiSdk } = await import('../../model/adapters/aiSdkAdapter');
+      return inferenceViaAiSdk(messages, [], config, undefined, signal, { disableProviderTransientRetry: true, checkScreenshot });
     },
   };
 }
