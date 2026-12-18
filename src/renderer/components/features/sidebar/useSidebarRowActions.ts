@@ -230,8 +230,9 @@ export function useSidebarRowActions(params: UseSidebarRowActionsParams): Sideba
       openExternal: openExternalLink,
       copyText: copyPathToClipboard,
       notify: showToast,
+      language,
     });
-  }, [handleOpenSessionReplay, showToast]);
+  }, [handleOpenSessionReplay, language, showToast]);
 
   // 双击开始重命名
   const handleDoubleClick = useCallback((e: React.MouseEvent, session: SessionWithMeta) => {

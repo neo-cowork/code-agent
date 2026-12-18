@@ -74,6 +74,17 @@ const FINALIZERS: Finalizer[] = [
     },
   },
   {
+    // LSP server 是会话引用的共享子进程：停机时按属主释放清空全部工作区管理器，
+    // 逐个走 shutdown/exit 握手再按进程树收割（进程注册在 ownership 台账里，
+    // SIGKILL 宿主场景由看门狗/下次启动清理兜底）。必须在关库前的封顶步骤里。
+    label: 'lsp.shutdown',
+    run: async () => {
+      const { shutdownLSPManager, stopLSPWorkspaceIdleReaper } = await import('../host/lsp');
+      stopLSPWorkspaceIdleReaper();
+      await shutdownLSPManager('host-shutdown');
+    },
+  },
+  {
     label: 'mcp.disconnect',
     run: async () => {
       const { getMCPClient } = await import('../host/mcp/mcpClient');
