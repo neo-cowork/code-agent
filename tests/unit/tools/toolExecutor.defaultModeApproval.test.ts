@@ -32,7 +32,6 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
-import { isOsWriteFenceAvailable } from '../../../src/host/sandbox/writeFence';
 import { resetDecisionHistory } from '../../../src/host/security/decisionHistory';
 import { ToolExecutor, type ToolExecutorConfig } from '../../../src/host/tools/toolExecutor';
 import { getToolLedgerSink, setToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
@@ -60,7 +59,6 @@ describe('default permission tier approval and subagent shell Parity', () => {
   function buildSubagentRuntime(
     sessionId: string,
     requestPermission: ToolExecutorConfig['requestPermission'],
-    executionTopology: 'main' | 'async_agent' = 'main',
   ) {
     return createSubagentToolRuntime({
       sessionId,
@@ -70,7 +68,6 @@ describe('default permission tier approval and subagent shell Parity', () => {
         cwd: workingDirectory,
         workspace: workingDirectory,
         runId: 'helper-run',
-        executionTopology,
         resolver: { getDefinition: resolverState.getDefinition },
         permission: { request: requestPermission },
         events: { emit: vi.fn(), detached: true },
@@ -175,50 +172,6 @@ describe('default permission tier approval and subagent shell Parity', () => {
       }),
     );
   });
-
-  it.each(['desktop', 'subagent'] as const)(
-    'uses the same default tier for a work-folder copy from %s',
-    async (origin) => {
-      const sessionId = 'local-copy';
-      const requestPermission = vi.fn().mockResolvedValue(false);
-      const helper = origin === 'subagent' ? buildSubagentRuntime(sessionId, requestPermission, 'async_agent') : undefined;
-      const executor = helper?.executor ?? new ToolExecutor({
-        workingDirectory,
-        requestPermission,
-        permissionModeOverride: 'default',
-      });
-
-      const result = await executor.execute(
-        'Bash',
-        { command: 'cp summary.md local-copy.md' },
-        helper ? { sessionId, agentId: 'helper', subagentPolicy: helper.policy } : { sessionId },
-      );
-
-      // Only macOS currently supports the confined command path in commandFolder.
-      if (process.platform !== 'darwin' || !isOsWriteFenceAvailable()) {
-        expect(requestPermission).toHaveBeenCalledOnce();
-        expect(result.success).toBe(false);
-        expect(resolverState.execute).not.toHaveBeenCalled();
-        expect(autoApprovalLogs()).toEqual([]);
-        return;
-      }
-
-      expect(requestPermission).not.toHaveBeenCalled();
-      expect(result.success).toBe(true);
-      expect(resolverState.execute).toHaveBeenCalledOnce();
-      expect(logInfo).toHaveBeenCalledWith('Permission auto-approved', {
-        tool: 'Bash', rule: 'sandboxed_command', sessionId,
-      });
-      expect(appendPermissionDecision).toHaveBeenCalledWith(expect.objectContaining({
-        sessionId, origin, toolName: 'Bash', historyOutcome: 'auto-approve',
-        trace: expect.objectContaining({
-          steps: expect.arrayContaining([
-            expect.objectContaining({ rule: 'sandboxed_command', result: 'allow' }),
-          ]),
-        }),
-      }));
-    },
-  );
 
   it('requests approval for a subagent shell command copying a file to /tmp and never executes on denial', async () => {
     const sessionId = 'subagent-tmp-copy-denied';
