@@ -87,6 +87,7 @@ export interface ToolApprovalPayload {
   /** Host-owned origin of the request (copied from permission details): scheduled-task flag/name or the user's own quote. */
   startedByAutomation?: boolean;
   startedByFirstWake?: boolean;
+  startedByRoleWake?: boolean;
   scheduledTaskName?: string;
   userRequest?: { text: string; truncated: boolean };
   browserSessionGrant?: import('./permission').PermissionRequest['details']['browserSessionGrant'];
@@ -158,10 +159,13 @@ export interface ParkedApprovalInboxItem {
   /** Host-owned origin: scheduled-task flag/name, or the user's own quote for manual turns. */
   startedByAutomation?: boolean;
   startedByFirstWake?: boolean;
+  startedByRoleWake?: boolean;
   scheduledTaskName?: string;
   userRequest?: { text: string; truncated: boolean };
   /** 脱敏 + 截断的参数预览；老行没有该字段，收件箱按缺省不渲染。 */
   argsPreview?: string;
+  /** Voided history only. A ./ prefix denotes the session working folder. */
+  voidedFileLocation?: string;
   /** N-PERM-NL-RULES-K2：handback 行（出「我做完了/让 Neo 做这一次」两键）。 */
   handback?: boolean;
   /** Complete redacted shell command for one-click inspection; never truncated. */

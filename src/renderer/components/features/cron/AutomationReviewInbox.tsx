@@ -36,7 +36,7 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
@@ -45,16 +45,43 @@ import { CronReviewDigest } from './CronReviewDigest';
 import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { OutboundDraftCard } from './OutboundDraftCard';
 import { AutomationRoleChip } from './AutomationRoleChip';
+import { voidedToolKey } from '@shared/utils/voidedFileTools';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
 
 const logger = createLogger('AutomationReviewInbox');
+
+function voidedSummary(rows: ParkedApprovalInboxItem[], t: ReturnType<typeof useI18n>['t']): string {
+  const copy = t.cronCenter.parkedVoided;
+  const summary = interpolatePlural(copy.summary, rows.length);
+  const counts = new Map<string, number>();
+  for (const { voidReason } of rows) {
+    if (voidReason) counts.set(voidReason, (counts.get(voidReason) ?? 0) + 1);
+  }
+
+  // Map preserves expanded row order. Only a strictly larger group breaks a tie.
+  let distinct = 0;
+  let affected = 0;
+  let reason = '';
+  for (const [text, count] of counts) {
+    const localized = localizeParkedApprovalClosureText(text, t, copy.reasons);
+    if (!localized) continue;
+    distinct++;
+    if (count > affected) {
+      affected = count;
+      reason = localized;
+    }
+  }
+  if (!affected) return summary;
+  const template = affected === rows.length ? copy.shared : distinct > 1 ? copy.mixed : copy.partial;
+  return interpolate(template, { summary, reason, affected, distinct, total: rows.length });
+}
 
 // Decode only the persisted restart marker; never change host/storage titles.
 function voidedToolTitle(title: string, copy: ReturnType<typeof useI18n>['t']['cronCenter']['parkedVoided']): string {
   const storedPrefix = '重启前发起 · ';
   const restarted = title.startsWith(storedPrefix);
   const name = restarted ? title.slice(storedPrefix.length) : title;
-  const key = name.toLowerCase();
+  const key = voidedToolKey(name);
   const known = Object.hasOwn(copy.tools, key) ? copy.tools[key as keyof typeof copy.tools] : undefined;
   const humanName = known ?? (/\s|[\u3400-\u9fff:：]/u.test(name) && !name.startsWith('mcp__') ? name : copy.action);
   return `${restarted ? copy.restartPrefix : ''}${humanName}`;
@@ -348,11 +375,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     });
   }
 
-  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[] }) => (
+  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[]; voidedFileLocation?: string }) => (
     <ParkedArgsDisclosure
       tool={item.tool}
       argsPreview={item.argsPreview}
       groupPaths={item.groupPaths}
+      voidedFileLocation={item.voidedFileLocation}
+      workingFolder={cc.parkedVoided.workingFolder}
       previewLabel={cc.parkedArgsPreviewLabel}
       groupSeparator={cc.parkedGroupFileSep}
       showCommand={t.automationPresentation.showCommand}
@@ -578,8 +607,8 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                 })}
                 {foldVoided && (
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-1 text-xs text-zinc-500" data-testid="parked-approval-voided-summary">
-                    <span>{interpolatePlural(cc.parkedVoided.summary, voided.length)}</span>
-                    <Button variant="ghost" size="sm" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
+                    <span className="min-w-0 break-words">{voidedSummary(voided, t)}</span>
+                    <Button variant="ghost" size="sm" className="shrink-0 whitespace-nowrap" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
                       {voidedExpanded ? cc.parkedVoided.collapse : cc.parkedVoided.expand}
                     </Button>
                   </div>

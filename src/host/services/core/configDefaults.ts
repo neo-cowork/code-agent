@@ -39,10 +39,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     // 按用途路由模型 — 引用 DEFAULT_MODELS 常量
     routing: {
       code: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODELS.code },
-      // vision 必须配对 xiaomi（DEFAULT_MODELS.vision=mimo-v2-omni；LongCat 无视觉模型）
+      // DEFAULT_MODELS.vision 是小米的型号，provider 必须配对 xiaomi
       vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
       fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
-      gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+      gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
     },
     taskStrategy: {
       mode: 'auto',
@@ -52,7 +52,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
         main: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODELS.chat, reasoningEffort: 'medium', maxTokens: 16384 },
         // 深度档用 DeepSeek 的推理模型——provider 必须配对 deepseek，避免出现 xiaomi/deepseek-v4-pro 这种错配。
         deep: { provider: 'deepseek', model: DEFAULT_MODELS.reasoning, reasoningEffort: 'high', maxTokens: 32768 },
-        // vision 必须配对 xiaomi（LongCat 无视觉模型）
+        // DEFAULT_MODELS.vision 是小米的型号，provider 必须配对 xiaomi
         vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision, reasoningEffort: 'medium', maxTokens: 4096 },
       },
       fallback: {

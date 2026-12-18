@@ -107,6 +107,43 @@ describe('web queued input drain', () => {
     expect(triggerDrain).toHaveBeenCalledWith('session-release');
   });
 
+  it('activates sourced view messages once each in queue order across turn releases', async () => {
+    const repository = createRepository();
+    const sessionId = 'clock-session';
+    const activated: QueuedInputActivatedEvent[] = [];
+    const sent: ConversationEnvelope[] = [];
+    let busy = true;
+    const drain = createDrain({
+      repository,
+      activated,
+      hasActiveRun: () => busy,
+      runEnvelope: async (envelope, _response, onActivated) => {
+        busy = true;
+        sent.push(envelope);
+        onActivated({ runId: `run-${sent.length}`, activatedAt: sent.length });
+      },
+    });
+    const envelopes = ['London', 'New York'].map((city) => ({
+      sessionId, content: `Best slot for ${city}?`, clientMessageId: city,
+      context: { mcpAppSource: 'clock', memoryTainted: true },
+    }));
+    for (const [index, envelope] of envelopes.entries()) {
+      repository.enqueue({ id: envelope.clientMessageId, sessionId, envelope, now: index + 1 });
+      drain.handleEnqueued(sessionId);
+    }
+    expect(sent).toEqual([]);
+    for (const [index, envelope] of envelopes.entries()) {
+      await releaseThenTriggerWebQueuedInputDrain({
+        sessionId,
+        release: async () => { busy = false; },
+        triggerDrain: drain.handleReleasedSession,
+      });
+      await vi.waitFor(() => expect(repository.getById(envelope.clientMessageId)?.status).toBe('consumed'));
+      expect(sent).toEqual(envelopes.slice(0, index + 1));
+    }
+    expect(activated.map(event => event.id)).toEqual(['London', 'New York']);
+  });
+
   // 真机 2026-08-01：上一轮刚回复完就发下一条，消息进了排队卡却再也没被发出去。
   // 原因是 drain 只在 run release 时触发，而这条是在 release 之后才入队的——
   // 那次 drain 早跑完了，没有任何人再来看这条。

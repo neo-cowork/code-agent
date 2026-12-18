@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { applySaveDraftRoleMailPermission, buildSaveDraftRoleMailPermissionContext } from '../../host/app/roleMailPermissionContext';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
@@ -123,6 +124,7 @@ import { isWebServiceMode } from '../middleware/auth';
 import { CloudCronScheduler } from '../../host/services/cloudRun/cloudCronScheduler';
 import type { CloudRunState } from '../../shared/contract/cloudRun';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
+import { answerOverflow } from '../../host/tools/modules/commandCenter/overflowQueueChoice';
 import { steerOrQueue } from '../../host/runtime/steerQueueFence';
 import { QueuedInputRepository } from '../../host/services/core/repositories/QueuedInputRepository';
 import { getDatabase } from '../../host/services/core/databaseService';
@@ -1425,6 +1427,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_history_load');
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
+      const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
       const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       if (commandCenterBrain) {
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
@@ -1446,7 +1449,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
         config.systemPrompt = [
           config.systemPrompt,
-          ...getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+          ...applySaveDraftRoleMailPermission(getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
         ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
@@ -1572,7 +1575,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
       capabilityContextLines.push(
-        ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+        ...applySaveDraftRoleMailPermission(getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
       );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
@@ -2103,6 +2106,13 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const body = parsedBody.data.context
       ? { ...parsedBody.data, context: stripDelegationOriginContext(parsedBody.data.context) }
       : parsedBody.data;
+    if (!body.goal && !body.environmentSelection && !parsedBody.data.context?.delegationOrigin
+      && body.inputSource !== 'automation' && body.historyVisibility !== 'meta' && await answerOverflow({
+      sessionId: body.sessionId, content: body.prompt, attachments: body.attachments, context: body.context,
+    })) {
+      res.json({ success: true, answeredOverflow: true });
+      return;
+    }
     const originClientInstanceId = req.header(CLIENT_INSTANCE_ID_HEADER)?.trim() || undefined;
     if (body.environmentSelection) {
       await handleCloudRunAdmission({
@@ -2172,6 +2182,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const targetSessionId = activeLoop?.context.sessionId;
     const targetRunId = activeLoop?.context.runId;
 
+    if (sessionId && body.inputSource !== 'automation' && body.historyVisibility !== 'meta'
+      && (!runId || runId === targetRunId) && (!targetSessionId || sessionId === targetSessionId)
+      && content === (body.content ?? body.prompt) && await answerOverflow({ sessionId, content, attachments, context, expectedTurnId })) {
+      res.json({ success: true, data: { outcome: 'steered' } });
+      return;
+    }
     if (!activeLoop && sessionId) {
       const envelope: ConversationEnvelope = {
         content,

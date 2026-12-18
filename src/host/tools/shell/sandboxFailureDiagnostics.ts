@@ -261,7 +261,7 @@ function diagnoseTccDenial(input: {
     return '诊断：macOS 拒绝了 Neo 模拟键鼠操作（辅助功能权限未开）。请到「系统设置 > 隐私与安全性 > 辅助功能」打开 Neo，再试。';
   }
   if (usesScreencapture && cause.kind === 'screen_recording_permission') {
-    return '诊断：macOS 拒绝了截屏（屏幕录制权限未开）。请到「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo，然后重启 Neo 再试。';
+    return '诊断：macOS 拒绝了截屏（屏幕录制权限未开）。请到「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo，再试。';
   }
   return undefined;
 }

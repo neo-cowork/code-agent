@@ -112,6 +112,7 @@ interface CronState {
   createJob: (input: CreateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition>;
   updateJob: (jobId: string, updates: UpdateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition | null>;
   deleteJob: (jobId: string) => Promise<boolean>;
+  resumeJob: (jobId: string) => Promise<CronJobDefinition | null>;
   triggerJob: (jobId: string) => Promise<CronJobExecution | null>;
   /** 事件自动化执行档切换（调用方负责先弹确认框）；成功后刷新任务表。 */
   setEventActionMode: (jobId: string, mode: CronEventActionMode) => Promise<CronJobDefinition | null>;
@@ -461,6 +462,12 @@ export const useCronStore = create<CronState>()((set, get) => ({
       await get().refresh();
     }
     return ok;
+  },
+
+  resumeJob: async (jobId) => {
+    const updated = await cronClient.resumeJob(jobId);
+    await get().refresh();
+    return updated;
   },
 
   triggerJob: async (jobId) => {

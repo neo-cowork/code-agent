@@ -22,7 +22,7 @@ import {
   type CuaJevStepDeps,
   type CuaJevStepDispatch,
 } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
-import type { JevAnswers, JevSystemOneCall, JevTypeValueMiss } from '../../../../../src/shared/constants/jevQuestions';
+import { JEV_MODEL, type JevAnswers, type JevSystemOneCall, type JevTypeValueMiss } from '../../../../../src/shared/constants/jevQuestions';
 import type { TurnCostEstimateInput } from '../../../../../src/shared/contract/turnCost';
 
 // ④ 全 mock：判官/快模型/账本/驱动都是本文件内的假件，不构造任何真实网络客户端。
@@ -342,7 +342,7 @@ describe('cua execute_goal happy path', () => {
     expect(harness.costRows).toHaveLength(2);
     for (const row of harness.costRows) {
       expect(row.provider).toBe('typesafe');
-      expect(row.modelId).toBe('jev-1.13.0');
+      expect(row.modelId).toBe(JEV_MODEL);
       expect(row.outputTokens).toBe(0);
       expect(row.source).not.toBe('catalog');
       expect(row.usd ?? 0).toBeGreaterThan(0);

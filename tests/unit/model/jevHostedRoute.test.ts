@@ -6,7 +6,7 @@
 // 优先级 official > consented OpenRouter > neo_hosted；OpenRouter key 存在（含未同意）
 // 不走托管；未登录 / 总开关关 / neoHostedEnabled 关 → 不托管；限流错误码 → blocked-until
 // 映射（用户日限 = 下一个 UTC 日界，熔断 = 30 分钟）且到点前零网络调用；getJevStatus
-// 形状（hosted 切片）；托管请求体不带 model、鉴权头用云端 access token。
+// 形状（hosted 切片）；托管请求体带本客户端的 JEV_MODEL、鉴权头用云端 access token。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -248,7 +248,7 @@ describe('托管请求路径（真实 systemOne）', () => {
     expect(url).toContain('/api/v1/jev-judge');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer cloud-access-token-live');
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-    expect(body).not.toHaveProperty('model');
+    expect(body.model).toBe(JEV_MODEL);
     expect(body.state).toEqual({ command: 'npm view left-pad version' });
     expect(body.questions).toEqual(QUESTIONS);
   });
@@ -263,13 +263,13 @@ describe('托管请求路径（真实 systemOne）', () => {
     expect(warns).toHaveLength(1);
   });
 
-  it('buildJevDecisionRequestBody：托管不带 model，official 带', () => {
+  it('buildJevDecisionRequestBody：托管与 official 都带本客户端的版本', () => {
     const hosted = buildJevDecisionRequestBody(
       { kind: 'neo_hosted', endpoint: 'https://cloud/api/v1/jev-judge', model: JEV_MODEL, apiKey: '' },
       { a: 1 },
       QUESTIONS,
     );
-    expect(hosted).not.toHaveProperty('model');
+    expect(hosted).toHaveProperty('model', JEV_MODEL);
     const official = buildJevDecisionRequestBody(
       { kind: 'official', endpoint: 'https://api.typesafe.ai/v1/systemone', model: JEV_MODEL, apiKey: 'k' },
       { a: 1 },

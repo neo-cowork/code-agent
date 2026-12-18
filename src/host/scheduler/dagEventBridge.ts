@@ -235,7 +235,7 @@ function toVisualizationEvent(event: DAGEvent): DAGVisualizationEvent | null {
 /**
  * 发送事件到所有渲染进程窗口
  */
-function sendToRenderer(event: DAGVisualizationEvent): void {
+export function sendDAGToRenderer(event: DAGVisualizationEvent): void {
   const windows = AppWindow.getAllWindows();
 
   for (const win of windows) {
@@ -290,7 +290,7 @@ export function initDAGEventBridge(): void {
     scheduler.on(eventType, (event: DAGEvent) => {
       const vizEvent = toVisualizationEvent(event);
       if (vizEvent) {
-        sendToRenderer(vizEvent);
+        sendDAGToRenderer(vizEvent);
 
         logger.debug('DAG event forwarded to renderer', {
           type: eventType,
@@ -309,8 +309,9 @@ export function initDAGEventBridge(): void {
  * 发送 DAG 初始化事件
  * 在 DAG 开始执行时调用，将完整的可视化状态发送到渲染进程
  */
-export function sendDAGInitEvent(dag: TaskDAG): void {
+export function sendDAGInitEvent(dag: TaskDAG, chatTurn?: DAGVisualizationState['chatTurn']): void {
   const visualizationState = buildDAGVisualizationState(dag);
+  if (chatTurn) visualizationState.chatTurn = chatTurn;
 
   const initData: DAGInitEventData = {
     type: 'dag:init',
@@ -324,8 +325,9 @@ export function sendDAGInitEvent(dag: TaskDAG): void {
     data: initData,
   };
 
-  sendToRenderer(event);
+  sendDAGToRenderer(event);
   logger.info('DAG init event sent', {
+    ...chatTurn,
     dagId: dag.getId(),
     taskCount: visualizationState.nodes.length,
     edgeCount: visualizationState.edges.length,

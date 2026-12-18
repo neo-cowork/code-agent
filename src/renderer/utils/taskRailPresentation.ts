@@ -1,6 +1,7 @@
 import { isClosedTaskStatus, statusRequiresWaitReason } from '@shared/contract/planning';
 import type { RunUiState, TaskRecord } from '../types/runWorkbench';
-import { languages } from '../i18n';
+import { languages, type Language } from '../i18n';
+import { TASK_RAIL_COPY } from '../i18n/runWorkbenchCopy';
 import { backgroundTaskLabel } from './agentRoleLabel';
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 
@@ -60,56 +61,41 @@ function isUtilityStepTitle(title: string): boolean {
   return UTILITY_STEP_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function statusLabel(status: TaskRecord['status']): string {
-  switch (status) {
-    case 'completed':
-      return '已完成';
-    case 'blocked':
-      return '已阻塞';
-    case 'cancelled':
-      return '已取消';
-    case 'pending':
-      return '待开始';
-    case 'needs_decision':
-      return '等你拍板';
-    case 'user_action':
-      return '等你操作';
-    case 'in_progress':
-    default:
-      return '正在处理';
-  }
+function statusLabel(status: TaskRecord['status'], language: Language): string {
+  return TASK_RAIL_COPY[language].taskStatus[status] ?? TASK_RAIL_COPY[language].taskStatus.in_progress;
 }
 
-function runStatusLabel(run: RunUiState | null | undefined, language: 'zh' | 'en'): string | null {
+function runStatusLabel(run: RunUiState | null | undefined, language: Language): string | null {
   if (!run) return null;
+  const copy = TASK_RAIL_COPY[language].runStatus;
   switch (run.status) {
     case 'completed':
-      return '已完成';
+      return copy.completed;
     case 'blocked':
-      return '已阻塞';
+      return copy.blocked;
     case 'waiting_approval':
       return WAITING_ON_USER_LABELS[language].approval;
     case 'planning':
-      return '正在分析';
+      return copy.planning;
     case 'using_tools':
     case 'running':
     case 'verifying':
-      return run.phase || '正在处理';
+      return run.phase || copy.inProgress;
     case 'cancelled':
-      return '已取消';
+      return copy.cancelled;
     default:
       return run.phase || null;
   }
 }
 
-function simpleTitle(title: string, task: TaskRecord, run: RunUiState | null | undefined, language: 'zh' | 'en'): string {
+function simpleTitle(title: string, task: TaskRecord, run: RunUiState | null | undefined, language: Language): string {
   // 有明确标题优先显示标题（行内已单独展示状态标签，无需用状态词顶替标题）——
   // 否则终态的后台任务（如"循环 · …"失败）会丢掉名字、只剩"已阻塞/已取消"。
   if (title) return title;
   if (isClosedTaskStatus(task.status) || statusRequiresWaitReason(task.status)) {
-    return statusLabel(task.status);
+    return statusLabel(task.status, language);
   }
-  return runStatusLabel(run, language) || statusLabel(task.status);
+  return runStatusLabel(run, language) || statusLabel(task.status, language);
 }
 
 function toStepViews(task: TaskRecord): TaskRailStepView[] {
@@ -166,7 +152,7 @@ export function deriveTaskRailView(task: TaskRecord, run: RunUiState | null | un
 
   return {
     mode: 'checklist',
-    title: title || runStatusLabel(run, language) || statusLabel(task.status),
+    title: title || runStatusLabel(run, language) || statusLabel(task.status, language),
     status: task.status,
     failed: task.failed,
     visibleSteps: taskSteps,

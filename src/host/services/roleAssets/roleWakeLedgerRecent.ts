@@ -7,10 +7,11 @@ import type {
 import { readWakeLedgerRows, type WakeLedgerStoredRow } from './roleWakeLedger';
 
 const STORED_DECISIONS = new Set<RoleWakeLedgerStoredDecision>([
-  'advance', 'report', 'suggest', 'silent', 'suppressed_duplicate',
+  'advance', 'report', 'suggest', 'silent', 'suppressed_duplicate', 'skipped_no_delta',
 ]);
 
 const REASON_CODES = new Set([
+  'no_delta',
   'no_products',
   'excluded_topic',
   'previously_reported',
@@ -54,6 +55,7 @@ function projectRow(row: WakeLedgerStoredRow, previousBasis: string[] | null): R
   const recent: RoleWakeLedgerRecentRow = {
     at: row.at,
     decision: row.decision,
+    ...(row.preflightUnreadable === true ? { preflightUnreadable: true } : {}),
     reason: transportReason(row.reason),
     newBasis: previousBasis === null ? { mail: 0, calendar: 0 } : countNewBasis(basisIdsOf(row), previousBasis),
   };
@@ -72,10 +74,12 @@ export async function readRecentWakeDecisions(
     .map((row, index) => ({ row, index }))
     .sort((a, b) => a.row.at - b.row.at || a.index - b.index);
   const projected: RoleWakeLedgerRecentRow[] = [];
+  let previous: string[] | null = null;
   for (let position = 0; position < ordered.length; position += 1) {
-    const previous = position === 0 ? null : basisIdsOf(ordered[position - 1].row);
+    const current = ordered[position].row;
     const row = projectRow(ordered[position].row, previous);
     if (row) projected.push(row);
+    if (current.decision !== 'skipped_no_delta') previous = basisIdsOf(current);
   }
   const cap = Number.isInteger(limit) && limit > 0
     ? Math.min(limit, ROLE_PROACTIVITY.WAKE_LEDGER_MAX_ROWS)

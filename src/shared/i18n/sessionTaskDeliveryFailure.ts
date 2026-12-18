@@ -1,6 +1,11 @@
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../constants/circuitBreaker';
 import { formatConnectorPresetBlockSentence } from './connectorPresetBlock';
 
+export const INCOMPLETE_DELIVERY_HEADING = {
+  zh: '交付尚未完成。',
+  en: 'Delivery is incomplete.',
+} as const;
+
 /**
  * Who stopped an unsent mail (verdict mail_send_blocked). `chat` / `unattended` follow the gate's marker for the
  * Connectors page's own Block row (a chat, or a scheduled run that runs again); `rule` is any other user rule.
@@ -32,6 +37,7 @@ export const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
     // Background tasks run in a chat unless a scheduled run started them; the host picks the variant per send.
     mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.zh.chat,
     directory_no_project: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
+    deliverable_incomplete: '交付文件未通过成品核对（文件缺失、为空或仍有未替换的占位内容）。',
   },
   en: {
     browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.en,
@@ -39,5 +45,6 @@ export const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
     repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
     mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.en.chat,
     directory_no_project: 'The requested folder could not be added because this conversation has no project folder.',
+    deliverable_incomplete: 'The deliverable file did not pass the final check (missing, empty, or still contains placeholder text).',
   },
 } as const;
