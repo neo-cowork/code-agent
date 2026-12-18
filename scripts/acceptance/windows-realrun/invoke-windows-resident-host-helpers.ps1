@@ -111,17 +111,27 @@ function Invoke-LoopbackStub {
   return Invoke-RestMethod @params
 }
 
+function Resolve-StagedHostRoot {
+  param([string]$Stage, [string]$Launch)
+  # Only ASCII layout names cross the Windows PowerShell native output boundary.
+  $layout = & node (Join-Path $scriptRoot 'resident-preflight.mjs') layout $Stage $Launch
+  if ($LASTEXITCODE -ne 0) { throw 'HOST_ROOT_MISSING' }
+  if ($layout -eq 'nested') { return (Join-Path $Stage '_up_') }
+  if ($layout -eq 'flat') { return $Stage }
+  throw 'HOST_ROOT_MISSING'
+}
+
 function Get-HostQuitGuardSnapshot {
-  $tokenPath = Join-Path $DataDir '.dev-token'
-  if (-not (Test-Path -LiteralPath $tokenPath)) { throw "Missing host auth token at $tokenPath" }
-  $token = (Get-Content -LiteralPath $tokenPath -Raw -Encoding UTF8).Trim()
-  return Invoke-RestMethod -Method 'GET' -Uri 'http://127.0.0.1:8180/api/quit-guard' -Headers @{
-    Authorization = "Bearer $token"
-  } -UseBasicParsing -TimeoutSec 5
+  $json = & node (Join-Path $scriptRoot 'resident-preflight.mjs') snapshot $script:hostRoot $DataDir
+  if ($LASTEXITCODE -ne 0) { throw 'HOST_QUIT_GUARD_UNAVAILABLE' }
+  return ($json | ConvertFrom-Json)
 }
 
 function Start-IsolatedNeoShell {
   param([string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations, [int]$DebugPort = 0)
+  if (-not $script:residentDaemonProcess -or $script:residentDaemonProcess.HasExited) {
+    $script:hostRoot = Resolve-StagedHostRoot (Split-Path -Parent $LaunchExePath) 'shell'
+  }
   $psi = [System.Diagnostics.ProcessStartInfo]::new($LaunchExePath)
   $psi.UseShellExecute = $false
   $psi.WorkingDirectory = Split-Path -Parent $LaunchExePath
@@ -617,20 +627,13 @@ function Invoke-IdleQuitNow {
 
 function Start-StandalonePackagedDaemon {
   param([string]$StageDir)
-  $candidates = @(
-    @{ Node = (Join-Path $StageDir '_up_\dist\bundled-node\node.exe'); Script = (Join-Path $StageDir '_up_\dist\web\webServer.cjs'); Root = (Join-Path $StageDir '_up_') },
-    @{ Node = (Join-Path $StageDir 'dist\bundled-node\node.exe'); Script = (Join-Path $StageDir 'dist\web\webServer.cjs'); Root = $StageDir }
-  )
-  $picked = $null
-  foreach ($c in $candidates) {
-    if ((Test-Path -LiteralPath $c.Node) -and (Test-Path -LiteralPath $c.Script)) { $picked = $c; break }
-  }
-  if (-not $picked) { throw "Could not locate bundled node.exe and webServer.cjs under $StageDir" }
-  $scriptArgument = '"' + $picked.Script + '"'
-  $psi = [System.Diagnostics.ProcessStartInfo]::new($picked.Node, $scriptArgument)
-  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $picked.Root
+  $script:hostRoot = Resolve-StagedHostRoot $StageDir 'standalone'
+  $nodePath = Join-Path $script:hostRoot 'dist\bundled-node\node.exe'
+  $scriptArgument = '"' + (Join-Path $script:hostRoot 'dist\web\webServer.cjs') + '"'
+  $psi = [System.Diagnostics.ProcessStartInfo]::new($nodePath, $scriptArgument)
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $script:hostRoot
   $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
-  $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $picked.Root
+  $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $script:hostRoot
   $psi.EnvironmentVariables['NODE_ENV'] = 'production'
   $psi.EnvironmentVariables['WEB_PORT'] = '8180'
   $proc = [System.Diagnostics.Process]::Start($psi)
