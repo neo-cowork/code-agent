@@ -426,14 +426,14 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
   });
 
   const verify = 'Verify online whether IANA still manages the example domains.';
-  it.each([
+  it.each<{ name: string; response: ModelResponse }>([
     { name: 'c5 missing call', response: { type: 'text', content: "I've handed this to a background task." } },
     { name: 'c5b invalid arguments', response: { type: 'tool_use', content: '', toolCalls: [
       makeDelegateCall('bad', { prompt: verify, title_language: 'en' }),
     ] } },
-  ] as const)('$name confirms only after a real task receipt', async ({ response }) => {
+  ])('$name confirms only after a real task receipt', async ({ response }) => {
     const { runtime, persisted, events, inferenceMock } = buildRuntimeHarness({
-      locale: 'en', userPrompt: verify, scriptedTurns: [{ response: { ...response, toolCalls: 'toolCalls' in response ? [...response.toolCalls] : undefined } }],
+      locale: 'en', userPrompt: verify, scriptedTurns: [{ response }],
     });
     await runtime.run(verify);
     expect(taskManager.startBackgroundTask).toHaveBeenCalledOnce();
