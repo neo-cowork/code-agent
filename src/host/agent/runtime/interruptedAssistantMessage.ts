@@ -2,7 +2,7 @@ import type { InputRedirectReceiptMetadata, Message, MessageMetadata } from '../
 import { generateMessageId } from '../../../shared/utils/id';
 import type { RunCancelReason } from '../../runtime/runContext';
 import { createLogger } from '../../services/infra/logger';
-import { markStreamSnapshotInterruptionReason } from '../../session/streamSnapshot';
+import { clearStreamSnapshot, loadStreamSnapshot, markStreamSnapshotInterruptionReason } from '../../session/streamSnapshot';
 import type { RuntimeContext } from './runtimeContext';
 
 const logger = createLogger('AgentLoop');
@@ -14,6 +14,15 @@ export interface InterruptedAssistantMessageOptions {
 }
 
 export function markInterruptedAssistantSnapshot(ctx: RuntimeContext, reason?: RunCancelReason): void {
+  if (reason === 'time-limit') {
+    if (ctx.runId) {
+      clearStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId, runId: ctx.runId });
+      return;
+    }
+    const snapshot = loadStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId });
+    if (snapshot) clearStreamSnapshot({ workingDir: ctx.workingDirectory, sessionId: ctx.sessionId, runId: snapshot.runId });
+    return;
+  }
   const snapshotReason = reason === 'client-disconnect' ? 'stream-break'
     : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user';
   markStreamSnapshotInterruptionReason(
@@ -23,6 +32,17 @@ export function markInterruptedAssistantSnapshot(ctx: RuntimeContext, reason?: R
       ? { turnId: ctx.turn.currentTurnId, content: ctx.turn.lastStreamedContent }
       : undefined,
   );
+}
+
+export function interruptedAssistantPersistence(reason?: RunCancelReason): { suffix: string; persistMarkerWithoutText: boolean } {
+  return {
+    suffix: reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]'
+      : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]'
+      : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]'
+      : reason === 'time-limit' ? ''
+      : '\n\n[cancelled]',
+    persistMarkerWithoutText: reason !== 'time-limit',
+  };
 }
 
 /** Persist partial output before aborting inference. An owned Stop can publish before turn_start. */

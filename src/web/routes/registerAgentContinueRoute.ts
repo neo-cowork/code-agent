@@ -40,10 +40,11 @@ export function registerAgentContinueRoute(
     notifySettled(sessionId, result);
     return result;
   });
-  registerEnvResumeContinuer(async ({ sessionId, runId, onResumeStarted }) => {
+  registerEnvResumeContinuer(async ({ sessionId, runId, onResumeStarted, autoRecovery }) => {
     const result = await continueParkedDurableRun({
       sessionId, expectedRunId: runId, runRegistry, taskManager: getTaskManager(),
       onResumeStarted,
+      ...(autoRecovery ? { autoRecovery } : {}),
       ...(getMessages ? { getMessages } : {}),
     });
     notifySettled(sessionId, result);
@@ -59,6 +60,7 @@ export function registerAgentContinueRoute(
     try {
       const result = await continueParkedDurableRun({
         sessionId: parsedBody.data.sessionId,
+        ...(parsedBody.data.expectedRunId ? { expectedRunId: parsedBody.data.expectedRunId } : {}),
         runRegistry,
         taskManager: getTaskManager(),
         ...(getMessages ? { getMessages } : {}),
@@ -69,6 +71,7 @@ export function registerAgentContinueRoute(
       const message = formatError(error);
       const status = message.includes('already continuing') || message.includes('already running')
         || message.includes('No parked durable run')
+        || message.includes('Environment continuation run changed')
         ? 409
         : 500;
       res.status(status).json({
