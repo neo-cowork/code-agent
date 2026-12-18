@@ -1,3 +1,5 @@
+import { validateToolArgs } from '../../../../src/host/agent/runtime/toolArgsValidator';
+import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../../src/shared/contract';
@@ -162,6 +164,7 @@ interface HarnessOptions {
   locale: 'zh' | 'en';
   userPrompt: string;
   withWorkspace?: boolean;
+  invalidDelegate?: boolean;
   scriptedTurns: Array<{
     streamPreannounce?: boolean;
     response: ModelResponse;
@@ -346,6 +349,12 @@ function buildRuntimeHarness(options: HarnessOptions) {
       const results: ToolResult[] = [];
       for (const call of toolCalls) {
         if (call.name === 'delegate_task') {
+          const validation = validateToolArgs(call.name, delegateTaskSchema.inputSchema,
+            options.invalidDelegate ? { ...call.arguments, title_language: 'en' } : call.arguments);
+          if (!validation.ok) {
+            results.push({ toolCallId: call.id, success: false, error: validation.message });
+            continue;
+          }
           const toolCtx: ToolContext = {
             sessionId: ctx.sessionId,
             runId: ctx.runId,
@@ -363,6 +372,8 @@ function buildRuntimeHarness(options: HarnessOptions) {
           results.push(raw.ok
             ? { toolCallId: call.id, success: true, output: raw.output, metadata: raw.meta }
             : { toolCallId: call.id, success: false, error: raw.error, metadata: { code: raw.code } });
+        } else if (call.name === 'web_fetch') {
+          results.push({ toolCallId: call.id, success: false, metadata: { foregroundSignInRequired: true }, error: 'This page requires sign-in. Would you like me to open it in the background?' });
         } else {
           results.push({ toolCallId: call.id, success: true, output: `read:${call.name}` });
         }
@@ -412,6 +423,56 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  const verify = 'Verify online whether IANA still manages the example domains.';
+  it.each([
+    { name: 'c5 missing call', response: { type: 'text', content: "I've handed this to a background task." } },
+    { name: 'c5b invalid arguments', response: { type: 'tool_use', content: '', toolCalls: [
+      makeDelegateCall('bad', { prompt: verify, title_language: 'en' }),
+    ] } },
+  ] as const)('$name confirms only after a real task receipt', async ({ response }) => {
+    const { runtime, persisted, events, inferenceMock } = buildRuntimeHarness({
+      locale: 'en', userPrompt: verify, scriptedTurns: [{ response: { ...response, toolCalls: 'toolCalls' in response ? [...response.toolCalls] : undefined } }],
+    });
+    await runtime.run(verify);
+    expect(taskManager.startBackgroundTask).toHaveBeenCalledOnce();
+    const receipt = persisted.findIndex(m => m.toolResults?.[0]?.success);
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(persisted.slice(0, receipt).filter(m => m.role === 'assistant' && m.content)).toEqual([]);
+    expect(persisted.at(-1)?.content).toContain('started in the background');
+    expect(persisted.find(m => m.toolCalls)?.toolCalls?.[0].arguments).not.toHaveProperty('title_language');
+    expect(events.some(e => e.type === 'message_delta' && JSON.stringify(e).includes('handed'))).toBe(false);
+    expect(inferenceMock).not.toHaveBeenCalled();
+    expect(events.filter(e => e.type === 'turn_end')).toHaveLength(1);
+  });
+
+  it.each(['missing workspace', 'schema rejection'])('never confirms verification on %s', async failure => {
+    const { runtime, persisted } = buildRuntimeHarness({
+      locale: 'en', userPrompt: verify, withWorkspace: failure !== 'missing workspace', invalidDelegate: failure === 'schema rejection',
+      scriptedTurns: [{ response: { type: 'text', content: "I've handed this to a background task." } }],
+    });
+    await runtime.run(verify);
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+    expect(persisted.at(-1)?.content).toContain('could not confirm');
+    if (failure === 'schema rejection') expect(persisted.find(m => m.toolResults)?.toolResults?.[0].error).toContain('title_language');
+    expect(persisted.filter(m => m.role === 'assistant' && m.content)).toHaveLength(1);
+  });
+
+  it('offers to open the page for the user to sign in', async () => {
+    const userPrompt = 'What is the title of https://example.com/members?';
+    const { runtime, ctx, persisted } = buildRuntimeHarness({
+      locale: 'en', userPrompt, scriptedTurns: [
+        { response: { type: 'tool_use', content: '', toolCalls: [
+          { id: 'page', name: 'web_fetch', arguments: { url: 'https://example.com/members' } },
+        ] } },
+        { response: { type: 'text', content: '[Open it so I can sign in](!send)' } },
+      ],
+    });
+    ctx.allowedToolNames?.push('web_fetch');
+    await runtime.run(userPrompt);
+    expect(persisted.at(-1)?.content).toContain('[Open it in the background so you can sign in](!send)');
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
   });
 
   it.each([

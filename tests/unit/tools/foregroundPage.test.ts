@@ -133,6 +133,7 @@ describe('foreground page host dispatch', () => {
       outbound.mockImplementation(async () => new Response('<title>Invented</title>', { status }));
       const result = await dispatch(url);
       expect(result.success).toBe(false);
+      expect(result.metadata?.foregroundSignInRequired === true).toBe(status === 401);
       expect(result.error).toBe(reason + ' Would you like me to open it in the background?');
       expect(result.output ?? '').not.toContain('Invented');
       expect(outbound).toHaveBeenCalled();
@@ -145,6 +146,7 @@ describe('foreground page host dispatch', () => {
     }));
     const result = await dispatch(url);
     expect(result).toMatchObject({ success: false, error: 'This page requires sign-in. Would you like me to open it in the background?' });
+    expect(result.metadata?.foregroundSignInRequired).toBe(true);
     expect(result.output ?? '').not.toContain('Members');
   });
 });

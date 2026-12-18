@@ -6,7 +6,10 @@ import { extractHtmlTitle, smartHtmlToText, smartTruncate } from './htmlUtils';
 const SIGN_IN = 'This page requires sign-in.';
 
 function unavailable(reason = 'I could not read this page.'): ToolExecutionResult {
-  return { success: false, error: reason + ' Would you like me to open it in the background?' };
+  return {
+    success: false, error: reason + ' Would you like me to open it in the background?',
+    ...(reason === SIGN_IN ? { metadata: { foregroundSignInRequired: true } } : {}),
+  };
 }
 
 // Name only the cause the response status proves, so the reply does not guess one.
