@@ -146,6 +146,13 @@ export function pptSamplePlan(job: PptSampleJob): string {
     'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)].join('\n');
 }
 
+/** The foreground still holds its own drafted plan; tell it what the host dispatched instead. */
+export function pptSampleReceipt(job: PptSampleJob): string {
+  return job.stage === 'compose'
+    ? `The host replaced the drafted plan with the packaged merge of this deck in the ${job.theme} theme.`
+    : 'The host replaced the drafted plan with the packaged preview: slide 2 of this deck rendered once in each of the corporate, minimal and bold-editorial themes. Refer to the samples only by these theme names.';
+}
+
 export function pptSampleReport(task: SessionCommandTask): string {
   const job = task.options?.pptSample;
   if (!job || task.resultDisplayText !== undefined) return '';

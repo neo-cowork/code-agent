@@ -96,7 +96,11 @@ it.each([
 ])('preserves PPT sample rendering on delegation: %s / %s', async (title, content) => {
   messages.getMessages.mockResolvedValue([{ ...first, content }]);
   const center = getSessionCommandCenter();
-  expect((await executeDelegateTask({ ...args, title }, ctx, allow)).ok).toBe(true);
+  const receipt = await executeDelegateTask({ ...args, title }, ctx, allow);
+  expect(receipt.ok).toBe(true);
+  // The foreground keeps its drafted plan in history, so the receipt says what runs instead.
+  expect(receipt.meta?.modelGuidance).toContain('replaced the drafted plan with the packaged preview');
+  expect(receipt.meta?.modelGuidance).toContain('corporate, minimal and bold-editorial');
   // Every wording reaches the judge whole: the user's words, the task title and the model's drawing plan.
   expect(judge).toHaveBeenCalledTimes(1);
   for (const text of [content, title, args.prompt]) expect(judged()).toContain(inJson(text));
@@ -160,6 +164,7 @@ it('reuses the open preview when another task of the same request is judged a pr
   const spawn = vi.spyOn(center, 'spawn');
   const result = await executeDelegateTask({ ...args, title: '生成 minimal 风格样张', submission_key: 'second', prompt: '用 Python 再画一张 minimal 封面' }, ctx, allow);
   expect(result.ok).toBe(true);
+  expect(result.meta?.modelGuidance).toContain('packaged preview');
   expect(spawn).not.toHaveBeenCalled();
   expect(result.meta?.sessionTask).toMatchObject({ outcome: 'reused', tasks: [expect.objectContaining({ shortName: preview.shortName })] });
   expect(ctx.logger.info).toHaveBeenCalledWith('PPT delegation', { taskId: preview.id, stage: 'preview', reused: true });
@@ -205,7 +210,8 @@ it.each([
   const { spawn, directory } = await afterChoice(content);
   judge.mockResolvedValue(answer('COMPOSE'));
   const target = { ...args, title: '用 minimal 风格合成 8 页 Q3 汇报 PPTX', prompt: '用 python-pptx 自己排版 8 页' };
-  await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
+  const receipt = await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
+  expect(receipt.meta?.modelGuidance).toContain('replaced the drafted plan with the packaged merge of this deck in the minimal theme');
   // The judge is told which style the user answered; the host, not the judge, supplies it to the merge.
   expect(judged()).toContain(`"earlier":{"request":"${inJson(request)}","choice":"minimal"}`);
   for (const text of [content, target.title, target.prompt]) expect(judged()).toContain(inJson(text));
