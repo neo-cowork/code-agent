@@ -60,6 +60,7 @@ describe('default permission tier approval and subagent shell Parity', () => {
   function buildSubagentRuntime(
     sessionId: string,
     requestPermission: ToolExecutorConfig['requestPermission'],
+    executionTopology: 'main' | 'async_agent' = 'main',
   ) {
     return createSubagentToolRuntime({
       sessionId,
@@ -69,6 +70,7 @@ describe('default permission tier approval and subagent shell Parity', () => {
         cwd: workingDirectory,
         workspace: workingDirectory,
         runId: 'helper-run',
+        executionTopology,
         resolver: { getDefinition: resolverState.getDefinition },
         permission: { request: requestPermission },
         events: { emit: vi.fn(), detached: true },
@@ -179,7 +181,7 @@ describe('default permission tier approval and subagent shell Parity', () => {
     async (origin) => {
       const sessionId = 'local-copy';
       const requestPermission = vi.fn().mockResolvedValue(false);
-      const helper = origin === 'subagent' ? buildSubagentRuntime(sessionId, requestPermission) : undefined;
+      const helper = origin === 'subagent' ? buildSubagentRuntime(sessionId, requestPermission, 'async_agent') : undefined;
       const executor = helper?.executor ?? new ToolExecutor({
         workingDirectory,
         requestPermission,
