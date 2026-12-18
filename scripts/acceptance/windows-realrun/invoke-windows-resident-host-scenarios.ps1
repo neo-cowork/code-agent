@@ -232,7 +232,7 @@ function Invoke-AttachResidentHostScenario {
 
   $script:failureStage = 'step-execution'
   $prompts = $spec.controlledTask.attachPrompts
-  $prompt = if ($InstalledDaemon) { $prompts.nonAscii } else { $prompts.backgroundContinue }
+  $prompt = if ($InstalledDaemon) { $scenarioSpec.prompt } else { $prompts.backgroundContinue }
   $task1 = Start-ControlledMeetingNotesTask -PromptText $prompt -KnownRunIds $knownRunIds
   if ($InstalledDaemon) {
     $csv = (& tasklist.exe /v /fo csv 2>&1 | Out-String)

@@ -37,8 +37,7 @@
     },
     "attachPrompts": {
       "backgroundContinue": "请总结本周周会纪要的待办事项与负责人（附着后台续跑验收 TASK-ATTACH-01）",
-      "attachedStop": "请整理本周周会风险跟进项（附着守护停止退出验收 TASK-ATTACH-STOP-02）",
-      "nonAscii": "Please summarize the release action items from our weekly product sync in the background"
+      "attachedStop": "请整理本周周会风险跟进项（附着守护停止退出验收 TASK-ATTACH-STOP-02）"
     }
   },
   "scenarios": {
@@ -213,7 +212,8 @@
         "installation": "diagnostics/installation.json"
       },
       "installDir": "C:\\测试 目录\\Agent Neo",
-      "dataLeaf": "用户 数据"
+      "dataLeaf": "用户 数据",
+      "prompt": "Please summarize the release action items from our weekly product sync in the background"
     }
   }
 }
