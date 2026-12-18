@@ -154,7 +154,7 @@ export function pptSampleReport(task: SessionCommandTask): string {
     '',
     'Show these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended).',
     'Preserve angle brackets. Describe only the actual palette differences: blue accent on pale background for corporate, white with dark accent for minimal, dark with amber accent for bold-editorial.',
-    'After selection omit file paths and only confirm and offer [用 <theme> 合成整套 PPT](!send) with the chosen theme substituted.',
+    'After the user answers, call no more tools. Reply with one short sentence confirming the chosen style, without file paths, and end it with [用 <theme> 合成整套 PPT](!send), substituting the chosen theme.',
     images(job.directory),
   ].join('\n');
 }

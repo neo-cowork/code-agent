@@ -173,7 +173,8 @@ describe('foreground task-result wake', () => {
     const [prompt, , options] = sendMessage.mock.calls[0];
     expect(prompt).toContain(resultText);
     expect(prompt).toContain('AskUserQuestion once');
-    expect(prompt).toContain('(!send)');
+    expect(prompt).toContain('After the user answers, call no more tools.');
+    expect(prompt).toContain('[用 <theme> 合成整套 PPT](!send)');
     expect(options.allowedToolNames).toContain('AskUserQuestion');
     expect(options.allowedToolNames).not.toContain('delegate_task');
   });
