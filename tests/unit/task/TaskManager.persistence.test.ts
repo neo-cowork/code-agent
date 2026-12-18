@@ -27,6 +27,7 @@ const orchestratorMocks = vi.hoisted(() => ({
   setSessionId: vi.fn(),
   setPlanningService: vi.fn(),
   setMessages: vi.fn(),
+  getMessages: vi.fn(() => [] as Message[]),
   isProcessing: vi.fn(() => false),
   setWorkingDirectory: vi.fn(),
   setWorkspaceScopeAuthority: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     setSessionId = (...args: unknown[]) => orchestratorMocks.setSessionId(...args);
     setPlanningService = (...args: unknown[]) => orchestratorMocks.setPlanningService(...args);
     setMessages = (...args: unknown[]) => orchestratorMocks.setMessages(...args);
+    getMessages = () => orchestratorMocks.getMessages();
     isProcessing = () => orchestratorMocks.isProcessing();
     setWorkingDirectory = (...args: unknown[]) => orchestratorMocks.setWorkingDirectory(...args);
     setWorkspaceScopeAuthority = (...args: unknown[]) => orchestratorMocks.setWorkspaceScopeAuthority(...args);
@@ -111,6 +113,8 @@ describe('TaskManager message event persistence', () => {
       if (typeof mock === 'function' && 'mockReset' in mock) mock.mockReset();
     }
     orchestratorMocks.configs.length = 0;
+    orchestratorMocks.getMessages.mockReturnValue([]);
+    orchestratorMocks.isProcessing.mockReturnValue(false);
   });
 
   it('excludes auxiliary meta history when rehydrating the foreground orchestrator', () => {
@@ -188,6 +192,70 @@ describe('TaskManager message event persistence', () => {
     orchestratorMocks.setMessages.mockClear();
 
     expect(manager.setSessionContextIfIdle('session-1', [])).toBe(true);
+    expect(orchestratorMocks.setMessages).not.toHaveBeenCalled();
+  });
+
+  it('reconciles persisted suffix rows by stable id without deduping identical text', () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+    const channelUser: Message = { id: 'channel-user', role: 'user', content: 'same text', timestamp: 1 };
+    const channelAssistant: Message = { id: 'channel-assistant', role: 'assistant', content: 'same answer', timestamp: 2 };
+    const webUser: Message = { id: 'web-user', role: 'user', content: 'same text', timestamp: 3 };
+    const webAssistant: Message = { id: 'web-assistant', role: 'assistant', content: 'same answer', timestamp: 4 };
+    manager.setSessionContext('session-1', [channelUser, channelAssistant]);
+    orchestratorMocks.setMessages.mockClear();
+    orchestratorMocks.getMessages.mockReturnValue([channelUser, channelAssistant]);
+
+    expect(manager.reconcileSessionContextIfIdle('session-1', [
+      channelUser,
+      channelAssistant,
+      webUser,
+      webAssistant,
+    ])).toBe(true);
+
+    const merged = orchestratorMocks.setMessages.mock.calls.at(-1)?.[0] as Message[];
+    expect(merged.map((message) => message.id)).toEqual([
+      'channel-user',
+      'channel-assistant',
+      'web-user',
+      'web-assistant',
+    ]);
+    expect(merged.filter((message) => message.content === 'same text')).toHaveLength(2);
+  });
+
+  it('does not resurrect persisted rows hidden by a compaction boundary', () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+    const compactedAway: Message = { id: 'compacted-away', role: 'user', content: 'old detail', timestamp: 1 };
+    const survivingReply: Message = { id: 'surviving-reply', role: 'assistant', content: 'recent reply', timestamp: 2 };
+    const compactionMarker: Message = { id: 'compaction-marker', role: 'system', content: 'compacted', timestamp: 3 };
+    const webUser: Message = { id: 'web-user', role: 'user', content: 'new web input', timestamp: 4 };
+    manager.setSessionContext('session-1', [compactionMarker, survivingReply]);
+    orchestratorMocks.setMessages.mockClear();
+    orchestratorMocks.getMessages.mockReturnValue([compactionMarker, survivingReply]);
+
+    expect(manager.reconcileSessionContextIfIdle('session-1', [
+      compactedAway,
+      survivingReply,
+      compactionMarker,
+      webUser,
+    ])).toBe(true);
+
+    const merged = orchestratorMocks.setMessages.mock.calls.at(-1)?.[0] as Message[];
+    expect(merged).toEqual([compactionMarker, survivingReply, webUser]);
+  });
+
+  it('rejects reconciliation while a direct primary run is registered', () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({
+      configService: {} as never,
+      runRegistry: { hasSession: vi.fn(() => true) } as never,
+      onAgentEvent: vi.fn(),
+    });
+
+    expect(manager.reconcileSessionContextIfIdle('session-primary-running', [
+      { id: 'history-1', role: 'user', content: 'existing', timestamp: 1 },
+    ])).toBe(false);
     expect(orchestratorMocks.setMessages).not.toHaveBeenCalled();
   });
 
