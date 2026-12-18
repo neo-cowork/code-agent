@@ -1,7 +1,7 @@
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
-import { pptSampleJob, pptSamplePlan, type PptSampleJob } from '../../../services/commandCenter/pptSample';
+import { pptSamplePlan, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -224,30 +224,35 @@ export async function executeDelegateTask(
   }
 
   let pptSample: PptSampleJob | undefined;
+  let pptRunning: SessionCommandTask | undefined;
   let originalRequest: string | undefined;
   let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
       const messages = await getSessionManager().getMessages(session);
       const source = messages.find((message) => message.id === ctx.sourceMessageId);
+      let route: ReturnType<typeof pptSampleRoute> | undefined;
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
         if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
-          pptSample = pptSampleJob(
-            originalRequest,
-            source.id,
-            messages,
-            workspaceScope,
-            () => getSessionCommandCenter().list(session),
-            { title, submissionKey },
-          );
+          route = pptSampleRoute(originalRequest, source.id, messages, workspaceScope,
+            () => getSessionCommandCenter().list(session), { title, plan: rawPrompt, submissionKey }, { signal: ctx.abortSignal, logger: ctx.logger })
+            .catch((error: unknown) => {
+              ctx.logger.warn('PPT step routing failed; keeping the delegated plan', { error: String(error) });
+              return undefined;
+            });
         }
       }
       // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
-      const wanted = source && await userWantsApproval(messages, rawPrompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal);
+      const [routed, wanted] = await Promise.all([
+        route,
+        source && userWantsApproval(messages, rawPrompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal),
+      ]);
+      if (routed && 'job' in routed) pptSample = routed.job;
+      else pptRunning = routed?.running;
       if (wanted !== undefined && wanted !== confirmBeforeRun) {
         confirmBeforeRun = wanted;
         ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
@@ -255,6 +260,11 @@ export async function executeDelegateTask(
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
+  }
+  if (pptRunning) {
+    // The same packaged step of this request is already open: reuse it rather than start the model's own plan.
+    ctx.logger.info('PPT delegation', { taskId: pptRunning.id, stage: pptRunning.options?.pptSample?.stage, reused: true });
+    return delegateTaskReceipt({ outcome: 'already_running', task: pptRunning }, '', options.includeTaskIds === true);
   }
   // The scoped execution plan contains internal commands and paths. Keep those out of the visible task row.
   const prompt = pptSample ? title : rawPrompt;

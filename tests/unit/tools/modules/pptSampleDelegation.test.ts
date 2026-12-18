@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
@@ -8,6 +9,14 @@ const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
 const userWantsApproval = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
+// The model boundary: the quick model that says which PPT step a delegated task is.
+const judge = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/model/quickModel', async (original) => ({
+  ...await original<typeof import('../../../../src/host/model/quickModel')>(),
+  quickTask: judge,
+}));
+const answer = (content: string) => ({ success: true, content, provider: 'test', model: 'judge' });
+
 const request = '帮我做一份 8 页的季度汇报 PPT（Q3 业务回顾：营收、用户增长、产品进展、风险、Q4 计划）。先给我看 3 种不同风格的样张图，我选一个后再出完整 8 页 PPTX。';
 const namedCandidates = request
   .replace('3 种不同风格', 'corporate、minimal、bold-editorial 三种风格')
@@ -22,8 +31,47 @@ const ctx = {
 const args = { title: '制作样张', short_name: '样张', lane_key: 'slides', submission_key: 'first', prompt: '用 Python 手绘三张封面', confirm_before_run: true };
 const allow: CanUseToolFn = async () => ({ allow: true });
 const first = { id: 'first', role: 'user', content: request };
+const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
+const judged = (call = 0): string => judge.mock.calls[call][0];
+const styleAnswer: Message[] = [
+  {
+    id: 'ask', role: 'assistant', content: '', timestamp: 2,
+    toolCalls: [{
+      id: 'style',
+      name: 'AskUserQuestion',
+      arguments: {
+        questions: [{
+          header: '风格',
+          question: '请选择 PPT 风格',
+          options: [
+            { label: 'corporate', description: '商务浅底蓝强调' },
+            { label: 'minimal(推荐)', description: '极简白底深色强调' },
+            { label: 'bold-editorial', description: '深底琥珀强调' },
+          ],
+        }],
+      },
+    }],
+  },
+  { id: 'answer', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
+];
 
-afterEach(() => { userWantsApproval.mockReset(); vi.restoreAllMocks(); resetSessionCommandCenterForTest(); });
+beforeEach(() => { judge.mockResolvedValue(answer('PREVIEW')); });
+afterEach(() => {
+  userWantsApproval.mockReset(); judge.mockReset(); vi.clearAllMocks(); vi.restoreAllMocks(); resetSessionCommandCenterForTest();
+});
+
+/** Runs the preview delegation, completes it and answers the style question; the next user turn is `content`. */
+async function afterChoice(content: string) {
+  messages.getMessages.mockResolvedValue([first]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  const preview = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
+  messages.getMessages.mockResolvedValue([first, ...styleAnswer, { role: 'user', content, id: 'next' }]);
+  judge.mockClear();
+  return { preview, spawn, directory: preview.options?.pptSample?.directory };
+}
 
 it('keeps the user approval decision when replacing a delegated PPT preview plan', async () => {
   messages.getMessages.mockResolvedValue([first]);
@@ -37,18 +85,22 @@ it('keeps the user approval decision when replacing a delegated PPT preview plan
   expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
 });
 
+const divertedTitles = [
+  '制作样张', '手绘三张封面', '自绘三张 PPT 封面', '为 Q3 汇报手绘三张 PPT 封面', '自绘三张 PPT 封面样张',
+  '生成 PPT 封面预览图', '自绘三张 PPT 封面作为样张', '手绘三张 PPT 封面供用户选择', 'Render slide previews',
+];
 it.each([
-  request,
-  request + delegate,
-  namedCandidates,
-  namedCandidates + delegate,
-  request + '不要用封面做样张，请用正文页。',
-  request + delegate + '不要用封面做样张，请用正文页。',
-  request + '不要手绘，请用正文页。',
-])('preserves PPT sample rendering on delegation: %s', async content => {
+  ...divertedTitles.flatMap(title => [[title, request], [title, request + delegate]]),
+  ...[namedCandidates, namedCandidates + delegate, request + '不要用封面做样张，请用正文页。', request + delegate + '不要用封面做样张，请用正文页。', request + '不要手绘，请用正文页。']
+    .map(content => [args.title, content]),
+])('preserves PPT sample rendering on delegation: %s / %s', async (title, content) => {
   messages.getMessages.mockResolvedValue([{ ...first, content }]);
   const center = getSessionCommandCenter();
-  expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
+  expect((await executeDelegateTask({ ...args, title }, ctx, allow)).ok).toBe(true);
+  // Every wording reaches the judge whole: the user's words, the task title and the model's drawing plan.
+  expect(judge).toHaveBeenCalledTimes(1);
+  for (const text of [content, title, args.prompt]) expect(judged()).toContain(inJson(text));
+  expect(judged()).not.toContain('"earlier_choice"');
   const child = center.list('chat')[0];
   expect(child.options?.pptSample?.stage).toBe('preview');
   expect(child.options?.confirmBeforeRun).toBe(true);
@@ -60,169 +112,7 @@ it.each([
   expect(child.prompt).toContain(`frontend-slides/scripts/theme-samples.mjs' '${dir}'`);
   expect(child.prompt).not.toContain(args.prompt);
   expect(child.prompt).not.toContain('merge-to-pptx');
-});
-
-it.each(['手绘三张封面', '生成 PPT 风格预览图', 'Render slide previews'])(
-  'keeps the preview workflow for %s', async title => {
-    messages.getMessages.mockResolvedValue([first]);
-    await executeDelegateTask({ ...args, title }, ctx, allow);
-    expect(getSessionCommandCenter().list('chat')[0].options?.pptSample?.stage).toBe('preview');
-  });
-
-it.each([
-  ['自绘三张 PPT 封面', request],
-  ['自绘三张 PPT 封面', request + delegate],
-  ['为 Q3 汇报手绘三张 PPT 封面', request],
-  ['为 Q3 汇报手绘三张 PPT 封面', request + delegate],
-  ['自绘三张 PPT 封面样张', request],
-  ['自绘三张 PPT 封面样张', request + delegate],
-  ['生成 PPT 封面预览图', request],
-  ['生成 PPT 封面预览图', request + delegate],
-])('routes diverted PPT cover drawing %s (%s) to theme-samples.mjs', async (title, content) => {
-  messages.getMessages.mockResolvedValue([{ ...first, content }]);
-  expect((await executeDelegateTask({ ...args, title }, ctx, allow)).ok).toBe(true);
-  const child = getSessionCommandCenter().list('chat')[0];
-  expect(child.options?.pptSample?.stage).toBe('preview');
-  expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
-  expect(child.prompt).not.toContain(args.prompt);
-});
-
-it.each([
-  '继续',
-  '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
-  '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
-])('uses the answered style in the same workspace for %s', async content => {
-  messages.getMessages.mockResolvedValue([first]);
-  const center = getSessionCommandCenter();
-  await executeDelegateTask(args, ctx, allow);
-  const preview = center.list('chat')[0];
-  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
-  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
-  messages.getMessages.mockResolvedValue([first,
-    {
-      role: 'assistant',
-      toolCalls: [{
-        id: 'style',
-        name: 'AskUserQuestion',
-        arguments: {
-          questions: [{
-            header: '风格',
-            question: '请选择 PPT 风格',
-            options: [
-              { label: 'corporate', description: '商务浅底蓝强调' },
-              { label: 'minimal(推荐)', description: '极简白底深色强调' },
-              { label: 'bold-editorial', description: '深底琥珀强调' },
-            ],
-          }],
-        },
-      }],
-    },
-    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
-    { role: 'user', content, id: 'next' }]);
-  const target = content === '继续' ? args : { ...args, title: '用 minimal 风格合成 8 页 Q3 汇报 PPTX' };
-  await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
-  const input = spawn.mock.calls[0][0];
-  expect(input.options?.pptSample).toEqual({ stage: 'compose', directory: preview.options?.pptSample?.directory, theme: 'minimal' });
-  expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${preview.options?.pptSample?.directory}' --text-only --theme minimal`);
-  expect(input.prompt).not.toContain('theme-samples.mjs');
-});
-
-it.each([
-  '请生成一份招聘介绍 PPT',
-  '请生成招聘介绍 PPT',
-  '请用 minimal 生成一份招聘介绍 PPT',
-])('does not hijack a new PPT request after style selection: %s', async content => {
-  messages.getMessages.mockResolvedValue([first]);
-  const center = getSessionCommandCenter();
-  await executeDelegateTask(args, ctx, allow);
-  const preview = center.list('chat')[0];
-  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
-  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
-  messages.getMessages.mockResolvedValue([first,
-    {
-      role: 'assistant',
-      toolCalls: [{
-        id: 'style',
-        name: 'AskUserQuestion',
-        arguments: {
-          questions: [{
-            header: '风格',
-            question: '请选择 PPT 风格',
-            options: [
-              { label: 'corporate', description: '商务浅底蓝强调' },
-              { label: 'minimal(推荐)', description: '极简白底深色强调' },
-              { label: 'bold-editorial', description: '深底琥珀强调' },
-            ],
-          }],
-        },
-      }],
-    },
-    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
-    { role: 'user', content, id: 'new-deck' }]);
-  const fresh = { ...args, title: '生成招聘介绍 PPT', submission_key: 'recruiting', prompt: '撰写招聘介绍内容并生成 PPT' };
-  await executeDelegateTask(fresh, { ...ctx, sourceMessageId: 'new-deck' }, allow);
-  const input = spawn.mock.calls[0][0];
-  expect(input.options?.pptSample).toBeUndefined();
-  expect(input.prompt).toContain('撰写招聘介绍内容并生成 PPT');
-  expect(input.prompt).not.toContain('merge-to-pptx-hybrid.mjs');
-});
-
-it.each([
-  '不用样张，直接做 8 页 PPTX',
-  '请帮我选择合适的风格做 PPT，不要先给我看样张。',
-  '我已从三张样张中选定 minimal，请合成 8 页 PPTX。',
-  '看过样张，我选 minimal，请合成完整 PPTX。',
-  '看过样张，我决定用 minimal，请合成完整 8 页 PPTX。',
-  '请用 minimal 做 8 页 PPTX，不用先看样张。',
-  '我选择了 minimal 的样张，请合成完整 PPTX。',
-  '帮我做 8 页 PPTX，不用先给我看 corporate、minimal、bold-editorial 三种风格的样张。',
-])(
-  'preserves direct decks and enforces permission and workspace before handoff: %s', async content => {
-    const center = getSessionCommandCenter();
-    messages.getMessages.mockResolvedValue([first]);
-    expect((await executeDelegateTask(args, ctx, async () => ({ allow: false, reason: 'denied' }))).ok).toBe(false);
-    expect(await executeDelegateTask(args, { ...ctx, workspace: undefined, workspaceScope: undefined }, allow)).toMatchObject({ code: 'WORKSPACE_REQUIRED' });
-    expect(center.list('chat')).toHaveLength(0);
-    messages.getMessages.mockResolvedValue([{ ...first, content }]);
-    await executeDelegateTask(args, ctx, allow);
-    expect(center.list('chat')[0].prompt).toContain(args.prompt);
-  });
-
-it('keeps non-PPT sibling delegations and duplicate preview targets off the PPT sample plan', async () => {
-  const multiRequest = `帮我同时做 Q4 预算 Excel 表，并${request}`;
-  messages.getMessages.mockResolvedValue([{ ...first, content: multiRequest }]);
-  const center = getSessionCommandCenter();
-  const excelArgs = {
-    title: '制作预算表',
-    short_name: '预算表',
-    lane_key: 'budget-xlsx',
-    submission_key: 'budget-1',
-    prompt: '生成 Q4 预算 Excel 文件 budget.xlsx，后续供季度汇报 PPT 使用',
-    confirm_before_run: true,
-  };
-  expect((await executeDelegateTask(excelArgs, ctx, allow)).ok).toBe(true);
-  expect((await executeDelegateTask(args, ctx, allow)).ok).toBe(true);
-  const [excelTask, pptTask] = center.list('chat');
-  expect(excelTask.options?.pptSample).toBeUndefined();
-  expect(excelTask.prompt).toContain(excelArgs.prompt);
-  expect(excelTask.prompt).not.toContain('theme-samples.mjs');
-  expect(pptTask.options?.pptSample?.stage).toBe('preview');
-  expect(pptTask.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
-
-  vi.spyOn(center, 'list').mockReturnValue([excelTask, { ...pptTask, status: 'running' }]);
-  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: pptTask });
-  expect((await executeDelegateTask({
-    ...args,
-    title: '补充风格参考',
-    short_name: '参考图',
-    lane_key: 'slides-extra',
-    submission_key: 'second',
-    prompt: '整理额外封面参考',
-  }, ctx, allow)).ok).toBe(true);
-  const secondInput = spawn.mock.calls[0][0];
-  expect(secondInput.options?.pptSample).toBeUndefined();
-  expect(secondInput.prompt).toContain('整理额外封面参考');
-  expect(secondInput.prompt).not.toContain('theme-samples.mjs');
+  expect(child.options?.displayContent).not.toContain(args.prompt);
 });
 
 it.each([
@@ -239,7 +129,9 @@ it.each([
   ['Draw three novel covers', 'Draw three cover options for the novel'],
   ['Start slide preview server', 'Serve the theme previews locally'],
 ])('keeps %s intact before the actual PPT sample delegation', async (title, prompt) => {
-  messages.getMessages.mockResolvedValue([{ ...first, content: title + '，同时' + request + delegate }]);
+  const content = title + '，同时' + request + delegate;
+  messages.getMessages.mockResolvedValue([{ ...first, content }]);
+  judge.mockResolvedValueOnce(answer('OTHER'));
   const sibling = { ...args, title, short_name: title, lane_key: 'ppt-support', submission_key: 'support', prompt };
   expect((await executeDelegateTask(sibling, ctx, allow)).ok).toBe(true);
   const center = getSessionCommandCenter();
@@ -250,9 +142,120 @@ it.each([
     ...args, title: '生成 Q3 季度汇报 PPT 的 3 种风格样张图', short_name: '样张生成', lane_key: 'q3-ppt-samples',
   }, ctx, allow)).ok).toBe(true);
   const samples = spawn.mock.calls[0][0];
+  for (const text of [content, title, prompt]) expect(judged(0)).toContain(inJson(text));
   expect.soft(support.options?.pptSample).toBeUndefined();
   expect.soft(support.options?.displayContent).toContain(prompt);
   expect.soft(support.prompt).not.toContain('theme-samples.mjs');
   expect.soft(samples.options?.pptSample?.stage).toBe('preview');
   expect(samples.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
 });
+
+it('reuses the open preview when another task of the same request is judged a preview', async () => {
+  messages.getMessages.mockResolvedValue([first]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  const preview = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'running' }]);
+  const spawn = vi.spyOn(center, 'spawn');
+  const result = await executeDelegateTask({ ...args, title: '生成 minimal 风格样张', submission_key: 'second', prompt: '用 Python 再画一张 minimal 封面' }, ctx, allow);
+  expect(result.ok).toBe(true);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(result.meta?.sessionTask).toMatchObject({ outcome: 'reused', tasks: [expect.objectContaining({ shortName: preview.shortName })] });
+  expect(ctx.logger.info).toHaveBeenCalledWith('PPT delegation', { taskId: preview.id, stage: 'preview', reused: true });
+});
+
+it.each([
+  [{ success: false, error: 'timeout', failureReason: 'transport_error' }, 'transport_error'],
+  [answer('Probably PREVIEW'), 'unrecognized_answer'],
+])('keeps the delegated plan and says why when the judge gives no answer', async (reply, reason) => {
+  messages.getMessages.mockResolvedValue([first]);
+  judge.mockResolvedValue(reply);
+  await executeDelegateTask(args, ctx, allow);
+  const child = getSessionCommandCenter().list('chat')[0];
+  expect(child.options?.pptSample).toBeUndefined();
+  expect(child.prompt).toContain(args.prompt);
+  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; keeping the delegated plan', expect.objectContaining({ reason }));
+});
+
+it('keeps the delegated plan when the judge throws', async () => {
+  messages.getMessages.mockResolvedValue([first]);
+  judge.mockRejectedValue(new Error('network down'));
+  userWantsApproval.mockResolvedValue(true);
+  await executeDelegateTask({ ...args, confirm_before_run: false }, ctx, allow);
+  const child = getSessionCommandCenter().list('chat')[0];
+  expect(child.options?.pptSample).toBeUndefined();
+  expect(child.prompt).toContain(args.prompt);
+  expect(child.options?.confirmBeforeRun).toBe(true);
+  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step routing failed; keeping the delegated plan', { error: 'Error: network down' });
+});
+
+it('does not ask the judge outside PPT requests', async () => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: '帮我整理 Q4 预算并做成 Excel 表' }]);
+  await executeDelegateTask({ ...args, title: '制作预算表', prompt: '生成 budget.xlsx' }, ctx, allow);
+  expect(judge).not.toHaveBeenCalled();
+  expect(getSessionCommandCenter().list('chat')[0].prompt).toContain('生成 budget.xlsx');
+});
+
+it.each([
+  '继续',
+  '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
+  '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
+])('uses the answered style in the same workspace for %s', async content => {
+  const { spawn, directory } = await afterChoice(content);
+  judge.mockResolvedValue(answer('COMPOSE'));
+  const target = { ...args, title: '用 minimal 风格合成 8 页 Q3 汇报 PPTX', prompt: '用 python-pptx 自己排版 8 页' };
+  await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
+  // The judge is told which style the user answered; the host, not the judge, supplies it to the merge.
+  expect(judged()).toContain('"earlier_choice":"minimal"');
+  for (const text of [content, target.title, target.prompt]) expect(judged()).toContain(inJson(text));
+  const input = spawn.mock.calls[0][0];
+  expect(input.options?.pptSample).toEqual({ stage: 'compose', directory, theme: 'minimal' });
+  expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${directory}' --text-only --theme minimal`);
+  expect(input.prompt).not.toContain('theme-samples.mjs');
+  expect(input.prompt).not.toContain(target.prompt);
+});
+
+it.each([
+  ['请生成一份招聘介绍 PPT', 'OTHER'],
+  ['请用 minimal 生成一份招聘介绍 PPT', 'OTHER'],
+  ['继续，但改用 corporate 风格合成', 'COMPOSE'],
+])('does not hijack %s after style selection (judge %s)', async (content, step) => {
+  const { spawn } = await afterChoice(content);
+  judge.mockResolvedValue(answer(step));
+  const fresh = { ...args, title: '生成招聘介绍 PPT', submission_key: 'recruiting', prompt: '撰写招聘介绍内容并生成 PPT' };
+  await executeDelegateTask(fresh, { ...ctx, sourceMessageId: 'next' }, allow);
+  const input = spawn.mock.calls[0][0];
+  expect(input.options?.pptSample).toBeUndefined();
+  expect(input.prompt).toContain('撰写招聘介绍内容并生成 PPT');
+  expect(input.prompt).not.toContain('merge-to-pptx-hybrid.mjs');
+});
+
+it('does not compose without a completed preview and an answered style question', async () => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: '我已从三张样张中选定 minimal，请合成 8 页 PPTX。' }]);
+  judge.mockResolvedValue(answer('COMPOSE'));
+  await executeDelegateTask(args, ctx, allow);
+  expect(judged()).not.toContain('"earlier_choice"');
+  const child = getSessionCommandCenter().list('chat')[0];
+  expect(child.options?.pptSample).toBeUndefined();
+  expect(child.prompt).toContain(args.prompt);
+});
+
+it.each([
+  '不用样张，直接做 8 页 PPTX',
+  '请用 minimal 做 8 页 PPTX，不用先看样张。',
+  '帮我做 8 页 PPTX，不用先给我看 corporate、minimal、bold-editorial 三种风格的样张。',
+])(
+  'preserves direct decks and enforces permission and workspace before handoff: %s', async content => {
+    const center = getSessionCommandCenter();
+    messages.getMessages.mockResolvedValue([first]);
+    expect((await executeDelegateTask(args, ctx, async () => ({ allow: false, reason: 'denied' }))).ok).toBe(false);
+    expect(await executeDelegateTask(args, { ...ctx, workspace: undefined, workspaceScope: undefined }, allow)).toMatchObject({ code: 'WORKSPACE_REQUIRED' });
+    expect(center.list('chat')).toHaveLength(0);
+    expect(judge).not.toHaveBeenCalled();
+    messages.getMessages.mockResolvedValue([{ ...first, content }]);
+    judge.mockResolvedValue(answer('OTHER'));
+    await executeDelegateTask(args, ctx, allow);
+    expect(judged()).toContain(inJson(content));
+    expect(center.list('chat')[0].options?.pptSample).toBeUndefined();
+    expect(center.list('chat')[0].prompt).toContain(args.prompt);
+  });
