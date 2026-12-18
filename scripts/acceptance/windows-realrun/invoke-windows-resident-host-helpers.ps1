@@ -647,9 +647,12 @@ function Get-CheckedDaemonLock {
 function Start-StandalonePackagedDaemon {
   param([string]$StageDir)
   $script:hostRoot = Resolve-StagedHostRoot $StageDir 'standalone'
-  $nodePath = Join-Path $script:hostRoot 'dist\bundled-node\node.exe'
-  $scriptArgument = '"' + (Join-Path $script:hostRoot 'dist\web\webServer.cjs') + '"'
-  $psi = [System.Diagnostics.ProcessStartInfo]::new($nodePath, $scriptArgument)
+  $picked = @{
+    Node = (Join-Path $script:hostRoot 'dist\bundled-node\node.exe')
+    Script = (Join-Path $script:hostRoot 'dist\web\webServer.cjs')
+  }
+  $scriptArgument = '"' + $picked.Script + '"'
+  $psi = [System.Diagnostics.ProcessStartInfo]::new($picked.Node, $scriptArgument)
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $script:hostRoot
   $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
   $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $script:hostRoot
