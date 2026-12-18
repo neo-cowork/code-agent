@@ -181,27 +181,47 @@ function consumeBarePathBody(input: string): string {
   return input.slice(0, end);
 }
 
+/** Last separator that starts a name: one followed by a path character (`q3/` before a space does not). */
+function lastNamingSeparator(range: string): number {
+  let found = -1;
+  for (let i = 0; i < range.length; i += 1) {
+    const next = range[i + 1] ?? '';
+    const separator = range[i] === '/' || (range[i] === '\\' && next !== ' ');
+    if (separator && next && next !== '/' && next !== '\\' && isBarePathTokenChar(next)) found = i;
+  }
+  return found;
+}
+
 /**
  * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
- * the path's range runs from its root to the next root or the end of the line, and everything
- * up to the range's last separator is path. When a file-extension word follows that separator,
- * the file name ends with it and the rest is prose. Returns the path length, or undefined when
- * no such word exists (a directory), which keeps the scan below.
+ * a path's range runs from its root to the next root, the line end or the title end, and nothing
+ * before its last separator is shown. With a file-extension word in the range, that separator is
+ * the last one before the range's last such word (a later date such as `12/18` cannot pull it
+ * back), and the file name ends with the first such word after it. A directory keeps `scanEnd`
+ * unless the scan stopped before the last separator that starts a name; then the path runs
+ * through that name.
  */
-function measureFilePathRange(input: string, rootLength: number): number | undefined {
+function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
   const nextRoot = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   nextRoot.lastIndex = rootLength;
   const range = input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
-  const nameStart = (LAST_PATH_SEPARATOR_RE.exec(range)?.index ?? 0) + 1;
-  const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
-  return fileName ? nameStart + fileName.index + fileName[0].length : undefined;
+  const lastFileWord = [...range.matchAll(new RegExp(FILE_NAME_WORD_END_RE.source, 'g'))].pop();
+  if (lastFileWord) {
+    const nameStart = (LAST_PATH_SEPARATOR_RE.exec(range.slice(0, lastFileWord.index + 1))?.index ?? 0) + 1;
+    const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
+    if (fileName) return nameStart + fileName.index + fileName[0].length;
+  }
+  const separator = lastNamingSeparator(range);
+  if (separator < scanEnd) return scanEnd;
+  let end = separator + 1;
+  while (end < range.length && isBarePathTokenChar(range[end] ?? '')) end += 1;
+  return end;
 }
 
-function trimBarePathMatch(raw: string, afterMatch = ''): string {
+/** `hidePrefixByRange: false` is the scan alone, the rule before 2026-12-18. */
+function trimBarePathMatch(raw: string, afterMatch: string, hidePrefixByRange: boolean): string {
   const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
   if (!prefixMatch) return raw;
-  const filePathEnd = measureFilePathRange(`${raw}${afterMatch}`, prefixMatch[0].length);
-  if (filePathEnd !== undefined) return `${raw}${afterMatch}`.slice(0, filePathEnd);
   const prefixLen = prefixMatch[0].length;
   const rawBody = raw.slice(prefixLen);
   // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
@@ -226,7 +246,10 @@ function trimBarePathMatch(raw: string, afterMatch = ''): string {
       body = body.slice(0, slashProse.index + 1);
     }
   }
-  return `${prefixMatch[0]}${body}`;
+  const scanned = `${prefixMatch[0]}${body}`;
+  if (!hidePrefixByRange) return scanned;
+  const input = `${raw}${afterMatch}`;
+  return input.slice(0, measurePathRange(input, prefixLen, scanned.length));
 }
 
 function extractTitlePathBasename(rawPath: string): string {
@@ -244,6 +267,10 @@ function extractTitlePathBasename(rawPath: string): string {
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
 export function rewriteSessionTitlePaths(text: string): string {
+  return rewriteTitlePaths(text, true);
+}
+
+function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
   if (!text || !TITLE_PATH_PREFIX_ANY_RE.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
@@ -258,7 +285,7 @@ export function rewriteSessionTitlePaths(text: string): string {
   let match: RegExpExecArray | null;
   while ((match = bareRe.exec(text)) !== null) {
     const start = match.index;
-    const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length));
+    const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length), hidePrefixByRange);
     const end = start + trimmedRaw.length;
     if (trimmedRaw.length !== match[0].length && end > start) {
       bareRe.lastIndex = end;
@@ -377,6 +404,9 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
       src,
       rewriteSessionTitlePaths(src),
       rewriteSessionTitlePaths(firstLine),
+      // Drafts already stored under the rule before 2026-12-18 (cloud rows too) are still automatic.
+      rewriteTitlePaths(src, false),
+      rewriteTitlePaths(firstLine, false),
     ];
   })));
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();

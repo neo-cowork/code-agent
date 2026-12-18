@@ -13,6 +13,7 @@ import {
   resolveSessionTitle,
   rewriteSessionTitlePaths,
   sessionTitleSource,
+  shouldKeepLocalTitleOverCloud,
 } from '../../../src/shared/sessionTitlePlaceholder';
 
 const LEGACY_NOTICE =
@@ -504,6 +505,9 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     ['把 /Users/Demo Person/Documents/meeting-agenda.txt 合并进 /Volumes/Team Drive/research and development/minutes.txt', '把 2 个文件 合并进'],
     ['/Users/Demo and family account/Documents/meeting-agenda.txt 和 /Volumes/Team Drive/research and development/minutes.txt', '2 个文件'],
     ['/Users/dogfood/Quarterly Plans/meeting-agenda.txt和/Volumes/Team Drive/Private Plans/minutes.txt', '2 个文件'],
+    // A date after the file name cannot pull the last separator back into the account or volume.
+    ['/Users/Demo and family account/Documents/meeting-agenda.txt 在 12/18 前完成', 'meeting-agenda.txt 在 12/18 前完成'],
+    ['/Volumes/Team Drive/research and development/meeting-agenda.txt 在 12/18 前完成', 'meeting-agenda.txt 在 12/18 前完成'],
   ])('shows %s as %s', (input, expected) => {
     const draft = buildSessionTitle(input);
     for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
@@ -519,6 +523,28 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
   it('keeps a range without a file name after its last separator as a directory path', () => {
     expect(rewriteSessionTitlePaths('整理 /Users/example/work/q3/ 里的材料')).toBe('整理 q3 里的材料');
     expect(rewriteSessionTitlePaths('/Users/a/b.txt 在 12/18 前完成')).toBe('b.txt 在 12/18 前完成');
+  });
+
+  it.each([
+    ['/Users/Demo and family account/Documents', 'Documents'],
+    ['/Volumes/Team Drive/research and development/Documents', 'Documents'],
+    ['整理 /Users/Demo and family account/Documents/ 里的材料', '整理 Documents 里的材料'],
+  ])('hides everything before the last separator of directory %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input), buildSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      // Documents is the expected leaf here. Any second occurrence would still be a leak.
+      expect(title.replace('Documents', '')).not.toMatch(LEAK_RE);
+    }
+  });
+
+  it('still treats drafts stored under the rule before 2026-12-18 as automatic', () => {
+    const source = 'Open /Users/example/p and src/a.ts';
+    const storedDraft = 'Open p and src/a.ts';
+    expect(buildSessionTitle(source)).toBe('Open a.ts');
+    expect(isProvisionalAutoTitle(storedDraft, source)).toBe(true);
+    expect(isProvisionalAutoTitle('Open project and summarize doc...', 'Open /Users/example/project and summarize docs/notes.md')).toBe(true);
+    expect(shouldKeepLocalTitleOverCloud('周会议程整理', storedDraft, source)).toBe(true);
+    expect(isProvisionalAutoTitle('周会议程整理', source)).toBe(false);
   });
 
   it('ends the range at a line break, which a bare path cannot contain', () => {
