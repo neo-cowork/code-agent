@@ -17,9 +17,8 @@ import { openNotificationSession } from '../../../src/renderer/utils/openNotific
 import { en } from '../../../src/renderer/i18n/en';
 
 const listeners = vi.hoisted(() => new Map<string, Set<(payload: unknown) => void>>());
-vi.mock('../../../src/renderer/services/ipcService', () => ({
-  get ipcService() { return this.default; },
-  default: {
+vi.mock('../../../src/renderer/services/ipcService', () => {
+  const ipcService = {
     invoke: vi.fn(async () => undefined),
     isAvailable: () => false,
     invokeDomain: vi.fn(async (_, action) => action === 'getTree' ? undefined : []),
@@ -29,8 +28,9 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
       handlers.add(callback);
       return () => { handlers.delete(callback); };
     },
-  },
-}));
+  };
+  return { ipcService, default: ipcService };
+});
 
 function emit(channel: string, payload: unknown) {
   act(() => listeners.get(channel)?.forEach(listener => listener(payload)));
