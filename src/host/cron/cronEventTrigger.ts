@@ -22,6 +22,8 @@
 //     一处不另起炉灶）。
 // ============================================================================
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { createHash } from 'crypto';
 import type { ChannelMessage } from '../../shared/contract/channel';
 import type {
@@ -145,7 +147,7 @@ export interface CronEventTriggerOptions {
 /** 缺省预筛评审：走快速小模型（动态加载，避免事件触发器的纯逻辑测试拉起模型栈）。 */
 const quickModelJudge: CronPrefilterJudge = async (prompt, signal) => {
   const { quickTask } = await import('../model/quickModel');
-  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal);
+  return quickTask(prompt, CRON_EVENT_TRIGGER.PREFILTER_MAX_TOKENS, signal, { lane: 'background' });
 };
 
 interface JobEventState {
@@ -193,7 +195,7 @@ export function hasExplicitChatListenBinding(
   chatId: string,
 ): boolean {
   return jobs.some((job) => {
-    if (!job.enabled) return false;
+    if (!isCronJobRunnable(job)) return false;
     const schedule = job.schedule;
     if (schedule?.type !== 'event' || schedule.source !== 'channel') return false;
     if (schedule.eventName !== 'message') return false;
@@ -246,7 +248,7 @@ function eventLabelsFor(events: readonly ChannelEventRecord[]): Record<string, s
 }
 
 function truncate(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…[truncated]`;
+  return text.length <= maxChars ? text : `${truncateForOutbound(text, maxChars)}…[truncated]`;
 }
 
 /**
@@ -527,7 +529,7 @@ export class CronEventTrigger {
     // 绑定过滤：只认 enabled + source 'webhook' + jobId 逐字相等的任务
     //（hook URL/token 即绑定，无账号维度）；未知/停用任务终态忽略（中继侧 ack）。
     const definition = this.host.getJobDefinitions().find((job) => {
-      if (job.id !== delivery.jobId || !job.enabled) return false;
+      if (job.id !== delivery.jobId || !isCronJobRunnable(job)) return false;
       const schedule = job.schedule;
       return schedule?.type === 'event'
         && schedule.source === 'webhook'
@@ -554,7 +556,7 @@ export class CronEventTrigger {
 
   private dispatchToJobs(accountId: string, message: ChannelMessage, listen: boolean): void {
     for (const definition of this.host.getJobDefinitions()) {
-      if (!definition.enabled) continue;
+      if (!isCronJobRunnable(definition)) continue;
       const schedule = definition.schedule;
       if (schedule?.type !== 'event') continue;
       // mail 轮询源不走通道入站：它的 accountId 是 Mail 账号名，不与通道账号匹配。
@@ -611,7 +613,7 @@ export class CronEventTrigger {
     // 重取当前定义：窗口等待期间任务可能已被停用/删除/改绑。停用态绝不执行，
     // 待处理事件直接丢弃（这不丢用户输入——消息本身仍由正常通道链路处理）。
     const current = this.host.getJobDefinitions().find((job) => job.id === jobId);
-    if (!current || !current.enabled || current.schedule.type !== 'event') {
+    if (!current || !isCronJobRunnable(current) || current.schedule.type !== 'event') {
       // 进过合批窗的事件每条都要有记录：窗内被停用/删除的整批记 dropped（无 run）。
       if (current) {
         this.decisionStore.record(droppedEventDecisions(jobId, [
@@ -817,7 +819,7 @@ export class CronEventTrigger {
 
       // 预筛期间任务可能被停用/删除：不起 run，整批按停用记 dropped。
       const current = this.host.getJobDefinitions().find((job) => job.id === jobId);
-      if (!current || !current.enabled || current.schedule.type !== 'event') {
+      if (!current || !isCronJobRunnable(current) || current.schedule.type !== 'event') {
         this.decisionStore.record([
           ...rows,
           ...droppedEventDecisions(jobId, [

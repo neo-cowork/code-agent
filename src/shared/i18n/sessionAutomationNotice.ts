@@ -41,7 +41,7 @@ const zh = {
   cronActionModeAuto: '执行方式已切换为「自动执行」：之后的事件运行会真实发送回复与邮件。',
   cronActionModeObserve: '执行方式已切换为「仅观察」：之后的事件运行只记录本会做什么，不发送任何内容。',
   cronMaxRunsReached: (maxRuns: number | null | undefined) => `已达运行次数上限（${maxRuns ?? '?'} 次），任务已自动停用。`
-    + '可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。',
+    + '可在「自动化 → 自动化任务」重新启用，重新启用后计数清零。',
   cronConnectorLost: (name: string) => `今天的定时运行没能读取「${name}」：它当前未登录。请在聊天或设置里重新连接后再运行。`,
   loopTitle: (prompt: string) => `循环 · ${prompt || '未命名任务'}`,
   loopFallbackTitle: '循环',

@@ -304,7 +304,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     settingsCapabilityFocus: null,
   }),
   openCapabilitySettingsTarget: (focus) => {
+    const preservedScheduleDraft = focus.source === 'schedule-confirm'
+      ? useScheduleSettingsDraftStore.getState().draft
+      : null;
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
+    if (preservedScheduleDraft) {
+      useScheduleSettingsDraftStore.getState().stashDraft(preservedScheduleDraft);
+    }
     set({
       settingsModelFocus: null,
       settingsMemoryFocus: null,
@@ -526,6 +532,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
                   // 产物可能在上次打开后被修复/重写过；重新打开时若没有未保存的
                   // 编辑（content===savedContent），重置 isLoaded 让加载 effect
                   // 重读磁盘，避免 iframe 一直渲染修复前的旧版本。
+                  selectedPublishedVersion: t.content !== t.savedContent ? t.selectedPublishedVersion : null,
                   isLoaded: t.content !== t.savedContent ? t.isLoaded : false,
                   reloadNonce: t.content !== t.savedContent ? t.reloadNonce : (t.reloadNonce ?? 0) + 1,
                 }
@@ -753,6 +760,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set((state) => ({
       ...state,
       previewTabs: state.previewTabs.map((t) => (t.id === id ? { ...t, mode } : t)),
+    }));
+  },
+  requestPreviewReload: (id, version) => {
+    set((state) => ({
+      previewTabs: state.previewTabs.map((tab) => tab.id === id
+        ? { ...tab, selectedPublishedVersion: version, isLoaded: false, reloadNonce: (tab.reloadNonce ?? 0) + 1 }
+        : tab),
     }));
   },
   markPreviewTabLoaded: (id, savedContent) => {

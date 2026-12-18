@@ -1,3 +1,4 @@
+import { declinedTaskName } from './MessageBubble/ToolCallDisplay/delegationPresentation';
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
 import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
@@ -119,9 +120,15 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const envParkedStep = useEnvParkedStep(sessionId);
   const label = useMemo(() => {
     if (streamVisibleNodes.length === 0) return '';
+    const declinedLabel = (tc: NonNullable<TraceNode['toolCall']>) => {
+      const name = tc.success && declinedTaskName(tc.name, tc.metadata);
+      return name ? t.chat.delegationReceipt.headlines.declined.replace('{name}', () => name) : undefined;
+    };
     if (streamVisibleNodes.length === 1) {
       const tc = streamVisibleNodes[0].toolCall;
       if (tc) {
+        const declined = declinedLabel(tc);
+        if (declined) return declined;
         const connectorId = findConnectorIdForToolName(tc.name);
         const terminal = terminalById.get(tc.id);
         if (!terminal) return '';
@@ -143,7 +150,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             envWaitingRuntime: envParkedStep?.toolCallId === tc.id ? envParkedStep.isRuntime : undefined,
           }, t).line;
         }
-        const stepStatus = terminal.stepStatus;
+        const stepStatus = terminal.neverRun ? 'failed' : terminal.stepStatus;
         const preflight = toolPreflightCopy({ name: tc.name, arguments: tc.args, result: tc.result === undefined ? undefined : {
           toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result,
           metadata: tc.recovered ? { ...tc.metadata, recovered: true } : tc.metadata,
@@ -156,7 +163,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           stepStatus,
           tc.stepLabel,
           { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
-            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined, resultMetadata: tc.metadata },
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result, metadata: tc.metadata }) : undefined, resultMetadata: tc.metadata },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({
@@ -184,6 +191,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     for (const node of streamVisibleNodes) {
       const tc = node.toolCall;
       if (!tc) continue;
+      const declined = declinedLabel(tc);
+      if (declined) {
+        helperOutcomeLabels.push(declined);
+        continue;
+      }
       // 自动加载重试和已恢复的失败是良性/已收尾状态：**不按失败计**，但**仍要计数**。
       //  · 不按失败计——否则组状态是 ok（无红点、无原因行），组头却写「…未成功」，
       //    正好是 status 那边注释要防的「把成功的一轮演成翻车」。
@@ -508,9 +520,13 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
   }, [toolCalls]);
   // 结局优先：这组里有多少次失败已被后续成功恢复——只用于安静地标个「已恢复」，不顶红。
-  // skipped（从未执行）的行虽会被投影层降级成 recovered，但不是「失败后恢复」，不计入。
+  // skipped（从未执行的 Bash）和 neverRun（审批拒绝、关卡拦截或批次跳过）都会被投影层
+  // 降级成 recovered，但都不是「失败后恢复」，不计入。已交给后台的调用另计。
   const recoveredCount = useMemo(
-    () => nodes.filter((n) => n.toolCall?.recovered && !terminalById.get(n.toolCall.id)?.skipped && !terminalById.get(n.toolCall.id)?.handedOff).length,
+    () => nodes.filter((n) => {
+      const terminal = n.toolCall ? terminalById.get(n.toolCall.id) : undefined;
+      return n.toolCall?.recovered && !terminal?.skipped && !terminal?.handedOff && !terminal?.neverRun;
+    }).length,
     [nodes, terminalById],
   );
   const totalDuration = useMemo(() => {
@@ -600,6 +616,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
             : 'px-1 py-0.5 text-zinc-400 hover:bg-surface-subtle hover:text-zinc-300'
         }`}
         aria-expanded={ariaExpanded}
+        data-recovered-count={recoveredCount}
       >
         {ariaExpanded ? (
           <ChevronDown className="w-3 h-3 flex-shrink-0 self-center text-zinc-500" />
@@ -675,7 +692,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
                 {t.decisionCard.permission.deniedNextStep}
               </p>
             )}
-            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface-primary px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
+            <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
               {details}
             </pre>
           </details>

@@ -36,6 +36,8 @@ import { CronEventDecisionsPanel } from './CronEventDecisionsPanel';
 import { CronJobApprovalHint } from './CronJobApprovalHint';
 import { getJobDisplayName, getBuiltinJobDisplay, isBuiltinMaintenanceJob, getVisibleJobTags, getRoleWakeJobDescription } from './builtinJobDisplay';
 import { isWebhookCronJob } from '@shared/cronWebhookJob';
+import { getCronLoginWallPause } from '@shared/utils/cronLoginWallPause';
+import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronWriteScopePanel } from './CronWriteScopePanel';
 import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
@@ -66,10 +68,12 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
     openCopyEditor,
     updateJob,
     deleteJob,
+    resumeJob,
     triggerJob,
   } = useCronStore();
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
   const [isTriggering, setIsTriggering] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const approvalEntry = useRef<HTMLDivElement>(null);
   const awaitingByJobId = useMemo(
@@ -106,6 +110,14 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
     [executions, selectedId, revealLatestRun]
   );
 
+  // The templates and job settings can put the requested run below the fold.
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (notificationSessionId && notifiedExecution?.id && selectedExecutionId === null) {
+      historyHeading.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [notificationSessionId, notifiedExecution?.id, selectedExecutionId]);
+
   if (!job) {
     return (
       <div className="flex h-full items-center justify-center bg-zinc-900/40">
@@ -118,7 +130,8 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   }
 
   const latest = latestExecutions[job.id];
-  const mailAccessLost = job.enabled && job.mailSourceIssue === 'not-authorized';
+  const loginWallPause = getCronLoginWallPause(job);
+  const mailAccessLost = job.enabled && !loginWallPause && job.mailSourceIssue === 'not-authorized';
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
   const awaitingApproval = awaitingRun != null;
@@ -152,10 +165,24 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
     await deleteJob(job.id);
   };
 
+  const handleResume = async () => {
+    setToggleError(null);
+    setIsResuming(true);
+    try {
+      await resumeJob(job.id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      setToggleError(message || cc.simpleCreateFailed);
+    } finally {
+      setIsResuming(false);
+    }
+  };
+
   const handleTrigger = async () => {
     setIsTriggering(true);
     try {
-      await triggerJob(job.id);
+      const run = await triggerJob(job.id);
+      if (job.runsOn === 'cloud' && run?.status === 'failed') setSelectedExecutionId(run.id);
     } finally {
       setIsTriggering(false);
     }
@@ -258,12 +285,12 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <SummaryItem label={cc.cardSchedule} value={scheduleSummary} />
             <SummaryItem
               label={cc.cardNextRun}
-              value={job.enabled && job.nextRunAt != null
+              value={job.enabled && !loginWallPause && job.nextRunAt != null
                 ? formatCronJobDateTime(job.nextRunAt, cronTimeZone, language)
                 : '—'}
               testId="cron-detail-next-run"
             />
-            {job.enabled && job.nextRunAt != null && cronJobUsesDifferentTimeZone(cronTimeZone) && (
+            {job.enabled && !loginWallPause && job.nextRunAt != null && cronJobUsesDifferentTimeZone(cronTimeZone) && (
               <div className="basis-full text-xs text-zinc-500" data-testid="cron-detail-local-next-run">
                 {cc.localNextRun.replace('{time}', formatCronJobLocalDateTime(job.nextRunAt, language))}
               </div>
@@ -272,7 +299,10 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
           <div className="mt-2 flex flex-wrap items-center gap-x-8 gap-y-1.5 border-t border-zinc-800/70 pt-2">
             <SummaryItem
               label={cc.cardEnabledState}
-              value={mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+              value={loginWallPause
+                ? cc.loginWallPausedBadge.replace('{site}', loginWallPause.siteOrigin)
+                : mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+              testId="cron-detail-enabled-state"
             />
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
@@ -289,6 +319,38 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             </div>
           )}
           {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
+          {loginWallPause && (
+            <div
+              className="mt-2 space-y-2 rounded-lg border border-badge-warning/30 bg-amber-500/10 px-3 py-2.5"
+              data-testid="cron-detail-login-wall-pause"
+            >
+              <div className="text-xs font-medium text-badge-warning">
+                {cc.loginWallPausedBadge.replace('{site}', loginWallPause.siteOrigin)}
+              </div>
+              <p className="text-xs text-zinc-300">
+                {cc.loginWallPausedHint.replace('{site}', loginWallPause.siteOrigin)}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button /* ds-allow:button: 详情页暂停条内联操作按钮（py-1 text-xs），primitive 最小 sm 仍过大 */
+                  type="button"
+                  onClick={() => openCronLoginWallSite(loginWallPause.siteOrigin, job.id)}
+                  className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-badge-warning/40 bg-amber-500/15 px-2.5 py-1 text-xs text-badge-warning transition-colors hover:bg-amber-500/25"
+                  data-testid="cron-detail-login-wall-open"
+                >
+                  {cc.loginWallOpenSite}
+                </button>
+                <button /* ds-allow:button: 同上，详情页暂停条内联操作按钮 */
+                  type="button"
+                  onClick={() => { void handleResume(); }}
+                  disabled={isResuming}
+                  className="shrink-0 whitespace-nowrap inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
+                  data-testid="cron-detail-login-wall-resume"
+                >
+                  {isResuming ? cc.loginWallResuming : cc.loginWallResume}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
@@ -353,7 +415,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
       <div className="min-h-[200px] p-5">
         <div className="mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-badge-info" />
-          <h4 className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
+          <h4 ref={historyHeading} className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
         </div>
         {executions.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 px-6 py-8 text-center text-sm text-zinc-500">

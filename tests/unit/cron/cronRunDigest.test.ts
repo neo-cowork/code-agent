@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
@@ -212,10 +213,28 @@ describe('readCronDigestReason with a digest persisted by an earlier build', () 
 
 const plainLanguageSummaryInstruction = '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
 const incompleteOutcomeInstruction = '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。';
+const availableSourcesInstruction = '每日前瞻、每日回顾、每周回顾等多来源汇总默认「有什么用什么」，用户明确要求必读的来源除外。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。';
 /** The fixed templates below use a Chinese task, so the summary language rule is the Chinese one. */
 const summaryLanguageInstruction = '摘要和没有完成的原因都用中文写。';
 
 describe('buildCronAgentPrompt delivery digest instruction', () => {
+  it.each(['晨间分诊，有什么用什么', 'Morning triage, use whatever is available'])(
+    'distinguishes optional sources from failed reads immediately after the incomplete rule for %s',
+    (task) => {
+      expect(buildCronAgentPrompt(task, null, false)).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+    },
+  );
+
+  describe.each(['zh', 'en'] as const)('multi-source templates (%s)', (locale) => {
+    it.each(['daily-lookahead', 'daily-review', 'weekly-review'])('applies the available-source rule to %s', (id) => {
+      const template = CRON_TEMPLATES.find((entry) => entry.id === id)!;
+      const { agentPrompt } = template.generate({}, locale);
+      const prompt = buildCronAgentPrompt(agentPrompt, null, false);
+      expect(prompt).toContain(agentPrompt);
+      expect(prompt).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+    });
+  });
+
   it('includes the digest instruction in both modes and keeps snapshot guidance enabled', () => {
     const enabled = buildCronAgentPrompt('检查', null, true, new Date('2026-09-30T00:00:00.000Z'));
     const disabled = buildCronAgentPrompt('检查', null, false, new Date('2026-09-30T00:00:00.000Z'));
@@ -289,6 +308,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
@@ -372,6 +392,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';

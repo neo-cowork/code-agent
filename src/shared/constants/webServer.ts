@@ -1,3 +1,5 @@
+declare const NEO_WINDOWS_REALRUN_ATTACH_BUILD: boolean;
+
 /** web SSE 防滥用（WP3-4）：per-token 并发连接上限（长连接不受滑动窗口 rateLimit 约束，须单独设并发闸） */
 export const WEB_SSE = {
   /** /api/run 每 token 最大并发 SSE 流（对齐 spawnGuard maxAgents=8 的并行会话上限） */
@@ -17,6 +19,7 @@ export const WEB_SERVER_DEFAULTS = {
 export const WEB_SERVER_SERVICE = {
   MODE_ENV: 'CODE_AGENT_SERVICE_MODE',
   AUTH_TOKEN_ENV: 'CODE_AGENT_WEB_AUTH_TOKEN',
+  DATA_DIR_HEADER: 'X-Code-Agent-Data-Dir',
 } as const;
 
 /**
@@ -48,14 +51,8 @@ export const WEB_DAEMON = {
   POLL_INTERVAL_MS: 250,
   /** `neo daemon stop` 发出 SIGTERM 后等 daemon 退出的上限（ms），须 ≥ DRAIN_GRACE_MS。 */
   STOP_WAIT_MS: 65_000,
-  /**
-   * win32 进程身份源/单实例锁的启用开关（N-RESIDENT-HOST-SHELL-WIN-ATTACH）。
-   * 逻辑（PowerShell CIM 身份探针 + 解析 + 判别）已落地并被测试钉住，但开关
-   * 保持 false：身份探针的输出形状是文档口径的夹具，还没在真 Windows 机上验过
-   * （WIN-ATTACH-REALDEVICE 单独翻 true 并做三项真机检查）。放常量而不是
-   * 函数内字面量，测试才能 vi.mock 整个常量模块来翻转。
-   */
-  WINDOWS_LOCK_ENABLED: false,
+  // Only the unsigned Windows attach harness defines this at web bundle build time.
+  WINDOWS_LOCK_ENABLED: typeof NEO_WINDOWS_REALRUN_ATTACH_BUILD !== 'undefined' && NEO_WINDOWS_REALRUN_ATTACH_BUILD,
 } as const;
 
 /**

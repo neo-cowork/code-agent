@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import zlib from 'node:zlib';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assembleTsxChildArgv } from '../../scripts/acceptance/tsxChildArgv';
+import { writeCompleteFixtureEvidenceBundle } from './windowsGuiRealrunFixtureBuilders';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const tsxPreflight = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'preflight.cjs');
@@ -17,7 +17,7 @@ const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs
 
 const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
 const BUILD_ONLY = "inputs.scenario == 'build-only'";
-const GUI_ONLY = "inputs.scenario == 'ctrl-p-ctrl-f-session-search'";
+const GUI_ONLY = "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')";
 const SPEC_REL = 'scripts/acceptance/windows-realrun/scenario-spec.json';
 const OVERLAY_SCRIPT_REL = 'scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs';
 const SEED_SCRIPT_REL = 'scripts/acceptance/windows-realrun/seed-meeting-notes-session.ts';
@@ -95,202 +95,12 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-function createFullScreenFixturePng(width = 1280, height = 800, tint = 24): Buffer {
-  const signature = Buffer.from('89504e470d0a1a0a', 'hex');
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB truecolor
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const rowStride = 1 + width * 3;
-  const rawScanlines = Buffer.alloc(rowStride * height, tint);
-  for (let y = 0; y < height; y += 1) {
-    rawScanlines[y * rowStride] = 0; // filter type None
-  }
-  const compressed = zlib.deflateSync(rawScanlines, { level: 1 });
-  return Buffer.concat([
-    signature,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', compressed),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
 function createFakeNsisInstaller(dir: string): { installerPath: string; installerSha256: string } {
   const installerPath = path.join(dir, 'Agent Neo_0.34.2_x64-setup.exe');
   const content = Buffer.from('MZ-windows-realrun-fixture-nsis-installer');
   fs.writeFileSync(installerPath, content);
   const installerSha256 = crypto.createHash('sha256').update(content).digest('hex');
   return { installerPath, installerSha256 };
-}
-
-function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
-  testedSha: string;
-  installerSha256: string;
-  scenario: string;
-} {
-  const testedSha = '921c30b190abcdef1234567890abcdef12345678';
-  const installerSha256 = 'a'.repeat(64);
-  const scenario = 'ctrl-p-ctrl-f-session-search';
-  const runtimeVer = '131.0.2903.86';
-  const driverVer = '131.0.2903.51';
-
-  fs.mkdirSync(path.join(bundleDir, 'screenshots'), { recursive: true });
-  fs.mkdirSync(path.join(bundleDir, 'diagnostics', 'app-logs', 'host'), { recursive: true });
-
-  const shotSpecs = [
-    {
-      id: 'ctrl-p-expanded-sidebar',
-      assertedScreen: 'session-search-modal-with-expanded-sidebar',
-      rel: 'screenshots/01-ctrl-p-expanded-sidebar.png',
-      tint: 20,
-      dom: {
-        sidebarCollapsed: false,
-        sessionSearchDialogOpen: true,
-        inputFocused: true,
-        activeElementAriaLabel: '搜索会话标题与消息内容',
-        seededConversationListed: true,
-      },
-    },
-    {
-      id: 'ctrl-p-collapsed-sidebar',
-      assertedScreen: 'session-search-modal-with-collapsed-sidebar',
-      rel: 'screenshots/02-ctrl-p-collapsed-sidebar.png',
-      tint: 28,
-      dom: {
-        sidebarCollapsed: true,
-        sessionSearchDialogOpen: true,
-        inputFocused: true,
-        activeElementAriaLabel: '搜索会话标题与消息内容',
-        seededConversationListed: true,
-      },
-    },
-    {
-      id: 'ctrl-f-in-session-find',
-      assertedScreen: 'in-session-find-bar-on-meeting-notes',
-      rel: 'screenshots/03-ctrl-f-in-session-find.png',
-      tint: 36,
-      dom: {
-        activeSessionId: 'win-realrun-meeting-notes-01',
-        conversationContainsKnownMessage: true,
-        findBarOpen: true,
-        inputFocused: true,
-        searchQuery: 'MNOTE-4821',
-        matchCount: 1,
-        matchSummaryText: '1/1',
-      },
-    },
-  ];
-
-  const steps = shotSpecs.map((shot) => {
-    const pngBuf = createFullScreenFixturePng(1280, 800, shot.tint);
-    const fullPngPath = path.join(bundleDir, shot.rel);
-    fs.writeFileSync(fullPngPath, pngBuf);
-    const sha256 = crypto.createHash('sha256').update(pngBuf).digest('hex');
-    return {
-      id: shot.id,
-      assertedScreen: shot.assertedScreen,
-      passed: true,
-      screenshot: shot.rel,
-      screenshotSha256: sha256,
-      screenshotDimensions: { width: 1280, height: 800 },
-      dom: shot.dom,
-      foreground: { appProcessId: 4242, appWindowHandle: 1234, foregroundWindowHandle: 1234 },
-      nativeWindow: {
-        label: shot.id,
-        capturedAt: '2026-12-04T10:00:00.000Z',
-        printDialogDetected: false,
-        checkedWindowCount: 1,
-        observedWindows: [
-          {
-            name: 'Agent Neo',
-            className: 'Tauri Window',
-            processId: 4242,
-            handle: 1234,
-            controlType: 'ControlType.Window',
-            isPrint: false,
-          },
-        ],
-      },
-      observedAt: '2026-12-04T10:00:00.000Z',
-    };
-  });
-
-  fs.writeFileSync(
-    path.join(bundleDir, 'diagnostics', 'scenario.log'),
-    [
-      `[2026-12-04T09:59:50.000Z] scenario=${scenario} testedSha=${testedSha} installerSha256=${installerSha256}`,
-      `[2026-12-04T09:59:51.000Z] webview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
-      `[2026-12-04T09:59:59.000Z] liveWebview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
-      '[2026-12-04T10:00:01.000Z] All three Ctrl+P / Ctrl+F Windows GUI assertions passed.',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(bundleDir, 'diagnostics', 'tasklist.txt'),
-    '"Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"\n"Agent Neo.exe","4242","Console","1","92,100 K","Running","runner","0:00:03","Agent Neo"\n',
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(bundleDir, 'diagnostics', 'native-windows.json'),
-    JSON.stringify({
-      capturedAt: '2026-12-04T10:00:01.000Z',
-      printDialogDetected: false,
-      snapshots: steps.map((step) => step.nativeWindow),
-    }, null, 2),
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(bundleDir, 'diagnostics', 'app-logs', 'host', 'webserver.log'),
-    '[webServer] listening on http://127.0.0.1:8180\n',
-    'utf8',
-  );
-
-  fs.writeFileSync(
-    path.join(bundleDir, 'result.json'),
-    `${JSON.stringify({
-      schemaVersion: 1,
-      key: `${testedSha}:${installerSha256}:${scenario}`,
-      testedSha,
-      installerSha256,
-      scenario,
-      status: 'passed',
-      failureStage: null,
-      errorCode: null,
-      errorMessage: null,
-      versions: {
-        webview2Runtime: runtimeVer,
-        liveWebview2Runtime: runtimeVer,
-        edgeDriver: driverVer,
-        appVersion: '0.34.2',
-        osVersion: 'Microsoft Windows NT 10.0.20348.0',
-      },
-      seededConversation: {
-        sessionId: 'win-realrun-meeting-notes-01',
-        title: 'Weekly product sync meeting notes',
-        knownPhrase: 'MNOTE-4821',
-      },
-      steps,
-      artifacts: {
-        screenshots: steps.map((step) => step.screenshot),
-        scenarioLog: 'diagnostics/scenario.log',
-        tasklist: 'diagnostics/tasklist.txt',
-        tasklistExitCode: 0,
-        nativeWindows: 'diagnostics/native-windows.json',
-        appLogsDir: 'diagnostics/app-logs',
-        appLogFiles: ['diagnostics/app-logs/host/webserver.log'],
-      },
-      completedAt: '2026-12-04T10:00:02.000Z',
-    }, null, 2)}\n`,
-    'utf8',
-  );
-
-  return { testedSha, installerSha256, scenario };
 }
 
 describe('windows-realrun workflow static and wiring contracts', () => {
@@ -304,7 +114,12 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(scenarioInput?.default).toBe('build-only');
     expect(scenarioInput?.required).toBe(false);
     expect(scenarioInput?.type).toBe('choice');
-    expect(scenarioInput?.options).toEqual(['build-only', 'ctrl-p-ctrl-f-session-search']);
+    expect(scenarioInput?.options).toEqual([
+      'build-only',
+      'ctrl-p-ctrl-f-session-search',
+      'resident-host-quit-cim-baseline',
+      'resident-host-attach-lifecycle',
+    ]);
 
     const job = workflow.jobs?.['build-windows-test'];
     expect(job).toBeDefined();
@@ -369,6 +184,75 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(overlay.plugins.updater.pubkey).not.toBe('DISABLED_LOCAL_BUILD_USE_TAURI_RELEASE_BUNDLE');
   });
 
+  it('passes the WebView2 port only through the unsigned overlay and keeps both launchers in sync', () => {
+    const config = readRepoText('src-tauri/tauri.conf.json');
+    const platform = spawnSync(process.execPath, ['scripts/tauri-platform-config.mjs', 'win32-x64'],
+      { cwd: repoRoot, encoding: 'utf8' });
+    expect(platform.status).toBe(0);
+    for (const production of [config, platform.stdout]) {
+      expect(production).not.toMatch(/additionalBrowserArgs|remote-debugging-port/);
+    }
+
+    const base = path.join(makeTempDir('win-realrun-platform-'), 'base.json');
+    fs.writeFileSync(base, platform.stdout);
+    const run = spawnSync(process.execPath, [OVERLAY_SCRIPT_REL, '--base', base],
+      { cwd: repoRoot, encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    const windows = JSON.parse(run.stdout).app?.windows;
+    const expected = JSON.parse(config).app.windows;
+    const mainIndex = expected.findIndex((win: { label: string }) => win.label === 'main');
+    expect(mainIndex).toBeGreaterThanOrEqual(0);
+    const args = windows?.[mainIndex]?.additionalBrowserArgs;
+    const port = args?.match(/--remote-debugging-port=(\d+)/)?.[1];
+    expect.soft(port).toBe('9339');
+    expected[mainIndex].additionalBrowserArgs =
+      '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9339';
+    expect.soft(windows).toEqual(expected);
+
+    for (const script of [PS_SCRIPT_REL, 'scripts/acceptance/windows-realrun/invoke-windows-resident-host-helpers.ps1']) {
+      const ps = readRepoText(script);
+      expect.soft(ps.match(/^\s*\$debugPort = (\d+)\s*$/m)?.[1] ?? null, script).toBe(port);
+      expect(ps).toMatch(/\$psi\.EnvironmentVariables\['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'\] = "--remote-debugging-port=\$debugPort"/i);
+      expect(ps).toContain("$_.type -eq 'page' -and $_.url -like 'http://localhost:8180*'");
+      expect(ps).toContain('$windowDeadline = [DateTime]::UtcNow.AddSeconds(75)');
+    }
+  });
+
+  it('reports the last decimal window handle including zero and both WebView2 argument sources on timeout', () => {
+    const ps = readRepoText(PS_SCRIPT_REL);
+    const helper = readRepoText('scripts/acceptance/windows-realrun/webview2-timeout-diagnostics.ps1');
+    expect(ps.trimEnd().split('\n').length).toBeLessThanOrEqual(1000);
+    expect(ps).toContain('$lastWindowHandle = 0');
+    expect(ps).toMatch(/\$lastWindowHandle = \$appProcess\.MainWindowHandle\.ToInt64\(\)\s+if \(\$lastWindowHandle -ne 0\) \{\s+try \{\s+\$targets = Invoke-RestMethod/);
+    const start = ps.indexOf("$errorCode = 'WEBVIEW2_TARGET_TIMEOUT'");
+    const timeout = ps.slice(start, ps.indexOf('  Focus-AppWindow', start));
+    expect(timeout).toContain(". (Join-Path $scriptRoot 'webview2-timeout-diagnostics.ps1')");
+    expect(timeout).toContain('$details = Get-WebView2TimeoutDiagnostics $lastWindowHandle $psi $appProcess $debugPort');
+    expect(timeout).toMatch(/throw "Timed out waiting for foreground .*\$details"/);
+    expect(helper).toContain('$handle = ([long]$LastHandle).ToString()');
+    expect(helper).toContain("$launchArgs = $StartInfo.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']");
+    expect(helper).toContain("Name = 'msedgewebview2.exe' AND ParentProcessId = $($App.Id)");
+    expect(helper).toContain('Get-CimInstance Win32_Process -Filter $filter');
+    expect(helper).toContain('$_.CommandLine');
+    expect(helper).toContain("'none found'");
+    expect(helper).toContain('$commandLines = "error: $($_.Exception.Message)"');
+    expect(helper).toContain('return "mainWindowHandle=$handle WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$launchArgs webView2CommandLines=$commandLines');
+    expect(helper).not.toContain('$errorCode');
+  });
+
+  it('records final /json/list URLs or error outside the window handle guard after the readiness loop', () => {
+    const ps = readRepoText(PS_SCRIPT_REL);
+    const helper = readRepoText('scripts/acceptance/windows-realrun/webview2-timeout-diagnostics.ps1');
+    expect(ps).toMatch(/Start-Sleep -Milliseconds 500\s+\}\s+if \(-not \$webviewReady\) \{\s+\$errorCode = 'WEBVIEW2_TARGET_TIMEOUT'\s+try \{\s+\. \(Join-Path [^\n]+\s+\$details = Get-WebView2TimeoutDiagnostics/);
+    expect(helper).not.toMatch(/if\s*\([^)]*handle/i);
+    expect(helper).toMatch(/^ {2}try \{\s+\$targets = Invoke-RestMethod -Uri "http:\/\/127\.0\.0\.1:\$Port\/json\/list"/m);
+    expect(helper).toContain('$urls = ($targets | ForEach-Object { $_.url })');
+    expect(helper).toContain('$finalProbe = "[$urls]"');
+    expect(helper).toContain('$finalProbe = "error: $($_.Exception.Message)"');
+    expect(helper).toContain('finalTargetUrls=$finalProbe');
+    expect(helper.match(/\} catch \{/g)).toHaveLength(4);
+  });
+
   it('static: default build keeps its signed updater build and test publishing separate from GUI evidence', () => {
     const steps = parseWorkflow().jobs?.['build-windows-test']?.steps ?? [];
     const onlyBuild = steps.filter((step) => step.if === BUILD_ONLY);
@@ -419,7 +303,6 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(psText).toContain("browserName      = 'webview2'");
     expect(psText).toContain('debuggerAddress = "127.0.0.1:$debugPort"');
     expect(psText).toContain("$psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir");
-    expect(psText).toContain("$psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = \"--remote-debugging-port=$debugPort\"");
     expect(psText).toContain('$parsed.Build -eq $RuntimeVersion.Build');
     expect(psText).toContain('$fallback.Build -ne $RuntimeVersion.Build');
     expect(psText).toContain('$parsedRuntime.Build -ne $driverInfo.Version.Build');

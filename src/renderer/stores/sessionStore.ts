@@ -11,28 +11,21 @@ import { IPC_CHANNELS, IPC_DOMAINS, type SessionStatusUpdateEvent, type SessionR
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
 import { createLogger } from '../utils/logger';
 import { hydrateToolCallResults } from '../utils/messageHydration';
-import {
-  isSessionActiveForStreamRecovery,
-  isTerminalRecoverySessionStatus,
-  mergeStreamSnapshotIntoMessages,
-} from '../utils/streamRecoveryMessage';
+import { isSessionActiveForStreamRecovery, isTerminalRecoverySessionStatus, mergeStreamSnapshotIntoMessages } from '../utils/streamRecoveryMessage';
 import ipcService from '../services/ipcService';
 import { useSessionUIStore } from './sessionUIStore';
 import { preserveLatestCompressionSignal, useAppStore } from './appStore';
 import { useTaskStore } from './taskStore';
 import { useAppshotsStore } from './appshotsStore';
 import { useDesignCanvasStore } from '../components/design/designCanvasStore';
-import {
-  clearConversationTerminalFrames,
-  forgetConversationFramesInMemory,
-} from './sessionTerminalFrames';
+import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
+import { mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
 import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
-import { hostStampPredatesTerminal } from './terminalRunGuardStore';
+import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
 import { openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
@@ -446,7 +439,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           const hasLiveMessagesDuringHydration = liveMessages !== messagesAtHydrationStart;
           // force 也要比较请求前已上屏但尚未落库的 live 消息。
           const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
-            ? mergeSnapshotWithLiveTail(snapshotMessages, liveMessages)
+            ? mergeSnapshotWithLiveTail(snapshotMessages, withBufferedStreamDeltas(liveMessages))
             : null;
           const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? snapshotMessages, session.messages || []);
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
@@ -454,7 +447,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
           // 已先到，两个 store 会先回 idle，这里仍允许 snapshot 正常收口。
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
-          const preserveLiveRunState = snapshotMerge?.hasLiveTail === true
+          const preserveLiveRunState = snapshotMerge?.hasLiveTail === true && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
             && (useAppStore.getState().isSessionProcessing(sessionId) || get().runningSessionIds.has(sessionId)
               || taskStatus === 'running' || taskStatus === 'queued' || taskStatus === 'cancelling');
           useAppStore.getState().syncActiveAgentForSession(sessionId, {
@@ -487,6 +480,11 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             // 清掉旧页面或早到事件留下的运行态，时间线与侧栏共用这一处裁决。
             useAppStore.getState().setSessionProcessing(sessionId, false);
             useTaskStore.getState().updateSessionState(sessionId, { status: 'idle' });
+            const runtime = get().sessionRuntimes.get(sessionId);
+            if (session.activeRun === false && !(runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0)) && get().runningSessionIds.has(sessionId)) {
+              useTerminalRunGuardStore.getState().markRunEndObserved(sessionId);
+              set({ runningSessionIds: new Set([...get().runningSessionIds].filter((id) => id !== sessionId)) });
+            }
           }
           await refreshContextHealthForSession(sessionId, switchVersion);
         } else {
@@ -1010,7 +1008,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       get().updateSessionTitle(id, trimmed);
 
       try {
-        await window.domainAPI!.invoke(IPC_DOMAINS.SESSION, 'update', { sessionId: id, updates: { title: trimmed } });
+        if (!window.domainAPI) throw new Error('Session domain API unavailable');
+        await window.domainAPI.invoke(IPC_DOMAINS.SESSION, 'update', { sessionId: id, updates: { title: trimmed } });
         logger.info('Session renamed', { sessionId: id, newTitle: trimmed });
       } catch (error) {
         logger.error('Failed to rename session', error);
@@ -1024,7 +1023,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         const next = new Map(state.pendingUserQuestionsBySessionId);
         const existing = next.get(sessionId) ?? [];
         const deduped = existing.filter((item) => item.id !== request.id);
-        next.set(sessionId, [...deduped, request]);
+        // The foreground overflow decision must stay reachable while background helpers wait.
+        next.set(sessionId, request.backgroundTaskOverflow ? [request, ...deduped] : [...deduped, request]);
         return { pendingUserQuestionsBySessionId: next };
       });
     },

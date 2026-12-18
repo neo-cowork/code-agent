@@ -56,7 +56,7 @@ import type { ToolExecutionEngine } from './toolExecutionEngine';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer, RunTerminalInfo } from './runFinalizer';
 import type { LearningPipeline } from './learningPipeline';
-import { markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
+import { interruptedAssistantPersistence, markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
 import { MessageProcessor } from './messageProcessor';
 import { StreamHandler } from './streamHandler';
 import { goalTokensUsedWithSwarm, maybeInjectSwarmGuidance } from './swarmGoalIntegration';
@@ -80,6 +80,7 @@ import {
 import { isStartupAborted, raceStartupStep, startupStepAbandoned } from './startupAssemblyGuard';
 import { watchFirstModelRequest, noteFirstModelRequestPhase } from './firstModelRequestWatch';
 import { resolveStickyStrictSkillInvocation, resolveNaturalLanguageCreateRoleInvocation, dropDelegatedPromptAliasHit } from './conversationRuntimeStickySkill';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { buildStrictToolsetNotice } from '../../tools/skillBoundaryScope';
 import { extractUserRequest } from '../turnScaffold';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
@@ -614,7 +615,7 @@ export class ConversationRuntime {
           const loopState: LoopState = {
             stopReason: response.finishReason ?? (response.truncated ? 'max_tokens' : 'end_turn'),
             tokenUsage: {
-              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0),
+              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0) + (response.usage?.cacheCreationTokens ?? 0),
               output: response.usage?.outputTokens ?? 0,
             },
             maxTokens: getContextWindow(this.ctx.modelConfig.model),
@@ -729,9 +730,10 @@ export class ConversationRuntime {
             toolCalls: response.toolCalls.map((tc) => ({ name: tc.name, arguments: tc.arguments })),
             assistantText: response.content,
             inject: (text, source) => this.contextAssembly.injectSystemMessage(text, source),
-            runTools: () => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse),
+            runTools: (_, keepWatching) => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse, keepWatching),
           });
           if (rails.outcome === 'retry') continue;
+          if (rails.outcome === 'parked') break;
           if (rails.outcome === 'abort') { await emitDoomLoopStopNotice(this.ctx, this.contextAssembly); terminal = { status: 'aborted' }; break; }
           const toolAction = rails.toolAction;
           if (
@@ -885,7 +887,9 @@ export class ConversationRuntime {
     try {
       // 委派后台轮里机器拼装提示词（带 <drafted_task_plan> 信封）的裸词别名命中不是用户意图，
       // 见 dropDelegatedPromptAliasHit；其他辅助轮文本的别名命中维持原行为。
-      const directSkillHit = await raceStartupStep(
+      // 汇报后台结果的轮，整段输入都是宿主拼的（汇报规则 + 任务自述），里面没有用户要调的技能。
+      const reportsBackgroundResult = isBackgroundWakeMessage(this.ctx.messages?.findLast((message) => message.role === 'user') ?? {});
+      const directSkillHit = reportsBackgroundResult ? null : await raceStartupStep(
         this.ctx,
         resolveSkillInvocation(userRequest, this.ctx.workingDirectory, {
           sessionId: this.ctx.sessionId,
@@ -893,7 +897,7 @@ export class ConversationRuntime {
         }),
         'skill_discovery',
       );
-      const resolvedSkill = dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
+      const resolvedSkill = reportsBackgroundResult ? null : dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
         ?? await raceStartupStep(this.ctx, resolveStickyStrictSkillInvocation(this.ctx, userRequest), 'skill_discovery')
         ?? await raceStartupStep(this.ctx, resolveNaturalLanguageCreateRoleInvocation(this.ctx, userRequest), 'skill_discovery');
       if (isStartupAborted(this.ctx)) return null;
@@ -909,6 +913,7 @@ export class ConversationRuntime {
         );
         if (startupStepAbandoned(this.ctx, skillContext)) return null;
         this.ctx.turn.activateSkill({
+          hostReply: skillContext.hostReply,
           skillName: skillInvocation.skill.name,
           source: skillInvocation.skill.source,
           basePath: skillInvocation.skill.basePath,
@@ -959,7 +964,6 @@ export class ConversationRuntime {
 
     this.ctx.turn.setSimpleTaskMode(isSimpleTask);
 
-
     this.ctx.control.resetExternalDataCalls();
     this.ctx.stats.beginRun(this.ctx.goalRecoverySnapshot && { totalInputTokens: this.ctx.goalRecoverySnapshot.inputTokensUsed, totalOutputTokens: this.ctx.goalRecoverySnapshot.outputTokensUsed, totalTokensUsed: this.ctx.goalRecoverySnapshot.tokensUsed });
 
@@ -969,6 +973,7 @@ export class ConversationRuntime {
     // 目标提取只看用户原话：包装体以注入块开头时，首句会变成注入块的第一行，
     // 之后每 3 轮把这句「假目标」重刷给模型（N-CAP-NOTICE-LEAK）。
     this.ctx.goalTracker.initialize(userRequest);
+    this.ctx.nudgeManager?.setUserPromptForRun?.(userRequest);
 
     logger.debug(` Task complexity: ${complexityAnalysis.complexity} (${Math.round(complexityAnalysis.confidence * 100)}%)`);
     if ((complexityAnalysis.targetFiles || []).length > 0) {
@@ -1171,10 +1176,11 @@ export class ConversationRuntime {
     this.ctx.control.markCancelled(reason);
     this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
     markInterruptedAssistantSnapshot(this.ctx, reason);
+    const interruptionPersistence = interruptedAssistantPersistence(reason);
     await this.preserveStreamedPartial(
-      reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
+      interruptionPersistence.suffix,
       {
-        persistMarkerWithoutText: true,
+        persistMarkerWithoutText: interruptionPersistence.persistMarkerWithoutText,
         broadcast: reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn',
         metadata: stopMarkerMetadata(this.ctx, reason),
       },

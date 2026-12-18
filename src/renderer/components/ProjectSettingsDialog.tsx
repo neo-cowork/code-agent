@@ -1,19 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, FolderPlus, Loader2, Settings2, Trash2, X } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ProjectDetail, ProjectSourceGitState, ProjectSourceInput } from '@shared/contract/project';
 import ipcService from '../services/ipcService';
-import { pickWorkingDirectory } from '../services/workingDirectoryPicker';
+import { pickNativeDirectory } from '../services/tauriPluginFacade';
 import {
   deleteProject,
   getProjectDetail,
   getProjectSourceGitStates,
   updateProject,
 } from '../services/projectClient';
+import { notifyProjectSourcesSaved } from '../services/projectSourceEvents';
 import { useI18n } from '../hooks/useI18n';
-import { isWebMode } from '../utils/platform';
-import { formatPathForDisplay } from '../utils/formatPathForDisplay';
+import { Button } from './primitives/Button';
+import { isTauriMode, isWebMode } from '../utils/platform';
+import { foldHomePrefixForDisplay, formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { Z_LAYERS } from '../styles/zLayers';
 import { createLogger } from '../utils/logger';
 import { requestConfirm } from '../services/confirmPrompt';
@@ -55,7 +57,11 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   const [confirmedDirtySourceIds, setConfirmedDirtySourceIds] = useState<string[]>([]);
   const [sourcePath, setSourcePath] = useState('');
 
+  const addPathInput = useRef<HTMLInputElement>(null);
+  const [replacement, setReplacement] = useState<{ id: string; path: string } | null>(null);
+
   useEffect(() => {
+    setReplacement(null);
     // 关闭时与每次打开取数前都清空草稿：组件常驻挂载，取消后的未保存目录不能留到下一次打开，
     // 加载失败时也不能退回显示上一次的草稿。
     setDetail(null);
@@ -96,24 +102,52 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   }, [open, projectId]);
 
   const primary = useMemo(() => sources.find((source) => source.role === 'primary'), [sources]);
-  const usesManualSourcePath = isWebMode()
-    || (typeof window !== 'undefined' && window.__CODE_AGENT_HTTP_BRIDGE__ === true);
+  // Workspace pickers switch the active session even if this draft is cancelled.
+  const usesManualSourcePath = isWebMode() || !isTauriMode();
   if (!open) return null;
 
-  const addFolder = async (manualPath?: string): Promise<void> => {
-    const selected = manualPath?.trim()
-      || await pickWorkingDirectory(copy.addFolder);
-    if (!selected) return;
-    await ipcService.invokeDomain(IPC_DOMAINS.FOLDER_TRUST, 'set', {
-      workingDirectory: selected,
-      state: 'trusted',
-      decidedBy: 'project-settings',
-    });
-    setSources((current) => [
-      ...current,
-      { path: selected, role: 'additional', access: 'read_only', trustState: 'trusted' },
-    ]);
-    setSourcePath('');
+  const chooseFolder = async (target?: ProjectSourceInput): Promise<void> => {
+    try {
+      const selected = usesManualSourcePath
+        ? (target ? replacement?.path : sourcePath)?.trim()
+        : await pickNativeDirectory({ title: target ? copy.reselect : copy.addFolder });
+      if (!selected) {
+        if (!target && usesManualSourcePath) addPathInput.current?.focus();
+        return;
+      }
+      // The editable home shorthand belongs to this row, not the server process.
+      let path = selected;
+      if (usesManualSourcePath && target) {
+        const displayed = foldHomePrefixForDisplay(target.path);
+        if (displayed !== target.path && /^~[\\/]/.test(selected)) {
+          path = target.path.slice(0, target.path.length - displayed.length + 1) + selected.slice(1);
+        }
+      }
+      await ipcService.invokeDomain(IPC_DOMAINS.FOLDER_TRUST, 'set', {
+        workingDirectory: path,
+        state: 'trusted',
+        decidedBy: 'project-settings',
+      });
+      setError(null);
+      if (target) {
+        // A replacement needs a fresh identity even when the path is unchanged.
+        setSources((current) => current.map((source) => source.id === target.id
+          ? { path, role: source.role, access: source.access, trustState: 'trusted' }
+          : source));
+        setReplacement(null);
+      } else {
+        setSources((current) => {
+          const hasPrimary = current.some((source) => source.role === 'primary');
+          return [...current, {
+            path, role: hasPrimary ? 'additional' : 'primary',
+            access: hasPrimary ? 'read_only' : 'read_write', trustState: 'trusted',
+          }];
+        });
+        setSourcePath('');
+      }
+    } catch {
+      setError(target ? copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST : copy.saveErrors.fallback);
+    }
   };
 
   const save = async (): Promise<void> => {
@@ -131,6 +165,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       });
       setDetail(updated);
       setSources(toDraft(updated));
+      notifyProjectSourcesSaved(updated);
       onSaved?.(updated);
       onClose();
     } catch (reason) {
@@ -159,6 +194,8 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       setConfirmedDirtySourceIds((current) => [...new Set([...current, sourceId])]);
     }
     setSources((current) => current.filter((entry) => entry !== source));
+    setError(null);
+    if (replacement?.id === sourceId) setReplacement(null);
   };
 
   const setPrimary = (index: number): void => {
@@ -243,6 +280,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
               {usesManualSourcePath ? (
                 <div className="flex min-w-0 items-center gap-1">
                   <input
+                    ref={addPathInput}
                     aria-label={copy.sourcePathAria}
                     placeholder={copy.sourcePathPlaceholder}
                     value={sourcePath}
@@ -251,15 +289,14 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
                   />
                   <button
                     type="button"
-                    disabled={!sourcePath.trim()}
-                    onClick={() => { void addFolder(sourcePath); }}
+                    onClick={() => { void chooseFolder(); }}
                     className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <FolderPlus className="h-3.5 w-3.5" /> {copy.addFolder}
                   </button>
                 </div>
               ) : (
-                <button type="button" onClick={() => { void addFolder(); }} className="inline-flex justify-self-start items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-zinc-300 hover:bg-zinc-800">
+                <button type="button" onClick={() => { void chooseFolder(); }} className="inline-flex justify-self-start items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-zinc-300 hover:bg-zinc-800">
                   <FolderPlus className="h-3.5 w-3.5" /> {copy.addFolder}
                 </button>
               )}
@@ -276,10 +313,33 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
                       {source.trustState === 'trusted' ? copy.trusted : copy.blocked}
                     </span>
                   </div>
-                  {source.role !== 'primary' && (
-                    <button type="button" onClick={() => remove(index)} className="shrink-0 text-zinc-500 hover:text-badge-danger">{copy.remove}</button>
+                  {source.trustState !== 'trusted' && (
+                    <Button size="sm" variant="secondary" onClick={() => {
+                      if (usesManualSourcePath && source.id) {
+                        setReplacement({ id: source.id, path: foldHomePrefixForDisplay(source.path) });
+                      } else {
+                        void chooseFolder(source);
+                      }
+                    }}>{copy.reselect}</Button>
+                  )}
+                  {(source.role !== 'primary' || source.trustState !== 'trusted') && (
+                    <Button size="sm" variant="ghost" onClick={() => remove(index)} className="shrink-0 hover:text-badge-danger">{copy.remove}</Button>
                   )}
                 </div>
+                {replacement && replacement.id === source.id && (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <input
+                      aria-label={copy.reselect}
+                      value={replacement.path}
+                      onChange={(event) => setReplacement({ ...replacement, path: event.target.value })}
+                      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100"
+                    />
+                    <Button size="sm" disabled={!replacement.path.trim()} onClick={() => chooseFolder(source)}>
+                      {copy.reselectConfirm}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setReplacement(null)}>{copy.cancel}</Button>
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <select
                     aria-label={copy.sourceAccessAria.replace('{path}', formatPathForDisplay(source.path))}

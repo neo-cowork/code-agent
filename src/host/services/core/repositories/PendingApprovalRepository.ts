@@ -136,6 +136,17 @@ export class PendingApprovalRepository {
     })();
   }
 
+  /**
+   * Remove a still-pending attended tool-approval mirror when its waiter is
+   * withdrawn before execution. Unlike resolve(), this records neither an
+   * approval nor a denial; parked approval rows must use resolve() instead.
+   */
+  deleteLiveToolApprovalMirror(id: string): number {
+    return this.db
+      .prepare(`DELETE FROM pending_approvals WHERE id = ? AND kind = 'tool_approval' AND status = 'pending'`)
+      .run(id).changes;
+  }
+
   /** Compare the payload too, so a send can only claim the exact version it read. */
   transitionOutboundDraft(
     expected: PendingApprovalRecord,

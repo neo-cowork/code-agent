@@ -144,8 +144,8 @@ export function getSettingsProviderBaseUrl(provider: string): string | undefined
  * 智谱视觉兜底调用（image_analyze / brand_extract / visual_edit / ppt_generate 的
  * VLM 审查）的 baseURL：用户在设置里填了智谱 base URL 就跟随（与 #4002 coding
  * 分支同序），留空才回落到 registry 里的默认 coding 端点。
- * 不能换成 resolveProviderBaseUrl：视觉兜底用的模型 id 不在 PROVIDER_REGISTRY
- * 里，会解析到普通 paas 端点而不是 coding 端点，改变留空时的默认行为。
+ * 不要换成 resolveProviderBaseUrl：留空时这里必须落到 coding 端点，不能跟着供应商的
+ * 出厂 paas 地址走。
  */
 export function resolveZhipuVisionFallbackBaseUrl(): string {
   const settingsBaseUrl = trimTrailingSlash(getSettingsProviderBaseUrl('zhipu') || '');

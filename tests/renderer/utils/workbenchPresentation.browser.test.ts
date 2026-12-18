@@ -132,7 +132,12 @@ describe('browser workbench presentation', () => {
     expect(getBrowserWorkbenchOperationalHint({
       mode: 'managed',
       browserSession,
-    })).toBe('browser_action 会使用托管浏览器。');
+    })).toBe('浏览器操作将使用应用内托管浏览器。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'managed',
+      browserSession,
+      language: 'en',
+    })).toBe('Browser actions run in the managed browser.');
   });
 
   it('falls back to a workspace scope summary for managed browser rows', () => {
@@ -217,6 +222,16 @@ describe('browser workbench presentation', () => {
       mode: 'desktop',
       browserSession,
     })).toBe('Computer Surface 会作用于当前前台 app/window；没有后台隔离。');
+    const withoutNote = {
+      ...browserSession,
+      computerSurface: { ...browserSession.computerSurface, safetyNote: '' },
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'zh',
+    })).toBe('电脑操作会直接控制当前前台窗口，没有后台隔离。高风险操作仍需你确认。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'en',
+    })).toBe('Computer use controls the active window without background isolation. High-risk actions still require your confirmation.');
   });
 
   it('describes background Accessibility surface without implying foreground focus', () => {
@@ -261,6 +276,16 @@ describe('browser workbench presentation', () => {
       mode: 'desktop',
       browserSession,
     })).toBe('Computer Surface 会通过 macOS Accessibility 操作指定 app/window；坐标类动作仍需前台窗口兜底。');
+    const withoutNote = {
+      ...browserSession,
+      computerSurface: { ...browserSession.computerSurface, safetyNote: '' },
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'zh',
+    })).toBe('电脑操作会通过 macOS 辅助功能控制指定的应用或窗口。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'en',
+    })).toBe('Computer use controls the selected app or window through macOS Accessibility.');
   });
 
   it('describes background CGEvent surface separately from background AX', () => {
@@ -301,6 +326,21 @@ describe('browser workbench presentation', () => {
       expect.objectContaining({ label: 'Surface', value: 'Background CGEvent surface', tone: 'ready' }),
       expect.objectContaining({ label: 'App', value: 'Preview' }),
     ]));
+  });
+
+  it('names computer use in the UI language when unavailable', () => {
+    const browserSession = {
+      managedSession: { running: false, tabCount: 0, activeTab: null },
+      computerSurface: null,
+      preview: null,
+      blocked: false,
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession, language: 'zh',
+    })).toBe('电脑操作当前不可用。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession, language: 'en',
+    })).toBe('Computer use is currently unavailable.');
   });
 
   it('uses blocked detail as the operational hint', () => {

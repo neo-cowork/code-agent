@@ -30,6 +30,7 @@ import {
 import { workspaceScopeLabels } from '../../shared/i18n/workspaceScopeLabels';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { toEnglishConfigScope } from './workspaceConfigScopeEn';
+import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 interface BuildConfigScopeOptions {
   userConfigDir?: string;
@@ -60,6 +61,7 @@ interface SafetyPatternRule {
   severity: ConfigSafetySeverity;
   label: string;
   regexes: RegExp[];
+  lineTest?: (line: string) => boolean;
   detail: (count: number) => string;
   recommendation: string;
 }
@@ -72,7 +74,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'user',
     shareability: 'private',
     teamShareable: false,
-    guidance: '存到「个人」，不要放进团队共享的文件或模板。',
+    guidance: '存到「用户级」，不要放进团队共享的文件或模板。',
   },
   {
     id: 'project-profile-rules',
@@ -81,7 +83,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'project',
     shareability: 'team-shareable',
     teamShareable: true,
-    guidance: '存到「项目」，共享前删掉自己的文件路径、账号和密钥。',
+    guidance: '存到「项目级」，共享前删掉自己的文件路径、账号和密钥。',
   },
   {
     id: 'mcp-shared-template',
@@ -90,7 +92,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'project',
     shareability: 'team-shareable',
     teamShareable: true,
-    guidance: '模板存到「项目」，密钥、私人地址和端口留在「本机」或「个人」。',
+    guidance: '模板存到「项目级」，密钥、私人地址和端口留在「本机私有」或「用户级」。',
   },
   {
     id: 'mcp-private-overrides',
@@ -99,7 +101,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'local',
     shareability: 'local-only',
     teamShareable: false,
-    guidance: '存到「本机」，多个项目共用的存到「个人」，都不要随文件夹发给别人。',
+    guidance: '存到「本机私有」，多个项目共用的存到「用户级」，都不要随文件夹发给别人。',
   },
   {
     id: 'hooks-automation',
@@ -108,7 +110,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'project',
     shareability: 'team-shareable',
     teamShareable: true,
-    guidance: '团队共用的规则存到「项目」，自己的规则存到「个人」，这台电脑的路径留在「本机」。',
+    guidance: '团队共用的规则存到「项目级」，自己的规则存到「用户级」，这台电脑的路径留在「本机私有」。',
   },
   {
     id: 'skills-agents',
@@ -117,7 +119,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'project',
     shareability: 'team-shareable',
     teamShareable: true,
-    guidance: '共用模板存到「项目」，自己的做法和账号留在「个人」，这台电脑的路径留在「本机」。',
+    guidance: '共用模板存到「项目级」，自己的做法和账号留在「用户级」，这台电脑的路径留在「本机私有」。',
   },
   {
     id: 'ui-preferences',
@@ -126,7 +128,7 @@ const CONFIG_WRITE_RECOMMENDATIONS: ConfigWriteRecommendation[] = [
     recommendedLayer: 'runtime',
     shareability: 'runtime-private',
     teamShareable: false,
-    guidance: 'Neo 会自动存到「运行时」，无需复制到项目文件夹。',
+    guidance: 'Neo 会自动存到「运行态」，无需复制到项目文件夹。',
   },
 ];
 
@@ -139,7 +141,7 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
       /(^|[\s"'=:[{(,])(?:~\/|\/(?:Users|home|var|tmp|opt|etc|Volumes|Applications)\b|[A-Za-z]:\\)/,
     ],
     detail: (count) => `发现 ${count} 处路径指向这台电脑上的文件或文件夹。`,
-    recommendation: '共享前改成从项目文件夹开始的路径，或把完整路径移到「本机」或「个人」。',
+    recommendation: '共享前改成从项目文件夹开始的路径，或把完整路径移到「本机私有」或「用户级」。',
   },
   {
     kind: 'secret',
@@ -152,7 +154,7 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
       /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
     ],
     detail: (count) => `发现 ${count} 处内容可能含有密码或密钥。`,
-    recommendation: '共享前删掉密码或密钥，只在「本机」保存。',
+    recommendation: '共享前删掉密码或密钥，只在「本机私有」保存。',
   },
   {
     kind: 'private_endpoint',
@@ -162,14 +164,13 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
       /https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2}|[^/\s"']+\.local)(?::\d+)?/i,
     ],
     detail: (count) => `发现 ${count} 处地址仅这台电脑或内网可用。`,
-    recommendation: '共享模板中留空，实际地址填在「本机」。',
+    recommendation: '共享模板中留空，实际地址填在「本机私有」。',
   },
   {
     kind: 'dangerous_shell',
     severity: 'critical',
     label: '可能造成损失的操作',
     regexes: [
-      /(^|\s)rm\s+-rf(\s|$)/i,
       /\bsudo\b/i,
       /\bchmod\s+777\b/i,
       /\bcurl\b[^|;\n]*\|\s*(sh|bash)\b/i,
@@ -183,8 +184,9 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
       /\bpkill\b/i,
       /\bdocker\s+system\s+prune\b/i,
     ],
+    lineTest: hasRmRecursiveOrForce,
     detail: (count) => `发现 ${count} 处操作可能造成损失。`,
-    recommendation: '共享前限制操作范围或要求执行前确认，也可以只把规则留在「个人」。',
+    recommendation: '共享前限制操作范围或要求执行前确认，也可以只把规则留在「用户级」。',
   },
 ];
 
@@ -297,11 +299,11 @@ async function collectSafetyFiles(
   return files;
 }
 
-function findMatchingLines(content: string, regexes: RegExp[]): number[] {
+function findMatchingLines(content: string, rule: SafetyPatternRule): number[] {
   const hits: number[] = [];
   const lines = content.split(/\r?\n/);
   lines.forEach((line, index) => {
-    if (regexes.some((regex) => regex.test(line))) {
+    if (rule.regexes.some((regex) => regex.test(line)) || rule.lineTest?.(line)) {
       hits.push(index + 1);
     }
   });
@@ -350,7 +352,7 @@ async function scanSafetyFile(
       : raw;
     return SAFETY_SCAN_RULES
       .map((rule) => {
-        const lineNumbers = findMatchingLines(content, rule.regexes);
+        const lineNumbers = findMatchingLines(content, rule);
         return lineNumbers.length > 0
           ? buildSafetyFinding(rule, workingDirectory, filePath, targetLabel, lineNumbers)
           : null;

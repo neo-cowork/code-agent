@@ -15,6 +15,8 @@ import type {
   SessionMarkdownExport,
   SessionLogExport,
   PromptRewindResult,
+  LostFileRecord,
+  RestoreLostFilesResult,
   RestoreWorkspaceFilesAtCheckpointRequest,
   RestoreWorkspaceFilesAtCheckpointResult,
   SessionListQueryOptions,
@@ -80,6 +82,7 @@ import { resolveConnectorRequiredForTurn, withWorkbenchTurnSystemContext } from 
 import { withMissingAttachmentTurnSystemContext } from './missingAttachmentTurnContext';
 import { resolveForegroundMcpToolScope } from '../mcp/foregroundMcpServers';
 import { resolveForegroundImageTurn, withSessionCommandCenterBrain } from './sessionCommandCenterBrain';
+import { withSaveDraftRoleMailPermissionContext } from './roleMailPermissionContext';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { getPermissionModeManager } from '../permissions/modes';
 import {
@@ -860,6 +863,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     // （preferredAgentId → agentOverrideId），不经过 subagentExecutor。
     // PR #690 钩错成子 agent 那条路，真机 dogfood 因此判 NO-GO（两轮行为无差别）。
     const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;
+    const runOptions = await withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
     let firstRunStrictSessionId: string | undefined;
     if (turnRoleId) {
       const { consumeFirstRunStrict } = await import('../services/roleAssets/rolePackInstallService');
@@ -874,7 +878,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         resolvedSessionId,
         envelope.content,
         envelope.attachments,
-        toAgentRunOptions(options),
+        toAgentRunOptions(runOptions),
         await this.getMessageMetadataWithLocator(envelope),
         envelope.clientMessageId,
       );
@@ -1107,11 +1111,13 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         await getSessionManager().getMessages(resolvedSessionId),
       )
       : workbenchOptions && { ...workbenchOptions, foregroundAutoMcpServerIds: undefined };
+    const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;
+    const runOptions = await withSaveDraftRoleMailPermissionContext(options, envelope.content, turnRoleId);
     return tm.interruptAndContinue(
       resolvedSessionId,
       envelope.content,
       envelope.attachments,
-      toAgentRunOptions(options),
+      toAgentRunOptions(runOptions),
       await this.getMessageMetadataWithLocator(envelope),
       envelope.clientMessageId,
       envelope.expectedTurnId,
@@ -1327,6 +1333,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     return this.sessionHistory.rewindConversation(params);
   }
 
+  async listLostFiles(sessionId: string): Promise<LostFileRecord[]> {
+    return this.sessionHistory.listLostFiles(sessionId);
+  }
+
+  async restoreLostFiles(params: { sessionId: string; recordId: string }): Promise<RestoreLostFilesResult> {
+    return this.sessionHistory.restoreLostFiles(params);
+  }
+
   async restoreWorkspaceFilesAtCheckpoint(
     params: RestoreWorkspaceFilesAtCheckpointRequest,
   ): Promise<RestoreWorkspaceFilesAtCheckpointResult> {
@@ -1517,12 +1531,13 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   }
 
   /** Continue a parked durable foreground run without creating a new user turn. */
-  async continueDurableRun(sessionId?: string): Promise<void> {
+  async continueDurableRun(sessionId?: string, expectedRunId?: string): Promise<void> {
     const resolvedSessionId = this.resolveSessionId(sessionId);
     if (!resolvedSessionId) throw new Error('No active session');
     if (!this.externalRunRegistry) throw new Error('Durable Run registry is unavailable');
     await continueParkedDurableRun({
       sessionId: resolvedSessionId,
+      ...(expectedRunId ? { expectedRunId } : {}),
       runRegistry: this.externalRunRegistry,
       taskManager: this.getTaskManager(),
     });

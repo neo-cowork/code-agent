@@ -40,3 +40,57 @@ it('F12 requests takeover from the login redirect before a page read, including 
     await f12.cleanup?.(env.server, env);
   }
 });
+
+const missingBar = '未出现人工接管提示条 browser-human-takeover-bar';
+const refusal = JSON.stringify({
+  agentError: { code: 'RUN_FAILED', category: 'bad_request', httpStatus: 400, rawMessage: '请求参数被拒绝' },
+});
+
+it.each([
+  {
+    scenario: 'preserves RUN_FAILED before navigation',
+    messages: [{ session_id: 'current', role: 'assistant', metadata: refusal }],
+    expected: `${missingBar}（接管前运行失败：RUN_FAILED 请求参数被拒绝）`,
+  },
+  {
+    scenario: 'preserves the delegated failure from continuation context',
+    messages: [{
+      session_id: 'child', role: 'system',
+      content: '<failed-run-continuation-context>\n失败错误：请求参数被拒绝\n</failed-run-continuation-context>',
+    }],
+    expected: `${missingBar}（接管前运行失败：请求参数被拒绝）`,
+  },
+  {
+    scenario: 'keeps a genuine missing bar red without attributing stale failures',
+    messages: [{ session_id: 'other', role: 'assistant', metadata: refusal }],
+    expected: missingBar,
+  },
+])('F12 missing bar $scenario', async ({ messages, expected }) => {
+  const env: AttemptEnv = {
+    page: { getByTestId: () => ({ isVisible: async () => false }) } as unknown as AttemptEnv['page'],
+    server: {} as AttemptEnv['server'],
+    sessionIds: ['current'],
+    startedAtMs: 0,
+    sseFile: '',
+    scratch: {},
+    note: vi.fn(),
+    readDb: async () => ({
+      file: 'db.json',
+      data: {
+        sessions: [{ id: 'child', parent_session_id: 'current' }],
+        messages: [
+          { session_id: 'current', role: 'assistant', metadata: refusal },
+          { session_id: 'current', role: 'user', content: '打开登录页' },
+          ...messages,
+        ],
+        toolEvents: [], pendingApprovals: [], permissionDecisions: [], cronJobs: [], cronExecutions: [],
+      },
+    }),
+  };
+  await f12.prepare?.(env.server);
+  try {
+    await expect(f12.steps[1].run(env)).rejects.toThrow(new Error(expected));
+  } finally {
+    await f12.cleanup?.(env.server, env);
+  }
+});

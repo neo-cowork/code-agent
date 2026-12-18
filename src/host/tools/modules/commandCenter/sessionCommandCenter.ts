@@ -1,3 +1,6 @@
+import { createLogger } from '../../../services/infra/logger';
+import { broadcastToRenderer } from '../../../platform';
+import { IPC_CHANNELS } from '../../../../shared/ipc';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -12,6 +15,7 @@ import type {
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
 import { approvalReceipt } from '../../../task/backgroundApproval';
+import { userWantsApproval } from '../../../task/userApprovalRequest';
 import {
   getSessionCommandCenter,
   type SessionCommandTask,
@@ -23,6 +27,7 @@ import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceA
 import { promptUserInChat, type PromptUserResult } from '../../utils/userQuestionPrompt';
 import { resolveChannelOverflowTurn, resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
 import {
+  bindOverflowCard,
   closeOverflowReceipts,
   openOverflowReceipt,
   takeOverflowReceiptForQueueReply,
@@ -165,7 +170,7 @@ function delegateTaskReceipt(
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
       modelGuidance: result.task.options?.confirmBeforeRun
-        ? '只按回执说明审批安排，用户在聊天中的确认不算批准。'
+        ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
         + '不要让用户去等或确认一张还没出现的审批卡。',
     },
@@ -180,6 +185,8 @@ interface DelegateTaskOptions {
    * 只有宿主代码能传——模型路径的 handler 拿不到这个参数，schema 和调用参数里也没有它。
    */
   handoffQueueWhenFull?: boolean;
+  /** Outcome check only. Never read this from model arguments or use it for permission. */
+  pendingDraftPath?: string;
 }
 
 export async function executeDelegateTask(
@@ -216,14 +223,22 @@ export async function executeDelegateTask(
   }
 
   let originalRequest: string | undefined;
+  let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
-      const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
+      const messages = await getSessionManager().getMessages(session);
+      const source = messages.find((message) => message.id === ctx.sourceMessageId);
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
+      }
+      // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
+      const wanted = source && await userWantsApproval(messages, prompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal);
+      if (wanted !== undefined && wanted !== confirmBeforeRun) {
+        confirmBeforeRun = wanted;
+        ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
       }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
@@ -240,6 +255,8 @@ export async function executeDelegateTask(
       ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
     }
   }
+  // 上面的判断要等几秒，期间用户可能点了停止；任务还没登记，停止取消不到它，所以这里不能再建。
+  if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
   // 模型说「用户要排队」不算数：本轮发起话得是用户照未答回执回的一句「排队」，且对得上同一件任务。
   // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
   let queueWhenFull = options.handoffQueueWhenFull === true;
@@ -276,10 +293,11 @@ export async function executeDelegateTask(
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull,
+    ...(options.pendingDraftPath ? { pendingDraftPath: options.pendingDraftPath } : {}),
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
-      ...(args.confirm_before_run === true ? { confirmBeforeRun: true } : {}),
+      ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
@@ -312,6 +330,27 @@ function extractOverflowAnswer(result: PromptUserResult, header: string): string
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+async function applyOverflowChoice(
+  input: SpawnSessionTaskInput,
+  card: ReturnType<typeof buildBackgroundTaskOverflowQuestion>,
+  choice: 'queue' | 'decline',
+  includeTaskIds: boolean,
+): Promise<ToolResult<string>> {
+  if (choice === 'decline') {
+    return {
+      ok: true,
+      output: card.declinedReceipt,
+      meta: { sessionTask: { outcome: 'declined', shortName: input.shortName, tasks: [] } },
+    };
+  }
+  const queued = await getSessionCommandCenter().spawn({ ...input, queueWhenFull: true });
+  if (queued.outcome === 'requires_choice') return { ok: true, output: card.unansweredFallback };
+  createLogger('SessionCommandCenter').info('Overflow decision', {
+    sessionId: input.sessionId, submissionKey: input.submissionKey, taskId: queued.task.id, choice, outcome: queued.outcome,
+  });
+  return delegateTaskReceipt(queued, card.queuedChoicePrefix, includeTaskIds);
+}
+
 async function resolveOverflowChoiceInHost(
   spawnInput: SpawnSessionTaskInput,
   active: SessionCommandTask[],
@@ -338,6 +377,8 @@ async function resolveOverflowChoiceInHost(
     stage: 'running',
     detail: `${card.header}${separator}${card.question} ${card.options.map((option) => option.label).join(' / ')}`,
   });
+  const direct = !resolveChannelOverflowTurn(sessionId, ctx.runId) && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.channelGuest && (ctx.spawnDepth ?? 0) === 0
+    && Boolean(resolveRunUserRuleContext(sessionId, ctx.runId).initiatingText);
   const promptResult = await promptUserInChat([{
     header: card.header,
     question: card.question,
@@ -345,6 +386,9 @@ async function resolveOverflowChoiceInHost(
   }], {
     sessionId,
     abortSignal,
+    bindOverflow: direct ? (id, answer) => bindOverflowCard(sessionId, id, ctx.turnId, (choice) => {
+      answer(choice === 'queue' ? card.queueLabel : card.declineLabel);
+    }) : undefined,
     notify: {
       title: card.header,
       body: card.question,
@@ -357,7 +401,6 @@ async function resolveOverflowChoiceInHost(
     // Persist the actionable receipt itself: a model paraphrase may omit the next step.
     const message: Message = { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() };
     await getSessionManager().addMessageToSession(sessionId, message);
-    ctx.emit({ type: 'message', data: message });
     // 卡超时、被取消或没处显示都不是用户的选择；只有用户之后照这张回执回「排队」才算。
     const channel = resolveChannelOverflowTurn(sessionId, ctx.runId);
     openOverflowReceipt(sessionId, {
@@ -367,20 +410,21 @@ async function resolveOverflowChoiceInHost(
       openedByRunId: ctx.runId,
       channelAuthor: channel?.senderId,
       channelMessage: channel?.messageId,
+      reply: direct && !channel ? async (choice) => {
+        const result = await applyOverflowChoice(spawnInput, card, choice, includeTaskIds);
+        if (!result.ok) return;
+        const receipt: Message = { id: crypto.randomUUID(), role: 'assistant', content: result.output, timestamp: Date.now() };
+        await getSessionManager().addMessageToSession(sessionId, receipt);
+        broadcastToRenderer(IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE, { sessionId, message: receipt });
+      } : undefined,
     });
+    ctx.emit({ type: 'message', data: message });
     return { ok: true, output: content };
   }
   // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
   closeOverflowReceipts(sessionId, spawnInput);
-  if (answer === card.declineLabel) {
-    return { ok: true, output: card.declinedReceipt };
-  }
-  if (answer === card.queueLabel) {
-    const queued = await getSessionCommandCenter().spawn({ ...spawnInput, queueWhenFull: true });
-    if (queued.outcome === 'requires_choice') {
-      return { ok: true, output: card.unansweredFallback };
-    }
-    return delegateTaskReceipt(queued, card.queuedChoicePrefix, includeTaskIds);
+  if (answer === card.declineLabel || answer === card.queueLabel) {
+    return applyOverflowChoice(spawnInput, card, answer === card.queueLabel ? 'queue' : 'decline', includeTaskIds);
   }
 
   const matchedReplace = replaceable.find((entry) => entry.label === answer)

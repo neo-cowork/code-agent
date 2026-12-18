@@ -2,6 +2,7 @@ import { withConnectorReconnectGuidance } from './connectorReconnectGuidance';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget, trySilentLoginRecovery } from '../../permissions/envAssist/loginRecovery';
 import { envBlockForToolFailure } from '../../agent/runtime/envBlockedTurn';
+import { setCalendarAutoRecoveryToolCallId } from '../../runtime/calendarAutoRecovery';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY } from '../../mcp/mcpErrors';
 import { getPermissionModeManager } from '../../permissions/modes';
 // ============================================================================
@@ -22,6 +23,8 @@ import { getPermissionModeManager } from '../../permissions/modes';
 // ============================================================================
 
 import type { ToolDefinition } from '../../../shared/contract';
+import { isBashToolName } from '../toolNames';
+import { resolveBashWorkingDirectory } from '../writeTargets';
 import type { ToolContext, ToolExecutionResult } from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
 import { getToolDefinitionWithCloudMeta, getAllToolDefinitions } from './toolDefinitions';
@@ -88,7 +91,9 @@ class ProtocolToolResolver implements ToolResolver {
     const directiveMemoryAssessment = assessDirectiveMemoryWrite({
       definition,
       params: args,
-      workingDirectory: ctx.workingDirectory,
+      workingDirectory: isBashToolName(dispatchName)
+        ? resolveBashWorkingDirectory(ctx.workingDirectory, args.working_directory)
+        : ctx.workingDirectory,
       agentRole: ctx.agentRole,
       // 与 toolExecutor 确认门同一份 env 基准：fingerprint 含 targets，两边口径
       // 必须一致，否则 grant 对不上被误拒（PR #1790）。
@@ -199,6 +204,9 @@ class ProtocolToolResolver implements ToolResolver {
       // 记下本次调用已拿到的放行：前台直接弹框授权后重做同一次调用时沿用，不再让用户点第二次「允许一次」
       let firstPermit: Awaited<ReturnType<typeof canUseTool>> | undefined;
       const recordingCanUseTool: typeof canUseTool = async (...callArgs) => (firstPermit = await canUseTool(...callArgs));
+      if (dispatchName === 'calendar') {
+        setCalendarAutoRecoveryToolCallId(ctx.runId, ctx.currentToolCallId);
+      }
       let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool));
       // ADR-090 修订：用户本人前台这一轮碰到日历「未决定」→ 直接弹一次系统框；允许了就当轮重做这次调用，不出卡
       if (!protoResult.ok && protoResult.code === 'not_authorized' && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {

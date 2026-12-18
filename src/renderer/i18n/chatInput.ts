@@ -24,6 +24,7 @@ export const chatInputZh = {
   ...scheduleConfirmZh,
   ...neoContinuationZh,
   chatInput: {
+    promptSuffix: '（{source} · {hint}）',
     stepLimitContinue: '继续',
     viewPlan: '查看实现计划',
     processingFiles: '文件处理中…',
@@ -380,7 +381,7 @@ export const chatInputZh = {
     unnamedAutomation: '未命名自动化',
     resumeAfterWakeTitle: '唤醒后继续',
     scheduleCreatedToastPrefix: '已创建定时任务「',
-    scheduleCreatedToastSuffix: '」，可在「定时任务」面板查看',
+    scheduleCreatedToastSuffix: '」，可在「自动化 → 自动化任务」查看',
     unnamedSchedule: '未命名',
     scheduleCreateFailedPrefix: '创建定时任务失败：',
     scheduleDraftInvalid: 'AI 返回的定时任务草案格式异常，请重试',
@@ -403,7 +404,10 @@ export const chatInputZh = {
     loopDurableUnavailable: '可恢复循环的账本还没就绪，这次没有启动。请稍后重试，或加 --ephemeral。',
   },
   waitingInputTray: {
+    cloudLimit: '发送时已达云端预算上限',
+    cloudMeter: '发送时无法核对云端用量',
     cloudQueue: '云端排队中（第 {n} 位），轮到会自动开始',
+    cloudQueueWithEta: '云端排队中：排第 {n} 位，预计 {time} 开始',
     title: '排队中 · {count}',
     collapse: '收起',
     expand: '展开',
@@ -414,6 +418,8 @@ export const chatInputZh = {
     retry: '重试',
     delete: '删除',
     editing: '编辑中',
+    editGone: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
+    editFailed: '没改成，请再试一次。',
   },
   voiceInputButton: {
     errorTitlePrefix: '错误: ',
@@ -453,7 +459,7 @@ export const chatInputZh = {
     skillZipInstallFailedPrefix: 'Skill ZIP 安装失败：',
     skillZipInstallConfirm: '把「{name}」安装为 Skill 并启用到当前会话？取消则作为普通附件发送。',
     connectFirstPrefix: '请先连接 ',
-    connectMcpFirstPrefix: '请先连接 MCP：',
+    connectMcpFirstPrefix: '请先连接：',
   },
   goalContract: {
     defaultReviewPrefix: '结果满足目标描述中的全部要求，且没有明显未完成项：',
@@ -503,6 +509,7 @@ export const chatInputEn: typeof chatInputZh = {
   ...scheduleConfirmEn,
   ...neoContinuationEn,
   chatInput: {
+    promptSuffix: ' ({source} · {hint})',
     stepLimitContinue: 'Continue',
     viewPlan: 'View implementation plan',
     processingFiles: 'Processing files…',
@@ -856,7 +863,7 @@ export const chatInputEn: typeof chatInputZh = {
     unnamedAutomation: 'Unnamed automation',
     resumeAfterWakeTitle: 'Continue after wake-up',
     scheduleCreatedToastPrefix: 'Created scheduled task "',
-    scheduleCreatedToastSuffix: '" — check it in the Scheduled Tasks panel',
+    scheduleCreatedToastSuffix: '" — check it under Automations → Automation tasks',
     unnamedSchedule: 'Unnamed',
     scheduleCreateFailedPrefix: 'Failed to create the scheduled task: ',
     scheduleDraftInvalid: 'The AI returned an invalid scheduled-task draft. Please retry',
@@ -879,7 +886,10 @@ export const chatInputEn: typeof chatInputZh = {
     loopDurableUnavailable: 'The recoverable-loop ledger is not ready. Try again in a moment, or pass --ephemeral.',
   },
   waitingInputTray: {
+    cloudLimit: 'Cloud limit reached when sent',
+    cloudMeter: 'Could not check cloud spending when sent',
     cloudQueue: 'Queued in the cloud (position {n}) — starts automatically when its turn comes',
+    cloudQueueWithEta: 'Queued in the cloud: #{n} in line, expected to start around {time}',
     title: 'Lined up · {count}',
     collapse: 'Collapse',
     expand: 'Expand',
@@ -890,6 +900,8 @@ export const chatInputEn: typeof chatInputZh = {
     retry: 'Retry',
     delete: 'Delete',
     editing: 'Editing',
+    editGone: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
+    editFailed: "Couldn't save the edit. Please try again.",
   },
   voiceInputButton: {
     errorTitlePrefix: 'Error: ',
@@ -929,7 +941,7 @@ export const chatInputEn: typeof chatInputZh = {
     skillZipInstallFailedPrefix: 'Skill ZIP install failed: ',
     skillZipInstallConfirm: 'Install “{name}” as a Skill and enable it for this session? Cancel to attach it as a normal file.',
     connectFirstPrefix: 'Connect ',
-    connectMcpFirstPrefix: 'Connect the MCP server first: ',
+    connectMcpFirstPrefix: 'Connect this service first: ',
   },
   goalContract: {
     defaultReviewPrefix: 'The result meets every requirement in the goal description with no obvious gaps: ',

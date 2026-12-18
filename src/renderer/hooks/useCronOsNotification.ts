@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/ipc';
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
+import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
@@ -36,6 +37,31 @@ import { createNeedsInputBannerFold } from './needsInputBannerFold';
 
 const MISSED_ALERT_TOAST_MS = 10_000;
 const RECENT_EVENT_LIMIT = 50;
+
+type ColdClickRoute = { sessionId?: string; jobId?: string; failure?: boolean };
+
+function presentId(value: string | undefined): string | undefined {
+  return value ? value : undefined;
+}
+
+// 重启后内存里没有这条通知。壳只能带回写进系统通知的会话、任务和失败标记。
+// 失败不能标成 urgent：那条路是待审批，会把失败会话送去「运行记录」。
+function coldClickEvent(id: string, route: ColdClickRoute | undefined): NotificationShowEvent | undefined {
+  const sessionId = presentId(route?.sessionId);
+  const jobId = presentId(route?.jobId);
+  if (route?.failure === true) {
+    return {
+      id,
+      title: '',
+      body: '',
+      sessionId: sessionId ?? '',
+      ...(jobId ? { jobId } : {}),
+      failure: true,
+    };
+  }
+  if (!sessionId) return undefined;
+  return { id, title: '', body: '', sessionId, urgent: true };
+}
 
 function windowAttended(): boolean {
   return document.hasFocus() && !document.hidden;
@@ -116,10 +142,14 @@ export function useCronOsNotification(
     const routeClick = async (event: NotificationShowEvent) => {
       const needsInput = event.urgent === true && event.failure !== true;
       if (needsInput && event.sessionId) {
-        // 用户发起的会话和专家首次见面的审批都可在原对话处理，点击直接回该对话。
+        // 用户发起的会话、专家首次见面、以及专家主动巡检唤醒的审批都可在原对话处理，点击直接回该对话。
         const session = useSessionStore.getState().sessions?.find((s) => s.id === event.sessionId);
         const kind = session?.origin?.kind;
-        if (session && (session.origin?.metadata?.trigger === 'first_wake' || (kind !== 'cron' && kind !== 'heartbeat'))) {
+        if (session && (
+          session.origin?.metadata?.trigger === 'first_wake'
+          || resolveUnattendedRunIdentity(session)?.kind === 'role_wake'
+          || (kind !== 'cron' && kind !== 'heartbeat')
+        )) {
           onOpenSessionRef.current(event.sessionId);
           return;
         }
@@ -132,7 +162,7 @@ export function useCronOsNotification(
           console.warn('[useCronOsNotification] listParkedApprovals failed, falling back to session', err);
         }
         // A cold notification click can arrive before the session list has loaded.
-        if (parked && !parked.startedByFirstWake) useAppStore.getState().openCronCenterRuns();
+        if (parked && !parked.startedByFirstWake && !parked.startedByRoleWake) useAppStore.getState().openCronCenterRuns();
         else onOpenSessionRef.current(event.sessionId);
         return;
       }
@@ -162,6 +192,8 @@ export function useCronOsNotification(
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
+        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.jobId ? { jobId: event.jobId } : {}),
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
@@ -194,16 +226,36 @@ export function useCronOsNotification(
         body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
       });
     });
-    const clickById = (id: string, sessionId?: string) => {
-      const event = needsInputFold.eventForClick(id)
-        ?? recentEventsRef.current.get(id)
-        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
+    const clickById = async (id: string, route?: ColdClickRoute) => {
+      const remembered = needsInputFold.eventForClick(id) ?? recentEventsRef.current.get(id);
+      const event = remembered ?? coldClickEvent(id, route);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
         return;
       }
       if (!claimClick(id)) return;
-      void routeClick(event);
+      if (!remembered && event.failure) {
+        // A deleted session would otherwise open an empty chat.
+        if (event.sessionId) {
+          try {
+            const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId: event.sessionId });
+            if (session === null) event.sessionId = '';
+          } catch (err) {
+            // Desktop loadSession throws for a missing session where web returns null.
+            if (err instanceof Error && err.message === `Session ${event.sessionId} not found`) {
+              event.sessionId = '';
+            } else {
+              console.warn('[useCronOsNotification] failure click: session load failed', err);
+            }
+          }
+          if (disposed) return;
+        }
+        if (!event.sessionId && !event.jobId) {
+          console.warn('[useCronOsNotification] failure click: no session or job', id);
+          return;
+        }
+      }
+      await routeClick(event);
     };
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
@@ -281,9 +333,15 @@ export function useCronOsNotification(
     });
     let unlistenClick: (() => void) | undefined;
     if (isTauriMode()) {
-      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string }>('notification-clicked', (e) => {
+      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string; jobId?: string; failure?: boolean }>('notification-clicked', (e) => {
         const id = e?.payload?.id;
-        if (typeof id === 'string') clickById(id, typeof e.payload.sessionId === 'string' ? e.payload.sessionId : undefined);
+        if (typeof id !== 'string') return;
+        const payload = e.payload;
+        void clickById(id, {
+          sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
+          jobId: typeof payload.jobId === 'string' ? payload.jobId : undefined,
+          failure: payload.failure === true,
+        });
       }).then((fn) => {
         if (disposed) fn();
         else unlistenClick = fn;

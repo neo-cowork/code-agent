@@ -46,6 +46,25 @@ struct ItemsRequest {
     #[serde(rename = "calendarId")]
     calendar_id: Option<String>,
     limit: Option<usize>,
+    #[serde(default)]
+    fingerprint: bool,
+}
+
+// Hash every occurrence before the chat cap. EventKit can reorder simultaneous events.
+fn window_fingerprint(items: &[crate::env_assist_calendar_items::CalendarItem]) -> Outcome {
+    use ring::digest::{digest, SHA256};
+    let mut hashes = Vec::with_capacity(items.len());
+    for item in items {
+        if item.id.is_empty() || item.calendar_id.is_empty() {
+            return Err(item_err("read_failed".into()));
+        }
+        let bytes = serde_json::to_vec(item).map_err(|_| item_err("read_failed".into()))?;
+        hashes.push(digest(&SHA256, &bytes).as_ref().to_vec());
+    }
+    hashes.sort_unstable();
+    let hash = digest(&SHA256, &hashes.concat());
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    Ok(serde_json::json!({ "stamp": STANDARD.encode(hash.as_ref()) }))
 }
 
 fn parse_items(body: &[u8]) -> Result<ItemsRequest, ()> {
@@ -172,10 +191,14 @@ pub(super) fn route(path: &str, body: &[u8], handlers: &dyn BridgeHandlers) -> O
         "/v1/read/calendar-items" => {
             let req = parse_items(body).map_err(|_| bad_body())?;
             require_full_access(handlers)?;
-            handlers
-                .read_calendar_items(req.from_ms, req.to_ms, req.calendar_id.as_deref(), req.limit.unwrap_or(MAX_ITEMS))
-                .map(|events| serde_json::json!({ "events": events }))
-                .map_err(item_err)
+            let items = handlers
+                .read_calendar_items(req.from_ms, req.to_ms, req.calendar_id.as_deref())
+                .map_err(item_err)?;
+            if req.fingerprint {
+                return window_fingerprint(&items);
+            }
+            let events = crate::env_assist_calendar_items::sort_and_cap(items, req.limit.unwrap_or(MAX_ITEMS));
+            Ok(serde_json::json!({ "events": events }))
         }
         "/v1/read/calendar-event" => {
             let req: EventRequest = serde_json::from_slice(body).map_err(|_| bad_body())?;
@@ -248,12 +271,12 @@ mod tests {
             self.reads.fetch_add(1, Ordering::SeqCst);
             Ok(vec![CalendarInfo { id: "c1".into(), title: "工作".into(), writable: true, is_default: true }])
         }
-        fn read_calendar_items(&self, _: i64, _: i64, calendar_id: Option<&str>, limit: usize) -> Result<Vec<CalendarItem>, String> {
+        fn read_calendar_items(&self, _: i64, _: i64, calendar_id: Option<&str>) -> Result<Vec<CalendarItem>, String> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             if calendar_id == Some("missing") {
                 return Err("calendar_not_found".into());
             }
-            Ok(self.items.lock().unwrap().iter().take(limit).cloned().collect())
+            Ok(self.items.lock().unwrap().clone())
         }
         fn get_calendar_item(&self, event_id: &str, occurrence_ms: Option<i64>) -> Result<CalendarItem, String> {
             self.reads.fetch_add(1, Ordering::SeqCst);
@@ -427,6 +450,24 @@ mod tests {
             assert_eq!(post(server.port, &wrong, path, body).0, 401, "{path}");
         }
         assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn fingerprint_covers_events_beyond_chat_limit_without_returning_contents() {
+        let (fake, server) = start(FULL_ACCESS);
+        *fake.items.lock().unwrap() = (0..=MAX_ITEMS).map(|i| occurrence(i as i64)).collect();
+        let read = || {
+            let (code, raw) = post(server.port, &server.token, "/v1/read/calendar-items",
+                r#"{"fromMs":0,"toMs":86400000,"fingerprint":true}"#);
+            assert_eq!(code, 200, "{raw}");
+            assert!(raw.contains(r#""stamp""#) && !raw.contains(r#""events""#));
+            raw.split("\r\n\r\n").last().unwrap().to_string()
+        };
+        let before = read();
+        fake.items.lock().unwrap().reverse();
+        assert_eq!(before, read());
+        fake.items.lock().unwrap()[0].title = "Moved".into();
+        assert_ne!(before, read());
     }
 
     #[test]

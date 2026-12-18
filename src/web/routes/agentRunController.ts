@@ -7,9 +7,9 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { notificationService } from '../../host/services/infra/notificationService';
 import { buildApprovalNotification } from '../../host/services/infra/approvalNotification';
 import { MessageDeltaAccumulator } from '../../host/protocol/messageDeltaAccumulator';
-import { createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
+import { attachSessionIdToAgentEventData, createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
 import { broadcastSSE, sendSSE } from '../helpers/sse';
-import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
+import { envelopeWebAgentEvent, nextWebAgentEventSeq } from '../helpers/agentStreamCursor';
 import type { AgentSessionManagerLike } from './agentRouteTypes';
 import type { WebRouteLogger } from './routeTypes';
 import type { RunHandle } from '../../host/runtime/runContext';
@@ -17,6 +17,8 @@ import {
   shouldDeliverAgentEvent,
   type AgentEventFilter,
 } from '../../host/protocol/events/eventFilter';
+
+import { initRunDag, syncDAGStatus } from '../../host/agent/orchestratorDagSync';
 
 interface AgentRunControllerDeps {
   res: Response;
@@ -51,6 +53,8 @@ function isTerminalErrorEvent(event: AgentEvent): boolean {
 }
 
 export class AgentRunController {
+  private chatDagId?: string;
+
   private runSettled = false;
   /** SSE 断开后 run 继续，事件改走全局广播，供重连客户端接收。 */
   private detachedForBackground = false;
@@ -153,7 +157,7 @@ export class AgentRunController {
     const envelope = envelopeWebAgentEvent(sessionId, {
       type: event as AgentEvent['type'],
       data: data as AgentEvent['data'],
-      // 这几个调用方（task_start / tool_warning / tool_call_local / 直连轮镜像 user message）
+      // 这几个调用方（task_start / tool_call_local / 直连轮镜像 user message）
       // 不过 batcher，data 里没有预分配 seq；缺 sessionId 时 renderer 会误算到当前会话头上。
     } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
     if (!broadcastsEverything && this.deps.originClientInstanceId) {
@@ -166,6 +170,12 @@ export class AgentRunController {
   }
 
   emitSSE(event: string, data: unknown): void {
+    // Direct run frames and their broadcast mirrors must share one cursor.
+    // Otherwise ipcService drops the initiating window's unsequenced warning.
+    if (event === 'tool_warning') {
+      const { sessionId } = this.deps;
+      data = attachSessionIdToAgentEventData(data, sessionId, nextWebAgentEventSeq(sessionId));
+    }
     const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground
       || this.shouldBroadcastAfterStreamClosed(event);
     // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
@@ -197,6 +207,14 @@ export class AgentRunController {
    *   不出现在发起页的 `/api/run` 流上，仅服务于其他 `/api/events` 连接的连续序号流。
    */
   emitUserMessage(data: Record<string, unknown>): void {
+    if (!this.chatDagId && !data.isMeta && typeof data.id === 'string' && typeof data.content === 'string') {
+      this.chatDagId = initRunDag({
+        sessionId: this.deps.sessionId,
+        runId: this.deps.runId,
+        messageId: data.id,
+        content: data.content,
+      }).dagId;
+    }
     const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground;
     if (broadcastsEverything) {
       this.emitSSE('message', data);
@@ -239,6 +257,7 @@ export class AgentRunController {
   }
 
   emitAgentEvent(event: AgentEvent): boolean {
+    if (this.chatDagId && event.type === 'turn_start') syncDAGStatus(this.chatDagId, event);
     this.maybeNotifyNeedsInput(event);
     if (event.type === 'goal_complete' && event.data.status === 'aborted') {
       this.goalAbortCode = typeof event.data.reason === 'object' ? event.data.reason.code : undefined;
@@ -299,6 +318,17 @@ export class AgentRunController {
   }
 
   async updateSessionStatus(status: SessionStatus): Promise<void> {
+    // A recoverable loop error can precede success, and agent_complete also
+    // closes failed streams. Project only the route's terminal verdict.
+    if (this.chatDagId) {
+      const type = status === 'completed' ? 'agent_complete'
+        : status === 'error' ? 'error'
+        : status === 'interrupted' || status === 'cancelled' ? 'agent_cancelled' : undefined;
+      if (type) {
+        syncDAGStatus(this.chatDagId, { type });
+        this.chatDagId = undefined;
+      }
+    }
     const updates = { status, updatedAt: Date.now() };
     try {
       const sm = await this.deps.tryGetSessionManager();

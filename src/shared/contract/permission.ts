@@ -159,6 +159,16 @@ export interface PermissionRequestOrigin {
     strict?: boolean;
     source?: import('./agentSkill').SkillSource;
   };
+  /**
+   * Host-only parallel tool-batch correlation used when an environment blocker
+   * withdraws sibling approval waiters. Consumed before the request is emitted
+   * or persisted; never part of the renderer/ledger contract.
+   */
+  toolBatch?: {
+    runId: string;
+    batchId: string;
+    toolCallId: string;
+  };
 }
 
 // 权限请求
@@ -230,6 +240,8 @@ export interface PermissionRequest {
     toolName?: string;
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+    /** Host-owned classification for built-in in-process MCP connectors; never trusted from tool arguments. */
+    localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
     purpose?: string;
     /** Host-owned quote of the user message of the turn that started this call; never trusted from tool arguments. */
     userRequest?: { text: string; truncated: boolean };
@@ -246,6 +258,8 @@ export interface PermissionRequest {
     affectedFileCount?: number;
     /** Host-owned：details.path 按真实上传 / 临时根分类的结论；渲染层只据此用位置词显示。 */
     pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
+    /** Host-owned: one pathDisplay per params.paths entry (same index); unclassified entries are empty (null after JSON). */
+    pathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | null | undefined>;
     /**
      * Host 对 file_path 做 path.resolve + stat 后的目标种类。
      * 渲染层只消费：device 出设备文案；regular / unknown / 缺省一律覆盖警告。
@@ -260,6 +274,10 @@ export interface PermissionRequest {
     commandGrantTarget?: string | null;
     /** Host-only：这次询问时已记住的授权本可放行（没有任何强制确认）。同任务后来点的授权覆盖到它时自动放行。 */
     grantEligible?: boolean;
+    /** Host-only：点允许后同类操作会被长期记住，卡上写「始终允许」；缺省只管这一次。 */
+    alwaysAllow?: boolean;
+    /** 「始终允许」管到哪个文件夹（host 算出，覆盖模型自报）。 */
+    folderGrant?: string;
     /** Host-only action + exact origin; null means one-time permission only. */
     browserSessionGrant?: { target: string | null; previousOrigins: string[] };
     /**

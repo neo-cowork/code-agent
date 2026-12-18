@@ -4,6 +4,7 @@
 
 import { isEditableTool, type PermissionRequest as ContractPermissionRequest } from '@shared/contract';
 import type { PermissionRequest, PermissionType } from './types';
+import { imageReadBatchEntries } from './imageReadApprovalPresentation';
 
 function stringField(source: object, key: string): string | undefined {
   const value = (source as Record<string, unknown>)[key];
@@ -18,6 +19,11 @@ function unknownField(source: object, key: string): unknown {
 export function normalizePermissionRequest(
   request: ContractPermissionRequest
 ): PermissionRequest {
+  // Batch image paths and the host classification of each, kept on the same index.
+  const imageBatch = imageReadBatchEntries({
+    paths: unknownField(request.details, 'paths'),
+    pathDisplays: request.details.pathDisplays,
+  });
   return {
     id: request.id,
     sessionId: request.sessionId,
@@ -39,13 +45,19 @@ export function normalizePermissionRequest(
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,
       approvedBeforeRestart: request.details.approvedBeforeRestart,
+      alwaysAllow: request.details.alwaysAllow,
+      folderGrant: request.details.folderGrant,
       filePath: request.details.path,
+      imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
+      imagePaths: imageBatch.length > 0 ? imageBatch.map((entry) => entry.path) : undefined,
+      imagePathDisplays: imageBatch.some((entry) => entry.display) ? imageBatch.map((entry) => entry.display) : undefined,
       command: request.details.command,
       url: request.details.url,
       changes: request.details.changes,
       server: request.details.server,
       toolName: request.details.toolName,
       connectorAccess: request.details.connectorAccess,
+      localConnector: request.details.localConnector,
       purpose: request.details.purpose,
       userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
       startedByAutomation: request.details.startedByAutomation,

@@ -13,6 +13,7 @@
 //   - 多实例并发写回同一角色 → 串行队列（MVP 阶段）
 // ============================================================================
 
+import { truncateForOutbound } from '../../security/outboundSecretMask';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { quickTask } from '../../model/quickModel';
@@ -21,13 +22,20 @@ import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY } from '../../../shared/constants';
 import { ensureMemoryDir, getMemoryIndexPath } from '../../lightMemory/indexLoader';
 import { reconcileManualMemoryWrite } from '../../lightMemory/manualMemoryGuard';
+import { resolveJournalContext } from '../../memory/memoryJournalActor';
+import { writeScopedMemoryWithGuard } from '../../memory/scopedManualGuard';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import {
+  getClosedConflictWriteBackHistorySummary,
+  getDivertedWriteBackHistorySummary,
+} from '../../../shared/i18n/scopedMemoryHistory';
 import {
   appendRoleHistory,
   guardText,
   isPersistentRole,
   listScopedMemories,
-  writeScopedMemory,
   type RoleMemoryEntry,
+  type ScopedMemoryTarget,
 } from './roleAssetService';
 
 const logger = createLogger('RoleWriteBack');
@@ -49,6 +57,8 @@ export interface WriteBackInput {
   finalOutput: string;
   /** 实例产出的产物（履历用） */
   artifacts?: Array<{ label: string; ref?: string }>;
+  /** 触发此次写回的会话 ID（记入 journal 以便溯源与判定唤醒 actor） */
+  sessionId?: string;
 }
 
 export interface WriteBackCandidate extends RoleMemoryEntry {
@@ -60,6 +70,8 @@ export interface WriteBackResult {
   executed: boolean;
   /** 实际写入的记忆条数 */
   written: number;
+  /** 冲突转入同域待确认候选的条数 */
+  diverted?: number;
   /** 被 write gate 拒绝的条数 */
   rejected: number;
   /** 履历是否已追加 */
@@ -115,26 +127,41 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
 
   // 3. 按层落盘
   let written = 0;
+  let diverted = 0;
+  let conflictPending = 0;
+  let conflictClosed = 0;
   for (const candidate of accepted) {
     try {
-      if (await writeCandidate(candidate, input)) written++;
+      const outcome = await writeCandidate(candidate, input);
+      if (outcome === 'written') written++;
+      else if (outcome === 'diverted') diverted++;
+      else if (outcome === 'conflict-pending') conflictPending++;
+      else if (outcome === 'conflict-closed') conflictClosed++;
     } catch (err) {
       logger.warn('Failed to write memory candidate', { filename: candidate.filename, error: String(err) });
     }
   }
 
   // 4. 履历（产物清单）—— 即使没有记忆值得写，工作过就要记履历
+  // 若有候选因手写保护被转入待确认（或命中已有待确认/已关闭冲突），绝不采用判断器在落盘前
+  // 预写的 historySummary（它可能把未采纳的建议写成「已更新/已覆盖」并注入下一轮上下文）。
   let historyAppended = false;
   try {
     const date = new Date().toISOString().slice(0, 10);
+    const hasPendingConflict = diverted > 0 || conflictPending > 0;
+    const hasClosedConflict = !hasPendingConflict && conflictClosed > 0;
+    const suppressJudgeSummary = hasPendingConflict || hasClosedConflict;
     // 履历摘要回落：用户原话可截断；内部合成指令（首次醒来 / 巡检醒来）绝不外显，回落固定短句
     //（2026-11-12 owner 裁决：专家列表的最近工作行不得出现首次醒来的提示词文本）。
-    const summary = judgment?.historySummary
-      || (isFirstWakeTaskPrompt(input.taskPrompt)
-        ? ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY
-        : ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN.test(input.taskPrompt)
-          ? ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY
-          : truncate(input.taskPrompt.replace(/\s+/g, ' '), 60));
+    const summary = isFirstWakeTaskPrompt(input.taskPrompt)
+      ? (suppressJudgeSummary ? ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY)
+      : ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN.test(input.taskPrompt)
+        ? (suppressJudgeSummary ? ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY : judgment?.historySummary || ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY)
+        : hasPendingConflict
+          ? getDivertedWriteBackHistorySummary(getHostUiLocale(), { hasWritten: written > 0 })
+          : hasClosedConflict
+            ? getClosedConflictWriteBackHistorySummary(getHostUiLocale())
+            : judgment?.historySummary || truncate(input.taskPrompt.replace(/\s+/g, ' '), 60);
     const primaryArtifact = input.artifacts?.[0];
     await appendRoleHistory(input.roleId, {
       date,
@@ -150,11 +177,12 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
   logger.info('Role write-back completed', {
     roleId: input.roleId,
     written,
+    diverted,
     rejected: rejected.length,
     historyAppended,
   });
 
-  return { executed: true, written, rejected: rejected.length, historyAppended };
+  return { executed: true, written, ...(diverted > 0 ? { diverted } : {}), rejected: rejected.length, historyAppended };
 }
 
 // ----------------------------------------------------------------------------
@@ -168,8 +196,8 @@ interface WriteBackJudgment {
 
 function buildJudgePrompt(input: WriteBackInput, existingIndex: string): string {
   const transcript = [
-    `任务：${truncate(input.taskPrompt, 2000)}`,
-    `最终输出：${truncate(input.finalOutput, ROLE_ASSETS.WRITE_BACK_TRANSCRIPT_MAX_CHARS)}`,
+    `任务：${truncateForPrompt(input.taskPrompt, 2000)}`,
+    `最终输出：${truncateForPrompt(input.finalOutput, ROLE_ASSETS.WRITE_BACK_TRANSCRIPT_MAX_CHARS)}`,
   ].join('\n\n');
 
   return `你是角色记忆写回判断器。持久化角色"${input.roleId}"刚完成一次任务，请判断有哪些"下次还有用"的知识值得写入它的长期记忆。
@@ -196,7 +224,7 @@ function buildJudgePrompt(input: WriteBackInput, existingIndex: string): string 
   - 只在当前项目/工作目录有意义 → "project"
   - 和角色无关、和项目无关的用户级事实 → "global"
   - 不确定时选更窄的层（project 优先于 role，role 优先于 global）
-- 该角色已有的记忆索引如下，相关的内容用相同 filename 更新（合并新旧信息），不要新建重复条目：
+- 该角色已有的 role 层记忆索引如下，相关的内容用相同 filename 且保持 layer 为 "role" 更新（合并新旧信息），不要新建重复条目：
 ${existingIndex || '（暂无）'}
 
 ${transcript}`;
@@ -213,6 +241,7 @@ async function judgeWriteBack(input: WriteBackInput): Promise<WriteBackJudgment 
         buildJudgePrompt(input, existingIndex),
         ROLE_ASSETS.WRITE_BACK_MAX_TOKENS,
         controller.signal,
+        { lane: 'background' },
       ),
       ROLE_ASSETS.WRITE_BACK_TIMEOUT_MS,
       'Role write-back judgment timed out',
@@ -329,7 +358,10 @@ export function applyWriteGate(
 // 3. 按层落盘
 // ----------------------------------------------------------------------------
 
-async function writeCandidate(candidate: WriteBackCandidate, input: WriteBackInput): Promise<boolean> {
+async function writeCandidate(
+  candidate: WriteBackCandidate,
+  input: WriteBackInput,
+): Promise<'written' | 'diverted' | 'conflict-pending' | 'conflict-closed' | 'skipped'> {
   const entry: RoleMemoryEntry = {
     filename: candidate.filename,
     name: candidate.name,
@@ -337,23 +369,28 @@ async function writeCandidate(candidate: WriteBackCandidate, input: WriteBackInp
     content: candidate.content,
   };
 
-  if (candidate.layer === 'project') {
-    if (input.workspacePath) {
-      await writeScopedMemory({ scope: 'project', workspacePath: input.workspacePath }, entry);
-      return true;
-    }
-    // 没有 workspace 时降级到角色层（路由规则：不确定降级到更窄的层不可行时取相邻层）
-    await writeScopedMemory({ scope: 'role', roleId: input.roleId }, entry);
-    return true;
-  }
-
-  if (candidate.layer === 'role') {
-    await writeScopedMemory({ scope: 'role', roleId: input.roleId }, entry);
-    return true;
+  if (candidate.layer === 'project' || candidate.layer === 'role') {
+    const target: ScopedMemoryTarget = candidate.layer === 'project' && input.workspacePath
+      ? { scope: 'project', workspacePath: input.workspacePath }
+      // 没有 workspace 时降级到角色层（路由规则：不确定降级到更窄的层不可行时取相邻层）
+      : { scope: 'role', roleId: input.roleId };
+    const fallbackActor = isFirstWakeTaskPrompt(input.taskPrompt) || isSyntheticWakeTask(input.taskPrompt)
+      ? 'role_wake'
+      : 'auto_review';
+    const result = await writeScopedMemoryWithGuard({
+      target,
+      entry,
+      journal: resolveJournalContext(input.sessionId, fallbackActor),
+    });
+    if (result.outcome === 'written') return 'written';
+    if (result.outcome === 'diverted-to-candidate') return 'diverted';
+    if (result.outcome === 'skipped-known') return 'conflict-pending';
+    if (result.outcome === 'skipped-closed') return 'conflict-closed';
+    return 'skipped';
   }
 
   // global 层：写入现有 Light Memory（~/.code-agent/memory/ + INDEX.md）
-  return writeGlobalMemory(entry);
+  return (await writeGlobalMemory(entry)) ? 'written' : 'skipped';
 }
 
 /** 全局层写入：复用 Light Memory 的文件格式和 INDEX.md 维护逻辑 */
@@ -376,6 +413,7 @@ async function writeGlobalMemory(entry: RoleMemoryEntry): Promise<boolean> {
 name: ${safeName}
 description: ${safeDescription}
 type: reference
+source: role-writeback
 ---
 
 ${safeContent}
@@ -401,6 +439,11 @@ ${safeContent}
 // ----------------------------------------------------------------------------
 // helpers
 // ----------------------------------------------------------------------------
+
+function truncateForPrompt(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? truncateForOutbound(trimmed, max).trim() + '...' : trimmed;
+}
 
 function truncate(text: string, max: number): string {
   const trimmed = text.trim();

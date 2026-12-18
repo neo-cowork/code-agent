@@ -68,7 +68,7 @@ import { applyPendingCommandPrefix } from './pendingCommand';
 import { openSideChat as openSideChatLayer } from '../sideChatFloaterState';
 import { parseBtwCommand } from './parseBtwCommand';
 import { shouldClearComposerAfterSend } from './utils';
-import { routeEnvelopeToQuestionCard } from './questionCardAnswer';
+import { routeEnvelopeToQuestionCard, routeOverflowReply } from './questionCardAnswer';
 import type { ComposerDraftSendOutcome } from './composerDraftStore';
 import { useComposerRejectedUploadsStore } from '../../../../stores/composerRejectedUploadsStore';
 import { dismissAttachmentLimitToast } from './attachmentMergeToast';
@@ -116,7 +116,7 @@ export interface UseChatInputSubmitParams {
   onSend: (envelope: ConversationEnvelope) => boolean | Promise<boolean>;
   onSteer?: (envelope: ConversationEnvelope) => Promise<SteerOrQueueOutcome | undefined>;
   /** Flush the idle draft and hold it across the optimistic clear. */
-  onComposerDraftOptimisticClear?: () => void;
+  onComposerDraftOptimisticClear?: (refillText?: string | null) => void;
   /** Drop the stored draft only after success (onSend true or a queued row persisted). */
   onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome) => void;
   /** Surface A 离线发送回滚后登记挂起自动重放或附件未发送提示。 */
@@ -416,7 +416,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     }
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }));
     addToInputHistory(historyEntry);
-    onComposerDraftOptimisticClear?.();
+    onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
     clearDraft();
     discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     setAttachments([]);
@@ -560,7 +560,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       addToInputHistory(commandValue);
       // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有一段内容」亮出来，
       // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
-      onComposerDraftOptimisticClear?.();
+      onComposerDraftOptimisticClear?.(commandValue);
       clearDraft();
       discardPendingResend();
       clearPendingCommand();
@@ -800,6 +800,10 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           generateMessageId,
         );
         const stamped: ConversationEnvelope = { ...envelope, clientMessageId };
+        if (!opts?.toBackground) {
+          const overflow = routeOverflowReply(currentSessionId, stamped);
+          if (overflow && await overflow) return true;
+        }
         if (!opts?.steer && !opts?.toBackground) {
           const routing = routeEnvelopeToQuestionCard(currentSessionId, stamped, t.userQuestion.composerHint);
           if (routing) return routing;

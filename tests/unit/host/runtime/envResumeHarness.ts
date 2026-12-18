@@ -28,8 +28,10 @@ import type { Message, AgentEvent } from '../../../../src/shared/contract';
 import type { TaskManager } from '../../../../src/host/task';
 import type { Router } from 'express';
 import type { EnvResumeProbeFactory } from '../../../../src/host/runtime/envResumeWaiter';
+import type { ContextAssemblyCtx } from '../../../../src/host/agent/runtime/contextAssembly/shared';
 
 const out = (label: string, value: unknown) => process.stdout.write(`${label} ${JSON.stringify(value)}\n`);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const databasePorts: { current: Record<string, unknown> } = { current: {} };
 
@@ -41,6 +43,16 @@ export interface CuaHarnessOptions {
   args?: Record<string, unknown>;
 }
 
+/** Kill-timing options. The 1339ms first chunk is the measured cold model delay, owned by the kill test. */
+export interface EnvResumeHarnessOptions {
+  leaseDurationMs?: number;
+  modelFirstChunkMs?: number;
+  killAfterModelStartMs?: number;
+  killAfterToolSave?: boolean;
+  /** Optional fault hook at the calendar tool boundary (runs only after green() unblocks). */
+  calendarExecute?: () => Promise<{ ok: true; output: string } | { ok: false; error: string; code?: string }>;
+}
+
 /** mail: the real mail_draft tool over a fake Mail connector that refuses (-1743) until green(), then saves one draft. */
 export async function harness(
   workspace: string,
@@ -50,6 +62,7 @@ export async function harness(
   mail = false,
   beforeResumedTurn?: () => Promise<void>,
   cua?: CuaHarnessOptions,
+  options?: EnvResumeHarnessOptions,
 ) {
   const db = new Database(file);
   const logger = createLogger('EnvResumeFixture');
@@ -60,7 +73,8 @@ export async function harness(
   const events = new ToolExecutionEventRepository(db);
   const repository = new DurableRunRepository(db); repository.migrate();
   const registry = getApplicationRunRegistry(); registry.clear();
-  registry.configureDurableKernel(new DurableRunKernel({ stores: repository, ownerId: 'env-host', processInstanceId: `env-process-${process.pid}`, leaseDurationMs: 120_000 }));
+  const kernel = new DurableRunKernel({ stores: repository, ownerId: 'env-host', processInstanceId: `env-process-${process.pid}`, leaseDurationMs: options?.leaseDurationMs ?? 120_000 });
+  registry.configureDurableKernel(kernel);
   const sessionId = 'env-session', runId = 'env-run', sourceId = 'env-source', toolCallId = 'env-call';
   // calendar: the real tool name, failing the way the native connector does (not_authorized), so the resolver decides to park.
   const name = cua ? cua.toolName : mail ? 'mail_draft' : calendar ? 'calendar' : sideEffect ? 'env_fixture_write' : 'env_fixture_read';
@@ -84,6 +98,20 @@ export async function harness(
   };
   const approvalCardDetails: Array<{ tool: string; approvedBeforeRestart?: unknown }> = [];
   const mailAttempts: string[] = []; let saved = 0;
+  const hangAfterCheckpoint = async () => {
+    const latest = await repository.getLatest(runId);
+    const state = (latest?.state ?? null) as { phase?: string; operationId?: string; envResumePending?: unknown } | null;
+    process.stdout.write(`KILL_SESSION ${JSON.stringify({
+      status: sessions.getSession(sessionId)?.status,
+      attempts: mailAttempts.length,
+      saved,
+      phase: state?.phase ?? null,
+      operationId: state?.operationId ?? null,
+      envResumePending: state?.envResumePending ?? null,
+    })}\n`);
+    process.stdout.write(`READY ${process.pid}\n`);
+    await new Promise<never>(() => {});
+  };
   // The connector tools only register on darwin; CI runs Linux, so register the real module (and connector) explicitly there.
   const registeredMailDraft = mail && !protocol.has('mail_draft');
   if (registeredMailDraft) protocol.register(mailDraftSchema, async () => (await import('../../../../src/host/tools/modules/connectors/mailDraft')).mailDraftModule);
@@ -94,6 +122,7 @@ export async function harness(
     executions++; seenCalls.push(context.currentToolCallId!); seenRuns.push(context.runId!);
     if (blocked && calendar) return { ok: false, error: 'Calendar not authorized', code: 'not_authorized' };
     if (blocked) throw new EnvBlockedError('perm_automation', 'mail', context.currentToolCallId!);
+    if (calendar && options?.calendarExecute) return await options.calendarExecute();
     return { ok: true, output: 'green tool result' };
   } }) }));
   setToolLedgerSink({
@@ -128,9 +157,31 @@ export async function harness(
       }
       if (mail) {
         // The model's next turn: it reads the recorded "not run" result and issues mail_draft again, once, through the production executor.
+        if (options?.modelFirstChunkMs !== undefined) {
+          const firstChunkMs = options.modelFirstChunkMs;
+          const killAfterMs = options.killAfterModelStartMs;
+          const { withNativeModelOperation } = await import('../../../../src/host/agent/runtime/contextAssembly/nativeModelCheckpoint');
+          const modelCtx = {
+            runtime: {
+              runId,
+              messages: messages(),
+              turn: { currentTurnId: 'env-turn-resume' },
+              control: { isCancelled: false, isInterrupted: false },
+            },
+          } as ContextAssemblyCtx;
+          await withNativeModelOperation(modelCtx, { provider: 'openai', model: 'fixture' }, new AbortController().signal, async () => {
+            if (killAfterMs !== undefined) {
+              await sleep(killAfterMs);
+              await hangAfterCheckpoint();
+            }
+            await sleep(firstChunkMs);
+            return { text: 'fixture-chunk' };
+          });
+        }
         sessions.addMessage(sessionId, { id: 'env-assistant-2', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'env-call-2', name, arguments: callArgs }] });
         const again = await executor(reissue.force).execute(reissue.tool ?? name, reissue.args ?? callArgs, { runId: reissue.runId ?? runId, sessionId, sourceMessageId: sourceId, currentToolCallId: 'env-call-2' });
         sessions.addMessage(sessionId, { id: 'env-tool-2', role: 'tool', content: '', timestamp: Date.now(), toolResults: [{ toolCallId: 'env-call-2', success: again.success, output: again.output, error: again.error }] });
+        if (options?.killAfterToolSave) await hangAfterCheckpoint();
         if (reissue.twice) await executor().execute(name, reissue.args ?? callArgs, { runId, sessionId, sourceMessageId: sourceId, currentToolCallId: 'env-call-3' });
       }
       await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: true });
@@ -168,12 +219,22 @@ export async function harness(
     executeTool: async (input) => {
       const plan = await registry.getDurableRehydrationPlan(runId);
       const handle = registry.bindRecoveredHandle(plan, workspace);
+      const release = () => { registry.unregister(runId, handle); };
+      input.signal?.addEventListener('abort', release, { once: true });
       try { return await executor().execute(input.name, input.arguments, { runId, sessionId, sourceMessageId: sourceId, currentToolCallId: input.toolCallId }); }
-      finally { registry.unregister(runId, handle); }
+      finally {
+        input.signal?.removeEventListener('abort', release);
+        registry.unregister(runId, handle);
+      }
     },
   });
-  const continueRun = () => continueParkedDurableRun({ sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(), envRecoveryPorts: ports });
-  return { db, registry, repository, sessions, messages, tasks, ports, continueRun, reissue,
+  const continueRun = (extra?: { expectedRunId?: string; autoRecovery?: { calendarFallback?: boolean; timeoutMs?: number }; ports?: typeof ports }) => continueParkedDurableRun({
+    sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(),
+    ...(extra?.expectedRunId ? { expectedRunId: extra.expectedRunId } : {}),
+    ...(extra?.autoRecovery ? { autoRecovery: extra.autoRecovery } : {}),
+    envRecoveryPorts: extra?.ports ?? ports,
+  });
+  return { db, registry, repository, sessions, messages, tasks, ports, continueRun, kernel, reissue,
     counts: () => ({ executions, resumes, seenCalls, seenRuns }),
     resumedOutcome: () => ({ events: [...resumedEvents], results: [...resumedResults] }),
     mailSaved: () => ({ attempts: mailAttempts.length, saved }),

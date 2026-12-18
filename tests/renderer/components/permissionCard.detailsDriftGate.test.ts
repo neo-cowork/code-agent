@@ -23,6 +23,7 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',
+  pathDisplays: 'delivered as imagePathDisplays after each entry is checked against its details.paths entry; a bare value is rejected',
   oldContent: 'ACP file-write duplicate of preview.before, which RequestDetails renders as the diff; no direct consumer',
   newContent: 'ACP file-write duplicate of preview.after, which RequestDetails renders as the diff; no direct consumer',
   // ponytail: the rows below park known card gaps: the host sends these keys and no renderer code reads them.

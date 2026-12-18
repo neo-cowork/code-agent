@@ -3,12 +3,13 @@
 // ----------------------------------------------------------------------------
 // 内存 store + stub 上游，不触网。覆盖：鉴权（token map / Supabase stub）、ok 路径、
 // 500/501 分界与跨用户隔离、全局熔断、计数器故障 fail-closed（绝不打上游）、413、
-// 模型服务端 pin、响应与日志永不携带 key、常量与客户端 JEV_MODEL 对齐。
+// 模型只认白名单、响应与日志永不携带 key、常量与客户端 JEV_MODEL 对齐。
 // 反向变异靶子：handler 里的 per-user 限额检查（验收 ⑥）。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_JEV_JUDGE_INPUT_USD_PER_MTOK,
+  ALLOWED_JEV_JUDGE_MODELS,
   DEFAULT_JEV_JUDGE_MODEL,
   estimateJevJudgeCallUsd,
   handleJevJudgeRequest,
@@ -161,7 +162,13 @@ describe('jev-judge handler：ok 路径与模型 pin', () => {
     expect(calls[0].body.model).toBe(DEFAULT_JEV_JUDGE_MODEL);
   });
 
-  it('客户端伪造 model 字段被丢弃：上游 body 的 model 仍是服务端 pin 值', async () => {
+  it('客户端点名白名单内的版本：按它报的版本打上游', async () => {
+    const calls: CapturedUpstreamCall[] = [];
+    await callHandler(makeEnv(), { body: { ...GOOD_BODY, model: JEV_MODEL }, fetchImpl: makeUpstreamFetch(calls) });
+    expect(calls[0].body.model).toBe(JEV_MODEL);
+  });
+
+  it('白名单外的 model 被丢弃：上游 body 的 model 是服务端缺省值', async () => {
     const calls: CapturedUpstreamCall[] = [];
     await callHandler(makeEnv(), { body: { ...GOOD_BODY, model: 'attacker-model' }, fetchImpl: makeUpstreamFetch(calls) });
     expect(calls[0].body.model).toBe(DEFAULT_JEV_JUDGE_MODEL);
@@ -174,8 +181,9 @@ describe('jev-judge handler：ok 路径与模型 pin', () => {
     expect(calls[0].body.model).toBe('jev-9.9.9-canary');
   });
 
-  it('服务端缺省模型与客户端 JEV_MODEL 常量一致（漂移即红）', () => {
-    expect(DEFAULT_JEV_JUDGE_MODEL).toBe(JEV_MODEL);
+  it('客户端 JEV_MODEL 必须在白名单里；没报版本的旧客户端停在 1.13.0（阈值按它标定）', () => {
+    expect(ALLOWED_JEV_JUDGE_MODELS).toContain(JEV_MODEL);
+    expect(DEFAULT_JEV_JUDGE_MODEL).toBe('jev-1.13.0');
     expect(DEFAULT_JEV_JUDGE_INPUT_USD_PER_MTOK).toBe(0.042);
   });
 });

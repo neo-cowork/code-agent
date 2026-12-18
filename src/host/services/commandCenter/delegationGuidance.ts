@@ -3,8 +3,7 @@ export const BACKGROUND_HANDOFF_SENTENCE = '我把这件事交给后台任务去
 export const BACKGROUND_HANDOFF_SENTENCE_EN = 'I handed this to a background task and will tell you the result when it finishes.';
 export const BACKGROUND_STILL_RUNNING_SENTENCE = '这件事还在做，这次没有再开一份。完成后告诉你结果。';
 export const BACKGROUND_STILL_RUNNING_SENTENCE_EN = 'This is still in progress, so I did not start another copy. I will tell you the result when it finishes.';
-export const BACKGROUND_HANDOFF_REPLY = 'After acceptance reply only: '
-  + `“${BACKGROUND_HANDOFF_SENTENCE}” Use the user’s language.`;
+export const BACKGROUND_HANDOFF_REPLY = 'After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.';
 
 // Shown to the user by the runtime when a turn ends with the request still undone.
 // The first is an offer, not a claim: nothing has been handed off at that point.
@@ -115,12 +114,24 @@ const SCREEN_CAPTURE_INTENT = /截图|截屏|截[^\n，。]{0,16}屏幕|\b(?:scr
 const SCREEN_CAPTURE_RULE = 'For any screen capture in this task, call the screenshot tool instead of Bash or screencapture. '
   + 'Omit outputPath unless <original_user_request> explicitly asks for a save path or filename.';
 
+// Keep conversion intermediates out of the workspace. The plan may cover only
+// one part of the request, so the original message alone cannot select the output.
+const DECK_FORMAT = /\bpptx?\b|powerpoint|幻灯片|演示文稿|演示稿/iu;
+const WORKBOOK_SOURCE = /\.xlsx?\b|\bexcel\b|工作簿/iu;
+const WORKBOOK_DECK_RULE = 'When converting a workbook to a presentation, unless the user specifies a different method or additional outputs, '
+  + 'read the source read-only and write only the final .pptx to the requested destination. '
+  + 'Keep all intermediate work in memory. Do not create script files, temporary files or slide directories. '
+  + 'For Python, pass code via standard input (a quoted heredoc) and use openpyxl and python-pptx in memory. '
+  + 'Reopen the saved presentation to verify the requested slide count before reporting its location.';
+
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
   return [
     DELEGATED_SCOPE_RULE,
     DELEGATED_METHOD_REQUIREMENT,
     DELEGATED_APPROVAL_RULE,
     DELEGATED_USER_COMMAND_RULE,
+    ...(DECK_FORMAT.test(plan) && (WORKBOOK_SOURCE.test(plan) || WORKBOOK_SOURCE.test(originalRequest ?? ''))
+      ? [WORKBOOK_DECK_RULE] : []),
     ...(originalRequest ? [
       DELEGATED_CONTEXT_RULE,
       ...(SCREEN_CAPTURE_INTENT.test(originalRequest) ? [SCREEN_CAPTURE_RULE] : []),

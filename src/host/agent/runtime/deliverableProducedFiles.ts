@@ -11,8 +11,10 @@
 // 收尾核对和 Bash 沿用成品发现规则，最终回复挂卡还可纳入工作区内的过程材料。
 // ============================================================================
 
+import { realpathSync, statSync } from 'node:fs';
+import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Message, ToolResult } from '../../../shared/contract';
-import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
+import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { createFileArtifact } from '../../tools/artifacts/artifactMeta';
@@ -20,6 +22,7 @@ import {
   collectReportedFilesOnDisk,
   isCommandOutputTool,
 } from '../../tools/artifacts/commandProducedFiles';
+import { isUnlistedInSnapshot, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
 
@@ -100,11 +103,16 @@ function replyFreshnessAnchor(messages: readonly Message[]): number {
 
 /** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
 function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }, forReplyArtifacts = false): string[] {
+  const sinceMs = replyFreshnessAnchor(input.messages);
   return collectReportedFilesOnDisk(input.finalText, {
     cwd: input.workingDirectory,
-    sinceMs: replyFreshnessAnchor(input.messages),
+    sinceMs,
     forReplyArtifacts,
-  }).map((file) => file.path);
+  })
+    // A reply can mention input files. The command collector's clock tolerance
+    // is too broad to decide which of those paths should get an artifact card.
+    .filter((file) => !forReplyArtifacts || file.mtimeMs >= sinceMs)
+    .map((file) => file.path);
 }
 
 /** 本轮写出的文件里「命令输出 / 最终回复报告的」那一部分：两处来源合并去重后的绝对路径。 */
@@ -117,12 +125,15 @@ export function collectProducedPathsThisRun(input: ProducedFileInput & { finalTe
   return paths;
 }
 
-/** 本会话工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂。 */
+/** 本会话非只读工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂；Read 等只读工具不上屏，不拦回复挂卡。 */
 function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
+  const names = toolNamesById(messages);
   const carried = new Set<string>();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
+      if (isReadOnlyArtifactTool(names.get(result.toolCallId))) continue;
       for (const artifact of collectToolArtifactsFromMetadata(result.metadata)) {
+        if (isReadOnlyArtifactTool(artifact.sourceTool)) continue;
         if (artifact.path) carried.add(artifact.path.normalize('NFC'));
       }
     }
@@ -136,12 +147,155 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  * 典型来源：派出去的后台任务在别的记录里跑，文件路径只随结果摘要回到这条回复里。
  * 没有这样的文件时返回 undefined。
  */
-export async function collectReplyFileArtifacts(input: ProducedFileInput & { finalText: string }): Promise<ToolArtifact[] | undefined> {
+export async function collectReplyFileArtifacts(input: ProducedFileInput & {
+  finalText: string;
+  excludedPaths?: readonly string[];
+}): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
+  for (const excluded of input.excludedPaths ?? []) carried.add(resolve(excluded).normalize('NFC'));
   const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
   const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
     filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
   ).catch(() => undefined)));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
+}
+
+/**
+ * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
+ * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
+ */
+export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
+  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
+  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
+  const root = resolve(workingDirectory);
+  for (const match of text.matchAll(re)) {
+    const raw = match[1];
+    const base = raw.split(/[/\\:：]/).pop();
+    if (!base) continue;
+    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
+    for (const candidate of candidates) {
+      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
+      try {
+        const info = statSync(candidate);
+        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
+      } catch {
+        // 点名的文件还不在盘上。
+      }
+    }
+  }
+  return false;
+}
+
+// Match the literal names of verified files, never infer a filename from prose.
+// A suffix inside a longer word is ambiguous, including adjoining Han characters.
+function coversName(prefix: string, name: string, plan = ''): boolean {
+  if (!prefix.endsWith(name)) return false;
+  const before = prefix.slice(0, -name.length);
+  if (/[\w.-]$/.test(before) && /^[\w.-]/.test(name)) return false;
+  if (!/\p{Script=Han}$/u.test(before) || !/^\p{Script=Han}/u.test(name)) return true;
+  // For joined Han text require an independent, delimited mention in the plan.
+  if (/^\p{Script=Han}\./u.test(name)) return false;
+  const index = plan.indexOf(name);
+  return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
+}
+
+const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+
+/** A path as the run's starting listing keys it: workspace-relative, `/`-separated, NFC. */
+function baselineKey(root: string, workspace: string, path: string): string {
+  return relative(path.startsWith(workspace) ? workspace : root, path).split(sep).join('/').normalize('NFC');
+}
+
+/**
+ * A delegated prompt can name its file without a creation verb next to a format word
+ * (「整理成一个新的 CSV 文件 meeting-actions.csv」). The requested format is then that of a file
+ * this run created, absent from its starting listing, whose name the prompt states.
+ */
+export function namedCreatedFormat(text: string, root: string, paths: string[], baseline: WorkspaceSnapshot | undefined): string | undefined {
+  if (!baseline || baseline.truncated) return undefined;
+  try {
+    const workspace = realpathSync(root) + sep;
+    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
+    for (const path of new Set(paths.map((value) => resolve(root, value)))) {
+      const name = basename(path).normalize('NFC');
+      const extension = extname(name).slice(1).toLowerCase();
+      const key = baselineKey(root, workspace, path);
+      if (!extension || existed.has(key) || isUnlistedInSnapshot(baseline, key) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      if (!text.normalize('NFC').includes(name)) continue;
+      return Object.keys(FORMAT_EXTENSIONS).find((format) => new RegExp(`^(?:${FORMAT_EXTENSIONS[format]})$`).test(extension)) ?? extension;
+    }
+  } catch {
+    // The workspace is gone: no format.
+  }
+  return undefined;
+}
+
+/**
+ * The files of the requested format this run delivered, or [] when the disk cannot show it.
+ * `baseline` lists the workspace as the run found it. A file in it is an input or the target of
+ * an in-place save; only a file the run created is a new output. Every file of the format that
+ * the request or plan names must be written this run or have existed before it.
+ */
+export function verifyRequestedWrites(
+  request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
+  baseline: WorkspaceSnapshot | undefined,
+): { path: string; sizeBytes: number }[] {
+  // Without a complete listing from the run's start a rewritten input looks like a new file.
+  if (!since || !paths.length || !baseline || baseline.truncated) return [];
+  const suffix = String.raw`\.(?:${FORMAT_EXTENSIONS[format] ?? format})`;
+  const fileType = new RegExp(suffix + '$', 'i');
+  const candidates = new Map<string, { path: string; sizeBytes: number }>();
+  try {
+    const workspace = realpathSync(root) + sep;
+    const local = (path: string) => relative(path.startsWith(workspace) ? workspace : root, path);
+    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
+    for (const path of new Set(paths.map((value) => resolve(root, value)))) {
+      if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      // The listing cannot say whether this file was there before the run.
+      if (isUnlistedInSnapshot(baseline, baselineKey(root, workspace, path))) continue;
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
+      candidates.set(path, { path, sizeBytes: info.size });
+    }
+    if (!candidates.size) return [];
+
+    const written = [...candidates.values()];
+    const known = (path: string) => ({ path, name: basename(path).normalize('NFC') });
+    const files = written.map(({ path }) => known(path)).sort((a, b) => b.name.length - a.name.length);
+    const old = [...existed].filter((key) => fileType.test(key)).map((key) => known(resolve(root, key)));
+    const fallback = plan?.normalize('NFC') ?? '';
+    const named = new Set<string>();
+    for (const text of [request.normalize('NFC'), fallback]) {
+      for (const match of text.matchAll(new RegExp(suffix + '\\b', 'gi'))) {
+        const prefix = text.slice(0, match.index + match[0].length);
+        const matches = (path: string, name: string, context = '') => {
+          if (!coversName(prefix, name, context)) return false;
+          if (!/[/\\]$/.test(prefix.slice(0, -name.length))) return true;
+          const normalized = prefix.replaceAll('\\', '/');
+          const relativePath = local(path);
+          return [resolve(root, relativePath), resolve(workspace, relativePath), relativePath, './' + relativePath, basename(root) + '/' + relativePath]
+            .some((value) => {
+              const target = value.normalize('NFC').replaceAll('\\', '/');
+              return normalized.endsWith(target) && !/[\p{L}\p{N}_./-]$/u.test(normalized.slice(0, -target.length));
+            });
+        };
+        const hit = files.find(({ path, name }) => matches(path, name))
+          ?? old.find(({ path, name }) => matches(path, name))
+          ?? (text !== fallback ? files.find(({ path, name }) => matches(path, name, fallback)) : undefined);
+        // A named file that was neither written this run nor present before it was not produced.
+        if (!hit) return [];
+        named.add(hit.path);
+      }
+    }
+    const created = written.filter(({ path }) => !existed.has(baselineKey(root, workspace, path)));
+    if (!named.size) return created;
+    const namedCreated = created.filter(({ path }) => named.has(path));
+    if (namedCreated.length) return namedCreated;
+    // No named file is new: an in-place save counts only when this run rewrote every named file
+    // and created nothing else. A named file left untouched may be a destination from an earlier turn.
+    return !created.length && [...named].every((path) => candidates.has(path)) ? written.filter(({ path }) => named.has(path)) : [];
+  } catch {
+    return [];
+  }
 }

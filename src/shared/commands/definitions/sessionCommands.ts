@@ -2,14 +2,15 @@
 // Session Commands - /clear, /sessions, /history
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import type { CommandDefinition } from '../types';
 import { loadCommandPort } from '../loadCommandPort';
 import { isRelayedInputMessage } from '../../contract/message';
 
 export const clearCommand: CommandDefinition = {
   id: 'clear',
-  name: '清空对话',
-  description: '清除当前会话消息',
+  name: commandCopy.clear.zh.name,
+  description: commandCopy.clear.zh.description,
   category: 'session',
   surfaces: ['cli', 'gui'],
   aliases: ['c'],
@@ -39,11 +40,12 @@ function shortenDir(dir: string | undefined): string {
 
 export const sessionsCommand: CommandDefinition = {
   id: 'sessions',
-  name: '会话列表',
-  description: '列出最近会话',
+  name: commandCopy.sessions.zh.name,
+  description: commandCopy.sessions.zh.description,
   category: 'session',
   surfaces: ['cli'],
   handler: async (ctx) => {
+    const text = commandCopy.sessions[ctx.getLocale?.() ?? 'zh'];
     const getSessionManager = ctx.getSessionManager as (() => { listSessions(n: number): Promise<Array<{ id: string; title: string; messageCount: number; updatedAt: number; workingDirectory?: string; gitBranch?: string; prLink?: { number: number } }>> }) | undefined;
     const agent = ctx.agent as { getSessionId?: () => string | null } | undefined;
 
@@ -56,7 +58,7 @@ export const sessionsCommand: CommandDefinition = {
       const sessionManager = getSessionManager();
       const sessions = await sessionManager.listSessions(10);
       if (sessions.length === 0) {
-        ctx.output.info('暂无会话');
+        ctx.output.info(text.empty);
       } else {
         const currentId = agent?.getSessionId?.();
         const lines = sessions.map(s => {
@@ -71,19 +73,20 @@ export const sessionsCommand: CommandDefinition = {
       }
       return { success: true };
     } catch {
-      ctx.output.error('无法获取会话列表');
-      return { success: false, message: '无法获取会话列表' };
+      ctx.output.error(text.failed);
+      return { success: false, message: text.failed };
     }
   },
 };
 
 export const historyCommand: CommandDefinition = {
   id: 'history',
-  name: '对话历史',
-  description: '查看当前会话消息',
+  name: commandCopy.history.zh.name,
+  description: commandCopy.history.zh.description,
   category: 'session',
   surfaces: ['cli'],
   handler: async (ctx) => {
+    const text = commandCopy.history[ctx.getLocale?.() ?? 'zh'];
     const agent = ctx.agent as { getHistory?: () => Array<{ role: string; content: string; metadata?: object | null }> } | undefined;
     if (!agent?.getHistory) {
       ctx.output.error('Agent not available');
@@ -93,16 +96,16 @@ export const historyCommand: CommandDefinition = {
     // 宿主转交的任务说明/回写通知不是用户说的话，不按「用户」列出。
     const history = agent.getHistory().filter((msg) => !isRelayedInputMessage(msg));
     if (history.length === 0) {
-      ctx.output.info('暂无对话历史');
+      ctx.output.info(text.empty);
     } else {
       const lines = history.map(msg => {
-        const role = msg.role === 'user' ? '👤 用户' : '🤖 助手';
+        const role = msg.role === 'user' ? text.user : text.assistant;
         const content = msg.content.length > 100
           ? msg.content.substring(0, 100) + '...'
           : msg.content;
         return `  ${role}: ${content}`;
       });
-      ctx.output.info('对话历史:\n' + lines.join('\n'));
+      ctx.output.info(text.title + '\n' + lines.join('\n'));
     }
     return { success: true };
   },
@@ -110,12 +113,12 @@ export const historyCommand: CommandDefinition = {
 
 export const resumeCommand: CommandDefinition = {
   id: 'resume',
-  name: '恢复会话',
-  description: '恢复之前的会话上下文',
+  name: commandCopy.resume.zh.name,
+  description: commandCopy.resume.zh.description,
   category: 'session',
   surfaces: ['cli'],
   args: [
-    { name: 'sessionId', description: '要恢复的会话 ID（可选，默认恢复最近未完成会话）', required: false },
+    { name: 'sessionId', description: commandCopy.resume.zh.arg, required: false },
   ],
   handler: async (ctx, args) => {
     const agent = ctx.agent as {

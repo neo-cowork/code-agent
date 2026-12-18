@@ -28,4 +28,19 @@ describe('recordMessageProcessorModelCallTelemetry', () => {
       cacheCreationTokens: 512,
     }));
   });
+
+  it('keeps a zero plain-input count when the whole prompt was cached or written to the cache', () => {
+    const onModelCall = vi.fn();
+    const ctx = {
+      telemetryAdapter: { onModelCall },
+      turn: { currentTurnId: 'turn-write' },
+      messages: [{ role: 'user', content: 'a long enough message to estimate' }],
+      modelConfig: { provider: 'openai', model: 'gpt-6.2-sol' },
+      stats: {},
+    };
+    recordMessageProcessorModelCallTelemetry(ctx as never, {
+      type: 'text', content: 'done', usage: { inputTokens: 0, outputTokens: 24, cacheCreationTokens: 12_000 },
+    } as never, 1, 10);
+    expect(onModelCall).toHaveBeenCalledWith('turn-write', expect.objectContaining({ inputTokens: 0, cacheCreationTokens: 12_000 }));
+  });
 });

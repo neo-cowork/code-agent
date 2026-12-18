@@ -45,7 +45,7 @@ const VoiceAuditDialog = React.lazy(() => import('./features/voice/VoiceAuditDia
 })));
 
 export const SessionActionsMenu: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sam = t.sessionReplay.sessionActionsMenu;
   const [open, setOpen] = useState(false);
   const [voiceAuditOpen, setVoiceAuditOpen] = useState(false);
@@ -294,8 +294,9 @@ export const SessionActionsMenu: React.FC = () => {
       openExternal: openExternalLink,
       copyText: copyPathToClipboard,
       notify: showToast,
+      language,
     });
-  }, [handleOpenReplay, showToast]);
+  }, [handleOpenReplay, language, showToast]);
 
   // 无会话或无可用动作时不渲染
   if (!currentSession) return null;
@@ -338,12 +339,14 @@ export const SessionActionsMenu: React.FC = () => {
     disabled: !canOpenReplay,
     onClick: () => { void handleOpenReplay(); },
   });
-  items.push({
-    key: 'audit',
-    label: sam.replayAuditLabel,
-    icon: <ClipboardList className="h-3.5 w-3.5" />,
-    onClick: () => { close(); openWorkbenchTab('audit'); },
-  });
+  if (canOpenReplay) {
+    items.push({
+      key: 'audit',
+      label: sam.replayAuditLabel,
+      icon: <ClipboardList className="h-3.5 w-3.5" />,
+      onClick: () => { close(); openWorkbenchTab('audit'); },
+    });
+  }
   if (voiceLiveInstalled) {
     items.push({
       key: 'voice-audit',

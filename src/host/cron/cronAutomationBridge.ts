@@ -13,6 +13,7 @@ import type {
 } from '../../shared/contract/cron';
 import { getSessionAutomationService } from '../services/sessionAutomation';
 import type {
+  CronUrgency,
   SessionAutomationConfig,
   SessionAutomationNextStageConfig,
   SessionAutomationStatus,
@@ -31,6 +32,7 @@ import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
 import { formatCronExpressionLabel, humanizeEverySchedule } from '../../shared/cronHumanize';
 import { formatCronTimeZoneSuffix } from '../../shared/cronTimeZone';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
+import { isCronJobLoginWallPaused, isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
@@ -70,17 +72,40 @@ function readCronReviewSummaryLine(summary: string | undefined): string | undefi
   return line ? truncateSummaryAtBoundary(line, 120) : undefined;
 }
 
+const triageLabels = new Map<string, CronUrgency>([
+  ['今日必办', 'must_today'], ['可以稍后', 'can_wait'], ['仅供参考', 'fyi'],
+  ['must do today', 'must_today'], ['can wait', 'can_wait'], ['fyi', 'fyi'],
+]);
+
+function readReviewTriage(summary: string | undefined, urgency: CronUrgency | undefined) {
+  if (!summary || !urgency) return undefined;
+  const items: Array<{ urgency: CronUrgency; text: string }> = [];
+  const notes: string[] = [];
+  for (const line of summary.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:[-*]\s+)?([^:：]{1,24})[:：]\s*(.+)$/);
+    const tier = match && triageLabels.get(match[1].trim().toLowerCase());
+    if (tier && match[2].trim()) items.push({ urgency: tier, text: match[2].trim() });
+    else if (line.trim()) notes.push(line);
+  }
+  // Never hide the run-level urgency when a model returns contradictory labels.
+  if (items.length < 2 || !items.some(item => item.urgency === urgency)) return undefined;
+  return { items, ...(notes.length ? { notes: notes.join('\n') } : {}) };
+}
+
 function readCronReviewDigest(
   value: unknown,
+  urgency: CronUrgency | undefined,
   cwd: string | undefined,
 ): NonNullable<SessionAutomationConfig['pendingReview']>['digest'] | undefined {
   if (!isRecord(value) || !Array.isArray(value.artifacts)) return undefined;
   const summaryText = readCronDigestReason(value);
   const summaryLine = readCronReviewSummaryLine(summaryText);
+  const triage = readReviewTriage(summaryText, urgency);
   const artifacts = resolveCronArtifactsForReview(value.artifacts, cwd);
   if (artifacts.length === 0 && !summaryLine && value.notDone !== true) return undefined;
   return {
     artifactCount: artifacts.length > 0 ? artifacts.length : value.artifacts.length,
+    ...(triage ? { triage } : {}),
     ...(summaryLine ? { summaryLine } : {}),
     ...(summaryText && summaryText !== summaryLine ? { summaryText } : {}),
     ...(value.notDone === true ? { notDone: true } : {}),
@@ -183,7 +208,7 @@ export async function recordCronAutomationCreated(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       nextRunAt: withRuntimeState.nextRunAt,
@@ -206,7 +231,7 @@ export function syncCronAutomationFromJob(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       nextRunAt: withRuntimeState.nextRunAt,
@@ -292,7 +317,7 @@ export async function recordCronAutomationExecution(
         id: `${getCronAutomationType(definition)}:${definition.id}`,
         sourceSessionId,
         type: getCronAutomationType(definition),
-        status: withRuntimeState.enabled ? 'active' : 'paused',
+        status: isCronJobRunnable(withRuntimeState) ? 'active' : 'paused',
         title: definition.name,
         cadenceLabel: formatCronScheduleLabel(definition.schedule),
         nextRunAt,
@@ -312,7 +337,7 @@ export async function recordCronAutomationExecution(
         : execution.status === 'failed'
           ? 'failed'
           : 'completed';
-    const keepActive = withRuntimeState.enabled && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
+    const keepActive = isCronJobRunnable(withRuntimeState) && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && execution.status === 'completed'
@@ -325,6 +350,7 @@ export async function recordCronAutomationExecution(
     const urgencyRaw = typeof resultRecord?.urgencyRaw === 'string' ? resultRecord.urgencyRaw : undefined;
     const digest = readCronReviewDigest(
       resultRecord?.digest,
+      urgency,
       readRunSessionWorkingDirectory(execution.sessionId),
     );
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction
@@ -343,7 +369,7 @@ export async function recordCronAutomationExecution(
       .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
-      : cancelled
+      : cancelled || isCronJobLoginWallPaused(withRuntimeState)
         ? 'paused'
         : reviewable
           ? 'pending_review'
@@ -416,7 +442,7 @@ export async function recordCronAutomationActionModeChanged(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       sourceRefId: definition.id,

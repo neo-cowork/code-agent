@@ -26,6 +26,8 @@ export interface ChannelCloudRunPort {
   admit(input: ChannelCloudRunAdmitInput): ChannelCloudRunAdmission;
   /** 桥接层自己跑完一轮后收线；排队行的提升轮同样经这里收线。 */
   settle(runId: string, state: 'succeeded' | 'failed'): void;
+  /** Returns the execution ID read back from the admitted channel row. */
+  bindExecutionRunId(runId: string, executionRunId: string): string | null;
   deferUnstarted(runId: string): void;
   /**
    * 等一条排队行被提升执行并收线（终态），resolve 值为收线时的终态。调用方
@@ -34,6 +36,11 @@ export interface ChannelCloudRunPort {
    * 与「从未执行就被打断」（interrupted/abandoned）——后者等不来任何回复。
    */
   waitForSettled(runId: string): Promise<string>;
+  /**
+   * 重启打断的通道轮由账本在通道重连后认领并补跑。持有到该行重新收线前对该会话
+   * 返回 true：持久化自动续跑据此让路，同一条消息不会被两条路径各答一遍。
+   */
+  ownsInterruptedTurn(sessionId: string): boolean;
 }
 
 let port: ChannelCloudRunPort | null = null;

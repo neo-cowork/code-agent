@@ -45,7 +45,6 @@ import { isDelegationTool } from '../../../../../utils/agentActivity';
 import { backgroundTaskFailureCopy } from '../../../../../utils/agentFailureCopy';
 import { DelegationHeader, DelegationReceipt } from './DelegationReceipt';
 import { renderSearchHighlightedText, useSearchToolReveal } from '../../searchToolReveal';
-import { projectSupersededDelegationFailures } from './delegationFailureRuns';
 import {
   deriveDelegationPresentation,
   resolveAgentActivityTarget,
@@ -211,14 +210,6 @@ export function ToolCallDisplay({
   }, [agentTree?.nodes, backgroundTasks, delegationTool, memberDetail, sessionId, toolCall, t]);
 
   const sessionMessages = useSessionStore((state) => state.messages);
-  const failureSuperseded = useMemo(() => {
-    if (delegationPresentation?.state !== 'failed' || !sessionMessages || sessionId !== currentSessionId) return false;
-    return projectSupersededDelegationFailures(
-      sessionMessages,
-      (call) => deriveDelegationPresentation(call, backgroundTasks, [], t),
-    ).has(toolCall.id);
-  }, [delegationPresentation?.state, sessionMessages, sessionId, currentSessionId, backgroundTasks, t, toolCall.id]);
-
   const taskStatusMessages = toolCall.name === 'task_status' && sessionId && sessionId === currentSessionId
     ? sessionMessages
     : undefined;
@@ -230,10 +221,15 @@ export function ToolCallDisplay({
   );
 
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
-  // Pending delivery is a receipt snapshot, not live delegated work.
+  // Local queued tasks are live. Cloud delivery receipts only report a dispatch snapshot.
   const state = delegationPresentation?.state;
+  const declined = state === 'declined';
   const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
-    state === 'queued' || state === 'awaitingStart' ? undefined : state);
+    state === 'queued' && toolCall.name === 'delegate_task' ? 'working'
+      : state === 'queued' || state === 'awaitingStart' || state === 'declined' ? undefined : state);
+  const showRecoveredEdit = toolCall.result?.metadata?.recovered === true
+    && toolCall.result.metadata.bounced !== true && !terminal.neverRun && !terminal.handedOff
+    && /^(edit|edit_file)$/i.test(toolCall.name);
   // A receipt row renders its own outcome text, so its icon follows the receipt (even past a recovered result).
   const derivedStatus: ToolStatus = statusOverride ?? (receipt && !awaitingApproval
     ? receipt.status === 'failed' ? 'error' : 'success'
@@ -370,7 +366,9 @@ export function ToolCallDisplay({
           }
         }}
       >
-        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />
+        {declined
+          ? <span aria-hidden="true" className="w-4 shrink-0 text-center text-zinc-500">–</span>
+          : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />}
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader
@@ -385,7 +383,7 @@ export function ToolCallDisplay({
               showDetailName={canExpand && isExpanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
-        {receipt && (
+        {receipt && !declined && (
           <ToolReceiptMeta receipt={receipt} />
         )}
         {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !isExpanded && !isBashTool(toolCall) && status !== 'interrupted' && !(mcpAppLink && mcpAppReady) && (
@@ -414,13 +412,13 @@ export function ToolCallDisplay({
               用户亲手点的拒绝会被渲染成「未能自动批准」，而同一屏上方的组头（走
               humanizeToolFailureReason）显示「审批被拒绝」——同一件事两处自相矛盾。 */}
           {humanizeToolFailureReason(toolCall, t)}
-          {toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.handedOff && /^(edit|edit_file)$/i.test(toolCall.name) && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
+          {showRecoveredEdit && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
         </div>
       )}
 
       {/* 已恢复的 Edit 失败行（recovered ⇒ 非 error）的安静脚注：只有后续同一处编辑真成功时才展示；
           检索重试与系统关卡封口（bounced / skipped）虽降级为 recovered，但不是「后续修改已成功」。 */}
-      {status !== 'error' && toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.skipped && !terminal.handedOff && !delegationPresentation && /^(edit|edit_file)$/i.test(toolCall.name) && (
+      {status !== 'error' && showRecoveredEdit && !delegationPresentation && (
         <div className="ml-6 mt-1 text-xs leading-5 text-badge-success" data-testid="tool-call-recovered-note">
           {t.deliveryExperience.recovered}
         </div>
@@ -436,7 +434,7 @@ export function ToolCallDisplay({
           }}>{t.deliveryExperience.continueQuestion}</Button>
       )}
 
-      {delegationPresentation && <DelegationReceipt presentation={delegationPresentation} superseded={failureSuperseded} />}
+      {delegationPresentation && !declined && <DelegationReceipt presentation={delegationPresentation} />}
 
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />
@@ -459,14 +457,17 @@ export function ToolCallDisplay({
       )}
 
       {/* Expanded details - indented under tool name */}
-      {!backgroundShellLaunch && isExpanded && receipt && (
+      {declined && isExpanded && (
+        <div className="ml-6 text-xs text-zinc-500">{t.chat.delegationReceipt.declinedDetail}</div>
+      )}
+      {!declined && !backgroundShellLaunch && isExpanded && receipt && (
         <ReceiptDetail
           receipt={receipt}
           toolCall={displayToolCall}
           highlightText={searchRevealed && searchReveal?.text ? searchReveal.text : undefined}
         />
       )}
-      {!backgroundShellLaunch && !isQuestion && isExpanded && !receipt && (
+      {!declined && !backgroundShellLaunch && !isQuestion && isExpanded && !receipt && (
         <div className="ml-6 animate-fadeIn">
           <ToolDetails
             toolCall={displayToolCall}

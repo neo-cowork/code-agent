@@ -228,14 +228,15 @@ describe('installed: the managed directory goes to the end of PATH, nothing else
     expect(result.ok && result.env).toMatchObject({ PATH: `${managedDir}${path.delimiter}/usr/bin`, UserInstallation: 'file:///Users/example/my-profile', OSL_SOCKET_PATH: '/Users/example/sockets' });
   });
 
-  it('does not prepare the env when a soffice somewhere else on PATH answers (that copy is not this hook\'s)', () => {
+  it('also prepares the env when the user\'s own soffice answers (it starts in the same sandbox); PATH stays as it was', () => {
     installManaged();
     const otherBin = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-lo-other-'));
     fs.writeFileSync(path.join(otherBin, 'soffice'), '#!/bin/sh\n', { mode: 0o755 });
     delete process.env.CODE_AGENT_LIBREOFFICE_MANAGED_ONLY;
     try {
       const result = run('soffice --version', `/usr/bin${path.delimiter}${otherBin}${path.delimiter}/bin`);
-      expect(result.ok && result.env.UserInstallation).toBeUndefined();
+      expect(result.ok && result.env.UserInstallation).toMatch(/^file:/);
+      expect(result.ok && result.env.PATH).not.toContain(managedDir);
     } finally {
       fs.rmSync(otherBin, { recursive: true, force: true });
     }

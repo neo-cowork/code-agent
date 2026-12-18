@@ -101,6 +101,15 @@ const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   en: 'Write the summary, including any reason the task was not done, in English.',
 };
 
+function buildOptedInPersonalSourceInstruction(skillIds: string[], language: SessionTitleLanguage): string {
+  if (language === 'zh') {
+    return `本任务已允许使用这些个人技能：${skillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+      + '对通过个人技能读取的个人聊天或即时消息，在回复正文、<cron_summary>、<cron_snapshot> 和 <cron_alert> 中，每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。各事项分开写，保留相关的人或群，不另行说明省去了哪些内容。严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。';
+  }
+  return `This task is allowed to use these personal skills: ${skillIds.join(', ')}. When a skill's description matches a source the task needs, use that skill first to read the source. Its commands still require user approval. Do not claim to have read the source without approval.`
+    + ' For personal chat or IM items read through personal skills, write only a one-sentence matter gist per item in the reply, <cron_summary>, <cron_snapshot>, and <cron_alert>: who or which group needs what action or is discussing what topic, and why it fits that tier. Keep the items separate and name the person or group in each gist. Omit any commentary about what you left out. Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.';
+}
+
 export function buildCronAgentPrompt(
   prompt: string,
   snapshot: unknown,
@@ -135,7 +144,7 @@ export function buildCronAgentPrompt(
   // 「执行动作」= cronEditorChrome en tabs.action —— 改词条时两处同步。
   const personalChatSourceRule = personalSkillIds?.length || !mentionsChatSource(prompt) ? '' : PERSONAL_CHAT_SOURCE_RULE[replyLanguage];
   const personalSourceInstruction = personalSkillIds?.length
-    ? `本任务已允许使用这些个人技能：${personalSkillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+    ? buildOptedInPersonalSourceInstruction(personalSkillIds, replyLanguage)
     : personalChatSourceRule;
   // 用户自定义 must_today 判据（N-CRON-MORNING-TRIAGE-URGENCY-RULE）：给了就替换
   // 括号里 must_today 的内置定义，其余档位定义与 urgency 头格式不动；缺省/空白时
@@ -146,8 +155,14 @@ export function buildCronAgentPrompt(
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
     + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
+    + '每日前瞻、每日回顾、每周回顾等多来源汇总默认「有什么用什么」，用户明确要求必读的来源除外。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。'
     + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。'
-    + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage];
+    + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage]
+    + (trimmedCriteria || notifyWhen?.trim()
+      ? '对分诊或按轻重缓急整理的任务，<cron_summary> 第一行必须写最高档的 urgency 头。随后每件事项单独一行，行首严格使用'
+        + (replyLanguage === 'en' ? '“Must do today: ”、“Can wait: ”或“FYI: ”' : '“今日必办：”、“可以稍后：”或“仅供参考：”')
+        + '再写具体事项和期限。不要重复总述、空档或加列表符号。未读取的来源另起行，不加档位。'
+      : '');
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   // notifyWhen 打扰判据（N-CRON-RESTATE-HUMAN-WHEN）：设置后让模型自判本次是否
   // 值得打扰——满足判据才输出 <cron_alert>，host 侧按该标记门通知与推送。

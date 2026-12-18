@@ -34,7 +34,7 @@ import type {
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../utils/backgroundFailureReason';
 import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
 import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
@@ -105,6 +105,7 @@ export function buildGlobalTaskRecords(args: {
       const presentation = getSessionStatusPresentation({
         taskState: state,
         sessionStatus: session?.status,
+        language: args.language,
       });
       const status = sessionStatusKindToTaskStatus(presentation.kind);
       return {
@@ -380,7 +381,8 @@ function backgroundTaskResumeHint(
     // 失败原因先过语义化清洗（ADR-050 / FB-746）：「Cannot read properties of …」这类
     // raw JS 异常清洗为空时不进行，改走 blockedCategory 的 i18n 类别文案；
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
-    const { reason, category } = describeBackgroundFailure(task.failure.message, language);
+    const { reason, category, nextStep } = backgroundFailureReason(task.failure.message, language, t);
+    if (nextStep) return { hint: reason, failureNextStep: nextStep };
     if (reason) return { hint: reason, failureCategory: category };
     return { blockedCategory: category, failureCategory: category };
   }
@@ -444,7 +446,12 @@ export function buildLedgerTaskRecords(
         status,
         ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
-        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
+        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? {
+          outcomeKey: 'delete-incomplete' as const,
+          ledgerTaskId: task.id,
+          leftoverPaths: task.leftoverPaths,
+          completedAt: task.completedAt ?? task.updatedAt,
+        } : {}),
         steps: [
           {
             title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
@@ -516,6 +523,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
     : null;
 
   return useMemo(() => {
+    const uiLang = language === 'en' ? 'en' : 'zh';
     const run = buildRunUiState({
       projection,
       sessionId: currentSessionId,
@@ -523,7 +531,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       taskProgress,
       todos: statusRail.todos.items,
       pendingApprovalId,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
       backgroundTasks,
     });
     const sessionTask = buildSessionTaskRecord({
@@ -533,7 +541,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       sessionTasks,
       todos: statusRail.todos.items,
       taskProgress,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
     });
     const ledgerTasks = buildLedgerTaskRecords(backgroundTasks, currentSessionId, language, {
       pendingPermissionRequest,
@@ -545,7 +553,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
 
     return {
       run,
-      loopDecisions: buildLoopDecisionViews(projection),
+      loopDecisions: buildLoopDecisionViews(projection, uiLang),
       tools: buildSessionToolCapabilityViews(projection),
       tasks: [
         ...(sessionTask ? [sessionTask] : []),
@@ -558,7 +566,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
         selectedAgentId: selectedSwarmAgentId,
         language,
       }).concat(workflowSubagents),
-      memoryActivities: buildSessionMemoryActivityEvents(projection),
+      memoryActivities: buildSessionMemoryActivityEvents(projection, uiLang),
       outputs: buildOutputArtifactViews(projection),
     };
   }, [

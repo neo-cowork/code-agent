@@ -1,3 +1,4 @@
+import { oauthConsentZh } from './oauthConsentText';
 import { mcpTrustSummaryZh } from './capabilitySheet';
 import { modelSwitcherCopyZh } from './modelSwitcherCopy'; import { getSettingsVocabulary } from './settingsVocabulary';
 import { zhSkillCaution } from './zhSkillCaution';
@@ -191,6 +192,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         temperature: '温度',
         temperaturePrecise: '精确',
         temperatureCreative: '创意',
+        temperatureUnsupportedHint: '此模型不支持设置温度。',
         temperatureDefaultOnlyHint: '当前模型只支持默认温度 1，运行时会自动使用该值。',
       },
       toast: {
@@ -233,7 +235,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       bridgedFromBadge: '来自 {name}',
       builtinTitle: '内置模型',
       defaultBadge: '默认',
-      defaultHint: '点选一个作为默认；设计画布出图时使用，画布里手动切换过的不受影响。',
+      defaultHint: '点选一个作为默认；在设计画布里生成时使用。',
       defaultSaved: '默认生成模型已保存',
       configureButton: '去配置',
       loadDefaultsFailed: '加载生成默认值失败',
@@ -564,8 +566,6 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       title: 'MCP',
       description: '配置 Agent 可调用的外部工具服务器。运行状态和桥接诊断收在下方，不占主要设置流。',
       focusPromptPrefix: '来自会话页：正在处理 ',
-      focusPromptKindMcp: 'MCP',
-      focusPromptKindConnector: '连接器',
       closeFocusPrompt: '关闭提示',
       grid: {
         title: '服务概览',
@@ -703,21 +703,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         description: '了解外部工具服务何时会自动连接。',
         body: 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。',
       },
-      oauthConsent: {
-        title: '授权 MCP 服务器',
-        description: '即将在系统浏览器打开授权页。请确认请求来源和回调地址后再继续。',
-        authorize: '授权',
-        decline: '拒绝',
-        emptyValue: '-',
-        fields: {
-          serverName: '服务器',
-          serverUrl: '服务器地址',
-          configSource: '配置来源',
-          scope: '授权范围',
-          authorizationServer: '授权服务器',
-          redirectHost: '回调地址',
-        },
-      },
+      oauthConsent: { ...oauthConsentZh },
       discover: {
         chinaDirect: '国内直连',
         officialFeatured: '官方精选',

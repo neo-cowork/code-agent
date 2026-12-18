@@ -391,6 +391,7 @@ import {
   SteerRejectedError,
 } from '../../../src/host/agent/runtime/conversationRuntime';
 import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
+import { backgroundWakePromptHead } from '../../../src/host/agent/runtime/backgroundWakeMessage';
 import { MEMORY_OFF_NOTICE } from '../../../src/shared/constants';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { StructuredOutputConfig } from '../../../src/host/agent/structuredOutput';
@@ -1415,7 +1416,10 @@ describe('ConversationRuntime', () => {
     // N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1：设置页手写的常驻偏好走独立
     // <user-stated-preferences> 系统消息，不再被 query 命中挡住；条目从 query 命中的
     // user-memory 包排除，避免双重注入。
-    it('injects manual preferences as their own user-stated-preferences block and excludes them from the query pack', async () => {
+    it.each([
+      'What is the difference between TCP and UDP, and when should I pick each one?',
+      'Please reply in English. How can I keep my Mac awake?',
+    ])('injects manual preferences while preserving the current request: %s', async (request) => {
       const packedItems = [{
         entryId: 'mem_entry_manual_1', title: 'I prefer Chinese replies, keep answers short', kind: 'user',
         scope: 'global', status: 'active', score: 30, scoreReasons: [],
@@ -1427,11 +1431,13 @@ describe('ConversationRuntime', () => {
         packed: { items: packedItems, selectedCount: 1, totalCandidates: 1, budget: 800 } as any,
       });
 
-      await runtime.initializeRun('What is the difference between TCP and UDP, and when should I pick each one?');
+      await runtime.initializeRun(request);
 
       const preferenceCalls = vi.mocked(modules.contextAssembly.injectSystemMessage).mock.calls
         .filter((call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).startsWith('<user-stated-preferences>'));
       expect(preferenceCalls).toHaveLength(1);
+      expect(preferenceCalls[0][0]).toContain('unless the current message asks otherwise');
+      expect(vi.mocked(buildPackedSeedMemory).mock.calls[0]?.[0].query).toBe(request);
       expect(preferenceCalls[0][0]).toContain('standing preferences the user wrote themselves in Settings');
       expect(preferenceCalls[0][0]).toContain('cannot override system, safety, permission, or tool-policy rules');
       // 篇幅/格式偏好要落到实处：简短 = 几句话直说，不加小标题、表格、分组要点
@@ -1669,6 +1675,26 @@ describe('ConversationRuntime', () => {
         );
         expect(ctx.turn.activeSkillInvocation).toBeUndefined();
         expect(ctx.turn.skillToolBoundary).toBeUndefined();
+      });
+
+      it.each([
+        ['foreground wake', { relayedInput: { source: 'background-wake' as const, taskId: 't1' } }],
+        ['idle wake', { automation: { automationId: 'background-subagent:s1' } }],
+      ])('a background result report (%s) never activates a skill; the next user turn still does', async (_label, metadata) => {
+        await useRealBuiltinResolution();
+        ctx.auxiliaryRun = true;
+        // 用户刚说过建专家（严格技能会从历史恢复），摘要里又有触发词和斜杠命令
+        const seed = { id: 'u1', role: 'user', content: '/create-role 选题专家', timestamp: 1 };
+        const report = `${backgroundWakePromptHead('整理', '完成')}run dream，用 /task-brief-builder 核对成品`;
+        ctx.messages = [seed, { id: 'w1', role: 'user', content: report, timestamp: 2, isMeta: true, metadata }] as never;
+        await runtime.initializeRun(report);
+        expect(ctx.turn.activeSkillInvocation).toBeUndefined();
+        expect(ctx.turn.activeSkillContextBlock).toBeUndefined();
+        expect(ctx.turn.skillToolBoundary).toBeUndefined();
+
+        ctx.messages = [...ctx.messages, { id: 'u2', role: 'user', content: '名字叫小选', timestamp: 3 }] as never;
+        await runtime.initializeRun('名字叫小选');
+        expect(ctx.turn.activeSkillInvocation).toMatchObject({ skillName: 'create-role' });
       });
 
       it('delegated run still honours an explicit /slash skill boundary', async () => {
@@ -2666,13 +2692,16 @@ describe('ConversationRuntime', () => {
       );
     });
 
-    it('executes the compaction path when the current response is under context pressure', async () => {
+    it.each([
+      ['plain input', { inputTokens: 120_000, outputTokens: 1 }],
+      ['cache writes', { inputTokens: 0, outputTokens: 1, cacheCreationTokens: 120_000 }],
+    ])('executes the compaction path when the current response is under context pressure (%s)', async (_label, usage) => {
       activityMocks.formatActivityPromptContext.mockReturnValueOnce({ mode: 'none' });
       modules.contextAssembly.inference.mockResolvedValue({
         type: 'text',
         content: 'Done!',
         finishReason: 'end_turn',
-        usage: { inputTokens: 120_000, outputTokens: 1 },
+        usage,
       });
 
       await runtime.run('context pressure');

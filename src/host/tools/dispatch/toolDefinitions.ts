@@ -163,12 +163,15 @@ export function getDeferredToolDefinitions(): ToolDefinition[] {
  */
 export function getLoadedDeferredToolDefinitions(
   descriptionContext?: ToolDescriptionContext,
+  includeForegroundPageRead = false,
 ): ToolDefinition[] {
   const toolSearchService = getToolSearchService();
   const core = new Set(CORE_TOOLS);
   const loadedNames = new Set(
     toolSearchService.getLoadedDeferredTools().filter((name) => !core.has(name)),
   );
+  // Use the exact registry key for this turn only. Deferred search aliases it to WebFetch.
+  if (includeForegroundPageRead) loadedNames.add('web_fetch');
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const decideAvailable = isDecideToolAvailable();
 

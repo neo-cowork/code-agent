@@ -41,6 +41,8 @@ export interface RunUiState {
   toolStepOutcome?: { failed: number; total: number; deniedByUser?: number };
   /** 本轮交给后台的任务（按 toolCallId 对上）全部结束且有失败/取消时的终态词键；仍有在跑或都成功时缺省 */
   delegatedTerminal?: OutcomeKey;
+  /** 本轮交给后台的任务（同一 toolCallId 过滤）仍有未结束项；表头据此保持进行中 */
+  delegatedPending?: boolean;
   /** 当前轮起止时间（来自 TraceTurn），Overview Run header 的用时来源 */
   startedAt?: number;
   endedAt?: number;
@@ -106,6 +108,10 @@ export interface TaskRecord {
   failed?: boolean;
   /** 失败行的终态词键：有就按它取徽章词（删除没成功 → 未完成），缺省仍是「失败」 */
   outcomeKey?: OutcomeKey;
+  /** 删除未完成时，与聊天回执共用账本任务 ID 和结束时间来识别重试。 */
+  ledgerTaskId?: string;
+  leftoverPaths?: string[];
+  completedAt?: number;
   /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
   failureCategory?: TaskBlockedCategory;
   failureNextStep?: string;

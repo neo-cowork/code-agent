@@ -11,9 +11,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
-import type { QueuedInput } from '../../../src/shared/contract/queuedInput';
+import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
-import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
 
@@ -35,7 +35,7 @@ import { QueuedInputTray } from '../../../src/renderer/components/features/chat/
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import * as platform from '../../../src/renderer/utils/platform';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
-import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
+import { DomainInvokeError, invokeDomain } from '../../../src/renderer/services/ipcService';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
@@ -118,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -275,16 +276,54 @@ describe('ToolCallDisplay · MCP app frame', () => {
   });
 
   it('acknowledges and enqueues a sourced view message during an active turn', async () => {
-    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
-    const send = vi.fn();
-    const { frame, post } = await mountActionFrame(send);
+    const items: QueuedInput[] = [];
     let finishEnqueue!: () => void;
-    ipc.invokeDomain.mockImplementationOnce(() => new Promise<void>((resolve) => { finishEnqueue = resolve; }));
+    let finishSecond!: () => void;
+    const secondAck = new Promise<void>((resolve) => { finishSecond = resolve; });
+    const firstAck = new Promise<void>((resolve) => { finishEnqueue = resolve; });
+    let settle!: (event: QueuedInputSettledEvent) => void;
+    vi.stubGlobal('codeAgentAPI', {
+      on(channel: string, handler: typeof settle) {
+        if (channel === IPC_CHANNELS.QUEUED_INPUT_SETTLED) settle = handler;
+        return vi.fn();
+      },
+    });
+    let releaseList!: () => void;
+    const slowList = new Promise<void>((resolve) => { releaseList = resolve; });
+    // Exercise the real IPC read deduplication, including host-only queue transitions.
+    ipc.invokeDomain.mockImplementation(invokeDomain);
+    vi.stubGlobal('codeAgentDomainAPI', { invoke: vi.fn(async (_domain, action, payload) => {
+      if (action === 'readAppResource') return { success: true, data: { html: APP_HTML, sandboxUrl: SANDBOX_URL } };
+      if (action === 'list') {
+        const data = items.map(item => ({ ...item }));
+        if (data[0]?.status === 'sending') await slowList;
+        return { success: true, data };
+      }
+      if (action !== 'enqueue') throw new Error(action);
+      await (items.length ? secondAck : firstAck);
+      const row: QueuedInput = {
+        ...payload, status: 'queued', retryCount: 0, position: items.length,
+        pausedReason: null, createdAt: 1, updatedAt: 1,
+      };
+      items.push(row);
+      return { success: true, data: row };
+    }) });
+    const send = vi.fn();
+    const { frame, post } = await mountActionFrame(
+      send,
+      <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
+    );
     const restoreTurn = markTurnActive();
     try {
       fromSandbox(frame, VIEW_MESSAGE);
       await flush();
       expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'send' }), SANDBOX_ORIGIN);
+      fromSandbox(frame, {
+        ...VIEW_MESSAGE, id: 'second',
+        params: { role: 'user', content: [{ type: 'text', text: 'And in UTC?' }] },
+      });
+      await flush();
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'second' }), SANDBOX_ORIGIN);
       const enqueues = ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
         domain === IPC_DOMAINS.QUEUED_INPUT && action === 'enqueue');
       expect(enqueues).toHaveLength(1);
@@ -301,6 +340,31 @@ describe('ToolCallDisplay · MCP app frame', () => {
       finishEnqueue();
       await flush();
       expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'second' }), SANDBOX_ORIGIN);
+      finishSecond();
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'second', result: {} }, SANDBOX_ORIGIN);
+      expect(items.map(item => item.envelope.content)).toEqual(['Please explain the displayed time.', 'And in UTC?']);
+      expect(items[0].id).not.toBe(items[1].id);
+      for (const item of items) {
+        const row = screen.getByTestId(`queued-input-row-${item.id}`);
+        expect(within(row).getByText('来自 clock 界面')).toBeTruthy();
+        expect(within(row).getByText(item.envelope.content)).toBeTruthy();
+      }
+      const transition = (item: QueuedInput, status: QueuedInputSettledEvent['status']) => {
+        item.status = status;
+        settle({ sessionId: item.sessionId, id: item.id, status });
+      };
+      // The first release still sees the second row queued. Deliver that list last.
+      transition(items[0], 'sending');
+      transition(items[0], 'consumed');
+      transition(items[1], 'sending');
+      transition(items[1], 'consumed');
+      await flush();
+      expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+      releaseList();
+      await flush();
+      expect(screen.queryByTestId('queued-input-tray')).toBeNull();
       expect(send).not.toHaveBeenCalled();
     } finally {
       restoreTurn();
@@ -322,7 +386,7 @@ describe('ToolCallDisplay · MCP app frame', () => {
       }
       throw new Error(action);
     });
-    const { frame } = await mountActionFrame(
+    const { frame, post } = await mountActionFrame(
       vi.fn(),
       <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
     );
@@ -331,7 +395,10 @@ describe('ToolCallDisplay · MCP app frame', () => {
     try {
       fromSandbox(frame, VIEW_MESSAGE);
       const tray = await screen.findByTestId('queued-input-tray');
-      expect(within(tray).getByText('Please explain the displayed time.')).toBeTruthy();
+      const row = within(tray).getByTestId(`queued-input-row-${items[0].id}`);
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(within(row).getByText('来自 clock 界面')).toBeTruthy();
+      expect(within(row).getByText('Please explain the displayed time.')).toBeTruthy();
       expect(ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
         domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list')).toHaveLength(2);
     } finally {

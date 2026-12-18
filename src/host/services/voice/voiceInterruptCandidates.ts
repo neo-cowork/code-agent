@@ -10,6 +10,45 @@
 
 import type { VoiceInterruptClassification } from '../../../shared/contract/voice';
 
+/**
+ * 提前第一步「没接受」的定案阶段。受控词表：加一档就在这里加，调用处不许拼串。
+ * 停顿检测（input）/ 候选提取（candidates）/ 声纹闸（speaker）/ Jev 判定（jev）/ 过时失效（stale）。
+ */
+type VoiceEarlyFirstStepRejectStage = 'input' | 'candidates' | 'speaker' | 'jev' | 'stale';
+
+/** 每个阶段内的细分原因，同样是受控词表。 */
+type VoiceEarlyFirstStepRejectReason =
+  | 'no_pre_stop_partial'
+  | 'late_partial'
+  | 'no_candidate'
+  | 'ambiguous_candidates'
+  | 'speaker_mismatch'
+  | 'speaker_unverified'
+  | 'judge_unavailable'
+  | 'invalid_response'
+  | 'kind_defer'
+  | 'target_none'
+  | 'low_confidence'
+  | 'unknown_target'
+  | 'kind_mismatch'
+  | 'judge_error'
+  | 'stale_verdict'
+  | 'transcript_revised'
+  | 'decision_incomplete';
+
+/**
+ * 一次提前第一步拒绝的结构化记录。三个置信度显式可空：
+ * null = 该次判定根本没量出这个分数（judge 不可用、回答残缺、输入/候选阶段就走不到打分），
+ * 落日志时必须原样写出 null，让回放能区分「低分被拒」和「压根没打分」。
+ */
+export interface VoiceEarlyFirstStepRejection {
+  stage: VoiceEarlyFirstStepRejectStage;
+  reason: VoiceEarlyFirstStepRejectReason;
+  kindConfidence: number | null;
+  targetConfidence: number | null;
+  readyNoul: number | null;
+}
+
 export interface VoiceInterruptCandidate {
   itemId?: string;
   startedAt: number;
@@ -32,6 +71,30 @@ export interface VoiceInterruptCandidate {
   earlyJudged?: boolean;
   /** 已收到这一段的 speech.stopped；反悔窗从这一刻起算。 */
   speechStopped?: boolean;
+  /** Final transcript arrived for this utterance. */
+  finalReceived?: boolean;
+  /** Latest non-empty transcript observed for this utterance. */
+  latestTranscriptText?: string;
+  /** Early first-step judge is currently in flight for this utterance. */
+  earlyOpenJudging?: boolean;
+  /** Bounded early first step was dispatched for this utterance. */
+  earlyOpenDispatched?: boolean;
+  /** Canonical action key of the dispatched early first step (used to detect direct target rewrites). */
+  earlyOpenActionKey?: string;
+  /** Utterance retracted or replaced its early first step. */
+  earlyOpenRetracted?: boolean;
+  /** Retraction mode for this utterance: pure stop suppresses follow-on response; replace allows new target. */
+  earlyOpenRetractionMode?: 'stop' | 'replace';
+  /** Last partial text evaluated by the early first-step judge. */
+  earlyOpenLastEvaluatedText?: string;
+  /** 停说前就到了的非空 partial（提前打开评估只吃得进这种输入）。 */
+  earlyOpenPreStopInputSeen?: boolean;
+  /** 停说之后才到的非空 partial—— transcription 滞后，提前窗口已经关了。 */
+  earlyOpenLatePartialSeen?: boolean;
+  /** 最近一次评估留下的拒绝定案；随字幕修订被逐次覆盖，最后一条赢。 */
+  earlyOpenRejection?: VoiceEarlyFirstStepRejection;
+  /** 拒绝回执每段只出一条；接受或反悔的段不出。 */
+  earlyOpenRejectEmitted?: boolean;
   falseInterruptionTimer?: NodeJS.Timeout;
 }
 

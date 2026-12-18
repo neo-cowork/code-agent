@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
+import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
+import { PreviewPanel, PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
 import { toPreviewErrorState } from '../../../src/renderer/components/previewPanelModel';
 import { previewWorkspaceEn, previewWorkspaceZh } from '../../../src/renderer/i18n/previewWorkspace';
 import { ArtifactStandingRefresh } from '../../../src/renderer/components/ArtifactStandingRefresh';
 import { buildStandingRefreshJobInput } from '@shared/artifactStandingRefresh';
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useArtifactFollowStore } from '../../../src/renderer/stores/artifactFollowStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -301,10 +304,49 @@ describe('ArtifactStandingRefresh chip 状态', () => {
     // 原因属工程细节：进 tooltip，不进可见文案
     expect(chip.textContent).not.toContain('boom');
     const title = chip.getAttribute('title') ?? '';
-    expect(title).toContain('boom');
+    expect(title).toContain('原因：运行出错，详情见这个定时任务的运行记录');
+    expect(title).not.toContain('boom');
     // 时间包含本地年月日与时分，且 zh 界面不出 AM/PM
     expect(title).toMatch(/(?<!\d)2026\/10\/0?4 01:02(?::03)?(?!\d)/);
     expect(title).not.toMatch(/\b[AP]M\b/);
+  });
+
+  it.each([
+    ['zh', 'agent run ended without any reply or change', '这次运行没有回复，也没有改动文件'],
+    ['zh', 'agent run failed: 429 {"code":"1308","message":"usage limit"}', '模型额度/余额用完了。恢复时间以服务商为准'],
+    ['zh', 'agent run failed: Cron job run exceeded its 900s time limit.', '这次运行超时被停了'],
+    ['zh', 'refreshed file is missing', '更新后找不到这份文件'],
+    ['zh', 'refreshed file is empty', '更新后的文件是空的'],
+    ['zh', 'refreshed json does not parse: Unexpected end of JSON input', '更新后的文件已损坏，打不开'],
+    ['zh', 'refreshed office file does not start with the zip magic bytes', '更新后的文件已损坏，打不开'],
+    ['zh', 'refreshed file is empty; pre-run snapshot restore also failed', '更新后的文件是空的；上一版也没能恢复'],
+    ['zh', 'agent run ended without any reply, but the file changed during the run', '这次运行没有回复，但期间文件有改动，可能只改了一半'],
+    ['zh', 'some future reason', '运行出错，详情见这个定时任务的运行记录'],
+    ['en', 'agent run ended without any reply or change', 'The run ended without a reply or any change to the file'],
+    ['en', 'agent run failed: Cron job run exceeded its 900s time limit.; pre-run snapshot restore also failed', 'This run was stopped because it timed out. The previous version could not be restored either'],
+  ] as const)('失败原因跟随界面语言（%s）：%s', async (language, reason, expected) => {
+    mockPublishInfo({ jobId: 'job-1', enabled: true, cadence: 'daily', instruction: 'x', lastRefreshFailed: { at: 1, reason } });
+    useAppStore.getState().setLanguage(language);
+    try {
+      render(<ArtifactStandingRefresh filePath="/tmp/wt/a.json" />);
+      const label = language === 'zh' ? '原因：' : 'Reason: ';
+      await waitFor(() => expect(screen.getByTestId('artifact-standing-refresh-chip').getAttribute('title')?.split(label)[1]).toBe(expected));
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+    }
+  });
+
+  it.each([
+    ['agent run ended without any reply or change', '更新失败·已保留上一版', '文件保持上一版本'],
+    ['agent run ended without any reply, but the file changed during the run', '更新没做完·请检查文件', '请检查文件内容'],
+    ['refreshed file is empty; pre-run snapshot restore also failed', '更新没做完·请检查文件', '请检查文件内容'],
+  ])('文件没停在上一版时，不说「已保留上一版」：%s', async (reason, label, detail) => {
+    mockPublishInfo({ jobId: 'job-1', enabled: true, cadence: 'daily', instruction: 'x', lastRefreshFailed: { at: 1, reason } });
+    render(<ArtifactStandingRefresh filePath="/tmp/wt/a.json" />);
+
+    const chip = screen.getByTestId('artifact-standing-refresh-chip');
+    await waitFor(() => expect(chip.textContent).toBe(label));
+    expect(chip.getAttribute('title')).toContain(detail);
   });
 
   it('en 语言：失败 chip 是英文短状态，title 用 en-US 格式化时间', async () => {
@@ -552,5 +594,134 @@ describe('ArtifactStandingRefresh 真实调度展示', () => {
       useAppStore.getState().setLanguage('zh');
       tzSpy.mockRestore();
     }
+  });
+});
+
+describe('session preview selection', () => {
+  const a = '出行清单.md';
+  const b = '集合提醒.md';
+  const failure = '加载文件失败：出行清单.md';
+  const body = '八点东门见';
+  const store = useAppStore.getState();
+
+  beforeEach(() => {
+    useAppStore.setState({
+      language: 'zh', previewTabs: [], activePreviewTabId: null,
+      workbenchTabs: [], activeWorkbenchTab: null, workbenchBySession: {}, workbenchSessionKey: null,
+    });
+    domainInvoke.mockImplementation(async (_domain, action, payload) => {
+      if (action !== 'readFile') return { success: false };
+      if (payload.filePath === '/tmp/' + a) throw new Error('EACCES');
+      if (payload.filePath === '/tmp/' + b) return { success: true, data: body };
+      throw new Error('unexpected file');
+    });
+    store.syncWorkbenchForSession('A');
+    store.openPreview('/tmp/' + a);
+  });
+
+  async function checkPreview(name: string, expected: string) {
+    expect(screen.getByRole('tab', { selected: true }).textContent).toContain(name);
+    expect(screen.getByLabelText('复制文件路径').textContent).toBe(name + ' · 当前文件');
+    await waitFor(() => expect(document.body.textContent).toContain(expected), { timeout: 5000 });
+    expect(screen.queryByText(expected === body ? failure : body)).toBeNull();
+    expect(screen.queryByText('加载中…')).toBeNull();
+  }
+
+  it('A→B→A→B keeps selected tab, header and failed or cached body aligned', async () => {
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(a, failure);
+    act(() => {
+      store.syncWorkbenchForSession('B');
+      store.openPreview('/tmp/' + b);
+    });
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await checkPreview(a, failure);
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useArtifactFollowStore.getState().reset();
+    useSessionStore.setState({ currentSessionId: null });
+  });
+
+  it.each(['refresh', 'resume follow', 'published version'])(
+    'restarts interrupted %s on return to a loaded tab',
+    async (action) => {
+      const file = '/tmp/' + b;
+      const snapshotPath = '/tmp/reminder.published-v1.md';
+      const target = action === 'published version' ? snapshotPath : file;
+      const first = Promise.withResolvers<unknown>();
+      const retry = Promise.withResolvers<unknown>();
+      const reads: string[] = [];
+      const invoke = domainInvoke.getMockImplementation()!;
+      domainInvoke.mockImplementation((domain, op, payload) => {
+        if (op === 'getPublishInfo' && payload.filePath === file) {
+          return publishInfoResponse({
+            publishState: { kind: 'draft' },
+            publishedVersions: [{ version: 1, publishedAt: 1, snapshotPath }],
+          });
+        }
+        if (op === 'readFile' && payload.filePath !== '/tmp/' + a) {
+          reads.push(payload.filePath);
+          if (reads.length > 1) return reads.length === 2 ? first.promise : retry.promise;
+        }
+        return invoke(domain, op, payload);
+      });
+      store.syncWorkbenchForSession('B');
+      store.openPreview(file);
+      if (action === 'resume follow') {
+        useSessionStore.setState({ currentSessionId: 'B' });
+        const follow = useArtifactFollowStore.getState();
+        follow.start({ sessionId: 'B', path: file, attention: true });
+        follow.setSessionPaused('B', true);
+      }
+      render(<><WorkbenchTabs /><PreviewPanel /></>);
+      await checkPreview(b, body);
+      if (action === 'published version') {
+        fireEvent.click(await screen.findByRole('button', { name: '版本' }));
+        fireEvent.click(screen.getByText(/^v1 /));
+      } else if (action === 'resume follow') {
+        fireEvent.click(screen.getByText('恢复跟随'));
+      } else {
+        fireEvent.click(screen.getByLabelText('更多操作'));
+        fireEvent.click(screen.getByText('刷新'));
+      }
+      await waitFor(() => expect(reads).toEqual([file, target]));
+      act(() => store.syncWorkbenchForSession('A'));
+      await checkPreview(a, failure);
+      act(() => store.syncWorkbenchForSession('B'));
+      await waitFor(() => expect(reads).toEqual([file, target, target]));
+      await act(async () => first.resolve({ success: true, data: '过期结果' }));
+      expect(screen.getByText('加载中…')).toBeTruthy();
+      expect(screen.queryByText(body)).toBeNull();
+      await act(async () => retry.resolve({ success: true, data: '九点西门见' }));
+      await checkPreview(b, '九点西门见');
+      expect(screen.queryByText('过期结果')).toBeNull();
+    },
+  );
+
+  it.each(['success', 'failure'])('drops late A read %s after switching to cached B', async (result) => {
+    const pending = Promise.withResolvers<unknown>();
+    const invoke = domainInvoke.getMockImplementation()!;
+    domainInvoke.mockImplementation((domain, action, payload) =>
+      action === 'readFile' && payload.filePath === '/tmp/' + a ? pending.promise : invoke(domain, action, payload));
+    store.syncWorkbenchForSession('B');
+    store.openPreview('/tmp/' + b);
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await screen.findByText('加载中…');
+    expect(screen.queryByText(body)).toBeNull();
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+    await act(async () => {
+      if (result === 'failure') pending.reject(new Error('late failure'));
+      else pending.resolve({ success: true, data: 'late content' });
+    });
+    await checkPreview(b, body);
+    expect(useAppStore.getState().previewTabs.find(tab => tab.path === '/tmp/' + a)?.isLoaded).toBe(false);
   });
 });

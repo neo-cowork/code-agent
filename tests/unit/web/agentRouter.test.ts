@@ -36,6 +36,7 @@ import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprova
 import { clearSteerSupersede, rememberSteerWorkingDirectory } from '../../../src/host/agent/steerSupersedeRegistry';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { createPendingPlanApproval, PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../../src/shared/contract/planApproval';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
@@ -114,7 +115,7 @@ const mockDb = vi.hoisted(() => ({
   addMessage: vi.fn(),
   updateMessage: vi.fn(),
   getMessages: vi.fn(() => []),
-  getRecentMessages: vi.fn(() => []),
+  getRecentMessages: vi.fn((): Message[] => []),
   getTodos: vi.fn(() => []),
   listRecordedWorkingDirectories: vi.fn(() => []),
   getSessionForkLineage: vi.fn<() => unknown>(() => null),
@@ -133,6 +134,8 @@ const cloudRunLedgerStub = {
   bindExecutionRunId: vi.fn(),
   getRun: vi.fn(() => null),
   onTransition: vi.fn(),
+  setPromotionEligibility: vi.fn(),
+  refreshQueueProjection: vi.fn(),
 };
 const mockQueuedInputEnqueue = vi.spyOn(QueuedInputRepository.prototype, 'enqueue')
   .mockImplementation(() => undefined);
@@ -249,8 +252,9 @@ vi.mock('@internal-evaluation/host/evaluation/reviewQueueService', () => ({
   },
 }));
 
+const mockGetDatabase = vi.hoisted(() => vi.fn(() => mockDb));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => mockDb,
+  getDatabase: mockGetDatabase,
 }));
 
 vi.mock('../../../src/host/services/project/projectService', () => ({
@@ -827,6 +831,87 @@ describe('createAgentRouter', () => {
       // 失败轮 catch/finally 走完会 endResponseIfOpen，text() 在流收线时返回
       return await response.text();
     }
+
+    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime', contextLimit = false) {
+      await closeServer();
+      const { getSessionManager } = await import('../../../src/host/services');
+      const { resolveRunTerminalConclusion } = await import('../../../src/host/task/runTerminalConclusion');
+      const success = variant === 'completed';
+      const messages: Message[] = [
+        { id: 'u', timestamp: 1, role: 'user', content: '保存摘要' },
+        { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
+          { id: 'w', name: 'Write', arguments: { file_path: 'summary.md', content: '摘要' } },
+        ] },
+        { id: 't', timestamp: 3, role: 'tool', content: '', toolResults: [
+          success ? { toolCallId: 'w', success, output: 'saved' } : { toolCallId: 'w', success, error: 'EACCES' },
+        ] },
+        { id: 'end', timestamp: 4, role: 'assistant', content: success ? '已保存' : '未保存' },
+      ];
+      expect(resolveRunTerminalConclusion(messages)).toMatchObject(success
+        ? { status: 'completed' }
+        : { status: 'error', code: 'delivery_failure', detail: 'write_failed' });
+      const stored = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue(messages);
+      try {
+        return await runFailingTurn('stored-' + variant, async (emit) => {
+          emit({ type: 'task_progress', data: { turnId: 'first', phase: 'thinking' } });
+          if (contextLimit) {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'generating' } });
+            emit({ type: 'error', data: { code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false, message: '上下文超限' } });
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'failed', step: '上下文超限' } });
+          } else {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'completed', step: '回复完成' } });
+            emit({ type: 'task_complete', data: { turnId: 'last', duration: 1, toolsUsed: ['Write'] } });
+          }
+          if (variant === 'runtime') emit({ type: 'error', data: { code: 'RUN_FAILED', message: 'runtime failure' } });
+          emit({ type: variant === 'cancelled' ? 'agent_cancelled' : 'agent_complete', data: null });
+        }, vi.fn());
+      } finally {
+        stored.mockRestore();
+      }
+    }
+
+    const failedProgress = (raw: string) => collectSSEEvents(raw, 'task_progress').filter(frame => frame.phase === 'failed');
+
+    it('delivery_failure replaces completed progress before the single agent_complete', async () => {
+      const raw = await runStoredTurn('failed');
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', phase: 'failed', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toMatch(/Write|EACCES|summary\.md|write_failed/);
+      expect(raw.match(/^event: agent_complete$/gm)).toHaveLength(1);
+      expect(raw.indexOf('event: task_complete')).toBeGreaterThan(-1);
+      expect(raw.lastIndexOf('event: task_progress')).toBeGreaterThan(raw.indexOf('event: task_complete'));
+      expect(raw.lastIndexOf('event: task_progress')).toBeLessThan(raw.indexOf('event: agent_complete'));
+    });
+
+    it('completed verdict keeps successful progress', async () => {
+      const raw = await runStoredTurn('completed');
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit does not mark a delivered turn as failed', async () => {
+      const raw = await runStoredTurn('completed', true);
+      expect(collectSSEEvents(raw, 'error')).toMatchObject([{ code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false }]);
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit leaves only the stored delivery failure on a failed turn', async () => {
+      const raw = await runStoredTurn('failed', true);
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toBe('上下文超限');
+    });
+
+    it('cancelled turn skips verdict failure', async () => {
+      const raw = await runStoredTurn('cancelled');
+      expect(raw).toContain('event: agent_cancelled');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('runtime terminal error remains the only failure', async () => {
+      const raw = await runStoredTurn('runtime');
+      expect(collectSSEEvents(raw, 'error')).toHaveLength(1);
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
 
     const failedAssistantMessage = (sessionId: string) =>
       (sessionMessages.get(sessionId) ?? []).find((message) => message.role === 'assistant'
@@ -2335,8 +2420,32 @@ describe('createAgentRouter', () => {
 
       afterEach(async () => {
         const { setCustomAgentMapForTest } = await import('../../../src/host/agent/agentRegistry');
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
         setCustomAgentMapForTest(new Map());
+        getConnectorRegistry().unregister('mail');
+        configServiceMocks.getSettings.mockReturnValue(baseSettings);
       });
+
+      async function runPromptAndCaptureLastUser(prompt: string, preferredAgentId?: string): Promise<string> {
+        mockCreateAgentLoop.mockClear();
+        const controller = new AbortController();
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            sessionId: 'session-save-draft-role-mail-perm',
+            ...(preferredAgentId ? { context: { preferredAgentId } } : {}),
+          }),
+          signal: controller.signal,
+        });
+        expect(response.ok).toBe(true);
+        await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+        const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+        const lastUser = String(messages.filter((m) => m.role === 'user').at(-1)!.content);
+        await disconnectAndStop(controller);
+        await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
+        return lastUser;
+      }
 
       it('removes mail_draft for a role whose equipment has no mail', async () => {
         await registerRole(['Read']);
@@ -2352,6 +2461,82 @@ describe('createAgentRouter', () => {
 
       it('keeps exactly one mail_draft when no role is selected', async () => {
         expect((await runSaveDraft())?.filter((tool) => tool === 'mail_draft')).toHaveLength(1);
+      });
+
+      it('connected + no role permission injects <role_mail_permission> on save-draft turn and forbids not-connected wording', async () => {
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
+        getConnectorRegistry().register({
+          id: 'mail',
+          label: 'Mail',
+          capabilities: ['list_messages'],
+          getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          getStatus: async () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          execute: async () => ({ data: null }),
+        });
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('<role_mail_permission>');
+        expect(lastUser).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+        // Zero drafts must not trigger the generic draft-count reply before the permission denial.
+        expect(lastUser).not.toContain('直接说明一共有几封草稿');
+        expect(lastUser).toContain('even when the brief has zero drafts');
+        expect(lastUser).toContain('Reply verbatim with only this sentence:\n这位角色没有开邮件权限，草稿没有存进邮箱。');
+        expect(lastUser).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
+        expect(lastUser).toContain('Never say the mailbox is not connected');
+      });
+
+      it('connector off + role with mail does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar', 'mail']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('connector off + role without mail (both missing) does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('直接说明一共有几封草稿');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject <role_mail_permission>', async (mailTool) => {
+        await registerRole(['calendar', mailTool]);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('save draft 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('non-save-draft turn does not inject <role_mail_permission> even when connector on + role without mail', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('今天有什么安排', ROLE);
+        expect(lastUser).not.toContain('<role_mail_permission>');
       });
     });
 
@@ -2541,6 +2726,54 @@ describe('createAgentRouter', () => {
         expect(runRegistry.getBySessionId(sessionId)?.isAttached).toBe(true);
       }, 3000);
     }
+
+    it.each([
+      ['failed', 'previous', undefined, 'run_unfinished'],
+      ['pending', 'previous', undefined, 'run_unfinished'],
+      ['failed', 'current', 'current', 'run_unfinished'],
+      ['pending', 'previous', 'current', 'run_unfinished'],
+      ['pending', null, 'current', 'run_unfinished'],
+      ['approved', 'current', 'current', 'run_unfinished'],
+      ['pending', 'current', 'current', 'awaiting_confirmation'],
+    ] as const)('plan %s owned by %s with conflicting run %s returns %s', async (status, owner, runId, reason) => {
+      const sessionId = 'session-plan-conflict';
+      const plan = 'Write weekly.md';
+      const timestamp = 1234;
+      const getLatestRootRunAsOf = vi.fn(async () => owner ? { sessionId, runId: owner } : null);
+      const readyDb = { ...mockDb, isReady: true, getDurableRunRepository: vi.fn(() => ({ getLatestRootRunAsOf })) };
+      mockGetDatabase.mockReturnValue(readyDb);
+      mockDb.getRecentMessages.mockReturnValue([{
+        id: 'plan-card', role: 'assistant', content: '', timestamp,
+        toolCalls: [{
+          id: 'exit', name: 'ExitPlanMode', arguments: {},
+          result: { toolCallId: 'exit', success: true, output: plan, metadata: {
+            confirmationType: PLAN_APPROVAL_CONFIRMATION_TYPE, plan,
+            planApproval: { ...createPendingPlanApproval(plan), status },
+          } },
+        }],
+      }]);
+      const conflict = () => { throw new RunSessionConflictError(sessionId, runId); };
+      const start = vi.spyOn(runRegistry, 'start').mockImplementationOnce(conflict);
+      const durable = vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async () => conflict());
+      try {
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'List files first', sessionId }),
+        });
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'RUN_SESSION_CONFLICT', sessionId, conflictReason: reason,
+        });
+        if (status === 'pending' && runId) {
+          expect(getLatestRootRunAsOf).toHaveBeenCalledWith(sessionId, timestamp);
+        }
+      } finally {
+        start.mockRestore();
+        durable.mockRestore();
+        mockGetDatabase.mockReturnValue(mockDb);
+        mockDb.getRecentMessages.mockReturnValue([]);
+      }
+    });
 
     it('reports awaiting_confirmation for a pending permission in the conflicting session', async () => {
       const sessionId = 'session-pending-write';

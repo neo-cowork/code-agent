@@ -105,6 +105,7 @@ vi.mock('../../src/host/hooks', () => ({
 }));
 
 const voiceDispatchProbe = vi.hoisted(() => ({
+  speechStopped: vi.fn(),
   narrate: null as null | ((narration: {
     workItemId: string;
     status: 'done' | 'milestone';
@@ -122,6 +123,7 @@ vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOrig
   const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceAgentCoordinator')>();
   return {
     ...actual,
+    noteVoiceSpeechStopped: voiceDispatchProbe.speechStopped,
     beginVoiceDispatch: (binding: Parameters<typeof actual.beginVoiceDispatch>[0]) => {
       voiceDispatchProbe.narrate = binding.onWorkNarration as typeof voiceDispatchProbe.narrate;
       voiceDispatchProbe.fail = binding.onWorkFailed;
@@ -562,6 +564,7 @@ describe('voiceSessionService 互斥与挂断', () => {
     expect(respondMock).toHaveBeenCalledWith(
       expect.stringContaining('等一下，改成从十倒数到一'),
       'auto',
+      expect.any(Function),
     );
 
     lastOnEvent?.({ type: 'response.created', responseId: 'resp-new' });
@@ -648,7 +651,9 @@ describe('voiceSessionService 互斥与挂断', () => {
       playedMs: 7_100,
       queuedMs: 16_900,
     })), false);
+    voiceDispatchProbe.speechStopped.mockClear();
     lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-tv', durationMs: 2_400 });
+    expect(voiceDispatchProbe.speechStopped).toHaveBeenCalledTimes(1);
     lastOnEvent?.({
       type: 'user.transcript',
       candidateId: 'turn-tv',

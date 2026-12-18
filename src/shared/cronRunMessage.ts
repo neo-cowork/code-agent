@@ -6,7 +6,7 @@
 
 import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
 import { MAILBOX_DIGEST } from './constants/mailbox';
-import { stripCronOutcomeLine } from './cronRunDigest';
+import { cleanCronSummary, stripCronOutcomeLine } from './cronRunDigest';
 
 interface CronRunMessageSegment {
   kind: 'text' | 'alert' | 'summary';
@@ -49,7 +49,7 @@ function summarySegment(body: string): CronRunMessageSegment {
     }
     lines.push(line);
   }
-  return { kind: 'summary', text: lines.join('\n').trim(), artifacts };
+  return { kind: 'summary', text: cleanCronSummary(lines.join('\n')), artifacts };
 }
 
 function unclosedBody(match: string): string {
@@ -96,7 +96,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
 /** Flatten a cron reply into user-facing prose without machine metadata. */
 export function readableCronRunText(source: string): string {
   return splitCronRunMessage(source).map((segment) => (
-    segment.text
+    cleanCronSummary(segment.text)
       .split(/\r?\n/)
       .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))
       .join('\n')

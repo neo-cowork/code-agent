@@ -1,3 +1,4 @@
+import { isJournalFile } from '../../../../utils/memoryJournal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -27,15 +28,18 @@ import type {
 import {
   findSourceSessionRef,
   formatBatchReviewSkippedDetail,
+  formatMemoryEntriesTotalCaption,
   injectionPausedBadgeLabel,
   injectionPausedReasonLabel,
   visibleCandidateEntryIds,
 } from './MemoryEntriesManager.helpers';
 import { journalRestoreRequest } from './memoryJournalSnapshot';
 import { MemoryEntryHistoryList, type MemoryEntryHistoryListProps } from './MemoryEntryHistoryList';
+import { ScopedCandidateDetailPanel, ScopedOriginalPendingBanner } from './ScopedCandidateReviewPanel';
 import { MemoryEntryAddForm } from './MemoryEntryAddForm';
 import { MEMORY_ENTRY_ADD_COPY } from '../../../../i18n/memoryEntryAdd';
 import { getMemoryConfirmWords } from '../../../../i18n/memoryConfirm';
+import { getScopedMemoryReviewCopy } from '../../../../i18n/scopedMemoryReview';
 import { languages, type Language } from '../../../../i18n';
 import { Input } from '../../../primitives';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -149,7 +153,8 @@ export function buildMemoryEntryRows({
   locale?: string;
 }): MemoryEntryManagerRow[] {
   const query = searchQuery.trim().toLowerCase();
-  const titlesByFile = new Map(entries.map((entry) => [entry.source.filePath, entry.title]));
+  const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
+  const titlesByFile = new Map(entries.filter((entry) => !entry.scopedCandidate).map((entry) => [entry.source.filePath, entry.title]));
   const { adoptManualReplacement } = getMemoryConfirmWords(language);
   return entries
     .filter((entry) => showArchived || entry.status !== 'archived')
@@ -169,7 +174,11 @@ export function buildMemoryEntryRows({
       summary: entry.summary,
       statusLabel: getMemoryEntryStatusLabel(entry.status, labels.entries.statusLabels),
       replacementHint: entry.status === 'candidate' && entry.supersedes
-        ? adoptManualReplacement(titlesByFile.get(entry.supersedes) || entry.supersedes)
+        ? adoptManualReplacement(
+          (entry.scopedCandidate ? entriesById.get(entry.scopedCandidate.targetEntryId)?.title : undefined)
+            || titlesByFile.get(entry.supersedes)
+            || entry.supersedes,
+        )
         : undefined,
       ...(entry.injectionPaused ? { pausedLabel: injectionPausedBadgeLabel(entry.injectionPaused, labels.entries.injectionPaused) } : {}),
       ...(entry.lastChange && isBackgroundMemoryActor(entry.lastChange.actor)
@@ -200,7 +209,7 @@ export const MemoryEntriesManager: React.FC<{
 }> = ({ onChanged, entriesRefreshKey = 0 }) => {
   const { t, language } = useI18n();
   const memoryText = t.settings.memory;
-  const [result, setResult] = useState<MemoryEntryListResult | null>(null);
+  const [entries, setEntries] = useState<MemoryEntry[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [draft, setDraft] = useState<MemoryEntryDraft | null>(null);
   // 草稿是否有未保存的用户编辑（rework r1 ②）：同条目后台刷新不得静默覆盖
@@ -224,7 +233,6 @@ export const MemoryEntriesManager: React.FC<{
   const [sourceSessionProbe, setSourceSessionProbe] = useState<'exists' | 'missing' | 'probe-failed' | 'checking' | null>(null);
   const [openingSourceSession, setOpeningSourceSession] = useState(false);
 
-  const entries = result?.entries ?? [];
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedEntryId) ?? null,
     [entries, selectedEntryId],
@@ -252,13 +260,14 @@ export const MemoryEntriesManager: React.FC<{
     setBusy((current) => current || 'load');
     const response = await invokeMemoryEntryCommand<MemoryEntryListResult>({ action: 'memoryEntries' });
     if (response.success && response.data) {
-      setResult(response.data);
+      const visible = response.data.entries.filter((entry) => !isJournalFile(entry.source.filePath));
+      setEntries(visible);
       setSelectedCandidateIds((current) => new Set(
-        Array.from(current).filter((id) => response.data?.entries.some((entry) => entry.id === id && entry.status === 'candidate')),
+        Array.from(current).filter((id) => visible.some((entry) => entry.id === id && entry.status === 'candidate')),
       ));
       setSelectedEntryId((current) => {
-        if (current && response.data?.entries.some((entry) => entry.id === current)) return current;
-        return response.data?.entries.find((entry) => entry.status !== 'archived')?.id ?? null;
+        if (current && visible.some((entry) => entry.id === current)) return current;
+        return visible.find((entry) => entry.status !== 'archived')?.id ?? null;
       });
     } else {
       setMessage({ type: 'error', text: response.error || memoryText.entries.loadFailed });
@@ -266,8 +275,7 @@ export const MemoryEntriesManager: React.FC<{
     setBusy((current) => (current === 'load' ? null : current));
   };
 
-  const reviewCandidates = async (decision: 'approve' | 'reject') => {
-    const entryIds = Array.from(selectedCandidateIds);
+  const reviewEntryIds = async (entryIds: string[], decision: 'approve' | 'reject') => {
     if (entryIds.length === 0) return;
     setBusy('batch');
     const response = await invokeMemoryEntryCommand<MemoryEntryBatchReviewResult>({
@@ -282,19 +290,30 @@ export const MemoryEntriesManager: React.FC<{
         .replace('{skipped}', String(skippedItems.length));
       if (skippedItems.length > 0) {
         text += memoryText.entries.batchReview.skippedDetailPrefix
-          + formatBatchReviewSkippedDetail(skippedItems, entries, memoryText.entries.batchReview);
+          + formatBatchReviewSkippedDetail(
+            skippedItems,
+            entries,
+            memoryText.entries.batchReview,
+            getScopedMemoryReviewCopy(language).skippedReasons,
+          );
       }
       setMessage({
         type: skippedItems.length ? 'error' : 'success',
         text,
       });
       setSelectedCandidateIds(new Set());
+      setDraftDirty(false);
       await loadEntries();
+      setJournalReloadKey((key) => key + 1);
       await onChanged?.();
     } else {
       setMessage({ type: 'error', text: response.error || memoryText.entries.batchReview.failed });
     }
     setBusy(null);
+  };
+
+  const reviewCandidates = async (decision: 'approve' | 'reject') => {
+    await reviewEntryIds(Array.from(selectedCandidateIds), decision);
   };
 
   // 挂载即拉；entriesRefreshKey 变化（同页导入/删文件改了条目集合）重拉（rework r1 ①）
@@ -490,7 +509,7 @@ export const MemoryEntriesManager: React.FC<{
       <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
         <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
           {[
-            [memoryText.entries.stats.total, String(entries.length), memoryText.entries.stats.totalCaption.replace('{files}', String(result?.sourceCounts.light_file ?? 0)).replace('{db}', String(result?.sourceCounts.db_memory ?? 0))],
+            [memoryText.entries.stats.total, String(entries.length), formatMemoryEntriesTotalCaption(entries, memoryText.entries.stats)],
             [memoryText.entries.stats.currentMatched, String(rows.length), memoryText.entries.stats.filteredCaption],
             [memoryText.entries.stats.active, String(entries.filter((entry) => entry.status === 'active').length), memoryText.entries.stats.activeCaption],
             [memoryText.entries.stats.governance, String(entries.filter((entry) => entry.status === 'candidate' || entry.status === 'stale').length), memoryText.entries.stats.governanceCaption],
@@ -788,7 +807,22 @@ export const MemoryEntriesManager: React.FC<{
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
+                {selectedEntry.scopedCandidate ? (
+                  <ScopedCandidateDetailPanel
+                    candidate={selectedEntry}
+                    originalTitle={entries.find((item) => item.id === selectedEntry.scopedCandidate?.targetEntryId)?.title || selectedEntry.supersedes || selectedEntry.title}
+                    busy={busy !== null}
+                    onReview={(candidateId, decision) => { void reviewEntryIds([candidateId], decision); }}
+                  />
+                ) : (
+                  <>
+                    <ScopedOriginalPendingBanner
+                      originalTitle={selectedEntry.title}
+                      candidates={entries.filter((item) => item.status === 'candidate' && item.scopedCandidate?.targetEntryId === selectedEntry.id)}
+                      busy={busy !== null}
+                      onReview={(candidateId, decision) => { void reviewEntryIds([candidateId], decision); }}
+                    />
+                    <div className="grid grid-cols-2 gap-2">
                   <label className="text-xs text-zinc-500">
                     {memoryText.entries.fields.status}
                     <select
@@ -877,6 +911,8 @@ export const MemoryEntriesManager: React.FC<{
                     {draft.status === 'archived' ? memoryText.entries.activate : memoryText.entries.archive}
                   </button>
                 </div>
+                  </>
+                )}
 
                 <div className="rounded border border-zinc-800 bg-zinc-950/40 p-3 text-xs text-zinc-500">
                   <div className="mb-2 font-medium text-zinc-400">{memoryText.entries.evidence}</div>
@@ -919,6 +955,7 @@ export const MemoryEntriesManager: React.FC<{
                   labels={memoryText}
                   locale={localeForLanguage(language)}
                   busy={busy !== null}
+                  disableUndo={Boolean(selectedEntry.scopedCandidate)}
                   restoreFailedRowIds={undoFailedRowIds}
                   onRestore={restoreFromJournal}
                   onOpenWakeSession={openWakeSession}
