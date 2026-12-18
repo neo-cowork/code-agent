@@ -237,19 +237,19 @@ function resolveVisionModelConfig(): ModelConfig | null {
 /**
  * 构建视觉候选的 seed 配置：优先用户配置的 routing.vision；没配则退回 chat 路由，
  * 让 getVisionPreflightCandidates 以"同 provider 视觉模型优先"挑候选（如 chat=xiaomi
- * → 优先 mimo-omni）。getVisionPreflightCandidates 只用到 provider/apiKey/baseUrl/temp。
+ * → 优先 MiMo）。getVisionPreflightCandidates 只用到 provider/apiKey/baseUrl/temp。
  */
 function buildVisionBaseConfig(): ModelConfig {
   const configured = resolveVisionModelConfig();
   if (configured) return configured;
 
   // 视觉未配置（或配的模型不支持视觉）时，用会话默认模型（用户配置优先）兜底 seed，
-  // 让 getVisionPreflightCandidates 以用户默认 provider 的视觉模型优先（如 xiaomi → mimo-omni）。
+  // 让 getVisionPreflightCandidates 以用户默认 provider 的视觉模型优先（如 xiaomi → MiMo）。
   return resolveSessionDefaultModelConfig({ temperature: 0.3, maxTokens: 2048 });
 }
 
 const MISSING_VISION_MODEL_MESSAGE =
-  '复合视觉理解需要配置一个支持视觉的模型（如智谱 GLM-4.6V / GPT-4o / Claude 4.6+ / Gemini 2.5 / Qwen-VL / MiMo-VL / Doubao-VL / Kimi 视觉等）。请到设置→模型→视觉中选择后重试。OCR 不受影响，依然可通过 ocr_search 工具调用 macOS Vision Framework。';
+  '复合视觉理解需要配置一个支持视觉的模型。请到设置→模型→视觉中选择后重试。OCR 不受影响，依然可通过 ocr_search 工具调用 macOS Vision Framework。';
 
 export async function analyzeImageWithVisionDetailed(args: {
   imagePath: string;

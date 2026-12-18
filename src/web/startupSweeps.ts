@@ -2,6 +2,16 @@
 type WarnLogger = { info(message: string): void; warn(message: string, detail?: unknown): void };
 
 export async function runStartupSweeps(logger: WarnLogger): Promise<void> {
+  // FB-3909：上一个宿主（崩溃/SIGKILL）留下的 LSP server 进程树清扫。逐条按
+  // PID start-time+command 指纹核验——宿主仍活或身份对不上的一律跳过，绝不按裸
+  // PID 或进程名杀。runStartupSweeps 只在 acquireDaemonLock 之后被调用（锁内做
+  // 才不会互杀并存宿主的活 server）；新宿主自己的记录 hostPid 存活，天然跳过。
+  try {
+    const { cleanupOwnedLanguageServersAfterDaemonLock } = await import('../host/lsp/processOwnership');
+    await cleanupOwnedLanguageServersAfterDaemonLock();
+  } catch (error) {
+    logger.warn('LSP ownership startup cleanup failed (non-blocking):', (error as Error).message);
+  }
   // Loop 启动收口（N-LOOP-DURABLE 刀1 + 修复棒）：归属进程已确认消失的 loop 残留
   // 在 session_automations 里永远停在 running，侧栏徽标继续谎报「运行中」。
   // 在 renderer 连上来之前把残留收成终态并发一条人话通知（判据 = loopOwnership

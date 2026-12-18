@@ -105,6 +105,7 @@ export function buildContextTranscriptEntries(ctx: ContextAssemblyCtx, messages:
       ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
       ...(message.thinking ? { thinking: message.thinking } : {}),
       ...(message.responsesOutput ? { responsesOutput: message.responsesOutput } : {}),
+      ...(message.compaction?.source ? { compactionSource: message.compaction.source } : {}),
     });
   }
 

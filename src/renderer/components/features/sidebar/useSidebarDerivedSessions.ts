@@ -170,8 +170,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   );
 
   const replayEvidenceBySessionId = useMemo(
-    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks, t),
-    [durableBackgroundTasks, workflowRuns, t],
+    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks, t, language),
+    [durableBackgroundTasks, language, t, workflowRuns],
   );
 
   const durableWaitingApprovalSessionIds = useMemo(
@@ -335,7 +335,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
             throw new Error('SESSION_SEARCH returned no result payload');
           }
           const messageHits = typedResults.results.filter((item) => item.sessionArchived !== true);
-          setMessageSearchHitsBySessionId(buildSidebarMessageSearchHitGroups(messageHits));
+          setMessageSearchHitsBySessionId(buildSidebarMessageSearchHitGroups(messageHits, undefined, 3, language));
           const remote = new Map<string, SessionWithMeta>();
           for (const item of messageHits) {
             if (item.sessionTitle === undefined || remote.has(item.sessionId)) continue;
@@ -373,7 +373,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectScopeKey, searchQuery]);
+  }, [language, projectScopeKey, searchQuery]);
 
   const hasActiveTrajectoryFilter =
     trajectoryTierFilter !== 'all' || trajectoryFailureFilter !== 'all' || trajectoryReviewFilter !== 'all';

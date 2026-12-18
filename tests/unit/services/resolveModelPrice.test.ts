@@ -90,6 +90,13 @@ describe('coef 与本轮估算', () => {
     expect(formatCoefLabel(computeCoef(free, baseline))).toBe('≈0x');
   });
 
+  it('本轮估算计入缓存读和缓存写', () => {
+    const usd = estimateTurnCostUsd(resolveModelPrice('openai', 'gpt-6.2-sol'), {
+      inputTokens: 50, outputTokens: 162, cacheReadTokens: 1_000, cacheCreationTokens: 20_981,
+    });
+    expect(usd).toBeCloseTo((50 * 2 + 162 * 10 + 1_000 * 0.1 + 20_981 * 2.5) / 1e6, 10);
+  });
+
   it('本轮估算按 token 线性', () => {
     const price = resolveModelPrice('deepseek', 'deepseek-v4-pro');
     const usd = estimateTurnCostUsd(price, { inputTokens: 1_000_000, outputTokens: 0 });

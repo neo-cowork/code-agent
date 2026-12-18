@@ -1,9 +1,16 @@
 import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelConfig } from '../../../../shared/contract/model';
-import { formatVisionPreflightNotice } from '../../../../shared/i18n/visionPreflight';
+import {
+  formatVisionPreflightFailedNotice,
+  formatVisionPreflightNotice,
+  type VisionFailureNoticeItem,
+} from '../../../../shared/i18n/visionPreflight';
+import { getModelDisplayLabel } from '../../../../shared/constants';
 import { detectMessageLanguage } from '../../../../shared/sessionTitlePrompt';
 import { extractUserRequest, stripSystemReminderBlocks } from '../../../../shared/utils/turnScaffold';
 import type { MessageContent, ModelMessage } from '../../../agent/loopTypes';
+import { resolveModelInfo } from '../../../model/modelInfo';
+import { runWithQuotaWaitSuspendEligibility } from '../../../model/providers/quotaWaitSuspend';
 import type { InferenceOptions, ModelResponse as RouterModelResponse, StreamCallback } from '../../../model/types';
 import { isBackgroundWakeMessage } from '../backgroundWakeMessage';
 import { readPreviewHealthLocale } from '../browser/previewHealthLocale';
@@ -169,6 +176,37 @@ export async function preflightImagesForMainModel(
   });
 }
 
+/** 每家只说一次（额度用完的优先），最多三家，免得通知变成一长串型号。 */
+export function toNoticeItems(attempts: VisionPreflightAttempt[]): VisionFailureNoticeItem[] {
+  const byProvider = new Map<string, VisionPreflightAttempt>();
+  for (const attempt of attempts) {
+    const seen = byProvider.get(attempt.provider);
+    if (!seen || (seen.category !== 'quota' && attempt.category === 'quota')) byProvider.set(attempt.provider, attempt);
+  }
+  return [...byProvider.values()].slice(0, 3).map((attempt) => ({
+    name: getModelDisplayLabel(attempt.model),
+    quotaExhausted: attempt.category === 'quota',
+    ...(attempt.resetAt ? { resetAt: attempt.resetAt } : {}),
+  }));
+}
+
+const failureNoticed = new WeakMap<ContextAssemblyCtx['runtime'], string>();
+
+/** 这张图到底没读成（整轮切换也没成）时写一条说明。工具循环里每一步都会再走到这里，同一张图一轮只写一次。 */
+export async function writeVisionPreflightFailedNotice(
+  ctx: ContextAssemblyCtx,
+  attempts: VisionPreflightAttempt[],
+  userRequestText: string,
+  sourceMessageId?: string,
+): Promise<void> {
+  const key = `${ctx.runtime.stats?.traceId}:${sourceMessageId}`;
+  if (attempts.length === 0 || failureNoticed.get(ctx.runtime) === key) return;
+  failureNoticed.set(ctx.runtime, key);
+  await writeAgentRecoveryNotice(ctx, 'vision_preflight_failed', formatVisionPreflightFailedNotice(
+    resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages), toNoticeItems(attempts),
+  ));
+}
+
 export interface VisionPreflightRunResult {
   modelMessages: ModelMessage[];
   succeeded: boolean;
@@ -206,18 +244,27 @@ export async function runVisionPreflightCandidates(
     modelMessages = replaceImagesWithVisionSummary(modelMessages, lastUserIndex, cached.summary);
     return { modelMessages, succeeded: true, hadCandidates, attempts };
   }
+  const locale = resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages);
+  const quotaExhausted = new Set<string>();
   for (const visionConfig of visionCandidates) {
+    // 同一家的套餐额度是共用的：一个型号用完了，别的套餐型号也不用再试；免费型号不占额度，照试。
+    if (quotaExhausted.has(visionConfig.provider)
+      && resolveModelInfo(visionConfig.provider, visionConfig.model)?.costType !== 'free') continue;
     try {
-      const preflightMessages = await preflightImagesForMainModel(
+      // 后面还有别的候选，等额度重置不如换下一个，所以这一步不许把整个 run 挂起。
+      const preflightMessages = await runWithQuotaWaitSuspendEligibility(false, () => preflightImagesForMainModel(
         ctx, modelMessages, visionConfig, userRequestText, runInference,
-      );
+      ));
       if (!preflightMessages) continue;
       logger.info(`[Fallback] 使用 ${visionConfig.provider}/${visionConfig.model} 预处理图片，继续使用主模型 ${ctx.runtime.modelConfig.model}`);
-      // 用户可见的补注不掺内部模型 id，按对话语言优先、无正文时随 UI 设置（日志行保留 id 供诊断）。
+      // 用户可见的补注不掺内部模型 id，换过候选时写明谁用不了、换成了谁；按对话语言优先、无正文时随 UI 设置（日志行保留 id 供诊断）。
       await writeAgentRecoveryNotice(
         ctx,
         'vision_preflight_used',
-        formatVisionPreflightNotice(resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages)),
+        formatVisionPreflightNotice(locale, {
+          failed: toNoticeItems(attempts),
+          usedName: getModelDisplayLabel(visionConfig.model),
+        }),
       );
       const content = preflightMessages[lastUserIndex]?.content;
       const summary = Array.isArray(content) ? content.at(-1) : undefined;
@@ -226,7 +273,10 @@ export async function runVisionPreflightCandidates(
       }
       return { modelMessages: preflightMessages, succeeded: true, hadCandidates, attempts };
     } catch (error) {
-      attempts.push(classifyAndLogVisionPreflightFailure(visionConfig.provider, visionConfig.model, error));
+      if (ctx.runtime.control.runAbortController?.signal.aborted) throw error;
+      const attempt = classifyAndLogVisionPreflightFailure(visionConfig.provider, visionConfig.model, error);
+      if (attempt.category === 'quota') quotaExhausted.add(visionConfig.provider);
+      attempts.push(attempt);
     }
   }
   logVisionPreflightExhausted(hadCandidates, attempts);

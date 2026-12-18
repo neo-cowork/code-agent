@@ -13,7 +13,7 @@
 // plain-language user note.
 // ============================================================================
 
-const COMPLETENESS_WARNING_MARKER = '⚠️ **代码完整性警告**';
+const COMPLETENESS_WARNING_MARKER = /⚠️ \*\*代码完整性警告\*\*/;
 const COMPLETENESS_WARNING_TOOL_NAMES = new Set(['Write', 'Edit', 'write_file', 'edit_file']);
 
 function isNonEmptyArray(value: unknown): value is unknown[] {
@@ -47,10 +47,10 @@ export function replaceCompletenessWarningInOutput(
   if (!COMPLETENESS_WARNING_TOOL_NAMES.has(toolName) || !output || !hasCompletenessIssues(metadata)) {
     return output;
   }
-  const markerIndex = output.indexOf(COMPLETENESS_WARNING_MARKER);
-  if (markerIndex < 0) return output;
+  const markerMatch = COMPLETENESS_WARNING_MARKER.exec(output);
+  if (!markerMatch) return output;
   if (!preservePrefix) return replacementNote;
-  const prefix = output.slice(0, markerIndex).trimEnd();
+  const prefix = output.slice(0, markerMatch.index).trimEnd();
   if (!prefix) return replacementNote;
   return `${prefix}\n\n${replacementNote}`;
 }

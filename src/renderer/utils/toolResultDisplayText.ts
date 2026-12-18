@@ -231,8 +231,9 @@ export function cleanToolResultDisplayText(
   let cleaned = text;
 
   if (CONNECTOR_READ_TOOL_NAMES.has(normalizedName) && text.startsWith(CONNECTOR_EXIT_PREFIX)) {
-    const sentenceEnd = text.indexOf('”', CONNECTOR_EXIT_PREFIX.length);
-    if (sentenceEnd > CONNECTOR_EXIT_PREFIX.length) return text.slice(CONNECTOR_EXIT_PREFIX.length, sentenceEnd);
+    const rest = text.slice(CONNECTOR_EXIT_PREFIX.length);
+    const closeQuote = /”/.exec(rest);
+    if (closeQuote && closeQuote.index > 0) return rest.slice(0, closeQuote.index);
   }
   if (normalizedName === 'calendar') return stripCalendarListUids(text);
   if (REMINDER_TOOL_NAMES.has(normalizedName)) return stripReminderRowIds(text);
