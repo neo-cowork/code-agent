@@ -177,6 +177,9 @@ export class CloudBudget {
               .run(cost, next.fault, Number(live), slice.id, run.run_id, slice.at, Number(!repair));
             if (updated.changes !== 1) throw new Error('CLOUD_USAGE_SLICE_MISSING');
           }
+          if (!live && next.fault === 'incomplete') {
+            log.warn('[CloudRunLedger] incomplete stream usage', { reason: next.fault });
+          }
           last = next;
         } catch {
           this.markWriteFailed(executionId, at);

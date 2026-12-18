@@ -1,3 +1,8 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
+import { openAISSEStream } from '../../../src/host/model/providers/sseStream';
+import type { StreamChunk } from '../../../src/host/model/types';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -185,6 +190,95 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
       ledger.saveBudget('a', 1.16);
       expect(ledger.promoteNext('a')?.runId).toBe(queued.runId);
     } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    ['claude', 'EOF'], ['claude', 'message_stop'], ['claude', 'input-only'],
+    ['claude', 'final'], ['claude', 'zero'], ['claude', 'overtaken'],
+    ['openai', 'EOF'], ['openai', 'done'], ['openai', 'final'],
+  ])('meters %s SSE with cached start counts then text and %s', async (provider, ending) => {
+    const { db, ledger, release, deny, rows, queued } = crossing();
+    const claude = provider === 'claude';
+    const model = claude ? 'claude-sonnet-4-20250514' : 'gpt-4o';
+    const fresh = ending === 'final' || ending === 'zero';
+    const text = ' token'.repeat(1000);
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const send = (type: string, data: object) =>
+        res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      if (claude) {
+        send('message_start', { message: { usage: {
+          input_tokens: 400, output_tokens: ending === 'zero' ? 0 : 1, cache_read_input_tokens: 100,
+        } } });
+        send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        const delta = { index: 0, delta: { type: 'text_delta', text } };
+        send('content_block_delta', delta);
+        if (ending === 'overtaken') {
+          send('message_delta', { delta: {}, usage: { output_tokens: 12 } });
+          send('content_block_delta', delta);
+        }
+        send('content_block_stop', { index: 0 });
+        if (fresh || ending === 'input-only') {
+          send('message_delta', { delta: { stop_reason: 'end_turn' }, usage: fresh
+            ? { output_tokens: ending === 'zero' ? 0 : 1200 }
+            : { input_tokens: 500 } });
+        }
+        if (ending !== 'EOF') send('message_stop', {});
+      } else {
+        const report = (completion_tokens: number) => res.write('data: ' + JSON.stringify({
+          choices: [], usage: { prompt_tokens: 400, completion_tokens },
+        }) + '\n\n');
+        report(1);
+        res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: text } }] }) + '\n\n');
+        if (fresh) report(1200);
+        if (ending !== 'EOF') res.write('data: [DONE]\n\n');
+      }
+      res.end();
+    });
+    try {
+      if (!fresh) ledger.saveBudget('a', 0.005);
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing loopback address');
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      let live: unknown;
+      const reports: StreamChunk[] = [];
+      const stream = trackCloudRequest([], chunk => {
+        if (typeof chunk === 'string') return;
+        if (chunk.type === 'text') live = rows()[0];
+        if (chunk.type === 'usage') reports.push(chunk);
+      });
+      const pending = claude
+        ? new ClaudeProvider().inference([{ role: 'user', content: 'test' }], [],
+          { provider: 'claude', model, apiKey: 'fixture', baseUrl }, stream.onStream)
+        : openAISSEStream({ providerName: provider, baseUrl, apiKey: 'fixture', requestBody: { model }, onStream: stream.onStream });
+      const response = await observeCloudRequest('stream', { provider, model }, undefined, pending, stream);
+      release();
+      console.info('SSE meter', { provider, ending, live, final: rows()[0], usage: response.usage });
+      expect(live).toMatchObject({ in_flight: 1, fault: null, cost_usd: expect.any(Number) });
+      expect((live as { cost_usd: number }).cost_usd).toBeGreaterThan(0.005);
+      expect(reports).toHaveLength(1);
+      if (fresh) {
+        const count = ending === 'zero' ? 0 : 1200;
+        expect(response.usage).toMatchObject({ inputTokens: 400, outputTokens: count });
+        expect(response.usage?.usageIncomplete).toBeFalsy();
+        expect(reports.at(-1)?.outputTokens).toBe(count);
+        expect(rows()).toEqual([{ cost_usd: expect.closeTo(claude ? 0.00123 + count * 0.000015 : 0.013, 8),
+          fault: null, in_flight: 0 }]);
+        expect(ledger.promoteNext('a')?.runId).toBe(queued.runId);
+      } else {
+        expect.soft(response.usage?.usageIncomplete).toBe(true);
+        expect.soft(reports.at(-1)?.usageIncomplete).toBe(true);
+        expect.soft(rows()).toEqual([{ cost_usd: null, fault: 'incomplete', in_flight: 0 }]);
+        deny('incomplete');
+        console.info('SSE queue', { state: ledger.getRun(queued.runId)?.state, block: ledger.queuedSnapshot()[0]?.budgetBlock });
+        expect(ledger.listTransitions().some(t => t.runId === queued.runId && t.toState === 'running')).toBe(false);
+      }
+    } finally {
+      server.close();
       db.close();
     }
   });

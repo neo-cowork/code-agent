@@ -1,3 +1,4 @@
+import { StreamUsage } from './streamUsage';
 import { noteFirstModelRequestDispatched } from '../../agent/runtime/firstModelRequestWatch';
 // ============================================================================
 // OpenAI-Compatible SSE Stream Handler
@@ -259,9 +260,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
     const toolCalls: Map<number, { id: string; name: string; arguments: string }> = new Map();
     let charCount = 0;
     let lastEstimateTime = 0;
-    let usageData:
-      | ReturnType<typeof normalizeOpenAIUsage>
-      | undefined;
+    const usage = new StreamUsage();
     // 追踪 content 和 tool_call 的交错顺序
     const contentParts: ResponseContentPart[] = [];
     let lastPartType: 'text' | 'tool_call' | null = null;
@@ -464,7 +463,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
               truncated,
               finishReason,
               thinking: reasoning || undefined,
-              usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+              usage: usage.finish(charCount, onStream),
             };
 
             if (toolCalls.size > 0) {
@@ -483,18 +482,6 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
 
             if (truncated) {
               logger.warn(`[${providerName}] ⚠️ Output was truncated due to max_tokens limit!`);
-            }
-
-            // Emit usage event (if data available)
-            if (onStream && usageData) {
-              onStream({
-                type: 'usage',
-                ...(usageData.usageIncomplete ? { usageIncomplete: true } : {}),
-                inputTokens: usageData.inputTokens,
-                outputTokens: usageData.outputTokens,
-                cacheReadTokens: usageData.cacheReadTokens,
-                cacheCreationTokens: usageData.cacheCreationTokens,
-              });
             }
 
             // Emit complete event
@@ -528,7 +515,9 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
 
           // 捕获 usage（归一化：inputTokens 扣除缓存命中部分，cache 字段独立带回）
           if (chunk.usage) {
-            usageData = normalizeOpenAIUsage(chunk.usage);
+            usage.report(normalizeOpenAIUsage(chunk.usage));
+          } else if (delta?.content || delta?.reasoning_content || delta?.reasoning || delta?.tool_calls?.length) {
+            usage.outputAdvanced();
           }
 
           // 捕获 finish_reason
@@ -685,7 +674,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
             truncated: computeTruncated(finishReason),
             finishReason,
             thinking: reasoning || undefined,
-            usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+            usage: usage.finish(charCount, onStream),
           };
 
           if (toolCalls.size > 0) {

@@ -1,3 +1,4 @@
+import { StreamUsage } from './streamUsage';
 import { noteFirstModelRequestDispatched } from '../../agent/runtime/firstModelRequestWatch';
 // ============================================================================
 // ClaudeProvider - Anthropic Claude API Provider 实现
@@ -23,7 +24,7 @@ import {
 import { abortableSleep, computeRetryBackoffMs } from './retryStrategy';
 import { parseClaudeSSEEvent } from './wrappers/anthropicWrapper';
 import { extractToolCallMeta } from './toolCallMeta';
-import { normalizeClaudeUsage, type NormalizedTokenUsage } from './wrappers/usageNormalization';
+import { normalizeClaudeUsage } from './wrappers/usageNormalization';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
 import {
   buildClaudeApi20261021ContextManagement,
@@ -71,22 +72,23 @@ function claudeSSEStream(options: {
     let blockIndex = 0;
     let charCount = 0;
     let lastEstimateTime = 0;
-    let rawUsage: Parameters<typeof normalizeClaudeUsage>[0] = {};
-    let usageData: NormalizedTokenUsage | undefined;
-    const mergeRawUsage = (
-      next: Parameters<typeof normalizeClaudeUsage>[0],
-    ): Parameters<typeof normalizeClaudeUsage>[0] => ({
-      ...rawUsage,
-      ...(next.input_tokens != null ? { input_tokens: next.input_tokens } : {}),
-      ...(next.output_tokens != null ? { output_tokens: next.output_tokens } : {}),
-      ...(next.cache_read_input_tokens != null
-        ? { cache_read_input_tokens: next.cache_read_input_tokens }
-        : {}),
-      ...(next.cache_creation_input_tokens != null
-        ? { cache_creation_input_tokens: next.cache_creation_input_tokens }
-        : {}),
-      ...(next.iterations !== undefined ? { iterations: next.iterations } : {}),
-    });
+    const usage = new StreamUsage();
+    type ClaudeUsage = Parameters<typeof normalizeClaudeUsage>[0];
+    const counters: ClaudeUsage = {};
+    const report = (next: ClaudeUsage) => {
+      for (const key of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) {
+        const value = next[key];
+        if (value != null) counters[key] = value < 0 ? value : Math.max(counters[key] ?? value, value);
+      }
+      if (next.iterations !== undefined) counters.iterations = next.iterations;
+      usage.report(normalizeClaudeUsage(counters));
+    };
+    const outputAdvanced = () => {
+      // An input-only message_delta must not resurrect an earlier output count.
+      delete counters.output_tokens;
+      delete counters.iterations;
+      usage.outputAdvanced();
+    };
     const contentParts: ResponseContentPart[] = [];
     let sawCompaction = false;
     let sawMessageStop = false;
@@ -184,14 +186,14 @@ function claudeSSEStream(options: {
               case 'message_start': {
                 if (event.message.usage) {
                   // cache_read/cache_creation 在 message_start 报告，归一化后带回预算层
-                  rawUsage = mergeRawUsage(event.message.usage);
-                  usageData = normalizeClaudeUsage(rawUsage);
+                  report(event.message.usage);
                 }
                 break;
               }
 
               case 'content_block_start': {
                 const block = event.content_block;
+                if (block.type !== 'text' || block.text) outputAdvanced();
                 if (block.type === 'compaction') sawCompaction = true;
                 // server_tool_use 等未识别 block 类型保持 null（与旧行为一致）
                 currentBlockType =
@@ -232,6 +234,7 @@ function claudeSSEStream(options: {
               case 'content_block_delta': {
                 const delta = event.delta;
                 if (delta.type === 'text_delta' && delta.text) {
+                  outputAdvanced();
                   content += delta.text;
                   currentTextBuffer += delta.text;
                   charCount += delta.text.length;
@@ -248,6 +251,7 @@ function claudeSSEStream(options: {
                     }
                   }
                 } else if (delta.type === 'input_json_delta' && delta.partial_json) {
+                  outputAdvanced();
                   const existing = toolCalls.get(blockIndex);
                   if (existing) {
                     existing.arguments += delta.partial_json;
@@ -262,11 +266,13 @@ function claudeSSEStream(options: {
                     }
                   }
                 } else if (delta.type === 'thinking_delta' && delta.thinking) {
+                  outputAdvanced();
                   thinking += delta.thinking;
                   if (onStream) {
                     onStream({ type: 'reasoning', content: delta.thinking });
                   }
                 } else if (delta.type === 'compaction_delta' && delta.content) {
+                  outputAdvanced();
                   currentCompactionBuffer += delta.content;
                 }
                 break;
@@ -295,8 +301,7 @@ function claudeSSEStream(options: {
                   finishReason = event.delta.stop_reason;
                 }
                 if (event.usage) {
-                  rawUsage = mergeRawUsage(event.usage);
-                  usageData = normalizeClaudeUsage(rawUsage);
+                  report(event.usage);
                 }
                 break;
               }
@@ -311,7 +316,7 @@ function claudeSSEStream(options: {
                   finishReason,
                   thinking: thinking || undefined,
                   ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
-                  usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+                  usage: usage.finish(charCount, onStream),
                 };
 
                 if (toolCalls.size > 0) {
@@ -325,16 +330,6 @@ function claudeSSEStream(options: {
                   result.contentParts = contentParts;
                 }
 
-                if (onStream && usageData) {
-                  onStream({
-                    type: 'usage',
-                    ...(usageData.usageIncomplete ? { usageIncomplete: true } : {}),
-                    inputTokens: usageData.inputTokens,
-                    outputTokens: usageData.outputTokens,
-                    cacheReadTokens: usageData.cacheReadTokens,
-                    cacheCreationTokens: usageData.cacheCreationTokens,
-                  });
-                }
                 if (onStream) {
                   onStream({ type: 'complete', finishReason: finishReason || 'end_turn' });
                 }
@@ -370,7 +365,7 @@ function claudeSSEStream(options: {
             finishReason,
             thinking: thinking || undefined,
             ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
-            usage: usageData || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
+            usage: usage.finish(charCount, onStream),
           };
           if (toolCalls.size > 0) {
             result.toolCalls = Array.from(toolCalls.values()).map((tc) => ({
