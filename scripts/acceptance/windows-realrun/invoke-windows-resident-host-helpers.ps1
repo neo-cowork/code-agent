@@ -625,6 +625,25 @@ function Invoke-IdleQuitNow {
   Stop-ActiveEdgeDriver
 }
 
+function Get-CheckedDaemonLock {
+  param([int]$ExpectedPid, $Cim, [string]$PreviousStart)
+  if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'daemon.pid'))) {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISSING'
+    throw $script:errorCode
+  }
+  if ($Cim.targetPid -ne $ExpectedPid -or $Cim.parsedCommand -notmatch 'node') {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISMATCH'
+    throw $script:errorCode
+  }
+  if (-not $PreviousStart) { $PreviousStart = $Cim.parsedTimestamp }
+  $raw = & node (Join-Path $scriptRoot 'resident-preflight.mjs') lock $DataDir $ExpectedPid $Cim.parsedTimestamp $PreviousStart
+  if ($LASTEXITCODE -ne 0) {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISMATCH'
+    throw $script:errorCode
+  }
+  return $raw
+}
+
 function Start-StandalonePackagedDaemon {
   param([string]$StageDir)
   $script:hostRoot = Resolve-StagedHostRoot $StageDir 'standalone'
@@ -639,19 +658,17 @@ function Start-StandalonePackagedDaemon {
   $proc = [System.Diagnostics.Process]::Start($psi)
   $script:residentDaemonProcess = $proc
 
-  $lockPath = Join-Path $DataDir 'daemon.pid'
   $deadline = [DateTime]::UtcNow.AddSeconds(45)
   while ([DateTime]::UtcNow -lt $deadline) {
     if ($proc.HasExited) { throw "Standalone packaged resident daemon exited prematurely with code $($proc.ExitCode)" }
-    if (Test-Path -LiteralPath $lockPath) {
-      try {
-        $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([int]$lock.pid -eq $proc.Id -and (Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2)) {
-          return $proc
-        }
-      } catch {}
+    $ready = $false
+    try { $ready = Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2 } catch {}
+    if ($ready) {
+      $cim = Invoke-ProductionCimProbe -TargetPid $proc.Id -NonAsciiMarker (Split-Path -Leaf $StageDir) -Capture cim-standalone
+      [void](Get-CheckedDaemonLock -ExpectedPid $proc.Id -Cim $cim)
+      return $cim
     }
     Start-Sleep -Milliseconds 300
   }
-  throw 'Timed out waiting for standalone packaged resident daemon health and daemon.pid'
+  throw 'Timed out waiting for standalone packaged resident daemon health'
 }

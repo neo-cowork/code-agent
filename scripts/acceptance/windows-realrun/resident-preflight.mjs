@@ -40,12 +40,26 @@ async function snapshot(root, dataDir, port = '8180') {
   throw new Error('HOST_AUTH_FAILED');
 }
 
+// The lock is published before HTTP startup. After readiness an empty or
+// unreadable record is a failure, never an invitation to guess the host PID.
+function checkedLock(dataDir, expectedPid, cimStart, previousStart = cimStart) {
+  const raw = readFileSync(join(dataDir, 'daemon.pid'), 'utf8');
+  const { pid, startTime } = JSON.parse(raw);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid !== Number(expectedPid) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$/.test(cimStart) ||
+      startTime !== cimStart || startTime !== previousStart) {
+    throw new Error('DAEMON_PID_LOCK_MISMATCH');
+  }
+  return raw;
+}
+
 const [action, ...args] = process.argv.slice(2);
 try {
   if (action === 'layout') console.log(stagedRoot(...args));
   else if (action === 'snapshot') console.log(JSON.stringify(await snapshot(...args)));
+  else if (action === 'lock') process.stdout.write(checkedLock(...args));
   else throw new Error('INVALID_ACTION');
 } catch {
-  console.error('HOST_QUIT_GUARD_UNAVAILABLE');
+  console.error(action === 'lock' ? 'DAEMON_PID_LOCK_INVALID' : 'HOST_QUIT_GUARD_UNAVAILABLE');
   process.exitCode = 1;
 }
