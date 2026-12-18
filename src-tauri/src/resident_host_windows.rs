@@ -17,7 +17,7 @@
 //!   `GRACEFUL_SHUTDOWN_TIMEOUT`（3s），不再占用 65s 意图预算。探针给不出
 //!   可解析身份且 tasklist 仍见 pid 时不杀。
 //!
-//! **开关保持关闭**（[`WINDOWS_ATTACH_ENABLED`] = false）：探针输出形状是文档
+//! **默认关闭，仅无签名附着验收包开启**（[`WINDOWS_ATTACH_ENABLED`] = false）：探针输出形状是文档
 //! 口径的夹具，还没在真 Windows 机上验过。WIN-ATTACH-REALDEVICE 单独翻开关
 //! 并做三项真机检查（探针实输出、taskkill 优雅停覆盖面、CRLF/编码）。关闭
 //! 期间 [`crate::resident_host::is_attach_supported`] 在 Windows 恒 false，
@@ -34,7 +34,7 @@ use std::time::Duration;
 
 /// Windows 附着开关。true = 身份源与附着判定在 Windows 生效（REALDEVICE 翻）；
 /// false = Windows 行为与今日一致（恒 Spawn、两键退出框、无锁）。
-pub const WINDOWS_ATTACH_ENABLED: bool = false;
+pub const WINDOWS_ATTACH_ENABLED: bool = cfg!(all(windows, feature = "windows-realrun-attach"));
 
 /// 附着平台判据（纯，镜像 daemonLock.ts isDaemonLockSupported 的
 /// WEB_DAEMON.WINDOWS_LOCK_ENABLED 分支）。unix 恒真；windows 看开关；两者皆非
