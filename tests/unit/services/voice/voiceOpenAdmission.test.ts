@@ -14,6 +14,7 @@ const harness = vi.hoisted(() => ({
   upstreamInjectItem: vi.fn(),
   upstreamInjectWithAck: vi.fn(async () => undefined),
   upstreamResponding: false,
+  persist: vi.fn(async (_session: string, _message: unknown) => undefined),
   classify: vi.fn(async (_input: string) => ({ success: true, content: 'SAY_GAP' })),
 }));
 
@@ -65,7 +66,7 @@ vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
     getSession: async () => ({ workingDirectory: '/tmp/voice-early-test', messages: [] }),
     getSessionMetadata: () => undefined,
-    addMessageToSession: vi.fn(async () => undefined),
+    addMessageToSession: harness.persist,
     patchSessionMetadata: vi.fn(async () => true),
   }),
 }));
@@ -252,15 +253,17 @@ async function call(early: boolean) {
       await vi.advanceTimersByTimeAsync(200);
       send({ type: 'response.created', responseId: 'resp-' + candidateId });
     },
-    finish(responseId: string) {
-      send({ type: 'assistant.transcript', responseId, text: '我正在打开网页。', done: true });
+    finish(responseId: string, text = '我正在打开网页。') {
+      send({ type: 'assistant.transcript', responseId, text, done: true });
       send({ type: 'response.done', responseId });
     },
-    send,
+    send, ws,
   };
 }
 const admissions = () => harness.logs.filter(row => /^voice (work|early first step) dispatched$/.test(row.msg));
 it.each([false, true])('one admission and navigation through attachVoiceClient early=%s', async early => {
+  const coordinator = await import('../../../../src/host/services/voice/voiceEarlyFirstStepCoordinator');
+  const reconcile = vi.spyOn(coordinator, 'reconcileFinalDelegateWithEarlyStep');
   const { turn, finish } = await call(early);
   await turn('turn-1');
   finish('resp-turn-1');
@@ -269,11 +272,96 @@ it.each([false, true])('one admission and navigation through attachVoiceClient e
   const starts = receipts.filter(r => r.event.type === 'tool_call_start');
   const ends = receipts.filter(r => r.event.type === 'tool_call_end');
   const counts = { admissions: rows.length, navigateStarts: starts.length, navigateEnds: ends.length };
-  console.info(JSON.stringify({ early, counts, receipts, logs: harness.logs.filter(r => /voice (action tool|work dispatched|early first step|tool output|say\/do|first step timed)/.test(r.msg)) }));
+  const decisions = reconcile.mock.results.map(result => result.value.decision);
+  reconcile.mockRestore();
+  if (process.env.VOICE_OPEN_TRACE) console.info(JSON.stringify({
+    early, counts, decisions, receipts,
+    logs: harness.logs.filter(r => /voice (action tool|work dispatched|early first step|tool output|say\/do|first step timed)/.test(r.msg)),
+  }));
   expect(harness.classify).toHaveBeenCalledWith(expect.stringContaining(spoken), 16);
   expect(harness.upstreamRespond.mock.calls[0][0]).toContain(early ? 'already open' : '工具结果');
   expect(rows[0].data).toMatchObject(early ? { utteranceId: 'turn-1', actionKind: 'navigate' } : { laneKey: 'web:turn-1' });
   expect(counts).toEqual({ admissions: 1, navigateStarts: 1, navigateEnds: 1 });
+  expect(decisions).toEqual([early ? 'deduplicated_completed' : 'proceed']);
   expect(starts[0]).toMatchObject({ workItemId: rows[0].data?.workItemId, event: { data: { name: 'browser_action', arguments: { action: 'navigate', url } } } });
+  expect(harness.logs.some(row => row.msg === 'voice say/do guard intervened')).toBe(false);
   expect(ends[0]).toMatchObject({ workItemId: rows[0].data?.workItemId, event: { data: { success: true } } });
+  const ending = endActiveVoiceSession();
+  await vi.advanceTimersByTimeAsync(2000);
+  await ending;
+  expect(harness.persist).toHaveBeenCalledWith('voice-open', expect.objectContaining({
+    metadata: expect.objectContaining({ voiceCallSummary: expect.objectContaining({ workItemCount: 1 }) }),
+  }));
+});
+
+it('allows a second utterance opening the same URL and ignores a late previous response', async () => {
+  const { turn, finish } = await call(false);
+  await turn('first');
+  await turn('second');
+  finish('resp-first');
+  finish('resp-second');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(harness.classify).toHaveBeenCalledOnce();
+  expect(admissions().map(row => row.data?.laneKey)).toEqual(['web:first', 'web:second']);
+  expect(receipts.filter(r => r.event.type === 'tool_call_end')).toHaveLength(2);
+});
+
+it('recovers genuine say-without-do once across concurrent response completions', async () => {
+  const { turn, send, finish } = await call(false);
+  await turn('notes', '请帮我整理会议记录。');
+  expect(admissions()).toHaveLength(0);
+  send({ type: 'response.created', responseId: 'retry' });
+  finish('resp-notes', '我正在整理会议记录。');
+  finish('retry', '我正在整理会议记录。');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(harness.classify).toHaveBeenCalledTimes(2);
+  expect(admissions().map(row => row.data?.laneKey)).toEqual([expect.stringMatching(/^voice-saydo:/)]);
+});
+
+it('an early open does not own remaining work in a multi-action request', async () => {
+  const { turn, finish } = await call(true);
+  await turn('multi', '请打开example点com，然后整理页面内容。');
+  finish('resp-multi');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(admissions()).toHaveLength(2);
+  expect(admissions()[1].data?.laneKey).toMatch(/^voice-saydo:/);
+});
+
+it.each(['cancel', 'next', 'tool'])('rechecks %s while a delayed verdict is pending', async change => {
+  const { turn, finish, ws } = await call(false);
+  const pending = Promise.withResolvers<{ success: boolean; content: string }>();
+  harness.classify.mockReturnValueOnce(pending.promise);
+  await turn('late', '请帮我整理会议记录。');
+  finish('resp-late');
+  expect(harness.classify).toHaveBeenCalledOnce();
+  if (change === 'cancel') {
+    harness.upstreamInterrupt.mockReturnValueOnce('resp-late');
+    ws.emit('message', Buffer.from(JSON.stringify({ type: 'interrupt' })), false);
+  } else if (change === 'next') {
+    await turn('next', '请先等一下。');
+  } else {
+    await harness.lastOnToolCall!({ name: 'get_current_time', arguments: '{}', callId: 'clock',
+      responseId: 'resp-late', origin: 'function_call' });
+  }
+  pending.resolve({ success: true, content: 'SAY_GAP' });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(admissions()).toHaveLength(0);
+});
+
+it.each(['match', 'other URL', 'other utterance'])('checks admission arriving during classification (%s)', async mode => {
+  await call(false);
+  const { createVoiceSayDoGuard } = await import('../../../../src/host/services/voice/voiceSayDoGuard');
+  const guard = createVoiceSayDoGuard('voice-open', () => true);
+  const pending = Promise.withResolvers<{ success: boolean; content: string }>();
+  harness.classify.mockReturnValueOnce(pending.promise);
+  guard.rememberUserTurn(spoken, 'target');
+  const audit = guard.audit('我正在打开网页。', 'resp-target', undefined, 'target');
+  expect(harness.classify).toHaveBeenCalledOnce();
+  guard.rememberOpen({
+    workItemId: 'admitted', utteranceId: mode === 'other utterance' ? 'other' : 'target',
+    url: mode === 'other URL' ? 'https://example.org/' : url,
+  });
+  pending.resolve({ success: true, content: 'SAY_GAP' });
+  await audit;
+  expect(admissions()).toHaveLength(mode === 'match' ? 0 : 1);
 });
