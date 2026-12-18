@@ -103,6 +103,16 @@ jobs:
       - name: Prepare bundled Node (win-x64 zip, node.exe 布局)
         run: node scripts/prepare-bundled-node.mjs
 
+      - name: Select unsigned Windows resident host feature
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          feature=''
+          if [[ "$SCENARIO" == 'resident-host-attach-lifecycle' ]]; then
+            feature=windows-realrun-attach
+          fi
+          echo "NEO_WINDOWS_TEST_FEATURE=$feature" >> "$GITHUB_ENV"
+
       - name: Build (worker + web + cli + renderer)
         env:
           CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS: ${{ secrets.CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS }}
@@ -165,7 +175,12 @@ jobs:
       - name: Build unsigned x64 NSIS installer (updater artifact signing disabled)
         if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         timeout-minutes: 45
-        run: cargo tauri build --config "${RUNNER_TEMP}/tauri.win32.realrun-unsigned.json"
+        run: |
+          features=()
+          if [[ -n "$NEO_WINDOWS_TEST_FEATURE" ]]; then
+            features=(--features "$NEO_WINDOWS_TEST_FEATURE")
+          fi
+          cargo tauri build --config "${RUNNER_TEMP}/tauri.win32.realrun-unsigned.json" "${features[@]}"
 
       - name: Verify unsigned NSIS artifact (post)
         if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')

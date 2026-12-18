@@ -1,5 +1,5 @@
 import { toolModelCallback } from './toolModelCallback';
-import { settleEnvBlockedTool, peekEnvBlockedNote } from './envBlockedTurn';
+import { settleEnvBlockedTool, peekEnvBlockedNote, executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from './envBlockedTurn';
 import { getToolAttemptTrace, shouldFreezeNonReadWhileAwaitingUser, buildAwaitingUserBlockedResult, AWAITING_USER_FREEZE_NOTICE } from './toolAttemptTrace';
 import { publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
@@ -257,36 +257,36 @@ export class ToolExecutionEngine {
     const { segments, deferred } = classifyToolCalls(toolCalls, mcpAnnotations, { workspace, cwd: workspace });
     logger.debug(` Tool classification: ${segments.length} segments, ${deferred.length} deferred`);
 
-    const results = await executeOrderedSegments(segments, deferred, {
-      resultCount: toolCalls.length,
-      maxParallel: MAX_PARALLEL_TOOLS,
-      shouldHalt: () => this.ctx.control.isCancelled || this.ctx.turn.needsReinference,
-      prepare: (entry, batchSize) => {
-        this.ctx.turn.recordToolUse(entry.toolCall.name);
-        getToolSearchService().markToolCalled(entry.toolCall.name, this.ctx.sessionId);
-        const parallel = batchSize > 1;
-        this.runFinalizer.emitTaskProgress('tool_running', toolBatchLabel(
-          entry.toolCall.name, batchSize, this.ctx.turn.researchModeActive, getHostUiLocale(),
-        ), {
-          tool: entry.toolCall.name,
-          toolIndex: entry.index,
-          toolTotal: toolCalls.length,
-          toolCallId: entry.toolCall.id,
-          target: computerUseObservedTarget(entry.toolCall.name, entry.toolCall.arguments, {
-            sessionId: this.ctx.sessionId,
-            turnId: this.ctx.turn.currentTurnId,
-            agentId: this.ctx.agentId,
-          }) ?? extractToolStepTarget(entry.toolCall.arguments, entry.toolCall.name),
-          action: extractToolStepAction(entry.toolCall.arguments),
-          description: bashStepDescription(entry.toolCall.name, entry.toolCall.arguments),
-          ...(parallel
-            ? { parallel: true }
-            : { progress: Math.round((entry.index / toolCalls.length) * 100) }),
-        });
-      },
-      run: (entry, parallel) => this.executeSingleTool(entry.toolCall, entry.index, toolCalls.length, parallel),
-      deferredResult: (entry) => emitBatchTerminatedToolResult(this.ctx, entry.toolCall, entry.index),
-    });
+    const results = await executeEnvBlockedToolBatch({ runId: this.ctx.runId, toolCalls, execute: () => executeOrderedSegments(segments, deferred, {
+        resultCount: toolCalls.length,
+        maxParallel: MAX_PARALLEL_TOOLS,
+        shouldHalt: () => this.ctx.control.isCancelled || this.ctx.turn.needsReinference,
+        prepare: (entry, batchSize) => {
+          this.ctx.turn.recordToolUse(entry.toolCall.name);
+          getToolSearchService().markToolCalled(entry.toolCall.name, this.ctx.sessionId);
+          const parallel = batchSize > 1;
+          this.runFinalizer.emitTaskProgress('tool_running', toolBatchLabel(
+            entry.toolCall.name, batchSize, this.ctx.turn.researchModeActive, getHostUiLocale(),
+          ), {
+            tool: entry.toolCall.name,
+            toolIndex: entry.index,
+            toolTotal: toolCalls.length,
+            toolCallId: entry.toolCall.id,
+            target: computerUseObservedTarget(entry.toolCall.name, entry.toolCall.arguments, {
+              sessionId: this.ctx.sessionId,
+              turnId: this.ctx.turn.currentTurnId,
+              agentId: this.ctx.agentId,
+            }) ?? extractToolStepTarget(entry.toolCall.arguments, entry.toolCall.name),
+            action: extractToolStepAction(entry.toolCall.arguments),
+            description: bashStepDescription(entry.toolCall.name, entry.toolCall.arguments),
+            ...(parallel
+              ? { parallel: true }
+              : { progress: Math.round((entry.index / toolCalls.length) * 100) }),
+          });
+        },
+        run: (entry, parallel) => this.executeSingleTool(entry.toolCall, entry.index, toolCalls.length, parallel),
+        deferredResult: (entry) => emitBatchTerminatedToolResult(this.ctx, entry.toolCall, entry.index),
+      })});
 
     this.forceFinalResponseBatchActive = false;
     this.forceFinalResponseReasonAtBatchStart = undefined;
@@ -866,7 +866,7 @@ export class ToolExecutionEngine {
         logger.info('[AgentLoop] exit_role_flow succeeded: strict skill tool boundary cleared for this turn');
       }
 
-      if (this.isRunCancelled() && !peekEnvBlockedNote(this.ctx.runId)) {
+      if (wasEnvBlockedSiblingWithdrawn(this.ctx.runId, toolCall.id) || (this.isRunCancelled() && !peekEnvBlockedNote(this.ctx.runId))) {
         const suppressedResult = this.buildSuppressedCancelledResult(toolCall, startTime);
         langfuse.endSpan(toolSpanId, {
           success: false,
