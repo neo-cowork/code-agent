@@ -466,17 +466,64 @@ function finalizeStandaloneNumberedRecoveryMessage(
   };
 }
 
+/** The live draft that holds a host segment: the primary draft, or the B2 draft split into it. */
+function findLiveSegmentDraft(
+  live: Message[],
+  liveById: Map<string, Message>,
+  turnId: string,
+  segment: number,
+): Message | undefined {
+  const primary = liveById.get(turnId);
+  if (primary?.role === 'assistant' && resolveLivePrimaryDraftSegment(primary, turnId) === segment) return primary;
+  if (segment < 1) return undefined;
+  return live.find((item) => (
+    liveById.has(item.id)
+    && item.role === 'assistant'
+    && Boolean(item.metadata?.streamResumeNote)
+    && liveMatchesTurnId(item, turnId)
+    && resolveB2DraftSegment(item.id) === segment
+  ));
+}
+
+/** A plain reply of this turn already committed under its DB id (the commit path's own rule). */
+function findCommittedTurnReply(
+  live: Message[],
+  liveById: Map<string, Message>,
+  snapshotById: Map<string, Message>,
+  turnId: string,
+): Message | undefined {
+  return live.find((item) => (
+    liveById.has(item.id)
+    && !snapshotById.has(item.id)
+    && item.role === 'assistant'
+    && item.id !== turnId
+    && correlationTurnId(item) === turnId
+    && !item.toolCalls?.length
+    && Boolean(item.content?.trim())
+    && !item.metadata?.streamResumeNote
+    && !item.metadata?.envAssist
+    && !item.metadata?.agentError
+    && resolveB2DraftSegment(item.id) === undefined
+    && !isStreamRecoveryMessage(item)
+    && streamInterruptionReasonFromContent(item.content) === null
+  ));
+}
+
 function mergeNumberedRecoverySnapshotMessage(
   message: Message,
   context: {
     live: Message[];
     liveById: Map<string, Message>;
     snapshotById: Map<string, Message>;
+    handedOffDraftId?: string;
   },
 ): Message[] {
-  const { live, liveById, snapshotById } = context;
+  const { live, liveById, snapshotById, handedOffDraftId } = context;
   const recoveryMeta = message.metadata?.streamRecovery;
   const recoveryTurnId = recoveryMeta?.turnId?.trim() || message.id;
+  // A forced reload that returns after the turn's reply was committed carries a stale
+  // snapshot of that same reply; the committed message already holds all of it.
+  if (findCommittedTurnReply(live, liveById, snapshotById, recoveryTurnId)) return [];
   const explicitSegment = recoveryMeta?.streamSegment;
   const segmentBaseDeltaSeq = typeof recoveryMeta?.segmentBaseDeltaSeq === 'number'
     && Number.isFinite(recoveryMeta.segmentBaseDeltaSeq)
@@ -567,7 +614,12 @@ function mergeNumberedRecoverySnapshotMessage(
   }
 
   setPrimaryDraftSegment(recoveryTurnId, targetSegment);
-  return [finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq)];
+  const continuation = finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq);
+  // The stream still routes this turn to the B2 draft a saved break just absorbed;
+  // the continuation takes over that id so later deltas land in it.
+  return [handedOffDraftId && !liveById.has(handedOffDraftId) && !snapshotById.has(handedOffDraftId)
+    ? { ...continuation, id: handedOffDraftId }
+    : continuation];
 }
 
 export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) {
@@ -575,6 +627,7 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
   const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
   const persistedBreaks = new Map<string, number>();
+  const handedOffDrafts = new Map<string, string>();
   const merged = snapshot.flatMap((message): Message[] => {
     // A saved B2 partial has its own DB id. Pair it with the old draft
     // before processing the continuation, which owns the original turn id.
@@ -585,10 +638,12 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
       const segment = persistedBreaks.get(turnId) ?? 0;
       persistedBreaks.set(turnId, segment + 1);
       const meta = continuation.metadata?.streamRecovery;
-      const draft = liveById.get(turnId);
-      if (draft?.role === 'assistant' && !liveById.has(message.id) && segment < (meta?.streamSegment ?? 0)
-        && resolveLivePrimaryDraftSegment(draft, turnId) === segment) {
-        liveById.delete(turnId);
+      const draft = !liveById.has(message.id) && segment < (meta?.streamSegment ?? 0)
+        ? findLiveSegmentDraft(live, liveById, turnId, segment)
+        : undefined;
+      if (draft) {
+        liveById.delete(draft.id);
+        if (draft.id !== turnId) handedOffDrafts.set(turnId, draft.id);
         const frozen = freezeDraftThroughSequence(draft, turnId, segment, meta?.segmentBaseDeltaSeq ?? 0);
         return [mergeAssistantPair(message, {
           ...frozen,
@@ -598,7 +653,10 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
       }
     }
     if (isNumberedStreamRecoveryMessage(message)) {
-      return mergeNumberedRecoverySnapshotMessage(message, { live, liveById, snapshotById });
+      const recoveryTurnId = message.metadata?.streamRecovery?.turnId?.trim() || message.id;
+      return mergeNumberedRecoverySnapshotMessage(message, {
+        live, liveById, snapshotById, handedOffDraftId: handedOffDrafts.get(recoveryTurnId),
+      });
     }
 
     const recoveryTurnId = isStreamRecoveryMessage(message)

@@ -1205,6 +1205,105 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       flush('seg-2');
       expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。', '丙段续。']);
     });
+
+    it('freezes a B2 draft at the host boundary when only the second split was missed', async () => {
+      const sessionId = 'session-missed-second-b2';
+      const turnId = 'turn-missed-second-b2';
+      const user: Message = { id: 'u-missed-second-b2', role: 'user', content: '写交接', timestamp: 1 };
+      const marker = '\n\n[连接中断 — 部分回答已保留]';
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-missed-second-b2');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-missed-second-b2', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+
+      hostTurn.recordEmittedMessageDelta('content', '甲段。');
+      hostTurn.resetStreamedContent();
+      hostTurn.recordEmittedMessageDelta('content', '乙段。');
+      hostTurn.resetStreamedContent();
+      hostTurn.recordEmittedMessageDelta('content', '丙段');
+      capture.onSnapshot({ content: '丙段', reasoning: '', toolCalls: [], estimatedTokens: 2, timestamp: 40, isFinal: false });
+
+      const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
+        const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
+        data.messages.push(
+          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` },
+          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId } }, content: `乙段。${marker}` },
+        );
+        return data;
+      });
+      const delta = (deltaSeq: number, text: string) => emit('message_delta', {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+      const assistants = () => store().messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content]);
+
+      emit('turn_start', { turnId });
+      delta(1, '甲段。');
+      flush(turnId);
+      emit('stream_reconnecting', { turnId, attempt: 1, maxReconnects: 3, segment: 'b2' });
+      delta(2, '乙段。');
+      // The second stream_reconnecting never arrives, so seq 3 still lands in seg-1.
+      delta(3, '丙段');
+      flush('seg-1');
+      expect(assistants()).toEqual([[turnId, '甲段。'], ['seg-1', '乙段。丙段']]);
+
+      await store().switchSession(sessionId, { force: true });
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。', '丙段']);
+
+      delta(3, '丙段');
+      delta(4, '续。');
+      flush('seg-1');
+      expect(assistants()).toEqual([
+        ['db-partial-0', `甲段。${marker}`],
+        ['db-partial-1', `乙段。${marker}`],
+        ['seg-1', '丙段续。'],
+      ]);
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。', '丙段续。']);
+    });
+
+    it('drops a stale numbered snapshot when the same turn reply is committed during the forced reload', async () => {
+      const sessionId = 'session-commit-during-reload';
+      const turnId = 'turn-commit-during-reload';
+      const user: Message = { id: 'u-commit-during-reload', role: 'user', content: '写交接', timestamp: 1 };
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-commit-during-reload');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-commit-during-reload', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+      hostTurn.recordEmittedMessageDelta('content', 'A段。');
+      capture.onSnapshot({ content: 'A段。', reasoning: '', toolCalls: [], estimatedTokens: 2, timestamp: 40, isFinal: false });
+
+      let snapshotRead!: () => void;
+      const read = new Promise<void>((resolve) => { snapshotRead = resolve; });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        snapshotRead();
+        await gate;
+        return makeSessionPayload(sessionId, user, snap);
+      });
+      const delta = (deltaSeq: number, text: string) => emit('message_delta', {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+
+      emit('turn_start', { turnId });
+      delta(1, 'A段。');
+      delta(2, 'B段。');
+      const loading = store().switchSession(sessionId, { force: true });
+      await read;
+      flush(turnId);
+      emit('message', {
+        id: 'db-final', role: 'assistant', content: 'A段。B段。', timestamp: 50, turnId,
+        metadata: { correlation: { turnId } },
+      });
+      expect(store().messages.filter((m) => m.role === 'assistant').map((m) => m.id)).toEqual(['db-final']);
+      release();
+      await loading;
+
+      expect(store().messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content])).toEqual([['db-final', 'A段。B段。']]);
+      expect(await renderTurnBodies(sessionId)).toEqual(['A段。B段。']);
+    });
   });
 
   it('fills a missing increment on replay_gap via real /api/events SSE reconnect and appends subsequent text without a hole before final-message replacement', async () => {
