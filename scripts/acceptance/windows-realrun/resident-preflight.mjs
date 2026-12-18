@@ -1,5 +1,5 @@
 // Node 24 on the hosted runner. Keep credentials, HTTP errors and response bodies
-// inside this process. PowerShell receives only counts or a stable failure code.
+// inside this process. PowerShell receives only layout, counts, checked locks or a stable failure code.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -23,10 +23,10 @@ async function snapshot(root, dataDir, port = '8180') {
       continue;
     }
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token)) continue;
-    const response = await fetch(`http://127.0.0.1:${Number(port)}/api/quit-guard`, {
+    const response = await globalThis.fetch(`http://127.0.0.1:${Number(port)}/api/quit-guard`, {
       headers: { Authorization: `Bearer ${token}` },
       redirect: 'error',
-      signal: AbortSignal.timeout(5000),
+      signal: globalThis.AbortSignal.timeout(5000),
     });
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();

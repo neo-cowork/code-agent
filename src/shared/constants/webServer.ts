@@ -1,4 +1,4 @@
-declare const __WINDOWS_REALRUN_ATTACH__: boolean;
+declare const NEO_WINDOWS_REALRUN_ATTACH_BUILD: boolean;
 
 /** web SSE 防滥用（WP3-4）：per-token 并发连接上限（长连接不受滑动窗口 rateLimit 约束，须单独设并发闸） */
 export const WEB_SSE = {
@@ -52,7 +52,7 @@ export const WEB_DAEMON = {
   /** `neo daemon stop` 发出 SIGTERM 后等 daemon 退出的上限（ms），须 ≥ DRAIN_GRACE_MS。 */
   STOP_WAIT_MS: 65_000,
   // Only the unsigned Windows attach harness defines this at web bundle build time.
-  WINDOWS_LOCK_ENABLED: typeof __WINDOWS_REALRUN_ATTACH__ !== 'undefined' && __WINDOWS_REALRUN_ATTACH__,
+  WINDOWS_LOCK_ENABLED: typeof NEO_WINDOWS_REALRUN_ATTACH_BUILD !== 'undefined' && NEO_WINDOWS_REALRUN_ATTACH_BUILD,
 } as const;
 
 /**

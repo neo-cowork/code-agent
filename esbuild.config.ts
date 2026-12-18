@@ -359,7 +359,7 @@ async function build(target: BuildTarget): Promise<void> {
   await esbuild.build({
     entryPoints: [target.entry],
     define: {
-      __WINDOWS_REALRUN_ATTACH__: JSON.stringify(
+      NEO_WINDOWS_REALRUN_ATTACH_BUILD: JSON.stringify(
         target.entry === 'src/web/webServer.ts' && process.env.NEO_WINDOWS_TEST_FEATURE === 'windows-realrun-attach',
       ),
     },
