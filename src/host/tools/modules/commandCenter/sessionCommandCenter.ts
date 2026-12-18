@@ -1,7 +1,7 @@
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
-import { pptSamplePlan, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
+import { pptSamplePlan, pptSampleReceipt, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -161,6 +161,7 @@ function delegateTaskReceipt(
   result: Exclude<SpawnSessionTaskResult, { outcome: 'requires_choice' }>,
   prefix = '',
   includeTaskIds = false,
+  pptSample?: PptSampleJob,
 ): ToolResult<string> {
   return {
     ok: true,
@@ -170,10 +171,10 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: result.task.options?.confirmBeforeRun
+      modelGuidance: (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
-        + '不要让用户去等或确认一张还没出现的审批卡。',
+        + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
     },
   };
 }
@@ -264,7 +265,7 @@ export async function executeDelegateTask(
   if (pptRunning) {
     // The same packaged step of this request is already open: reuse it rather than start the model's own plan.
     ctx.logger.info('PPT delegation', { taskId: pptRunning.id, stage: pptRunning.options?.pptSample?.stage, reused: true });
-    return delegateTaskReceipt({ outcome: 'already_running', task: pptRunning }, '', options.includeTaskIds === true);
+    return delegateTaskReceipt({ outcome: 'already_running', task: pptRunning }, '', options.includeTaskIds === true, pptRunning.options?.pptSample);
   }
   // The scoped execution plan contains internal commands and paths. Keep those out of the visible task row.
   const prompt = pptSample ? title : rawPrompt;
@@ -348,7 +349,7 @@ export async function executeDelegateTask(
     return choiceResult;
   }
   onProgress?.({ stage: 'completing', percent: 100 });
-  return delegateTaskReceipt(result, '', includeTaskIds);
+  return delegateTaskReceipt(result, '', includeTaskIds, pptSample);
 }
 
 function extractOverflowAnswer(result: PromptUserResult, header: string): string | undefined {
