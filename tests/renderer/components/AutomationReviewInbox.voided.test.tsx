@@ -6,6 +6,8 @@ import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApp
 import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendingApproval';
 import { AutomationReviewInbox } from '../../../src/renderer/components/features/cron/AutomationReviewInbox';
 
+import { targets, writers } from '../../fixtures/voidedFiles';
+
 const state = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en', rows: [] as ParkedApprovalInboxItem[] }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh, en } = await import('../../../src/renderer/i18n');
@@ -186,5 +188,39 @@ describe('parked Append titles through the production inbox', () => {
     render(<AutomationReviewInbox />);
     const card = await screen.findByTestId('parked-approval-item');
     expect(within(card).getByText(expected, { exact: true })).toBeTruthy();
+  });
+});
+
+describe.each(['zh', 'en'] as const)('voided files (%s)', language => {
+  it.each(writers)('%s shows the action and containing folder before opening location', async (tool, zh, en) => {
+    state.language = language;
+    const folder = language === 'zh' ? '工作文件夹' : 'Working folder';
+    state.rows = targets.map(([target, voidedFileLocation], index) => ({
+      ...row(tool, String(index)), argsPreview: target && 'daily-log.md', voidedFileLocation,
+    }));
+    render(<AutomationReviewInbox />);
+    fireEvent.click(await screen.findByTestId('parked-approval-voided-toggle'));
+    const rows = screen.getAllByTestId('parked-approval-voided');
+    expect(rows).toHaveLength(targets.length);
+    rows.forEach((element, index) => {
+      const [target, location] = targets[index];
+      expect(element.firstElementChild?.textContent).toBe(language === 'zh' ? zh : en);
+      expect(element.textContent).toContain(language === 'zh' ? expired : 'This step waited for your confirmation for over 24 hours');
+      expect(element.outerHTML).not.toContain('fixture-user');
+      const card = within(element);
+      if (!target) {
+        expect(card.queryByTestId('parked-args-preview')).toBeNull();
+        return;
+      }
+      const full = location?.replace(/^\./, folder) ?? target;
+      const preview = card.getByTestId('parked-args-preview');
+      expect(preview.textContent).toContain(full.replaceAll('/', ' / '));
+      expect(preview.hasAttribute('title')).toBe(false);
+      const details = element.querySelector('details')!;
+      expect(details.open).toBe(false);
+      fireEvent.click(details.querySelector('summary')!);
+      expect(details.open).toBe(true);
+      expect(card.getByTestId('parked-file-location').textContent).toBe(full);
+    });
   });
 });

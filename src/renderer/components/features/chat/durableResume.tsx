@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../services/ipcService';
+import { useComposerHasContent } from '../../../stores/composerContentStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
@@ -156,6 +157,9 @@ export const DurableParkedNotice: React.FC<{
 }> = ({ interruptCause, envBlocked, canContinue = true, onRetry }) => {
   const { t } = useI18n();
   const target = useEnvTargetLabel(envBlocked);
+  const sessionId = useSessionStore(state => state.currentSessionId);
+  const hasDraft = useComposerHasContent(sessionId);
+  const showsDraftNotice = hasDraft && interruptCause !== 'env_blocked' && interruptCause !== 'guard_halt';
   const s = t.durableStopped;
   const calendarFallback = interruptCause === 'env_blocked' && hasCalendarAutoRecoveryFallback(envBlocked);
   const fallbackStamp = calendarFallback && 'autoRecoveryFallback' in (envBlocked ?? {})
@@ -184,13 +188,14 @@ export const DurableParkedNotice: React.FC<{
       : envBlocked?.class === 'login_expired'
       ? s.loginWaiting.replace('{target}', target ?? s.loginTargetFallback)
       : (envBlocked?.class === 'runtime_missing' ? s.envPreparing : s.envWaiting).replace('{target}', target ?? s.envTargetFallback))
-    : interruptCause === 'user_stop' ? s.userStop
-      : interruptCause === 'budget_exhausted' ? s.budgetExhausted
-        : interruptCause === 'guard_halt' ? s.guardHalt
-          : s.otherStop;
+    : interruptCause === 'guard_halt' ? s.guardHalt
+    : interruptCause === 'user_stop' ? (hasDraft ? s.userStopWithDraft : s.userStop)
+    : hasDraft ? s.otherStopWithDraft
+    : interruptCause === 'budget_exhausted' ? s.budgetExhausted
+    : s.otherStop;
   return (
     <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 px-4 text-xs text-zinc-400" data-testid="durable-stopped-notice">
-      <span className={calendarFallback ? 'min-w-0' : 'min-w-0 truncate'} title={text}>{text}</span>
+      <span className={calendarFallback || showsDraftNotice ? 'min-w-0' : 'min-w-0 truncate'} title={text}>{text}</span>
       {calendarFallback && canContinue && onRetry && (
         <Button
           type="button"

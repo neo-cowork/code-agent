@@ -62,6 +62,7 @@ import { useWorkbenchBrowserSession } from '../../../../hooks/useWorkbenchBrowse
 import { useSessionUIStore } from '../../../../stores/sessionUIStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { isAgentEventForCurrentSession } from '../../../../hooks/agent/agentEventSession';
+import { usePublishComposerContent } from '../../../../stores/composerContentStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSwarmStore } from '../../../../stores/swarmStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -1363,6 +1364,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // useBudgetStatus 不是定时轮询：仅在成本前进 / 流式结束时各拉一次，挂在 pill 侧。
 
   const hasContent = value.trim().length > 0 || attachments.length > 0 || Boolean(pendingCommand);
+  usePublishComposerContent(currentSessionId, hasContent);
   // 右侧主按钮的归属：空会话和已有实时通话身份的会话，在输入框为空、未运行时
   // 可以显示通话；纯文字会话一旦有消息，入口整个隐藏。其余状态由发送/停止兜底。
   // 不看 `configured`（2026-07-30 缺 key 降级）：没配 key 时主位照让，LiveVoiceButton
