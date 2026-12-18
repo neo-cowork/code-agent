@@ -1,7 +1,38 @@
 // 预览面板文案。中文和英文在同一文件维护。
 
+import type { FrameworkDetectionReason } from '@shared/livePreview/devServer';
+
 export const previewWorkspaceZh = {
   previewWorkspace: {
+    launcher: {
+      title: '启动实时预览',
+      projectFolder: '项目文件夹',
+      folderPlaceholder: '请选择项目文件夹…',
+      chooseFolder: '选择文件夹',
+      pickerTitle: '选择项目文件夹',
+      pathPrompt: '请输入项目文件夹的完整路径',
+      start: '启动',
+      ready: '已就绪',
+      detecting: '正在检查项目…',
+      starting: '正在启动预览…',
+      logs: '预览日志',
+      waitingForLogs: '正在等待日志…',
+      noLogs: '暂无日志',
+      unknownFramework: '未知框架',
+      unsupported: {
+        'directory-not-found': '找不到这个文件夹。请选择一个存在的项目文件夹。',
+        'package-json-unavailable': '无法读取 package.json。请选择包含有效 package.json 的项目文件夹。',
+        'next-not-supported': '暂不支持自动预览 Next.js 项目。请改选 Vite 或 Create React App 项目。',
+        'unknown-framework': '无法识别这个项目的框架。请选择 Vite 或 Create React App 项目。',
+        'missing-start-script': '项目缺少启动脚本。请在 package.json 中添加 dev 脚本后重新选择文件夹。',
+      } satisfies Record<FrameworkDetectionReason, string>,
+      errors: {
+        pick: '无法打开文件夹选择器。请重试。',
+        detect: '无法检查这个项目。请确认文件夹可读，再重新选择。',
+        start: '无法启动预览。请检查项目能否在本地运行，然后重试。',
+        ready: '预览启动后未能就绪。请查看日志，解决问题后重试。',
+      },
+    },
     preview: {
       loadFileFailed: '加载文件失败',
       loadFileFailedNamed: '加载文件失败：{name}',
@@ -110,6 +141,35 @@ export const previewWorkspaceZh = {
 
 export const previewWorkspaceEn: typeof previewWorkspaceZh = {
   previewWorkspace: {
+    launcher: {
+      title: 'Start Live Preview',
+      projectFolder: 'Project folder',
+      folderPlaceholder: 'Choose a project folder…',
+      chooseFolder: 'Choose Folder',
+      pickerTitle: 'Choose a project folder',
+      pathPrompt: 'Enter the full path to the project folder',
+      start: 'Start',
+      ready: 'Ready',
+      detecting: 'Checking project…',
+      starting: 'Starting preview…',
+      logs: 'Preview logs',
+      waitingForLogs: 'Waiting for logs…',
+      noLogs: 'No logs yet',
+      unknownFramework: 'Unknown framework',
+      unsupported: {
+        'directory-not-found': 'This folder could not be found. Choose an existing project folder.',
+        'package-json-unavailable': 'Could not read package.json. Choose a project folder with a valid package.json.',
+        'next-not-supported': 'Next.js projects cannot be previewed automatically yet. Choose a Vite or Create React App project.',
+        'unknown-framework': 'The project framework could not be identified. Choose a Vite or Create React App project.',
+        'missing-start-script': 'The project is missing a startup script. Add a dev script to package.json, then choose the folder again.',
+      } satisfies Record<FrameworkDetectionReason, string>,
+      errors: {
+        pick: 'Could not open the folder picker. Try again.',
+        detect: 'Could not check the project. Make sure the folder is readable, then choose it again.',
+        start: 'Could not start the preview. Check that the project runs locally, then try again.',
+        ready: 'The preview did not become ready. Check the logs, fix any errors, and try again.',
+      },
+    },
     preview: {
       loadFileFailed: 'Failed to load file',
       loadFileFailedNamed: 'Failed to load file: {name}',

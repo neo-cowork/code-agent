@@ -1,6 +1,9 @@
+import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
+import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy, voiceDomains } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
-import { getConfigService } from '../core/configService';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import type { LedgerState, VoiceIntent } from './voiceDispatchTypes';
@@ -44,6 +47,7 @@ interface EarlyFirstStepRecord {
   toolName: string;
   status: EarlyFirstStepStatus;
   dispatchedAt: number;
+  keptServiceKey?: string;
   speechStoppedAt?: number;
   executionStartedAt?: number;
   executionEndedAt?: number;
@@ -68,24 +72,6 @@ export function createVoiceEarlyFirstStepLedger(): VoiceEarlyFirstStepLedger {
     retractedUtterances: new Map(),
     speechStoppedAtByUtterance: new Map(),
   };
-}
-
-function readBrowserWorkbenchPolicy(): { allowedHosts: string[]; blockedHosts: string[] } {
-  try {
-    const settings = getConfigService().getSettings() as {
-      browserWorkbench?: { allowedHosts?: string[]; blockedHosts?: string[] };
-    };
-    return {
-      allowedHosts: Array.isArray(settings.browserWorkbench?.allowedHosts)
-        ? settings.browserWorkbench.allowedHosts
-        : [],
-      blockedHosts: Array.isArray(settings.browserWorkbench?.blockedHosts)
-        ? settings.browserWorkbench.blockedHosts
-        : [],
-    };
-  } catch {
-    return { allowedHosts: [], blockedHosts: [] };
-  }
 }
 
 export function noteEarlyUtteranceStarted(state: LedgerState, utteranceId: string): void {
@@ -177,9 +163,22 @@ interface EarlyDispatchDeps {
   settle: (
     state: LedgerState,
     workItemId: string,
-    status: 'done' | 'failed' | 'cancelled',
+    status: 'done' | 'unverified' | 'failed' | 'cancelled',
     detail?: string,
   ) => void;
+}
+
+// Recheck after endRun and again at final speech. The pool may evict or replace the result.
+function hasLiveResult(sessionId: string, record: EarlyFirstStepRecord): boolean {
+  if (!record.keptServiceKey || record.action.kind !== 'navigate') return false;
+  try {
+    const page = getConfiguredKeptBrowserRegistry()?.getAlive(sessionId);
+    return page?.conversationId === sessionId && page.reason === 'keep_result_page'
+      && !page.parkedForUser && page.keptAt >= record.dispatchedAt
+      && page.serviceKey === record.keptServiceKey && page.url === new URL(record.action.url).href;
+  } catch {
+    return false;
+  }
 }
 
 export async function dispatchEarlyFirstStepIntent(
@@ -290,10 +289,11 @@ export async function dispatchEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_CANCELLED';
   }
 
+  const keepManagedPage = record.action.kind === 'navigate';
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
-    shortName: record.title.slice(0, 6),
+    shortName: keepManagedPage ? VOICE_WEB_OPEN[getHostUiLocale()].shortName : record.title.slice(0, 6),
     laneKey: `early:${intent.utteranceId}`,
     submissionKey: `early:${intent.utteranceId}:${record.actionKey}`,
     dispatchOrigin: 'host_routed',
@@ -328,6 +328,8 @@ export async function dispatchEarlyFirstStepIntent(
       sessionId: state.neoSessionId,
       toolName: resolved.call.toolName,
       params: resolved.call.params,
+      keepManagedPage,
+      onManagedPageKept: serviceKey => { record.keptServiceKey = serviceKey; },
       title: record.title,
       turnId,
       validateToolCall: (toolName, params) => assertAllowedBoundedEarlyToolCall(toolName, params, workbenchPolicy),
@@ -339,7 +341,7 @@ export async function dispatchEarlyFirstStepIntent(
     if (started && result.success) {
       record.status = 'completed';
       record.executionEndedAt ??= Date.now();
-      deps.settle(state, workItemId, 'done');
+      deps.settle(state, workItemId, keepManagedPage && !hasLiveResult(state.neoSessionId, record) ? 'unverified' : 'done');
       if (record.retracted) {
         const retraction = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
         if (retraction?.mode === 'stop') speakStoppedOnce(state, record);
@@ -495,11 +497,21 @@ function escapeRegExp(value: string): string {
 }
 
 function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boolean {
+  const url = explicitVoiceWebOpen(prompt);
+  if (url) return canonicalEarlyActionKey({ kind: 'navigate', url }) === record.actionKey;
   let rest = prompt.trim();
   if (!rest) return true;
   const targets = record.action.kind === 'open_application'
     ? [record.action.targetApp, record.label]
-    : [record.action.url, record.label];
+    : [
+        record.action.url,
+        record.action.url.replace(/\/$/, ''),
+        record.action.url.replace(/^https?:\/\//i, '').replace(/\/$/, ''),
+        record.label,
+        ...[...voiceDomains(prompt)]
+          .filter((domain) => canonicalEarlyActionKey({ kind: 'navigate', url: domain.url }) === record.actionKey)
+          .map((domain) => domain.raw),
+      ].sort((a, b) => b.length - a.length);
   for (const target of targets) {
     if (!target) continue;
     const escaped = escapeRegExp(target);
@@ -508,7 +520,7 @@ function isPureSameOpenPrompt(record: EarlyFirstStepRecord, prompt: string): boo
   // Remove leading open verb + polite filler; only treat as pure-open if nothing substantive remains.
   rest = rest
     .replace(/^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|go\s+to|navigate\s+to|bring\s+up|switch\s+to)\s+(?:the\s+)?/i, '')
-    .replace(/^\s*(?:\u8bf7|\u9ebb\u70e6|\u5e2e\u6211|\u7ed9\u6211)*\s*(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u8fdb\u5165|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?/g, '')
+    .replace(/^\s*(?:\u8bf7|\u9ebb\u70e6\u4f60?|\u5e2e\u6211|\u7ed9\u6211)*\s*(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u8fdb\u5165|\u5207\u5230|\u5207\u6362\u5230|\u53bb|\u524d\u5f80|\u8bbf\u95ee)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?/g, '')
     .replace(/[\s,.;:!?'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/g, ' ')
     .trim();
   if (!rest) return true;
@@ -564,7 +576,8 @@ function delegateTargetsSupersededRecord(
 
 type FinalDelegateReconciliation =
   | { decision: 'proceed' }
-  | { decision: 'blocked_retracted'; speech: string }
+  | { decision: 'blocked_retracted' | 'blocked_denied'; speech: string }
+  | { decision: 'deduplicated_unverified'; speech: string }
   | { decision: 'deduplicated_completed'; speech: string }
   | { decision: 'deduplicated_in_flight'; speech: string }
   | { decision: 'pending_approval'; speech: string }
@@ -596,6 +609,9 @@ export function reconcileFinalDelegateWithEarlyStep(
     }
     return { decision: 'proceed' };
   }
+  if (record.status === 'denied' && record.action.kind === 'navigate' && isPureSameOpenPrompt(record, input.prompt)) {
+    return { decision: 'blocked_denied', speech: VOICE_WEB_OPEN[getHostUiLocale()].denied };
+  }
   if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {
     return { decision: 'proceed' };
   }
@@ -612,6 +628,9 @@ export function reconcileFinalDelegateWithEarlyStep(
       };
     }
     if (record.status === 'completed') {
+      if (record.action.kind === 'navigate' && !hasLiveResult(state.neoSessionId, record)) {
+        return { decision: 'deduplicated_unverified', speech: VOICE_WEB_OPEN[getHostUiLocale()].unverified };
+      }
       return {
         decision: 'deduplicated_completed',
         speech: `${record.label} is already open.`,
@@ -628,6 +647,10 @@ export function reconcileFinalDelegateWithEarlyStep(
       decision: 'allow_with_context',
       systemNote: `Early open for ${record.label} is still waiting for user approval and has NOT completed yet. Do not treat it as already open; continue with the user's remaining request once approved.`,
     };
+  }
+  // Early managed navigations run in an isolated surface that follow-up agent runs do not inherit.
+  if (record.action.kind === 'navigate') {
+    return { decision: 'proceed' };
   }
   if (record.status === 'completed') {
     return {

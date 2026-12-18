@@ -121,6 +121,26 @@ describe('multiEditModule evidence metadata', () => {
     }
   });
 
+  it('reports the saved version and supports a second guarded edit without another Read', async () => {
+    const file = path.join(tmpDir, 'follow-up.txt');
+    await fs.writeFile(file, 'alpha');
+    const ctx = makeCtx();
+    const read = await readModule.createHandler();
+    expect((await read.execute({ file_path: file }, ctx, allowAll)).ok).toBe(true);
+    const edit = await editModule.createHandler();
+    for (const [before, after] of [['alpha', 'beta'], ['beta', 'gamma']]) {
+      const result = await edit.execute({
+        file_path: file, edits: [{ old_text: before, new_text: after }],
+      }, ctx, allowAll);
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('Saved version ' + computeContentDigest(after) + ' verified on disk');
+        expect(result.output).toContain('No Read needed just to confirm this save');
+      }
+      expect(await fs.readFile(file, 'utf8')).toBe(after);
+    }
+  });
+
   it('returns changedFiles and a changed file artifact after editing', async () => {
     const file = path.join(tmpDir, 'note.txt');
     await fs.writeFile(file, 'alpha\nbeta\n', 'utf-8');

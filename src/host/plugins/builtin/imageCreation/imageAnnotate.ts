@@ -22,8 +22,8 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { getConfigService } from '../../../services';
-import { ZHIPU_VISION_MODEL, MODEL_API_ENDPOINTS, BAIDU_OCR_ENDPOINTS } from '../../../../shared/constants';
+import { createZhipuVisionPost } from '../../../model/zhipuVisionPost';
+import { ZHIPU_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL, BAIDU_OCR_ENDPOINTS } from '../../../../shared/constants';
 import { createFileArtifact, createVirtualArtifact } from '../../../tools/artifacts/artifactMeta';
 import { buildMediaArtifactMetadata } from '../../../tools/artifacts/mediaArtifactMetadata';
 import { imageAnnotateSchema as schema } from './imageAnnotate.schema';
@@ -40,8 +40,7 @@ import { parseChatCompletionHttpBody } from '../../../model/parseSseChatCompleti
 
 const CONFIG = {
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
-  ZHIPU_MODEL_MAX_TOKENS: 2048,
-  ZHIPU_API_URL: `${MODEL_API_ENDPOINTS.zhipu}/chat/completions`,
+  ZHIPU_MODEL_MAX_TOKENS: ZHIPU_VISION_MAX_TOKENS,
   BAIDU_OCR_TOKEN_URL: BAIDU_OCR_ENDPOINTS.token,
   BAIDU_OCR_API_URL: BAIDU_OCR_ENDPOINTS.accurate,
   TIMEOUT_MS: 60000,
@@ -245,11 +244,10 @@ async function callBaiduOCR(
 }
 
 async function analyzeImageContent(
-  apiKey: string,
+  postVision: (body: unknown) => Promise<Response>,
   base64Image: string,
   mimeType: string,
   query: string,
-  outerSignal: AbortSignal,
 ): Promise<string> {
   const instruction = `请仔细分析这张图片，${query}\n请直接描述图片内容，不需要返回坐标信息。`;
   const requestBody = {
@@ -265,22 +263,9 @@ async function analyzeImageContent(
     ],
     max_tokens: CONFIG.ZHIPU_MODEL_MAX_TOKENS,
   };
-  const response = await fetchWithAbort(
-    CONFIG.ZHIPU_API_URL,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(requestBody),
-    },
-    CONFIG.TIMEOUT_MS,
-    outerSignal,
-  );
+  const response = await postVision(requestBody);
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`智谱视觉 API 错误: ${response.status} - ${errorText}`);
+    throw new Error(`vision API HTTP ${response.status}`);
   }
   const parsed = await parseChatCompletionHttpBody(response);
   if (parsed.kind === 'invalid') {
@@ -463,10 +448,8 @@ export async function executeImageAnnotate(
   const startTime = Date.now();
 
   try {
-    const configService = getConfigService();
     const baiduApiKey = process.env.BAIDU_OCR_API_KEY;
     const baiduSecretKey = process.env.BAIDU_OCR_SECRET_KEY;
-    const zhipuApiKey = configService.getApiKey('zhipu');
 
     let imagePath = params.image_path;
     if (!path.isAbsolute(imagePath)) {
@@ -539,7 +522,10 @@ export async function executeImageAnnotate(
       }
     }
 
-    if (regions.length === 0 && zhipuApiKey) {
+    const postVision = regions.length === 0
+      ? createZhipuVisionPost('image_annotate', ctx, CONFIG.TIMEOUT_MS)
+      : undefined;
+    if (postVision) {
       ctx.emit({
         type: 'tool_output',
         tool: 'image_annotate',
@@ -547,11 +533,10 @@ export async function executeImageAnnotate(
       } as never);
 
       description = await analyzeImageContent(
-        zhipuApiKey,
+        postVision,
         base64Image,
         mimeType,
         params.query,
-        ctx.abortSignal,
       );
       ocrMethod = 'vision_llm';
 
@@ -597,7 +582,7 @@ export async function executeImageAnnotate(
       };
     }
 
-    if (regions.length === 0 && !zhipuApiKey) {
+    if (regions.length === 0) {
       return {
         ok: false,
         error: '图片标注需要配置 OCR API。\n\n推荐配置百度 OCR（精确坐标）:\n- BAIDU_OCR_API_KEY\n- BAIDU_OCR_SECRET_KEY\n\n或配置智谱 API（仅分析内容，无法精确标注）',

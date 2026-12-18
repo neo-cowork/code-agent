@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import type Database from 'better-sqlite3';
-import { presentReplyBody } from '../../../shared/replyBodyPresentation';
+import { readReport, reportBody, reportDigest } from './roleReportSource';
 import { randomUUID } from 'node:crypto';
 import { ROLE_PROACTIVITY as limits } from '../../../shared/constants';
 import type { RoleReportSettings, RoleWakeDecision } from '../../../shared/contract/roleAssets';
@@ -8,13 +8,12 @@ import type { ChannelMessage } from '../../../shared/contract/channel';
 import type { ChannelManager } from '../../channels/channelManager';
 import { TelegramChannel } from '../../channels/telegram/telegramChannel';
 import { reportTarget } from '../../channels/telegram/reportTarget';
-import { guardOutboundText } from '../../security/sensitiveDataGuard';
 import { createLogger } from '../infra/logger';
 
 const log = createLogger('RoleReportDelivery');
 type Pair = { account: string; chat: string; target: string };
 type Binding = Pair & { role: string; generation: string };
-type Report = Binding & { report: string; body: string; receipts: string };
+type Report = Binding & { report: string; body: string; ref?: string; receipts: string };
 type Channels = Pick<ChannelManager, 'getAccount' | 'getActiveChannel'> & Pick<EventEmitter, 'on' | 'off'>;
 
 function firstPart(body: string) {
@@ -35,6 +34,9 @@ export class RoleReportDelivery {
       CREATE TABLE IF NOT EXISTS role_report_outbox(
         report TEXT PRIMARY KEY, target TEXT, generation TEXT, role TEXT, body TEXT, state TEXT,
         followup_run TEXT, receipts TEXT DEFAULT '[]', retry_at INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS role_report_action(
+        ref TEXT PRIMARY KEY, report TEXT UNIQUE REFERENCES role_report_outbox(report) ON DELETE CASCADE,
+        message TEXT NOT NULL, digest TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS role_report_queue ON role_report_outbox(state,target);
     `);
   }
@@ -134,12 +136,10 @@ export class RoleReportDelivery {
     return !!row && (!run || row.followup_run !== run);
   }
 
-  settle(role: string, report: string, decision: RoleWakeDecision, raw: string, generation = this.generation(role)) {
+  settle(role: string, report: string, decision: RoleWakeDecision, raw: string, generation = this.generation(role), messageId?: string) {
     if (decision !== 'report' || !generation) return;
-    const { text, technicalDetails } = presentReplyBody(raw, 'en', { protocol: 'wake' });
-    const tags = raw.match(/<decision\b[^>]*>[\s\S]*?<\/decision\s*>/gi);
-    if (tags?.length !== 1 || !technicalDetails?.includes(tags[0]) || text.includes(tags[0])
-      || !/^<decision>\s*report\s*<\/decision>$/i.test(tags[0]) || !text.trim()) return;
+    const body = reportBody(raw);
+    if (!body) return;
     this.db.transaction(() => {
       const b = this.binding(role);
       if (b?.generation !== generation) return;
@@ -147,8 +147,12 @@ export class RoleReportDelivery {
       const active = this.channels.getActiveChannel(b.account);
       if (active?.status === 'connected' && !this.adapter(b)) return;
       const added = this.db.prepare(`INSERT OR IGNORE INTO role_report_outbox(report,target,generation,role,body,state)
-        VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, guardOutboundText(text).text);
+        VALUES(?,?,?,?,?,'pending')`).run(report, b.target, b.generation, role, body);
       if (!added.changes) return;
+      if (messageId) {
+        this.db.prepare('INSERT INTO role_report_action(ref,report,message,digest) VALUES(?,?,?,?)')
+          .run(randomUUID(), report, messageId, reportDigest(body));
+      }
       this.cap(b.target);
     }).immediate();
     void this.flush();
@@ -160,12 +164,38 @@ export class RoleReportDelivery {
       .run(target, limits.REPORT_PENDING_LIMIT);
   }
 
+  async reopen(channel: TelegramChannel, chat: string, receipt: number, ref: string, acknowledge: () => Promise<void>) {
+    const resolve = () => {
+      const row = readReport(this.db, ref, chat, receipt);
+      if (!row || !this.timer) return;
+      if (this.configured(row.account, chat) === row.target && this.adapter(row) === channel) return row;
+    };
+    const original = resolve();
+    if (!original) return false;
+    await acknowledge();
+    let remaining = original.body;
+    while (remaining) {
+      // Consent or source may have changed while Telegram acknowledged or sent a part.
+      if (!resolve()) break;
+      const part = firstPart(remaining);
+      const result = await channel.sendReportPart(chat, original.target, part);
+      if (result.state !== 'sent') {
+        log.warn('Report readback interrupted', { receipt, state: result.state });
+        break;
+      }
+      log.info('Report readback sent', { receipt, reply: result.messageId });
+      remaining = remaining.slice(part.length);
+    }
+    return true;
+  }
+
   async flush() {
     if (this.running) return;
     this.running = true;
     try {
       while (this.timer) {
-        const rows = this.db.prepare(`SELECT o.*,d.account,d.chat FROM role_report_outbox o
+        const rows = this.db.prepare(`SELECT o.*,d.account,d.chat,a.ref FROM role_report_outbox o
+          LEFT JOIN role_report_action a USING(report)
           JOIN role_report_binding b USING(role,target,generation) JOIN role_report_dm d USING(target)
           WHERE state='pending' AND retry_at<=? ORDER BY o.rowid`).all(Date.now()) as Report[];
         const row = rows.find(r => this.adapter(r) && this.configured(r.account, r.chat) === r.target);
@@ -178,7 +208,7 @@ export class RoleReportDelivery {
           (SELECT 1 FROM role_report_binding WHERE generation=?)`).run(row.report, row.receipts, row.generation);
         if (!claim.changes) continue;
         const part = firstPart(row.body);
-        const result = await channel.sendReportPart(row.chat, row.target, part);
+        const result = await channel.sendReportPart(row.chat, row.target, part, part === row.body ? row.ref : undefined);
         this.db.transaction(() => {
           const sent = result.state === 'sent';
           const receipts = JSON.parse(row.receipts) as number[];

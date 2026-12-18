@@ -913,6 +913,7 @@ export class ConversationRuntime {
         );
         if (startupStepAbandoned(this.ctx, skillContext)) return null;
         this.ctx.turn.activateSkill({
+          hostReply: skillContext.hostReply,
           skillName: skillInvocation.skill.name,
           source: skillInvocation.skill.source,
           basePath: skillInvocation.skill.basePath,
@@ -963,7 +964,6 @@ export class ConversationRuntime {
 
     this.ctx.turn.setSimpleTaskMode(isSimpleTask);
 
-
     this.ctx.control.resetExternalDataCalls();
     this.ctx.stats.beginRun(this.ctx.goalRecoverySnapshot && { totalInputTokens: this.ctx.goalRecoverySnapshot.inputTokensUsed, totalOutputTokens: this.ctx.goalRecoverySnapshot.outputTokensUsed, totalTokensUsed: this.ctx.goalRecoverySnapshot.tokensUsed });
 
@@ -973,6 +973,7 @@ export class ConversationRuntime {
     // 目标提取只看用户原话：包装体以注入块开头时，首句会变成注入块的第一行，
     // 之后每 3 轮把这句「假目标」重刷给模型（N-CAP-NOTICE-LEAK）。
     this.ctx.goalTracker.initialize(userRequest);
+    this.ctx.nudgeManager?.setUserPromptForRun?.(userRequest);
 
     logger.debug(` Task complexity: ${complexityAnalysis.complexity} (${Math.round(complexityAnalysis.confidence * 100)}%)`);
     if ((complexityAnalysis.targetFiles || []).length > 0) {
