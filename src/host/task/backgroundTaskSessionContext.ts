@@ -35,7 +35,8 @@ function excludeCommandCenterDispatchTurns(
     turnStart = index;
   }
 
-  return messages.filter((_message, index) => !excludedIndexes.has(index));
+  return messages.filter((message, index) =>
+    !excludedIndexes.has(index) || (message.role === 'system' && message.compaction));
 }
 
 export async function getBackgroundTaskSessionContext(

@@ -176,6 +176,8 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
     db.prepare('INSERT INTO sessions(id,title,model_provider,model_name,created_at,updated_at) VALUES(?,?,?,?,?,?)')
       .run(sessionId, 'Weekly review', model.provider, model.model, now, now);
     const insert = db.prepare('INSERT INTO messages(id,session_id,role,content,timestamp,compaction) VALUES(?,?,?,?,?,?)');
+    db.prepare("INSERT INTO messages(id,session_id,role,content,timestamp,visibility) VALUES(?,?,'user',?,?,'rewound')")
+      .run('rewound', sessionId, 'rewound text C345', now - 1);
     insert.run('original', sessionId, 'user', 'compacted prefix A129', now, null);
     insert.run('tail', sessionId, 'assistant', 'retained tail B237', now + 1, null);
     // Persist while the first request is in flight, before commitTurn refreshes the cache.
@@ -192,6 +194,7 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
         await start();
       }
       const { history: wire, recall } = await run('Describe the ' + phase + ' review.');
+      expect(wire).not.toContain('rewound text C345');
       const observation = {
         recall,
         handoff: wire.includes('Amber handoff'),

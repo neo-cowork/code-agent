@@ -1,4 +1,3 @@
-import { projectInferenceHistory } from '../context/inferenceHistory';
 // ============================================================================
 // TaskManager - Multi-session task orchestration
 // Wave 5: 多任务并行支持
@@ -15,6 +14,7 @@ import { projectInferenceHistory } from '../context/inferenceHistory';
 //   releaseSettledSession，只放运行时资源，不再把 sessions.status 写回 idle。
 // ============================================================================
 
+import { projectInferenceHistory, projectResumeHistory } from '../context/inferenceHistory';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
 import type { AgentEvent, Message, MessageMetadata, MessageSnapshotData, PermissionRequest } from '../../shared/contract';
@@ -278,9 +278,7 @@ export class TaskManager extends EventEmitter {
     const existingHandle = this.runRegistry.get(runId);
     if (existingHandle && existingHandle.context.sessionId !== sessionId) throw new Error(`Durable run ${runId} belongs to session ${existingHandle.context.sessionId}`);
     if (!clientMessageId) throw new Error(`Durable run ${runId} resume requires source message id`);
-    const inferenceMessages = projectInferenceHistory(messages);
-    const sourceIndex = inferenceMessages.findIndex((message) => message.id === clientMessageId && message.role === 'user'); const source = sourceIndex >= 0 ? inferenceMessages[sourceIndex] : undefined; if (!source) throw new Error(`Durable run ${runId} source message ${clientMessageId} is unavailable`);
-    const laterUserMessage = inferenceMessages.slice(sourceIndex + 1).some((message) => message.role === 'user'); if (laterUserMessage) throw new Error(`Durable run ${runId} resume history cannot contain a later user message after ${clientMessageId}`);
+    const { source, inferenceMessages } = projectResumeHistory(messages, clientMessageId, runId);
     const currentStatus = this.sessionStates.get(sessionId)?.status ?? ''; if (['running', 'paused', 'queued', 'cancelling'].includes(currentStatus)) throw new Error(`Session ${sessionId} is already ${currentStatus}`);
     await this.semaphore.acquire(); this.updateSessionState(sessionId, { status: 'running', startTime: Date.now() });
     this.emitEvent('task_started', sessionId, { runId, resumed: true });

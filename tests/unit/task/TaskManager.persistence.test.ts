@@ -149,6 +149,36 @@ describe('TaskManager message event persistence', () => {
     ]);
   });
 
+  it('resumes a covered source exactly once without hiding subsequent user turns', async () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({
+      configService: {} as never,
+      runRegistry: {
+        hasDurableOwner: vi.fn(() => true),
+        get: vi.fn(() => undefined),
+        getDurableCheckpointState: vi.fn(() => undefined),
+      } as never,
+      onAgentEvent: vi.fn(),
+    });
+    const messages: Message[] = [
+      { id: 'older', role: 'user', content: 'old request', timestamp: 1 },
+      { id: 'source', role: 'user', content: 'continue this', timestamp: 2 },
+      { id: 'tail', role: 'assistant', content: 'working', timestamp: 3 },
+      {
+        id: 'summary', role: 'system', content: 'handoff', timestamp: 4,
+        compaction: {
+          type: 'compaction', content: 'handoff', timestamp: 4, compactedMessageCount: 2,
+          compactedTokenCount: 100, compactedMessageIds: ['older', 'source'],
+        },
+      },
+    ];
+    const resume = (id: string) => manager.resumeExistingDurableRun('session', 'run', messages, undefined, undefined, id);
+    await expect(resume('older')).rejects.toThrow('later user message');
+    await resume('source');
+    expect(orchestratorMocks.setMessages).toHaveBeenCalledWith([messages[2], messages[3], messages[1]]);
+    expect(orchestratorMocks.resumeExistingDurableRun).toHaveBeenCalledTimes(1);
+  });
+
   it('filters auxiliary meta history before adopting a recovered run', async () => {
     const manager = new TaskManager({ maxConcurrentTasks: 1 });
     manager.initialize({
