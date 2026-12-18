@@ -1,6 +1,7 @@
 import type { AgentEvent } from '../../../shared/contract';
 import { normalizeBrowserComputerCatalogToolName } from '../../../shared/utils/browserComputerActionCatalog';
 import { CUA_TOOL_PREFIX } from '../../agent/runtime/doomLoopGuard';
+import { parseShellCommand } from '../../security/commandParse';
 import { createLogger } from '../infra/logger';
 import { recordVoiceWorkEvent } from './voiceTelemetry';
 
@@ -10,10 +11,43 @@ function observes(action: string): boolean {
   return action === 'screenshot' || action.startsWith('get_') || action.startsWith('list_');
 }
 
+/**
+ * 首动作的 shell 通道标识。与 CUA 裸工具名同一个 firstAction 字段，但带 shell_ 前缀，
+ * 分组时一眼分清「命令行 open 打开的」和「驱动点出来的」——12-18 真机关功能组走的就是
+ * 这条，当时计时器完全不记，两组没法比。
+ */
+const SHELL_OPEN_APP_ACTION = 'shell_open_app';
+const BASH_TOOL_NAMES = new Set(['Bash', 'bash']);
+
+/**
+ * 这条 shell 命令会不会真的启动一个 macOS 应用（`open -a/-b`）。只认被执行的命令位：
+ * 复用审批同款的 parseShellCommand——`echo "open -a X"` 里那只是 echo 的字符串参数、
+ * `open file` / `open https://…` 没有 -a/-b 旗标，都不算。解析失败宁可不计（遥测的
+ * fail 方向是不多记，与审批的 fail-closed 方向相反、各自正确）。命令文本本身不出这个函数。
+ */
+function commandOpensMacApplication(command: string): boolean {
+  if (!command.trim()) return false;
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed) return false;
+  return parsed.executions.some((execution) => {
+    const program = execution.program.split('/').pop();
+    if (program !== 'open') return false;
+    return execution.args.some((arg, index) =>
+      (arg === '-a' || arg === '-b') && index + 1 < execution.args.length && execution.args[index + 1] !== ''
+    );
+  });
+}
+
 function resolveTimedBareToolName(name: string, args: unknown): string | null {
   if (name.startsWith(CUA_TOOL_PREFIX)) {
     const bare = name.slice(CUA_TOOL_PREFIX.length);
     return /^[a-zA-Z0-9_-]+$/.test(bare) ? bare : null;
+  }
+  if (BASH_TOOL_NAMES.has(name)) {
+    const command = args && typeof args === 'object'
+      ? (args as Record<string, unknown>).command
+      : undefined;
+    return typeof command === 'string' && commandOpensMacApplication(command) ? SHELL_OPEN_APP_ACTION : null;
   }
   const catalogTool = normalizeBrowserComputerCatalogToolName(name);
   const action = args && typeof args === 'object'
@@ -41,6 +75,8 @@ interface CompletedActionSnapshot {
   actionStart: number;
   actionEnd: number;
   observeMs: number;
+  /** 工具回报的成功/失败，原样带上——shell 启动链的成败不许从耗时反推。 */
+  success?: boolean;
 }
 
 /**
@@ -125,6 +161,7 @@ export class VoiceFirstStepClock {
       actionStart: this.action.start,
       actionEnd: Date.now(),
       observeMs: this.observeMs,
+      success: event.data.success === true,
     };
     this.completed = snapshot;
     if (this.speechStoppedAt === undefined) {
@@ -143,6 +180,9 @@ export class VoiceFirstStepClock {
     const speechToFirstActionMs = snapshot.actionStart - speechStoppedAt;
     const thinkMs = speechToFirstActionMs - snapshot.observeMs;
     const actMs = snapshot.actionEnd - snapshot.actionStart;
+    const shellLaunch = snapshot.actionName === SHELL_OPEN_APP_ACTION
+      ? { firstActionOutcome: snapshot.success ? ('success' as const) : ('failure' as const) }
+      : {};
     recordVoiceWorkEvent({
       phase: 'first_cua_action',
       workItemId: snapshot.workItemId,
@@ -156,12 +196,14 @@ export class VoiceFirstStepClock {
       thinkMs,
       actMs,
       firstAction: snapshot.actionName,
+      ...shellLaunch,
     });
     logger.info('voice first step timed', {
       workItemId: snapshot.workItemId,
       ...(this.utteranceId ? { utteranceId: this.utteranceId } : {}),
       ...(this.turnId ? { turnId: this.turnId } : {}),
       firstAction: snapshot.actionName,
+      ...(shellLaunch.firstActionOutcome ? { firstActionOutcome: shellLaunch.firstActionOutcome } : {}),
       actionStartedAt: snapshot.actionStart,
       actionEndedAt: snapshot.actionEnd,
       speechStoppedAt,
