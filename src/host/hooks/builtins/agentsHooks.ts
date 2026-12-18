@@ -9,7 +9,7 @@ import { createLogger } from '../../services/infra/logger';
 import { isPathWithinRoot } from '../../runtime/workspaceScope';
 
 const logger = createLogger('AgentsHooks');
-const MAX_AGENT_FILES_TO_INJECT = 12;
+export const MAX_AGENT_FILES_TO_INJECT = 12;
 const MAX_AGENT_INSTRUCTION_CHARS = 24_000;
 
 // ----------------------------------------------------------------------------

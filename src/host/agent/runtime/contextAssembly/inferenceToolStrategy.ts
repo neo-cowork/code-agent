@@ -91,7 +91,6 @@ function applyFallbackResultToModelDecision(
   const finalModel = response.actualModel ?? fallback?.to.model;
   if (!fallback || !finalProvider || !finalModel) return decision;
   const from = formatFallbackEndpoint(fallback.from);
-  const to = formatFallbackEndpoint({ provider: finalProvider, model: finalModel });
   const isCapabilityFallback = fallback.category === 'capability';
   const capability = fallback.reason;
   let providerIdentity: ModelDecisionEventData['providerIdentity'];
@@ -113,11 +112,15 @@ function applyFallbackResultToModelDecision(
     resolvedModel: finalModel,
     reason: isCapabilityFallback && capability === 'vision' ? 'capability-vision' : 'fallback-availability',
     fallbackFrom: from,
+    fallbackRoute: {
+      from: {
+        provider: fallback.from.provider,
+        ...(fallback.from.model ? { model: fallback.from.model } : {}),
+      },
+      to: { provider: finalProvider, model: finalModel },
+    },
     fallbackKind: isCapabilityFallback ? 'capability' : 'availability',
     ...(isCapabilityFallback ? { fallbackCapability: capability } : {}),
-    strategySummary: isCapabilityFallback
-      ? `原模型 ${from} 缺少 ${capability} 能力，切到 ${to} 完成当前任务。`
-      : `原模型 ${from} 不可用，切到 ${to} 完成当前任务。`,
     speedPolicy: isCapabilityFallback ? decision.speedPolicy : 'fallback-recovery',
     providerHealthSnapshot: buildRuntimeProviderHealthSnapshot(finalProvider),
     ...(providerIdentity ? { providerIdentity } : {}),

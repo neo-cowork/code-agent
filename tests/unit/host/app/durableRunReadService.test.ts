@@ -165,6 +165,32 @@ describe('DurableRunReadService migrated consumers', () => {
     expect(projectDurableRunToSessionPayload(orphanedView).status).toBe('running');
   });
 
+  it('projects an unclaimed env_blocked calendar park as interrupted without Continue', async () => {
+    const envBlocked = { class: 'perm_calendars' as const, target: 'calendar', toolCallId: 'call_cal' };
+    const parked = {
+      ...envelope,
+      runId: 'env-unclaimed',
+      status: 'waiting' as const,
+      terminal: undefined,
+      interruptCause: 'env_blocked' as const,
+      envBlocked,
+    };
+    const reader = { getLatestBySession: vi.fn(async () => parked) };
+    const service = new DurableRunReadService(
+      resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }),
+      reader,
+      () => false,
+    );
+    const view = await service.readSessionReplay('session', () => ({ status: 'idle' }));
+    const payload = projectDurableRunToSessionPayload(view);
+    expect(payload).toMatchObject({
+      status: 'interrupted',
+      durableResume: { mode: 'continue', canContinue: false, interruptCause: 'env_blocked', envBlocked },
+    });
+    expect(payload.durableResume?.envBlocked?.class).toBe('perm_calendars');
+    expect(payload.durableWaitingInput).toBeUndefined();
+  });
+
   it('projects an in-flight crash recovery as one auto-resume signal', () => {
     expect(projectDurableRunToSessionPayload({
       source: 'durable', consumer: 'session_replay', runId: 'recovering', sessionId: 'session',

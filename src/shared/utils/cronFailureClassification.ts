@@ -10,6 +10,7 @@
 
 import { parseCronLoginWallStop } from './browserLoginWall';
 import { classifyAgentError } from './agentErrorClassification';
+import { CRON_CLOUD_NOT_CONFIGURED } from '../constants/cronErrors';
 import { isCronCloudUnavailableError } from './cronCloudUnavailable';
 import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
 import { hasInsufficientBalanceSignal } from './providerError';
@@ -27,6 +28,7 @@ export type CronFailurePresentationKind =
   | 'auth'
   | 'network'
   | 'login_wall'
+  | 'cloud_not_configured'
   | 'cloud_unavailable'
   | 'runtime_starting'
   | 'project_trust'
@@ -120,6 +122,10 @@ export function matchProjectTrustFailure(text: string): ProjectTrustFailureMatch
 }
 
 const CRON_TIME_LIMIT_TEXT = /Cron job run exceeded its (\d+(?:\.\d+)?)s time limit\./;
+export function cronTimeLimitSeconds(error?: string): string | undefined {
+  return error?.match(CRON_TIME_LIMIT_TEXT)?.[1];
+}
+
 const QUOTA_TEXT = /\b1308\b|\b1310\b|usage limit/i;
 // 国内 provider 的 401 文案是中文（GLM 实测「令牌已过期或验证不正确」），classifyAgentError
 // 的英文关键词认不出就会漏成 other，这里补认这些**成句的鉴权措辞**。裸 401 不扫：错误原文是
@@ -186,11 +192,12 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   const projectTrust = matchProjectTrustFailure(text);
   if (projectTrust) return projectTrust.classification;
   if (parseCronLoginWallStop(text)) return { kind: 'login_wall' };
+  if (text === CRON_CLOUD_NOT_CONFIGURED) return { kind: 'cloud_not_configured' };
   // 云端调度器不可用的固定句先于额度/鉴权/网络：executeJob 落库时会把 cause 报文
   // （fetch failed / 401 等）追加在句子后面，先认固定句才不会被底因冲掉。
   if (isCronCloudUnavailableError(text)) return { kind: 'cloud_unavailable' };
   if (isCronRuntimeNotReadyError(text)) return { kind: 'runtime_starting' };
-  if (CRON_TIME_LIMIT_TEXT.test(text)) return { kind: 'timeout' };
+  if (cronTimeLimitSeconds(text)) return { kind: 'timeout' };
   // 额度报文经常带着 HTTP 429。先认额度，避免被 classifyAgentError 收成 rate_limited。
   if (QUOTA_TEXT.test(text)) return quotaResult(text);
   const statusLine = source.match(MODEL_HTTP_STATUS_LINE);
@@ -231,6 +238,7 @@ export function stripCronModelHttpStatus(text: string): string {
 export function cronFailureSourceText(error: unknown): string {
   if (typeof error === 'string') return error;
   if (!(error instanceof Error) && (typeof error !== 'object' || error === null)) return String(error);
+  if ('code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED) return CRON_CLOUD_NOT_CONFIGURED;
   // 项目文件夹信任失败：只落稳定标记，英文句和本机绝对路径不进库。
   const trustMarker = projectTrustMarker(error);
   if (trustMarker) return trustMarker;

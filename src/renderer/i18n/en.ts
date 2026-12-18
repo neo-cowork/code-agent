@@ -11,7 +11,7 @@ import { chatTranscriptEn } from './chatTranscript';
 import { attachmentPreviewEn } from './attachmentPreview'; import { chatImageAnnotateEn } from './chatImageAnnotate';
 import { chatInputEn } from './chatInput';
 import { backgroundPanelEn } from './backgroundPanel';
-import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess'; import { cronMailSyncEn } from './cronMailSync';
+import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess'; import { cronMailSyncEn } from './cronMailSync'; import { cronTriggerSourceEn } from './cronTriggerSource';
 import { sidebarEn } from './sidebar';
 import { cronCenterEn } from './cronCenter'; import { cronPreapprovalEn } from './cronPreapproval';
 import { cronScheduleEstimateEn } from './cronScheduleEstimate';
@@ -711,7 +711,7 @@ export const en = {
       model: 'Something went wrong on the AI model side',
       logic: 'The task\'s preconditions are not met',
       handback: 'A sub-assistant finished; the main assistant needs to verify and continue',
-      unknown: 'Hit an obstacle it could not work around',
+      unknown: 'No readable reason was received',
     },
     taskDependencySummaryWaiting: '{count} waiting on dependencies',
     taskDependencySummaryUnlocking: { one: '{count} unlocking follow-up', other: '{count} unlocking follow-ups' },
@@ -916,7 +916,7 @@ export const en = {
   ...sidebarEn,
   capabilitySheet: capabilitySheetEn,
   ...connectorRecoveryEn,
-  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn, ...cronMailSyncEn,
+  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn, ...cronMailSyncEn, ...cronTriggerSourceEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
   ...modalPrimitivesEn,

@@ -1,3 +1,5 @@
+import type { ArtifactAction } from '@shared/contract/deliverable';
+import type { StandingRefreshCadence } from '@shared/artifactStandingRefresh';
 import type { CronPreapprovalPreview } from '@shared/cronPreapproval';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ScheduleDraftAck, ScheduleDraftRef, ScheduleDraftRequest } from '@shared/ipc/schemas/cron';
@@ -111,6 +113,10 @@ export const cronClient = {
     return invokeCron<CronJobDefinition | null>('grantLoginPassThrough', { jobId, siteOrigin });
   },
 
+  resumeJob(jobId: string) {
+    return invokeCron<CronJobDefinition | null>('resumeJob', { jobId });
+  },
+
   /** 写授权（任务详情面板一键同意）：host 解析工作文件夹并写入 metadata.writeGrantRoot。 */
   grantWriteScope(jobId: string) {
     return invokeCron<CronJobDefinition | null>('grantWriteScope', { jobId });
@@ -128,8 +134,14 @@ export const cronClient = {
     return invokeCron<DeniedApprovalReplayOutcome>('replayDeniedApproval', { executionId, approvalId });
   },
 
-  triggerJob(jobId: string) {
-    return invokeCron<CronJobExecution | null>('triggerJob', { jobId });
+  saveArtifactRefresh(input: {
+    filePath: string; jobId?: string; instruction: string; cadence?: StandingRefreshCadence; language: 'zh' | 'en';
+  }) {
+    return invokeCron<CronJobDefinition>('saveArtifactRefresh', input);
+  },
+
+  triggerJob(jobId: string, artifactConfirmation?: Omit<ArtifactAction, 'jobId' | 'name'> & { filePath: string }) {
+    return invokeCron<CronJobExecution | null>('triggerJob', { jobId, ...(artifactConfirmation && { artifactConfirmation }) });
   },
 
   getExecutions(jobId: string, limit = 20) {

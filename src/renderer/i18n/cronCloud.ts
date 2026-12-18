@@ -1,7 +1,9 @@
+import { cronCloudSetup } from '../../shared/i18n/cronCloudSetup';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
 
 // Cloud creation guidance and scheduler settings, shared by automation and chat entries.
 export const cronCloudZh = {
+  failureCloudNotConfigured: cronCloudSetup.zh,
   cloudCreate: {
     unconfigured: '云端服务尚未配置，这个任务暂时无法在云端运行。',
     switchLocal: '改在这台电脑运行',
@@ -26,6 +28,7 @@ export const cronCloudZh = {
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
+  failureCloudNotConfigured: cronCloudSetup.en,
   cloudCreate: {
     unconfigured: 'The cloud service is not configured yet, so this task cannot run in the cloud.',
     switchLocal: 'Run on this computer instead',

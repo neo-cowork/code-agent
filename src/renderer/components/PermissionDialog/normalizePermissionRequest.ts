@@ -45,6 +45,8 @@ export function normalizePermissionRequest(
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,
       approvedBeforeRestart: request.details.approvedBeforeRestart,
+      alwaysAllow: request.details.alwaysAllow,
+      folderGrant: request.details.folderGrant,
       filePath: request.details.path,
       imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
       imagePaths: imageBatch.length > 0 ? imageBatch.map((entry) => entry.path) : undefined,

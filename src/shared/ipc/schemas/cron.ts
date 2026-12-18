@@ -33,10 +33,12 @@ const CronDomainRequestSchema = z.object({
     'listMailSources',
     'listJobs',
     'replayDeniedApproval',
+    'resumeJob',
     'revokeWriteScope',
     'registerWebhookHook',
     'rotateWebhookHook',
     'ensureCloudStream',
+    'saveArtifactRefresh',
     'setEventActionMode',
     'triggerJob',
     'updateJob',
@@ -73,7 +75,7 @@ export const ScheduleDraftAckSchema = z.discriminatedUnion('status', [
 
 export type ScheduleDraftRef = z.infer<typeof ScheduleDraftRefSchema>;
 export type ScheduleDraftAck = z.infer<typeof ScheduleDraftAckSchema>;
-export type ScheduleDraftRequest = ScheduleDraftRef & { description: string } & (
+export type ScheduleDraftRequest = ScheduleDraftRef & { description: string; trackChanges?: boolean } & (
   | { state: 'requested' }
   | { state: 'prepared' | 'shown'; draft: Record<string, unknown> }
 );

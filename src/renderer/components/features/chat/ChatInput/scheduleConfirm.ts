@@ -4,6 +4,7 @@ import { CRON_EVENT_TRIGGER, CRON_SOURCE_CHAT_CONTEXT } from '@shared/constants'
 import { humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
 import type { CronJobExecution } from '@shared/contract/cron';
+import { withChangeTracking } from '../../cron/CronChangeTracking';
 import type { PendingScheduleDraft, ScheduleRestatement } from './useScheduleDraft';
 import { formatCronScheduleLabelWithZone } from '../../../../utils/formatCronJobTime';
 import { mailboxDisplayName } from '../../../../utils/mailboxDisplayName';
@@ -169,7 +170,7 @@ function readValidAction(value: unknown): CreateCronJobInput['action'] | null {
 }
 
 /** LLM 草案进确认卡前的统一规范化。展示字段非字符串一律当缺失；schedule/action 结构缺失返回 null。 */
-export function normalizeScheduleDraft(raw: unknown): NormalizedScheduleDraft | null {
+export function normalizeScheduleDraft(raw: unknown, trackChanges?: boolean): NormalizedScheduleDraft | null {
   if (!isPlainObject(raw)) return null;
   const action = readValidAction(raw.action);
   if (!action) return null;
@@ -180,6 +181,9 @@ export function normalizeScheduleDraft(raw: unknown): NormalizedScheduleDraft | 
   if (schedule.type === 'event' && asTrimmedString(action.type) !== 'agent') return null;
   // Model drafts cannot supply metadata or other fields outside the create contract.
   const input: Record<string, unknown> = { action, schedule };
+  if (action.type === 'agent' && typeof trackChanges === 'boolean') {
+    input.action = { ...action, context: withChangeTracking(action.context, trackChanges) };
+  }
   for (const key of [
     'scheduleType', 'runsOn', 'maxRunBudget', 'maxRuns', 'enabled', 'maxRetries',
     'retryDelay', 'timeout', 'tags', 'actionMode',

@@ -1,3 +1,4 @@
+import { oauthConsentEn } from './oauthConsentText';
 import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
@@ -191,6 +192,7 @@ export const enSettingsModels = {
         temperature: 'Temperature',
         temperaturePrecise: 'Precise',
         temperatureCreative: 'Creative',
+        temperatureUnsupportedHint: 'This model does not support setting the temperature.',
         temperatureDefaultOnlyHint: 'This model only supports the default temperature 1. Runtime requests will use that value automatically.',
       },
       toast: {
@@ -233,7 +235,7 @@ export const enSettingsModels = {
       bridgedFromBadge: 'from {name}',
       builtinTitle: 'Built-in models',
       defaultBadge: 'Default',
-      defaultHint: 'Click one to set as default; used when the design canvas generates, unless you switch manually in the canvas.',
+      defaultHint: 'Click one to set as default; used when generating on the design canvas.',
       defaultSaved: 'Default generation model saved',
       configureButton: 'Configure',
       loadDefaultsFailed: 'Failed to load generation defaults',
@@ -699,21 +701,7 @@ export const enSettingsModels = {
         description: 'How external services connect automatically.',
         body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
-      oauthConsent: {
-        title: 'Authorize MCP server',
-        description: 'An authorization page will open in your system browser. Confirm the request source and callback address before continuing.',
-        authorize: 'Authorize',
-        decline: 'Decline',
-        emptyValue: '-',
-        fields: {
-          serverName: 'Server',
-          serverUrl: 'Canonical URL',
-          configSource: 'Config source',
-          scope: 'Scope',
-          authorizationServer: 'Authorization server',
-          redirectHost: 'Redirect address',
-        },
-      },
+      oauthConsent: { ...oauthConsentEn },
       discover: {
         chinaDirect: 'China direct',
         officialFeatured: 'Official featured',

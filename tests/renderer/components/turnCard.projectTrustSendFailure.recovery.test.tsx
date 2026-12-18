@@ -114,7 +114,9 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     mocks.confirm.mockResolvedValue({ confirmed: true });
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false));
+    expect(screen.getByTestId('project-trust-confirm').textContent).toBe(copy.button);
     expect(send).not.toHaveBeenCalled();
     expect(useSessionStore.getState().messages).toEqual(messages);
   });
@@ -136,21 +138,40 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     expect(screen.getByTestId('project-trust-confirm')).toBeTruthy();
   });
 
-  it.each([undefined, { confirmed: false, reason: 'unknown' }])('keeps unknown failures generic: %j', async (response) => {
+  it.each([undefined, { confirmed: false, reason: 'unknown' }])('keeps unknown failures generic without blaming the network: %j', async (response) => {
     mocks.confirm.mockResolvedValue(response);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(copy.failed);
+    expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Re-select folder' })).toBeNull();
   });
 
-  it('keeps a network rejection generic and never resends', async () => {
+  it('keeps an unrecognized thrown error generic without blaming the network', async () => {
+    mocks.confirm.mockRejectedValue(new Error('Unexpected local failure'));
+    const send = vi.fn();
+    useMessageActionStore.getState().register(send, () => messages);
+    render(<ProjectTrustConfirmCard node={node} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(copy.failed);
+    expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('explains a network rejection without resending automatically', async () => {
     mocks.confirm.mockRejectedValue(new TypeError('Failed to fetch'));
     const send = vi.fn();
     useMessageActionStore.getState().register(send, () => messages);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
-    await screen.findByText(languages.en.turnCard.projectTrustConfirm.failed);
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    await screen.findByText(copy.reasons.request_failed);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
+    expect(screen.queryByText(copy.failed)).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
 });

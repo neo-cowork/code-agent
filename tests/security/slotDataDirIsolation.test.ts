@@ -5,7 +5,7 @@
 // 断言咬在「拿不到另一个槽的文件内容」上，不咬内部函数返回值。
 // ============================================================================
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,7 @@ vi.mock('../../src/host/tools/shell/dynamicDescription', () => ({
   generateBashDescription: async () => null,
 }));
 
-import { getUserConfigDir } from '../../src/host/config/configPaths';
+import { getDefaultWorkDirectory, getUserConfigDir } from '../../src/host/config/configPaths';
 import { HostReasonCode } from '../../src/shared/contract/permission';
 import { FOREIGN_SLOT_DENIAL_ZH } from '../../src/shared/i18n/foreignSlotDenial';
 import {
@@ -91,6 +91,22 @@ describe('槽数据目录读隔离', () => {
     vi.unstubAllEnvs();
     rmSync(fakeHome, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('allows the task file under a symlinked home but denies foreign slots', () => {
+    const home = path.join(projectDir, 'alias');
+    symlinkSync(fakeHome, home, 'junction');
+    const data = realpathSync(prodSlot);
+    vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', data);
+    const task = path.join(getDefaultWorkDirectory(), 'Task_1011_fetch');
+    mkdirSync(task, { recursive: true });
+    const read = (dir: string) => evaluateToolSlotDataDirAccess(
+      'Read', { file_path: path.join(dir, 'example-org.html') }, task, { homeDirs: [home, projectDir] },
+    );
+    expect(read(realpathSync(task)).allowed).toBe(true);
+    expect(read(path.join(home, '.code-agent-dev'))).toMatchObject({ allowed: false, slotName: '.code-agent-dev' });
+    expect(read(path.join(projectDir, '.code-agent'))).toMatchObject({ allowed: false, slotName: '.code-agent' });
   });
 
   function buildExecutor(): ToolExecutor {

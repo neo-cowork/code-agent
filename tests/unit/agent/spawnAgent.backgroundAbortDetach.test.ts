@@ -181,6 +181,17 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     '请先问我为什么登录返回 401。',
     '追问我为什么登录 401。',
     '请向我提问确认语气。',
+    '先问我想要正式还是随意的语气，等我回答后再写通知。',
+    '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。',
+    '请向用户问一下通知要正式还是随意？等用户回答后再写。',
+    '请给用户发：通知要正式还是随意？等用户回答后再写。',
+    '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。',
+    '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。',
+    '请向我提出一个问题，确认语气。',
+    '向用户提两个问题再写。',
+    '给我提 1 个问题再写。',
+    '对用户提出问题，确认语气。',
+    '不要向用户提一个问题，改为向我提个问题。',
     '请特别问我希望用哪种语气。',
     '先问一下我希望用哪种语气。',
     '问问用户希望用哪种语气。',
@@ -196,6 +207,22 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
 
     expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
     expect(result.error).toContain('Do not say the helper started');
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
+    expect(harness.guardAcquireSlot).not.toHaveBeenCalled();
+    expect(harness.guardRegister).not.toHaveBeenCalled();
+    expect(harness.executorExecute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+    '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+  ])('refuses a wait-for-completion helper whose quoted message asks a question after a full stop: %s', async (task) => {
+    const result = await executeSpawnAgent({ task, waitForCompletion: true }, makeContext(new AbortController().signal));
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
     expect(result.error).toContain('cannot ask them directly');
     expect(result.error).toContain('main chat now');
     expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
@@ -246,6 +273,13 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
 
   it.each([
     { label: 'names the question tool in its task', member: { task: 'Use the AskUserQuestion tool to confirm the tone, then draft.' } },
+    { label: 'asks the user a question in Chinese', member: { task: '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。' } },
+    { label: 'asks the user a short question in Chinese', member: { task: '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。' } },
+    { label: 'asks the user the following question in Chinese', member: { task: '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。' } },
+    { label: 'asks an unquoted question via 问', member: { task: '请向用户问一下通知要正式还是随意？等用户回答后再写。' } },
+    { label: 'asks an unquoted question via 发', member: { task: '请给用户发：通知要正式还是随意？等用户回答后再写。' } },
+    { label: 'sends a quoted question after a full stop', member: { task: '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
+    { label: 'confirms a quoted question after a full stop', member: { task: '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
     { label: 'lists the question tool', member: { task: 'Draft the notice.', customTools: ['AskUserQuestion'] } },
     { label: 'has a custom prompt asking the question', member: { task: 'Draft the notice.', customPrompt: 'You MUST use the AskUserQuestion tool before drafting.' } },
   ])('refuses a foreground team when a member $label', async ({ member }) => {
@@ -255,6 +289,10 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     );
 
     expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
     expect(harness.guardAcquireSlot).not.toHaveBeenCalled();
     expect(harness.guardRegister).not.toHaveBeenCalled();
     expect(harness.executorExecute).not.toHaveBeenCalled();
@@ -282,6 +320,15 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     'Do not ask the user. Draft the notice.',
     'Never ask me. Decide the tone yourself.',
     '不要问我，直接写。',
+    '不要向用户提一个问题，直接写通知。',
+    '无需向我提出任何问题，直接写。',
+    '给用户发一条通知：部署完成。',
+    '不要向用户问一下通知要正式还是随意？',
+    '给用户发：「部署完成。」需要归档吗？',
+    '别给用户发：通知要正式还是随意？',
+    '向用户提出一个建议。',
+    '不要向用户提出以下问题，直接写通知。',
+    '整理用户提出的问题。',
     '别问我语气，直接写。',
     '不用问我语气。',
     '无需问我语气。',

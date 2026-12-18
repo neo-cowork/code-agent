@@ -376,6 +376,17 @@ describe('contextAssembly inference artifact retry', () => {
     });
   });
 
+  it('records provider usage when the whole prompt was written to the cache', async () => {
+    const ctx = buildCtx();
+    ctx.runtime.modelRouter.inference = vi.fn().mockResolvedValue({
+      type: 'text', content: 'ok', finishReason: 'stop',
+      usage: { inputTokens: 0, outputTokens: 12, cacheCreationTokens: 12_000 },
+    });
+    await inference(ctx);
+    expect(ctx.recordTokenUsage).toHaveBeenCalledTimes(1);
+    expect(ctx.recordTokenUsage).toHaveBeenCalledWith(0, 12, expect.objectContaining({ cacheCreationTokens: 12_000 }), 'provider');
+  });
+
   it('aligns the final message model decision with the selected provider fallback', async () => {
     const ctx = buildCtx({
       modelConfig: {
@@ -428,8 +439,11 @@ describe('contextAssembly inference artifact retry', () => {
       reason: 'fallback-availability',
       fallbackFrom: 'moonshot/kimi-k2.5',
       fallbackKind: 'availability',
+      fallbackRoute: {
+        from: { provider: 'moonshot', model: 'kimi-k2.5' },
+        to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      },
       speedPolicy: 'fallback-recovery',
-      strategySummary: '原模型 moonshot/kimi-k2.5 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。',
       providerHealthSnapshot: {
         provider: 'deepseek',
         status: 'unknown',
@@ -437,6 +451,7 @@ describe('contextAssembly inference artifact retry', () => {
     });
     // 可用性回落不带能力 code，renderer 按「不可用」组句。
     expect(response.runtimeDiagnostics?.modelDecision).not.toHaveProperty('fallbackCapability');
+    expect(response.runtimeDiagnostics?.modelDecision?.strategySummary ?? '').not.toContain('原模型 moonshot');
   });
 
 	  it('emits tool policy when capability fallback disables tools', async () => {
@@ -541,13 +556,17 @@ describe('contextAssembly inference artifact retry', () => {
       fallbackFrom: 'mock/text-only',
       fallbackKind: 'capability',
       fallbackCapability: 'vision',
-      strategySummary: '原模型 mock/text-only 缺少 vision 能力，切到 zhipu/glm-4.5v 完成当前任务。',
+      fallbackRoute: {
+        from: { provider: 'mock', model: 'text-only' },
+        to: { provider: 'zhipu', model: 'glm-4.5v' },
+      },
       providerHealthSnapshot: {
         provider: 'zhipu',
         status: 'unknown',
       },
       toolPolicy: 'disabled-by-model',
     });
+    expect(response.runtimeDiagnostics?.modelDecision?.strategySummary ?? '').not.toContain('原模型 mock');
   });
 
   const MODEL_ID_LEAK = /glm-|mimo-|deepseek-|omni|flash/i;
@@ -808,8 +827,10 @@ describe('contextAssembly inference artifact retry', () => {
     );
   });
 
-  it('retries an artifact request once with non-streaming when streamed tool arguments end incomplete', async () => {
-    const ctx = buildCtx();
+  it.each(['zh', 'en'] as const)('persists artifact_stream_retry for UI language %s and retries once without streaming', async (language) => {
+    mockGetSettings.mockReturnValue({ ui: { language }, models: { providers: {} } });
+    const persistMessage = vi.fn().mockResolvedValue(undefined);
+    const ctx = buildCtx({ persistMessage });
 
     const result = await inference(ctx);
 
@@ -825,18 +846,22 @@ describe('contextAssembly inference artifact retry', () => {
       { forceNonStreaming: true, disableProviderTransientRetry: true },
     );
     // 乙类落点：不再走零消费者的 notification 事件，改成登记制 system 消息（回看对话可见）。
-    expect(ctx.runtime.messages).toContainEqual(
-      expect.objectContaining({
-        role: 'system',
-        content: '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
-        metadata: expect.objectContaining({
-          agentRecoveryNotice: { kind: 'artifact_stream_retry' },
-        }),
+    const notice = expect.objectContaining({
+      role: 'system',
+      content: language === 'zh'
+        ? '生成文件时模型流中断，正在切换到更稳的非流式方式重试。'
+        : 'The connection dropped while the file was being generated. Retrying a more reliable way.',
+      metadata: expect.objectContaining({
+        agentRecoveryNotice: { kind: 'artifact_stream_retry' },
       }),
-    );
+    });
+    expect(ctx.runtime.messages).toContainEqual(notice);
+    expect(persistMessage).toHaveBeenCalledWith(notice);
     expect(ctx.taskProgress.emitTaskProgress).toHaveBeenCalledWith(
       'generating',
-      '模型连接中断，正在换一种方式重新生成产物…',
+      language === 'zh'
+        ? '模型连接中断，正在换一种方式重新生成产物…'
+        : 'Connection to the model dropped. Regenerating the file another way',
     );
     expect(ctx.inferenceRecovery._artifactNonStreamingRetried).toBe(false);
   });

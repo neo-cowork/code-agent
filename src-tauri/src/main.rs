@@ -40,6 +40,8 @@ mod native_app_icon;
 mod native_desktop;
 mod native_manifest;
 mod native_notification;
+#[cfg(target_os = "macos")]
+mod permission_guide;
 mod pip;
 mod quit_guard;
 #[cfg(test)]
@@ -71,6 +73,7 @@ use native_desktop::{
     desktop_update_analyze_text, desktop_write_voice_aec_playback, NativeDesktopState,
 };
 use native_notification::{post_system_notification, retract_system_notification};
+use agent_halo::countdown::{end_halo_countdown, start_halo_countdown};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -646,7 +649,11 @@ fn windows_process_is_alive(pid: u32) -> bool {
 /// 调用，不是批量扫描。pid 不存在/查询失败返回 None。
 #[cfg(target_os = "windows")]
 fn windows_process_command_line(pid: u32) -> Option<String> {
-    let script = format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine");
+    let script = format!(
+        "{}$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; \
+         if ($p.CommandLine) {{ $writer.WriteLine($p.CommandLine) }}",
+        resident_host_windows::WINDOWS_PROBE_PREFIX
+    );
     let output = windows_command_no_window("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
@@ -2781,6 +2788,7 @@ fn install_mac_application_terminate_guard(app: &tauri::App) {
     use objc2_app_kit::{NSApplication, NSApplicationDelegate};
 
     let _ = MAC_QUIT_GUARD_APP.set(app.handle().clone());
+    permission_guide::init(app.handle());
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("quit guard: macOS application delegate hook requires the main thread");
         return;
@@ -4672,6 +4680,7 @@ fn setup_global_shortcut(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
 
 fn main() {
     native_notification::dispatch_notify_only();
+    env_assist_passive::dispatch_screen_access_probe();
     // T2 工单：必须在 Tauri 创建任何窗口（含 WebView2）/webServer 子进程之前
     // 完成，否则后创建的子孙进程赶不上加入 Job（见函数注释）。非 Windows 平台
     // 是空操作。
@@ -4748,6 +4757,8 @@ fn main() {
             pip_controls,
             pip_control,
             pip_hide,
+            start_halo_countdown,
+            end_halo_countdown,
             agent_halo_show,
             agent_halo_mode,
             agent_halo_hide,

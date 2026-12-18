@@ -51,8 +51,7 @@ export function hasImageReadSubject(details: {
 }
 
 /**
- * Single-path display pipeline shared by DetailItem, batch picture rows and
- * image_read user-request quotes: match the host place word on the original
+ * Single-path display pipeline for DetailItem and batch picture rows: match the host place word on the original
  * entry, then mask credentials; with no host match, mask and fold workspace/home.
  */
 export function presentApprovalPath(
@@ -77,45 +76,6 @@ export function presentImageBatchPaths(
   pathContext?: ApprovalPathContext,
 ): string {
   return entries.map(({ path, display }) => presentApprovalPath(path, language, display, pathContext)).join('\n');
-}
-
-/**
- * Raw-to-display pairs for rewriting image target paths inside UserRequestQuote
- * on an image_read card, using the same pipeline as the picture detail row.
- */
-export function imageReadQuotePathDisplays(
-  details: {
-    filePath?: string;
-    path?: string;
-    pathDisplay?: ToolPathDisplay;
-    imagePaths?: readonly string[];
-    imagePathDisplays?: readonly unknown[];
-    paths?: unknown;
-    pathDisplays?: unknown;
-  },
-  language: Language,
-  pathContext?: ApprovalPathContext,
-): Array<{ raw: string; display: string }> {
-  const filePath = details.filePath || details.path;
-  const entries: ImageBatchEntry[] = filePath
-    ? [{ path: filePath, display: details.pathDisplay }]
-    : imageReadBatchEntries(details);
-  const seen = new Set<string>();
-  const pairs: Array<{ raw: string; display: string }> = [];
-  for (const { path, display } of entries) {
-    const rendered = presentApprovalPath(path, language, display, pathContext);
-    const candidates = [
-      path,
-      redactCredentialText(path),
-      redactCredentialText(path, { redacted: '***REDACTED***' }),
-    ];
-    for (const raw of candidates) {
-      if (!raw || raw === rendered || seen.has(raw)) continue;
-      seen.add(raw);
-      pairs.push({ raw, display: rendered });
-    }
-  }
-  return pairs;
 }
 
 /** The batch question names only the count, never a path. */

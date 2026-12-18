@@ -264,6 +264,10 @@ export interface PermissionRequest {
     commandGrantTarget?: string | null;
     /** Host-only：这次询问时已记住的授权本可放行（没有任何强制确认）。同任务后来点的授权覆盖到它时自动放行。 */
     grantEligible?: boolean;
+    /** Host-only：点允许后同类操作会被长期记住，卡上写「始终允许」；缺省只管这一次。 */
+    alwaysAllow?: boolean;
+    /** 「始终允许」管到哪个文件夹（host 算出，覆盖模型自报）。 */
+    folderGrant?: string;
     /** Host-only action + exact origin; null means one-time permission only. */
     browserSessionGrant?: { target: string | null; previousOrigins: string[] };
     /**

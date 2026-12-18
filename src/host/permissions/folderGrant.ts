@@ -1,0 +1,109 @@
+// 关在沙盒里的普通命令直接跑、不问；要联网的在每个文件夹问一次，可以「始终允许」。
+// 存到工作文件夹之外也按文件夹记。删除和往外发不在承诺里，仍逐次问；
+// 命令想写到文件夹外，走原有的沙盒扩权卡。
+import path from 'node:path';
+import { isKnownToolPath, resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
+import { resolveOsSandboxDecision, type OsSandboxPermissionMode } from '../sandbox/osSandboxPolicy';
+import { isForbiddenWriteNameUnderRoot } from '../sandbox/sensitivePaths';
+import { containWriteFenceWorkspaceRoot, isGuardedProjectWrite, isOsWriteFenceAvailable } from '../sandbox/writeFence';
+import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { isPathWithinRoot } from '../runtime/workspaceScope';
+import { parseShellCommand, type ShellExecution } from '../security/commandParse';
+import { allowOnlyOnce, programName, withoutHeredocBody } from '../security/commandReach';
+import { classifyCommand, splitCompoundCommand, validateCommand } from '../security/commandSafety';
+
+// 用登录凭据操作远端的命令行：沙盒管不到远端后果，不并进文件夹授权（仍可按命令前缀记住）。
+const REMOTE_CLIS = new Set(['ssh', 'lark-cli', 'tmeet', 'gh', 'glab', 'aws', 'gcloud', 'az', 'kubectl', 'vercel', 'wrangler', 'netlify', 'kill', 'killall', 'pkill']);
+
+// 「联网下载」只认得这些形状；部署、上传、脚本自己联网都不在内，逐次问。
+const INSTALLS: Record<string, RegExp> = {
+  pip: /^(?:install|download)$/, pip3: /^(?:install|download)$/, uv: /^(?:add|sync)$/,
+  npm: /^(?:install|i|ci|add)$/, pnpm: /^(?:install|i|add)$/, yarn: /^(?:install|add)$/, bun: /^(?:install|add)$/,
+  git: /^(?:clone|fetch|pull)$/, go: /^get$/, cargo: /^fetch$/, gem: /^install$/, bundle: /^install$/,
+};
+// 会把本机文件、凭据带出去，或换掉执行程序的下载参数。
+const DOWNLOAD_RISK: Record<string, RegExp> = {
+  wget: /^-[ie]|^--(?:config|input-file|execute|load-cookies|use-askpass|certificate|private-key|user|password)(?:=|$)/,
+  git: /^-[cu]|^--(?:config|upload-pack|template)(?:=|$)|^ext::/,
+};
+// 能和下载写在同一条命令里的本地整理动作；脚本解释器不在内，整条命令联网时它也能联网。
+const LOCAL_STEPS = new Set(['cd', 'mkdir', 'ls', 'echo', 'printf', 'pwd', 'cat', 'head', 'tail', 'wc', 'file', 'which', 'test', '[', 'true', 'date', 'cp', 'mv', 'unzip', 'gunzip', 'tar', 'shasum', 'md5']);
+const TAR_RUNS = /^--(?:to-command|checkpoint|use-compress|info-script|new-volume|rsh|rmt)|^-?[a-zA-Z]*[IF]/;
+// 命令里点名了 .env（含内联脚本里的）：里面通常是密钥。脚本文件里的读取由严沙盒禁读。
+const NAMES_ENV_FILE = /(?<![\w.-])\.env(?!\.(?:example|sample|template)\b)(?:\.[\w-]+)*(?![\w-])/;
+const PROJECT_META = /(?:^|[/=])\.(?:git|husky|code-agent|agents|codex|claude)(?:\/|$)/i;
+
+function isDownload({ program, args }: ShellExecution): boolean {
+  const name = programName(program);
+  if (/^python[\d.]*$/.test(name) && args[0] === '-m') {
+    // python3 -m pip install … 就是 pip install …；建虚拟环境常和它写在一起
+    return args[1] === 'venv' || (args[1] === 'pip' && isDownload({ program: 'pip', args: args.slice(2) } as ShellExecution));
+  }
+  if (name === 'source' || name === '.') return args.length === 1 && /(?:^|\/)\.?v?env\/bin\/activate$/.test(args[0]);
+  if (args.some((arg) => DOWNLOAD_RISK[name]?.test(arg) || PROJECT_META.test(arg))) return false;
+  return name === 'curl' || name === 'wget' || Boolean(INSTALLS[name]?.test(args[0] ?? ''));
+}
+
+function onlyDownloads(command: string, executions: readonly ShellExecution[]): boolean {
+  return !/\$\(|`|[<>]\(/.test(command)
+    && executions.every((execution) => execution.wrappers.length === 0 && isKnownToolPath(execution.program) && !execution.environmentAssignments?.length
+      && (isDownload(execution) || (LOCAL_STEPS.has(programName(execution.program))
+        && !execution.args.some((arg) => PROJECT_META.test(arg) || (programName(execution.program) === 'tar' && TAR_RUNS.test(arg))))));
+}
+
+// 会把文件搬进或解压进工作文件夹的步骤，不能和「允许写 .git」搭在一起。
+const MOVES_FILES = new Set(['cp', 'mv', 'unzip', 'gunzip', 'tar']);
+const isGit = ({ program }: ShellExecution): boolean => programName(program) === 'git';
+
+/** git 下载加只读的本地步骤：只有它需要写 .git，仓库里自带的 .husky 等目录也要能落盘。 */
+export function isRepositoryDownload(command: string): boolean {
+  const { executions, segments } = parseShellCommand(command);
+  // 放开 .git 时不许再夹带写文件：改子仓库的 .git/config 就能让以后的 git 命令执行别的程序。
+  if (segments.some((segment) => segment.redirects.some((target) => target.path !== '/dev/null'))) return false;
+  return executions.some(isGit) && onlyDownloads(command, executions)
+    && executions.every((execution) => isGit(execution)
+      || (LOCAL_STEPS.has(programName(execution.program)) && !MOVES_FILES.has(programName(execution.program))));
+}
+
+/** 这条命令的影响出不了工作文件夹（删除、外发、高危、进不了沙盒的除外）时，返回文件夹；否则 undefined（照常逐次问）。 */
+export function commandFolder(command: unknown, input: {
+  workingDirectory: string;
+  workspaceRoot: string | undefined;
+  permissionMode: OsSandboxPermissionMode;
+}): string | undefined {
+  if (typeof command !== 'string' || !command.trim() || allowOnlyOnce(command) || NAMES_ENV_FILE.test(command)) return undefined;
+  // ponytail: 没问过的命令要进严沙盒（confined），目前只有 macOS 有；bwrap 补上只读名单后再放开 Linux。
+  if (process.platform !== 'darwin') return undefined;
+  const root = containWriteFenceWorkspaceRoot(input.workspaceRoot ?? input.workingDirectory);
+  if (!root || !isPathWithinRoot(resolveCanonicalRunPath(input.workingDirectory), root)) return undefined;
+  if (!resolveOsSandboxDecision({
+    command, permissionMode: input.permissionMode, unattended: false, writeFence: false,
+    evalRealRoot: false, multiRoot: false, sandboxAvailable: isOsWriteFenceAvailable(),
+  }).sandboxed) return undefined;
+  const shell = withoutHeredocBody(command);
+  const segments = splitCompoundCommand(shell);
+  if (!segments?.length) return undefined;
+  const parsed = parseShellCommand(shell);
+  if (parsed.writeTargets.some((target) => isGuardedProjectWrite(target.path, input.workingDirectory, root))) return undefined;
+  if (parsed.executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
+    || (programName(program) === 'git' && (args.includes('remote') || args.includes('config'))))) return undefined;
+  // 和 bash 用同一份判断：带 git 的组合要么沙盒放开 .git，要么照旧问，不能给了授权又写不进去。
+  if (resolveSandboxNetworkPolicy({ command })
+    && !(parsed.executions.some(isGit) ? isRepositoryDownload(command) : onlyDownloads(command, parsed.executions))) return undefined;
+  if (segments.some((segment) => classifyCommand(segment) === 'delegated')) return undefined;
+  return ['high', 'critical'].includes(validateCommand(shell).riskLevel) ? undefined : root;
+}
+
+/** 存到工作文件夹之外时，可以长期允许的目标文件夹。主目录本身、数据目录和钩子/凭据类文件名不给。 */
+export function saveFolder(filePath: unknown, workingDirectory: string): string | undefined {
+  if (typeof filePath !== 'string' || !filePath) return undefined;
+  try {
+    const target = resolveCanonicalRunPath(path.resolve(workingDirectory, filePath));
+    const folder = containWriteFenceWorkspaceRoot(path.dirname(target));
+    // 隐藏目录（.git、.husky、.ssh…）和 Library 里的东西以后会被自动执行或当配置读，逐次问。
+    if (!folder || target.split(path.sep).some((part) => part.startsWith('.') || part === 'Library')) return undefined;
+    return isForbiddenWriteNameUnderRoot(target, folder) || isGuardedProjectWrite(target, workingDirectory, folder) ? undefined : folder;
+  } catch {
+    return undefined;
+  }
+}

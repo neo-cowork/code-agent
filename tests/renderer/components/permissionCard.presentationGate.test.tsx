@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { getChatUploadRoots } from '../../../src/host/tools/file/pathUtils';
 import { classifyToolPath } from '../../../src/host/tools/utils/toolPathKind';
@@ -310,6 +310,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
         details: { ...params, pathDisplay: classifyToolPath(file), preview: new ConfirmationGate().buildPreview('image_analyze', params, { workspaceRoot: '/project' }) },
       }, 'picture');
       const { text, html } = renderCard(request, language);
+      expect(screen.getByText(english ? 'Look at a picture' : '查看图片').closest('.sr-only')).toBeNull();
       expect(text).toContain(english ? 'Look at a picture' : '查看图片');
       expect(text).toContain(english ? 'Let Neo send receipt.png to the model to read?' : '允许 Neo 把 receipt.png 发给模型识别吗？');
       expect(screen.getByTestId('permission-consequence').textContent).toBe(english
@@ -478,7 +479,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     }
   });
 
-  it.each(LANGUAGES)('rewrites image_read paths inside user-request quotes without leaking roots (%s)', async (language) => {
+  it.each(LANGUAGES)('keeps image targets visible without echoing private paths from user requests (%s)', async (language) => {
     const english = language === 'en';
     const temp = english ? 'Temporary file: ' : '临时文件：';
     const uploaded = english ? 'Your uploaded file: ' : '你上传的文件：';
@@ -513,11 +514,8 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       'image-quote-single-tmp',
       { text: `Please read my receipt at ${singleTmp} and total it`, truncated: false },
     ), language);
-    const singleQuote = screen.getByTestId('user-request-quote').textContent ?? '';
-    expect(singleQuote).toContain('Please read my receipt at ');
-    expect(singleQuote).toContain(`${temp}receipt.png`);
-    expect(singleQuote).toContain(' and total it');
-    expect(singleQuote).toContain('receipt.png');
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(singleCard.text).toContain(`${temp}receipt.png`);
     expectNoRootInWholeCard(singleCard);
 
     // 2. Batch paths mixing a temp glob, an upload file, a workspace file and a secret-like temp path
@@ -531,13 +529,10 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       'image-quote-batch-mixed',
       { text: `Compare ${secretTmp}, ${tmpGlob}, ${uploadFile} and ${workspaceFile} for totals`, truncated: false },
     ), language);
-    const batchQuote = screen.getByTestId('user-request-quote').textContent ?? '';
-    expect(batchQuote).toContain('Compare ');
-    expect(batchQuote).toContain(`${temp}sk-[REDACTED]/receipt.png`);
-    expect(batchQuote).toContain(`${temp}scans/*.png`);
-    expect(batchQuote).toContain(`${uploaded}x.png`);
-    expect(batchQuote).toContain('./photos/c.png');
-    expect(batchQuote).toContain(' for totals');
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(batchCard.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
+    expect(batchCard.text).toContain(`${temp}scans/*.png`);
+    expect(batchCard.text).toContain(`${uploaded}x.png`);
     expectNoRootInWholeCard(batchCard, ['sk-vacation']);
 
     // 3. Quote already carries a credential-redacted temp path (host ***REDACTED*** form + truncation ellipsis)
@@ -547,21 +542,18 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       'image-quote-redacted-host',
       { text: 'Please read my receipt at /tmp/sk-***REDACTED***/receipt.png and total it', truncated: true },
     ), language);
-    const redactedHostQuote = screen.getByTestId('user-request-quote').textContent ?? '';
-    expect(redactedHostQuote).toContain('Please read my receipt at ');
-    expect(redactedHostQuote).toContain(`${temp}sk-[REDACTED]/receipt.png`);
-    expect(redactedHostQuote).toContain(' and total it…');
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(redactedHostCard.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
     expectNoRootInWholeCard(redactedHostCard, ['sk-vacation', '***REDACTED***']);
 
-    // 4. Control case: a non-image card (Bash) keeps its user-request quote verbatim
+    // 4. Control case: a non-image card (Bash) also omits the quote but preserves the command
     const bashCard = renderCard(await ask(
       'Bash',
       { command: 'ls /tmp/x' },
       'bash-quote-control',
       { text: 'Please inspect /tmp/x and list its files', truncated: false },
     ), language);
-    const bashQuote = screen.getByTestId('user-request-quote').textContent ?? '';
-    expect(bashQuote).toContain('Please inspect /tmp/x and list its files');
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
     expect(bashCard.text).toContain('/tmp/x');
   });
 
@@ -1202,7 +1194,5 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }

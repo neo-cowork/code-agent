@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { PreMountEntryWheel, WHEEL_LINE_PX } from './preMountEntryWheel';
 import type { VirtuosoHandle } from 'react-virtuoso';
+import { useEntryWheelGap } from './useEntryWheelGap';
 import type { TraceTurn } from '@shared/contract/trace';
 import { readToastReserve, subscribeToastReserveChange } from '../../toastReserve';
 
@@ -346,9 +348,6 @@ interface SessionEntryScrollState {
   deferredScrollPx: number;
 }
 
-// 按行计量的滚轮（deltaMode=LINE）每行折算的像素。
-const WHEEL_LINE_PX = 16;
-
 export interface SessionEntryScroll {
   noteRange: () => void;
   /** 入场结算收敛前为 true，调用方据此隐藏列表。 */
@@ -426,6 +425,14 @@ export function useSessionEntryScroll({
     entry.deferredScrollPx = 0;
   }
   const currentEntry = entryRef.current;
+  const wheel = useContext(PreMountEntryWheel);
+  const hasTurns = turns.length > 0;
+  // Consume only on commit so a discarded render cannot lose the input.
+  useLayoutEffect(() => {
+    if (!hasTurns || wheel?.sessionId !== sessionId) return;
+    currentEntry.deferredScrollPx += wheel.pixels;
+    wheel.pixels = 0;
+  }, [currentEntry, hasTurns, sessionId, wheel]);
   if (turns.length === 0) {
     currentEntry.pending = false;
     currentEntry.resetBottom = false;
@@ -443,6 +450,7 @@ export function useSessionEntryScroll({
   }, [scrollerElementRef, setIsAtBottom]);
 
   const scrollerElement = scrollerElementRef.current;
+  const trackDeferredGap = useEntryWheelGap(scrollerElement, outputFollowStreamingRef);
   // 列表隐藏、落底还没收敛时，打在滚动容器上的滚轮和触摸先不交给后面的监听：那些监听把任何 wheel / touchmove
   // 当成用户接管，取消尚未收敛的落底并关掉跟随（本钩子的 cancelPending，以及 TurnBasedTraceView 的
   // handleWheel / handleTouchMove）。落底帧循环一停，晚到的高度不再补落底，末条就停在离底几十到一两百像素。
@@ -561,6 +569,7 @@ export function useSessionEntryScroll({
             releaseVirtuosoScrollTarget(virtuosoRef.current, scroller);
             keepActiveOutputVisibleRef.current = false;
             scroller.scrollTop = Math.max(0, scroller.scrollTop + deferred);
+            trackDeferredGap.current?.();
             setIsAtBottomFromScroller();
           } else {
             setIsAtBottom(true);
@@ -574,6 +583,6 @@ export function useSessionEntryScroll({
         },
       });
     });
-  }, [reveal, projectionTurnsRef, sessionId, setIsAtBottom, setIsAtBottomFromScroller, userScrollLastInteractionAtRef, outputFollowStreamingRef, keepActiveOutputVisibleRef, virtuosoRef, scrollerElementRef, activeDisplayScrollCancelRef, sessionEntrySettlingRef]);
+  }, [trackDeferredGap, reveal, projectionTurnsRef, sessionId, setIsAtBottom, setIsAtBottomFromScroller, userScrollLastInteractionAtRef, outputFollowStreamingRef, keepActiveOutputVisibleRef, virtuosoRef, scrollerElementRef, activeDisplayScrollCancelRef, sessionEntrySettlingRef]);
   return { noteRange, entryHidden };
 }

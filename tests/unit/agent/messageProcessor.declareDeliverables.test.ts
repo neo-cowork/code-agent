@@ -359,7 +359,8 @@ describe('declare_deliverables 不吞整批', () => {
 
     expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
     const guidance = deps.injected.join('\n');
-    expect(guidance).toContain('我把这件事交给后台任务去做，完成后告诉你结果。');
+    expect(guidance).toContain('After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.');
+    expect(guidance).not.toContain('我把这件事交给后台任务去做，完成后告诉你结果。');
     expect(guidance).toContain('requested method');
     expect(guidance).not.toMatch(/Bash|Browser|工具列表|工具面|not in this turn|unavailable|not loaded/i);
     const result = deps.persisted.find((message) => message.role === 'tool')?.toolResults?.[0];

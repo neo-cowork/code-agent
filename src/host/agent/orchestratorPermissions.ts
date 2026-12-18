@@ -38,16 +38,16 @@ import { noteSteerSuperseded, quoteAnchorAfterSteer, refuseSupersededReRequest }
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
 import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
-import { matchToolGrant } from '../permissions/toolGrantStore';
+import { matchToolGrant, matchFolderGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
-import { buildApprovalNotification } from '../services/infra/approvalNotification';
+import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
 // 通知链测试（parkedApprovalBannerClickRoute）装载顺序错乱。
-import { recordHumanGrant } from '../permissions/humanGrantPolicy';
+import { canAlwaysAllow, recordHumanGrant } from '../permissions/humanGrantPolicy';
 const logger = createLogger('AgentOrchestrator');
 
 /** 交互审批只提醒、不裁决；运行取消/会话切换负责最终清理。 */
@@ -233,7 +233,7 @@ export class OrchestratorPermissionIsland {
       logger.warn('Answered approval notification retract failed', err);
     }
     pending.resolve(response, undefined, updatedArgs);
-    if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session') {
+    if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session' || response === 'allow_standing') {
       this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
     }
     return 'delivered';
@@ -256,13 +256,17 @@ export class OrchestratorPermissionIsland {
       // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
       const blockedReason = req?.reasonCode
         && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
-      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
+      if (sibling.parked || req?.sessionId !== sessionId) continue;
+      // folderGrant 由执行器给出，本身就说明没有别的强制确认。
+      const folder = runOnly ? undefined : req.details?.folderGrant;
+      const folderHit = folder !== undefined && matchFolderGrant(req.tool, folder);
+      if (!folderHit && (req.details?.grantEligible !== true || req.forceConfirm || blockedReason)) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
       const scopeKey = resolveRunGrantScopeForRequest(req);
       if (runOnly && scopeKey !== answeredScope) continue;
-      const tier = commandTarget
+      const tier = folderHit ? 'always' : commandTarget
         ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
         : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
       if (!tier || (runOnly && tier !== 'run')) continue;
@@ -560,6 +564,10 @@ export class OrchestratorPermissionIsland {
       ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
       ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
+
+    // details 里混着模型参数：同名键一律由 host 覆盖，防自报。
+    delete fullRequest.details.alwaysAllow;
+    if (canAlwaysAllow(fullRequest)) fullRequest.details.alwaysAllow = true;
 
     // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
     // 「Approval request raised」日志。fullRequest 是本方法新建的副本，在这里摘掉 origin，
@@ -942,7 +950,7 @@ export class OrchestratorPermissionIsland {
         const ownChat = this.isDetachedRun()
           && !modes.isUnattendedSession(fullRequest.sessionId)
           && !modes.isLiveVoiceSession(fullRequest.sessionId);
-        const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : 'parked';
+        const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : resolveParkedNoticeContext(fullRequest.sessionId);
         try {
           // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
           // 同键去重，用户只看到这一条更具体的横幅。
@@ -952,7 +960,7 @@ export class OrchestratorPermissionIsland {
             sessionId: fullRequest.sessionId,
             ...(fullRequest.handback
               ? { title: NL_RULE_K2_TEXT.notify.title, body: NL_RULE_K2_TEXT.notify.body(fullRequest.tool) }
-              : buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId)),
+              : { ...buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId), ...(noticeContext === 'role_wake' ? { context: noticeContext } : {}) }),
             tool: fullRequest.tool,
             dedupeKey: fullRequest.id,
           });

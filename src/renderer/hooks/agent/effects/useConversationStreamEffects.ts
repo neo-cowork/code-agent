@@ -1,7 +1,7 @@
 // useAgentConversationStreamEffects - turn_start, message_delta, message_snapshot, stream_chunk, stream_reasoning, turn_end, message, model_decision, routing_resolved, hook_trigger, context_compression_signal
 import { useEffect, useRef } from 'react';
 import { generateMessageId } from '@shared/utils/id';
-import type { ContextCompressionSignalData, Message, ToolCall } from '@shared/contract';
+import type { AgentEvent as ContractAgentEvent, ContextCompressionSignalData, Message, ToolCall } from '@shared/contract';
 import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
@@ -306,7 +306,7 @@ export function applyConversationStreamEvent(
     case 'message_delta':
       {
         const deltaData = normalizeMessageDeltaPayload(event.data);
-        if (!deltaData?.text) break;
+        if (!deltaData || (deltaData.op === 'append' && !deltaData.text)) break;
         if (deltaData.isMeta) break;
         const targetMessageId = resolveStreamTargetId(state, deltaData.messageId || deltaData.turnId || state.currentTurnMessageId);
         // 生产里真正带 deltaSeq 的就是这条分支（eventBatcher 只在 message_delta 上透传），
@@ -522,7 +522,12 @@ export function applyConversationStreamEvent(
         const inputTokens = usage?.inputTokens;
         const outputTokens = usage?.outputTokens;
         if (typeof inputTokens === 'number' && typeof outputTokens === 'number') {
-          useStatusStore.getState().recordTurnUsage({ inputTokens, outputTokens });
+          useStatusStore.getState().recordTurnUsage({
+            inputTokens,
+            outputTokens,
+            ...(typeof usage?.cacheReadTokens === 'number' ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+            ...(typeof usage?.cacheCreationTokens === 'number' ? { cacheCreationTokens: usage.cacheCreationTokens } : {}),
+          });
         }
       }
       break;
@@ -695,7 +700,12 @@ export const useConversationStreamEffects = ({
         case 'goal_iteration': {
           logHandledEvent();
           if (eventSessionId) {
-            const d = event.data as { turn: number; maxTurns: number; goalStatus: 'pending' | 'paused'; pauseReason?: 'anti_spin'; tokensUsed: number; tokenBudget: number; wallClockBudgetMs?: number };
+            const d = event.data as Extract<ContractAgentEvent, { type: 'goal_iteration' }>['data'];
+            if (d.goalStatus === 'parked') {
+              // The wake card owns the handoff. There is no foreground run left to pause.
+              useAppStore.getState().clearGoalRun(eventSessionId);
+              break;
+            }
             useAppStore.getState().updateGoalProgress(eventSessionId, {
               turn: d.turn,
               maxTurns: d.maxTurns,
@@ -800,7 +810,8 @@ export const useConversationStreamEffects = ({
           if (!isCurrentSessionEvent) {
             break;
           }
-          if (event.type === 'stream_reconnecting') {
+          // Flush pending appends before a replacement, including a retraction to empty text.
+          if (event.type === 'stream_reconnecting' || (event.type === 'message_delta' && normalizeMessageDeltaPayload(event.data)?.op === 'replace')) {
             // 断流判定前先把流式缓冲落地：delta 走 accumulator（setTimeout 定时 flush 进
             // messages），断流事件同步到达时 PART1 可能还在缓冲里——不冲掉就当「空断点」
             // 处理，B2 不切段、续答 append 进断点段拼缝（D2，e2e stream-resume 抓到的

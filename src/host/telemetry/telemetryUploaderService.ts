@@ -85,6 +85,28 @@ function jsonUtf8Bytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
+function stripNulChars(value: string): string {
+  return value.includes('\u0000') ? value.split('\u0000').join('') : value;
+}
+
+/**
+ * Postgres JSONB rejects `\u0000` (SQLSTATE 22P05). Strip NUL code points from
+ * every string value and object key while leaving all other structure/values intact.
+ */
+function stripNulFromJsonValue(value: unknown): unknown {
+  if (typeof value === 'string') return stripNulChars(value);
+  if (Array.isArray(value)) return value.map((item) => stripNulFromJsonValue(item));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+        stripNulChars(key),
+        stripNulFromJsonValue(child),
+      ]),
+    );
+  }
+  return value;
+}
+
 /**
  * Pack rows into sub-batches that stay within both budgets.
  * A single row larger than maxBytes is its own batch so it is not skipped forever.
@@ -664,9 +686,9 @@ export class TelemetryUploaderService implements Disposable {
     // bundle 入队时已脱敏;JSON.parse 还原成对象写入 JSONB 列(而非引号串)
     const bundle: unknown = ((): unknown => {
       try {
-        return JSON.parse(b.bundle);
+        return stripNulFromJsonValue(JSON.parse(b.bundle));
       } catch {
-        return { _parseError: true, raw: b.bundle.slice(0, 2000) };
+        return { _parseError: true, raw: stripNulChars(b.bundle.slice(0, 2000)) };
       }
     })();
     return {

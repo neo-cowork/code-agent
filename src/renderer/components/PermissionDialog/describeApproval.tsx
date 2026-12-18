@@ -17,7 +17,6 @@ import type { PermissionRequest } from './types';
 import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
 import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
-import { isSandboxEscalation } from './sandboxEscalationPresentation';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -191,15 +190,6 @@ function calendarReadScope(request: PermissionRequest, p: Translations['decision
   return `${range}${p.calendarReadSeparator}${name ? p.calendarReadCalendar.replace('{name}', name) : p.calendarReadAllCalendars}`;
 }
 
-/** 通用卡下方没有任何可列的内容时，「请确认下面的……」是空指向，不上卡。 */
-function hasListableDetails(request: PermissionRequest): boolean {
-  const d = request.details;
-  return Boolean(
-    request.rawArgs || request.argsPreview || d.preview || d.command || d.url || d.path || d.filePath
-    || d.changes || (d.server && d.toolName) || d.sandbox,
-  );
-}
-
 function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactElement {
   switch (kind) {
     case 'shell':
@@ -303,9 +293,6 @@ function describeKind(
     const reason = userFacingReason(request.reason);
     return reason ? `${text}\n${p.reasonLine.replace('{reason}', reason)}` : text;
   };
-  const genericConsequence = p.genericApprovalDescription;
-  // 沙盒放宽卡的问句已把话说完，不叠后果行（与 permissionConsequence 同口径）。
-  const quiet = (text: string | undefined): string | undefined => (isSandboxEscalation(request) ? undefined : text);
 
   switch (kind) {
     case 'shell':
@@ -342,7 +329,7 @@ function describeKind(
         kind,
         title: p.titleWebOpen,
         question: url ? p.questionNetwork.replace('{target}', url) : (actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion),
-        consequence: url ? p.consequenceWebOpen.replace('{target}', url) : genericConsequence,
+        consequence: url ? p.consequenceWebOpen.replace('{target}', url) : undefined,
         icon,
       };
     case 'web_action': {
@@ -378,7 +365,7 @@ function describeKind(
         icon,
       };
     case 'subtask':
-      return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: genericConsequence, icon };
+      return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: undefined, icon };
     case 'calendar_read':
       return { kind, title: p.titleCalendarRead, question: p.questionCalendarRead, consequence: calendarReadScope(request, p, language), icon };
     case 'excel_workbook':
@@ -411,7 +398,7 @@ function describeKind(
         kind,
         title: p.genericApprovalTitle,
         question: actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion,
-        consequence: hasListableDetails(request) ? quiet(genericConsequence) : undefined,
+        consequence: undefined,
         icon,
       };
     default:

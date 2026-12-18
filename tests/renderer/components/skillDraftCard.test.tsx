@@ -21,6 +21,24 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { on, invoke },
 }));
 
+const hostDraftsDir = vi.hoisted(() => ({ dir: '' }));
+vi.mock('../../../src/host/config/configPaths', () => ({
+  getUserConfigDir: () => hostDraftsDir.dir,
+  getSkillsDir: () => ({ user: { new: `${hostDraftsDir.dir}/skills`, legacy: `${hostDraftsDir.dir}/skills-legacy` } }),
+}));
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('../../../src/host/services/skills/distillSignalStore', () => ({
+  getDistillPositiveEvidenceCount: () => 0,
+  getSkillPromotionEvidenceThreshold: () => 3,
+  registerDistilledSkillPromotion: () => null,
+}));
+
+import * as fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { getSkillDraftsDir, listSkillDrafts, readSkillDraftBody } from '../../../src/host/services/skills/skillDraftQueue';
 import { SkillDraftCard, SkillDraftNotifications } from '../../../src/renderer/components/features/chat/ChatInput/SkillDraftCard';
 
 function render(draft: Record<string, unknown>): string {
@@ -236,4 +254,139 @@ it('hydrates only the current session and ignores a late response for the previo
   await waitFor(() => expect(screen.getByText('采购比价流程')).toBeTruthy());
   expect(screen.queryByText('核对发票流程')).toBeNull();
   expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () => ['skill:draft:list']));
+});
+
+describe('displayName title', () => {
+  const slug = 'summarizing-weekly-competitor-briefs';
+  const kebab = /\b[a-z]+(?:-[a-z0-9]+){2,}\b/;
+
+  it('uses displayName for the title and the expanded preview shows the human H1, never the slug', async () => {
+    invoke.mockResolvedValue('# 整理每周竞品动态速报\n\n> 整理每周竞品动态速报，固定按三步走\n\n[IF 用户要整理每周竞品动态速报]\n\n1. 挑出本周新上线动作');
+    renderDom(
+      <SkillDraftCard
+        drafts={[{
+          id: `${slug}-1`,
+          name: slug,
+          displayName: '整理每周竞品动态速报',
+          description: '整理每周竞品动态速报，固定按三步走',
+          toolSequence: [],
+          occurrences: 0,
+          origin: 'llm-review',
+        }]}
+        onResolved={() => {}}
+        onDismiss={() => {}}
+      />,
+    );
+    const title = screen.getByTestId('skill-draft-title');
+    expect(title.textContent).toBe('整理每周竞品动态速报');
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    expect(await screen.findByRole('heading', { name: '整理每周竞品动态速报' })).toBeTruthy();
+    const preview = screen.getByTestId('skill-draft-preview');
+    const card = screen.getByTestId('skill-draft-card');
+    expect(preview.textContent).not.toContain(slug);
+    expect(card.textContent).not.toMatch(kebab);
+    expect(card.innerHTML).not.toContain(slug);
+  });
+
+  it('English displayName stays English', () => {
+    const html = render({
+      id: `${slug}-2`,
+      name: slug,
+      displayName: 'Summarize weekly competitor briefs',
+      description: 'Summarize weekly competitor briefs. Pick new launches first.',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(html, 'skill-draft-title')?.text).toBe('Summarize weekly competitor briefs');
+    expect(html).not.toContain(slug);
+  });
+
+  it('legacy draft without displayName falls back to the description clause, not the slug', () => {
+    const html = render({
+      id: `${slug}-3`,
+      name: slug,
+      description: '整理每周竞品动态速报，固定按三步走',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(html, 'skill-draft-title')?.text).toBe('整理每周竞品动态速报');
+    expect(html).not.toContain(slug);
+  });
+
+  it('legacy draft hydrated from the list (displayName resolved to the slug) still shows the description clause', async () => {
+    invoke.mockResolvedValue([{
+      id: `${slug}-4`,
+      name: slug,
+      displayName: slug,
+      description: '整理每周竞品动态速报，固定按三步走',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+      sessionId: 'session-1',
+    }]);
+    renderDom(<SkillDraftNotifications />);
+    const title = await screen.findByTestId('skill-draft-title');
+    expect(title.textContent).toBe('整理每周竞品动态速报');
+    expect(screen.getByTestId('skill-draft-card').innerHTML).not.toContain(slug);
+  });
+});
+
+describe('legacy pending draft from before displayName (real queue, literal old files)', () => {
+  const slug = 'summarizing-weekly-competitor-briefs';
+  const description = '整理每周竞品动态速报，固定按三步：挑出本周新上线动作、对比我方差异、给一线销售两句应对说辞';
+  const legacySkillMd = [
+    '---',
+    `name: ${slug}`,
+    `description: "${description}"`,
+    'depends: []',
+    `provides: [skill:${slug}]`,
+    'user-invocable: true',
+    'context: inline',
+    'metadata:',
+    '  source: llm-review',
+    '  distilled-at: "2026-12-01"',
+    '  session: "session-1"',
+    '---',
+    '',
+    `# ${slug}`,
+    '',
+    `> ${description}`,
+    '',
+    '[IF 用户要整理每周竞品动态速报]',
+    '',
+    '1. 挑出本周新上线动作',
+    '',
+  ].join('\n');
+
+  afterEach(async () => {
+    if (hostDraftsDir.dir) await fs.rm(hostDraftsDir.dir, { recursive: true, force: true });
+    hostDraftsDir.dir = '';
+  });
+
+  it('list hydration + expanded preview show the Chinese title and never the slug', async () => {
+    hostDraftsDir.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sdc-legacy-'));
+    const id = `${slug}-1717300000000`;
+    const draftDir = path.join(getSkillDraftsDir(), id);
+    await fs.mkdir(draftDir, { recursive: true });
+    await fs.writeFile(path.join(draftDir, 'draft.json'), JSON.stringify({
+      id, name: slug, description, patternKey: 'llm-review:legacy', toolSequence: [], occurrences: 0,
+      origin: 'llm-review', sessionId: 'session-1', createdAt: 1717300000000, status: 'pending',
+    }), 'utf-8');
+    await fs.writeFile(path.join(draftDir, 'SKILL.md'), legacySkillMd, 'utf-8');
+    invoke.mockImplementation((channel: string, draftId?: string) => (
+      channel === 'skill:draft:list' ? listSkillDrafts() : readSkillDraftBody(draftId!)
+    ));
+
+    renderDom(<SkillDraftNotifications />);
+    expect((await screen.findByTestId('skill-draft-title')).textContent).toBe('整理每周竞品动态速报');
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    expect(await screen.findByRole('heading', { name: '整理每周竞品动态速报' })).toBeTruthy();
+    const card = screen.getByTestId('skill-draft-card');
+    expect(screen.getByTestId('skill-draft-preview').textContent).toContain('挑出本周新上线动作');
+    expect(card.innerHTML).not.toContain(slug);
+    expect(card.textContent).not.toMatch(/\b[a-z]+(?:-[a-z0-9]+){2,}\b/);
+    expect(invoke.mock.calls).toEqual([['skill:draft:list'], ['skill:draft:read', id]]);
+  });
 });

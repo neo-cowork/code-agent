@@ -5,6 +5,12 @@ export const SESSION_TASK_USER_DENIED_MESSAGES = {
   en: 'You declined this step, so the task was stopped.',
 } as const;
 
+/** 后台任务自称做完，但没有一次实际操作成功：内容照给，先说清楚没有核实过。 */
+export const SESSION_TASK_UNVERIFIED_REPORT_LEAD = {
+  zh: '这个任务没有完成任何实际操作，下面是它自己写的内容，请核对：',
+  en: 'This task did not complete any action. The text below is its own account, so please check it:',
+} as const;
+
 export const SESSION_TASK_CANCELLED_CLOSING_MESSAGES = {
   zh: '这个后台任务已取消。',
   en: 'This background task was cancelled.',
@@ -41,4 +47,9 @@ export const SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON = {
     failed: 'This background task is not done: {reason}. Add what is missing and I can try again.',
     partial: 'This background task is only partly done: {reason}. Add what is missing and I can pick it up again.',
   },
+} as const;
+
+export const DECLINED_COMMAND_RECEIPT = {
+  zh: '你拒绝了这条命令。它未执行，也未创建文件。',
+  en: 'You declined this command. It did not run, so no file was created by this step.',
 } as const;
