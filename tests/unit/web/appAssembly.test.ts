@@ -135,6 +135,7 @@ const EXPECTED_ROUTES: Array<[string, string]> = [
   ['post', '/seed-computer'],
   // dev router: flat routes
   ['get', '/workspace/file'],
+  ['get', '/workspace/file/:displayName'],
   ['post', '/dev/exec-tool'],
   ['post', '/dev/smoke/office'],
   ['post', '/dev/background-task/complete'],

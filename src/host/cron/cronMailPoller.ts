@@ -16,6 +16,7 @@ import { mailEventKey } from './mailEventKey';
 import { createHash } from 'crypto';
 import { createLogger } from '../services/infra/logger';
 import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../shared/contract/cron';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { BoundedDedupeSet } from '../channels/inboundDedupe';
 import { getConnectorRegistry } from '../connectors/registry';
@@ -263,7 +264,7 @@ export class CronMailPoller {
   syncJob(jobId: string, definition?: CronJobDefinition): void {
     const digestState = this.digestStates.get(jobId);
     if (digestState) {
-      const digestSub = definition?.enabled ? digestSubscriptionOf(definition) : undefined;
+      const digestSub = definition && isCronJobRunnable(definition) ? digestSubscriptionOf(definition) : undefined;
       if (!digestSub || mailboxDigestBindingKey(digestSub) !== digestState.bindingKey) {
         this.digestStates.delete(jobId);
       }
@@ -272,7 +273,7 @@ export class CronMailPoller {
     if (!state) return;
     const schedule = definition && mailScheduleOf(definition);
     // 邮件转交专家关掉期间不留内存水位：再打开时从持久水位重来（打开那一刻收件箱里的邮件只播种）。
-    if (!schedule || (schedule.connector === 'mailbox' && !definition?.enabled)) {
+    if (!schedule || (schedule.connector === 'mailbox' && !isCronJobRunnable(definition))) {
       this.states.delete(jobId);
       return;
     }
@@ -311,7 +312,7 @@ export class CronMailPoller {
       for (const jobId of this.digestStates.keys()) this.syncJob(jobId, byId.get(jobId));
       const due = definitions.flatMap((definition) => {
         const schedule = mailScheduleOf(definition);
-        if (!definition.enabled || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
+        if (!isCronJobRunnable(definition) || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
         return [{ definition, state: this.stateFor(definition.id, mailSubscriptionId(definition.id, schedule)) }];
       });
       for (const { definition, state } of due) {
@@ -320,7 +321,7 @@ export class CronMailPoller {
         if (this.states.get(definition.id) === state) await this.pollJob(definition, state);
       }
       const dueDigests = definitions.flatMap((definition) => {
-        if (!definition.enabled) return [];
+        if (!isCronJobRunnable(definition)) return [];
         const subscription = digestSubscriptionOf(definition);
         if (!subscription) return [];
         const bindingKey = mailboxDigestBindingKey(subscription);

@@ -572,11 +572,10 @@ describe('Feishu thread-aware outbound routing', () => {
     expect(sdkMocks.create).not.toHaveBeenCalled();
   });
 
-  it('routes unauthorized group topic @-mention reply via im.message.reply instead of leaking to main chat', async () => {
+  async function receiveUnauthorizedTopic(platform: 'feishu' | 'lark', messageId = 'om_unauth_in_topic_1') {
     const manager = ChannelManager.getInstance();
-    const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const account = await manager.addAccount('Test feishu allowlist', 'feishu', {
-      type: 'feishu',
+    const account = await manager.addAccount('Test topic allowlist', platform, {
+      type: platform,
       appId: 'cli_test_feishu_unauth_topic',
       appSecret: 'test-secret-placeholder',
       useWebSocket: true,
@@ -599,7 +598,7 @@ describe('Feishu thread-aware outbound routing', () => {
           sender_type: 'user',
         },
         message: {
-          message_id: 'om_unauth_in_topic_1',
+          message_id: messageId,
           root_id: '',
           parent_id: '',
           thread_id: 'omt_unauth_topic_1',
@@ -618,6 +617,11 @@ describe('Feishu thread-aware outbound routing', () => {
         },
       },
     });
+  }
+
+  it('routes unauthorized group topic @-mention reply via im.message.reply instead of leaking to main chat', async () => {
+    const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await receiveUnauthorizedTopic('feishu');
 
     expect(sdkMocks.reply).toHaveBeenCalledTimes(1);
     expect(sdkMocks.reply).toHaveBeenCalledWith({
@@ -640,6 +644,39 @@ describe('Feishu thread-aware outbound routing', () => {
         (call[1] as { threadId?: string }).threadId === 'omt_unauth_topic_1',
     );
     expect(routeLog).toBeDefined();
+  });
+
+  describe.each(['feishu', 'lark'] as const)('%s unauthorized topic', (platform) => {
+    it.each(['platform error', 'exception', 'missing reply id'])(
+      'never creates a main-timeline hint on %s',
+      async (failure) => {
+        if (failure === 'exception') {
+          sdkMocks.reply.mockRejectedValueOnce(new Error('request failed'));
+        } else if (failure === 'platform error') {
+          sdkMocks.reply.mockResolvedValueOnce({ code: 230011, msg: 'parent message not found' });
+        } else {
+          sdkMocks.reply.mockResolvedValueOnce({ code: 0, data: {} });
+        }
+
+        await receiveUnauthorizedTopic(platform);
+
+        expect(sdkMocks.reply).toHaveBeenCalledTimes(1);
+        expect(sdkMocks.reply).toHaveBeenCalledWith({
+          path: { message_id: 'om_unauth_in_topic_1' },
+          data: {
+            msg_type: 'text',
+            content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
+          },
+        });
+        expect(sdkMocks.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('never creates a main-timeline hint without a reply target', async () => {
+      await receiveUnauthorizedTopic(platform, ' ');
+      expect(sdkMocks.reply).not.toHaveBeenCalled();
+      expect(sdkMocks.create).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps unauthorized main-timeline group @-mention reply on im.message.create without calling reply', async () => {

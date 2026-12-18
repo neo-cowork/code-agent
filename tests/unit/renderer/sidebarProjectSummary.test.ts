@@ -184,4 +184,82 @@ describe('buildSidebarProjectSummary', () => {
 
     expect(line).toBe('2 命中');
   });
+
+  it('formats English summary lines with proper 1 vs 2 plurals and keeps zh byte-identical', () => {
+    const baseSummary = {
+      displayName: 'Agent Neo',
+      sessionCount: 1,
+      unfinishedCount: 0,
+      needsInputCount: 0,
+      pendingApprovalCount: 0,
+      attentionCount: 0,
+      runningCount: 0,
+      reviewIssueCount: 0,
+      goalCount: 1,
+      activeGoalTitle: 'Ship i18n cleanup',
+      artifactCount: 1,
+      latestActivityAt: 90_000,
+    };
+
+    const singleEn = formatSidebarProjectSummaryLine({
+      summary: baseSummary,
+      isUncategorized: false,
+      isFiltered: false,
+      workspacePaths: ['/repo/project-a', '/repo/project-b'],
+      now: 390_000,
+      language: 'en',
+    });
+    expect(singleEn).toBe('repo/project-a +1 folder · Goal: Ship i18n cleanup · 1 goal · 1 artifact · 1 session · Last active 5m ago');
+    expect(singleEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const pluralEn = formatSidebarProjectSummaryLine({
+      summary: {
+        ...baseSummary,
+        sessionCount: 2,
+        goalCount: 2,
+        artifactCount: 3,
+      },
+      isUncategorized: false,
+      isFiltered: false,
+      workspacePaths: ['/repo/project-a', '/repo/project-b', '/repo/project-c'],
+      now: 390_000,
+      language: 'en',
+    });
+    expect(pluralEn).toBe('repo/project-a +2 folders · Goal: Ship i18n cleanup · 2 goals · 3 artifacts · 2 sessions · Last active 5m ago');
+    expect(pluralEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const filteredSingleEn = formatSidebarProjectSummaryLine({
+      summary: { ...baseSummary, goalCount: undefined, artifactCount: undefined, activeGoalTitle: undefined, latestActivityAt: 0 },
+      isUncategorized: true,
+      isFiltered: true,
+      workspacePaths: [],
+      language: 'en',
+    });
+    expect(filteredSingleEn).toBe('1 match');
+
+    const filteredPluralEn = formatSidebarProjectSummaryLine({
+      summary: { ...baseSummary, sessionCount: 2, goalCount: undefined, artifactCount: undefined, activeGoalTitle: undefined, latestActivityAt: 0 },
+      isUncategorized: true,
+      isFiltered: true,
+      workspacePaths: [],
+      language: 'en',
+    });
+    expect(filteredPluralEn).toBe('2 matches');
+
+    const zhLine = formatSidebarProjectSummaryLine({
+      summary: {
+        ...baseSummary,
+        sessionCount: 2,
+        goalCount: undefined,
+        artifactCount: undefined,
+        activeGoalTitle: undefined,
+      },
+      isUncategorized: true,
+      isFiltered: false,
+      workspacePaths: [],
+      now: 390_000,
+      language: 'zh',
+    });
+    expect(zhLine).toBe('2 会话 · 最近 5m');
+  });
 });

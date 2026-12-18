@@ -173,7 +173,7 @@ export class MCPClient extends EventEmitter {
   // 只回收显式 stateless 且能懒加载回来的 stdio。缺省视为有会话状态，远程/进程内/lazyLoad:false
   // 断连后也没有自动重连路径，回收即永久失联。回收后打回 'lazy'（不是 disconnect() 默认的 'disconnected'），
   // 与「还没首次连接」同一状态，才不会被 isMcpStatusUsableForScope 滤出 scope、断了重连路。
-  private isReapableServer(serverName: string): boolean { return isReapableStdioServer(this.serverConfigs.get(serverName)); } private markServerLazyAfterReap(serverName: string): void { const state = this.serverStates.get(serverName); const replaced = this.clients.has(serverName) || this.inProcessServers.has(serverName); if (state && !replaced) state.status = 'lazy'; this.idleReaper.markReaped(serverName); }
+  private isReapableServer(serverName: string): boolean { return isReapableStdioServer(this.serverConfigs.get(serverName)); } private markServerLazyAfterReap(serverName: string): void { const state = this.serverStates.get(serverName); const replaced = this.clients.has(serverName) || this.inProcessServers.has(serverName); if (state && !replaced) state.status = 'lazy'; }
 
   constructor(options: MCPClientOptions = {}) {
     super(); this.idleReaper = new McpIdleReaper({ clients: this.clients, connectingServers: this.connectingServers, disconnect: (serverName) => this.disconnect(serverName), isReapable: (serverName) => this.isReapableServer(serverName), markLazyAfterReap: (serverName) => this.markServerLazyAfterReap(serverName), now: options.now }, options.idleReaping);
@@ -391,7 +391,7 @@ export class MCPClient extends EventEmitter {
   async connect(
     config: MCPServerConfig,
     abortSignal?: AbortSignal,
-    options?: { interactiveOAuth?: boolean; enableSignal?: AbortSignal },
+    options?: { interactiveOAuth?: boolean; enableSignal?: AbortSignal; prepared?: (client: Client) => void },
   ): Promise<void> {
     const pendingTeardown = this.teardownGate.inflight(config.name);
     if (pendingTeardown) { await pendingTeardown; return this.connect(config, abortSignal, options); }
@@ -509,6 +509,7 @@ export class MCPClient extends EventEmitter {
 
       interactiveOAuthAllowed = false;
       this.clients.set(config.name, connected.client);
+      options?.prepared?.(connected.client);
       this.transports.set(config.name, connected.transport);
       this.bumpServerConnectionGeneration(config.name, true);
       this.idleReaper.touchServer(config.name);
@@ -538,7 +539,7 @@ export class MCPClient extends EventEmitter {
       }
 
       if (state) {
-        if (abortSignal?.aborted || isAbortError(error)) {
+        if (options?.prepared || abortSignal?.aborted || isAbortError(error)) {
           state.status = isStdioConfig(config) && config.lazyLoad !== false
             ? 'lazy'
             : 'disconnected';
@@ -691,15 +692,25 @@ export class MCPClient extends EventEmitter {
    * 还要复用，因此 signal 绝不传进 connect() 去掐连接本身。
    */
   async ensureConnected(serverName: string, signal?: AbortSignal): Promise<boolean> {
+    return this.ensureSharedConnection(serverName, signal);
+  }
+
+  prepareCuaDriver(owner: string, signal: AbortSignal) {
+    const config = this.serverConfigs.get(CUA_DRIVER_SERVER_NAME);
+    if (!config?.enabled || config.scope !== 'builtin' || !isStdioConfig(config) || config.lazyLoad === false) return;
+    const release = this.idleReaper.holdPreparation(config.name, owner);
+    return { release, connected: this.ensureSharedConnection(config.name, signal, config) };
+  }
+
+  private async ensureSharedConnection(serverName: string, signal?: AbortSignal, prepare?: MCPServerConfig): Promise<boolean> {
     const pendingTeardown = this.teardownGate.inflight(serverName);
-    if (pendingTeardown) { await pendingTeardown; return this.ensureConnected(serverName, signal); }
+    if (pendingTeardown) { await pendingTeardown; return this.ensureSharedConnection(serverName, signal, prepare); }
+    if (serverName === CUA_DRIVER_SERVER_NAME && !prepare && !signal?.aborted) this.idleReaper.claimConnection(serverName);
     if (this.clients.has(serverName) || this.inProcessServers.has(serverName)) {
       return true;
     }
 
-    if (signal?.aborted) {
-      return false;
-    }
+    if (signal?.aborted) return false;
 
     const config = this.serverConfigs.get(serverName);
     if (!config) {
@@ -712,6 +723,7 @@ export class MCPClient extends EventEmitter {
       return false;
     }
 
+    if (prepare && config !== prepare) return false;
     // 检查是否正在连接中（防止并发连接）
     const existingPromise = this.connectingServers.get(serverName);
     if (existingPromise) {
@@ -723,11 +735,9 @@ export class MCPClient extends EventEmitter {
     if (state?.status === 'lazy' || state?.status === 'disconnected' || state?.status === 'error') {
       logger.info(`Lazy-loading MCP server: ${serverName}`);
 
-      const connectPromise = this.connect(config).then(() => {
+      const prepared = prepare ? this.idleReaper.startPreparation(serverName) : undefined;
+      const connectPromise = this.connect(config, undefined, { prepared }).finally(() => {
         this.connectingServers.delete(serverName);
-      }).catch((error) => {
-        this.connectingServers.delete(serverName);
-        throw error;
       });
 
       this.connectingServers.set(serverName, connectPromise);
