@@ -1,3 +1,4 @@
+import { dropQueuedApproval } from './voiceNarrationQueue';
 import { createLogger } from '../infra/logger';
 import { dispatchVoiceIntent, hasLiveNonEarlyVoiceWork } from './voiceAgentCoordinator';
 import type {
@@ -178,6 +179,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       utteranceId: candidateId,
       ...(candidate.itemId ? { turnId: candidate.itemId } : {}),
       mode: retraction,
+      dropQueuedAppApproval: workItemId => dropQueuedApproval(session, workItemId),
       ...(isFollowUpStop ? { fallbackToRecent: true } : {}),
     });
     if (retraction === 'stop' && !hasLiveNonEarlyVoiceWork()) {

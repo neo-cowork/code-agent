@@ -75,6 +75,8 @@ const VAGUE_CANDIDATE_TOKENS = new Set([
 ]);
 
 const RETRACTION_STOP_PATTERNS: readonly RegExp[] = [
+  /(?:^|[，,。…\s])等等[，,\s]*(?:先别打开了|先不用算了[，,\s]*别的也别做了)[。.!！]?$/,
+  /\bwait[\s,]+hold off on opening it[.!]?$/i,
   /(?:还是)?别开(?:这个|那个)?网页了[。！!]?$/,
   /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|hold\s+on[\s,]+stop)\b/i,
   /\b(?:don['’]?t|do\s+not)\s+open\b(?!\s*(?:anything\s+else|something\s+else|others?|the\s+others?))/i,
