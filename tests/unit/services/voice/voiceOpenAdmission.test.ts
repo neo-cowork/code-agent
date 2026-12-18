@@ -365,3 +365,22 @@ it.each(['match', 'other URL', 'other utterance'])('checks admission arriving du
   await audit;
   expect(admissions()).toHaveLength(mode === 'match' ? 0 : 1);
 });
+
+it('does not compensate the unbound follow-up to a late function call', async () => {
+  const { turn, send, finish } = await call(false);
+  await turn('first', '请帮我整理会议记录。');
+  await turn('more', '把日期也列出来。');
+  await harness.lastOnToolCall!({
+    name: 'delegate_task', callId: 'notes', responseId: 'resp-first', origin: 'function_call',
+    arguments: JSON.stringify({
+      title: '整理会议记录', short_name: '整理记录', prompt: '整理会议记录并列出日期。',
+      lane_key: 'notes', submission_key: 'notes-first',
+    }),
+  });
+  // Tool output creates a response without a new user response request.
+  send({ type: 'response.created', responseId: 'follow-up' });
+  finish('follow-up', '我已经开始整理会议记录了。');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(admissions().map(row => row.data?.laneKey)).toEqual(['notes']);
+  expect(harness.classify).not.toHaveBeenCalled();
+});

@@ -37,7 +37,7 @@ const logger = createLogger('VoiceSayDoGuard');
 export interface VoiceSayDoGuard {
   rememberUserTurn(text: string, utteranceId?: string): void;
   rememberOpen(open: VoiceOpenAdmission): void;
-  rememberToolCall(utteranceId?: string): void;
+  rememberToolCall(): void;
   audit(assistantText: string, responseId?: string, assistantItemId?: string, utteranceId?: string): Promise<void>;
 }
 
@@ -64,9 +64,9 @@ export function createVoiceSayDoGuard(
         if (oldest !== undefined) opens.delete(oldest);
       }
     },
-    rememberToolCall(utteranceId) {
-      if (!utteranceId || utteranceId === currentUtterance) rememberVoiceSayDoToolCall(state);
-    },
+    // A tool result can trigger an unbound follow-up after another transcript.
+    // Preserve the relay's observation even when the call belongs to an older response.
+    rememberToolCall: () => rememberVoiceSayDoToolCall(state),
     async audit(assistantText, responseId, assistantItemId, utteranceId = currentUtterance) {
       if (utteranceId !== currentUtterance) return;
       const result = await auditVoiceSayDoTurn(state, assistantText);

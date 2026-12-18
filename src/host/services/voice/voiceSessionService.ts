@@ -772,8 +772,8 @@ async function connectAndBind(
       },
       onToolCallMeta: ({ callId, responseId }) => responseOrigins.toolMeta(callId, responseId),
       onToolCall: (call) => {
+        if (active?.id === id) active.sayDoGuard.rememberToolCall();
         const origin = responseOrigins.forCall(call.callId, call.responseId);
-        if (active?.id === id) active.sayDoGuard.rememberToolCall(origin.utteranceId);
         const ambiguity = detectVoiceReceptionAmbiguity(origin.text);
         if (ambiguity && (call.name === 'delegate_task' || call.name === 'steer_task')) {
           logger.info('voice reception held ambiguous task tool call', {
