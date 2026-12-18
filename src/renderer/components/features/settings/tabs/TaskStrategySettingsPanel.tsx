@@ -158,8 +158,12 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
     const profiles = { ...strategy.profiles };
     for (const profile of SELF_HEAL_PROFILES) {
       const slot = strategy.profiles[profile];
+      if (profile === 'vision' && slot.selectionSource === 'user') continue;
       if (!available.has(optionValue(slot.provider, slot.model))) {
-        profiles[profile] = { ...slot, provider: config.provider, model: config.model };
+        profiles[profile] = {
+          ...slot, provider: config.provider, model: config.model,
+          ...(profile === 'vision' ? { selectionSource: 'automatic' as const } : {}),
+        };
         changed = true;
       }
     }
@@ -182,6 +186,7 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
         [profile]: {
           ...strategy.profiles[profile],
           ...patch,
+          ...(profile === 'vision' ? { selectionSource: 'user' as const } : {}),
         },
       },
     });

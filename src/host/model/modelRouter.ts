@@ -352,9 +352,11 @@ export class ModelRouter {
       const models = getConfigService().getSettings().models;
       const profile = models?.taskStrategy?.profiles?.vision;
       const routing = models?.routing?.vision;
-      return [profile, routing && `${routing.provider}/${routing.model}` !== LEGACY_ROUTING_VISION_DEFAULT ? routing : undefined]
+      const selected = profile?.selectionSource === 'automatic' ? undefined : profile;
+      return [selected, routing && `${routing.provider}/${routing.model}` !== LEGACY_ROUTING_VISION_DEFAULT ? routing : undefined]
         .filter((slot): slot is NonNullable<typeof slot> & { model: string } => Boolean(slot?.provider && slot.model))
-        .filter((slot) => `${slot.provider}/${slot.model}` !== SHIPPED_VISION_DEFAULT);
+        .filter((slot) => (slot === profile && profile.selectionSource === 'user')
+          || `${slot.provider}/${slot.model}` !== SHIPPED_VISION_DEFAULT);
     } catch {
       return [];
     }

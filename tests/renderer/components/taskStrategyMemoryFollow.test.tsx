@@ -298,3 +298,33 @@ describe('TaskStrategySettingsPanel display exemptions do not authorize self-hea
     } });
   });
 });
+
+it('marks switching back to the factory vision model as an explicit selection', () => {
+  const settings = buildSettings(null);
+  settings.models.providers.gemini = { enabled: true, apiKeyConfigured: true };
+  const current = { provider: 'xiaomi' as const, model: DEFAULT_MODELS.vision };
+  const onChange = vi.fn<(next: TaskModelStrategySettings) => void>();
+  const props = { settings, providerConfigs: settings.models.providers, defaultModel: current,
+    config: current, onChange, onMemoryRouteChange: vi.fn() };
+  const { rerender } = render(<TaskStrategySettingsPanel {...props} strategy={strategy} />);
+  const select = screen.getAllByRole('combobox')[3];
+  fireEvent.change(select, { target: { value: 'gemini:::gemini-helium' } });
+  const changed = onChange.mock.calls.at(-1)![0];
+  expect(changed.profiles.vision).toMatchObject({ provider: 'gemini', model: 'gemini-helium', selectionSource: 'user' });
+  rerender(<TaskStrategySettingsPanel {...props} strategy={changed} />);
+  fireEvent.change(select, { target: { value: `xiaomi:::${DEFAULT_MODELS.vision}` } });
+  const saved = onChange.mock.calls.at(-1)![0];
+  expect(saved.profiles.vision).toEqual({ ...strategy.profiles.vision, selectionSource: 'user' });
+  onChange.mockClear();
+  const gemini = { provider: 'gemini' as const, model: 'gemini-helium' };
+  const unavailable = {
+    ...props, config: gemini, defaultModel: gemini,
+    providerConfigs: { ...settings.models.providers, xiaomi: {
+      enabled: true, apiKeyConfigured: true, models: { [DEFAULT_MODELS.vision]: { enabled: false } },
+    } },
+  };
+  rerender(<TaskStrategySettingsPanel {...unavailable} strategy={saved} />);
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(<TaskStrategySettingsPanel {...unavailable} strategy={strategy} />);
+  expect(onChange.mock.calls.at(-1)?.[0].profiles.vision).toMatchObject({ selectionSource: 'automatic' });
+});

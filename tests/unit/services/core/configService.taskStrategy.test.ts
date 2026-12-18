@@ -61,6 +61,42 @@ describe('ConfigService task strategy migration', () => {
     vi.resetModules();
   });
 
+  it('reloads an explicit Flash selection ahead of Helium while untouched defaults use Helium', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'vision-choice-'));
+    const { ConfigService, getConfigService } = await loadConfigServiceForDataDir(dataDir);
+    const service = new ConfigService();
+    await service.initialize();
+    const models = service.getSettings().models;
+    const strategy = models.taskStrategy!;
+    const flash = strategy.profiles.vision;
+    expect(flash).toMatchObject({ provider: 'xiaomi', model: 'mimo-v2.6-flash' });
+    const helium = { provider: 'gemini' as const, model: 'gemini-helium' };
+    await service.updateSettings({ models: { ...models, providers: {
+      xiaomi: { enabled: true }, gemini: { enabled: true },
+    } } });
+    vi.doUnmock('../../../../src/host/model/providers/shared');
+    vi.doUnmock('../../../../src/host/model/concurrencyLimiter');
+    const reload = async () => {
+      const reloaded = getConfigService();
+      await reloaded.initialize();
+      vi.spyOn(reloaded, 'getApiKey').mockImplementation((id) =>
+        ['gemini', 'xiaomi'].includes(id) ? 'test-key' : undefined);
+      const { ModelRouter } = await import('../../../../src/host/model/modelRouter');
+      return new ModelRouter().getVisionPreflightCandidates({ provider: 'xiaomi', model: 'text' } as ModelConfig)[0];
+    };
+    expect(await reload()).toMatchObject(helium);
+    const automatic = { ...strategy, profiles: { ...strategy.profiles, vision: {
+      ...flash, model: 'mimo-v2.6-pro', selectionSource: 'automatic' as const,
+    } } };
+    await service.updateSettings({ models: { ...service.getSettings().models, taskStrategy: automatic } });
+    expect(await reload()).toMatchObject(helium);
+    for (const choice of [helium, flash]) {
+      const next = { ...strategy, profiles: { ...strategy.profiles, vision: { ...choice, selectionSource: 'user' as const } } };
+      await service.updateSettings({ models: { ...service.getSettings().models, taskStrategy: next } });
+      expect(await reload()).toMatchObject({ provider: choice.provider, model: choice.model });
+    }
+  }, 30_000);
+
   it('adds a missing built-in artifact rule and resolves a legacy artifact turn above fast', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'code-agent-task-strategy-'));
     await writeFile(join(dataDir, 'config.json'), JSON.stringify({
