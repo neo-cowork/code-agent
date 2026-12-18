@@ -196,7 +196,13 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     + 'Enter alex.chen@example.test into Email address and click Next. '
     + 'Choose/type "Design Systems" for the "Workshop preference" field, then click Complete registration.';
   describe.each([
-    { label: 'Fill with', task: TASK, checks: PAGE_CHECKS },
+    { label: 'Fill', task: TASK, checks: PAGE_CHECKS },
+    {
+      label: 'quoted field with alternative label',
+      task: FIELDS.map(([name, value]) =>
+        `Fill the "${name}" field (may be labelled "Other") with exactly: ${value} — then click Next.`).join(' '),
+      checks: c3,
+    },
     { label: 'C3 type/enter into', task: into, checks: c3 },
   ])('$label with page assertions alone', ({ task, checks }) => {
     it('rejects an incorrect generated email accepted and echoed unchanged', async () => {

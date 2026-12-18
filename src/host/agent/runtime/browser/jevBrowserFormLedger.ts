@@ -112,15 +112,16 @@ function requestedBy(assertions: readonly JevPageAssertion[], field: JevFieldVal
 
 type RequestedField = Pick<JevFieldValue, 'name' | 'value'>;
 
-function unquote(text: string): string {
-  return text.trim().replace(/^["'“‘`]|["'”’`]$/g, '');
+function leadingLiteral(text: string): string {
+  const quoted = /^(?:"([^"]*)"|“([^”]*)”|'([^']*)'|‘([^’]*)’|`([^`]*)`)/.exec(text);
+  return quoted ? quoted.slice(1).find(value => value !== undefined) ?? '' : text.trim();
 }
 
 // Task literals constrain the verdict, never supply evidence. Split at instruction
 // boundaries outside quoted spans, preserving punctuation inside names and values.
 function requestedFields(task: string): RequestedField[] {
   const fields: RequestedField[] = [];
-  const boundary = /"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’|`[^`\n]*`|[,;\n]|\.(?=\s|$)|\s+(?:and|then)\s+|$/gi;
+  const boundary = /"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’|`[^`\n]*`|[,;\n—]|\.(?=\s|$)|\s+(?:and|then)\s+|$/gi;
   let start = 0;
   for (const match of task.matchAll(boundary)) {
     if (/^["'“‘`]/.test(match[0])) continue;
@@ -132,8 +133,8 @@ function requestedFields(task: string): RequestedField[] {
     const parts = action[2].split(fill ? /\s+with\s+/i : /\s+(?:into|in|for)\s+/i);
     if (parts.length !== 2) continue;
     const [label, literal] = fill ? parts : parts.reverse();
-    const name = unquote(label.replace(/^the\s+/i, '').replace(/\s+(?:(?:text|input)\s+)?field$/i, ''));
-    const value = unquote(literal.replace(/^exactly:?\s+/i, ''));
+    const name = leadingLiteral(label.replace(/^the\s+/i, '').replace(/\s+(?:(?:text|input)\s+)?field$/i, ''));
+    const value = leadingLiteral(literal.replace(/^exactly:?\s+/i, ''));
     if (name && value) fields.push({ name, value });
   }
   return fields;
