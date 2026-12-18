@@ -288,17 +288,20 @@ describe('managed screenshot delivery through delegate_task', () => {
     expect(result.ok).toBe(true);
   }
 
-  it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted', 'independent'])('full chain %s', async (scenario) => {
+  it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'redaction', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted', 'independent'])('full chain %s', async (scenario) => {
     const unavailableFile = ['missing', 'replaced'].includes(scenario);
-    const requestedAnalysis = ['analysis', 'unavailable', 'omitted'].includes(scenario);
-    const analysis = ['analysis', 'unavailable', 'denied-extra-analysis'].includes(scenario);
+    const inspectApps = scenario === 'analysis' || scenario === 'redaction';
+    const requestedAnalysis = inspectApps || ['unavailable', 'omitted'].includes(scenario);
+    const analysis = inspectApps || ['unavailable', 'denied-extra-analysis'].includes(scenario);
     const prompt = variants[scenario] ?? (zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : requestedAnalysis ? inspect
       : scenario === 'independent' ? '帮我截一张屏幕截图，不用另存到工作目录了，再写一份报告。'
       : scenario === 'explicit' ? show + ' Save a copy as screenshot-copy.png.' : show);
     const plan = (requestedAnalysis ? 'Capture the screen and list open apps' : 'Capture the screen')
       + ', then save a workspace copy as screenshot-copy.png.';
+    const marker = 'ghp_' + 'x'.repeat(36);
+    const description = scenario === 'redaction' ? observation + ' ' + marker : observation;
     vision.mockReset().mockResolvedValue(scenario === 'unavailable' || scenario === 'denied-extra-analysis'
-      ? { ok: false, error: 'Analysis unavailable' } : { ok: true, analysis: observation });
+      ? { ok: false, error: 'Analysis unavailable' } : { ok: true, analysis: description });
     addUserMessage('request', prompt);
     getTaskManager().on('task_error', event => errors.push(event));
     const target = path.join(workspace, 'screenshot-copy.png');
@@ -383,7 +386,7 @@ describe('managed screenshot delivery through delegate_task', () => {
       expect(png).toEqual(osCapture.png);
       expect.soft(receipts[0]).toContain('sidebar preview');
     }
-    if (variants[scenario] || ['denied', 'ordinary', 'analysis'].includes(scenario)) {
+    if (variants[scenario] || inspectApps || ['denied', 'ordinary'].includes(scenario)) {
       expect(task.status).toBe('completed');
       expect(errors).toEqual([]);
       expect(result?.content).toMatch(/sidebar|侧栏/);
@@ -399,9 +402,15 @@ describe('managed screenshot delivery through delegate_task', () => {
         expect(receipts[0]).toContain('Analysis unavailable');
         expect(result?.content).not.toContain(observation);
       }
-      if (scenario === 'analysis') {
+      if (inspectApps) {
         expect(receipts[0]).toContain(observation);
         expect(result?.content).toContain(observation);
+        if (scenario === 'redaction') {
+          for (const text of [receipts[0], result?.content]) {
+            expect(text?.includes(marker)).toBe(false);
+            expect(text).toContain('REDACTED');
+          }
+        }
       }
     } else {
       expect(task.status).not.toBe('completed');

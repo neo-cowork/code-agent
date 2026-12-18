@@ -6,6 +6,7 @@ import { parse } from 'shell-quote';
 import { HostReasonCode, type Message, type ToolCall, type ToolResult } from '../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
+import { redactSecrets } from '../security/secretRedaction';
 import { isBashToolName } from './toolNames';
 import { getToolScreenshotDir } from './utils/toolScreenshotDir';
 
@@ -16,8 +17,9 @@ export function managedCapture(result: ToolResult, sessionId?: string) {
   const artifact = collectToolArtifactsFromMetadata(meta).find(item => item.path === meta.path
     && item.kind === 'image' && item.sourceTool === 'screenshot' && isDeliverableArtifact(item));
   if (!artifact?.artifactId || (!result.success && meta.analysisRequested !== true)) return;
+  // Tool result redaction covers output and error, but leaves metadata untouched.
   const observation = result.success && meta.analyzed === true && typeof meta.analysis === 'string'
-    ? meta.analysis.trim() : '';
+    ? redactSecrets(meta.analysis.trim()) : '';
   return { file: meta.path, artifact, observation, analysisRequested: meta.analysisRequested === true };
 }
 
