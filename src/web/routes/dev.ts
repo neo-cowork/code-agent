@@ -465,7 +465,8 @@ export function createDevRouter(deps: DevRouterDeps): Router {
   }));
 
   // ── GET /api/workspace/file ─────────────────────────────────────────
-  router.get('/workspace/file', async (req: Request, res: Response) => {
+  // 末尾文件名段只给浏览器看（Chrome 的 PDF 查看器标题栏显示地址最后一段），读哪个文件只认 ?path=。
+  router.get(['/workspace/file', '/workspace/file/:displayName'], async (req: Request, res: Response) => {
     const requestedPath = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
 
     if (typeof requestedPath !== 'string' || requestedPath.trim().length === 0) {
