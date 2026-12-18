@@ -100,7 +100,7 @@ export class VoiceFirstStepClock {
   private firstCuaAt?: number;
   private readonly observations = new Map<string, number>();
   private observeMs = 0;
-  private action?: { id: string; name: string; start: number };
+  private action?: { id: string; name: string; start: number; previousFirstCuaAt?: number };
   private completed?: CompletedActionSnapshot;
   private emitted = false;
 
@@ -146,9 +146,10 @@ export class VoiceFirstStepClock {
       const bare = resolveTimedBareToolName(name, event.data.arguments);
       if (!bare) return false;
       const now = Date.now();
+      const previousFirstCuaAt = this.firstCuaAt;
       this.firstCuaAt ??= now;
       if (observes(bare)) this.observations.set(id, now);
-      else this.action = { id, name: bare, start: now };
+      else this.action = { id, name: bare, start: now, previousFirstCuaAt };
       return false;
     }
     if (event.type !== 'tool_call_end' || this.firstCuaAt === undefined) return false;
@@ -162,6 +163,15 @@ export class VoiceFirstStepClock {
       return false;
     }
     if (this.action.id !== id) return false;
+    // 显式 run_in_background、尾 `&` 改写、以及前台超时收养，tool_call_end 的 success 都只是
+    // 「后台任务已经受理」，不是这条 shell 命令已经完成；命令随后失败时这里仍会是 success。
+    // 这种候选没有可比的起止边界，撤销占位并交还给后续真正的首个动作——宁可漏计，也不许
+    // 把受理成功写成启动成功、用提前结束的耗时释放时钟（PR #5018 I1）。
+    if (this.action.name === SHELL_OPEN_APP_ACTION && event.data.metadata?.background === true) {
+      this.firstCuaAt = this.action.previousFirstCuaAt;
+      this.action = undefined;
+      return false;
+    }
     const snapshot: CompletedActionSnapshot = {
       workItemId,
       dispatchedAt,

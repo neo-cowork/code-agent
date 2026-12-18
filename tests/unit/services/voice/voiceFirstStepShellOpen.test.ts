@@ -90,14 +90,20 @@ const dispatch = () => dispatchVoiceIntent({ kind: 'delegate_task', title, promp
 function emit(taskId: string | undefined, event: AgentEvent) {
   for (const observer of runtime.observers) observer('session-1', event, taskId);
 }
-function startBash(taskId: string | undefined, id: string, command: string) {
-  emit(taskId, { type: 'tool_call_start', data: { id, name: 'Bash', arguments: { command } } });
+function startBash(taskId: string | undefined, id: string, command: string, extraArguments: Record<string, unknown> = {}) {
+  emit(taskId, { type: 'tool_call_start', data: { id, name: 'Bash', arguments: { command, ...extraArguments } } });
 }
 function startTool(taskId: string | undefined, id: string, name: string) {
   emit(taskId, { type: 'tool_call_start', data: { id, name, arguments: { text: prompt } } });
 }
 function end(taskId: string | undefined, toolCallId: string, success = true) {
   emit(taskId, { type: 'tool_call_end', data: { toolCallId, success, output: title } });
+}
+function endBackgroundAcceptance(taskId: string | undefined, toolCallId: string) {
+  emit(taskId, {
+    type: 'tool_call_end',
+    data: { toolCallId, success: true, output: title, metadata: { background: true, taskId: 'shell-task-1' } },
+  });
 }
 function settle(taskId: string) {
   for (const listener of runtime.listeners) {
@@ -186,6 +192,41 @@ it('marks a failed launch chain unambiguously as failure', async () => {
   settle(id);
   expect(actions()).toHaveLength(1);
   expect(actions()[0].attributes['voice_work.first_action_outcome']).toBe('failure');
+});
+
+it('does not mistake explicit or timeout-background acceptance for launch completion; a later CUA action is still timed', async () => {
+  noteVoiceSpeechStopped();
+  vi.advanceTimersByTime(25);
+  await dispatch();
+  const [[id]] = runtime.startBackgroundTask.mock.calls;
+  // 显式后台：tool_call_end 的 success 只是「后台任务已受理」，不是 open 命令已完成。
+  vi.advanceTimersByTime(10);
+  startBash(id, 'bash-explicit-background', 'open -a MissingApp', { run_in_background: true });
+  vi.advanceTimersByTime(3);
+  endBackgroundAcceptance(id, 'bash-explicit-background');
+  // 超时转后台：同一类受理回执，同样不许抢占首步计时位。
+  vi.advanceTimersByTime(7);
+  startBash(id, 'bash-timeout-handover', 'open -a MissingApp && sleep 2 && pgrep -x MissingApp');
+  vi.advanceTimersByTime(1000);
+  endBackgroundAcceptance(id, 'bash-timeout-handover');
+  vi.advanceTimersByTime(40);
+  startTool(id, 'real-first', prefix + 'click');
+  vi.advanceTimersByTime(12);
+  end(id, 'real-first');
+  settle(id);
+  expect(actions()).toEqual([{ name: 'voice_work', attributes: {
+    'voice_work.phase': 'first_cua_action',
+    'voice_work.work_item_id': id,
+    'voice_work.speech_stopped_at': epoch,
+    'voice_work.first_cua_at': epoch + 1085,
+    'voice_work.speech_to_dispatch_ms': 25,
+    'voice_work.speech_to_first_cua_ms': 1085,
+    'voice_work.speech_to_first_action_ms': 1085,
+    'voice_work.observe_ms': 0,
+    'voice_work.think_ms': 1085,
+    'voice_work.act_ms': 12,
+    'voice_work.first_action': 'click',
+  } }]);
 });
 
 it('ignores other Bash, non-app opens, and quoted text with no execution; first CUA action stays unchanged', async () => {
