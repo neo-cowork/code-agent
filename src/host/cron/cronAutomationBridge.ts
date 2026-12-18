@@ -32,6 +32,7 @@ import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
 import { formatCronExpressionLabel, humanizeEverySchedule } from '../../shared/cronHumanize';
 import { formatCronTimeZoneSuffix } from '../../shared/cronTimeZone';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
+import { isCronJobLoginWallPaused, isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
@@ -207,7 +208,7 @@ export async function recordCronAutomationCreated(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       nextRunAt: withRuntimeState.nextRunAt,
@@ -230,7 +231,7 @@ export function syncCronAutomationFromJob(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       nextRunAt: withRuntimeState.nextRunAt,
@@ -316,7 +317,7 @@ export async function recordCronAutomationExecution(
         id: `${getCronAutomationType(definition)}:${definition.id}`,
         sourceSessionId,
         type: getCronAutomationType(definition),
-        status: withRuntimeState.enabled ? 'active' : 'paused',
+        status: isCronJobRunnable(withRuntimeState) ? 'active' : 'paused',
         title: definition.name,
         cadenceLabel: formatCronScheduleLabel(definition.schedule),
         nextRunAt,
@@ -336,7 +337,7 @@ export async function recordCronAutomationExecution(
         : execution.status === 'failed'
           ? 'failed'
           : 'completed';
-    const keepActive = withRuntimeState.enabled && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
+    const keepActive = isCronJobRunnable(withRuntimeState) && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && execution.status === 'completed'
@@ -368,7 +369,7 @@ export async function recordCronAutomationExecution(
       .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
-      : cancelled
+      : cancelled || isCronJobLoginWallPaused(withRuntimeState)
         ? 'paused'
         : reviewable
           ? 'pending_review'
@@ -441,7 +442,7 @@ export async function recordCronAutomationActionModeChanged(
       id: `${getCronAutomationType(definition)}:${definition.id}`,
       sourceSessionId,
       type: getCronAutomationType(definition),
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       sourceRefId: definition.id,

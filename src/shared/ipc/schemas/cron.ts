@@ -33,6 +33,7 @@ const CronDomainRequestSchema = z.object({
     'listMailSources',
     'listJobs',
     'replayDeniedApproval',
+    'resumeJob',
     'revokeWriteScope',
     'registerWebhookHook',
     'rotateWebhookHook',

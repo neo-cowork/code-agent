@@ -1,8 +1,10 @@
+import { BACKGROUND_TASK_PREANNOUNCE } from '@shared/constants/backgroundTaskPreannounce';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import type { Task } from '@shared/contract/backgroundTask';
 import type { MessageMetadata } from '@shared/contract/message';
 import type { TraceNode, TraceProjection } from '@shared/contract/trace';
 import {
+  declinedTaskName,
   delegatedBackgroundTaskId,
   deriveDelegationPresentation,
 } from '../components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
@@ -20,7 +22,8 @@ export function projectBackgroundReceipts(
 ): TraceProjection {
   const nodes = projection.turns.flatMap((turn) => turn.nodes);
   if (!tasks.some(({ status }) => isTaskTerminalStatus(status) && status !== 'completed' && status !== 'cancelled')
-    && !nodes.some(({ metadata }) => metadata?.backgroundTaskStopped || metadata?.backgroundTaskInterrupted || metadata?.backgroundTaskPreannounce)) {
+    && !nodes.some(({ metadata, toolCall }) => metadata?.backgroundTaskStopped || metadata?.backgroundTaskInterrupted
+      || metadata?.backgroundTaskPreannounce || (toolCall?.success && declinedTaskName(toolCall.name, toolCall.metadata)))) {
     return projection;
   }
 
@@ -28,6 +31,7 @@ export function projectBackgroundReceipts(
   const stoppedTaskIds = new Set<string>();
   const interruptionReceiptIds = new Set<string>();
   const interruptedTaskIds = new Set<string>();
+  const declinedCallIds = new Set<string>();
   const failedCallIds = new Set<string>();
   const delegateCallsByMessage = new Map<string, string[]>();
   const handoffEndedByMessage = new Map<string, HandoffEnd>();
@@ -62,6 +66,7 @@ export function projectBackgroundReceipts(
       delegateCallsByMessage.set(node.messageId, calls);
     }
     const taskId = receipt?.memberId ?? delegatedBackgroundTaskId(call);
+    if (receipt?.state === 'declined') declinedCallIds.add(call.id);
     if (stopped || (taskId && stoppedTaskIds.has(taskId))) failedCallIds.add(call.id);
     if (!node.messageId) continue;
     // Only a restart interruption means nothing more will arrive; an ordinary failure
@@ -82,11 +87,20 @@ export function projectBackgroundReceipts(
     const interrupted = node.metadata?.backgroundTaskInterrupted;
     if ((stopNote && !stopNote.keepInTranscript && stopNote.kind !== 'cancelled' && terminalReceiptIds.has(stopNote.taskId))
       || (interrupted && interruptionReceiptIds.has(interrupted.taskId))) return [];
-    const preannounce = node.type === 'assistant_text' ? node.metadata?.backgroundTaskPreannounce : undefined;
-    if (!preannounce?.text || !node.content.startsWith(preannounce.text)) return [node];
+    if (node.type !== 'assistant_text') return [node];
+    const preannounce = node.metadata?.backgroundTaskPreannounce;
     const calls = node.messageId ? delegateCallsByMessage.get(node.messageId) : undefined;
-    const callId = preannounce.toolCallId ?? (calls?.length === 1 ? calls[0] : undefined);
-    if (!callId || !failedCallIds.has(callId)) return [node];
+    const callId = preannounce?.toolCallId ?? (calls?.length === 1 ? calls[0] : undefined);
+    if (!callId) return [node];
+    const declined = declinedCallIds.has(callId);
+    if (!declined && !failedCallIds.has(callId)) return [node];
+    // A model may repeat the generic preview without the host marker. Only
+    // retract that exact sentence on the same unambiguous declined dispatch.
+    if (!preannounce?.text) {
+      return declined && Object.values(BACKGROUND_TASK_PREANNOUNCE).some(copy => copy.generic === node.content.trim())
+        ? [{ ...node, content: '' }] : [node];
+    }
+    if (!node.content.startsWith(preannounce.text)) return [node];
     return [{
       ...node,
       content: node.content.slice(preannounce.text.length).trimStart(),

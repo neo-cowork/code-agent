@@ -16,7 +16,7 @@
 // JSON 由单次运行直写 docs/research/assets/2026-09-30-jev-eval/intent-route.json
 // （gitHead、JEV_MODEL、逐条标签与档位，不含任何 key）。
 //
-// fail-loud：JEV_MODEL 不是 jev-1.13.0、DeepSeek 刊例价缺失、判官报错回落 >10%、
+// fail-loud：JEV_MODEL 不是 jev-1.16.0、DeepSeek 刊例价缺失、判官报错回落 >10%、
 // 累计花费 > $1 —— 任一命中非零退出且不写 JSON。--self-check 离线断言四格/成本/
 // 标签合并/回落分类/仲裁 JSON 解析，不联网、不需要 key。
 //
@@ -97,7 +97,7 @@ const MAX_JUDGE_ERROR_FALLBACK_RATE = 0.1;
 /** 与 skill neo-gates 一致：只认 vitest/门汇总段，这里是自己脚本的汇总。 */
 const DEFAULT_OUT_JSON = 'docs/research/assets/2026-09-30-jev-eval/intent-route.json';
 /** 生产 pin 的 Jev 版本断言值（fail-loud：漂版本直接红）。 */
-const EXPECTED_JEV_MODEL = 'jev-1.13.0';
+const EXPECTED_JEV_MODEL = 'jev-1.16.0';
 
 /** 仲裁 system prompt（固定一条，逐行只替换用户消息文本）。 */
 const ARBITER_SYSTEM_PROMPT = [
@@ -505,7 +505,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
 // ----------------------------------------------------------------------------
 
 function runSelfCheck(): void {
-  assert.equal(JEV_MODEL, EXPECTED_JEV_MODEL, 'fail-loud 前置：JEV_MODEL 必须 pin 在 jev-1.13.0');
+  assert.equal(JEV_MODEL, EXPECTED_JEV_MODEL, 'fail-loud 前置：JEV_MODEL 必须 pin 在 jev-1.16.0');
   const deepseekPrice = resolveModelPrice('deepseek', 'deepseek-v4-flash');
   assert.notEqual(deepseekPrice.inputPerMTok, undefined, 'DeepSeek 刊例输入价缺失');
   assert.notEqual(deepseekPrice.outputPerMTok, undefined, 'DeepSeek 刊例输出价缺失');

@@ -284,15 +284,16 @@ describe('a file reported by a command counts as written only when it is on disk
     return [userMessage(instruction(ledgerDir)), ...writeScript(workRoot), ...runScript(workRoot, xlsxPath()), ...exchange('bash-3', 'Bash', { command: 'cat log' }, { output })];
   }
 
-  it('truly nothing written → the note is still appended and names the missing Excel', async () => {
+  it('truly nothing written → the missing Excel explanation replaces the success claim', async () => {
     const result = await gate(batch141Run(workRoot), finalText());
     expect(result.action).toBe('pass');
     if (result.action !== 'pass') return;
     expect(result.content).toContain(NOTE_HEADING);
     expect(settledContent(result)).toContain('xlsx 文件没有生成');
     expect(result.content).not.toContain('csv 文件没有生成');
-    // 回复原样在最前面，说明追加在末尾。
-    expect(result.content.startsWith(finalText())).toBe(true);
+    expect(result.content).toMatch(/^交付尚未完成/);
+    expect(result.content).not.toContain('Excel 已经做好了');
+    expect(result.content).not.toContain(xlsxPath());
     expect(closeOutTrace()).toMatchObject({ requestedFormat: 'xlsx', reportedFiles: [], outcome: 'missing' });
   });
 

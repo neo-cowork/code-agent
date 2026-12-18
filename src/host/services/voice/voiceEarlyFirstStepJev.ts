@@ -1,3 +1,4 @@
+import { voiceDomains } from './voiceWebDestination';
 import {
   buildVoiceEarlyFirstStepQuestions,
   VOICE_EARLY_FIRST_STEP_TARGET_NONE,
@@ -25,7 +26,7 @@ const logger = createLogger('VoiceEarlyFirstStepJev');
 const VOICE_EARLY_FIRST_STEP_ENV_FLAG = 'CODE_AGENT_VOICE_EARLY_FIRST_STEP';
 const ASSISTANT_TAIL_CHARS = 80;
 
-function isVoiceEarlyFirstStepEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isVoiceEarlyFirstStepEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env[VOICE_EARLY_FIRST_STEP_ENV_FLAG];
   if (raw === undefined) return true;
   const normalized = raw.trim().toLowerCase();
@@ -54,8 +55,6 @@ interface EarlyFirstStepVerdict {
 export type EarlyFirstStepRetractionKind = 'stop' | 'replace';
 
 const EXPLICIT_URL_PATTERN = /\b(?:https?|file|javascript|data|about|chrome|chrome-extension):\/\/[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\uff09\u3011\u300b]+|\b(?:javascript|data):[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/gi;
-const BARE_DOMAIN_PATTERN = /(?<![@/:.\w-])\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|io|dev|ai|app|co|gov|edu|cn|uk|de|jp|me|gg|tv|xyz|info|biz)(?:\/[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\uff09\u3011\u300b]*)?)/gi;
-
 const EN_OPEN_APP_PATTERN =
   /\b(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,40}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|\bso\b|\bbecause\b|\bthen\b|\bor\b|\bplease\b|\bi\s|\bwe\s|\byou\s|\bactually\b|\bwait\b|\bnever\s*mind\b|$))/gi;
 
@@ -76,6 +75,9 @@ const VAGUE_CANDIDATE_TOKENS = new Set([
 ]);
 
 const RETRACTION_STOP_PATTERNS: readonly RegExp[] = [
+  /(?:^|[，,。…\s])等等[，,\s]*(?:先别打开了|先不用算了[，,\s]*别的也别做了)[。.!！]?$/,
+  /\bwait[\s,]+hold off on opening it[.!]?$/i,
+  /(?:还是)?别开(?:这个|那个)?网页了[。！!]?$/,
   /\b(?:actually[\s,]+stop|wait[\s,]+stop|never\s*mind|cancel\s+that|forget\s+it|stop\s+there|hold\s+on[\s,]+stop)\b/i,
   /\b(?:don['’]?t|do\s+not)\s+open\b(?!\s*(?:anything\s+else|something\s+else|others?|the\s+others?))/i,
   /(?:^|[,.;:!?\u2014\u2013\u2026\uff0c\u3002\uff01\uff1f\uff1b\uff1a]\s*)(?:(?:actually|wait|hold\s+on|no|please)[\s,]+)*(?:stop|cancel|abort)(?:\s+(?:it|that|this|now|please))?\s*[.!?\u3002\uff01\uff1f]*\s*$/i,
@@ -135,17 +137,22 @@ export function extractEarlyFirstStepCandidates(text: string): EarlyFirstStepCan
     results.push({ key, action, label });
   };
 
+  const webSpans: Array<{ start: number; end: number }> = [];
   for (const match of trimmed.matchAll(EXPLICIT_URL_PATTERN)) {
     const raw = stripTrailingPunctuation(match[0]);
     if (!raw) continue;
-    pushCandidate({ kind: 'navigate', url: raw }, raw);
+    webSpans.push({ start: match.index, end: match.index + raw.length });
+    const url = raw.replace(/^(https?:\/\/)(.+)$/i, (_, scheme: string, rest: string) => {
+      const [domain] = voiceDomains(rest);
+      return domain?.raw === rest ? scheme + domain.url.slice('https://'.length) : raw;
+    });
+    pushCandidate({ kind: 'navigate', url }, raw);
   }
 
-  for (const match of trimmed.matchAll(BARE_DOMAIN_PATTERN)) {
-    const raw = stripTrailingPunctuation(match[1] ?? '');
-    if (!raw) continue;
-    const url = `https://${raw}`;
-    pushCandidate({ kind: 'navigate', url }, raw);
+  for (const domain of voiceDomains(trimmed)) {
+    if (webSpans.some(span => domain.start >= span.start && domain.start < span.end)) continue;
+    webSpans.push(domain);
+    pushCandidate({ kind: 'navigate', url: domain.url }, domain.raw);
   }
 
   const looksLikeUrl = (value: string): boolean =>
@@ -160,17 +167,12 @@ export function extractEarlyFirstStepCandidates(text: string): EarlyFirstStepCan
     pushCandidate({ kind: 'open_application', targetApp: cleaned }, cleaned);
   };
 
-  for (const match of trimmed.matchAll(EN_OPEN_APP_PATTERN)) {
-    if (match[1]) pushApp(match[1]);
-  }
-  for (const match of trimmed.matchAll(EN_ALT_APP_PATTERN)) {
-    if (match[1]) pushApp(match[1]);
-  }
-  for (const match of trimmed.matchAll(ZH_OPEN_APP_PATTERN)) {
-    if (match[1]) pushApp(match[1]);
-  }
-  for (const match of trimmed.matchAll(ZH_ALT_APP_PATTERN)) {
-    if (match[1]) pushApp(match[1]);
+  for (const pattern of [EN_OPEN_APP_PATTERN, EN_ALT_APP_PATTERN, ZH_OPEN_APP_PATTERN, ZH_ALT_APP_PATTERN]) {
+    for (const match of trimmed.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      const start = end - match[1].length;
+      if (!webSpans.some(span => start < span.end && end > span.start)) pushApp(match[1]);
+    }
   }
 
   return results;
@@ -206,6 +208,21 @@ async function defaultProductionJevCall(
   return productionSystemOne(state, questions, options);
 }
 
+/**
+ * 判官拒掉一次提前打开时留下的结构化定案。分数显式可空：回答残缺时哪一格
+ * 没量出来就是 null，不能把「没打分」和「低分」揉在一起。reason 受控词表，
+ * 与 voiceInterruptCandidates 的 jev 段原因一一对应，绝不含字幕、目标或 prompt。
+ */
+interface VoiceEarlyFirstStepJudgeRejection {
+  reason: 'judge_unavailable' | 'invalid_response' | 'kind_defer' | 'target_none' | 'low_confidence' | 'unknown_target' | 'kind_mismatch' | 'judge_error';
+  kindConfidence: number | null;
+  targetConfidence: number | null;
+  readyNoul: number | null;
+}
+
+/** 调用方传进来的出参：判官返回 null 时填上为什么拒；返回 verdict 时保持 undefined。 */
+export type VoiceEarlyFirstStepJudgeDiagnostics = { rejection?: VoiceEarlyFirstStepJudgeRejection };
+
 export async function judgeVoiceEarlyFirstStepWithJev(
   input: {
     text: string;
@@ -214,6 +231,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     candidates?: EarlyFirstStepCandidate[];
   },
   call?: JevSystemOneCall,
+  diagnostics?: VoiceEarlyFirstStepJudgeDiagnostics,
 ): Promise<EarlyFirstStepVerdict | null> {
   if (!isVoiceEarlyFirstStepEnabled()) return null;
   const candidates = input.candidates ?? extractEarlyFirstStepCandidates(input.text);
@@ -252,34 +270,43 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     const targetAnswer = readChoice(answers.early_first_step_target);
     const readyNoul = readNoul(answers.early_first_step_confident);
 
+    const measured = {
+      kindConfidence: kindAnswer?.confidence ?? null,
+      targetConfidence: targetAnswer?.confidence ?? null,
+      readyNoul,
+    };
+    const reject = (reason: VoiceEarlyFirstStepJudgeRejection['reason']): null => {
+      if (diagnostics) diagnostics.rejection = { reason, ...measured };
+      return null;
+    };
     if (!kindAnswer || !targetAnswer || readyNoul === null) {
       logger.warn('voice early first-step judge answer malformed; deferring to full turn');
-      return null;
+      return reject('invalid_response');
     }
     if (kindAnswer.choice !== 'open_app' && kindAnswer.choice !== 'navigate_url') {
-      return null;
+      return reject('kind_defer');
     }
     if (targetAnswer.choice === VOICE_EARLY_FIRST_STEP_TARGET_NONE) {
-      return null;
+      return reject('target_none');
     }
     if (
       kindAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
-      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
+      || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minTargetConfidence
       || readyNoul < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minReadyNoul
     ) {
-      return null;
+      return reject('low_confidence');
     }
     const chosen = candidateByKey.get(targetAnswer.choice);
     if (!chosen) {
       logger.warn('voice early first-step judge picked unknown candidate; deferring to full turn');
-      return null;
+      return reject('unknown_target');
     }
     const kindMatches =
       (kindAnswer.choice === 'open_app' && chosen.action.kind === 'open_application')
       || (kindAnswer.choice === 'navigate_url' && chosen.action.kind === 'navigate');
     if (!kindMatches) {
       logger.warn('voice early first-step judge kind/target mismatch; deferring to full turn');
-      return null;
+      return reject('kind_mismatch');
     }
     return {
       action: chosen.action,
@@ -295,6 +322,14 @@ export async function judgeVoiceEarlyFirstStepWithJev(
       logger.warn('voice early first-step judge failed; deferring to full turn', {
         code: typeof code === 'string' ? code : 'unknown',
       });
+    }
+    if (diagnostics) {
+      diagnostics.rejection = {
+        reason: code === 'TYPESAFE_KEY_MISSING' ? 'judge_unavailable' : 'judge_error',
+        kindConfidence: null,
+        targetConfidence: null,
+        readyNoul: null,
+      };
     }
     return null;
   }

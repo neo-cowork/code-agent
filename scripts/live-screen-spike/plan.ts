@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import type { Ear, Executor } from './ledger';
+import type { Clip } from './replay';
 
 type Task = { id: string; targetApp: string; text: string; pcm?: string };
 type Row = {
@@ -12,10 +13,10 @@ type Row = {
 };
 export type Cell = {
   id: string; ear: Ear; executor?: Executor; targetApp: string; seconds: number;
-  video: boolean; probe?: boolean; playedMs: number; audio: (dir: string) => Buffer;
+  video: boolean; probe?: boolean; playedMs: number; audio: (dir: string) => Buffer; clips?: Clip[];
 };
 
-function speech(task: Task, path: string, dir: string) {
+function speech(task: Pick<Task, 'text' | 'pcm'>, path: string, dir: string) {
   if (task.pcm) return readFileSync(resolve(dirname(path), task.pcm));
   const file = resolve(dir, 'prompt.wav');
   execFileSync('/usr/bin/say', ['-o', file, '--file-format=WAVE', '--data-format=LEI16@16000', '--', task.text]);
@@ -42,7 +43,9 @@ export function plan(o: {
   if (probe !== undefined) {
     if (probe !== 'seed' && probe !== 'qwen') throw Error('bad probe');
     cells.push({ id: 'check-' + probe, ear: probe, targetApp: '', seconds: 10, video: true,
-      probe: true, playedMs: 0, audio: () => Buffer.alloc(6400) });
+      probe: true, playedMs: 0,
+      // Any spoken turn will do. Instructions ask for the colour of the frame.
+      audio: () => readFileSync(new URL('../../tests/eval/voice/fixtures/audio/early-app.pcm', import.meta.url)) });
   } else if (o['audio-replay'] !== undefined || o.calls !== undefined) {
     const control = o.calls !== undefined;
     const file = control ? o.recordings : o['audio-replay'];
@@ -77,7 +80,7 @@ export function plan(o: {
       }
     }
     const audioBase = useRows ? dirname(file) : resolve(dirname(file), 'audio');
-    for (const [index, row] of (control ? rows.slice(0, 4) : rows).entries()) {
+    const load = (row: Row) => {
       if (typeof row?.pcm !== 'string' || !row.pcm) throw Error('invalid PCM');
       const pcm = readFileSync(resolve(audioBase, row.pcm));
       if (!row.sessionId || typeof row.text !== 'string' || !pcm.length || pcm.length % 2 || row.byteLength !== pcm.length
@@ -85,11 +88,23 @@ export function plan(o: {
         || Math.abs(row.durationMs - pcm.length / 32) > 1 || createHash('sha256').update(pcm).digest('hex') !== row.sha256) {
         throw Error('invalid PCM');
       }
-      const limit = control ? seconds : Math.min(120, Math.ceil((row.playedMs + row.durationMs) / 1000) + 2);
-      if (row.playedMs + pcm.length / 32 >= limit * 1000) throw Error('clip exceeds limit');
+      return { id: row.sessionId, set: row.set ?? 'interrupt', pcm, afterMs: row.playedMs } satisfies Clip;
+    };
+    for (const [index, row] of (control ? rows.slice(0, 4) : rows).entries()) {
+      const clip = load(row);
+      const clips = [clip];
+      if (control && useRows) {
+        // One call covers a nod, a bystander, an interruption of the greeting and one of the answer.
+        const pick = (set: string, at: number) => rows.filter(r => r.set === set)[at];
+        const extra = [pick('backchannel', index), pick('bystander', index), pick('interrupt', index), pick('interrupt', index + 4)];
+        clips.splice(0, 1, ...extra.filter(Boolean).map(r => ({ ...load(r), afterMs: 4000 })));
+      }
+      // Connection, greeting onset and the observation tail need 20 seconds around the recording.
+      const limit = control ? seconds : Math.min(120, Math.ceil((row.playedMs + row.durationMs) / 1000) + 20);
+      if (clips.reduce((sum, c) => sum + c.afterMs + c.pcm.length / 32, 0) >= limit * 1000) throw Error('clip exceeds limit');
       for (const ear of ears) cells.push({
         id: [control ? 'call' : 'replay', ear, index, row.sha256.slice(0, 12), row.playedMs].join('-'),
-        ear, video: control, targetApp: '', seconds: limit, playedMs: row.playedMs, audio: () => pcm,
+        ear, video: control, targetApp: '', seconds: limit, playedMs: row.playedMs, audio: () => clip.pcm, clips,
       });
     }
   } else {
