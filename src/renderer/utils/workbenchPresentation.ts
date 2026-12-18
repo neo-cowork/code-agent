@@ -20,7 +20,8 @@ import type {
 } from './workbenchCapabilityRegistry';
 import { isMcpAuthenticationFailure } from './mcpRecovery';
 import { isConnectorCardConnected } from './connectorCardPresentation';
-import { languages, zh } from '../i18n';
+import { defaultLanguage, languages, zh, type Language } from '../i18n';
+import { WORKBENCH_PRESENTATION_COPY } from '../i18n/runWorkbenchCopy';
 
 type WorkbenchRuntimeStatus = 'connected' | 'disconnected' | 'connecting' | 'error' | 'lazy';
 type Locale = 'en' | 'zh';
@@ -252,11 +253,12 @@ export function getWorkbenchReferenceBadge(
   options?: { locale?: Locale },
 ): string | null {
   const locale = options?.locale || 'zh';
+  const copy = WORKBENCH_PRESENTATION_COPY[locale];
   if (reference.kind === 'skill' && !reference.mounted) {
     if (reference.installState === 'available') {
-      return locale === 'zh' ? '可挂载' : 'mountable';
+      return copy.skillMountable;
     }
-    return locale === 'zh' ? '调用' : 'invoked';
+    return copy.skillInvoked;
   }
   if (reference.kind === 'connector') {
     return 'Connector';
@@ -702,8 +704,10 @@ export function buildBrowserWorkbenchStatusRows(args: {
 export function getBrowserWorkbenchOperationalHint(args: {
   mode: BrowserSessionMode;
   browserSession: BrowserWorkbenchStateForPresentation | null | undefined;
+  language?: Language;
 }): string | null {
   const { browserSession, mode } = args;
+  const copy = WORKBENCH_PRESENTATION_COPY[args.language ?? defaultLanguage];
   if (!browserSession || mode === 'none') {
     return null;
   }
@@ -714,19 +718,19 @@ export function getBrowserWorkbenchOperationalHint(args: {
 
   if (mode === 'managed') {
     return browserSession.managedSession.running
-      ? 'browser_action 会使用托管浏览器。'
-      : '托管浏览器未启动。';
+      ? copy.browserManagedRunning
+      : copy.browserManagedStopped;
   }
 
   if (browserSession.computerSurface?.background) {
-    return browserSession.computerSurface.safetyNote || 'computer_use 会通过 macOS Accessibility 操作指定 app/window。';
+    return browserSession.computerSurface.safetyNote || copy.computerBackground;
   }
 
   if (browserSession.computerSurface?.mode === 'foreground_fallback') {
-    return browserSession.computerSurface.safetyNote || 'computer_use 会作用于当前前台 app/window；没有后台隔离，高风险动作仍走确认。';
+    return browserSession.computerSurface.safetyNote || copy.computerForeground;
   }
 
-  return 'Computer Surface 当前不可用。';
+  return copy.computerUnavailable;
 }
 
 export function getBrowserWorkbenchReadinessTone(

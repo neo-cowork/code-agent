@@ -1531,12 +1531,13 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   }
 
   /** Continue a parked durable foreground run without creating a new user turn. */
-  async continueDurableRun(sessionId?: string): Promise<void> {
+  async continueDurableRun(sessionId?: string, expectedRunId?: string): Promise<void> {
     const resolvedSessionId = this.resolveSessionId(sessionId);
     if (!resolvedSessionId) throw new Error('No active session');
     if (!this.externalRunRegistry) throw new Error('Durable Run registry is unavailable');
     await continueParkedDurableRun({
       sessionId: resolvedSessionId,
+      ...(expectedRunId ? { expectedRunId } : {}),
       runRegistry: this.externalRunRegistry,
       taskManager: this.getTaskManager(),
     });

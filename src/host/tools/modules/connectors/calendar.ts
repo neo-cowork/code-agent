@@ -16,6 +16,22 @@ import type {
 import { normalizeCalendarListWindow } from '../../calendarEventTime';
 import { getConnectorRegistry } from '../../../connectors';
 import { isCalendarFailure } from '../../../connectors/native/calendar';
+import { EnvBlockedError } from '../../../permissions/envAssist/EnvBlockedError';
+import {
+  buildCalendarFallbackParkError,
+  CalendarAutoRecoveryFallbackParkError,
+  clearCalendarAutoRecovery,
+  getActiveCalendarAutoRecovery,
+  isCalendarAutoRecoveryCurrent,
+  markCalendarAutoRecoveryFenced,
+} from '../../../runtime/calendarAutoRecovery';
+
+class CalendarRecoveryCancelledError extends Error {
+  constructor() {
+    super('Calendar automatic recovery cancelled');
+    this.name = 'CalendarRecoveryCancelledError';
+  }
+}
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { calendarSchema as schema } from './calendar.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
@@ -127,8 +143,74 @@ async function executeCalendar(
     return { ok: false, error: formatConnectorUnavailableMessage('calendar', 'read'), code: 'NOT_INITIALIZED' };
   }
 
+  const recoveryRunId = ctx.runId;
+  const autoRecovery = getActiveCalendarAutoRecovery(recoveryRunId);
   try {
-    const result = await connector.execute(action, connectorArgs);
+    let result: Awaited<ReturnType<typeof connector.execute>>;
+    if (autoRecovery && recoveryRunId) {
+      if (ctx.abortSignal.aborted || autoRecovery.signal.aborted || autoRecovery.released) {
+        return { ok: false, error: 'aborted', code: 'ABORTED' };
+      }
+      if (!isCalendarAutoRecoveryCurrent(autoRecovery)) {
+        throw new CalendarAutoRecoveryFallbackParkError(autoRecovery.currentToolCallId, 'timeout');
+      }
+      const readPromise = connector.execute(action, connectorArgs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onCancelled: (() => void) | undefined;
+      const timeoutOrCancelPromise = new Promise<never>((_resolve, reject) => {
+        onCancelled = () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          reject(new CalendarRecoveryCancelledError());
+        };
+        ctx.abortSignal.addEventListener('abort', onCancelled, { once: true });
+        autoRecovery.signal.addEventListener('abort', onCancelled, { once: true });
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!isCalendarAutoRecoveryCurrent(autoRecovery) || ctx.abortSignal.aborted) {
+            reject(new CalendarRecoveryCancelledError());
+            return;
+          }
+          markCalendarAutoRecoveryFenced(recoveryRunId);
+          ctx.logger.warn('Calendar automatic recovery read timed out', {
+            runId: recoveryRunId,
+            sessionId: ctx.sessionId,
+            action,
+            timeoutMs: autoRecovery.timeoutMs,
+          });
+          reject(buildCalendarFallbackParkError({
+            runId: recoveryRunId,
+            toolCallId: autoRecovery.currentToolCallId,
+            reason: 'timeout',
+          }));
+        }, autoRecovery.timeoutMs);
+        timer.unref?.();
+      });
+      void readPromise.catch(() => undefined);
+      autoRecovery.pendingReads++;
+      try {
+        result = await Promise.race([readPromise, timeoutOrCancelPromise]);
+      } finally {
+        autoRecovery.pendingReads--;
+        if (timer) clearTimeout(timer);
+        if (onCancelled) {
+          ctx.abortSignal.removeEventListener('abort', onCancelled);
+          autoRecovery.signal.removeEventListener('abort', onCancelled);
+        }
+      }
+      if (ctx.abortSignal.aborted || autoRecovery.signal.aborted || autoRecovery.released) {
+        return { ok: false, error: 'aborted', code: 'ABORTED' };
+      }
+      if (!isCalendarAutoRecoveryCurrent(autoRecovery)) {
+        throw new CalendarAutoRecoveryFallbackParkError(autoRecovery.currentToolCallId, 'timeout');
+      }
+      // Clearing aborts the shared signal, so let sibling reads finish first.
+      if (autoRecovery.pendingReads === 0) clearCalendarAutoRecovery(recoveryRunId);
+    } else {
+      result = await connector.execute(action, connectorArgs);
+    }
     ctx.logger.debug('calendar', { action });
 
     if (action === 'get_status') {
@@ -165,12 +247,36 @@ async function executeCalendar(
       meta: buildCalendarMeta(ctx, action, output, { count: events.length, events }, copy.read.items),
     };
   } catch (error) {
+    if (error instanceof CalendarRecoveryCancelledError) {
+      return { ok: false, error: 'aborted', code: 'ABORTED' };
+    }
+    if (error instanceof EnvBlockedError) throw error;
     // EventKit 失败带机器码（not_authorized 走授权卡 / 停车续做）；文案不含原生细节
     const calendarFailure = isCalendarFailure(error);
     ctx.logger.warn('calendar connector failed', {
       connector: 'calendar',
       code: calendarFailure ? error.code : 'connector_error',
     });
+    if (
+      autoRecovery
+      && ctx.runId
+      && isCalendarAutoRecoveryCurrent(autoRecovery)
+      && !ctx.abortSignal.aborted
+      && (!calendarFailure || (error.code !== 'not_authorized' && error.code !== 'not_found'))
+    ) {
+      markCalendarAutoRecoveryFenced(ctx.runId);
+      ctx.logger.warn('Calendar automatic recovery read failed', {
+        runId: ctx.runId,
+        sessionId: ctx.sessionId,
+        action,
+        code: calendarFailure ? error.code : 'connector_error',
+      });
+      throw buildCalendarFallbackParkError({
+        runId: ctx.runId,
+        toolCallId: autoRecovery.currentToolCallId,
+        reason: 'failed',
+      });
+    }
     return {
       ok: false,
       error: calendarFailure
