@@ -96,6 +96,18 @@ describe('SessionMemberBar（折叠 chip）', () => {
   });
   afterEach(() => cleanup());
 
+  it('counts the two running helpers and excludes their queued sibling', async () => {
+    appState.language = 'en';
+    useBackgroundTaskStore.setState({ tasks: ['brief', 'owners', 'review'].map((id) => ({
+      id, sessionId: 'session-1', source: 'session_command_center', title: id,
+      status: id === 'brief' ? 'queued' : 'running', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    })) });
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByTestId('session-member-bar-collapsed');
+    expect(chip.textContent).toContain('2 agents working');
+    expect(chip.textContent).not.toContain('brief');
+  });
+
   it.each(['zh', 'en'] as const)('failed chip names each failed agent and human reason, and opens experts (%s)', async (language) => {
     appState.language = language;
     useBackgroundTaskStore.setState({ tasks: [
