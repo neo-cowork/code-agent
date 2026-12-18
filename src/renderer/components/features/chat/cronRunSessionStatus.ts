@@ -9,6 +9,8 @@
 // interrupted，显示已中断。
 // ============================================================================
 
+import { classifyCronFailure, cronTimeLimitSeconds } from '@shared/utils/cronFailureClassification';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '@shared/cronDeniedApprovalReplay';
 import type { RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { TraceTurn } from '@shared/contract/trace';
@@ -32,6 +34,7 @@ export type CronRunStatusLine =
   | { kind: 'approval-expired' }
   | { kind: 'interrupted' }
   | { kind: 'failed-denied' }
+  | { kind: 'failed-timeout'; seconds?: string }
   | { kind: 'failed-generic' }
   | { kind: 'cancelled' }
   | { kind: 'finished'; durationMs: number };
@@ -101,9 +104,12 @@ export function deriveCronRunStatusLine(input: {
   if (execution.status === 'interrupted') return { kind: 'interrupted' };
   if (execution.status === 'cancelled') return { kind: 'cancelled' };
   if (execution.status === 'failed') {
-    return isCronExecutionPermissionDenialError(execution.error)
-      ? { kind: 'failed-denied' }
-      : { kind: 'failed-generic' };
+    const { error } = execution;
+    if (isCronExecutionPermissionDenialError(error)) return { kind: 'failed-denied' };
+    if (!error?.startsWith(UNATTENDED_APPROVAL_TIMEOUT_CODE) && classifyCronFailure(error).kind === 'timeout') {
+      return { kind: 'failed-timeout', seconds: cronTimeLimitSeconds(error) };
+    }
+    return { kind: 'failed-generic' };
   }
   return null;
 }
@@ -114,6 +120,7 @@ export function isTerminalCronRunStatusKind(kind: CronRunStatusLine['kind'] | nu
     kind === 'finished'
     || kind === 'interrupted'
     || kind === 'failed-denied'
+    || kind === 'failed-timeout'
     || kind === 'failed-generic'
     || kind === 'cancelled'
   );

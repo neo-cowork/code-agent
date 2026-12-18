@@ -173,7 +173,8 @@ const agentHandlers: RawDomainRouteHandlers<AgentDomainRequest, AgentRouteCtx> =
     const appService = getAppService();
     if (!appService) throw new Error('Agent not initialized');
     if (!appService.continueDurableRun) throw new Error('Durable Run continuation is unavailable');
-    await appService.continueDurableRun((payload as { sessionId?: string } | undefined)?.sessionId);
+    const request = payload as { sessionId?: string; expectedRunId?: string } | undefined;
+    await appService.continueDurableRun(request?.sessionId, request?.expectedRunId);
     return { success: true, data: null };
   },
   permissionResponse: async (getAppService, payload) => {

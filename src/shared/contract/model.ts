@@ -165,6 +165,8 @@ export interface ModelConfig {
     enabled: boolean;
     cacheSystem?: boolean;
   };
+  /** Explicit per-turn choice for endpoints that distinguish Off from absent effort. */
+  thinkingEnabled?: boolean;
   // Extended thinking budget (tokens)
   thinkingBudget?: number;
   /**

@@ -49,11 +49,13 @@ import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxilia
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { BrowserTakeoverErrors } from './browserTakeoverErrors';
 import { BackgroundDenialTimeout } from './backgroundDenialTimeout';
+import { captureWorkspaceSnapshot } from '../agent/workspaceSnapshot';
 import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion, resolveParkedBrowserTakeoverCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
+import { cancelBackgroundRun, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -370,8 +372,10 @@ export class TaskManager extends EventEmitter {
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
+    // The workspace as this run found it: files listed there are inputs, not new outputs.
+    const baseline = session?.workingDirectory ? captureWorkspaceSnapshot(session.workingDirectory) : undefined;
     const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> =>
-      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
+      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId, baseline);
     const denial = new BackgroundDenialTimeout(taskId, completionForRun);
     const takeover = new BrowserTakeoverErrors((): Message[] => orchestrator.getMessages().filter(m => !inheritedMessageIds.has(m.id)));
     const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial, takeover);
@@ -420,12 +424,14 @@ export class TaskManager extends EventEmitter {
     }
   }
 
-  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
-    const run = this.backgroundRuns.get(taskId);
-    if (!run) return false;
-    Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
-    await run.orchestrator.cancel(reason);
-    return true;
+  executeBoundedBackgroundTool(input: BoundedBackgroundToolInput) {
+    return runBoundedBackgroundTool({ initialized: Boolean(this.configService && this.onAgentEvent), backgroundRuns: this.backgroundRuns,
+      createOrchestrator: (s, k, t) => this.createOrchestrator(s, k, t), emitEvent: (t, s, d) => this.emitEvent(t, s, d),
+      emitAgentEvent: (s, e, k) => this.handleAgentEvent(s, e, k), release: (id) => releaseBackgroundRun(id, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners) }, input);
+  }
+
+  cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
+    return cancelBackgroundRun(this.backgroundRuns, taskId, reason);
   }
 
   /** A new message withdraws only background tasks currently waiting for approval. */

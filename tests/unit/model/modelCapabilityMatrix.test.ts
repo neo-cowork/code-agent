@@ -66,6 +66,21 @@ describe('model capability matrix', () => {
     });
   });
 
+  it('limits singleSystemMessage to the exact Xiaomi neohorse model', () => {
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.5-flash-preview').requestCompat).toEqual({
+      describeThinkTags: true,
+      singleSystemMessage: true,
+      thinkingOffViaReasoningEffort: true,
+    });
+    for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-user-relay']) {
+      expect(resolveModelCapabilities(provider, 'neohorse-1.5-flash-preview').requestCompat, provider).toBeUndefined();
+    }
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.5-flash-preview-alt').requestCompat).toBeUndefined();
+    expect(resolveModelCapabilities('xiaomi', 'mimo-v2.5-pro').requestCompat).toBeUndefined();
+    expect(resolveModelCapabilities('custom', 'custom-model').requestCompat).toBeUndefined();
+    expect(resolveModelCapabilities('custom-user-relay', 'custom-model').requestCompat).toBeUndefined();
+  });
+
   // ADR-068 D1 刀 0：streamResume 档位数据（纯地基，零行为变化——生产代码尚无消费方）。
 
   it('resolves DeepSeek to prefix-param with the /beta endpoint override', () => {

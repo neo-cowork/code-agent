@@ -462,7 +462,7 @@ async function revealCommandCallMessages(ctx: ContextAssemblyCtx, toolCallIds: s
 /**
  * 乙类落点（2026-08-08 notification 事件零消费者工单）：模型这次做了什么补救动作的过程
  * 说明，写成落库的 `role:'system'` 消息，登记进 USER_VISIBLE_SYSTEM_EVENT_REGISTRY 的
- * agentRecoveryNotice 项，回看对话时可见、不弹窗打断。
+ * agentRecoveryNotice 项，当场和回看对话时都可见、不弹窗打断。
  *
  * 落库失败会向上抛（addAndPersistMessage 已改为 fail-closed）：补救说明写不进记录时，
  * 这一轮继续往下跑只会攒出一份查不到的历史，让它中断是对的。
@@ -472,13 +472,16 @@ export async function writeAgentRecoveryNotice(
   kind: NonNullable<SystemEventMessageMetadata['agentRecoveryNotice']>['kind'],
   content: string,
 ): Promise<void> {
-  await addAndPersistMessage(ctx, {
+  const message: Message = {
     id: ctx.generateId(),
     role: 'system',
     content,
     timestamp: Date.now(),
     metadata: { agentRecoveryNotice: { kind } } satisfies SystemEventMessageMetadata,
-  });
+  };
+  await addAndPersistMessage(ctx, message);
+  // 只落库的话要重开会话才看得到；推给界面按 id 去重，当场就显示。隐藏的后台轮不推。
+  if (!message.isMeta) ctx.runtime.onEvent({ type: 'message', data: message });
 }
 
 // ── ADR-068 刀 3：B2 断点 partial 落库标记与 helper ──

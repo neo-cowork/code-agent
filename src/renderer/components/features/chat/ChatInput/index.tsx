@@ -81,7 +81,7 @@ import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { ComposerChipsRow } from './ComposerChipsRow';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
 import { ModelSlot } from '../../../StatusBar/ModelSlot';
-import { toast } from '../../../../hooks/useToast';
+import { toast, useToastStore } from '../../../../hooks/useToast';
 import ipcService, { DomainInvokeError } from '../../../../services/ipcService';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
@@ -351,6 +351,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const voiceLiveInstalled = useBundledCapabilityStore((state) => state.installed['builtin.voice-live']);
   const [voice, setVoice] = useState<UseVoiceInputReturn>(UNAVAILABLE_VOICE_INPUT);
   const [isFocused, setIsFocused] = useState(false);
+  const editNotice = useRef<string | null>(null);
   const [queuedInputRevision, setQueuedInputRevision] = useState(0);
   const [editingQueuedInputId, setEditingQueuedInputId] = useState<string | null>(null);
 
@@ -382,6 +383,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   });
 
   useEffect(() => {
+    editNotice.current = null;
     setEditingQueuedInputId(null);
     setSessionReferences([]);
     setArtifactReferences([]);
@@ -1181,13 +1183,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     return () => { activeEdit.current = null; };
   }, [editingQueuedInputId]);
 
-  const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone') => {
+  const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone' | 'staleUpdate') => {
     if (!activeEdit.current) return;
     activeEdit.current = null;
     setEditingQueuedInputId(null);
     clearPendingResendClientMessageId();
     inputAreaRef.current?.focus();
-    if (reason === 'gone') toast.info(t.waitingInputTray.editGone);
+    if (reason === 'staleUpdate') setQueuedInputRevision(current => current + 1);
+    if (reason !== 'withdrawn') editNotice.current = toast.info(t.waitingInputTray.editGone);
   }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
 
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
@@ -1197,15 +1200,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       if (!content) return;
       try {
         const result = await ipcService.invokeDomain<{ updated: boolean }>(
-          IPC_DOMAINS.QUEUED_INPUT,
-          'update',
-          { id: editingQueuedInputId, content },
+          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content },
         );
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (!result.updated) {
-          leaveQueuedEdit('gone');
-          return;
-        }
+        if (!result.updated) return leaveQueuedEdit('staleUpdate');
         activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
@@ -1214,12 +1212,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         inputAreaRef.current?.focus();
       } catch (error) {
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') {
-          leaveQueuedEdit('gone');
-        } else {
-          toast.error(t.waitingInputTray.editFailed);
-          inputAreaRef.current?.focus();
-        }
+        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return leaveQueuedEdit('staleUpdate');
+        toast.error(t.waitingInputTray.editFailed);
+        inputAreaRef.current?.focus();
       }
       return;
     }
@@ -1228,7 +1223,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       parkUploadSend(opts);
       return;
     }
-    return handleSubmit(undefined, opts);
+    const notice = editNotice.current;
+    const sent = await handleSubmit(undefined, opts);
+    if (sent && notice) useToastStore.getState().removeToast(notice);
+    if (sent && editNotice.current === notice) editNotice.current = null;
+    return sent;
   }, [editingQueuedInputId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {

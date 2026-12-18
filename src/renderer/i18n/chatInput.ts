@@ -24,6 +24,7 @@ export const chatInputZh = {
   ...scheduleConfirmZh,
   ...neoContinuationZh,
   chatInput: {
+    promptSuffix: '（{source} · {hint}）',
     stepLimitContinue: '继续',
     viewPlan: '查看实现计划',
     processingFiles: '文件处理中…',
@@ -417,7 +418,7 @@ export const chatInputZh = {
     retry: '重试',
     delete: '删除',
     editing: '编辑中',
-    editGone: '这条排队消息已经发出，你的修改还留在输入框里，再按发送会作为新消息发出。',
+    editGone: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
     editFailed: '没改成，请再试一次。',
   },
   voiceInputButton: {
@@ -508,6 +509,7 @@ export const chatInputEn: typeof chatInputZh = {
   ...scheduleConfirmEn,
   ...neoContinuationEn,
   chatInput: {
+    promptSuffix: ' ({source} · {hint})',
     stepLimitContinue: 'Continue',
     viewPlan: 'View implementation plan',
     processingFiles: 'Processing files…',
@@ -898,7 +900,7 @@ export const chatInputEn: typeof chatInputZh = {
     retry: 'Retry',
     delete: 'Delete',
     editing: 'Editing',
-    editGone: 'That queued message already went out. Your edit is still in the box; send it to post it as a new message.',
+    editGone: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
     editFailed: "Couldn't save the edit. Please try again.",
   },
   voiceInputButton: {

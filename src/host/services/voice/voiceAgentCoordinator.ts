@@ -19,13 +19,7 @@ import type { SessionTask, TodoItem } from '../../../shared/contract/planning';
 import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem } from '../../../shared/contract/voice';
 import type { AppshotCapture } from '../../../shared/contract/appshot';
 import { buildAppshotAttachment, buildAppshotXml } from '../../../shared/contract/appshot';
-import {
-  VOICE_CONCLUSION_LOOKBACK_MESSAGES,
-  VOICE_SCREEN_CONTEXT_TTL_MS,
-  VOICE_SPAWN_TASK_MAX_ITERATIONS,
-  VOICE_STOP_CONFIRM_RETRIES,
-  VOICE_STOP_CONFIRM_TIMEOUT_MS,
-} from '../../../shared/constants/voice';
+import { VOICE_CONCLUSION_LOOKBACK_MESSAGES, VOICE_SCREEN_CONTEXT_TTL_MS, VOICE_SPAWN_TASK_MAX_ITERATIONS, VOICE_STOP_CONFIRM_RETRIES, VOICE_STOP_CONFIRM_TIMEOUT_MS } from '../../../shared/constants/voice';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { buildRoleContextBlock } from '../roleAssets/roleAssetService';
@@ -47,23 +41,16 @@ import { TERMINAL, type LedgerState, type PendingStop, type SettledOutcome, type
 import { describeCurrentTime, describeFocusedFiles, describeStatus, liveWorkCount, statusText } from './voiceDispatchQueries';
 import { promptUserInChat } from '../../tools/utils/userQuestionPrompt';
 import { diffCompletedVoiceTodos, readVoiceFailureMarker } from './voiceTaskEventProjection';
-import {
-  fallbackVoiceTaskShortName,
-  normalizeVoiceSpawnRequest,
-  type VoiceSpawnRequest,
-} from './voiceSpawnRequest';
+import { fallbackVoiceTaskShortName, normalizeVoiceSpawnRequest, type VoiceSpawnRequest } from './voiceSpawnRequest';
 import { voiceStartRunSpeech } from './voiceStartRunSpeech';
 import { buildBackgroundTaskOverflowQuestion } from '../../../shared/i18n/backgroundTaskOverflow';
 import { resolveSessionTaskResultLocale } from '../commandCenter/sessionTaskResultLocale';
 import { recoverVoiceTaskSlots } from './voiceTaskSlotRecovery';
 import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
-import {
-  appendVoiceTranscript,
-  buildVoiceTranscriptBlock,
-  type VoiceTranscriptEntry,
-} from './voiceTranscriptHandoff';
+import { appendVoiceTranscript, buildVoiceTranscriptBlock, type VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 export type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
+import { abortEarlyFirstStepsOnEndCall, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
 
 const logger = createLogger('VoiceCoordinator');
 
@@ -71,8 +58,18 @@ const logger = createLogger('VoiceCoordinator');
 // 不为「将来可能多路」预建 Map。
 let ledger: LedgerState | null = null;
 
-export function noteVoiceSpeechStopped(at = Date.now()): void {
-  if (ledger) ledger.speechStoppedAt = at;
+export function noteVoiceUtteranceStarted(utteranceId: string): void {
+  if (ledger) noteEarlyUtteranceStarted(ledger, utteranceId);
+}
+
+export function hasLiveNonEarlyVoiceWork(): boolean {
+  return ledger ? hasLiveNonEarlyWork(ledger) : false;
+}
+
+export function noteVoiceSpeechStopped(at = Date.now(), utteranceId?: string): void {
+  if (!ledger) return;
+  ledger.speechStoppedAt = at;
+  noteEarlyUtteranceSpeechStopped(ledger, at, utteranceId);
 }
 
 async function notifyVoiceWorkSettledAfterHangup(
@@ -123,6 +120,7 @@ export function beginVoiceDispatch(binding: VoiceDispatchBinding): void {
     slots,
     runRequests: new Map(),
     firstStepClocks: new Map(),
+    earlyFirstStep: createVoiceEarlyFirstStepLedger(),
     pendingStartedAtById: new Map(),
     runConclusions: new Map(), runToolResults: new Map(),
     legacyEventFallbackId: null,
@@ -200,6 +198,7 @@ export function endVoiceDispatch(): void {
   // 挂断 = 用户不要执行。在途的替换请求连同它待派的新活一起作废——「通话结束补派」
   // 那条链已被整条删掉（产品负责人 2026-07-30），这里不许自己长回来。
   abortPendingStop(ledger);
+  void abortEarlyFirstStepsOnEndCall(ledger);
   detachIfSettled(false);
 }
 
@@ -253,10 +252,11 @@ function settle(
 ): void {
   const item = state.items.get(id);
   if (!item || TERMINAL.includes(item.status)) return;
+  const isEarly = isEarlyFirstStepWorkItem(state, id);
   const clock = state.firstStepClocks.get(id);
-  if (clock) {
+  if (clock && !clock.awaitingSpeechEnd) {
     state.firstStepClocks.delete(id);
-    logger.info('voice work settled without first action', { workItemId: id, reason: clock.reason });
+    if (!clock.hasCompletedAction) logger.info('voice work settled without first action', { workItemId: id, reason: clock.reason });
   }
   const settled = {
     ...item,
@@ -294,7 +294,7 @@ function settle(
           message: error instanceof Error ? error.message : String(error),
         });
       });
-  } else if (!superseded && (status === 'done' || status === 'unverified' || status === 'failed')) {
+  } else if (!isEarly && !superseded && (status === 'done' || status === 'unverified' || status === 'failed')) {
     if (state.narrate === null) {
       void notifyVoiceWorkSettledAfterHangup(state, settled, status);
     } else {
@@ -302,14 +302,16 @@ function settle(
     }
   }
   // 每档终态都写统一 agent-result 记录；批 2 的短名指代与取消路由直接消费它。
-  void projectVoiceTaskTerminalResult(
-    state.neoSessionId,
-    settled,
-    status,
-    failure,
-    browserTakeoverServiceKey ? detail : state.runConclusions.get(id)?.content,
-    state.runToolResults.get(id),
-  );
+  if (!isEarly) {
+    void projectVoiceTaskTerminalResult(
+      state.neoSessionId,
+      settled,
+      status,
+      failure,
+      browserTakeoverServiceKey ? detail : state.runConclusions.get(id)?.content,
+      state.runToolResults.get(id),
+    );
+  }
   try {
     getPermissionModeManager().clearLiveVoiceSession(state.neoSessionId, runHoldId(id));
   } catch (error) {
@@ -517,7 +519,7 @@ async function settleCompletedWithEvidence(
   dispatchedAtMs: number,
 ): Promise<void> {
   try {
-    const outcome = await resolveVoiceWorkOutcome(state.neoSessionId, dispatchedAtMs);
+    const outcome = await resolveVoiceWorkOutcome(state.neoSessionId, dispatchedAtMs, state.runRequests.get(workItemId), state.runToolResults.get(workItemId));
     // await 期间 ledger 可能已被换掉（新通话）——那时这件活的账本不再是当前这本，
     // 但 settle 只动传进来的这本 state，幂等且安全。
     settle(state, workItemId, outcome);
@@ -548,6 +550,7 @@ function onAgentStreamEvent(
   if (ledger !== state) return;
   if (sessionId !== state.neoSessionId) return;
   // Foreground events share the session but have no taskId. Never infer clock ownership.
+  if (taskId) observeEarlyFirstStepAgentEvent(state, taskId, event);
   if (taskId && (event.type === 'tool_call_start' || event.type === 'tool_call_end')) {
     const clock = state.firstStepClocks.get(taskId);
     const dispatchedAt = state.pendingStartedAtById.get(taskId);
@@ -681,7 +684,7 @@ function onTaskManagerEvent(event: TaskManagerEvent): void {
     serviceKey?: unknown;
   } | undefined;
   const workItemId = typeof data?.taskId === 'string' ? data.taskId : state.legacyEventFallbackId;
-  if (!workItemId) return;
+  if (!workItemId || isEarlyFirstStepWorkItem(state, workItemId)) return;
   const item = state.items.get(workItemId);
   if (!item) return;
 
@@ -735,16 +738,11 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
     case 'capture_screen':
       return captureScreenContext(state);
     case 'delegate_task':
-      return delegateTask(
-        state,
-        intent.title,
-        intent.prompt,
-        intent.shortName,
-        intent.laneKey,
-        intent.submissionKey,
-        intent.replaceCurrent,
-        intent.origin,
-      );
+      return delegateTask(state, intent.title, intent.prompt, intent.shortName, intent.laneKey, intent.submissionKey, intent.replaceCurrent, intent.origin, intent.utteranceId);
+    case 'early_first_step':
+      return dispatchEarlyFirstStepIntent(state, intent, { newWorkItemId, runHoldId, ensureListener, upsert, settle });
+    case 'retract_early_first_step':
+      return retractEarlyFirstStepIntent(state, intent);
     case 'steer_task':
       return steerTask(state, intent.instruction, intent.target);
     case 'cancel_task':
@@ -781,17 +779,14 @@ function takePendingScreen(state: LedgerState): AppshotCapture | null {
  * 选项和附件**一起返回**是刻意的：屏幕上下文要同时进 turnSystemContext（那段说明）和
  * attachments（那张图），拆成两个函数就会出现「某个调用点只记得取一半」的活。
  */
-async function buildRunPayload(state: LedgerState) {
+async function buildRunPayload(state: LedgerState, extraSystemBlock?: string) {
   const roleContextBlock = state.activeAgentId
     ? await buildRoleContextBlock(state.activeAgentId).catch(() => null)
     : null;
-  // 近窗字幕走 turnSystemContext 而不是拼进 prompt：prompt 那条消息会原样显示在会话里，
-  // 把带噪原文塞进去等于把内部载荷泄漏到用户眼前（本仓刚修过一轮 `<...>` 标签外泄）。
   const transcriptBlock = buildVoiceTranscriptBlock(state.transcript);
-  // 屏幕上下文同理走 turnSystemContext——`<appshot>` 块是给模型看的载荷，不是用户的话。
   const screen = takePendingScreen(state);
   const screenBlock = screen ? buildAppshotXml(screen, 'voice') : null;
-  const systemBlocks = [roleContextBlock, transcriptBlock, screenBlock]
+  const systemBlocks = [roleContextBlock, transcriptBlock, screenBlock, extraSystemBlock]
     .filter((block): block is string => !!block);
   // 图走 attachments 那条既有管线（converter 认 `appshot-` 前缀，转成模型 image content）。
   const screenAttachment = screen ? buildAppshotAttachment(screen) : null;
@@ -852,7 +847,7 @@ async function launchAdmittedRun(
   try {
     const tm = await getVoiceTaskManager();
     await ensureListener(state);
-    const { options, attachments } = await buildRunPayload(state);
+    const { options, attachments } = await buildRunPayload(state, request.earlyStepContext);
     const speaker = resolveNarrationSpeaker(state.activeAgentId);
     const item = state.items.get(workItemId);
     if (!item || TERMINAL.includes(item.status)) return;
@@ -927,8 +922,10 @@ async function startRun(
     return { outcome: 'reused', workItemId: admission.slot.workItemId };
   }
 
-  if (request.speechStoppedAt !== undefined) {
-    state.firstStepClocks.set(workItemId, new VoiceFirstStepClock(request.speechStoppedAt));
+  const speechStoppedAt = request.speechStoppedAt
+    ?? (request.utteranceId ? state.earlyFirstStep.speechStoppedAtByUtterance.get(request.utteranceId) : undefined);
+  if (speechStoppedAt !== undefined || request.utteranceId !== undefined) {
+    state.firstStepClocks.set(workItemId, new VoiceFirstStepClock(speechStoppedAt, request.utteranceId ? { utteranceId: request.utteranceId } : undefined));
   }
   state.runRequests.set(workItemId, request);
   upsert(state, {
@@ -949,19 +946,18 @@ async function startRun(
 // （那条链还会把一段内部指令 prompt 显示给用户看）。
 // 保留的是「已派出任务的挂断后通知」与近窗字幕注入普通派活——它们与本条无关。
 
-async function delegateTask(
-  state: LedgerState,
-  title: string,
-  prompt: string,
-  shortName?: string,
-  laneKey?: string,
-  submissionKey?: string,
-  replaceCurrent?: boolean,
-  origin?: VoiceToolCallOrigin,
-): Promise<string> {
+async function delegateTask(state: LedgerState, title: string, prompt: string, shortName?: string, laneKey?: string, submissionKey?: string, replaceCurrent?: boolean, origin?: VoiceToolCallOrigin, utteranceId?: string): Promise<string> {
+  const reconciled = reconcileFinalDelegateWithEarlyStep(state, { title, prompt, utteranceId });
+  if ('speech' in reconciled) {
+    return reconciled.speech;
+  }
   const request = normalizeSpawnRequest({ title, prompt, shortName, laneKey, submissionKey, origin });
+  if (reconciled.decision === 'allow_with_context') request.earlyStepContext = reconciled.systemNote;
   // Replacement and overflow may defer admission until after another utterance.
-  request.speechStoppedAt = state.speechStoppedAt;
+  request.utteranceId = utteranceId;
+  request.speechStoppedAt = utteranceId
+    ? state.earlyFirstStep.speechStoppedAtByUtterance.get(utteranceId)
+    : state.speechStoppedAt;
   const running = [...state.items.values()].filter((item) => item.status === 'running');
   const laneActive = running.find((item) => (
     item.laneKey === request.laneKey && item.status === 'running'
