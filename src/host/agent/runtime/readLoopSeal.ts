@@ -54,18 +54,22 @@ function isWriteClassToolCall(toolCall: Pick<ToolCall, 'name'>): boolean {
 
 function buildReadLoopSealError(): string {
   return (
-    `${READ_LOOP_HARD_LIMIT_REASON_PREFIX}，调研通道已关闭。请停止调研，基于已经获取到的文件或搜索证据立刻交付：` +
-    '写文件 / 生成产物（Write、Edit、写文件型 Bash、ppt/docx/xlsx 生成）。' +
-    '不要继续 Read/Glob/Grep/WebSearch/WebFetch 或只读 Bash。若关键证据缺失，明确说明缺失。'
+    `${READ_LOOP_HARD_LIMIT_REASON_PREFIX}，阅读已中断（连续读不到新内容，或本次阅读预算已用完）。` +
+    '回复第一句先说明阅读没有完成，再说明读了哪些、还有哪些没读。' +
+    '任何合计或数量只覆盖已读部分，必须标为“已读部分小计”，不能放在“总金额”“总计”或“Total”这类标题下。' +
+    '请停止调研，基于已经获取到的文件或搜索证据立刻交付：用户要了文件或产物就现在写出，否则直接回答。' +
+    '不要再调用任何只读工具。若关键证据缺失，明确说明缺失。'
   );
 }
 
 function buildReadLoopSealPrompt(): string {
   return [
     '<read-loop-deliver-now reason="read-loop-hard-limit">',
-    'The runtime has stopped further research because the session entered a repeated read loop.',
+    'The runtime has stopped further reading: reads kept returning nothing new, or this run used up its reading budget.',
+    'Start your reply by saying the reading was cut off before it finished, then say what you read and what is still unread.',
+    'Any total or count covers only the items read: label it a partial subtotal of the items read, never under a heading such as "Total".',
     'Stop researching. Deliver immediately using evidence already in tool results and persistent context.',
-    'Write files or generate the artifact now (Write, Edit, write-file Bash, ppt/docx/xlsx generation).',
+    'If the user asked for a file or artifact, write it now (Write, Edit, write-file Bash, ppt/docx/xlsx generation); otherwise answer in chat.',
     'Do not call Read, Glob, Grep, WebSearch, WebFetch, or read-only Bash.',
     'If exact evidence is missing, say which evidence is missing instead of inventing it.',
     '</read-loop-deliver-now>',

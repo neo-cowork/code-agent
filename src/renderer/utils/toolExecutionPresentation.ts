@@ -643,10 +643,14 @@ function isDeclinedSandboxEscalation(metadata: Record<string, unknown> | null | 
  * 停车审批收口句的展示侧翻译：台账/收件箱持久化的是中文原句（老行也不会重写），
  * 拿原句做精确匹配换出当前语言的同义句。差一个字的文本返回 null，调用方回退原文。
  */
-export function localizeParkedApprovalClosureText(text: unknown, t: Translations): string | null {
+export function localizeParkedApprovalClosureText(
+  text: unknown,
+  t: Translations,
+  reasons = t.toolStepHumanize.parkedClosure,
+): string | null {
   if (!isParkedApprovalClosureSentence(text)) return null;
   const key = lookupParkedApprovalClosureKey(text);
-  return key === null ? null : t.toolStepHumanize.parkedClosure[key];
+  return key === null ? null : reasons[key];
 }
 
 /** 停车审批被自动收口（没有执行）的 denied 结果：「未执行 · <原因句>」，不读作执行失败。 */

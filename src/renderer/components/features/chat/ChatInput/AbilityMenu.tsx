@@ -64,7 +64,7 @@ function getStatusToneClasses(tone?: BrowserWorkbenchStatusTone): string {
 }
 
 export const AbilityMenu: React.FC<AbilityMenuProps> = ({ disabled = false, defaultOpen = false, browserSession }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const routingMode = useComposerStore((state) => state.routingMode);
   const setRoutingMode = useComposerStore((state) => state.setRoutingMode);
   const browserSessionMode = useComposerStore((state) => state.browserSessionMode);
@@ -120,8 +120,9 @@ export const AbilityMenu: React.FC<AbilityMenuProps> = ({ disabled = false, defa
     () => getBrowserWorkbenchOperationalHint({
       mode: browserSessionMode,
       browserSession,
+      language,
     }),
-    [browserSession, browserSessionMode],
+    [browserSession, browserSessionMode, language],
   );
 
   return (

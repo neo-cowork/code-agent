@@ -14,7 +14,7 @@ vi.mock('../../../src/renderer/stores/localBridgeStore', () => ({
   },
 }));
 
-import { resolveFileUrl, resolveScreenshotUrl } from '../../../src/renderer/utils/resolveFileUrl';
+import { namedPdfPreviewUrl, resolveFileUrl, resolveScreenshotUrl } from '../../../src/renderer/utils/resolveFileUrl';
 import { createHttpCodeAgentAPI, createHttpDomainAPI } from '../../../src/renderer/api/httpTransport';
 import { WEB_SERVER_SERVICE } from '../../../src/shared/constants/webServer';
 
@@ -284,5 +284,45 @@ describe('resolveFileUrl', () => {
     } finally {
       unsubscribe();
     }
+  });
+});
+
+describe('namedPdfPreviewUrl', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    mocks.hasNativeBridge.mockReset();
+  });
+
+  it('puts the file name last so the PDF viewer title shows it, keeping path and token', async () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const url = await namedPdfPreviewUrl('/tmp/项目 A/合同 v2.pdf');
+
+    expect(url?.split('?')[0]).toBe(`/api/workspace/file/${encodeURIComponent('合同 v2.pdf')}`);
+    const params = new URLSearchParams(url?.split('?')[1]);
+    expect(params.get('path')).toBe('/tmp/项目 A/合同 v2.pdf');
+    expect(params.get('token')).toBe('test-token');
+    expect(fetchMock).toHaveBeenCalledWith(url, { method: 'HEAD' });
+  });
+
+  it('returns null when the file route refuses the file, so the caller falls back to data:', async () => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 403 })));
+    expect(await namedPdfPreviewUrl('/Users/me/Downloads/report.pdf')).toBeNull();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    expect(await namedPdfPreviewUrl('/Users/me/Downloads/report.pdf')).toBeNull();
+  });
+
+  it('does not probe outside web mode', async () => {
+    mocks.hasNativeBridge.mockReturnValue(true);
+    stubWindow('tauri:', 'test-token');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await namedPdfPreviewUrl('/tmp/a.pdf')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // N-CRON-UNATTENDED-BASH-PARK-STUCK-VISIBLE：无人值守任务停在审批时，任务行/详情/运行记录
 // 都要能看到 amber「等你确认」，且「去处理」把用户带到运行记录 tab（审批卡在收件箱顶部）。
-// 面板级走真子组件（CronJobList/CronJobDetail/CronExecutionList），只打桩编辑器/收件箱/横幅。
+// 面板级走真子组件（CronJobList/CronJobDetail/CronExecutionList），只打桩收件箱/横幅和传输边界。
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
@@ -38,9 +38,6 @@ vi.mock('../../../src/renderer/components/features/cron/AutomationReviewInbox', 
     inboxSignals.push(props.refreshSignal);
     return <div data-testid="stub-inbox" />;
   },
-}));
-vi.mock('../../../src/renderer/components/features/cron/CronJobEditor', () => ({
-  CronJobEditor: () => null,
 }));
 vi.mock('../../../src/renderer/components/features/settings/WebModeBanner', () => ({
   WebModeBanner: () => null,
@@ -99,6 +96,142 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe('visible run history', () => {
+  const prior = { id: 'prior', jobId: 'job-2', status: 'completed', scheduledAt: 1, completedAt: 2, retryAttempt: 0 } as const;
+  const next = { id: 'external', jobId: 'job-1', status: 'running', scheduledAt: 3, startedAt: 3, retryAttempt: 0 } as const;
+  const history = vi.mocked(cronClient.getRecentExecutions);
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const first = () => screen.getByTestId('cron-execution-table-scroll').querySelector('tbody tr')?.textContent;
+  const awaitingCalls = () => invokeDomain.mock.calls.filter(([, action]) => action === 'listAwaitingApprovalRuns');
+  const visibility = async (hidden: boolean) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    history.mockClear().mockResolvedValue([prior]);
+    vi.mocked(cronClient.getExecutions).mockResolvedValue([]);
+    await act(async () => { render(<CronCenterPanel onClose={() => undefined} />); });
+    await act(async () => { fireEvent.click(screen.getByTestId('cron-center-tab-runs')); });
+    expect(first()).toContain('周报盘点完成');
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('shows the exact terminal first row after approval elsewhere before inbox discovery', async () => {
+    const trigger = Date.now();
+    history.mockResolvedValue([next, prior]);
+    awaitingRunsMock = [{ executionId: next.id, requestId: 'external-card' }];
+    await advance(2500);
+    awaitingRunsMock = []; // B approved before A could see the card.
+    expect(Date.now() - trigger).toBeLessThanOrEqual(3000);
+    await advance(600);
+    const completedAt = Date.now();
+    history.mockResolvedValue([{ ...next, status: 'completed', completedAt }, prior]);
+    await advance(900);
+    expect(useCronStore.getState().recentExecutions[0]).toMatchObject({ id: next.id, status: 'completed', completedAt });
+    expect(first()).toContain('每日晨报完成');
+    expect(Date.now() - completedAt).toBeLessThanOrEqual(5000);
+    expect(awaitingCalls()).toHaveLength(0);
+  });
+
+  it('switches a single idle timer to fast sync before parking and back on completion', async () => {
+    await advance(3999);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(awaitingCalls()).toHaveLength(0);
+    history.mockResolvedValue([next, prior]);
+    await advance(1);
+    expect(first()).toContain('每日晨报运行中');
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(awaitingCalls()).toHaveLength(1);
+    await advance(2000);
+    expect(history).toHaveBeenCalledTimes(3);
+    history.mockResolvedValue([{ ...next, status: 'completed', completedAt: 9 }, prior]);
+    await advance(2000);
+    expect(first()).toContain('每日晨报完成');
+    expect(history).toHaveBeenCalledTimes(4);
+    const count = awaitingCalls().length;
+    await advance(3999);
+    expect(history).toHaveBeenCalledTimes(4);
+    await advance(1);
+    expect(history).toHaveBeenCalledTimes(5);
+    expect(awaitingCalls()).toHaveLength(count);
+  });
+
+  it('resolves an externally created job once and keeps genuinely deleted jobs distinct', async () => {
+    const catalog = vi.mocked(cronClient.listJobs);
+    const jobs = useCronStore.getState().allJobs;
+    const added = { ...jobs[0], id: 'new-job', name: '会议议程预览' };
+    catalog.mockClear().mockResolvedValueOnce([...jobs, added]);
+    const external = { ...next, jobId: added.id };
+    const deleted = { ...prior, id: 'older', jobId: 'deleted-job' };
+    history.mockResolvedValue([external, prior, deleted]);
+    await advance(4000);
+    expect(first()).toContain('会议议程预览运行中');
+    expect(screen.getAllByText('已删除的任务')).toHaveLength(1);
+    history.mockResolvedValue([{ ...external, status: 'completed', completedAt: 9 }, prior, deleted]);
+    await advance(2000);
+    expect(first()).toContain('会议议程预览完成');
+    await advance(8000);
+    expect(catalog).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['openEditEditor', 'openCopyEditor'] as const)(
+    'keeps the unsaved draft in %s when another window creates a scheduled run',
+    async (open) => {
+      fireEvent.click(screen.getByTestId('cron-center-tab-jobs'));
+      const store = useCronStore.getState();
+      await act(async () => { store[open]('job-1'); });
+      const draft = '周一会议议程（尚未保存）';
+      fireEvent.change(screen.getByDisplayValue(/^每日晨报/), { target: { value: draft } });
+      expect(screen.getByDisplayValue(draft)).toBeTruthy();
+
+      // IPC deserializes fresh objects even for unchanged jobs.
+      const added = { ...store.jobs[0], id: 'external-job', name: '会议议程预览' };
+      const catalog = vi.mocked(cronClient.listJobs).mockClear();
+      catalog.mockResolvedValueOnce([...store.jobs.map(job => ({ ...job })), added]);
+      history.mockResolvedValue([{ ...next, jobId: added.id }, prior]);
+      await advance(4000);
+      expect(useCronStore.getState().recentExecutions[0].jobId).toBe(added.id);
+      expect((screen.getByDisplayValue(/每日晨报|周一会议议程/) as HTMLInputElement).value).toBe(draft);
+
+      expect(catalog).not.toHaveBeenCalled();
+      await act(async () => { store.closeEditor(); });
+      expect(catalog).toHaveBeenCalledTimes(1);
+      await act(async () => { fireEvent.click(screen.getByTestId('cron-center-tab-runs')); });
+      expect(first()).toContain('会议议程预览运行中');
+    },
+  );
+
+  it('skips busy ticks, catches up on return and stops when hidden or unmounted', async () => {
+    let finish!: () => void;
+    history.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([prior]); }));
+    await advance(12000);
+    expect(history).toHaveBeenCalledTimes(2);
+    await visibility(true);
+    await act(async () => { finish(); });
+    await advance(8000);
+    expect(history).toHaveBeenCalledTimes(2);
+    history.mockResolvedValue([next, prior]);
+    await visibility(false);
+    expect(first()).toContain('每日晨报运行中');
+    expect(history).toHaveBeenCalledTimes(3);
+    await visibility(true);
+    await advance(8000);
+    expect(history).toHaveBeenCalledTimes(3);
+    await visibility(false);
+    expect(history).toHaveBeenCalledTimes(4);
+    cleanup();
+    await advance(8000);
+    expect(history).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VISIBLE）', () => {

@@ -744,7 +744,7 @@ export const ChatView: React.FC = () => {
     return handleSendEnvelopeWithCronFollowUp(buildEnvelope(content, attachments));
   }, [buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
 
-  const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId));
+  const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId, durableResume?.runId));
   const showDurableContinue = useDurableContinueVisible(durableResume, effectiveIsProcessing);
   const durableAbandon = useAbandonParkedRun(currentSessionId, durableResume?.runId);
   const parkedNoticeYields = useParkedNoticeYields(durableResume);
@@ -1084,7 +1084,7 @@ export const ChatView: React.FC = () => {
 
           {isDurableAutoResuming && <DurableResumeNotice text={t.chat.durableResumeNotice} />}
           {isDurableResumeQueued && <DurableResumeNotice text={t.chat.durableResumeQueuedNotice} />}
-          {shouldShowParkedNotice(durableResume, effectiveIsProcessing, parkedNoticeYields) && <DurableParkedNotice interruptCause={durableResume?.interruptCause} envBlocked={durableResume?.envBlocked} />}
+          {shouldShowParkedNotice(durableResume, effectiveIsProcessing, parkedNoticeYields) && <DurableParkedNotice interruptCause={durableResume?.interruptCause} envBlocked={durableResume?.envBlocked} canContinue={durableResume?.canContinue} onRetry={durableContinue.onContinue} />}
           <ConnectorRequiredCards />
           {durableResume?.quotaWait && <QuotaWaitNotice dueAt={durableResume.quotaWait.dueAt} duePassed={durableResume.quotaWait.duePassed} onCancel={() => { cancel(); }} onRetryNow={() => { durableContinue.onContinue(); }} />}
 

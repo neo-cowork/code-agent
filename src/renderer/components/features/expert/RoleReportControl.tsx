@@ -37,10 +37,10 @@ export function RoleReportControl({ roleId }: { roleId: string }) {
   return (
     <div className="mt-4 space-y-2 text-sm">
       <div className="flex items-center gap-2">
-        <Toggle aria-label={copy.telegramReports} checked={enabled}
+        <Toggle aria-label={copy.privateChatReports} checked={enabled}
           disabled={busy || (!enabled && !available)}
           onChange={on => void request(on ? choice : null)} />
-        <span>{copy.telegramReports}</span>
+        <span>{copy.privateChatReports}</span>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void request()}>{copy.refreshChats}</Button>
       </div>
       {failed && <p role="alert" className="text-badge-warning">{copy.reportError}</p>}
