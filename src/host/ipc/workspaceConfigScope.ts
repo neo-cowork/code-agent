@@ -30,6 +30,7 @@ import {
 import { workspaceScopeLabels } from '../../shared/i18n/workspaceScopeLabels';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { toEnglishConfigScope } from './workspaceConfigScopeEn';
+import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 interface BuildConfigScopeOptions {
   userConfigDir?: string;
@@ -60,6 +61,7 @@ interface SafetyPatternRule {
   severity: ConfigSafetySeverity;
   label: string;
   regexes: RegExp[];
+  lineTest?: (line: string) => boolean;
   detail: (count: number) => string;
   recommendation: string;
 }
@@ -169,7 +171,6 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
     severity: 'critical',
     label: '可能造成损失的操作',
     regexes: [
-      /(^|\s)rm\s+-rf(\s|$)/i,
       /\bsudo\b/i,
       /\bchmod\s+777\b/i,
       /\bcurl\b[^|;\n]*\|\s*(sh|bash)\b/i,
@@ -183,6 +184,7 @@ const SAFETY_SCAN_RULES: SafetyPatternRule[] = [
       /\bpkill\b/i,
       /\bdocker\s+system\s+prune\b/i,
     ],
+    lineTest: hasRmRecursiveOrForce,
     detail: (count) => `发现 ${count} 处操作可能造成损失。`,
     recommendation: '共享前限制操作范围或要求执行前确认，也可以只把规则留在「用户级」。',
   },
@@ -297,11 +299,11 @@ async function collectSafetyFiles(
   return files;
 }
 
-function findMatchingLines(content: string, regexes: RegExp[]): number[] {
+function findMatchingLines(content: string, rule: SafetyPatternRule): number[] {
   const hits: number[] = [];
   const lines = content.split(/\r?\n/);
   lines.forEach((line, index) => {
-    if (regexes.some((regex) => regex.test(line))) {
+    if (rule.regexes.some((regex) => regex.test(line)) || rule.lineTest?.(line)) {
       hits.push(index + 1);
     }
   });
@@ -350,7 +352,7 @@ async function scanSafetyFile(
       : raw;
     return SAFETY_SCAN_RULES
       .map((rule) => {
-        const lineNumbers = findMatchingLines(content, rule.regexes);
+        const lineNumbers = findMatchingLines(content, rule);
         return lineNumbers.length > 0
           ? buildSafetyFinding(rule, workingDirectory, filePath, targetLabel, lineNumbers)
           : null;
