@@ -25,6 +25,7 @@ import {
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
+import { injectScreenshotVisionContext, screenshotVisionContextCacheKey } from './screenshotVisionContext';
 import { buildCompressionCacheKey, cloneCompressionState, cloneTranscriptEntries } from './compressionStateUtils';
 import {
   getPromptForTask,
@@ -181,6 +182,7 @@ export function buildDynamicPromptCacheKey(
     String(projectSystemPrompt.fullReplace?.length ?? 0),
     // 会话 pin 变更即失效重建（Batch 2 L2：pinned 资料索引注入）
     getSessionPinFingerprint(ctx.runtime.sessionId),
+    screenshotVisionContextCacheKey(userQuery, ctx.runtime.messages),
     userQuery,
   ].join('\u0000');
 }
@@ -279,6 +281,12 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx, retryOnRo
     systemPrompt,
     ctx.runtime.modelConfig?.provider,
     ctx.runtime.modelConfig?.model,
+  );
+  systemPrompt = injectScreenshotVisionContext(
+    systemPrompt,
+    userQuery,
+    ctx.runtime.messages,
+    ctx.runtime.foregroundToolFace,
   );
 
   const appendedBlocks = new Map<string, string>();
