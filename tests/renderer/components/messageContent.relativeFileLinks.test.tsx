@@ -83,16 +83,31 @@ function ownerSession(): SessionWithMeta {
   };
 }
 
-function seedOwnerSession() {
+function seedOwnerSession(ownerWorkingDirectory = OWNER_WORKING_DIRECTORY, activeWorkingDirectory = ACTIVE_WORKING_DIRECTORY) {
   useSessionStore.setState({
-    sessions: [ownerSession()],
+    sessions: [{ ...ownerSession(), workingDirectory: ownerWorkingDirectory }],
     currentSessionId: OWNER_SESSION_ID,
     messages: [],
   });
   useAppStore.setState({
-    workingDirectory: ACTIVE_WORKING_DIRECTORY,
+    workingDirectory: activeWorkingDirectory,
     openPreview,
   });
+}
+
+function useRealOpenPreview(ownerWorkingDirectory: string, activeWorkingDirectory: string) {
+  seedOwnerSession(ownerWorkingDirectory, activeWorkingDirectory);
+  useAppStore.setState({
+    openPreview: originalOpenPreview,
+    previewTabs: [],
+    workbenchTabs: [],
+    activePreviewTabId: null,
+    activeWorkbenchTab: null,
+  });
+}
+
+function previewTabPaths() {
+  return useAppStore.getState().previewTabs.map((tab) => tab.path);
 }
 
 function assistantNode(id: string, content: string, metadata?: TraceNode['metadata']): TraceNode {
@@ -130,7 +145,14 @@ describe('MessageContent relative file links', () => {
   afterEach(() => {
     cleanup();
     window.domainAPI = originalDomainAPI;
-    useAppStore.setState({ openPreview: originalOpenPreview, workingDirectory: null });
+    useAppStore.setState({
+      openPreview: originalOpenPreview,
+      workingDirectory: null,
+      previewTabs: [],
+      workbenchTabs: [],
+      activePreviewTabId: null,
+      activeWorkbenchTab: null,
+    });
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
   });
 
@@ -176,6 +198,52 @@ describe('MessageContent relative file links', () => {
       dirPath: OWNER_WORKING_DIRECTORY,
       name: 'loose.txt',
     });
+  });
+
+  it.each([
+    {
+      label: 'drive-root owning directory',
+      owner: 'C:/owner',
+      active: 'D:/active',
+      href: 'notes.txt',
+      expected: 'C:/owner/notes.txt',
+      wrongPrefix: 'D:/active/',
+    },
+    {
+      label: 'UNC owning directory',
+      owner: '\\\\server\\owner',
+      active: 'D:/active',
+      href: 'notes.txt',
+      expected: '\\\\server\\owner/notes.txt',
+      wrongPrefix: 'D:/active/',
+    },
+  ])('preserves a $label through the real preview tab path', async ({ owner, active, href, expected, wrongPrefix }) => {
+    EXISTING_EXACT_FILES.add(expected);
+    useRealOpenPreview(owner, active);
+    const view = renderAssistantLink(assistantNode(
+      `assistant-${href}-${owner}`,
+      `Done: [notes.txt](${href})`,
+    ));
+
+    await clickLink(view, 'notes.txt');
+
+    await waitFor(() => expect(previewTabPaths()).toContain(expected));
+    expect(previewTabPaths().some((path) => path.startsWith(wrongPrefix))).toBe(false);
+  });
+
+  it('treats ./~notes.txt as a literal owning-directory filename through the real preview tab', async () => {
+    const expected = `${OWNER_WORKING_DIRECTORY}/~notes.txt`;
+    EXISTING_EXACT_FILES.add(expected);
+    useRealOpenPreview(OWNER_WORKING_DIRECTORY, ACTIVE_WORKING_DIRECTORY);
+    const view = renderAssistantLink(assistantNode(
+      'assistant-tilde-literal',
+      'Done: [tilde notes](./~notes.txt)',
+    ));
+
+    await clickLink(view, 'tilde notes');
+
+    await waitFor(() => expect(previewTabPaths()).toContain(expected));
+    expect(previewTabPaths()).not.toContain(`${ACTIVE_WORKING_DIRECTORY}/~notes.txt`);
   });
 
   it('opens a directory-qualified relative file in the owning session preview', async () => {

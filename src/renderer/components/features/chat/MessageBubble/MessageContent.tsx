@@ -19,6 +19,7 @@ import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
 import { isWebMode, copyPathToClipboard, openExternalLink } from '../../../../utils/platform';
 import { isPreviewable } from '../../../../utils/previewable';
+import { isAbsoluteLocalPath } from '../../../../utils/localFilePath';
 import { LinkPreviewCard, isRawUrlLink } from './LinkPreviewCard';
 import { openHttpLinkInRail } from '../../../../services/userBrowserLink';
 import { ChartBlock, isChartSpecSource } from './ChartBlock';
@@ -64,7 +65,6 @@ export function localHtmlHrefToPath(href: string | undefined): string | null {
   return /\.html?(?:[?#].*)?$/i.test(path) ? path : null;
 }
 
-const ABSOLUTE_LOCAL_PATH_RE = /^(?:\/|\\\\|[A-Za-z]:[\\/])/;
 const URL_SCHEME_OR_HOST_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
 
 function hasControlCharacter(value: string): boolean {
@@ -76,7 +76,7 @@ function hasControlCharacter(value: string): boolean {
 }
 
 function resolveSessionRelativeFileHref(href: string | undefined, workingDirectory: string | null | undefined): string | null {
-  if (!href || !workingDirectory || !ABSOLUTE_LOCAL_PATH_RE.test(workingDirectory)) return null;
+  if (!href || !workingDirectory || !isAbsoluteLocalPath(workingDirectory)) return null;
   if (href !== href.trim() || URL_SCHEME_OR_HOST_RE.test(href)) return null;
   if (/^[\\/~#?]/.test(href) || /[?#\0]/.test(href)) return null;
   let decoded: string;
@@ -179,7 +179,11 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     try {
       // Resolve relative paths
       let fullPath = filePath;
-      if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
+      // preferExactRelativeTarget 的输入来自 resolveSessionRelativeFileHref 校验过的
+      // 会话相对链接——一定是相对路径；`~` 开头（如 ./~notes.txt）是字面文件名，
+      // 不是 home 简写，仍按所属目录直拼。显式动作（非 prefer）保留原有 ~ 语义。
+      const isSessionRelative = Boolean(preferExactRelativeTarget && baseWorkingDirectory);
+      if (isSessionRelative || (!isAbsoluteLocalPath(filePath) && !filePath.startsWith('~'))) {
         fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
         if (baseWorkingDirectory && !filePath.includes('/')) {
