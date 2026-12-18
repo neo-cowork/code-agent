@@ -274,7 +274,7 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
         expect.soft(reports.at(-1)?.usageIncomplete).toBe(true);
         expect.soft(rows()).toEqual([{ cost_usd: null, fault: 'incomplete', in_flight: 0 }]);
         deny('incomplete');
-        console.info('SSE queue', { state: ledger.getRun(queued.runId)?.state, block: ledger.queuedSnapshot()[0]?.budgetBlock });
+        console.info('SSE queue', { state: ledger.getRun(queued.runId)?.state, queue: ledger.queuedSnapshot() });
         expect(ledger.listTransitions().some(t => t.runId === queued.runId && t.toState === 'running')).toBe(false);
       }
     } finally {
