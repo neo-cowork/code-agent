@@ -203,6 +203,8 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
         `Fill the "${name}" field (may be labelled "Other") with exactly: ${value} — then click Next.`).join(' '),
       checks: c3,
     },
+    { label: 'numbered Fill with colon', task: FIELDS.map(([name, value], i) =>
+      `${i + 1}. Fill the "${name}" field with: ${value}`).join('\n'), checks: c3 },
     { label: 'C3 type/enter into', task: into, checks: c3 },
   ])('$label with page assertions alone', ({ task, checks }) => {
     it('rejects an incorrect generated email accepted and echoed unchanged', async () => {
