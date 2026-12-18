@@ -276,6 +276,14 @@ export class ContextAssembly {
   }
 
   async addAndPersistMessage(message: Message): Promise<void> {
+    if (!this.ctx.control.forceFinalResponseReason
+      && message.role === 'assistant' && !message.toolCalls?.length && !message.isMeta) {
+      const lastUserTs = [...this.ctx.messages].reverse().find((entry) => entry.role === 'user')?.timestamp ?? 0;
+      const deliverableCheckFailure = this.ctx.artifact?.takePendingDeliverableFailure?.(lastUserTs);
+      if (deliverableCheckFailure) {
+        message.metadata = { ...message.metadata, deliverableCheckFailure };
+      }
+    }
     return addAndPersistMessageImpl(this.makeCtx(), message);
   }
 
