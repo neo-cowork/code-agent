@@ -17,7 +17,7 @@ import {
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
 import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
-import { handleVoiceEarlyFirstStepTranscript } from './voiceEarlyFirstStepSession';
+import { handleVoiceEarlyFirstStepTranscript, isSpeakerReadySync } from './voiceEarlyFirstStepSession';
 import { flushNarrationQueue } from './voiceNarrationQueue';
 import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS } from '../../../shared/constants/voice';
@@ -50,7 +50,10 @@ async function requestResponse(
   const latest = userFinal.trim();
   const bindOrigin = (outstanding: boolean) => session.responseOrigins?.requested(latest, candidateId, outstanding);
   const ambiguity = detectVoiceReceptionAmbiguity(latest);
-  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest);
+  const openTurn = candidateId && session.voiceToolsAvailable && isSpeakerReadySync(
+    session, candidateId, session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+  ) ? candidateId : undefined;
+  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest, openTurn);
   if (route && session.voiceToolsAvailable) {
     logger.info('voice action tool accepted', { provider: session.upstream.provider, origin: 'host_routed', toolName: route.toolName });
     const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed', candidateId);

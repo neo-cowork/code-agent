@@ -5,15 +5,19 @@ export type Framework = 'vite' | 'next' | 'cra' | 'unknown';
 
 export type PackageManager = 'bun' | 'pnpm' | 'yarn' | 'npm';
 
-export interface FrameworkDetectionResult {
+export type FrameworkDetectionReason =
+  | 'directory-not-found'
+  | 'package-json-unavailable'
+  | 'next-not-supported'
+  | 'unknown-framework'
+  | 'missing-start-script';
+
+export type FrameworkDetectionResult = {
   framework: Framework;
   packageManager: PackageManager;
-  /** 从 package.json scripts.dev 取到的命令；为空表示项目没有 dev 脚本 */
+  /** Resolved from package.json scripts.dev or scripts.start. */
   devScript: string | null;
-  /** V2-A 是否被 manager 支持启动；false 时返回 reason 给 UI 展示 */
-  supported: boolean;
-  reason?: string;
-}
+} & ({ supported: true } | { supported: false; reasonCode: FrameworkDetectionReason });
 
 export type DevServerStatus = 'starting' | 'ready' | 'stopped' | 'failed';
 

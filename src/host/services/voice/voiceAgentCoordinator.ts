@@ -519,7 +519,7 @@ async function settleCompletedWithEvidence(
   dispatchedAtMs: number,
 ): Promise<void> {
   try {
-    const outcome = await resolveVoiceWorkOutcome(state.neoSessionId, dispatchedAtMs);
+    const outcome = await resolveVoiceWorkOutcome(state.neoSessionId, dispatchedAtMs, state.runRequests.get(workItemId), state.runToolResults.get(workItemId));
     // await 期间 ledger 可能已被换掉（新通话）——那时这件活的账本不再是当前这本，
     // 但 settle 只动传进来的这本 state，幂等且安全。
     settle(state, workItemId, outcome);
@@ -948,7 +948,7 @@ async function startRun(
 
 async function delegateTask(state: LedgerState, title: string, prompt: string, shortName?: string, laneKey?: string, submissionKey?: string, replaceCurrent?: boolean, origin?: VoiceToolCallOrigin, utteranceId?: string): Promise<string> {
   const reconciled = reconcileFinalDelegateWithEarlyStep(state, { title, prompt, utteranceId });
-  if (reconciled.decision === 'blocked_retracted' || reconciled.decision === 'deduplicated_completed' || reconciled.decision === 'deduplicated_in_flight' || reconciled.decision === 'pending_approval') {
+  if ('speech' in reconciled) {
     return reconciled.speech;
   }
   const request = normalizeSpawnRequest({ title, prompt, shortName, laneKey, submissionKey, origin });

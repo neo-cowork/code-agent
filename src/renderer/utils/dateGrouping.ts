@@ -2,15 +2,12 @@
 // Date Grouping - 会话按日期分组工具
 // ============================================================================
 
+import { defaultLanguage, type Language } from '../i18n';
+import { DATE_GROUP_LABELS_BY_LANGUAGE } from '../i18n/sidebarUtilsCopy';
+
 export type DateGroup = 'pinned' | 'today' | 'yesterday' | 'thisWeek' | 'earlier';
 
-export const DATE_GROUP_LABELS: Record<DateGroup, string> = {
-  pinned: '已置顶',
-  today: '今天',
-  yesterday: '昨天',
-  thisWeek: '本周',
-  earlier: '更早',
-};
+export const DATE_GROUP_LABELS: Record<DateGroup, string> = DATE_GROUP_LABELS_BY_LANGUAGE.zh;
 
 /**
  * 根据时间戳判断所属日期分组
@@ -43,7 +40,8 @@ export function getDateGroup(timestamp: number): Exclude<DateGroup, 'pinned'> {
  */
 export function groupSessions<T extends { id: string; updatedAt: number }>(
   sessions: T[],
-  pinnedIds: Set<string>
+  pinnedIds: Set<string>,
+  language: Language = defaultLanguage,
 ): Array<{ group: DateGroup; label: string; sessions: T[] }> {
   const groups: Record<DateGroup, T[]> = {
     pinned: [],
@@ -72,7 +70,7 @@ export function groupSessions<T extends { id: string; updatedAt: number }>(
       items.sort((a, b) => b.updatedAt - a.updatedAt);
       result.push({
         group,
-        label: DATE_GROUP_LABELS[group],
+        label: DATE_GROUP_LABELS_BY_LANGUAGE[language][group],
         sessions: items,
       });
     }
