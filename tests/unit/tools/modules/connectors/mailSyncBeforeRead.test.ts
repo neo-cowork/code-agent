@@ -46,7 +46,20 @@ const STALE_163 = 'Mail could not refresh the account "163" from the server befo
 const allowAll: CanUseToolFn = async () => ({ allow: true });
 
 let syncReplies: Array<string | Error> = [];
+/** Replies to the inbox check after the wait; by default the inbox received a message an hour before. */
+let inboxReplies: Array<string | Error> = [];
 let clock = Date.UTC(2026, 11, 5, 0, 30);
+const HOUR_MS = 60 * 60 * 1000;
+
+/** The local wall-clock text Mail's isoDateText handler prints for an instant. */
+function localIso(ms: number): string {
+  const d = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** The instant a local wall-clock text names, to the second, as the connector reads it back. */
+const isoOf = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString();
 
 function scriptOf(args: string[]): string[] {
   return args.filter((_, index) => index % 2 === 1);
@@ -57,8 +70,11 @@ function scripts(): Array<{ script: string[]; options: { timeout?: number } }> {
 }
 
 const isSync = (script: string[]) => script.includes('synchronize with acc');
+const isInboxCheck = (script: string[]) => script.includes('set inboxRef to mailbox "INBOX" of acc');
 const isList = (script: string[]) => script.includes('set msgRefs to messages of targetMailbox');
 const syncCalls = () => scripts().filter(({ script }) => isSync(script));
+const inboxCalls = () => scripts().filter(({ script }) => isInboxCheck(script));
+const kinds = () => scripts().map(({ script }) => (isSync(script) ? 'sync' : isInboxCheck(script) ? 'inbox' : isList(script) ? 'list' : 'other'));
 const listCalls = () => scripts().filter(({ script }) => isList(script));
 const syncLogs = (level: 'info' | 'warn') => log[level].mock.calls.filter(([message]) => message === 'Mail sync before read');
 
@@ -99,6 +115,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.setSystemTime(clock);
   syncReplies = [];
+  inboxReplies = [];
   log.info.mockClear();
   log.warn.mockClear();
   runProcess.mockReset();
@@ -106,6 +123,11 @@ beforeEach(() => {
     const script = scriptOf(args);
     if (isSync(script)) {
       const reply = syncReplies.shift() ?? '163|ok';
+      if (reply instanceof Error) throw reply;
+      return { stdout: reply, stderr: '' };
+    }
+    if (isInboxCheck(script)) {
+      const reply = inboxReplies.shift() ?? `163|${localIso(Date.now() - HOUR_MS)}`;
       if (reply instanceof Error) throw reply;
       return { stdout: reply, stderr: '' };
     }
@@ -144,7 +166,16 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
     expect(sync.script.indexOf('synchronize with acc')).toBe(sync.script.indexOf('if account type of acc is imap or account type of acc is iCloud then') + 1);
     expect(sync.script[sync.script.indexOf('synchronize with acc') + 1]).toBe('end if');
     expect(sync.options.timeout).toBe(MAIL_APP_SYNC.COMMAND_TIMEOUT_MS);
-    expect(scripts().map(({ script }) => (isSync(script) ? 'sync' : isList(script) ? 'list' : 'other'))).toEqual(['sync', 'list']);
+    // After the wait, before the list: when the account's inbox on this Mac last received a message.
+    expect(kinds()).toEqual(['sync', 'inbox', 'list']);
+    const [inbox] = inboxCalls();
+    expect(inbox.script).toEqual(expect.arrayContaining([
+      'set targetAccounts to {account "163"}',
+      'set inboxRef to mailbox "INBOX" of acc',
+      'set newestDate to date received of message 1 of inboxRef',
+      'set end of outputLines to my sanitizeText(name of acc) & "|" & newestText',
+    ]));
+    expect(inbox.options.timeout).toBe(MAIL_APP_SYNC.COMMAND_TIMEOUT_MS);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.output.startsWith('邮件列表 (1)：\n- #642 今天11:00前必须本人到场签合同')).toBe(true);
@@ -152,6 +183,7 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
     expect(result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
     expect(syncLogs('info')).toEqual([['Mail sync before read', expect.objectContaining({
       account: '163', ok: true, accounts: ['163'], failures: [], reused: false, settleMs: MAIL_APP_SYNC.SETTLE_MS,
+      inboxNewestAt: { 163: isoOf(clock + MAIL_APP_SYNC.SETTLE_MS - HOUR_MS) },
     })]]);
     expect(syncLogs('warn')).toEqual([]);
   });
@@ -175,6 +207,8 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
     expect(first).toBe(STALE_163);
     expect(rest.join('\n')).toMatch(/^邮件列表 \(1\)：\n- #642 今天11:00前必须本人到场签合同\n {2}163 \/ INBOX \| client@example\.com \| .+ \| 未读$/);
     expect(result.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason }], reused: false });
+    // Nothing was synced, so there is no inbox to check either.
+    expect(inboxCalls()).toHaveLength(0);
     expect(syncLogs('info')).toEqual([]);
     expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({
       account: '163', ok: false, failures: [{ account: '163', reason }], settleMs: 0,
@@ -271,6 +305,81 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
   });
 });
 
+describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
+  const STALE_AT = () => clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
+
+  it('an inbox with nothing received for over STALE_AFTER_MS is not counted as synced: stale, the list still runs, the first line says why', async () => {
+    const newest = STALE_AT();
+    inboxReplies = [`163|${localIso(newest)}`];
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX', limit: 25 });
+
+    expect(kinds()).toEqual(['sync', 'inbox', 'list']);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const [first, ...rest] = result.output.split('\n');
+    expect(first).toBe(`The newest message in the inbox of the account "163" on this Mac arrived at ${isoOf(newest)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`);
+    expect(rest.join('\n')).toMatch(/^邮件列表 \(1\)：\n- #642 今天11:00前必须本人到场签合同/);
+    expect(result.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(newest) }], reused: false,
+    });
+    expect(syncLogs('info')).toEqual([]);
+    expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({
+      account: '163', ok: false, failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(newest) }],
+      settleMs: MAIL_APP_SYNC.SETTLE_MS, inboxNewestAt: { 163: isoOf(newest) },
+    })]]);
+  });
+
+  it('a stale result is not reused: the next list syncs and checks again, and a fresh inbox then confirms it', async () => {
+    inboxReplies = [`163|${localIso(STALE_AT())}`];
+    await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    const next = await runMail({ action: 'list_messages', account: '163', mailbox: '垃圾邮件' });
+    expect(kinds()).toEqual(['sync', 'inbox', 'list', 'sync', 'inbox', 'list']);
+    expect(next.ok && next.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+  });
+
+  it.each([
+    ['received just inside STALE_AFTER_MS', () => `163|${localIso(clock - MAIL_APP_SYNC.STALE_AFTER_MS + HOUR_MS)}`],
+    ['an empty inbox (nothing old to read)', () => '163|'],
+    ['an inbox Mail cannot name (no INBOX folder)', () => '163|error -1728'],
+  ])('%s: the refresh counts as confirmed', async (_label, reply) => {
+    inboxReplies = [reply()];
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+    expect(result.ok && result.output).not.toMatch(/may not have synced|could not refresh/);
+  });
+
+  it('the inbox check itself timing out leaves the refresh unconfirmed', async () => {
+    inboxReplies = [Object.assign(new Error('Command failed: osascript -e tell application "Mail"'), { killed: true, signal: 'SIGTERM' })];
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason: 'timeout' }], reused: false });
+    expect(result.ok && result.output.split('\n')[0]).toBe(STALE_163);
+  });
+
+  it('without an account, the newest inbox of the synced accounts decides', async () => {
+    syncReplies = ['163|ok\nWork|ok'];
+    inboxReplies = [`163|${localIso(STALE_AT())}\nWork|${localIso(clock - HOUR_MS)}`];
+    const fresh = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(fresh.ok && fresh.meta?.mailSync).toEqual({ ok: true, accounts: ['163', 'Work'], failures: [], reused: false });
+    expect(inboxCalls()[0].script).toContain('set targetAccounts to every account');
+
+    vi.setSystemTime(clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS);
+    const newest = clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
+    syncReplies = ['163|ok\nWork|ok'];
+    inboxReplies = [`163|${localIso(newest - HOUR_MS)}\nWork|${localIso(newest)}`];
+    const stale = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(stale.ok && stale.meta?.mailSync).toEqual({
+      ok: false,
+      accounts: [],
+      failures: [
+        { account: '163', reason: 'stale', inboxNewestAt: isoOf(newest - HOUR_MS) },
+        { account: 'Work', reason: 'stale', inboxNewestAt: isoOf(newest) },
+      ],
+      reused: false,
+    });
+    expect(stale.ok && stale.output.split('\n')[0]).toBe(`The newest message in the inbox of the mail accounts on this Mac arrived at ${isoOf(newest)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`);
+  });
+});
+
 describe('only an approved mail tool call refreshes Mail', () => {
   it('a mail tool call that is not approved sends nothing to Mail: no refresh, no list', async () => {
     const handler = await mailModule.createHandler();
@@ -307,6 +416,7 @@ describe('other readers of the Mail connector', () => {
       expect(messages).toEqual([expect.objectContaining({ id: 642, subject: '今天11:00前必须本人到场签合同' })]);
       expect(listCalls()).toHaveLength(1);
       expect(syncCalls()).toHaveLength(0);
+      expect(inboxCalls()).toHaveLength(0);
       expect(syncLogs('info')).toEqual([]);
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform);

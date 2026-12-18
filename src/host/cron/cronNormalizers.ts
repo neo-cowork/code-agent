@@ -71,6 +71,8 @@ export interface CronAgentActionResult {
   readFinding?: string;
   /** Mac Mail could not be refreshed before a list this run read (cronMailSyncGate): summary warned, must_today capped. */
   mailSyncFailed?: true;
+  /** The refresh went through but the inbox on this Mac had nothing recent: the notice says "may not have synced". */
+  mailSyncStale?: true;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */

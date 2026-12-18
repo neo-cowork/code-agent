@@ -6,8 +6,11 @@
 // POP or Exchange) and check for new mail, then waits SETTLE_MS: both commands return at once and Mail
 // gives no "sync finished" signal. Only the mail tool calls
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
-// the local copy without it. Known limit: in Mail's offline mode `synchronize` returns without
-// syncing, so a read can still be old with no failure reported.
+// the local copy without it.
+// The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
+// time. So after the wait the newest message received in each account's inbox on this Mac is read: an
+// account whose inbox holds nothing received within STALE_AFTER_MS is not counted as synced ('stale').
+// Known limit: an outage shorter than STALE_AFTER_MS, or an empty inbox, still reads as synced.
 // ============================================================================
 
 import { MAIL_APP_SYNC } from '../../../shared/constants';
@@ -16,6 +19,7 @@ import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
   escapeAppleScriptString,
+  parseAppleScriptDate,
   sharedAppleScriptHandlers,
 } from './osascript';
 
@@ -24,17 +28,28 @@ const logger = createLogger('NativeMailSync', { lane: 'mcp' });
 /** Runs one Mail script. The Mail connector passes its queue, so a sync never overlaps another Mail script. */
 type MailScriptRunner = (lines: string[], options: { timeoutMs: number }) => Promise<string>;
 
-type MailSyncFailureReason = 'disabled' | 'script_error' | 'timeout' | 'not_found';
+/** 'stale': Mail took the commands, but the account's inbox on this Mac has nothing received within STALE_AFTER_MS. */
+type MailSyncFailureReason = 'disabled' | 'script_error' | 'timeout' | 'not_found' | 'stale';
+
+interface MailSyncFailure {
+  account: string;
+  reason: MailSyncFailureReason;
+  /** For 'stale': when the newest message in the account's inbox on this Mac was received (ISO). */
+  inboxNewestAt?: string;
+}
 
 export interface MailSyncResult {
   ok: boolean;
-  /** Accounts refreshed by this call, or within MIN_INTERVAL_MS when reused. */
+  /** Accounts whose refresh this call confirmed, or within MIN_INTERVAL_MS when reused. */
   accounts: string[];
   /** account is '' when the whole every-account call failed before naming one. */
-  failures: Array<{ account: string; reason: MailSyncFailureReason }>;
+  failures: MailSyncFailure[];
   /** This call ran no sync command: a refresh within MIN_INTERVAL_MS, or one already running, answered it. */
   reused: boolean;
 }
+
+/** Per account: when its inbox on this Mac last received a message (ISO), null when empty or unreadable. */
+type InboxNewest = Record<string, string | null>;
 
 // Only successful refreshes are reused: after a failure the next read tries again ("Sync again" must sync).
 const lastAccountSync = new Map<string, number>();
@@ -44,14 +59,14 @@ const running = new Map<string, Promise<MailSyncResult>>();
 const NOT_FOUND_LINE = '|not_found';
 const APPLE_SCRIPT_NOT_FOUND_ERROR = '-1728';
 
+function targetAccountLines(account: string | undefined): string[] {
+  if (!account) return ['set targetAccounts to every account'];
+  const name = escapeAppleScriptString(account);
+  return [`if not (exists account "${name}") then return "${NOT_FOUND_LINE}"`, `set targetAccounts to {account "${name}"}`];
+}
+
 function syncScript(account: string | undefined): string[] {
-  const lines = [...sharedAppleScriptHandlers(), 'tell application "Mail"', 'set outputLines to {}'];
-  if (account) {
-    const name = escapeAppleScriptString(account);
-    lines.push(`if not (exists account "${name}") then return "${NOT_FOUND_LINE}"`, `set targetAccounts to {account "${name}"}`);
-  } else {
-    lines.push('set targetAccounts to every account');
-  }
+  const lines = [...sharedAppleScriptHandlers(), 'tell application "Mail"', 'set outputLines to {}', ...targetAccountLines(account)];
   lines.push(
     'repeat with acc in targetAccounts',
     'set accName to my sanitizeText(name of acc)',
@@ -73,6 +88,37 @@ function syncScript(account: string | undefined): string[] {
     'end tell',
   );
   return lines;
+}
+
+/** After the wait: when each enabled target account's inbox on this Mac last received a message ("" = empty or unreadable). */
+function inboxNewestScript(account: string | undefined): string[] {
+  return [
+    ...sharedAppleScriptHandlers(),
+    'tell application "Mail"',
+    'set outputLines to {}',
+    ...targetAccountLines(account),
+    'repeat with acc in targetAccounts',
+    'if enabled of acc then',
+    'set newestText to ""',
+    'try',
+    'set inboxRef to mailbox "INBOX" of acc',
+    'set msgCount to count of messages of inboxRef',
+    'if msgCount > 0 then',
+    // Mail keeps a mailbox's messages newest first; the far end is read too in case the order is reversed.
+    'set newestDate to date received of message 1 of inboxRef',
+    'set lastDate to date received of message msgCount of inboxRef',
+    'if lastDate > newestDate then set newestDate to lastDate',
+    'set newestText to my isoDateText(newestDate)',
+    'end if',
+    'on error errorText number errorNumber',
+    'set newestText to "error " & (errorNumber as text)',
+    'end try',
+    'set end of outputLines to my sanitizeText(name of acc) & "|" & newestText',
+    'end if',
+    'end repeat',
+    'return my joinLines(outputLines)',
+    'end tell',
+  ];
 }
 
 interface ScriptOutcome {
@@ -126,10 +172,65 @@ function reusedResult(account: string | undefined, now: number): MailSyncResult 
     : undefined;
 }
 
-function logSync(account: string | undefined, result: MailSyncResult, extra: { settleMs: number; durationMs: number; detail?: string }): void {
+function logSync(
+  account: string | undefined,
+  result: MailSyncResult,
+  extra: { settleMs: number; durationMs: number; inboxNewestAt?: InboxNewest; detail?: string },
+): void {
   const fields = { account: account ?? null, ...result, ...extra };
   if (result.ok) logger.info('Mail sync before read', fields);
   else logger.warn('Mail sync before read', fields);
+}
+
+/**
+ * Accounts Mail took the commands for count as synced only if their inbox received something within
+ * STALE_AFTER_MS. Without an account named, the newest inbox of all of them decides. A failed read
+ * leaves the refresh unconfirmed.
+ */
+async function confirmFreshness(
+  account: string | undefined,
+  outcome: ScriptOutcome,
+  runScript: MailScriptRunner,
+): Promise<{ outcome: ScriptOutcome; inboxNewestAt: InboxNewest }> {
+  let output: string;
+  try {
+    output = await runScript(inboxNewestScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
+  } catch (error) {
+    const failed = scriptFailure(account, error);
+    const reason = failed.failures[0]?.reason ?? 'script_error';
+    return {
+      outcome: { synced: [], failures: [...outcome.failures, ...outcome.synced.map((name) => ({ account: name, reason }))], errors: [...outcome.errors, ...failed.errors] },
+      inboxNewestAt: {},
+    };
+  }
+  const newestMs = new Map<string, number | null>();
+  const errors = [...outcome.errors];
+  for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
+    const [name, text = ''] = line.split('|');
+    if (text.startsWith('error')) errors.push(`${name}: inbox ${text}`);
+    newestMs.set(name, text.startsWith('error') ? null : parseAppleScriptDate(text));
+  }
+  const inboxNewestAt: InboxNewest = {};
+  for (const name of outcome.synced) {
+    const at = newestMs.get(name) ?? null;
+    inboxNewestAt[name] = at === null ? null : new Date(at).toISOString();
+  }
+  const known = outcome.synced.map((name) => newestMs.get(name) ?? null).filter((at): at is number => at !== null);
+  const isStale = (at: number | null) => at !== null && Date.now() - at > MAIL_APP_SYNC.STALE_AFTER_MS;
+  const stale = account
+    ? outcome.synced.filter((name) => isStale(newestMs.get(name) ?? null))
+    : known.length > 0 && isStale(Math.max(...known)) ? [...outcome.synced] : [];
+  return {
+    outcome: {
+      synced: outcome.synced.filter((name) => !stale.includes(name)),
+      failures: [
+        ...outcome.failures,
+        ...stale.map((name) => ({ account: name, reason: 'stale' as const, inboxNewestAt: inboxNewestAt[name] ?? undefined })),
+      ],
+      errors,
+    },
+    inboxNewestAt,
+  };
 }
 
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
@@ -140,17 +241,22 @@ async function runSync(account: string | undefined, startedAt: number, runScript
   } catch (error) {
     outcome = scriptFailure(account, error);
   }
-  const syncedAt = Date.now();
-  for (const name of outcome.synced) lastAccountSync.set(name, syncedAt);
-  const ok = outcome.failures.length === 0 && outcome.synced.length > 0;
-  if (!account && ok) lastEveryAccountSync = { at: syncedAt, accounts: [...outcome.synced] };
-  // Nothing was asked to sync after a total failure, so there is nothing to wait for.
+  // Nothing was asked to sync after a total failure, so there is nothing to wait for or confirm.
   const settleMs = outcome.synced.length > 0 ? MAIL_APP_SYNC.SETTLE_MS : 0;
-  if (settleMs > 0) await new Promise((resolve) => setTimeout(resolve, settleMs));
+  let inboxNewestAt: InboxNewest | undefined;
+  if (settleMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript));
+  }
+  const confirmedAt = Date.now();
+  for (const name of outcome.synced) lastAccountSync.set(name, confirmedAt);
+  const ok = outcome.failures.length === 0 && outcome.synced.length > 0;
+  if (!account && ok) lastEveryAccountSync = { at: confirmedAt, accounts: [...outcome.synced] };
   const result: MailSyncResult = { ok, accounts: outcome.synced, failures: outcome.failures, reused: false };
   logSync(account, result, {
     settleMs,
     durationMs: Date.now() - startedAt,
+    ...(inboxNewestAt ? { inboxNewestAt } : {}),
     ...(outcome.errors.length > 0 ? { detail: outcome.errors.join('; ').slice(0, 300) } : {}),
   });
   return result;

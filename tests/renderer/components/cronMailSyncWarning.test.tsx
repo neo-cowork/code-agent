@@ -28,14 +28,21 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 }));
 
 import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
-import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
+import {
+  CRON_MAIL_SYNC_FAILED_NOTICE,
+  CRON_MAIL_SYNC_FAILED_NOTICE_EN,
+  CRON_MAIL_SYNC_STALE_NOTICE,
+  CRON_MAIL_SYNC_STALE_NOTICE_EN,
+} from '../../../src/host/cron/cronAgentPrompt';
 
 const NOW = new Date(2026, 11, 5, 8, 30).getTime();
 const originalTriggerJob = useCronStore.getState().triggerJob;
 const originalOpenSettingsTab = useAppStore.getState().openSettingsTab;
 
-function staleRun(language: 'zh' | 'en', mailSyncFailed: boolean): CronJobExecution {
-  const notice = language === 'en' ? CRON_MAIL_SYNC_FAILED_NOTICE_EN : CRON_MAIL_SYNC_FAILED_NOTICE;
+function staleRun(language: 'zh' | 'en', mailSyncFailed: boolean, mailSyncStale = false): CronJobExecution {
+  const notice = mailSyncStale
+    ? (language === 'en' ? CRON_MAIL_SYNC_STALE_NOTICE_EN : CRON_MAIL_SYNC_STALE_NOTICE)
+    : (language === 'en' ? CRON_MAIL_SYNC_FAILED_NOTICE_EN : CRON_MAIL_SYNC_FAILED_NOTICE);
   return {
     id: 'exec-stale',
     jobId: 'job-morning-triage',
@@ -54,6 +61,7 @@ function staleRun(language: 'zh' | 'en', mailSyncFailed: boolean): CronJobExecut
       urgency: 'can_wait',
       digest: { summary: `urgency: can_wait\n${notice}\n今天必须处理：签合同。`, artifacts: [] },
       ...(mailSyncFailed ? { mailSyncFailed: true } : {}),
+      ...(mailSyncStale ? { mailSyncStale: true } : {}),
     },
   };
 }
@@ -66,15 +74,17 @@ afterEach(() => {
 
 describe('run detail: mailbox could not sync', () => {
   it.each([
-    ['zh', CRON_MAIL_SYNC_FAILED_NOTICE, '重新同步', '去设置直连邮箱'],
-    ['en', CRON_MAIL_SYNC_FAILED_NOTICE_EN, 'Sync again', 'Set up direct mailbox'],
-  ] as const)('%s: the same sentence the host wrote, then "Sync again" reruns and the other button opens connectors', async (language, sentence, again, settings) => {
+    ['zh', false, CRON_MAIL_SYNC_FAILED_NOTICE, '重新同步', '去设置直连邮箱'],
+    ['en', false, CRON_MAIL_SYNC_FAILED_NOTICE_EN, 'Sync again', 'Set up direct mailbox'],
+    ['zh', true, CRON_MAIL_SYNC_STALE_NOTICE, '重新同步', '去设置直连邮箱'],
+    ['en', true, CRON_MAIL_SYNC_STALE_NOTICE_EN, 'Sync again', 'Set up direct mailbox'],
+  ] as const)('%s (inbox stale: %s): the same sentence the host wrote, then "Sync again" reruns and the other button opens connectors', async (language, stale, sentence, again, settings) => {
     useAppStore.setState({ language });
     const triggerJob = vi.fn().mockResolvedValue(null);
     const openSettingsTab = vi.fn();
     useCronStore.setState({ triggerJob });
     useAppStore.setState({ openSettingsTab });
-    render(<CronExecutionDetail execution={staleRun(language, true)} jobName="晨间分诊" />);
+    render(<CronExecutionDetail execution={staleRun(language, true, stale)} jobName="晨间分诊" />);
 
     const warning = screen.getByTestId('cron-mail-sync-warning');
     expect(screen.getByTestId('cron-mail-sync-warning-sentence').textContent).toBe(sentence);
