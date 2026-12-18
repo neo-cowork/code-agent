@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from './spreadsheetGuard';
 // ============================================================================
 // Excel Edit - Atomic cell/row/column level editing for existing Excel files
 // ============================================================================
@@ -295,6 +296,8 @@ export async function executeExcelEdit(
     };
   }
 
+  const blocked = await spreadsheetWriteFailure(file_path);
+  if (blocked) return { success: false, error: blocked.error, metadata: blocked.meta };
   // Create backup snapshot before editing
   const snapshot = createSnapshot(file_path, `excel-edit: ${operations.length} ops`);
 
