@@ -294,6 +294,29 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).toHaveBeenCalledTimes(0);
   });
 
+  it('dispatches to /responses with the one-use guard when the approved candidate uses the Responses protocol', async () => {
+    const respCandidate = { provider: 'openai', model: 'gpt-4o', baseUrl: 'https://resp.test/v1', protocol: 'responses' as const };
+    h.candidates.mockReturnValue([respCandidate]);
+    h.wire.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      data: {
+        id: 'resp_1',
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Weekly review' }] }],
+      },
+    });
+    const result = await run(async () => allow);
+    expect(result).toMatchObject({ ok: true });
+    expect(h.wire).toHaveBeenCalledTimes(1);
+    const [request] = h.wire.mock.calls[0];
+    expect(request.url).toBe('https://resp.test/v1/responses');
+    expect(request.maxRedirects).toBe(0);
+    expect(request.data.model).toBe('gpt-4o');
+    expect(JSON.stringify(request.data)).toContain('data:image/png;base64,' + windowBytes.toString('base64'));
+    expect(JSON.stringify(result)).toContain('Weekly review');
+  });
+
   it('never captures the desktop for a missing or unresolved window and keeps capture-only local', async () => {
     const ask = vi.fn(async () => allow);
     for (const windowName of [undefined, 'Other']) expect((await run(ask, { windowName })).ok).toBe(false);

@@ -107,6 +107,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   resultDisplayText?: string;
   sensitiveStepReport?: string;
   screenshotReport?: { success: boolean; content: string };
+  screenshotCallCount?: number;
   nonScreenshotToolSeen?: true;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
@@ -738,7 +739,10 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
-        if (call.name !== 'screenshot' && call.name !== 'tool_search' && call.name !== 'ToolSearch') {
+        if (call.name === 'screenshot') {
+          task.screenshotCallCount = (task.screenshotCallCount ?? 0) + 1;
+          if (task.screenshotCallCount > 1) delete task.screenshotReport;
+        } else if (call.name !== 'tool_search' && call.name !== 'ToolSearch') {
           task.nonScreenshotToolSeen = true;
           delete task.screenshotReport;
         }
@@ -771,7 +775,8 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
-      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && isBuiltInScreenshotAnalysisResult(result)) {
+      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
+        && isBuiltInScreenshotAnalysisResult(result)) {
         task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
       }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
