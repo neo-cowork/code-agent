@@ -15,11 +15,11 @@ function captureObjective(request: string) {
   // The command center can carry the same request in both the detour context and the envelope.
   const text = request.replace(/^([\s\S]+)\n\1$/, '$1')
     .replace(NO_COPY_ZH, ' ').replace(NO_COPY_EN, ' ')
-    .replace(/(?:吧|呀|啊|呢|吗|嘛|哦|啦|哈|谢谢|就好|即可)(?=[\s，。！？,.!?]|$)/gu, ' ')
+    .replace(/(?:谢谢|就好|即可|[了吧呀啊呢吗嘛哦啦哈])+(?=[\s，。！？,.!?]|$)/gu, ' ')
     .replace(/\b(?:use|using|with)\s+(?:delegate_task(?:\s+and\s+screenshot)?|screenshot)\b/gi, '')
     .replace(/\b(?:please|thanks|could you|can you|to|and|then|here|me|my|the|a|of|this|now|current)\b|[.,!?，。！？]|麻烦|请|(?:能不能|可以|能)?帮我|给我|现在的?|当前的?|一下|在这里|然后|并且?/gi, ' ')
     .replace(/\s+/g, ' ').trim();
-  const capture = /^(?:(?:(?:take|capture) )?screen ?shot(?: screen)?|capture screen)\b|^截\s*(?:张|一张|个)?\s*(?:屏幕|屏|图)/i.exec(text);
+  const capture = /^(?:(?:(?:take|capture) )?screen ?shot(?: screen)?|capture screen)\b|^截\s*(?:张|一张|个)?\s*(?:(?:屏幕\s*)?截图|屏幕|屏|图)/i.exec(text);
   if (!capture) return;
   const rest = text.slice(capture[0].length).trim();
   if (!rest || /^(?:show (?:screen ?shot|it)|展示截图|显示截图|看看)$/i.test(rest)) return 'capture';

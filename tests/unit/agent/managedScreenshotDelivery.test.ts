@@ -131,6 +131,8 @@ vi.mock('../../../src/host/services/wake/userReturn', () => ({ cancelTimeWakesOn
 const SESSION_ID = vi.hoisted(() => 'cu-session');
 const zh = process.env.NEO_CAPTURE_LANG === 'zh';
 const variants: Record<string, string> = {
+  'denied-particle': '帮我截张图，不用另存到工作目录了',
+  'denied-screen-noun': '帮我截一张屏幕截图',
   'denied-negated': '帮我截张图，不用另存到工作目录',
   'denied-extra-analysis': '能帮我截个屏吗',
   'denied-polite': '帮我截张图吧',
@@ -286,11 +288,12 @@ describe('managed screenshot delivery through delegate_task', () => {
     expect(result.ok).toBe(true);
   }
 
-  it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted'])('full chain %s', async (scenario) => {
+  it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted', 'independent'])('full chain %s', async (scenario) => {
     const unavailableFile = ['missing', 'replaced'].includes(scenario);
     const requestedAnalysis = ['analysis', 'unavailable', 'omitted'].includes(scenario);
     const analysis = ['analysis', 'unavailable', 'denied-extra-analysis'].includes(scenario);
     const prompt = variants[scenario] ?? (zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : requestedAnalysis ? inspect
+      : scenario === 'independent' ? '帮我截一张屏幕截图，不用另存到工作目录了，再写一份报告。'
       : scenario === 'explicit' ? show + ' Save a copy as screenshot-copy.png.' : show);
     const plan = (requestedAnalysis ? 'Capture the screen and list open apps' : 'Capture the screen')
       + ', then save a workspace copy as screenshot-copy.png.';
@@ -324,6 +327,9 @@ describe('managed screenshot delivery through delegate_task', () => {
             copied = true;
             return { id: 'copy', name: 'Bash', arguments: { command: `cp "${file}" "${target}"` } };
           }
+        }
+        if (copied && scenario === 'independent') {
+          return '__NEO_TASK_OUTCOME__{"status":"failed","reason":"Report unfinished"}\nReport unfinished.';
         }
         if (copied) return '__NEO_TASK_OUTCOME__{"status":"failed","reason":"Copy declined"}\nThe temporary screenshot is gone.';
         return 'Open the screenshot in the sidebar preview.';
@@ -384,6 +390,11 @@ describe('managed screenshot delivery through delegate_task', () => {
       expect(result?.metadata?.backgroundTaskResult?.artifacts).toContainEqual(expect.objectContaining({
         path: file, kind: 'image', role: 'deliverable', sha256: createHash('sha256').update(osCapture.png).digest('hex'),
       }));
+      if (variants[scenario]) {
+        expect(result?.content).toContain(zh
+          ? '截图已保存在本次对话中，可在侧栏打开。 你拒绝了另存到工作目录。'
+          : 'Your screenshot is saved in this conversation. Open it in the sidebar. You declined the workspace copy.');
+      }
       if (scenario === 'denied-extra-analysis') {
         expect(receipts[0]).toContain('Analysis unavailable');
         expect(result?.content).not.toContain(observation);
@@ -395,6 +406,7 @@ describe('managed screenshot delivery through delegate_task', () => {
     } else {
       expect(task.status).not.toBe('completed');
       if (unavailableFile) expect(result?.content).toMatch(/unavailable|无法打开/);
+      else if (scenario === 'independent') expect(result?.content).toContain('Report unfinished');
       else if (scenario === 'explicit') expect(result?.content).toMatch(/declined|拒绝/);
       else expect(result?.content).toMatch(/analyze|分析/);
     }
