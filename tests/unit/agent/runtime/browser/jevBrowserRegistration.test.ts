@@ -27,6 +27,7 @@ const LEGACY_CHECKS = [
 interface SiteOptions {
   /** First capture before the form renders (B3). */
   lateFirstScreen?: boolean;
+  receipt?: string;
   /** Value the field holds after typing, when it differs from what was typed. */
   readBack?: (step: number, typed: string) => string;
   /** Value quick type generates for a step. */
@@ -73,7 +74,7 @@ function registrationSite(options: SiteOptions = {}) {
       final.snapshot.headings.push({ level: 2, text: heading });
       host.pages = [final];
       host.formValues = {};
-      host.visibleText = [TITLE, heading, ...FIELDS.flatMap(([label], index) => [label, stored[index]])].join('\n');
+      host.visibleText = [TITLE, heading, options.receipt ?? FIELDS.flatMap(([label], index) => [label, stored[index]]).join('\n')].join('\n');
       return;
     }
     host.pages = [stepPage(step)];
@@ -186,6 +187,67 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     it('does not certify when the page is not completed', async () => {
       const site = registrationSite({ finalHeading: 'Payment required' });
       const { result } = await site.run(checks);
+      expect(result.status).not.toBe('done_verified');
+    });
+  });
+
+  const c3 = [TEXT_CHECK, { kind: 'url_includes', needle: '/register' }];
+  const into = 'Type "Alex Chen" into the "Attendee name" field, then click Next. '
+    + 'Enter alex.chen@example.test into Email address and click Next. '
+    + 'Choose/type "Design Systems" for the "Workshop preference" field, then click Complete registration.';
+  describe.each([
+    { label: 'Fill with', task: TASK, checks: PAGE_CHECKS },
+    { label: 'C3 type/enter into', task: into, checks: c3 },
+  ])('$label with page assertions alone', ({ task, checks }) => {
+    it('rejects an incorrect generated email accepted and echoed unchanged', async () => {
+      const site = registrationSite({ generate: (i) => i === 1 ? 'wrong@example.test' : FIELDS[i][1] });
+      const { result } = await site.run(checks, task);
+      expect(site.registers[1].value).toBe('wrong@example.test');
+      expect(result.status).not.toBe('done_verified');
+    });
+
+    it.each([0, 1, 2])('rejects skipped field %i even without a receipt echo', async (skipTyping) => {
+      const site = registrationSite({ skipTyping, acceptEmpty: true, receipt: '' });
+      const { result } = await site.run(checks, task);
+      expect(site.registers.at(-1)?.done).toBe(true);
+      expect(result.status).not.toBe('done_verified');
+    });
+
+    it('rejects Go straight to completion without submission', async () => {
+      const goal = snapshot(TITLE, [], URL);
+      goal.snapshot.headings.push({ level: 2, text: PHRASE });
+      const host = new FakeHost([snapshot(TITLE, [button('tref_go', 'Go')], URL)]);
+      host.url = URL;
+      host.clickTargetRef = async () => {
+        host.pages = [goal];
+        host.visibleText = PHRASE;
+        return 'navigated';
+      };
+      const model = stubSystemOne(() => answers({ target: 'tref_go' }));
+      const result = await runLoop(host, model, { task, assertions: checks });
+      expect(result.reason).toBe('form_unconfirmed');
+    });
+
+    it('permits identical stacked and inline echoes after one registration', async () => {
+      const site = registrationSite({ receipt: 'Email address\nalex.chen@example.test\nEmail address: alex.chen@example.test' });
+      const { result } = await site.run(checks, task);
+      expect(result.status).toBe('done_verified');
+      expectOneRegistration(site.registers);
+    });
+  });
+
+  describe.each([
+    { label: 'C3', checks: c3 },
+    { label: 'explicit fields', checks: [...FIELD_CHECKS, TEXT_CHECK] },
+  ])('$label receipt', ({ checks }) => {
+    it.each([
+      'Email address\nwrong@example.test',
+      'Email address: wrong@example.test\nEmail address\nalex.chen@example.test',
+      'Email address: alex.chen@example.test\nEmail address:\nwrong@example.test',
+    ])('rejects a conflicting echo %s', async (receipt) => {
+      const site = registrationSite({ receipt });
+      const { result } = await site.run(checks);
+      expectOneRegistration(site.registers);
       expect(result.status).not.toBe('done_verified');
     });
   });
