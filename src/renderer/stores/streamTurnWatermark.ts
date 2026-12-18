@@ -492,6 +492,7 @@ function collectPostWatermarkExtras(
   watermark: number,
   baseContent: string,
   baseReasoning: string,
+  throughSeq = Number.POSITIVE_INFINITY,
 ): {
   extraContent: string;
   extraReasoning: string;
@@ -518,7 +519,7 @@ function collectPostWatermarkExtras(
   let extraReasoning = reasoningFlushEntry
     ? resolveUnsequencedFlushTailAtWatermark(baseReasoning, reasoningFlushEntry.reasoning, reasoningFlushEntry.unsequencedReasoningTail)
     : '';
-  const afterEntries = getSequencedDeltasInSegmentAfter(turnId, floorWatermark, upperSeq);
+  const afterEntries = getSequencedDeltasInSegmentAfter(turnId, floorWatermark, Math.min(upperSeq, throughSeq));
   for (const entry of afterEntries) {
     extraContent += entry.content + (entry.unsequencedContentTail ?? '');
     extraReasoning += entry.reasoning + (entry.unsequencedReasoningTail ?? '');
@@ -531,6 +532,29 @@ function collectPostWatermarkExtras(
     extraReasoning,
     nextWatermark,
     hasExtras: afterEntries.length > 0 || extraContent.length > 0 || extraReasoning.length > 0,
+  };
+}
+
+// When stream_reconnecting was lost, entries recorded under the old segment
+// can already belong to the continuation. Only the host boundary separates them.
+export function freezeDraftThroughSequence(
+  draft: Message,
+  turnId: string,
+  segment: number,
+  throughSeq: number,
+): Message {
+  if (!throughSeq || !getSequencedDeltasInSegmentAfter(turnId, throughSeq, Infinity).length) return draft;
+  const base = hydratedSegmentBases.get(turnId)?.get(segment);
+  const content = base?.baseContent ?? '';
+  const reasoning = base?.baseReasoning ?? '';
+  const extras = collectPostWatermarkExtras(
+    turnId, segment, base?.segmentBaseDeltaSeq ?? 0, base?.baseWatermark ?? 0,
+    content, reasoning, throughSeq,
+  );
+  return {
+    ...draft,
+    content: content + extras.extraContent,
+    reasoning: reasoning + extras.extraReasoning || undefined,
   };
 }
 

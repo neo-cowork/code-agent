@@ -801,6 +801,81 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     ]);
   });
 
+  it.each([false, true])('splits a missed B2 redirect during forced reload (hydrated base and early suffix: %s)', async (hydrated) => {
+    const sessionId = 'session-missed-b2';
+    const turnId = 'turn-missed-b2';
+    const user: Message = { id: 'u', role: 'user', content: '续写', timestamp: 1 };
+    const first = '断点前半截正文。';
+    const continuation = '补充说明：断点前半截正文。';
+    const snapshot: StreamRecoverySnapshot = {
+      streamStatus: 'incomplete', stableForExecution: false, incompleteToolCallIds: [],
+      sessionId, turnId, runId: 'run-b2', content: continuation, reasoning: '', deltaSeq: 8,
+      streamSegment: 1, segmentBaseDeltaSeq: 1, isFinal: false, timestamp: 30,
+      toolCalls: [], estimatedTokens: 10,
+    };
+    const base = hydrated ? {
+      ...snapshot, streamSegment: 0, segmentBaseDeltaSeq: 0, content: first, reasoning: '思', deltaSeq: 1,
+    } : null;
+    let release!: () => void;
+    let notify!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const requested = new Promise<void>(resolve => { notify = resolve; });
+    let reload = false;
+    Object.assign(window, { domainAPI: { invoke: async (domain: string, action: string) => {
+      if (domain !== IPC_DOMAINS.SESSION || action !== 'load') return { success: true, data: [] };
+      if (reload) {
+        notify();
+        await pending;
+      }
+      return { success: true, data: makeSessionPayload(sessionId, user, reload ? snapshot : base) };
+    } } });
+    useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [], streamSnapshot: null });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    const store = useSessionStore.getState;
+    await store().switchSession(sessionId);
+    const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: turnId, committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(), segmentRedirectByTurn: new Map(),
+    };
+    const emit = (deltaSeq: number, text: string, path = 'content') => applyConversationStreamEvent({
+      type: 'message_delta', sessionId,
+      data: { role: 'assistant', path, op: 'append', text, turnId, messageId: turnId, deltaSeq },
+    } as AgentEvent, state, {
+      addMessage: store().addMessage, updateMessage: store().updateMessage,
+      appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+      setMessages: store().setMessages, getMessages: () => store().messages, queueUpdate: () => {},
+    });
+    if (!hydrated) store().addMessage({ id: turnId, role: 'assistant', content: '', timestamp: 2 });
+    emit(1, first);
+    reload = true;
+    const loading = store().switchSession(sessionId, { force: true });
+    await requested;
+    emit(2, '补');
+    expect(projectedAssistantText(store().messages, sessionId)).toBe(first + '补');
+    if (hydrated) {
+      emit(9, '补');
+      emit(10, '思', 'reasoning');
+    }
+    release();
+    await loading;
+    emit(8, '前半截正文。');
+    emit(9, '补');
+    const messages = store().messages;
+    const projection = applyStreamingMessageDeltasToProjection(
+      projectTurns(messages, sessionId, true), messages, useStreamingMessageAccumulatorStore.getState().entries,
+    );
+    await act(async () => {
+      render(<TurnCard turn={projection.turns[0]} sessionId={sessionId} isLastTurn />);
+    });
+    const bodies = document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text');
+    expect(Array.from(bodies, el => {
+      const clone = el.cloneNode(true) as Element;
+      clone.querySelectorAll('.sr-only').forEach(node => node.remove());
+      return clone.textContent?.trim();
+    })).toEqual([first, continuation + '补']);
+    if (hydrated) expect(messages.filter(m => m.role === 'assistant').map(m => m.reasoning)).toEqual(['思', '思']);
+  });
+
   it('fills a missing increment on replay_gap via real /api/events SSE reconnect and appends subsequent text without a hole before final-message replacement', async () => {
     const sessionId = 'session-replay-gap';
     const turnId = 'turn-replay-gap';

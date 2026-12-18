@@ -10,6 +10,7 @@ import {
 import {
   advanceTurnWatermarkOnMerge,
   applyBufferedTurnDeltasToRecoveryMessages,
+  freezeDraftThroughSequence,
   mergeSequencedSnapshotFields,
   noteSnapshotSegmentBoundary,
   resolveLivePrimaryDraftSegment,
@@ -532,7 +533,8 @@ function mergeNumberedRecoverySnapshotMessage(
     }
     if (liveSegment < targetSegment) {
       liveById.delete(sameIdLive.id);
-      const frozenPreBreak = buildFrozenPreRecoveryDraft(sameIdLive, snapshotById, liveById);
+      const preBreak = freezeDraftThroughSequence(sameIdLive, recoveryTurnId, liveSegment, segmentBaseDeltaSeq);
+      const frozenPreBreak = buildFrozenPreRecoveryDraft(preBreak, snapshotById, liveById);
       const earlierB2: Message[] = [];
       for (let index = 0; index < Math.min(b2Drafts.length, targetSegment - 1); index += 1) {
         const priorB2 = b2Drafts[index];
