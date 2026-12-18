@@ -118,6 +118,11 @@ beforeEach(() => {
 afterEach(() => {
   endVoiceDispatch();
   vi.useRealTimers();
+  if (process.env.VOICE_SHELL_TRACE === '1') {
+    for (const span of actions()) {
+      process.stdout.write(`TRACE_SHELL_ROW=${JSON.stringify(span.attributes)}\n`);
+    }
+  }
   // 隐私：命令文本、任务标题、prompt 一个字都不许进遥测。
   const values = JSON.stringify(spans.map(s => Object.values(s.attributes)));
   expect(values).not.toContain(title);

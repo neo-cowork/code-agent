@@ -354,6 +354,11 @@ describe('voice early first-step rejection receipts (production path)', () => {
     delete process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP;
     delete process.env.CODE_AGENT_JEV_VOICE_INTERRUPT;
     vi.useRealTimers();
+    if (process.env.VOICE_REJECT_TRACE === '1' && rejectRows().length > 0) {
+      for (const row of rejectRows()) {
+        process.stdout.write(`TRACE_REJECT_ROW=${JSON.stringify(row.data)}\n`);
+      }
+    }
     // 回执字段是受控词表 + 数字 + 合成 id，绝不许夹带字幕原文或目标名。
     for (const row of rejectRows()) {
       expect(JSON.stringify(row.data)).not.toContain('Calculator');
