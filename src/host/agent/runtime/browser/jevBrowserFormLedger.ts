@@ -130,7 +130,7 @@ function requestedFields(task: string): RequestedField[] {
     const action = /\b(fill|type|enter)\s+(.+)$/i.exec(clause);
     if (!action || /\b(?:not|never|press|hit|don't)\s+$/i.test(clause.slice(0, action.index))) continue;
     const fill = action[1].toLowerCase() === 'fill';
-    const parts = action[2].split(fill ? /\s+with\s+/i : /\s+(?:into|in|for)\s+/i);
+    const parts = action[2].split(fill ? /\s+with:?\s+/i : /\s+(?:into|in|for)\s+/i);
     if (parts.length !== 2) continue;
     const [label, literal] = fill ? parts : parts.reverse();
     const name = leadingLiteral(label.replace(/^the\s+/i, '').replace(/\s+(?:(?:text|input)\s+)?field$/i, ''));
