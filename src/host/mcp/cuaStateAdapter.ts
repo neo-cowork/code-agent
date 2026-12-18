@@ -372,11 +372,16 @@ export class CuaStateAdapter {
     const state = Number.isInteger(elementIndex) ? this.findAnnotationState(context, stateId) : undefined;
     if (!state) return { ok: false, reason: 'missing' };
     if (this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
-    if (await this.validateCurrentRoot(state, context)) return { ok: false, reason: 'wrong_window' };
+    if (await this.validateCurrentRoot(state, context, false)) return { ok: false, reason: 'wrong_window' };
     const stored = [...state.elements.values()].find((item) => item.providerIndex === elementIndex);
     if (!stored) return { ok: false, reason: 'missing' };
     const frame = usableAnnotationFrame(stored.view.frame);
     if (!frame) return { ok: false, reason: 'no_frame' };
+    // Another mark or observation may have won while list_windows was in flight.
+    if (this.findAnnotationState(context, stateId) !== state || this.validateStateForAction(state)) {
+      return { ok: false, reason: 'stale' };
+    }
+    state.consumed = true;
     return { ok: true, frame };
   }
 
@@ -410,6 +415,7 @@ export class CuaStateAdapter {
   private async listRoots(
     onScreenOnly: boolean,
     context: CuaDriverCallContext,
+    cacheRoots = true,
   ): Promise<ComputerUseRootRefV1[]> {
     const result = await this.driver.call('list_windows', { on_screen_only: onScreenOnly }, context);
     if (!result.success) {
@@ -418,8 +424,7 @@ export class CuaStateAdapter {
     const structured = result.structured ?? parseJsonObject(result.output);
     const windows = structured && Array.isArray(structured.windows) ? structured.windows : [];
     const roots = windows.map(parseRoot).filter((root): root is ComputerUseRootRefV1 => Boolean(root));
-    const byRoot = new Map(roots.map((root) => [rootKey(root), root]));
-    this.rootsByOwner.set(ownerKey(context), byRoot);
+    if (cacheRoots) this.rootsByOwner.set(ownerKey(context), new Map(roots.map((root) => [rootKey(root), root])));
     return roots;
   }
 
@@ -788,10 +793,11 @@ export class CuaStateAdapter {
   private async validateCurrentRoot(
     state: StoredState,
     context: CuaDriverCallContext,
+    cacheRoots = true,
   ): Promise<{ kind: ComputerUseStateErrorKindV1; message: string } | null> {
     let roots: ComputerUseRootRefV1[];
     try {
-      roots = await this.listRoots(false, context);
+      roots = await this.listRoots(false, context, cacheRoots);
     } catch (error) {
       return {
         kind: 'provider_error',

@@ -230,6 +230,19 @@ describe('point_on_screen through ToolExecutor', () => {
     );
   });
 
+  it('allows only one mark per observation even when two requests race', async () => {
+    const { stateId } = await observe();
+    const attempts = await Promise.all([point(stateId, 3, 'Click here'), point(stateId, 3, 'Click here')]);
+    expect(attempts.filter(({ result }) => result.success)).toHaveLength(1);
+    const again = await point(stateId, 3, 'Click again');
+    expect(again.result).toMatchObject({
+      success: false,
+      error: 'The screen changed. Look at the window again before pointing.',
+    });
+    expect(again.calls).toEqual([]);
+    expect(bridge.payloads).toHaveLength(1);
+  });
+
   it('does not mark from an older run after the same session looks again', async () => {
     const first = await observe();
     driver.observations.push(snapshot('snap-run2', [control(3, 400)]));
