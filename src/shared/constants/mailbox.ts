@@ -93,6 +93,12 @@ export const MAIL_APP_SYNC = {
   MIN_INTERVAL_MS: 120_000,
   /** Longest the sync script may run before it is stopped and counted as a timeout. */
   COMMAND_TIMEOUT_MS: 15_000,
+  /**
+   * The commands also answer when Mail cannot reach the server. After the wait, an account whose
+   * inbox on this Mac holds nothing received within this long is not counted as synced. The stale
+   * notice copy says "over a day" (CRON_MAIL_SYNC_STALE_NOTICE, renderer cronMailSync.staleNotice).
+   */
+  STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

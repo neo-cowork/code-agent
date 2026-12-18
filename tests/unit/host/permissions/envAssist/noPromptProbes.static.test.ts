@@ -199,7 +199,7 @@ it('static-contract: the pre-read Mail refresh runs only inside an approved mail
   expect(imports, 'what the refresh module imports').toEqual([
     '../../../shared/constants: MAIL_APP_SYNC',
     '../../services/infra/logger: createLogger',
-    './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, sharedAppleScriptHandlers',
+    './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, parseAppleScriptDate, sharedAppleScriptHandlers',
   ]);
 });
 

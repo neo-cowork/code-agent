@@ -272,6 +272,7 @@ export async function executeCronAgentAction(
   ].join('\n\n');
   const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
   let lastAssistantMessage: Message | undefined;
+  let mailSyncFailed: ReturnType<typeof cronRunReadStaleMail>;
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -292,7 +293,6 @@ export async function executeCronAgentAction(
   let result: unknown; let finalAssistantText = '';
   let runError: unknown; let runFailed = false;
   let permissionDenied: CronPermissionDeniedMarker | undefined;
-  let mailSyncFailed = false;
   let artifactContext: CronRunArtifactContext | undefined;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
@@ -546,7 +546,7 @@ export async function executeCronAgentAction(
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
   if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action, mailSyncFailed) : finalAssistantText;
     const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
     await host.deliverCronResult(definition, pushText || result, executionId);
   } else {

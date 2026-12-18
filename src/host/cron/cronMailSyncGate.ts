@@ -2,9 +2,10 @@
 // Cron mail sync gate — a run that read Mac Mail's local copy without a confirmed refresh
 // ----------------------------------------------------------------------------
 // The mail tool refreshes Mail before list_messages and records the outcome as metadata.mailSync.
-// When the last list of some mailbox in the run came after a failed refresh, the host (not the
-// model) treats what was read as possibly out of date: tasks with urgency criteria do not
-// interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed
+// When the last list of some mailbox in the run came after a refresh that was not confirmed (Mail
+// failed it: 'failed'; or Mail took it but the inbox on this Mac has nothing recent: 'stale'), the
+// host (not the model) treats what was read as possibly out of date: tasks with urgency criteria do
+// not interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed
 // text. The run itself still completes.
 // ============================================================================
 
@@ -12,7 +13,13 @@ import type { Message } from '../../shared/contract/message';
 import type { AgentAction } from '../../shared/contract/cron';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { createLogger } from '../services/infra/logger';
-import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN, resolveCronReplyLanguage } from './cronAgentPrompt';
+import {
+  CRON_MAIL_SYNC_FAILED_NOTICE,
+  CRON_MAIL_SYNC_FAILED_NOTICE_EN,
+  CRON_MAIL_SYNC_STALE_NOTICE,
+  CRON_MAIL_SYNC_STALE_NOTICE_EN,
+  resolveCronReplyLanguage,
+} from './cronAgentPrompt';
 import type { CronAgentActionResult } from './cronNormalizers';
 import { sanitizePushBody } from './cronResultDelivery';
 
@@ -21,14 +28,24 @@ const logger = createLogger('CronMailSyncGate');
 const URGENCY_HEADER_LINE = /^\s*urgency\s*:/i;
 const MUST_TODAY_HEADER_LINE = /^(\s*urgency\s*:\s*)must_today(\s*)$/gim;
 
-/** For each mailbox (account + folder) the run listed, the latest successful list decides. */
-export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | 'toolCalls' | 'toolResults'>[]): boolean {
+/** Why a run's mail read is not confirmed fresh: Mail failed the refresh, or took it but its inbox has nothing recent. */
+type CronMailSyncState = 'failed' | 'stale';
+
+function syncState(sync: object): CronMailSyncState | undefined {
+  const { ok, failures } = sync as { ok?: unknown; failures?: unknown };
+  if (ok !== false) return undefined;
+  const reasons = Array.isArray(failures) ? failures.map((failure) => (failure as { reason?: unknown })?.reason) : [];
+  return reasons.length > 0 && reasons.every((reason) => reason === 'stale') ? 'stale' : 'failed';
+}
+
+/** For each mailbox (account + folder) the run listed, the latest successful list decides; 'failed' outranks 'stale'. */
+export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | 'toolCalls' | 'toolResults'>[]): CronMailSyncState | undefined {
   const callArgs = new Map<string, Record<string, unknown>>();
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     for (const call of message.toolCalls ?? []) callArgs.set(call.id, call.arguments ?? {});
   }
-  const staleByMailbox = new Map<string, boolean>();
+  const stateByMailbox = new Map<string, CronMailSyncState | undefined>();
   for (const message of messages) {
     if (message.role !== 'tool') continue;
     for (const result of message.toolResults ?? []) {
@@ -38,14 +55,17 @@ export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | '
       const key = args
         ? JSON.stringify([String(args.account ?? '').trim(), String(args.mailbox ?? '').trim()])
         : result.toolCallId;
-      staleByMailbox.set(key, (sync as { ok?: unknown }).ok === false);
+      stateByMailbox.set(key, syncState(sync));
     }
   }
-  return [...staleByMailbox.values()].some(Boolean);
+  const states = [...stateByMailbox.values()];
+  return states.includes('failed') ? 'failed' : states.includes('stale') ? 'stale' : undefined;
 }
 
-function noticeFor(prompt: string): string {
-  return resolveCronReplyLanguage(prompt) === 'en' ? CRON_MAIL_SYNC_FAILED_NOTICE_EN : CRON_MAIL_SYNC_FAILED_NOTICE;
+function noticeFor(prompt: string, state: CronMailSyncState): string {
+  const en = resolveCronReplyLanguage(prompt) === 'en';
+  if (state === 'stale') return en ? CRON_MAIL_SYNC_STALE_NOTICE_EN : CRON_MAIL_SYNC_STALE_NOTICE;
+  return en ? CRON_MAIL_SYNC_FAILED_NOTICE_EN : CRON_MAIL_SYNC_FAILED_NOTICE;
 }
 
 /**
@@ -57,10 +77,10 @@ function noticeFor(prompt: string): string {
  */
 export function cronMailSyncHoldsAlert(
   action: { urgencyCriteria?: string },
-  mailSyncFailed: boolean,
+  mailSync: CronMailSyncState | undefined,
   isExternalWatch: boolean,
 ): boolean {
-  return mailSyncFailed && !isExternalWatch && Boolean(action.urgencyCriteria?.trim());
+  return Boolean(mailSync) && !isExternalWatch && Boolean(action.urgencyCriteria?.trim());
 }
 
 /** The notice goes first; a leading urgency header stays the first line so it is still read as the header. */
@@ -75,26 +95,28 @@ function withNotice(summary: string | undefined, notice: string): string {
 export function withCronMailSyncPushNotice(
   finalAssistantText: string,
   { prompt, allowedPersonalSkillIds }: Pick<AgentAction, 'prompt' | 'allowedPersonalSkillIds'>,
+  mailSync: CronMailSyncState,
 ): string {
   const personalSkillPush = Boolean(normalizePersonalSkillIds(allowedPersonalSkillIds)?.length);
   const body = sanitizePushBody(finalAssistantText, personalSkillPush);
   if (body === null) return finalAssistantText;
   if (!body) return '';
-  const warnedBody = `${noticeFor(prompt)}\n\n${body}`;
+  const warnedBody = `${noticeFor(prompt, mailSync)}\n\n${body}`;
   return personalSkillPush ? `<cron_summary>\n${warnedBody}\n</cron_summary>` : warnedBody;
 }
 
 export function applyCronMailSyncGate<T extends CronAgentActionResult>(
   result: T,
-  mailSyncFailed: boolean,
+  mailSync: CronMailSyncState | undefined,
   prompt: string,
   jobId: string,
 ): T {
-  if (!mailSyncFailed) return result;
-  const notice = noticeFor(prompt);
+  if (!mailSync) return result;
+  const notice = noticeFor(prompt, mailSync);
   const digest = result.digest ?? { artifacts: [] };
   logger.warn('Cron run read Mail without a confirmed sync; summary warned and must_today capped', {
     jobId,
+    mailSync,
     urgency: result.urgency ?? null,
   });
   return {
@@ -106,5 +128,6 @@ export function applyCronMailSyncGate<T extends CronAgentActionResult>(
       ...(digest.fullSummary !== undefined ? { fullSummary: withNotice(digest.fullSummary, notice) } : {}),
     },
     mailSyncFailed: true,
+    ...(mailSync === 'stale' ? { mailSyncStale: true as const } : {}),
   };
 }

@@ -89,7 +89,12 @@ vi.mock('../../../src/host/task', () => ({
 import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/messageHandling/converter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { mailConnector } from '../../../src/host/connectors/native/mail';
-import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
+import {
+  CRON_MAIL_SYNC_FAILED_NOTICE,
+  CRON_MAIL_SYNC_FAILED_NOTICE_EN,
+  CRON_MAIL_SYNC_STALE_NOTICE,
+  CRON_MAIL_SYNC_STALE_NOTICE_EN,
+} from '../../../src/host/cron/cronAgentPrompt';
 import { executeCronAgentAction, type CronAgentActionHost } from '../../../src/host/cron/cronAgentAction';
 import { loadRecentCronExecutions } from '../../../src/host/cron/cronPersistence';
 import { getCronService } from '../../../src/host/cron/cronService';
@@ -134,7 +139,19 @@ interface ScriptedRun {
   /** Mail lists the model makes, in order; each gets the next sync reply for its account. */
   lists: Array<{ account: string; mailbox: string }>;
   syncReplies: string[];
+  /** How long ago each account's inbox on this Mac last received a message, per inbox check (default: an hour). */
+  inboxAgesMs?: number[];
   answer: string;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const TWO_DAYS_MS = 48 * HOUR_MS;
+
+/** The local wall-clock text Mail's isoDateText handler prints for an instant. */
+function localIso(ms: number): string {
+  const d = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 let toolOutputs: string[] = [];
@@ -146,10 +163,19 @@ function scriptOf(args: string[]): string[] {
 /** The model step: list mail through the real tool resolver, store results the way the agent loop does, then answer. */
 function scriptRun(run: ScriptedRun): void {
   const syncReplies = [...run.syncReplies];
+  const inboxAges = [...(run.inboxAgesMs ?? [])];
+  let lastSynced = '';
   state.runProcess.mockReset();
   state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
     const script = scriptOf(args);
-    if (script.includes('synchronize with acc')) return { stdout: syncReplies.shift() ?? '', stderr: '' };
+    if (script.includes('synchronize with acc')) {
+      const reply = syncReplies.shift() ?? '';
+      lastSynced = reply.split('|')[0];
+      return { stdout: reply, stderr: '' };
+    }
+    if (script.includes('set inboxRef to mailbox "INBOX" of acc')) {
+      return { stdout: `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`, stderr: '' };
+    }
     if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
     throw new Error(`unexpected osascript: ${script.join(' / ')}`);
   });
@@ -255,7 +281,8 @@ describe('morning triage: the mailbox sync failed', () => {
     expect(readableCronRunText(result.digest.summary)).toContain('客户要求你今天 11:00 前本人到场签合同');
     expect(state.notifyTaskComplete).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
-    expect(gateWarnings()).toEqual([[expect.any(String), { jobId: job.id, urgency: 'must_today' }]]);
+    expect(gateWarnings()).toEqual([[expect.any(String), { jobId: job.id, mailSync: 'failed', urgency: 'must_today' }]]);
+    expect(result).not.toHaveProperty('mailSyncStale');
   });
 
   it('the English template gets the English warning', async () => {
@@ -268,6 +295,54 @@ describe('morning triage: the mailbox sync failed', () => {
   });
 });
 
+describe('morning triage: Mail took the sync, but its inbox has had nothing new for over a day (sync not confirmed)', () => {
+  it('stores can_wait + mailSyncFailed + mailSyncStale, opens the summary with the "may not have synced" sentence, and sends no completion notice', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-stale', mailbox: 'INBOX' }], syncReplies: ['163-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    const { job, execution, result } = await runNow(morningTriageInput('zh'), 1);
+
+    expect(execution?.status).toBe('completed');
+    expect(toolOutputs[0].split('\n')[0]).toMatch(/^The newest message in the inbox of the account "163-stale" on this Mac arrived at .+, over a day ago, so Mail may not have synced with the server/);
+    expect(toolOutputs[0]).toContain('今天11:00前必须本人到场签合同');
+    expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: false, accounts: [], failures: [{ account: '163-stale', reason: 'stale', inboxNewestAt: expect.any(String) }],
+    })]]);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncFailed).toBe(true);
+    expect(result.mailSyncStale).toBe(true);
+    expect(result.notifySuppressed).toBe(true);
+    expect(result.digest.summary.split('\n').slice(0, 2)).toEqual(['urgency: can_wait', CRON_MAIL_SYNC_STALE_NOTICE]);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
+    expect(gateWarnings()).toEqual([[expect.any(String), { jobId: job.id, mailSync: 'stale', urgency: 'must_today' }]]);
+  });
+
+  it('the English template gets the English "may not have synced" sentence', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-stale-en', mailbox: 'INBOX' }], syncReplies: ['163-stale-en|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    const { result } = await runNow(morningTriageInput('en'), 1);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE_EN);
+    expect(result.urgency).toBe('can_wait');
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('a failed sync of one mailbox outranks a stale one: the run says it could not sync', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({
+      lists: [{ account: '163-mixed', mailbox: 'INBOX' }, { account: 'Work-mixed', mailbox: 'INBOX' }],
+      syncReplies: ['163-mixed|ok', 'Work-mixed|disabled'],
+      inboxAgesMs: [TWO_DAYS_MS],
+      answer: MUST_TODAY_ANSWER,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+    expect(result.mailSyncFailed).toBe(true);
+    expect(result).not.toHaveProperty('mailSyncStale');
+    expect(result.urgency).toBe('can_wait');
+  });
+});
+
 describe('morning triage: the mailbox sync is confirmed', () => {
   it('keeps must_today and sends the urgent completion notice, unchanged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -276,6 +351,9 @@ describe('morning triage: the mailbox sync is confirmed', () => {
 
     expect(execution?.status).toBe('completed');
     expect(toolOutputs[0].startsWith('邮件列表 (1)：')).toBe(true);
+    expect(state.log.info.mock.calls.filter(([message]) => message === 'Mail sync before read')).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: true, accounts: ['163-ok'], inboxNewestAt: { '163-ok': expect.any(String) },
+    })]]);
     expect(result.urgency).toBe('must_today');
     expect(result).not.toHaveProperty('mailSyncFailed');
     expect(result).not.toHaveProperty('notifySuppressed');
@@ -302,23 +380,31 @@ describe('morning triage: the mailbox sync is confirmed', () => {
 });
 
 describe('a mail task without urgency criteria that pushes its result', () => {
-  it('still notifies, but the pushed text and the summary open with the warning and must_today is capped', async () => {
-    scriptRun({ lists: [{ account: '163-push', mailbox: 'INBOX' }], syncReplies: ['163-push|disabled'], answer: MUST_TODAY_ANSWER });
+  async function runPushTask(account: string) {
     const action: AgentAction = { type: 'agent', agentType: 'default', prompt: '看看我的收件箱，告诉我今天要处理什么。' };
     const definition = {
-      id: 'job-mail-push', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
+      id: `job-${account}`, name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
       schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
     } as CronJobDefinition;
     const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
-    const result = await executeCronAgentAction({
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = executeCronAgentAction({
       loadJob: () => definition,
       updateJob: vi.fn(async () => undefined),
       deliverCronResult,
       recordSessionId: vi.fn(async () => undefined),
-    }, definition, action, 'exec-mail-push') as Record<string, unknown> & { digest: { summary: string } };
-
+    }, definition, action, `exec-${account}`);
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    vi.useRealTimers();
+    const result = await pending as Record<string, unknown> & { digest: { summary: string } };
     expect(deliverCronResult).toHaveBeenCalledTimes(1);
-    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
+    return { result, pushed: deliverCronResult.mock.calls[0]?.[1] as string };
+  }
+
+  it('still notifies, but the pushed text and the summary open with the warning and must_today is capped', async () => {
+    scriptRun({ lists: [{ account: '163-push', mailbox: 'INBOX' }], syncReplies: ['163-push|disabled'], answer: MUST_TODAY_ANSWER });
+    const { result, pushed } = await runPushTask('163-push');
+
     expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
     expect(pushed).toContain('今早的晨间分诊整理好了。');
     expect(pushed).not.toMatch(/<cron_summary>|urgency:/);
@@ -326,5 +412,14 @@ describe('a mail task without urgency criteria that pushes its result', () => {
     expect(result.mailSyncFailed).toBe(true);
     expect(result).not.toHaveProperty('notifySuppressed');
     expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+  });
+
+  it('a stale inbox puts the "may not have synced" sentence first in the pushed text', async () => {
+    scriptRun({ lists: [{ account: '163-push-stale', mailbox: 'INBOX' }], syncReplies: ['163-push-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    const { result, pushed } = await runPushTask('163-push-stale');
+
+    expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncStale).toBe(true);
   });
 });

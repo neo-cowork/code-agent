@@ -182,8 +182,14 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
 }
 
-function staleListNotice(account: unknown): string {
+function staleListNotice(account: unknown, sync: MailSyncResult): string {
   const target = typeof account === 'string' && account.trim() ? `the account "${account.trim()}"` : 'the mail accounts';
+  const newest = sync.failures.every((failure) => failure.reason === 'stale')
+    ? sync.failures.map((failure) => failure.inboxNewestAt).filter(Boolean).sort().at(-1)
+    : undefined;
+  if (newest) {
+    return `The newest message in the inbox of ${target} on this Mac arrived at ${newest}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`;
+  }
   return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.`;
 }
 
@@ -495,7 +501,7 @@ async function executeMail(
       const listed = messages.length > 0
         ? `邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
         : '没有找到匹配的邮件。';
-      const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account)}\n${listed}` : listed;
+      const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account, mailSync)}\n${listed}` : listed;
       return {
         ok: true,
         output,
