@@ -483,6 +483,11 @@ describe('exact-file save-as task output authority', () => {
     '请解释“保存为 DEST”',
     '请解释（保存为 DEST）',
     '示例：保存为 DEST',
+    '保存为 DEST，以上仅为示例',
+    '保存为 DEST 仅为示例.pptx',
+    '保存为 DEST、DIR/other.pptx',
+    '保存为 DEST、 other.pptx',
+    '保存为 DEST、other.pptx',
     '保存为 DEST 是什么意思？',
     '保存为 DIR/远程办公.v2(终版.pptx',
     '保存为 DIR/远程办公.v2)终版.pptx',
@@ -495,6 +500,22 @@ describe('exact-file save-as task output authority', () => {
     const text = template.replaceAll('DEST', dest).replaceAll('DIR', homeOutDir);
     await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-refuse', userText: text, internal: false }, async () => {
       expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-refuse').file).toBeUndefined();
+    });
+  });
+
+  it.each([
+    ['培训示例', '远程办公小贴士.pptx'],
+    ['archive', '销售.v2、运营.pptx'],
+    ['培训示例', '销售.v2、运营.pptx'],
+  ])('preserves literal output %s/%s', async (folder, name) => {
+    const parent = path.join(homeOutDir, folder);
+    fs.mkdirSync(parent, { recursive: true });
+    const dest = path.join(parent, name);
+    fs.writeFileSync(path.join(parent, '销售.v2'), 'original');
+    await withTaskOutputDirectory({ sessionId: SESSION, userText: `保存为 ${dest}。`, internal: false }, async () => {
+      const grant = taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`);
+      expect(grant.file).toBe(dest);
+      expect(grant.directory).toBeUndefined();
     });
   });
 

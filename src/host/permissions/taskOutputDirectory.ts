@@ -114,7 +114,7 @@ const INLINE_PAIRED_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
 ];
 const INLINE_SYMMETRIC_QUOTES = ['"', "'", '`'] as const;
 const PATH_FORBIDDEN_CHAR_RE = /[`'"<>$\\*?[\]{};|&\t\r\0]/u;
-const PATH_CLAUSE_STOP_RE = /[，。；、！？]/u;
+const PATH_CLAUSE_STOP_RE = /[，。；！？]/u;
 const CLOSING_CITATION_CHAR_RE = /[」』”’》】"'`]/u;
 const CITATION_OR_EXAMPLE_RE = /(?:示例|例子|举例|例如|比如|解释|说明一下|含义|意思|原样|如下|\bexample\b|\be\.g\.|\bfor example\b|\bexplain\b)/iu;
 
@@ -232,17 +232,25 @@ function extractExactSaveAsFile(userText: string): { file: string; requestedFile
   ) + 1;
   const sentenceEndMatch = /[。；！？]/u.exec(candidateLine.slice(inLineOffset));
   const sentenceEnd = sentenceEndMatch ? inLineOffset + sentenceEndMatch.index + 1 : candidateLine.length;
-  const sentence = candidateLine.slice(sentenceStart, sentenceEnd);
-  if (/[？?]/u.test(sentence) || CITATION_OR_EXAMPLE_RE.test(sentence)) return undefined;
   const prefixMatch = SAVE_AS_PREFIX_RE.exec(candidateLine.slice(inLineOffset));
   if (prefixMatch?.index !== 0) return undefined;
   const pathStart = inLineOffset + prefixMatch[0].length;
   const scanned = scanAbsoluteSaveAsPath(candidateLine, pathStart);
   if (!scanned) return undefined;
   const { raw, endIndex } = scanned;
+  // Only the surrounding prose can mark a directive as an example. A directory
+  // or filename may itself contain words like "示例" or "example".
+  const context = candidateLine.slice(sentenceStart, pathStart) + candidateLine.slice(endIndex, sentenceEnd);
+  if (/[？?]/u.test(context) || CITATION_OR_EXAMPLE_RE.test(context)) return undefined;
+  // A space after a possible filename can introduce explanatory prose.
+  const trailingText = /\.[a-z0-9]{1,12}\s+/iu.exec(raw);
+  if (trailingText && CITATION_OR_EXAMPLE_RE.test(raw.slice(trailingText.index))) return undefined;
   const afterPath = candidateLine.slice(endIndex);
   const clauseTail = afterPath.split(/[。；！？\n]/u)[0] ?? '';
   if (AMBIGUOUS_CLAUSE_TAIL_RE.test(clauseTail)) return undefined;
+  // Never split a filename at 、 and grant its prefix. Reject path lists and
+  // separate filenames, while keeping version markers such as 销售.v2、运营.pptx.
+  if (/\s、|、(?:[\s/~.]|$)|\.(?!v\d+、)[a-z0-9]{1,12}、/iu.test(raw)) return undefined;
   const parts = raw.split('/');
   if (parts.includes('..') || parts.includes('.')) return undefined;
   try {

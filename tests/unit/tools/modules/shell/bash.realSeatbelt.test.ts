@@ -612,6 +612,34 @@ suite('full access exact-file save-as task output uses a real seatbelt literal g
     });
   });
 
+  it.each([
+    ['培训示例', '远程办公小贴士.pptx'],
+    ['archive', '销售.v2、运营.pptx'],
+    ['培训示例', '销售.v2、运营.pptx'],
+  ])('copies literal output %s/%s but cannot overwrite its prefix or siblings', async (folder, name) => {
+    const sessionId = 'exact-seatbelt-literal';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const parent = join(outsideDir, folder);
+    mkdirSync(parent, { recursive: true });
+    const dest = join(parent, name);
+    const prefix = join(parent, '销售.v2');
+    const sibling = join(parent, 'other.pptx');
+    writeFileSync(prefix, 'original');
+    const copy = (target: string) => runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(target)}`, sessionId);
+    await withTaskOutputDirectory({
+      sessionId, runId: 'run-exact-seatbelt', userText: `/ppt 成品用 Bash cp 复制，保存为 ${dest}`, internal: false,
+    }, async () => {
+      const delivery = await copy(dest);
+      expect.soft(delivery.result.ok, JSON.stringify(delivery.result)).toBe(true);
+      expect.soft(delivery.approvalCalls).toHaveLength(0);
+      expect.soft((await copy(prefix)).result.ok).toBe(false);
+      expect.soft(readFileSync(prefix, 'utf8')).toBe('original');
+      expect((await copy(sibling)).result.ok).toBe(false);
+      expect(existsSync(sibling)).toBe(false);
+      expect(readFileSync(dest, 'utf8')).toBe('PK-mock-pptx-bytes');
+    });
+  });
+
   it('delivers destinations with balanced parentheses in directory and filename while blocking truncated prefix and siblings', async () => {
     const sessionId = 'exact-seatbelt-parens';
     getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
