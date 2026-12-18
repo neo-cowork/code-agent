@@ -1,6 +1,6 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
-import { getRunInterruptCause } from '../../shared/contract/durableRun';
+import { getRunInterruptCause, hasCalendarAutoRecoveryFallback, isCalendarEnvBlock } from '../../shared/contract/durableRun';
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
@@ -11,11 +11,22 @@ type EnvResumeProbeStatus = 'green' | 'red' | 'unavailable' | 'failed';
 /** `progress` (runtime installs): each new value restarts the stall window; `failed` ends the wait without resuming. */
 export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number }>;
 type Block = NonNullable<RunEnvelope['envBlocked']>;
-type Continuer = (input: { sessionId: string; runId: string; onResumeStarted?: () => void }) => Promise<unknown>;
+type Continuer = (input: {
+  sessionId: string;
+  runId: string;
+  onResumeStarted?: () => void;
+  autoRecovery?: { calendarFallback?: boolean };
+}) => Promise<unknown>;
 /** `scope` (when the run is known): lets a runtime probe find the card it keeps current. */
 export type EnvResumeProbeFactory = (block: Block, scope?: { runId: string; sessionId: string }) => EnvResumeProbe;
 /** A runtime install is bounded by lack of progress, not by the fixed window a permission grant gets. */
 const progressBounded = (block: Block): boolean => block.class === 'runtime_missing';
+const isSessionReturnEntry = (entry: string): boolean => entry === 'GET /sessions/:id' || entry === 'domain:session:load';
+const isReadOnlyCalendarRestartEnvelope = (envelope: RunEnvelope, entry: string): boolean =>
+  isSessionReturnEntry(entry)
+  && envelope.attempt > 1
+  && isCalendarEnvBlock(envelope.envBlocked)
+  && !(envelope.pendingOperations ?? []).some((operation) => operation.kind === 'tool_call' && operation.sideEffect);
 const logger = createLogger('EnvResumeWaiter');
 let continuer: Continuer | null = null;
 let probeFactory: EnvResumeProbeFactory | undefined;
@@ -55,7 +66,12 @@ export function clearEnvResumeWaiter(runId: string): void {
 }
 
 /** One sequential probe at a time; an independent deadline also bounds a hung probe. */
-export function armEnvResumeOnPark(input: { runId: string; sessionId: string; envBlocked: Block }): void {
+export function armEnvResumeOnPark(input: {
+  runId: string;
+  sessionId: string;
+  envBlocked: Block;
+  calendarRestartFallback?: boolean;
+}): void {
   clearEnvResumeWaiter(input.runId);
   const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> } = {};
   loops.set(input.runId, loop);
@@ -108,10 +124,18 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
         logger.info('Environment auto-continue continuing', {
           runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
         });
-        try { await fn({ sessionId: input.sessionId, runId: input.runId }); }
-        catch (error) {
+        try {
+          await fn({
+            sessionId: input.sessionId,
+            runId: input.runId,
+            ...(input.calendarRestartFallback ? { autoRecovery: { calendarFallback: true } } : {}),
+          });
+        } catch (error) {
+          const fallbackReason = (error as { fallbackReason?: unknown } | null)?.fallbackReason;
+          const reason = fallbackReason === 'timeout' ? 'continuer_timeout' : 'continuer_failed';
           logger.warn('Environment auto-continue stopped', {
-            runId: input.runId, sessionId: input.sessionId, reason: 'continuer_failed',
+            runId: input.runId, sessionId: input.sessionId, reason,
+            ...(input.calendarRestartFallback ? { calendarFallback: true } : {}),
             error: error instanceof Error ? error.message : String(error),
           });
         }
@@ -189,8 +213,15 @@ export function armEnvResumeOnSessionReturn(
     const envelope = registry.getDurableEnvelope(recovered.runId);
     if (!envelope || getRunInterruptCause(envelope) !== 'env_blocked' || !envelope.envBlocked) return;
     if (envelope.envBlocked.class === 'offline' && envelope.envBlocked.deadlineAt <= Date.now()) return;
+    if (hasCalendarAutoRecoveryFallback(envelope.envBlocked)) return;
     if (!requiresEnvResumePolling(envelope.envBlocked)) return;
-    armEnvResumeOnPark({ runId: recovered.runId, sessionId: recovered.sessionId, envBlocked: envelope.envBlocked });
+    const calendarRestartFallback = isReadOnlyCalendarRestartEnvelope(envelope, entry);
+    armEnvResumeOnPark({
+      runId: recovered.runId,
+      sessionId: recovered.sessionId,
+      envBlocked: envelope.envBlocked,
+      ...(calendarRestartFallback ? { calendarRestartFallback: true } : {}),
+    });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {
     logger.warn('Environment auto-continue arming on session return failed', {
