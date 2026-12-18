@@ -27,9 +27,14 @@ interface ExplorerState {
   // Inline create under a folder path (or tab root). null = not active.
   pendingCreate: { parentPath: string; kind: 'file' | 'folder' } | null;
 
+  // 标签属于哪个会话、会话自己的目录是哪个。undefined = 还没认领（首次挂载沿用现有标签）。
+  ownerSessionId: string | null | undefined;
+  sessionRoot: string | null;
+
   // Actions
   addTab: (rootPath: string, label: string) => void;
   openOrFocusTab: (rootPath: string, label: string) => void;
+  syncSession: (sessionId: string | null, rootPath: string | null, label: string) => void;
   closeTab: (id: string) => void;
   setActiveTab: (id: string) => void;
   setDirContents: (path: string, contents: FileInfo[]) => void;
@@ -53,6 +58,8 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
   loadingPaths: new Set<string>(),
   selectedPaths: [],
   pendingCreate: null,
+  ownerSessionId: undefined,
+  sessionRoot: null,
 
   addTab: (rootPath, label) => {
     const id = `tab-${++tabCounter}`;
@@ -75,6 +82,35 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
         ...state,
         tabs: [...state.tabs, { id, rootPath, label }],
         activeTabId: id,
+      };
+    });
+  },
+
+  // 面板只显示当前会话的目录（FB-5623）：换会话就丢掉上一个会话的全部标签；同一会话里目录变了，
+  // 只换掉会话自己的那个标签，用户用「＋」另开的保留。
+  syncSession: (sessionId, rootPath, label) => {
+    set((state) => {
+      const switched = state.ownerSessionId !== undefined && state.ownerSessionId !== sessionId;
+      let tabs = switched
+        ? []
+        : state.tabs.filter((t) => t.rootPath !== state.sessionRoot || t.rootPath === rootPath);
+      let activeTabId = tabs.some((t) => t.id === state.activeTabId) ? state.activeTabId : (tabs[tabs.length - 1]?.id ?? '');
+      if (rootPath) {
+        const existing = tabs.find((t) => t.rootPath === rootPath);
+        if (existing) {
+          activeTabId = existing.id;
+        } else {
+          const id = `tab-${++tabCounter}`;
+          tabs = [...tabs, { id, rootPath, label }];
+          activeTabId = id;
+        }
+      }
+      return {
+        tabs,
+        activeTabId,
+        ownerSessionId: sessionId,
+        sessionRoot: rootPath,
+        ...(switched ? { pendingCreate: null, selectedPaths: [] } : {}),
       };
     });
   },
@@ -145,5 +181,7 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
     loadingPaths: new Set(),
     selectedPaths: [],
     pendingCreate: null,
+    ownerSessionId: undefined,
+    sessionRoot: null,
   }),
 }));

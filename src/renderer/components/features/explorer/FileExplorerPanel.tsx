@@ -16,7 +16,9 @@ import type { FileInfo } from '@shared/contract';
 import { isPreviewable } from '../../../utils/previewable';
 import { useI18n } from '../../../hooks/useI18n';
 import { fileExplorerEn, fileExplorerZh } from '../../../i18n/fileExplorer';
-import { pickWorkingDirectory } from '../../../services/workingDirectoryPicker';
+import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { isWebMode } from '../../../utils/platform';
 
 // ── Helpers ──
 
@@ -388,30 +390,27 @@ const FileTreeNode: React.FC<{
   );
 };
 
+// 「＋」和空状态的「打开项目目录」共用：网页版选不了本机文件夹，给出说明而不是没反应（FB-5624）。
+function usePickDirectoryTab(): () => Promise<void> {
+  const { t } = useI18n();
+  const openOrFocusTab = useExplorerStore((s) => s.openOrFocusTab);
+  return useCallback(async () => {
+    if (isWebMode()) {
+      showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
+      return;
+    }
+    const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle).catch(() => null);
+    if (dirPath) openOrFocusTab(dirPath, dirPath.split('/').pop() || dirPath);
+  }, [openOrFocusTab, t]);
+}
+
 // ── TabBar ──
 
 const TabBar: React.FC<{ actions: React.ReactNode }> = ({ actions }) => {
-  const { t, language } = useI18n();
+  const { language } = useI18n();
   const copy = language === 'en' ? fileExplorerEn : fileExplorerZh;
-  const { tabs, activeTabId, setActiveTab, closeTab, openOrFocusTab } = useExplorerStore();
-  const workingDirectory = useAppStore((s) => s.workingDirectory);
-
-  const handleAddTab = useCallback(async () => {
-    // Use workspace select directory
-    try {
-      const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
-      if (dirPath) {
-        const label = dirPath.split('/').pop() || dirPath;
-        openOrFocusTab(dirPath, label);
-      }
-    } catch {
-      // Fallback: use working directory
-      if (workingDirectory) {
-        const label = workingDirectory.split('/').pop() || 'Root';
-        openOrFocusTab(workingDirectory, label);
-      }
-    }
-  }, [openOrFocusTab, t.sidebar.selectDirectoryTitle, workingDirectory]);
+  const { tabs, activeTabId, setActiveTab, closeTab } = useExplorerStore();
+  const handleAddTab = usePickDirectoryTab();
 
   return (
     <div className="flex min-w-0 items-center justify-between gap-1 px-1">
@@ -464,16 +463,16 @@ export const FileExplorerPanel: React.FC<FileExplorerPanelProps> = ({ onClose })
   const copy = language === 'en' ? fileExplorerEn : fileExplorerZh;
   const {
     tabs, activeTabId, dirContents, pendingCreate,
-    openOrFocusTab, setDirContents, setLoading, startCreate, cancelCreate,
+    openOrFocusTab, syncSession, setDirContents, setLoading, startCreate, cancelCreate,
   } = useExplorerStore();
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const pickDirectoryTab = usePickDirectoryTab();
 
-  // Sync active tab with session workingDirectory: open it or focus if already open.
+  // 标签跟着当前会话走：换会话（含还没选文件夹的新会话）不沿用上一个会话的目录。
   useEffect(() => {
-    if (!workingDirectory) return;
-    const label = workingDirectory.split('/').pop() || 'Project';
-    openOrFocusTab(workingDirectory, label);
-  }, [workingDirectory, openOrFocusTab]);
+    syncSession(currentSessionId, workingDirectory, workingDirectory?.split('/').pop() || 'Project');
+  }, [currentSessionId, workingDirectory, syncSession]);
 
   // Load root directory contents when active tab changes
   const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -554,8 +553,9 @@ export const FileExplorerPanel: React.FC<FileExplorerPanelProps> = ({ onClose })
             <button
               onClick={() => {
                 if (workingDirectory) {
-                  const label = workingDirectory.split('/').pop() || 'Project';
-                  openOrFocusTab(workingDirectory, label);
+                  openOrFocusTab(workingDirectory, workingDirectory.split('/').pop() || 'Project');
+                } else {
+                  void pickDirectoryTab();
                 }
               }}
               className="text-xs text-accent-accessible hover:text-accent-accessible"

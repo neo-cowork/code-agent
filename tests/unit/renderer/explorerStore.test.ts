@@ -54,3 +54,45 @@ describe('explorerStore.openOrFocusTab', () => {
     expect(activeTabId).toBe(tabs[2].id);
   });
 });
+
+describe('explorerStore.syncSession', () => {
+  beforeEach(() => {
+    useExplorerStore.getState().reset();
+  });
+  const roots = () => useExplorerStore.getState().tabs.map((t) => t.rootPath);
+  const active = () => useExplorerStore.getState().tabs.find((t) => t.id === useExplorerStore.getState().activeTabId)?.rootPath;
+
+  it('keeps tabs it finds on first sync and focuses the session folder', () => {
+    useExplorerStore.getState().openOrFocusTab('/extra', 'extra');
+    useExplorerStore.getState().syncSession('s1', '/repo', 'repo');
+    expect(roots()).toEqual(['/extra', '/repo']);
+    expect(active()).toBe('/repo');
+  });
+
+  it('drops the previous session tabs, including manually opened ones, when the session changes', () => {
+    const { syncSession, openOrFocusTab } = useExplorerStore.getState();
+    syncSession('s1', '/a', 'a');
+    openOrFocusTab('/manual', 'manual');
+    useExplorerStore.getState().startCreate('/a', 'file');
+    syncSession('s2', null, 'Project');
+    expect(roots()).toEqual([]);
+    expect(useExplorerStore.getState().activeTabId).toBe('');
+    expect(useExplorerStore.getState().pendingCreate).toBeNull();
+    syncSession('s3', '/b', 'b');
+    expect(roots()).toEqual(['/b']);
+  });
+
+  it('swaps only the session folder tab when the same session changes folder', () => {
+    const { syncSession, openOrFocusTab } = useExplorerStore.getState();
+    syncSession('s1', '/a', 'a');
+    openOrFocusTab('/manual', 'manual');
+    syncSession('s1', '/b', 'b');
+    expect(roots()).toEqual(['/manual', '/b']);
+    expect(active()).toBe('/b');
+  });
+
+  it('does not open a tab for a draft with no folder', () => {
+    useExplorerStore.getState().syncSession(null, null, 'Project');
+    expect(roots()).toEqual([]);
+  });
+});

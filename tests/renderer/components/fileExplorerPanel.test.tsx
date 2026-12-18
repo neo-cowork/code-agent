@@ -7,6 +7,9 @@ import type { FileInfo } from '../../../src/shared/contract';
 import { FileExplorerPanel } from '../../../src/renderer/components/features/explorer/FileExplorerPanel';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useExplorerStore } from '../../../src/renderer/stores/explorerStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import { act } from '@testing-library/react';
 
 const openPreview = vi.fn();
 const domainInvoke = vi.fn();
@@ -117,5 +120,47 @@ describe('FileExplorerPanel', () => {
       'openPath',
       { filePath: '/repo/notes' },
     );
+  });
+});
+
+describe('FileExplorerPanel follows the current session', () => {
+  afterEach(() => {
+    delete (window as unknown as { __CODE_AGENT_TOKEN__?: unknown }).__CODE_AGENT_TOKEN__;
+    useSessionStore.setState({ currentSessionId: null });
+    useToastStore.setState({ toasts: [] });
+  });
+
+  it('does not show the previous session folder in a new session without one (FB-5623)', () => {
+    useSessionStore.setState({ currentSessionId: 'session-a' });
+    render(<FileExplorerPanel onClose={vi.fn()} />);
+    expect(screen.getByText('README.md')).not.toBeNull();
+
+    act(() => {
+      useAppStore.setState({ workingDirectory: null });
+      useSessionStore.setState({ currentSessionId: 'session-b' });
+    });
+
+    expect(screen.queryByText('README.md')).toBeNull();
+    expect(screen.queryByRole('button', { name: '新建文件' })).toBeNull();
+    expect(screen.getByText('暂无打开的目录')).not.toBeNull();
+  });
+
+  it('explains why a browser tab cannot pick a folder instead of doing nothing (FB-5624)', () => {
+    (window as unknown as { __CODE_AGENT_TOKEN__: string }).__CODE_AGENT_TOKEN__ = 'web-token';
+    useSessionStore.setState({ currentSessionId: 'session-a' });
+    render(<FileExplorerPanel onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '打开目录' }));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+
+    act(() => {
+      useAppStore.setState({ workingDirectory: null });
+      useSessionStore.setState({ currentSessionId: 'session-b' });
+      useToastStore.setState({ toasts: [] });
+    });
+    fireEvent.click(screen.getByRole('button', { name: '打开项目目录' }));
+
+    const messages = useToastStore.getState().toasts.map((t) => t.message);
+    expect(messages).toEqual(['网页版没法选这台电脑上的文件夹，请在桌面版里重新选择这个文件夹。']);
+    expect(domainInvoke).not.toHaveBeenCalledWith(IPC_DOMAINS.WORKSPACE, 'selectDirectory', undefined);
   });
 });
