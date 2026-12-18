@@ -12,6 +12,16 @@ export const HARNESS_KNOB_DEFAULTS = {
   'context.persistentSystemContextTokens': 1200,
   /** system prompt 预算下限（小窗口/无模型信息时的默认），contextAssembly/shared.ts 消费 */
   'context.systemPromptMinTokens': SYSTEM_PROMPT_BUDGET.MIN_TOKENS,
+  // Read-loop limits, AntiPatternDetector 消费。Rounds before first write in 385
+  // Claude verifier sessions (48h): P50 8, P75 11, P90 15, P95 43, max 78; 2.1%
+  // reached 60, so 60 rounds covers ~98%. Median parallel reads per round 1.0,
+  // so the raw-call backstop is 2 x 60. Repeat rounds keep the old limit 15.
+  /** 一段连续阅读（新内容与重复都算）的总轮数上限 */
+  'readLoop.noveltyRoundLimit': 60,
+  /** 一段连续阅读里没读到新结果的轮数上限 */
+  'readLoop.repeatRoundLimit': 15,
+  /** 一段连续阅读的只读调用总次数兜底 */
+  'readLoop.readCallBackstop': 120,
 } as const satisfies Record<string, number>;
 
 export type HarnessKnobKey = keyof typeof HARNESS_KNOB_DEFAULTS;

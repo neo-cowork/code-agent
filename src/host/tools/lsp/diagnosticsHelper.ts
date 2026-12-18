@@ -3,7 +3,7 @@
 // ============================================================================
 
 import * as fs from 'fs/promises';
-import { getLSPManager, type LSPDiagnostic } from '../../lsp';
+import { getLSPManager, getLSPManagerForFile, type LSPDiagnostic } from '../../lsp';
 import { createLogger } from '../../services/infra/logger';
 import { getEventBus } from '../../services/eventing';
 
@@ -38,7 +38,9 @@ export async function getPostEditDiagnostics(
   timeoutMs = 300
 ): Promise<DiagnosticsResult | null> {
   try {
-    const manager = getLSPManager();
+    // 多工作区并存时按文件归属路由到正确的 manager（取最长前缀根），
+    // 全局兜底只覆盖没有工作区上下文的老路径。
+    const manager = getLSPManagerForFile(filePath) ?? getLSPManager();
     if (!manager) return null;
 
     const server = manager.getServerForFile(filePath);

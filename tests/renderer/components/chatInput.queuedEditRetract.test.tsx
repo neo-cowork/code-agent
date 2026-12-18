@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToastContainer } from '../../../src/renderer/components/Toast';
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -21,11 +22,18 @@ let items: QueuedInput[];
 let update: () => Promise<{ updated: boolean }>;
 const mutations: { action: string; payload: Partial<QueuedInput> }[] = [];
 
-async function editA() {
+const gone = {
+  en: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
+  zh: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
+};
+
+async function editA(language: 'en' | 'zh' = 'zh') {
+  useAppStore.setState({ language });
+  render(<ToastContainer />);
   render(<ChatInput isProcessing onSend={async () => false} />);
   await screen.findByTestId('queued-input-row-a');
-  fireEvent.click(row('a').getByText(copy.edit));
-  expect(screen.getByText(copy.editing)).toBeTruthy();
+  fireEvent.click(row('a').getByText(language === 'zh' ? copy.edit : 'Edit'));
+  expect(screen.getByText(language === 'zh' ? copy.editing : 'Editing')).toBeTruthy();
   expect(editor().textContent).toBe(water);
 }
 
@@ -175,6 +183,7 @@ describe('ChatInput queued edits', () => {
       items[0].status = 'consumed';
       await act(async () => notifyViewEnqueue('first'));
     } else {
+      items = [];
       update = async () => {
         if (outcome === 'INVALID_STATE') throw new DomainInvokeError(outcome, 'Queued input is not editable');
         return { updated: false };
@@ -183,10 +192,85 @@ describe('ChatInput queued edits', () => {
     }
     await waitFor(() => expect(toasts()).toMatchObject([{ type: 'info', message: copy.editGone }]));
     expect(screen.queryByText(copy.editing)).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('queued-input-row-a')).toBeNull());
+    expect(document.activeElement).toBe(editor());
     expect(editor().textContent).toBe(water);
     expect(mutations.map(call => call.action)).toEqual(outcome === 'refresh' ? [] : ['update']);
     enter();
     await expectNewMessage();
+  });
+
+  describe.each(['en', 'zh'] as const)('%s queued edit notices', language => {
+    it('keeps the edit retryable on an ordinary failure', async () => {
+      await editA(language);
+      replaceDraft('Still editing');
+      update = async () => { throw new Error('offline'); };
+      enter();
+      const message = language === 'zh' ? '没改成，请再试一次。' : "Couldn't save the edit. Please try again.";
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.getByTestId('queued-input-tray').getAttribute('data-editing')).toBe('true');
+      expect(editor().textContent).toBe('Still editing');
+      expect(document.activeElement).toBe(editor());
+      expect(mutations.map(call => call.action)).toEqual(['update']);
+    });
+
+    it.each(['INVALID_STATE', 'updated:false', 'sending', 'consumed', 'dispatch wins'])(
+      '%s shows a truthful notice once and preserves the other row',
+      async outcome => {
+        items.push({ ...items[0], id: 'b' });
+        await editA(language);
+        const draft = 'Bring water bottles';
+        replaceDraft(draft);
+        if (outcome === 'sending' || outcome === 'consumed') {
+          items[0].status = outcome;
+          await act(async () => notifyViewEnqueue('first'));
+        } else if (outcome === 'dispatch wins') {
+          items[0].status = 'sending';
+          vi.mocked(ipcService.invokeDomain).mockResolvedValueOnce({ retracted: false });
+          fireEvent.click(row('a').getByText(language === 'zh' ? '撤回' : 'Withdraw'));
+        } else {
+          items.shift();
+          update = async () => {
+            if (outcome === 'INVALID_STATE') throw new DomainInvokeError(outcome, 'not editable');
+            return { updated: false };
+          };
+          enter();
+        }
+        expect(await screen.findByText(gone[language])).toBeTruthy();
+        await waitFor(() => expect(screen.queryByTestId('queued-input-row-a')).toBeNull());
+        expect(screen.getByTestId('queued-input-row-b')).toBeTruthy();
+        expect(toasts()).toHaveLength(1);
+        expect(editor().textContent).toBe(draft);
+        expect(document.activeElement).toBe(editor());
+        expect(mutations.some(call => call.action === 'enqueue')).toBe(false);
+        act(() => { useToastStore.getState().addToast('info', 'Unrelated notice'); });
+        await act(async () => { enter(); });
+        await expectNewMessage(draft);
+        expect(screen.queryByText(gone[language])).toBeNull();
+        expect(screen.getByText('Unrelated notice')).toBeTruthy();
+      },
+    );
+  });
+
+  it.each(['withdraw', 'refresh'])('ignores a late update after %s wins', async winner => {
+    await editA();
+    replaceDraft('Keep this draft');
+    const pending = Promise.withResolvers<{ updated: boolean }>();
+    update = () => pending.promise;
+    enter();
+    if (winner === 'withdraw') {
+      const button = row('a').getByText(copy.retract);
+      button.focus();
+      await act(async () => { fireEvent.click(button); });
+    } else {
+      items = [];
+      await act(async () => notifyViewEnqueue('first'));
+    }
+    await act(async () => pending.resolve({ updated: false }));
+    expect(toasts()).toHaveLength(winner === 'withdraw' ? 0 : 1);
+    expect(screen.queryByTestId('queued-input-row-a')).toBeNull();
+    expect(editor().textContent).toBe('Keep this draft');
+    expect(document.activeElement).toBe(editor());
   });
 
   it('keeps editing and lets the user retry a transient failure', async () => {
@@ -196,6 +280,8 @@ describe('ChatInput queued edits', () => {
     await waitFor(() => expect(toasts()).toMatchObject([{ type: 'error', message: copy.editFailed }]));
     expect(row('a').getByText(copy.editing)).toBeTruthy();
     expect(editor().textContent).toBe(water);
+    expect(document.activeElement).toBe(editor());
+    expect(screen.getByText('没改成，请再试一次。')).toBeTruthy();
     update = async () => ({ updated: true });
     enter();
     await waitFor(() => expect(editor().textContent).toBe(''));
