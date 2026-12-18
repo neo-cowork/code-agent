@@ -1,3 +1,4 @@
+import type { FrameworkDetectionResult } from '@shared/livePreview/devServer';
 import { initTransport } from "./api";
 import { initSentryRenderer } from "./observability/sentryRenderer";
 import {
@@ -78,15 +79,10 @@ window.__openLivePreview = async (url: string) => {
 
 window.__startDevServer = async (projectPath: string) => {
   try {
-    const detection = await invokeDomain<{
-      framework: string;
-      packageManager: string;
-      supported: boolean;
-      reason?: string;
-    }>(IPC_DOMAINS.LIVE_PREVIEW, 'detectFramework', { path: projectPath });
+    const detection = await invokeDomain<FrameworkDetectionResult>(IPC_DOMAINS.LIVE_PREVIEW, 'detectFramework', { path: projectPath });
     console.log('[LivePreview] detect:', detection);
     if (!detection.supported) {
-      console.error('[LivePreview] 不支持:', detection.reason);
+      console.error('[LivePreview] 不支持:', detection.reasonCode);
       return;
     }
     const session = await invokeDomain<{ sessionId: string; status: string }>(

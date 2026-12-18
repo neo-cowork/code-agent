@@ -123,7 +123,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   buildProjectDrawerSessions,
   sessionItemProps,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const p = t.sidebarProject;
   const {
     backgroundSessionMap,
@@ -214,6 +214,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     isUncategorized: group.isUncategorized,
     isFiltered: hasSearchFilters,
     workspacePaths: group.paths,
+    language,
   });
   const title = group.isUncategorized
     ? p.plainChatTitle

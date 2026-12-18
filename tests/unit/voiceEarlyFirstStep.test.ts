@@ -1,3 +1,4 @@
+import { registerVoiceWebOpenCases } from './voiceWebOpenCases';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 vi.unmock('better-sqlite3');
@@ -511,6 +512,7 @@ describe('Voice early first-step open (production path)', () => {
     return { ws, onEvent: harness.lastOnEvent!, onToolCall: harness.lastOnToolCall! };
   }
 
+  registerVoiceWebOpenCases(harness, startCall);
   it('opens a named app before speech end, buffers timing until matching speech stop, and emits negative latency once', async () => {
     mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);
     const { onEvent } = await startCall();

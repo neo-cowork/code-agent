@@ -16,7 +16,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock3, WalletCards } from 'lucide-react';
-import { IPC_DOMAINS } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { CRON_HISTORY_TIMEOUTS } from '@shared/constants/timeouts';
 import { CRON_EVENT_TRIGGER } from '@shared/constants/cronEventTrigger';
 import { filterVisibleCronJobs, useCronStore } from '../../../stores/cronStore';
@@ -257,6 +257,11 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
 
   useEffect(() => {
     refresh();
+    // Sync open Automations views whenever a background cron execution settles
+    // (including login-wall pause transitions) so status badges and Resume appear live.
+    return typeof ipcService.on === 'function'
+      ? ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, () => { void refresh(); })
+      : undefined;
   }, [refresh]);
 
   const hasEnabledMailJob = jobs.some(({ enabled, schedule }) =>

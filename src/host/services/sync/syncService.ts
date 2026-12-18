@@ -11,6 +11,7 @@ import type { SyncStatus, SyncConflict, DeviceInfo, ModelProvider, Message } fro
 import type { StoredSession } from '../core';
 import { createLogger } from '../infra/logger';
 import { resolveCloudSessionTitle } from '../infra/sessionManagerNormalization';
+import { releaseLspOwnerBestEffort } from '../infra/lspSessionOwnerRelease';
 import { DEFAULT_PROVIDER, DEFAULT_MODEL } from '../../../shared/constants';
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
 
@@ -316,6 +317,7 @@ class SyncService implements Disposable {
               deletedAt: remote.updated_at,
               syncOrigin: 'remote'
             });
+            releaseLspOwnerBestEffort(remote.id, 'session-deleted');
             count++;
           }
           continue;
