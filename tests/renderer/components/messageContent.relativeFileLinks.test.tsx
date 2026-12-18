@@ -29,7 +29,18 @@ vi.mock('../../../src/renderer/utils/platform', () => ({
 }));
 
 const originalOpenPreview = useAppStore.getState().openPreview;
+const originalDomainAPI = window.domainAPI;
 const openPreview = vi.fn();
+const findFileInvoke = vi.fn(async (_domain: string, action: string, payload?: unknown) => {
+  if (action !== 'findFile') return { success: false, error: { code: 'UNEXPECTED', message: 'unexpected action' } };
+  const dirPath = (payload as { dirPath?: unknown } | undefined)?.dirPath;
+  return {
+    success: true,
+    data: dirPath === ACTIVE_WORKING_DIRECTORY
+      ? [{ path: `${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt` }]
+      : [],
+  };
+});
 
 function ownerSession(): SessionWithMeta {
   return {
@@ -82,11 +93,14 @@ describe('MessageContent relative file links', () => {
     openPreview.mockClear();
     openHttpLinkInRail.mockClear();
     openExternalLink.mockClear();
+    findFileInvoke.mockClear();
+    window.domainAPI = { invoke: findFileInvoke } as unknown as typeof window.domainAPI;
     seedOwnerSession();
   });
 
   afterEach(() => {
     cleanup();
+    window.domainAPI = originalDomainAPI;
     useAppStore.setState({ openPreview: originalOpenPreview, workingDirectory: null });
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
   });
@@ -103,6 +117,14 @@ describe('MessageContent relative file links', () => {
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
     ));
     expect(openPreview).not.toHaveBeenCalledWith(`${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
+    expect(findFileInvoke).toHaveBeenCalledWith('workspace', 'findFile', {
+      dirPath: OWNER_WORKING_DIRECTORY,
+      name: 'dogfood-9442-shells.txt',
+    });
+    expect(findFileInvoke).not.toHaveBeenCalledWith('workspace', 'findFile', {
+      dirPath: ACTIVE_WORKING_DIRECTORY,
+      name: 'dogfood-9442-shells.txt',
+    });
     expect(openExternalLink).not.toHaveBeenCalled();
   });
 

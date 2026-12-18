@@ -94,9 +94,7 @@ function resolveSessionRelativeFileHref(href: string | undefined, workingDirecto
   }
   const relativePath = segments.join('/');
   if (!isPreviewable(relativePath)) return null;
-  const separator = workingDirectory.includes('\\') && !workingDirectory.includes('/') ? '\\' : '/';
-  const root = workingDirectory.replace(/[\\/]+$/, '');
-  return root ? `${root}${separator}${segments.join(separator)}` : null;
+  return relativePath;
 }
 
 // ============================================================================
@@ -146,7 +144,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const owningSessionWorkingDirectory = useSessionStore((state) => {
     const sessionId = mediaContext?.sessionId;
     return sessionId
-      ? state.sessions.find((session) => session.id === sessionId)?.workingDirectory ?? null
+      ? (state.sessions ?? []).find((session) => session.id === sessionId)?.workingDirectory ?? null
       : null;
   });
   const isCronRunSession = useIsCronRunSession(mediaContext?.sessionId);
@@ -172,17 +170,17 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   // 点击文件链接进 app 内预览（PreviewPanel），不再直接打开本地文件；
   // 裸文件名（模型很少写全路径）先按名字在工作目录里找回真实路径；
   // 类型不支持预览时才回退系统打开（桌面）/ 复制路径（web）。
-  const handleOpenFile = useCallback(async (filePath: string, lineNumber?: number) => {
+  const handleOpenFile = useCallback(async (filePath: string, lineNumber?: number, baseWorkingDirectory: string | null = workingDirectory) => {
     try {
       // Resolve relative paths
       let fullPath = filePath;
       if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
-        fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
+        fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
-        if (workingDirectory && !filePath.includes('/')) {
+        if (baseWorkingDirectory && !filePath.includes('/')) {
           try {
             const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-              'workspace', 'findFile', { dirPath: workingDirectory, name: filePath },
+              'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
             );
             const found = response?.success && response.data?.length ? response.data[0] : null;
             if (found) fullPath = found.path;
@@ -582,7 +580,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               href={href}
               onClick={(e) => {
                 e.preventDefault();
-                void handleOpenFile(sessionFilePath);
+                void handleOpenFile(sessionFilePath, undefined, owningSessionWorkingDirectory);
               }}
               className="text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
             >
