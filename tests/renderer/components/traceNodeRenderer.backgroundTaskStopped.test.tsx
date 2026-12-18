@@ -57,6 +57,30 @@ describe('backgroundTaskStopped after a finished foreground turn', () => {
     expect(visible).not.toContain('stop');
   });
 
+  it('retracts the preannouncement when the user declines before creation', () => {
+    const text = 'I’ll hand this to a background assistant.';
+    const dispatch: Message = {
+      id: 'request', role: 'assistant', timestamp: 2, content: text + '\nKeep this.',
+      metadata: { backgroundTaskPreannounce: { text, toolCallId: 'review' } },
+      toolCalls: [{
+        id: 'review', name: 'delegate_task', arguments: {},
+        result: { toolCallId: 'review', success: true, output: 'receipt',
+          metadata: { sessionTask: { outcome: 'declined', shortName: 'Review', tasks: [] } } },
+      }],
+    };
+    const projection = projectBackgroundReceipts(projectTurns([messages[0], dispatch], 'session', false), [], [], languages.en);
+    const visible = projection.turns.flatMap(turn => turn.nodes.filter(n => n.type === 'assistant_text').map(n => n.content));
+    expect(visible).toEqual(['Keep this.']);
+
+    const echoed = { ...dispatch, content: languages.zh.backgroundPanel.preannounce.generic, metadata: undefined };
+    const replay = (message: Message) => projectBackgroundReceipts(
+      projectTurns([messages[0], message], 'session', false), [], [], languages.zh,
+    ).turns.flatMap(turn => turn.nodes.filter(n => n.type === 'assistant_text').map(n => n.content)).join('');
+    expect(replay(echoed)).toBe('');
+    expect(replay({ ...echoed, toolCalls: undefined })).toBe(echoed.content);
+    expect(replay({ ...echoed, content: 'Keep this.' })).toBe('Keep this.');
+  });
+
   it.each([true, false])('retracts the promise only for the interrupted task (explicit link %s)', (linked) => {
     const text = 'I’ll hand this to a background assistant.';
     const dispatch = (id: string, taskId: string): Message => ({
