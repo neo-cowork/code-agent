@@ -18,8 +18,8 @@ export function reportDigest(body: string) {
 }
 
 // A receipt identifies only the last part. Resolve its original wake, never the latest turn.
-export function readReport(db: Database.Database, ref: string, chat: string, receipt: number) {
-  const row = db.prepare(`SELECT o.role,o.target,o.generation,d.account,d.chat,b.generation AS currentGeneration,
+export function readReport(db: Database.Database, ref: string, chat: string, receipt: number | string) {
+  const row = db.prepare(`SELECT o.role,o.target,o.generation,d.account,d.chat,d.sender,b.generation AS currentGeneration,
       a.digest,m.content
     FROM role_report_action a JOIN role_report_outbox o USING(report)
     JOIN role_report_binding b USING(role,target) JOIN role_report_dm d USING(target)
@@ -30,7 +30,7 @@ export function readReport(db: Database.Database, ref: string, chat: string, rec
       AND json_extract(s.origin,'$.metadata.roleId')=o.role
       AND m.role='assistant' AND m.is_meta=0 AND m.visibility='active'`)
     .get(ref, chat, receipt, ROLE_PROACTIVITY.CADENCE_JOB_TAG) as {
-      account: string; chat: string; target: string; generation: string; currentGeneration: string;
+      account: string; chat: string; sender: string | null; target: string; generation: string; currentGeneration: string;
       content: string; digest: string;
     } | undefined;
   if (!row || row.generation !== row.currentGeneration) return;
