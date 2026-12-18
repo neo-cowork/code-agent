@@ -175,11 +175,11 @@ describe('getVoidedApprovalReason (real SQLite file)', () => {
 
   it.each(writers)('%s voided file locations through listParkedApprovals', (tool) => {
     sessions.createSessionWithId('club', { title: 'Club', workingDirectory, modelConfig: { provider: 'openai', model: 'm' } });
-    targets.forEach(([argsPreview], index) => {
+    targets.forEach(([argsPreview, , argsSummary], index) => {
       const id = String(index);
       approvals.insert({
         id, kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: 'club',
-        payload: { sessionId: 'club', tool, requestedAt: 1000, argsPreview } as never, submittedAt: 1000,
+        payload: { sessionId: 'club', tool, requestedAt: 1000, argsPreview, argsSummary } as never, submittedAt: 1000,
       });
       approvals.resolve({ id, status: 'rejected', feedback: 'Auto-rejected after restart: expired_after_restart_24h', resolvedAt: Date.now() });
     });

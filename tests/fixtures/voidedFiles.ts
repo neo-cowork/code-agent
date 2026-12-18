@@ -11,6 +11,8 @@ export const targets = [
   ['archive/daily-log.md', './archive/daily-log.md'],
   ['/Users/fixture-user/Book Club Two/daily-log.md', '~/Book Club Two/daily-log.md'],
   ['C:\\Users\\fixture-user\\other\\daily-log.md', '~/other/daily-log.md'],
+  ['daily-log.md', './daily-log.md', 'daily-log.md'],
+  ['notes/home/club/daily-log.md', './notes/home/club/daily-log.md', 'notes/home/club/daily-log.md'],
   ['daily-log.md', undefined],
   [undefined, undefined],
 ] as const;

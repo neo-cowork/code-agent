@@ -25,26 +25,36 @@ function toUserFacingArgsPreview(preview: string | undefined): string | undefine
 }
 
 function hideHome(value: string): string {
-  return value.replaceAll(homedir() + '/', '~/')
-    .replace(/(?:[a-z]:[\\/]Users|\/(?:Users|home))[\\/][^\\/\r\n]+(?=[\\/])/gi, '~');
+  const home = homedir().replaceAll('\\', '/');
+  const path = value.replaceAll('\\', '/');
+  if (path.startsWith(home + '/')) return '~' + path.slice(home.length);
+  return value.replace(/^(?:[a-z]:[\\/]Users|\/(?:Users|home))[\\/][^\\/\r\n]+(?=[\\/])/i, '~');
 }
 
 export function voidedArgs(payload: Partial<ToolApprovalPayload>, sessionId: string | null) {
   const preview = toUserFacingArgsPreview(payload.argsPreview);
   const key = voidedToolKey(payload.tool ?? '');
   if (!voidedFileTools.some(tool => tool === key)) return { argsPreview: preview };
-  const argsPreview = preview && hideHome(preview);
+  const argsPreview = preview?.split(' · ').map(hideHome).join(' · ');
 
   // argsSummary holds the redacted target before the ledger joins/truncates preview details.
-  const target = (payload.argsSummary || payload.argsPreview?.split(' · ')[0])?.trim();
-  if (!target || !/[\\/]/.test(target) || /[\r\n]|^\w+:\/\/|\s-{1,2}\w/.test(target)) return { argsPreview };
+  const summary = typeof payload.argsSummary === 'string' ? payload.argsSummary.trim() : '';
+  const target = summary || payload.argsPreview?.split(' · ')[0].trim();
+  if (!target || /[\r\n]|^\w+:\/\//.test(target) || (!summary && /\s-{1,2}\w/.test(target))) return { argsPreview };
   const path = posix.normalize(target.replaceAll('\\', '/'));
-  if (!ABSOLUTE_PATH.test(path)) return { argsPreview, voidedFileLocation: hideHome('./' + path) };
+  if (!ABSOLUTE_PATH.test(path)) {
+    // Only a stored target establishes a root-level file. Old previews can be lossy.
+    if (!/[\\/]/.test(target) && (!summary || !resolveSessionWorkspaceRoot(sessionId ?? undefined))) {
+      return { argsPreview };
+    }
+    return { argsPreview, voidedFileLocation: './' + path };
+  }
 
   const root = resolveSessionWorkspaceRoot(sessionId ?? undefined)?.replaceAll('\\', '/').replace(/\/+$/, '');
-  // The text formatter stops at whitespace. A stored target is already a single path.
-  const location = root && /\s/.test(root) && path.startsWith(root + '/')
+  // The prose formatter may stop at whitespace or skip a normalized drive letter.
+  const relative = relativizeWorkspacePaths(path, root);
+  const location = root && !relative.startsWith('./') && path.startsWith(root + '/')
     ? './' + path.slice(root.length + 1)
-    : relativizeWorkspacePaths(path, root);
+    : relative;
   return { argsPreview, voidedFileLocation: hideHome(location) };
 }
