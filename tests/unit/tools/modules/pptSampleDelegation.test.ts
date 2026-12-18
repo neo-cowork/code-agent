@@ -62,6 +62,13 @@ it.each([
   expect(child.prompt).not.toContain('merge-to-pptx');
 });
 
+it.each(['手绘三张封面', '生成 PPT 风格预览图', 'Render slide previews'])(
+  'keeps the preview workflow for %s', async title => {
+    messages.getMessages.mockResolvedValue([first]);
+    await executeDelegateTask({ ...args, title }, ctx, allow);
+    expect(getSessionCommandCenter().list('chat')[0].options?.pptSample?.stage).toBe('preview');
+  });
+
 it.each([
   '继续',
   '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
@@ -94,7 +101,8 @@ it.each([
     },
     { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
     { role: 'user', content, id: 'next' }]);
-  await executeDelegateTask(args, { ...ctx, sourceMessageId: 'next' }, allow);
+  const target = content === '继续' ? args : { ...args, title: '用 minimal 风格合成 8 页 Q3 汇报 PPTX' };
+  await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
   const input = spawn.mock.calls[0][0];
   expect(input.options?.pptSample).toEqual({ stage: 'compose', directory: preview.options?.pptSample?.directory, theme: 'minimal' });
   expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${preview.options?.pptSample?.directory}' --text-only --theme minimal`);
@@ -157,4 +165,31 @@ it('keeps non-PPT sibling delegations and duplicate preview targets off the PPT 
   expect(secondInput.options?.pptSample).toBeUndefined();
   expect(secondInput.prompt).toContain('整理额外封面参考');
   expect(secondInput.prompt).not.toContain('theme-samples.mjs');
+});
+
+it.each([
+  ['清洗季度数据', '整理营收和用户数据，供 PPT 使用'],
+  ['启动本地预览服务', '在本地启动预览服务'],
+  ['查找 PPT 封面素材', '收集三种风格的封面素材'],
+  ['整理 PPT 样张所需数据', '为生成 PPT 样张图清洗数据'],
+  ['收集参考样张', '查找竞品的 PPT 样张'],
+  ['制作网站封面', '为网站设计新版封面'],
+  ['Start slide preview server', 'Serve the theme previews locally'],
+])('keeps %s intact before the actual PPT sample delegation', async (title, prompt) => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: title + '，同时' + request + delegate }]);
+  const sibling = { ...args, title, short_name: title, lane_key: 'ppt-support', submission_key: 'support', prompt };
+  expect((await executeDelegateTask(sibling, ctx, allow)).ok).toBe(true);
+  const center = getSessionCommandCenter();
+  const support = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...support, status: 'running' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: support });
+  expect((await executeDelegateTask({
+    ...args, title: '生成 Q3 季度汇报 PPT 的 3 种风格样张图', short_name: '样张生成', lane_key: 'q3-ppt-samples',
+  }, ctx, allow)).ok).toBe(true);
+  const samples = spawn.mock.calls[0][0];
+  expect.soft(support.options?.pptSample).toBeUndefined();
+  expect.soft(support.options?.displayContent).toContain(prompt);
+  expect.soft(support.prompt).not.toContain('theme-samples.mjs');
+  expect.soft(samples.options?.pptSample?.stage).toBe('preview');
+  expect(samples.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
 });

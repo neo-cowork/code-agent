@@ -238,7 +238,7 @@ export async function executeDelegateTask(
             messages,
             workspaceScope,
             () => getSessionCommandCenter().list(session),
-            { title, shortName, laneKey, submissionKey, prompt: rawPrompt },
+            { title, submissionKey },
           );
         }
       }
