@@ -107,6 +107,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   resultDisplayText?: string;
   sensitiveStepReport?: string;
   screenshotReport?: { success: boolean; content: string };
+  nonScreenshotToolSeen?: true;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
@@ -737,6 +738,10 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        if (call.name !== 'screenshot' && call.name !== 'tool_search' && call.name !== 'ToolSearch') {
+          task.nonScreenshotToolSeen = true;
+          delete task.screenshotReport;
+        }
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
@@ -766,13 +771,8 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
-      const hasOtherTool = [...this.toolNamesByCallId.entries()].some(
-        ([k, name]) => k.startsWith(`${taskId}:`) && name !== 'screenshot' && name !== 'tool_search' && name !== 'ToolSearch',
-      );
-      if (tool === 'screenshot' && !hasOtherTool && isBuiltInScreenshotAnalysisResult(result)) {
+      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && isBuiltInScreenshotAnalysisResult(result)) {
         task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
-      } else if (hasOtherTool) {
-        delete task.screenshotReport;
       }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
       if (typeof processCwd === 'string' && processCwd) {

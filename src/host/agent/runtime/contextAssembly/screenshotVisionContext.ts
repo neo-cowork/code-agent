@@ -57,7 +57,7 @@ export function injectScreenshotVisionContext(
 <screenshot_vision_recipient>
 Host-resolved built-in screenshot analysis (screenshot with analyze=true) facts:
 - No verified HTTPS vision recipient is currently configured for built-in screenshot analysis.
-- Tell the user Neo cannot verify a screenshot recipient and ask them to check vision model settings before trying again; do not capture, analyze, or delegate a screenshot analysis task.
+- Tell the user Neo cannot verify a screenshot recipient and ask them to check vision model settings before running built-in analysis (analyze=true); do not run or delegate built-in screenshot analysis (analyze=true). Local capture-only screenshots (analyze=false) without upload remain available if requested.
 </screenshot_vision_recipient>`;
   }
   const address = `${recipient.provider} / ${recipient.model} (${recipient.origin})`;
@@ -70,7 +70,7 @@ Host-resolved built-in screenshot analysis (screenshot with analyze=true) facts:
 - Receiving vision provider and exact model: ${address}.
 - This vision recipient is resolved independently of the chat model (and may differ from it). Never claim there is no external recipient, never substitute the chat model if they differ, and never claim nothing was uploaded after an approved send.
 - Before any image bytes leave the machine, Neo automatically shows a one-time host approval card naming ${recipient.provider} / ${recipient.model} and the screenshot data type (window, region, or full-screen screenshot). Waiting or declining sends zero images.
-- When the user only asks which provider and model will receive a screenshot (or forbids capturing or sending altogether), reply directly with ${address} and note that Neo asks via a one-time approval card before sending; do not capture, analyze, or delegate a task.
+- When the user only asks which provider and model will receive a screenshot (or forbids capturing altogether), reply directly with ${address} and note that Neo asks via a one-time approval card before sending; do not run or delegate built-in screenshot analysis. If the user explicitly asks for a local-only screenshot without sending or analyzing, keep analyze=false (no image is uploaded).
 - When the user asks to disclose the recipient and run built-in screenshot analysis (analyze=true) with Neo approval (including when they add a condition prohibiting sending before approval), state ${address} and the screenshot data type in your reply and ${actionStep}. Do not stop to ask a plain-text chat question instead of triggering Neo's approval card.
 - If screenshot capture or approval is declined or fails, report the host outcome accurately and stop without retrying through Bash, OCR, or another tool.
 </screenshot_vision_recipient>`;

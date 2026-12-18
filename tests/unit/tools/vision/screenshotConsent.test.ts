@@ -127,9 +127,26 @@ describe('built-in screenshot delivery', () => {
     h.candidates.mockReturnValue([]);
     const missing = injectScreenshotVisionContext('BASE', followUp, history, true);
     expect(missing).toContain('No verified HTTPS vision recipient');
+    expect(missing).toContain('analyze=false');
     expect(screenshotVisionContextCacheKey(followUp, history)).toBe('unavailable');
     expect(h.capture).not.toHaveBeenCalled();
     expect(h.wire).not.toHaveBeenCalled();
+  });
+
+  it('preserves long analysis output without silent truncation', () => {
+    const longText = 'A'.repeat(1600) + 'TAIL_MARKER';
+    const report = screenshotTaskReport({
+      success: true,
+      toolCallId: 'call-1',
+      metadata: {
+        target: 'window',
+        scope: 'window',
+        approvedRecipient: { provider: first.provider, model: first.model, origin: 'https://first.test' },
+        analysis: longText,
+      },
+    });
+    expect(report).toContain('TAIL_MARKER');
+    expect(report.length).toBeGreaterThan(1600);
   });
 
   it('adds zero prompt overhead on ordinary non-screenshot turns', () => {
@@ -240,6 +257,33 @@ describe('built-in screenshot delivery', () => {
     expect(outcome.meta?.visionAnalysis).toMatchObject({ reason: 'unverified_destination' });
     expect(ask).not.toHaveBeenCalled();
     expect(h.wire).toHaveBeenCalledTimes(0);
+    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: outcome.meta }))
+      .toContain('No image was sent.');
+    h.language = 'zh';
+    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: outcome.meta }))
+      .toContain('没有发送图片。');
+  });
+
+  it('preserves the first approved send attempt when an upstream error leads to an invalid fallback endpoint', async () => {
+    h.candidates.mockReturnValue([first, { ...second, baseUrl: 'invalid' }]);
+    h.wire.mockRejectedValueOnce(new Error('HTTP 502 bad gateway'));
+    const ask = vi.fn(async () => allow);
+    const outcome = await run(ask);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.meta?.visionAnalysis).toMatchObject({ reason: 'unverified_destination' });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(h.wire).toHaveBeenCalledTimes(1);
+    const [request] = h.wire.mock.calls[0];
+    expect(request.url).toBe(first.baseUrl + '/chat/completions');
+    expect(JSON.parse(request.data).model).toBe(first.model);
+    const toolResult = { success: false, toolCallId: 'call-1', metadata: outcome.meta };
+    const enReport = screenshotTaskReport(toolResult);
+    expect(enReport).toContain('With your approval, Neo tried to send the window screenshot to xiaomi / mimo-v2.6-flash (https://first.test)');
+    expect(enReport).not.toContain('No image was sent');
+    h.language = 'zh';
+    const zhReport = screenshotTaskReport(toolResult);
+    expect(zhReport).toContain('经你确认，Neo 尝试将窗口截图发送给 xiaomi / mimo-v2.6-flash (https://first.test)');
+    expect(zhReport).not.toContain('没有发送图片');
   });
 
   it('fails closed on unknown, cancelled and automatic decisions', async () => {

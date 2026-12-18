@@ -23,6 +23,9 @@ import { getToolScreenshotDir } from '../utils/toolScreenshotDir';
 
 import { getDatabase } from '../../services/core/databaseService';
 import { getBackgroundRunOriginalUserRequest } from '../../services/commandCenter/backgroundTaskReportCleanup';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('ScreenshotTool');
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 
 const execAsync = promisify(exec);
@@ -229,7 +232,16 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
     try {
       if (target === 'window' || params.windowName !== undefined) {
         if (process.platform === 'darwin' && typeof windowName === 'string' && windowName.trim() && !region) {
-          capture = await captureNamedWindow(windowName.trim()).catch(() => undefined);
+          capture = await captureNamedWindow(windowName.trim()).catch((err: unknown) => {
+            const cause = detectScreenshotFailureCause({
+              platform: process.platform,
+              env: process.env,
+              message: err instanceof Error ? err.message : String(err),
+              stderr: getScreenshotFailureStderr(err),
+            });
+            logger.warn('Named window capture failed before send', { kind: cause.kind });
+            return undefined;
+          });
         }
         if (!capture) {
           return {
