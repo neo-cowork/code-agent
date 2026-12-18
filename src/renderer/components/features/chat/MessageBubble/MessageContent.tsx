@@ -170,7 +170,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   // 点击文件链接进 app 内预览（PreviewPanel），不再直接打开本地文件；
   // 裸文件名（模型很少写全路径）先按名字在工作目录里找回真实路径；
   // 类型不支持预览时才回退系统打开（桌面）/ 复制路径（web）。
-  const handleOpenFile = useCallback(async (filePath: string, lineNumber?: number, baseWorkingDirectory: string | null = workingDirectory) => {
+  const handleOpenFile = useCallback(async (
+    filePath: string,
+    lineNumber?: number,
+    baseWorkingDirectory: string | null = workingDirectory,
+    preferExactRelativeTarget = false,
+  ) => {
     try {
       // Resolve relative paths
       let fullPath = filePath;
@@ -178,13 +183,24 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
         if (baseWorkingDirectory && !filePath.includes('/')) {
-          try {
-            const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-              'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
-            );
-            const found = response?.success && response.data?.length ? response.data[0] : null;
-            if (found) fullPath = found.path;
-          } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          let exactTargetExists = false;
+          if (preferExactRelativeTarget) {
+            try {
+              const metadata = await window.domainAPI?.invoke<{ path: string; size: number; modifiedAt: number }>(
+                'workspace', 'getFileMetadata', { filePath: fullPath },
+              );
+              exactTargetExists = Boolean(metadata?.success);
+            } catch { exactTargetExists = false; }
+          }
+          if (!exactTargetExists) {
+            try {
+              const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
+                'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
+              );
+              const found = response?.success && response.data?.length ? response.data[0] : null;
+              if (found) fullPath = found.path;
+            } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          }
         }
       }
       if (isPreviewable(fullPath)) {
@@ -580,7 +596,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               href={href}
               onClick={(e) => {
                 e.preventDefault();
-                void handleOpenFile(sessionFilePath, undefined, owningSessionWorkingDirectory);
+                void handleOpenFile(sessionFilePath, undefined, owningSessionWorkingDirectory, true);
               }}
               className="text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
             >

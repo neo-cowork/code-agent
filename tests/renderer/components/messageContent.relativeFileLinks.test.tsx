@@ -30,10 +30,38 @@ vi.mock('../../../src/renderer/utils/platform', () => ({
 
 const originalOpenPreview = useAppStore.getState().openPreview;
 const originalDomainAPI = window.domainAPI;
-const openPreview = vi.fn();
-const findFileInvoke = vi.fn(async (_domain: string, action: string, payload?: unknown) => {
+const GENERATED_ROOT_CONTENT = '/bin/sh\n/bin/tcsh\n/bin/zsh\n';
+const ARCHIVE_DUPLICATE_CONTENT = '/bin/bash\n/bin/csh\n/bin/dash\n';
+const previewContents: string[] = [];
+function previewContentFor(filePath: string) {
+  if (filePath === `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`) return GENERATED_ROOT_CONTENT;
+  if (filePath === `${OWNER_WORKING_DIRECTORY}/archive/dogfood-9442-shells.txt`) return ARCHIVE_DUPLICATE_CONTENT;
+  return '';
+}
+const openPreview = vi.fn((filePath: string) => {
+  previewContents.push(previewContentFor(filePath));
+});
+const EXISTING_EXACT_FILES = new Set([
+  `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
+  `${OWNER_WORKING_DIRECTORY}/dogfood-9442-background.txt`,
+]);
+const domainInvoke = vi.fn(async (_domain: string, action: string, payload?: unknown) => {
+  if (action === 'getFileMetadata') {
+    const filePath = (payload as { filePath?: unknown } | undefined)?.filePath;
+    if (typeof filePath === 'string' && EXISTING_EXACT_FILES.has(filePath)) {
+      return { success: true, data: { path: filePath, size: GENERATED_ROOT_CONTENT.length, modifiedAt: 1 } };
+    }
+    return { success: false, error: { code: 'NOT_FOUND', message: 'missing exact file' } };
+  }
   if (action !== 'findFile') return { success: false, error: { code: 'UNEXPECTED', message: 'unexpected action' } };
   const dirPath = (payload as { dirPath?: unknown } | undefined)?.dirPath;
+  const name = (payload as { name?: unknown } | undefined)?.name;
+  if (dirPath === OWNER_WORKING_DIRECTORY && name === 'dogfood-9442-shells.txt') {
+    return { success: true, data: [{ path: `${OWNER_WORKING_DIRECTORY}/archive/dogfood-9442-shells.txt` }] };
+  }
+  if (dirPath === OWNER_WORKING_DIRECTORY && name === 'loose.txt') {
+    return { success: true, data: [{ path: `${OWNER_WORKING_DIRECTORY}/archive/loose.txt` }] };
+  }
   return {
     success: true,
     data: dirPath === ACTIVE_WORKING_DIRECTORY
@@ -91,10 +119,11 @@ async function clickLink(view: ReturnType<typeof render>, name: string) {
 describe('MessageContent relative file links', () => {
   beforeEach(() => {
     openPreview.mockClear();
+    previewContents.length = 0;
     openHttpLinkInRail.mockClear();
     openExternalLink.mockClear();
-    findFileInvoke.mockClear();
-    window.domainAPI = { invoke: findFileInvoke } as unknown as typeof window.domainAPI;
+    domainInvoke.mockClear();
+    window.domainAPI = { invoke: domainInvoke } as unknown as typeof window.domainAPI;
     seedOwnerSession();
   });
 
@@ -117,15 +146,36 @@ describe('MessageContent relative file links', () => {
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
     ));
     expect(openPreview).not.toHaveBeenCalledWith(`${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
-    expect(findFileInvoke).toHaveBeenCalledWith('workspace', 'findFile', {
+    expect(previewContents).toEqual([GENERATED_ROOT_CONTENT]);
+    expect(domainInvoke).toHaveBeenCalledWith('workspace', 'getFileMetadata', {
+      filePath: `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
+    });
+    expect(domainInvoke).not.toHaveBeenCalledWith('workspace', 'findFile', {
       dirPath: OWNER_WORKING_DIRECTORY,
       name: 'dogfood-9442-shells.txt',
     });
-    expect(findFileInvoke).not.toHaveBeenCalledWith('workspace', 'findFile', {
+    expect(domainInvoke).not.toHaveBeenCalledWith('workspace', 'findFile', {
       dirPath: ACTIVE_WORKING_DIRECTORY,
       name: 'dogfood-9442-shells.txt',
     });
     expect(openExternalLink).not.toHaveBeenCalled();
+  });
+
+  it('falls back to owning-workspace lookup only when the exact bare target is absent', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-loose-file',
+      'Done: [loose.txt](loose.txt)',
+    ));
+
+    await clickLink(view, 'loose.txt');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
+      `${OWNER_WORKING_DIRECTORY}/archive/loose.txt`,
+    ));
+    expect(domainInvoke).toHaveBeenCalledWith('workspace', 'findFile', {
+      dirPath: OWNER_WORKING_DIRECTORY,
+      name: 'loose.txt',
+    });
   });
 
   it('opens a directory-qualified relative file in the owning session preview', async () => {
