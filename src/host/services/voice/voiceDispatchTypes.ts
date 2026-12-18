@@ -9,6 +9,9 @@ import type { VoiceFirstStepClock } from './voiceFirstStepClock';
 import type { VoiceSpawnRequest } from './voiceSpawnRequest';
 import type { VoiceTaskSlotLedger } from './voiceTaskSlotLedger';
 import type { getVoiceTaskManager } from './voiceTaskManagerBridge';
+import type { VoiceEarlyFirstStepLedger } from './voiceEarlyFirstStepCoordinator';
+import type { EarlyFirstStepRetractionKind } from './voiceEarlyFirstStepJev';
+import type { EarlyFirstStepAction } from './voiceEarlyFirstStepPolicy';
 
 /** 方案 §6.3。share_context 归批 H 的焦点上报（文本焦点，不含像素）。 */
 export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
@@ -32,6 +35,23 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       laneKey?: string;
       submissionKey?: string;
       replaceCurrent?: boolean;
+      utteranceId?: string;
+    }
+  | {
+      kind: 'early_first_step';
+      utteranceId: string;
+      turnId?: string;
+      action: EarlyFirstStepAction;
+      transcript: string;
+      speakerMismatch?: boolean;
+    }
+  | {
+      kind: 'retract_early_first_step';
+      utteranceId: string;
+      turnId?: string;
+      mode: EarlyFirstStepRetractionKind | 'cancel_pending';
+      fallbackToRecent?: boolean;
+      dropQueuedAppApproval?: (workItemId: string) => void;
     }
   /**
    * `target`：用户点名了要作用在哪一件活上（task_status 列出的编号）。
@@ -42,6 +62,12 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
   | { kind: 'end_call' }
   | { kind: 'current_time' }
 );
+
+export interface VoiceOpenAdmission {
+  utteranceId: string;
+  workItemId: string;
+  url: string;
+}
 
 export interface VoiceDispatchBinding {
   neoSessionId: string;
@@ -54,7 +80,7 @@ export interface VoiceDispatchBinding {
   /** 派活时带上的专家身份；undefined = 会话默认 agent（自动路由） */
   activeAgentId?: string;
   /** work item 变化推给 Renderer 的 Active Work 条 */
-  onWorkItem: (item: VoiceWorkItem) => void;
+  onWorkItem: (item: VoiceWorkItem, open?: VoiceOpenAdmission) => void;
   /**
    * 一件活落到 failed。与 onWorkItem **不同寿命**：`onWorkItem` 是通话态的 UI 回流，
    * 挂断即断（emit 置 null）；失败留痕必须活到最后一件活落地——语音派出的 run 常常
@@ -102,7 +128,7 @@ export interface LedgerState {
   voiceSessionId: string;
   activeAgentId?: string;
   /** 通话挂断后置 null：只记账、不再往已关闭的 WS 推。 */
-  emit: ((item: VoiceWorkItem) => void) | null;
+  emit: VoiceDispatchBinding['onWorkItem'] | null;
   /** 失败留痕；**挂断不清**（见 VoiceDispatchBinding.onWorkFailed）。 */
   onFailed: (item: VoiceWorkItem) => void;
   /** 终态回流；与 emit 同寿命，挂断置 null。 */
@@ -113,6 +139,7 @@ export interface LedgerState {
   runRequests: Map<string, VoiceSpawnRequest>;
   speechStoppedAt?: number;
   firstStepClocks: Map<string, VoiceFirstStepClock>;
+  earlyFirstStep: VoiceEarlyFirstStepLedger;
   pendingStartedAtById: Map<string, number>;
   runConclusions: Map<string, { content: string; messageId: string }>;
   runToolResults: Map<string, ToolResult[]>;

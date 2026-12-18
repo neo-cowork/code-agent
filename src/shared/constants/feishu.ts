@@ -5,6 +5,9 @@ export const FEISHU_CONTACT_CACHE_TTL_MS = 60 * 60 * 1000;
 export const FEISHU_CONTACT_LOOKUP_TIMEOUT_MS = 1500;
 /** 查不到姓名（多为没开通讯录权限）的负缓存：开通权限后最多等这么久就能显示真名。 */
 export const FEISHU_CONTACT_MISS_TTL_MS = 10 * 60 * 1000;
+/** 群成员列表分页拉取发信人姓名时的单页大小与最大翻页数，避免超大群拖慢入站回复。 */
+export const FEISHU_CHAT_MEMBERS_PAGE_SIZE = 100;
+export const FEISHU_CHAT_MEMBERS_MAX_PAGES = 10;
 
 /** 设置页「最近收到消息」时间的推送节流：首条立即推，之后最多每隔这么久推一次。 */
 export const FEISHU_LAST_INBOUND_PUSH_INTERVAL_MS = 60_000;

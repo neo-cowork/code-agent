@@ -62,6 +62,17 @@ describe('buildBrowserComputerActionPreview', () => {
     });
   });
 
+  it('keeps opaque element references out of the activity row', () => {
+    const refId = 'tref_snapshot-1_1';
+    const preview = (targetRef: unknown) => buildBrowserComputerActionPreview(makeToolCall({
+      name: 'browser_action', arguments: { action: 'click', targetRef },
+    }))?.target;
+    expect(preview(refId)).toBeNull();
+    expect(preview({ refId })).toBeNull();
+    expect(preview({ refId, name: 'Continue' })).toContain('Continue');
+    expect(preview({ refId, name: 'Continue' })).not.toContain('tref_');
+  });
+
   it('shows browser targetRef label, source, and snapshot age in action preview', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-26T10:00:05Z'));

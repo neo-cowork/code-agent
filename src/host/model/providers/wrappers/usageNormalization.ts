@@ -172,7 +172,7 @@ interface OpenAIUsageShape {
   /** Moonshot (Kimi) */
   cached_tokens?: number;
   /** OpenAI / Zhipu */
-  prompt_tokens_details?: { cached_tokens?: number } | null;
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } | null;
 }
 
 export function normalizeOpenAIUsage(usage: OpenAIUsageShape): NormalizedTokenUsage {
@@ -182,13 +182,19 @@ export function normalizeOpenAIUsage(usage: OpenAIUsageShape): NormalizedTokenUs
     ?? usage.prompt_tokens_details?.cached_tokens
     ?? usage.cached_tokens
     ?? 0;
+  // GPT-5.6 起写缓存单独计价（30 分钟档 1.25x 输入价），且已含在 prompt_tokens 里。
+  // ponytail: 12 小时档（2.5x）按 30 分钟价计，Neo 没请求过；要用时读 cache_write_tokens_details 分档。
+  const cacheWriteTokens = usage.prompt_tokens_details?.cache_write_tokens ?? 0;
   const normalized: NormalizedTokenUsage = {
-    // OpenAI 系 prompt_tokens 含缓存命中部分 → 扣除后才是全价输入
-    inputTokens: Math.max(0, promptTokens - cachedTokens),
+    // OpenAI 系 prompt_tokens 含缓存命中和写入部分 → 扣除后才是普通输入
+    inputTokens: Math.max(0, promptTokens - cachedTokens - cacheWriteTokens),
     outputTokens: usage.completion_tokens ?? 0,
   };
   if (cachedTokens > 0) {
     normalized.cacheReadTokens = cachedTokens;
+  }
+  if (cacheWriteTokens > 0) {
+    normalized.cacheCreationTokens = cacheWriteTokens;
   }
   return normalized;
 }
@@ -202,7 +208,7 @@ export function normalizeOpenAIUsage(usage: OpenAIUsageShape): NormalizedTokenUs
 export function normalizeResponsesUsage(usage: {
   input_tokens?: number;
   output_tokens?: number;
-  input_tokens_details?: { cached_tokens?: number } | null;
+  input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } | null;
 }): NormalizedTokenUsage {
   return normalizeOpenAIUsage({
     prompt_tokens: usage.input_tokens,

@@ -1,0 +1,157 @@
+import { createSnapshotHandler } from '../../../session/streamSnapshot';
+import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
+import { noteStreamProgress } from '../../stallObserver';
+import { createDocumentEvidenceStream } from '../documentEvidenceStream';
+import { createNarrationHold } from '../narrationSuppression';
+import {
+  finishCommandCenterPreannounce,
+  emitCommandCenterToolStart,
+} from './sessionCommandCenterPreannounce';
+import type { ModelMessage, ModelResponse } from '../../../agent/loopTypes';
+import type { StreamCallback } from '../../../model/types';
+import { getConfigService } from '../../../services';
+import { extractUserRequestText } from '../../../agent/messageHandling/converter';
+import { logger, type ContextAssemblyCtx } from './shared';
+import { emitAssistantMessageDelta } from './inferenceArtifactRepair';
+import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from './systemContextStack';
+
+export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: ModelMessage[], inferenceAbortController: AbortController) {
+  // Reset partial content accumulator for this inference call
+  ctx.runtime.turn.resetStreamedContent();
+  const hostReply = ctx.runtime.turn.activeSkillInvocation?.hostReply;
+  let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
+  // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
+  // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
+  // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
+  // 2026-08-01 真机实测修掉的那个 bug），这里只负责把攒满一整句的正文发给前端。
+  const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
+  const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
+
+  const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
+  // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
+  const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
+  const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
+  let streamBrokeThisRound = false;
+  const streamCallback: StreamCallback = async (chunk) => {
+    if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
+    // Never buffer model prose, reasoning or tool previews for a host-owned reply.
+    if (hostReply && (typeof chunk === 'string' || ['text', 'reasoning', 'tool_call_start', 'tool_call_delta'].includes(chunk.type))) return;
+    if (typeof chunk === 'string') {
+      pushContent(chunk);
+    } else if (chunk.type === 'text') {
+      pushContent(chunk.content ?? '');
+    } else if (chunk.type === 'reasoning') {
+      // 推理模型的思考过程 (glm-4.7 等)
+      emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
+    } else if (chunk.type === 'tool_call_start') {
+      const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
+      commandCenterPreannounce = emitCommandCenterToolStart({
+        toolName: chunk.toolCall?.name,
+        locale: getConfigService().getSettings().ui.language,
+        commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
+        streamedContent: ctx.runtime.turn.lastStreamedContent,
+        existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
+        userMessage: extractUserRequestText(latestUserMessage),
+        emitPreview: (preview) => {
+          if (ctx.runtime.turn.noteSubmissionCommandCenterPreannounce(preview)) emitAssistantMessageDelta(ctx, 'content', preview);
+        },
+        emitToolStart: () => ctx.runtime.onEvent({
+          type: 'stream_tool_call_start',
+          data: {
+            index: chunk.toolCall?.index,
+            id: chunk.toolCall?.id,
+            name: chunk.toolCall?.name,
+            turnId: ctx.runtime.turn.currentTurnId,
+          },
+        }),
+      });
+    } else if (chunk.type === 'tool_call_delta') {
+      noteStreamProgress(ctx.runtime.sessionId);
+      ctx.runtime.onEvent({
+        type: 'stream_tool_call_delta',
+        data: {
+          index: chunk.toolCall?.index,
+          name: chunk.toolCall?.name,
+          argumentsDelta: chunk.toolCall?.argumentsDelta,
+          turnId: ctx.runtime.turn.currentTurnId,
+        },
+      });
+    } else if (chunk.type === 'usage') {
+      // SSE 实时 usage 数据（API 返回的真实 token 用量，含缓存读/写）
+      ctx.runtime.onEvent({
+        type: 'stream_usage',
+        data: {
+          inputTokens: chunk.inputTokens || 0,
+          outputTokens: chunk.outputTokens || 0,
+          cacheReadTokens: chunk.cacheReadTokens,
+          cacheCreationTokens: chunk.cacheCreationTokens,
+          turnId: ctx.runtime.turn.currentTurnId,
+        },
+      });
+    } else if (chunk.type === 'token_estimate') {
+      // SSE 实时 token 估算（每 500ms 基于字符数估算）
+      ctx.runtime.onEvent({
+        type: 'stream_token_estimate',
+        data: {
+          inputTokens: chunk.inputTokens || 0,
+          outputTokens: chunk.outputTokens || 0,
+          turnId: ctx.runtime.turn.currentTurnId,
+        },
+      });
+    } else if (chunk.type === 'stream_break') {
+      // ADR-068 刀 3 B2：adapter 决定断流重发（续答属新一次生成）。先保 partial 再收
+      // 续写 delta，续答另起一段不 append 拼缝（D2）。UI 信号是刀 4，这里只落库。
+      await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, `断流续接：${chunk.error ?? 'unknown'}`);
+    } else if (chunk.type === 'reconnecting') {
+      // ADR-068 刀 4（D5 UI 信号）：断流续接中——同一轮回答不重置 turn（voiceCall
+      // reconnecting 先例），renderer 在同一 streaming 消息内嵌「连接中断，正在续接 n/N」
+      // 状态行；B2 档同时用于分段定格（断点消息定格、续答另起一段带一次性说明）。
+      // host 只发稳定 code 与计数，文案在 renderer i18n。
+      streamBrokeThisRound = true;
+      ctx.runtime.onEvent({
+        type: 'stream_reconnecting',
+        data: {
+          turnId: ctx.runtime.turn.currentTurnId,
+          attempt: chunk.attempt ?? 1,
+          maxReconnects: chunk.maxReconnects ?? 1,
+          segment: chunk.segment ?? 'b2',
+        },
+      });
+    } else if (chunk.type === 'error') {
+      // ADR-068 as-built 备注 1 收编：streamCallback 原本没有 error 分支，流中断对日志
+      // 不可见。renderer 呈现仍是刀 4；这里先让中断在日志层可见（带 provider 摘要的
+      // 用户向文案 + errorCode）。
+      logger.warn('[AgentLoop] 流式中断（streamCallback error 分支）:', chunk.error ?? 'unknown', chunk.errorCode ?? '');
+    }
+  };
+
+  return {
+    streamCallback,
+    streamReconnectMax,
+    onSnapshot: hostReply || !ctx.runtime.runId ? undefined : createSnapshotHandler({
+      sessionId: ctx.runtime.sessionId,
+      runId: ctx.runtime.runId,
+      turnId: ctx.runtime.turn.currentTurnId,
+      workingDir: ctx.runtime.workingDirectory,
+    }),
+    settle(roundSucceeded: boolean) {
+      if (!roundSucceeded) narrationHold.settle(false);
+      // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
+      if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
+    },
+    async finish(response: ModelResponse): Promise<ModelResponse> {
+      if (hostReply) {
+        if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled && !ctx.runtime.turn.needsReinference) {
+          ctx.runtime.turn.appendStreamedContent(hostReply);
+          emitAssistantMessageDelta(ctx, 'content', hostReply);
+        }
+        // Whitelist accounting fields only. Provider contentParts and responsesOutput
+        // can independently replay text or tool calls on a subsequent turn.
+        const { usage, actualModel, actualProvider, fallback, runtimeDiagnostics } = response;
+        return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
+      }
+      if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
+      return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
+    },
+  };
+}

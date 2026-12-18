@@ -1,3 +1,4 @@
+import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { Translations } from '../../../../../i18n';
@@ -30,7 +31,9 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
     && hasPendingActivityApproval(presentation.activityIds, presentation.sessionId, state));
   const { cloudQueuePosition, queuedAhead } = presentation;
   // Older receipts may pair a cloud position with a local queue count.
-  const template = presentation.state === 'queued' && queuedAhead !== undefined && cloudQueuePosition === queuedAhead + 1
+  const template = presentation.state === 'queued' && cloudQueuePosition === undefined
+    ? t.sessionTaskPresentation.queued
+    : presentation.state === 'queued' && queuedAhead !== undefined && cloudQueuePosition === queuedAhead + 1
     ? interpolatePlural(t.chat.delegationReceipt.queuedWithAhead, queuedAhead)
     : waitingApproval
       ? t.chat.delegationReceipt.headlines.waitingApproval
@@ -41,7 +44,7 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
-    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
+    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
       {prefix && <span className="text-zinc-500">{prefix}</span>}
       <span className={waitingApproval ? 'min-w-0 truncate font-semibold' : 'font-semibold'} title={shownTitle}>{shownTitle}</span>
       {suffix && <span className={waitingApproval ? 'shrink-0 whitespace-pre text-badge-warning' : 'text-zinc-500'}>{suffix}</span>}
@@ -80,6 +83,8 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
     : describeLastToolFailure(presentation.toolFailure, t);
 
   const guiDisclosures = <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />;
+
+  if (presentation.budgetBlock) return <CloudBudgetNotice block={presentation.budgetBlock} />;
 
   if (presentation.outcomeKey === 'waiting-user-action') {
     return (

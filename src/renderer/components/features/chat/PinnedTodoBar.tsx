@@ -6,6 +6,7 @@ import React, { useState, useEffect } from 'react';
 import { CheckSquare, Square, Minimize2, Maximize2, Loader2 } from 'lucide-react';
 import type { TaskPlan, TaskStep } from '@shared/contract';
 import { todoEvidenceLabel, todoEvidenceOf, type TodoEvidence } from '../../../utils/todoEvidence';
+import { useI18n } from '../../../hooks/useI18n';
 
 interface PinnedTodoBarProps {
   plan: TaskPlan | null;
@@ -87,6 +88,7 @@ function readCorrection(sessionId: string | null, stepId: string, content: strin
 }
 
 const TodoStepItem: React.FC<{ step: TaskStep; index: number; sessionId: string | null }> = ({ step, index, sessionId }) => {
+  const { language } = useI18n();
   const isCompleted = step.status === 'completed';
   const isInProgress = step.status === 'in_progress';
   const isSkipped = step.status === 'skipped';
@@ -162,7 +164,7 @@ const TodoStepItem: React.FC<{ step: TaskStep; index: number; sessionId: string 
           data-testid={`todo-evidence-${step.id}`}
           className="ml-1 shrink-0 text-[10px] text-zinc-500"
         >
-          {todoEvidenceLabel(evidence)}
+          {todoEvidenceLabel(evidence, language)}
         </span>
       </span>
     </li>

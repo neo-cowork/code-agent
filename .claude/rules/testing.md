@@ -8,7 +8,7 @@ globs: "src/**/*.test.ts,src/**/*.spec.ts,tests/**/*"
 ## 验证优先
 
 - 修改代码后必须先验证，流程：`修改 → 验证 → 确认通过 → 通知`
-- 写完功能点后立即 `npm run typecheck`，commit 前必须通过
+- `npm run typecheck` 交付前必须通过；中途按需跑，不用每次提交都跑
 
 ## 调试指南
 
