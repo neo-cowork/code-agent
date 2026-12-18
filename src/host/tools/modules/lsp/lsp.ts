@@ -34,7 +34,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { getLSPManager } from '../../../lsp';
+import { getLSPManager, getLSPManagerForFile } from '../../../lsp';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { lspSchema as schema } from './lsp.schema';
 
@@ -230,7 +230,13 @@ export async function executeLsp(
   onProgress?.({ stage: 'starting', detail: `lsp ${operation}` });
 
   // ── 取 manager / 解析路径 ──────────────────────────────
-  const manager = getLSPManager();
+  // 先按目标文件归属工作区路由（与 diagnosticsHelper 写入路径及 diagnostics 查询一致，
+  // 避免多根工作区附加根文件被 ctx.workingDir 单根管理器遮蔽），文件不在任何已登记
+  // 工作区目录内时再回退当前会话 workingDir，最后落全局兜底。
+  const resolvedPath = path.resolve(resolveInputPath(filePath, ctx.workingDir));
+  const manager = getLSPManagerForFile(resolvedPath)
+    ?? getLSPManager(ctx.workingDir)
+    ?? getLSPManager();
   if (!manager) {
     return {
       ok: false,
@@ -241,7 +247,6 @@ export async function executeLsp(
     };
   }
 
-  const resolvedPath = path.resolve(resolveInputPath(filePath, ctx.workingDir));
   const workingDir = ctx.workingDir;
 
   const uri = pathToFileURL(resolvedPath).href;
@@ -251,11 +256,11 @@ export async function executeLsp(
   };
 
   try {
-    // 打开文件（如未打开）
-    if (!manager.isFileOpen(resolvedPath)) {
-      const content = await withAbort(fs.readFile(resolvedPath, 'utf-8'), ctx.abortSignal);
-      await withAbort(manager.openFile(resolvedPath, content), ctx.abortSignal);
-    }
+    // 复用型管理器跨轮持有已开文档——不能用 isFileOpen 跳过，否则外部编辑
+    // （终端/其它编辑器）永远进不了服务器，符号/引用全是旧内容。每轮重新读盘，
+    // 服务器端对内容一致的重复打开是 no-op，不一致才 close+reopen。
+    const content = await withAbort(fs.readFile(resolvedPath, 'utf-8'), ctx.abortSignal);
+    await withAbort(manager.openFile(resolvedPath, content), ctx.abortSignal);
 
     // 一阶请求
     const { method, requestParams } = buildLSPRequest(operation, uri, position);
