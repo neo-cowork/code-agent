@@ -4,7 +4,7 @@ use super::{on_temporary_escape, AgentHaloState};
 use super::raise_halo_window_level;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{
     webview::PageLoadEvent, AppHandle, LogicalPosition, LogicalSize, Manager, Position, State,
     WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -400,11 +400,12 @@ pub async fn start_screen_annotation(
     drop(effects);
     drop(guard);
     drop(lease);
+    let started = Instant::now();
     let app_for_deadline = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(duration));
         tauri::async_runtime::spawn(async move {
-            let _ = end_annotation_id(app_for_deadline, id).await;
+            let _ = end_annotation_id(app_for_deadline, id, Some((started, duration))).await;
         });
     });
     Ok(())
@@ -415,12 +416,16 @@ pub async fn end_screen_annotation(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AgentHaloState>();
     let id = state.annotation.lock().ok().and_then(|guard| guard.mark.active);
     if let Some(id) = id {
-        end_annotation_id(app, id).await?;
+        end_annotation_id(app, id, None).await?;
     }
     Ok(())
 }
 
-async fn end_annotation_id(app: AppHandle, id: u64) -> Result<(), String> {
+async fn end_annotation_id(
+    app: AppHandle,
+    id: u64,
+    timer: Option<(Instant, u64)>,
+) -> Result<(), String> {
     let mut lease = LIFECYCLE.lock().await;
     let state = app.state::<AgentHaloState>();
     let mut guard = state.annotation.lock().map_err(|_| "screen annotation unavailable".to_string())?;
@@ -440,7 +445,12 @@ async fn end_annotation_id(app: AppHandle, id: u64) -> Result<(), String> {
         },
         caption: String::new(),
     };
-    end_annotation(&mut lease, mark, id, &mut effects);
+    if let Some((started, duration)) = timer {
+        let elapsed = started.elapsed().as_millis() as u64;
+        on_deadline(&mut lease, mark, id, elapsed, duration, &mut effects);
+    } else {
+        end_annotation(&mut lease, mark, id, &mut effects);
+    }
     Ok(())
 }
 
