@@ -13,7 +13,7 @@ import { applyAppGrantsSchema } from '../../../../src/host/services/core/databas
 import type { AgentEvent } from '../../../../src/shared/contract/agent';
 import type { VoiceEvent, VoiceTransport } from '../../../../src/shared/contract/voice';
 import type { JevAnswers, JevQuestionSpec } from '../../../../src/shared/constants/jevQuestions';
-import type { PermissionAskResult, ToolDefinition } from '../../../../src/shared/contract';
+import type { ToolDefinition } from '../../../../src/shared/contract';
 import type { ToolExecutionResult } from '../../../../src/host/tools/types';
 import type { BoundedBackgroundToolInput } from '../../../../src/host/task/boundedBackgroundTool';
 import { runBoundedBackgroundTool, cancelBackgroundRun } from '../../../../src/host/task/boundedBackgroundTool';
