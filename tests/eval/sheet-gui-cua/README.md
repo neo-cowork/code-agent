@@ -30,6 +30,8 @@ raw cua-driver only. Confirm plugin activation and exposed tools before starting
 Use the assigned installed Dev 2 with auto-approval off. Start the browser once.
 
 ```sh
+D=tests/eval/sheet-gui-cua
+root=$(mktemp -d)
 drive() { node scripts/neo-drive/neo-drive.mjs "$@"; }
 drive browser start --dev=2
 workspace=$(node "$D/prepare.mjs" "$root" "WPS Office" insert 1)
@@ -56,8 +58,14 @@ link, terminal record, original prompt, screen evidence and read-only DB export.
 For example, substitute actual linked IDs in this read-only query.
 
 ```sql
-SELECT id, recorded_at, session_id, tool_call_id, tool_name, params_json, phase, status
-FROM tool_execution_events WHERE session_id IN ('parent-id','child-id') ORDER BY id;
+SELECT id, recorded_at, execution_id, session_id, tool_call_id,
+       tool_name, params_json, phase, status
+FROM tool_execution_events
+WHERE execution_id IN (
+  SELECT execution_id FROM tool_execution_events
+  WHERE session_id IN ('parent-id','child-id')
+)
+ORDER BY id;
 ```
 
 Review visible names, cards, approvals, statuses and errors for leaked internals.
@@ -72,9 +80,19 @@ path. Never fix a result. Close the disposable document before the next copy.
 
 Use the typed input in score.ts and the example in
 tests/scripts/sheet-gui-cua/score.test.ts. Save a reviewed JSON file per attempt.
-Match the delegate receipt to both sessions and the exact prompt. Combine DB
-phases by tool call ID, retaining failed calls. In chronological order include
-all child desktop calls and any alternative editing calls. Use correlated host
+Match the delegate receipt to both sessions and the exact prompt. Pair begin and complete strictly
+by execution_id, even when completions arrive out of order. Use the begin
+row for session, tool, parameters and tool_call_id. Use that call ID as id
+or the execution_id when absent. Only a unique matching complete with
+status success and a successful driver receipt permits ok=true. Retain
+failed calls. Missing or ambiguous pairs require unverified unless resolved
+by raw host records. Never infer success from adjacent rows. Check that
+the final observation started after the last input completed. In chronological order include
+all child desktop calls and any alternative editing calls. This pilot counts
+explicit pointer movement as desktop input even when permission checks treat
+it as metadata. Unscoped discovery (including list_apps and get_desktop_state)
+cannot verify a window. Record these separately in the raw trace and classify
+such attempts as unverified under this strict app-window protocol. Use correlated host
 records for target IDs. Mark mutation only for observed changes by Dev.
 Receipts must point to original evidence. Set matched only after reviewing all
 task-specific checks. The scorer checks annotations and call ordering, it
