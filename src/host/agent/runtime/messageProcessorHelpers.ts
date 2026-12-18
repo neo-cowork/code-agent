@@ -1,3 +1,6 @@
+import { MAILBOX_SEND_UNCONFIRMED_CODE } from '../../../shared/constants';
+import { mailboxWaitReplyCopy } from '../../../shared/i18n/mailboxWaitReply';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import {
   sanitizeBrowserComputerToolArguments,
@@ -49,6 +52,7 @@ export function isArtifactRepairTargetFileRead(result: ToolResult): boolean {
 }
 
 export function buildForcedFinalAssistantContent(reason: string, ctx: RuntimeContext): string {
+  if (reason === MAILBOX_SEND_UNCONFIRMED_CODE) return mailboxWaitReplyCopy[getHostUiLocale()].unknownSend;
   if (reason === BROWSER_CAPACITY_GUARD.CODE) return browserCapacityWaitReply(ctx);
   if (reason.includes('artifact repair target already passes validation')) {
     return '目标产物已通过交互验收，修复流程已结束。';

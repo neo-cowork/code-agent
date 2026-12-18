@@ -226,6 +226,11 @@ export function projectTurns(
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
 
+  const receivedMailWaits = new Set(messages.flatMap((message) => {
+    const receipt = message.metadata?.mailboxWait;
+    return receipt?.kind === 'reply' ? [receipt.id] : [];
+  }));
+
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
@@ -339,7 +344,10 @@ export function projectTurns(
       continue;
     }
 
-    const mailboxReceipt = msg.role === 'assistant' && !msg.isMeta && msg.metadata?.mailboxFollowUp;
+    const mailboxWait = msg.metadata?.mailboxWait;
+    if (mailboxWait?.kind === 'waiting' && receivedMailWaits.has(mailboxWait.id)) continue;
+    const mailboxReceipt = msg.role === 'assistant' && (mailboxWait?.kind === 'waiting'
+      || (!msg.isMeta && Boolean(msg.metadata?.mailboxFollowUp)));
     if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
       let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;
       if (!noticeTurn) {
@@ -932,7 +940,7 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
         continue;
       }
 
-      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && node.content.trim().length > 0) {
+      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && !node.metadata?.mailboxWait && node.content.trim().length > 0) {
         eligibleNode = node;
       }
     }

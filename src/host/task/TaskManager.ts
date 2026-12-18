@@ -40,11 +40,11 @@ import { getModelSessionState } from '../session/modelSessionState';
 import { RunSessionConflictError, type RunRegistry } from '../runtime/runRegistry';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
-import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackgroundPrimaryRun } from '../session/backgroundSettlementHold';
+import { executingBackgroundPrimaryRunId, withBackgroundPrimaryRun } from '../session/backgroundSettlementHold';
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { stopSessionBackgroundWork } from './sessionBackgroundStop';
+import { interruptSessionWaits, stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer, withdrawBackgroundApprovalsForIdleSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { BrowserTakeoverErrors } from './browserTakeoverErrors';
@@ -592,7 +592,7 @@ export class TaskManager extends EventEmitter {
    * 无前台 orchestrator 的入口（web /api/cancel 的 idle 会话）直接调用本方法。
    */
   cancelSessionBackgroundWork(sessionId: string, persistUserStop = true): Promise<void> {
-    if (persistUserStop) interruptHeldBackgroundRuns(sessionId);
+    if (persistUserStop) interruptSessionWaits(sessionId);
     this.emit(SESSION_STOP_REQUESTED_EVENT, { type: SESSION_STOP_REQUESTED_EVENT, sessionId });
     return stopSessionBackgroundWork({
       sessionId,

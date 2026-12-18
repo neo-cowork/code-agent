@@ -1,3 +1,4 @@
+import { MAILBOX_SEND_UNCONFIRMED_CODE } from '../../../shared/constants';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { getUntrustedContentPolicy } from '../../memory/automaticMemoryPolicy';
 import type { ToolExecutionResult } from '../../tools/types';
@@ -193,6 +194,19 @@ export async function handleToolResultBookkeeping({
   }
 
   const canonicalName = canonicalToolName(toolCall.name);
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitRequested === true) {
+    const { registerApprovedMailboxWait } = await import('../../services/mailboxWaitReply/registerWait');
+    await registerApprovedMailboxWait({
+      sessionId: ctx.sessionId,
+      runId: ctx.runId,
+      turnId: ctx.turn.currentTurnId,
+      sourceMessageId: ctx.messages.findLast((message) => message.role === 'user')?.id,
+      result: toolResult,
+    });
+  }
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitOutcomeUncertain === true) {
+    ctx.control.forceFinalResponse(MAILBOX_SEND_UNCONFIRMED_CODE);
+  }
   const untrustedContentPolicy = getUntrustedContentPolicy(toolCall.name);
   const isExternalData = untrustedContentPolicy !== undefined;
   const isSubagentResult = !isExternalData && isSubagentResultTool(toolCall.name);

@@ -5,6 +5,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { messageIds } from '../connectors/mailbox/messageHeaders';
 import { broadcastToRenderer } from '../platform';
+import { isWaitOwnedReply } from '../services/mailboxWaitReply/waitStore';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services/infra/sessionManager';
 import { ensureCronReceiptThread } from './cronReceiptThread';
@@ -53,6 +54,10 @@ export function classifyMailboxFollowUp(
   allowedSender: boolean,
   now: number,
 ): 'closed' | 'follow-up' | 'forward' {
+  if (isWaitOwnedReply(account, { ...mail, sender: senderAddress })) {
+    logger.info(`mail-forward skipped uid=${mail.uid} reason=owned-by-reply-wait`);
+    return 'closed';
+  }
   const toMailbox = mail.to?.some((address) => address.toLowerCase() === account) === true;
   if (toMailbox && allowedSender) return 'forward';
   const ownIds = messageIds(mail.messageId);

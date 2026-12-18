@@ -1,3 +1,4 @@
+import { bindMailboxReplyContinuation, mailboxReplyTelemetryText } from '../services/mailboxWaitReply/replyContinuation';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -54,6 +55,7 @@ import { adoptExistingDurableRun, startRunPreferringDurable } from './orchestrat
 import { createTerminalEventTracker, finalizeOrParkDurableRun } from './orchestrator/durableRunTerminal';
 import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
+import { persistTurnInput } from './orchestrator/persistTurnInput';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
 import { beginSteerSupersede, clearSteerSupersede } from './steerSupersedeRegistry';
@@ -232,12 +234,16 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    const mailboxReply = bindMailboxReplyContinuation(sessionId, options, messageMetadata);
+    if (mailboxReply === 'cancelled') return;
+    if (mailboxReply) ({ content, options, metadata: messageMetadata } = mailboxReply);
+
     if (persistUserMessage && (!this.backgroundTaskId || messageMetadata?.memberInput) && !messageMetadata?.relayedInput) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
     if (persistUserMessage) {
-      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata };
+      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, ...(mailboxReply ? { source: 'automation' as const } : {}) };
       this.applyHistoryVisibility(userMessage, options?.inputHistoryVisibility ? { ...options, historyVisibility: options.inputHistoryVisibility } : options);
 
       this.addMessage(userMessage);
@@ -246,15 +252,7 @@ export class AgentOrchestrator {
       // 录制开轮已下沉到 AgentLoop.run —— 那才是所有入口（桌面 /api/run、CLI、
       // 通道）的唯一汇聚点；这里再调一次会给同一轮多插一条空 turn。
 
-      try {
-        if (sessionId) {
-          await sessionManager.addMessageToSession(sessionId, userMessage);
-        } else {
-          await sessionManager.addMessage(userMessage);
-        }
-      } catch (error) {
-        logger.error('Failed to save user message:', error);
-      }
+      await persistTurnInput(sessionManager, sessionId, userMessage, Boolean(mailboxReply));
     }
 
     // 排队恢复的显式模型优先于 E4 会话 override；旧 envelope 仍沿用原解析链。
@@ -1138,7 +1136,7 @@ export class AgentOrchestrator {
       logger.info('========== Starting agent loop ==========');
       // 第二个参数是用户原话：telemetry 的 user_prompt 只能存它，别存拼了
       // turnSystemContext 的 effectiveContent（backfill 会把那一列写回消息流）。
-      const runPromise = runLoop.run(effectiveContent, options?.historyVisibility === 'meta' ? options.displayContent ?? content : content);
+      const runPromise = runLoop.run(effectiveContent, mailboxReplyTelemetryText(content, options));
       this.activeRunPromise = runPromise;
       await runPromise;
       runCompletedNormally = true;
