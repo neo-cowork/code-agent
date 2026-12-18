@@ -504,6 +504,147 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     expect(body.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${covered}第四段。`);
   });
 
+  it.each([
+    ['while the session load is still in flight', 'load'],
+    ['after the load returns but before the forced reload finishes', 'tasks'],
+  ] as const)('renders one body when the next live delta lands %s after a replay gap', async (_label, gateAt) => {
+    const sessionId = `session-gap-inflight-${gateAt}`;
+    const turnId = `turn-gap-inflight-${gateAt}`;
+    const user: Message = { id: `u-gap-inflight-${gateAt}`, role: 'user', content: '解释24条工作流', timestamp: 1 };
+    const covered = '第一段，缺失的第二段，第三段，';
+
+    saveStreamSnapshot({
+      content: covered,
+      reasoning: '',
+      deltaSeq: 3,
+      toolCalls: [],
+      estimatedTokens: 12,
+      timestamp: 100,
+      isFinal: false,
+    }, {
+      workingDir: workspaceDir,
+      sessionId,
+      runId: `run-gap-inflight-${gateAt}`,
+      turnId,
+    });
+
+    let openGate: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { openGate = resolve; });
+    const agentEventListeners: Array<(event: unknown) => void> = [];
+    const mockDomainInvoke = vi.fn(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SESSION && action === 'load') {
+        if (gateAt === 'load') await gate;
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        return { success: true, data: makeSessionPayload(sessionId, user, snap) };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') {
+        if (gateAt === 'tasks') await gate;
+        return { success: true, data: [] };
+      }
+      return { success: false, error: { message: `unexpected ${domain}:${action}` } };
+    });
+    Object.assign(globalThis.window as unknown as Record<string, unknown>, {
+      domainAPI: { invoke: mockDomainInvoke },
+      codeAgentAPI: {
+        invoke: vi.fn(async () => null),
+        on: vi.fn((channel: string, cb: (event: unknown) => void) => {
+          if (channel === IPC_CHANNELS.AGENT_EVENT) agentEventListeners.push(cb);
+          return () => {};
+        }),
+        off: vi.fn(),
+      },
+    });
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      messages: [user],
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      error: null,
+    });
+    useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+    useTaskStore.setState({ sessionStates: {} });
+
+    const streamState: Parameters<typeof applyConversationStreamEvent>[1] = {
+      currentTurnMessageId: null,
+      committedAssistantMessageIds: new Set(),
+      lastDeltaSeqByTurn: new Map(),
+      segmentRedirectByTurn: new Map(),
+    };
+    let pendingRehydrate: Promise<void> = Promise.resolve();
+    const rehydrateHandler = createStreamSnapshotRequiredHandler({
+      getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
+      reloadSession: (id) => useSessionStore.getState().switchSession(id, { force: true }),
+      now: () => 1_000,
+      schedule: () => {},
+    });
+    const unsubEvents = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
+      applyConversationStreamEvent(event, streamState, {
+        addMessage: (m) => useSessionStore.getState().addMessage(m),
+        updateMessage: (id, u) => useSessionStore.getState().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => useSessionStore.getState().setMessages(m),
+        getMessages: () => useSessionStore.getState().messages,
+        queueUpdate: () => {},
+      });
+    });
+    const unsubGap = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (signal) => {
+      pendingRehydrate = rehydrateHandler(signal);
+    });
+    cleanups.push(() => {
+      unsubEvents?.();
+      unsubGap?.();
+    });
+    const epoch = `http:gap-inflight-${gateAt}`;
+    const emitDelta = (seq: number, deltaSeq: number, text: string) => {
+      for (const listener of [...agentEventListeners]) {
+        listener({
+          type: 'message_delta', streamEpoch: epoch, sessionId, seq,
+          data: { role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq },
+        });
+      }
+    };
+    const renderedBodies = async (): Promise<string[]> => {
+      cleanup();
+      const messages = useSessionStore.getState().messages;
+      const projection = applyStreamingMessageDeltasToProjection(
+        projectTurns(messages, sessionId, true),
+        messages,
+        useStreamingMessageAccumulatorStore.getState().entries,
+      );
+      await act(async () => {
+        render(<TurnCard turn={projection.turns[0]} sessionId={sessionId} isLastTurn />);
+      });
+      return Array.from(document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text')).map((node) => {
+        const body = node.cloneNode(true) as Element;
+        body.querySelectorAll('.sr-only').forEach((child) => child.remove());
+        return body.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      });
+    };
+
+    for (const listener of [...agentEventListeners]) listener({ type: 'turn_start', streamEpoch: epoch, sessionId, seq: 1, data: { turnId } });
+    emitDelta(2, 1, '第一段，');
+    emitDelta(4, 3, '第三段，');
+    await vi.waitFor(() => expect(mockDomainInvoke.mock.calls.some(([, action]) => action === (gateAt === 'load' ? 'load' : 'getSessionTasks'))).toBe(true));
+    emitDelta(5, 4, '第四段，');
+    const whileHydrating = await renderedBodies();
+    openGate();
+    await pendingRehydrate;
+    const afterHydration = await renderedBodies();
+    emitDelta(6, 5, '第五段。');
+    const afterNextDelta = await renderedBodies();
+
+    // Until the snapshot lands the hole is still visible, but never as a second body.
+    expect({ whileHydrating, afterHydration, afterNextDelta }).toEqual({
+      whileHydrating: ['第一段，第三段，第四段，'],
+      afterHydration: [`${covered}第四段，`],
+      afterNextDelta: [`${covered}第四段，第五段。`],
+    });
+  });
+
   it('merges a fresh renderer hydrated through 1 that loses 2, receives 3, force-recovers through 3, replays 3, and appends 4 without duplicating or regressing hydrated base', async () => {
     const sessionId = 'session-hydrated-base-gap-3';
     const turnId = 'turn-hydrated-base-gap-3';
