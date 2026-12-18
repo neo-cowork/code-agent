@@ -39,7 +39,7 @@ export function beginReportRouting(session: string, role: string) {
   };
 }
 
-export function settleReport(role: string, session: string, decision: RoleWakeDecision, raw: string) {
-  try { delivery?.settle(role, session, decision, raw, waiting.get(session)?.generation ?? null); }
+export function settleReport(role: string, session: string, decision: RoleWakeDecision, raw: string, messageId?: string) {
+  try { delivery?.settle(role, session, decision, raw, waiting.get(session)?.generation ?? null, messageId); }
   catch { log.warn('Report enqueue failed'); }
 }

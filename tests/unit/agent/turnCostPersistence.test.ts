@@ -103,6 +103,20 @@ describe('turn cost production event handler', () => {
     expect(JSON.parse(JSON.stringify(rows[0])).cacheBreakReason).toBe('none');
   });
 
+  it.each([['streaming', true], ['non-streaming (max mode)', false]])('includes cache writes and reads in the stored turn cost: %s', (_label, streaming) => {
+    const onEvent = createTurnCostEventHandler({ sessionId: 'session-cache', onEvent: vi.fn(), sink: repo });
+    const usage = { inputTokens: 50, outputTokens: 162, cacheReadTokens: 1_000, cacheCreationTokens: 20_981 };
+    onEvent({ type: 'turn_start', data: { turnId: 't', iteration: 1 } });
+    if (streaming) onEvent({ type: 'stream_usage', data: { ...usage, turnId: 't' } });
+    onEvent({
+      type: 'model_response',
+      data: { model: 'gpt-6.2-sol', provider: 'openai', responseType: 'text', duration: 1, toolCalls: [], textLength: 1, ...usage },
+    });
+    onEvent({ type: 'turn_end', data: { turnId: 't' } });
+    expect(repo.listBySession('session-cache')[0].usd)
+      .toBe(estimateTurnCostUsd(resolveModelPrice('openai', 'gpt-6.2-sol'), usage));
+  });
+
   it('stores NULL for an unknown model and uses model_response usage on non-streaming calls', () => {
     const onEvent = createTurnCostEventHandler({
       sessionId: 'session-non-stream',

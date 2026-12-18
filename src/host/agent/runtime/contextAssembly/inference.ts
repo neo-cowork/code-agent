@@ -1,3 +1,5 @@
+import { createInferenceStream } from './inferenceStream';
+import { assertInputTokenBudget } from './inferenceInputBudget';
 import { observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
@@ -10,8 +12,6 @@ import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapter
 import { getConfigService, getLangfuseService } from '../../../services';
 import { logCollector } from '../../../mcp/logCollector.js';
 import { ContextLengthExceededError } from '../../../model/modelRouter';
-import { createSnapshotHandler } from '../../../session/streamSnapshot';
-import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import {
   getCoreToolDefinitions,
   getLoadedDeferredToolDefinitions,
@@ -24,6 +24,7 @@ import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchT
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
+import { reconcileHandoffTools } from './handoffOriginalRecall';
 import { filterToolsByRunPolicyObserved } from '../toolRunPolicy';
 import {
   stripImageAnalyzeHintFromLastUserMessage,
@@ -33,7 +34,6 @@ import {
 import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import {
   estimateModelMessageTokens,
-  estimateTokens,
 } from '../../../context/tokenOptimizer';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import type { TaskComplexity } from '../../../model/adaptiveRouter';
@@ -46,7 +46,6 @@ import { resolveModelDecision, resolveProviderBillingMode, type BillingMode, typ
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
-import { noteStreamProgress } from '../../stallObserver';
 import { maxModeBudgetHeadroomOk } from './maxModePolicy';
 import { emitOverflowRecoverySignal } from './compressionSignal';
 import {
@@ -59,8 +58,6 @@ import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy'
 import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
 import { settleModelEnvBlockedInference } from './modelEnvBlockedTurn';
-import { createDocumentEvidenceStream } from '../documentEvidenceStream';
-import { createNarrationHold } from '../narrationSuppression';
 import { applyEffortControls } from './effortControls';
 import { buildCompactArtifactRepairWriteRetryMessages } from './artifactRepairRetryMessages';
 import {
@@ -95,7 +92,6 @@ import {
   capArtifactRepairMaxTokens,
   capOutputTokens,
   dedupeToolDefinitions,
-  emitAssistantMessageDelta,
   filterToolsForArtifactRepair,
   isArtifactRepairFullRewritePriority,
   isArtifactRepairMode,
@@ -108,10 +104,6 @@ import { runInferenceWithTelemetry } from './inferenceTelemetry';
 import { completeRequestManifest, recordRequestManifest, recordInferenceRetryTrace, withActualModelIdentity } from './requestManifest';
 import { fingerprintToolTable } from '../toolTableFingerprint';
 import type { TraceEventDataMap } from '../turnTrace';
-import {
-  finishCommandCenterPreannounce,
-  emitCommandCenterToolStart,
-} from './sessionCommandCenterPreannounce';
 // provider fallback 机制已抽到 inferenceProviderFallback.ts；以下两个为历史公开导出，
 // 测试从本模块取，保持 re-export 兼容。
 export { buildAiSdkAdaptiveFallbackInfo, runAiSdkInferenceWithProviderFallback };
@@ -292,44 +284,6 @@ export function resolveMainChatModelDecision(
   return adapted;
 }
 
-function estimateInferenceInputTokens(
-  messages: ModelMessage[],
-  tools: ToolDefinition[],
-): number {
-  const messageTokens = estimateModelMessageTokens(
-    messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-    })),
-  );
-  const toolTokens = tools.reduce((sum, tool) => {
-    const schemaText = JSON.stringify({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    });
-    return sum + estimateTokens(schemaText);
-  }, 0);
-
-  return messageTokens + toolTokens;
-}
-
-function assertInputTokenBudget(
-  messages: ModelMessage[],
-  tools: ToolDefinition[],
-  options: InferenceOptions | undefined,
-): void {
-  const maxInputTokens = options?.maxInputTokens;
-  if (!maxInputTokens || maxInputTokens <= 0) return;
-
-  const estimatedInputTokens = estimateInferenceInputTokens(messages, tools);
-  if (estimatedInputTokens > maxInputTokens) {
-    throw new Error(
-      `Inference input token budget exceeded before provider request: estimated ${estimatedInputTokens} > max ${maxInputTokens}`,
-    );
-  }
-}
-
 export async function inference(ctx: ContextAssemblyCtx): Promise<ModelResponse> {
   return runInferenceWithTelemetry(ctx, () => inferenceInternal(ctx));
 }
@@ -489,7 +443,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     let visionPreflightHadCandidates = false;
 
     const userRequestText = extractUserRequestText(lastUserMessage);
-    artifactRequest = needsArtifactTaskBrief(userRequestText);
+    artifactRequest = !ctx.runtime.turn.activeSkillInvocation?.hostReply && needsArtifactTaskBrief(userRequestText);
     const needsToolForImage = /标[注记]|画框|框[出住]|圈[出住]|矩形|annotate|mark|highlight|draw/i.test(userRequestText);
 
     if (needsToolForImage && requiredCapabilities.includes('vision')) {
@@ -684,6 +638,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
     logger.debug('[AgentLoop] Calling modelRouter.inference()...');
     logger.debug('[AgentLoop] Effective model:', effectiveConfig.model);
+    reconcileHandoffTools(modelMessages, effectiveTools, Boolean(ctx.runtime.enableToolDeferredLoading));
     logger.debug('[AgentLoop] Effective tools count:', effectiveTools.length);
 
     const artifactValidationPassed = Boolean(ctx.runtime.artifact.validationPassedTargetFile);
@@ -707,112 +662,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     const inferenceAbortController = new AbortController();
     ctx.runtime.control.setInferenceAbortController(inferenceAbortController);
 
-    // Reset partial content accumulator for this inference call
-    ctx.runtime.turn.resetStreamedContent();
-    let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
-    // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
-    // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
-    // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
-    // 2026-08-01 真机实测修掉的那个 bug），这里只负责把攒满一整句的正文发给前端。
-    const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
-    const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
-
-    const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
-    // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
-    const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
-    const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
-    let streamBrokeThisRound = false; let roundSucceeded = false;
-    const streamCallback: StreamCallback = async (chunk) => {
-      if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
-      if (typeof chunk === 'string') {
-        pushContent(chunk);
-      } else if (chunk.type === 'text') {
-        pushContent(chunk.content ?? '');
-      } else if (chunk.type === 'reasoning') {
-        // 推理模型的思考过程 (glm-4.7 等)
-        emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
-      } else if (chunk.type === 'tool_call_start') {
-        const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
-        commandCenterPreannounce = emitCommandCenterToolStart({
-          toolName: chunk.toolCall?.name,
-          locale: getConfigService().getSettings().ui.language,
-          commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
-          streamedContent: ctx.runtime.turn.lastStreamedContent,
-          existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
-          userMessage: extractUserRequestText(latestUserMessage),
-          emitPreview: (preview) => {
-            if (ctx.runtime.turn.noteSubmissionCommandCenterPreannounce(preview)) emitAssistantMessageDelta(ctx, 'content', preview);
-          },
-          emitToolStart: () => ctx.runtime.onEvent({
-            type: 'stream_tool_call_start',
-            data: {
-              index: chunk.toolCall?.index,
-              id: chunk.toolCall?.id,
-              name: chunk.toolCall?.name,
-              turnId: ctx.runtime.turn.currentTurnId,
-            },
-          }),
-        });
-      } else if (chunk.type === 'tool_call_delta') {
-        noteStreamProgress(ctx.runtime.sessionId);
-        ctx.runtime.onEvent({
-          type: 'stream_tool_call_delta',
-          data: {
-            index: chunk.toolCall?.index,
-            name: chunk.toolCall?.name,
-            argumentsDelta: chunk.toolCall?.argumentsDelta,
-            turnId: ctx.runtime.turn.currentTurnId,
-          },
-        });
-      } else if (chunk.type === 'usage') {
-        // SSE 实时 usage 数据（API 返回的真实 token 用量，含缓存读/写）
-        ctx.runtime.onEvent({
-          type: 'stream_usage',
-          data: {
-            inputTokens: chunk.inputTokens || 0,
-            outputTokens: chunk.outputTokens || 0,
-            cacheReadTokens: chunk.cacheReadTokens,
-            cacheCreationTokens: chunk.cacheCreationTokens,
-            turnId: ctx.runtime.turn.currentTurnId,
-          },
-        });
-      } else if (chunk.type === 'token_estimate') {
-        // SSE 实时 token 估算（每 500ms 基于字符数估算）
-        ctx.runtime.onEvent({
-          type: 'stream_token_estimate',
-          data: {
-            inputTokens: chunk.inputTokens || 0,
-            outputTokens: chunk.outputTokens || 0,
-            turnId: ctx.runtime.turn.currentTurnId,
-          },
-        });
-      } else if (chunk.type === 'stream_break') {
-        // ADR-068 刀 3 B2：adapter 决定断流重发（续答属新一次生成）。先保 partial 再收
-        // 续写 delta，续答另起一段不 append 拼缝（D2）。UI 信号是刀 4，这里只落库。
-        await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, `断流续接：${chunk.error ?? 'unknown'}`);
-      } else if (chunk.type === 'reconnecting') {
-        // ADR-068 刀 4（D5 UI 信号）：断流续接中——同一轮回答不重置 turn（voiceCall
-        // reconnecting 先例），renderer 在同一 streaming 消息内嵌「连接中断，正在续接 n/N」
-        // 状态行；B2 档同时用于分段定格（断点消息定格、续答另起一段带一次性说明）。
-        // host 只发稳定 code 与计数，文案在 renderer i18n。
-        streamBrokeThisRound = true;
-        ctx.runtime.onEvent({
-          type: 'stream_reconnecting',
-          data: {
-            turnId: ctx.runtime.turn.currentTurnId,
-            attempt: chunk.attempt ?? 1,
-            maxReconnects: chunk.maxReconnects ?? 1,
-            segment: chunk.segment ?? 'b2',
-          },
-        });
-      } else if (chunk.type === 'error') {
-        // ADR-068 as-built 备注 1 收编：streamCallback 原本没有 error 分支，流中断对日志
-        // 不可见。renderer 呈现仍是刀 4；这里先让中断在日志层可见（带 provider 摘要的
-        // 用户向文案 + errorCode）。
-        logger.warn('[AgentLoop] 流式中断（streamCallback error 分支）:', chunk.error ?? 'unknown', chunk.errorCode ?? '');
-      }
-    };
-
+    const stream = createInferenceStream(ctx, modelMessages, inferenceAbortController);
+    const { streamCallback, streamReconnectMax } = stream;
+    let roundSucceeded = false;
     const requestConfig = capOutputTokens(
       capArtifactRepairMaxTokens(ctx, effectiveConfig),
       ctx.runtime.inferenceOptions,
@@ -830,12 +682,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         ...ctx.runtime.inferenceOptions,
         searchEnabled: ctx.runtime.turn.searchEnabled,
         retryFingerprint: ctx.inferenceRecovery.retryFingerprint,
-        onSnapshot: createSnapshotHandler({
-          sessionId: ctx.runtime.sessionId,
-          runId: ctx.runtime.runId!,
-          turnId: ctx.runtime.turn.currentTurnId,
-          workingDir: ctx.runtime.workingDirectory,
-        }),
+        onSnapshot: stream.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
@@ -859,12 +706,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();
-      if (!roundSucceeded) narrationHold.settle(false);
-      // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
-      if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
+      stream.settle(roundSucceeded);
     }
-    if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
-    response = await finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
+    response = await stream.finish(response);
     if (pendingCapabilityFallback && !response.fallback) {
       response.actualProvider = pendingCapabilityFallback.to.provider;
       response.actualModel = pendingCapabilityFallback.to.model;
@@ -899,9 +743,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     logger.debug('[AgentLoop] Model response received:', response.type);
 
     // Record token usage：优先 provider 回传的真实 usage（含 cache 读/写，cache-aware 记账，WP2-1）；
-    // provider 未回传（inputTokens=0 视为未回传，如 SSE 断流兜底）才退回本地估算
+    // provider 未回传（输入三项全 0 视为未回传，如 SSE 断流兜底）才退回本地估算
     const providerUsage = response.usage;
-    if (providerUsage && providerUsage.inputTokens > 0) {
+    if (providerUsage && providerUsage.inputTokens + (providerUsage.cacheReadTokens ?? 0) + (providerUsage.cacheCreationTokens ?? 0) > 0) {
       ctx.recordTokenUsage(providerUsage.inputTokens, providerUsage.outputTokens, {
         cacheReadTokens: providerUsage.cacheReadTokens,
         cacheCreationTokens: providerUsage.cacheCreationTokens, serviceTier: providerUsage.serviceTier,
@@ -1072,7 +916,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       /request timeout|timeout after \d+ms|timed out/i.test(errMsg)
       || /ETIMEDOUT/i.test(errCode || '');
     const shouldCompactRetryArtifactRepairWrite =
-      Boolean(ctx.runtime.artifact.repairGuard)
+      !ctx.runtime.turn.activeSkillInvocation?.hostReply && Boolean(ctx.runtime.artifact.repairGuard)
       && artifactRepairWritePriority
       && isSlowProviderTimeout
       && !ctx.inferenceRecovery._artifactRepairCompactWriteRetried;

@@ -32,6 +32,7 @@ export const TURN_SCAFFOLD_BLOCK_TAGS = [
   '<referenced_session>',
   '<repeated_workarounds>',
   '<role_assets>',
+  '<role_mail_permission>',
   '<schedule_task_draft>',
   '<session_command_center>',
   '<turn_workbench_context>',

@@ -261,7 +261,7 @@ function matchServiceTierRejection(status: number, errorText: string): { code?: 
   if (SERVICE_TIER_REJECTION.paramStatuses.includes(status) && paramStr === SERVICE_TIER_REJECTION.param) {
     return { param: paramStr };
   }
-  if (status === SERVICE_TIER_REJECTION.unavailable.status && codeStr === SERVICE_TIER_REJECTION.unavailable.code) {
+  if (status === SERVICE_TIER_REJECTION.unavailable.status && codeStr && SERVICE_TIER_REJECTION.unavailable.codes.includes(codeStr)) {
     return { code: codeStr };
   }
   return undefined;
@@ -516,13 +516,32 @@ export class ResponsesProvider implements Provider {
         errorText = response.ok ? undefined : await response.text();
       }
     }
-    if (!response.ok) {
-      const text = errorText ?? await response.text();
-      throw Object.assign(new Error(`Responses API (${response.status}): ${text.slice(0, 500)}`), {
-        status: response.status, provider: config.provider, model: config.model,
-      });
+    const httpError = (status: number, text: string) => Object.assign(
+      new Error(`Responses API (${status}): ${text.slice(0, 500)}`),
+      { status, provider: config.provider, model: config.model },
+    );
+    if (!response.ok) throw httpError(response.status, errorText ?? await response.text());
+    if (onStream && response.body) {
+      let emitted = false;
+      try {
+        return await parseResponsesStream(response.body, (chunk) => { emitted = true; onStream(chunk); });
+      } catch (error) {
+        // 半价档没容量时 HTTP 仍是 200，拒绝只在流里说。还没吐出任何内容才能整轮重发。
+        const code = (error as { code?: unknown }).code;
+        if (!config.serviceTier || emitted || !SERVICE_TIER_REJECTION.unavailable.codes.includes(String(code))) throw error;
+        logger.warn('[ResponsesProvider] service_tier rejected; retrying once at the standard tier', {
+          provider: config.provider,
+          model: config.model,
+          status: response.status,
+          code,
+          serviceTier: config.serviceTier,
+        });
+        const { service_tier: _dropped, ...standardBody } = body;
+        response = await sendRequest(standardBody);
+        if (!response.ok) throw httpError(response.status, await response.text());
+        if (response.body) return parseResponsesStream(response.body, onStream);
+      }
     }
-    if (onStream && response.body) return parseResponsesStream(response.body, onStream);
     const result = parseResponsesResponse(await response.json());
     if (onStream && result.thinking) onStream({ type: 'reasoning', content: result.thinking });
     if (onStream && result.content) onStream({ type: 'text', content: result.content });
