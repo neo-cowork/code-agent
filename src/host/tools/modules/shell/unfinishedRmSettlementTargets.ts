@@ -520,7 +520,7 @@ function* settlementExecutions(
     if (keyword === 'fi' && conditionalDepth > 0) conditionalDepth--;
     skipNext = terminator === '||' || terminator === '&&';
     // Even an uncertain branch may recreate an earlier target. Keep the
-    // mixed-command guard active without collecting conditional deletes.
+    // mixed-command guard active and require evidence for conditional deletes.
     if (skipped) {
       const { program, args, skip } = normalizeExecutionWords(execution, new Map(loopItems));
       if (!skip && !READ_ONLY_PROBES.has(program)) yield { program, args, cwd, conditional: true };
@@ -546,12 +546,32 @@ function* settlementExecutions(
   }
 }
 
+// A failed test and a failed delete can have the same exit status, and a
+// trailing echo can mask either. Match the utility's BSD/GNU diagnostic to
+// the exact operand, never to a basename or to the assistant's report.
+function conditionalFailures(result: ToolResult, program: string, cwd: string | undefined): Set<string> {
+  const failed = new Set<string>();
+  for (const text of [result.error, result.output]) {
+    if (!text) continue;
+    const stderr = text.indexOf('[stderr]:');
+    for (const line of text.slice(stderr < 0 ? 0 : stderr + '[stderr]:'.length).split('\n')) {
+      const match = /^(\S+?): (?:cannot (?:unlink|remove|delete) |failed to remove )?(.+): .+$/.exec(line.trim());
+      if (!match || programBaseName(match[1]) !== program) continue;
+      const operand = match[2].replace(/^(['"])(.*)\1$|^‘(.*)’$/, '$2$3');
+      const target = resolveLiteralPath(operand, cwd);
+      if (target) failed.add(target);
+    }
+  }
+  return failed;
+}
+
 function extractDeleteCommandTargets(
   parsed: ParsedShellCommand,
   cwd: string,
-  callFailed: boolean,
+  result: ToolResult,
   executionStarted: boolean,
 ): ExtractedDeleteTargets {
+  const callFailed = result.success === false;
   const nonNullWrites = parsed.writeTargets.filter(
     (target) => !(target.source === 'redirect' && target.path === '/dev/null'),
   );
@@ -572,10 +592,16 @@ function extractDeleteCommandTargets(
   for (const step of settlementExecutions(parsed, cwd)) {
     const extracted = extractTargetsFromExecution(step.program, step.args, step.cwd, callFailed);
     if (extracted.isDeleteCommand) {
-      if (step.conditional) continue;
+      let targets = extracted.targets;
+      if (step.conditional) {
+        if (!executionStarted) continue;
+        const failures = conditionalFailures(result, step.program, step.cwd);
+        targets = targets.filter((target) => failures.has(target));
+        if (!targets.length) continue;
+      }
       sawAnyDelete = true;
       if (!extracted.directoryOnly) allDeletesAreDirectoryOnly = false;
-      for (const target of extracted.targets) collected.add(target);
+      for (const target of targets) collected.add(target);
       continue;
     }
     if (READ_ONLY_PROBES.has(step.program)) continue;
@@ -625,7 +651,7 @@ export function recordUnfinishedRmSettlementTargets(
     : undefined;
   const general = approvedRm?.length
     ? { targets: approvedRm, directoryOnly: false }
-    : extractDeleteCommandTargets(parsed, cwd, callFailed, executionStarted);
+    : extractDeleteCommandTargets(parsed, cwd, result, executionStarted);
 
   if (general.targets.length > 0) {
     recordApprovedRmSettlementTargets(sessionId, runId, general.targets, 'unfinished_rm', {
