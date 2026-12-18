@@ -20,11 +20,14 @@ it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-att
     const enabled = scenario === 'resident-host-attach-lifecycle';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-build-'));
     try {
-      const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_ENV: path.join(dir, 'env'), SCENARIO: scenario };
+      const envFile = path.join(dir, 'env');
+      const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_ENV: envFile, SCENARIO: scenario };
       delete env.NEO_WINDOWS_TEST_FEATURE;
       if (scenario) {
         execFileSync('bash', ['-ec', selector!.run!], { env });
-        env.NEO_WINDOWS_TEST_FEATURE = read(env.GITHUB_ENV).trim().split('=')[1];
+        const assignment = read(envFile).trim();
+        expect(assignment).toBe('NEO_WINDOWS_TEST_FEATURE=' + (enabled ? feature : ''));
+        env.NEO_WINDOWS_TEST_FEATURE = assignment.split('=')[1];
       }
       const build = steps.find(step => step.run?.includes('npm run build'));
       expect(steps.indexOf(selector!)).toBeLessThan(steps.indexOf(build!));
