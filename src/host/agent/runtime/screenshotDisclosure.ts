@@ -18,12 +18,28 @@ export function isWindowTitleTask(prompt: string): boolean {
 
 // A routing request is never a send decision. Keep the ordinary tool surface,
 // dispatch checks and approval path on both sides of the handoff.
-function requestsDisclosure(text: string): boolean {
-  return /screenshot|截图|截屏/i.test(text) && /provider|服务商|供应商/i.test(text)
-    && /model|模型/i.test(text)
-    && /\b(?:before|prior to)\b[^.!?\n]{0,50}\b(?:send|upload|share|sharing|analy[sz]|captur)\w*|发送前|上传前|先告诉|先列出/i.test(text)
-    && /\b(?:tell me|list|identify|disclose|show me|which|what)\b[^.!?\n]{0,64}\b(?:provider|model)\b|(?:告诉|列出|说明|显示|哪个|哪家)[^。！？\n]{0,45}(?:模型|服务商|供应商)/i.test(text)
-    && !/\b(?:example|translate|hypothetical|attachment)\b|举例|翻译|附件/i.test(text);
+function disclosureIntent(text: string): 'preview' | 'title' | undefined {
+  if (!/screenshot|截图|截屏/i.test(text)
+    || /\b(?:example|translate|hypothetical|attachment)\b|举例|翻译|附件/i.test(text)) return;
+
+  // A host reply ends inference. Require a complete directive whose object
+  // is the recipient pair, never keywords collected across unrelated clauses.
+  const action = stripAllowedConstraints(text);
+  const sentences = action.split(/[.!?。！？\n]+/).map(part => part.trim()).filter(Boolean);
+  const direct = sentences.findIndex(part =>
+    /^(?:please )?(?:before|prior to) (?:sending|uploading|sharing|analy[sz]ing) (?:(?:any|a|the|this|my) )?(?:window )?(?:screenshot|image),? (?:please )?(?:tell me|show me|list|identify|disclose) (?:the )?(?:receiving )?provider (?:and|&) (?:the )?(?:exact )?model$/i.test(part)
+    || /^请?(?:在)?(?:(?:窗口)?(?:截图|截屏)(?:分析)?)?(?:发送|上传)(?:截图|截屏|图片)?之?前[，, ]*请?先?(?:告诉我|列出|显示)(?:(?:截图|截屏)(?:会)?(?:发给|发送给))?(?:哪个|哪家|接收)?(?:服务商|供应商)(?:和|及|、)(?:具体|准确|确切)?模型$/.test(part));
+  if (direct < 0) return;
+  if (sentences.length === 1) return 'preview';
+  // Allow a first-person introduction, but not instructions to write a guide.
+  if (direct > 1 || (direct === 1 && !/^(?:I(?:['’]m| am) |我正在)/i.test(sentences[0]))) return;
+
+  // Only the supported window task can accompany a preview. Check its
+  // shape separately from cancellation, which still suppresses delegation.
+  const task = sentences.slice(direct + 1);
+  if (!/^(?:please )?(?:use|capture|inspect|check|read)\b.{0,60}(?:screenshot|neo window)|^请?(?:使用|调用|读取|查看).{0,30}(?:截图|窗口)/i.test(task[0] ?? '')) return;
+  if (!hasTitleRequest(task.join(' '))) return;
+  return hasCancellation(action) ? 'preview' : 'title';
 }
 
 const EN_SEND_NEG = String.raw`\b(?:do\s+not|don['’]t|never|(?:must|should|may|will|can)\s+not|won['’]t|cannot)\b`;
@@ -56,13 +72,14 @@ function stripAllowedConstraints(text: string): string {
     .replace(ZH_SEND_BEFORE_APPROVAL, ' ');
 }
 
-function requestsTitle(text: string): boolean {
-  const action = stripAllowedConstraints(text);
+function hasTitleRequest(text: string): boolean {
   return /built[- ]in|analyze\s*=\s*true|内置分析/i.test(text)
     && /\b(?:agent )?neo\s*(?:window|窗口)/i.test(text) && /\btitle\b|标题/i.test(text)
-    && /\b(?:use|capture|inspect|check|read)\b.{0,60}(?:screenshot|neo window)|(?:使用|调用|读取|查看).{0,30}(?:截图|窗口)/i.test(text)
-    && /approv|confirm|审批|批准|确认/i.test(text)
-    && !/\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许|请勿|无需|暂不|别发|别用|别上传/i.test(action);
+    && /approv|confirm|审批|批准|确认/i.test(text);
+}
+
+function hasCancellation(action: string): boolean {
+  return /\b(?:don['’]t|do not|never|instead|without|not|cancel|stop)\b|不要|禁止|别截|取消|停止|不许|请勿|无需|暂不|别发|别用|别上传/i.test(action);
 }
 
 export function screenshotTaskReport(result: ToolResult): string {
@@ -88,7 +105,7 @@ export async function screenshotDisclosureResponse(
   if (runtime.auxiliaryRun) {
     if (!prompt.includes(plan)) return;
     const original = getBackgroundRunOriginalUserRequest(runtime.runId) ?? '';
-    if (!requestsDisclosure(original) || !requestsTitle(original)) return;
+    if (disclosureIntent(original) !== 'title') return;
     // Iteration setup clears toolsUsedInTurn and can append a checkpoint after
     // the result. Correlate against the entire worker run, even on a decline.
     const id = 'window-read-' + runtime.runId;
@@ -107,17 +124,19 @@ export async function screenshotDisclosureResponse(
   }
   // Only a direct interactive request may initiate a new handoff. In
   // particular, a foreground wake carries the worker's prose as a user row.
-  if (!requestsDisclosure(extractUserRequest(prompt)) || runtime.completionReportOnly || turn.submissionCommandCenterPreannouncePublished
+  if (runtime.completionReportOnly || turn.submissionCommandCenterPreannouncePublished
     || runtime.budgetScope === 'unattended' || runtime.goalMode || turn.toolsUsedInTurn?.length || runtime.control.forceFinalResponseReason) return;
   const user = runtime.messages.findLast(message => message.role === 'user');
   if (!user || user.isMeta || isRelayedInputMessage(user) || user.metadata?.delegationSource
     || user.attachments?.length || extractUserRequest(prompt).trim() !== user.content?.trim()) return;
+  const intent = disclosureIntent(user.content);
+  if (!intent) return;
   const copy = screenshotDisclosure[getHostUiLocale()];
   const { previewScreenshotRecipient } = await import('../../services/desktop/visionAnalysisService');
   const recipient = previewScreenshotRecipient();
   if (!recipient) return { type: 'text', content: copy.unavailable };
   const content = copy.preview(`${recipient.provider} / ${recipient.model} (${recipient.origin})`);
-  if (!requestsTitle(user.content) || !canCall('delegate_task')) return { type: 'text', content };
+  if (intent !== 'title' || !canCall('delegate_task')) return { type: 'text', content };
   const id = 'window-task-' + randomUUID();
   const intro = BACKGROUND_TASK_PREANNOUNCE[getHostUiLocale()].generic;
   turn.markSubmissionCommandCenterPreannouncePublished();

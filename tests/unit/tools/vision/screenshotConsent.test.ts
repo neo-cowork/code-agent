@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncBackgroundTaskScreenshotPolicy, clearAllBackgroundRunScreenshotDemotions } from '../../../../src/host/services/commandCenter/backgroundTaskReportCleanup';
-import { buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { buildDelegatedTaskPrompt, delegatedOriginalUserRequest } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
 import { screenshotDisclosureResponse, screenshotTaskReport } from '../../../../src/host/agent/runtime/screenshotDisclosure';
 import sharp from 'sharp';
@@ -120,6 +120,7 @@ describe('built-in screenshot delivery', () => {
     const runtime = { turn, control: {}, messages: [{ role: 'user', content: turn.runUserPrompt }] } as unknown as RuntimeContext;
     const reply = await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }]);
     const prompt = buildDelegatedTaskPrompt(String(reply?.toolCalls?.[0].arguments.prompt), original);
+    expect(delegatedOriginalUserRequest(prompt)).toBe(original);
     syncBackgroundTaskScreenshotPolicy({ id: 'work', prompt });
     const messages: unknown[] = [];
     const worker = { runId: 'work', auxiliaryRun: true, turn: { runUserPrompt: prompt }, control: {}, messages } as unknown as RuntimeContext;
@@ -130,8 +131,10 @@ describe('built-in screenshot delivery', () => {
     expect(await screenshotDisclosureResponse(worker, tools)).toMatchObject({ type: 'text' });
   });
 
-  it('keeps disclosure-only requests local and fails closed without a candidate', async () => {
-    const runUserPrompt = 'Before sending a screenshot, tell me the provider and model.';
+  it.each([
+    'Before sending a screenshot, tell me the provider and model.',
+    '截图发送前先列出接收服务商和模型。',
+  ])('keeps disclosure-only requests local and fails closed without a candidate: %s', async (runUserPrompt) => {
     const runtime = { turn: { runUserPrompt }, control: {}, messages: [{ role: 'user', content: runUserPrompt }] } as unknown as RuntimeContext;
     const tools = [{ name: 'delegate_task' }];
     expect(await screenshotDisclosureResponse(runtime, tools)).toMatchObject({
@@ -143,6 +146,21 @@ describe('built-in screenshot delivery', () => {
     });
     expect(h.capture).not.toHaveBeenCalled();
     expect(h.wire).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '截图发送前被服务商拒了，提示模型不支持视觉，该换哪个模型？',
+    '帮我写段指南：说明截图分析发送前会先展示服务商和模型',
+    'Before sending a screenshot, tell me which model to switch to if my provider rejects it.',
+    'Write a guide. Before sending a screenshot, tell me the provider and model.',
+    'Before sending a screenshot, tell me the provider and model. Why did the upload fail?',
+    '请改写这句话：发送前先告诉我截图会发给哪个服务商和模型。',
+  ])('leaves ordinary questions and writing tasks to inference: %s', async (content) => {
+    const runtime = {
+      turn: { runUserPrompt: content }, control: {}, messages: [{ role: 'user', content }],
+    } as unknown as RuntimeContext;
+    expect(await screenshotDisclosureResponse(runtime, [{ name: 'delegate_task' }])).toBeUndefined();
+    expect(h.candidates).not.toHaveBeenCalled();
   });
 
   it('leaves troubleshooting and relayed task summaries to normal inference', async () => {
