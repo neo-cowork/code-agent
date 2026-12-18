@@ -172,10 +172,16 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const refreshHistory = useCallback(async (reason: 'enter' | 'refresh' | 'poll') => {
-    while (historyRequest.current) {
+  const queuedRefresh = useRef<Promise<void> | null>(null);
+  const refreshHistory = useCallback(async (reason: 'enter' | 'refresh' | 'poll'): Promise<void> => {
+    if (historyRequest.current) {
       if (reason === 'poll') return;
-      await historyRequest.current;
+      // Share one trailing read among invalidations received during the same request.
+      queuedRefresh.current ??= historyRequest.current.then(() => {
+        queuedRefresh.current = null;
+        return refreshHistory(reason);
+      });
+      return queuedRefresh.current;
     }
     if (!mounted.current || document.hidden) return;
     const store = useCronStore.getState();
@@ -296,6 +302,32 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'runs' || typeof ipcService.on !== 'function') return;
+    let unsubscribe: (() => void) | undefined;
+    const listen = () => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (document.hidden) return;
+      let lastExecutionId: string | undefined;
+      unsubscribe = ipcService.on(IPC_CHANNELS.CRON_EXECUTION_STARTED, ({ executionId, jobId }) => {
+        if (document.hidden || lastExecutionId === executionId) return;
+        lastExecutionId = executionId;
+        void refreshHistory('refresh');
+        const store = useCronStore.getState();
+        if (!store.isEditorOpen && !store.allJobs.some(job => job.id === jobId) && !store.jobs.some(job => job.id === jobId)) {
+          void store.loadJobs();
+        }
+      });
+    };
+    listen();
+    document.addEventListener('visibilitychange', listen);
+    return () => {
+      unsubscribe?.();
+      document.removeEventListener('visibilitychange', listen);
+    };
+  }, [activeTab, refreshHistory]);
 
   // 运行记录 tab 首次进入/切回时拉最新执行流
   useEffect(() => {

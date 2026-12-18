@@ -43,6 +43,7 @@ import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
+import { trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
 import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
@@ -125,6 +126,7 @@ export class OrchestratorPermissionIsland {
       updatedArgs?: Record<string, unknown>,
       message?: string,
       attendedFeedback?: 'superseded',
+      skipAttendedMirrorSettlement?: boolean,
     ) => void;
     request: PermissionRequest;
     /** B2: 无人值守停车挂起的审批（有 pending_approvals 行）。resolve 走 repo-changes 裁决口。 */
@@ -463,9 +465,10 @@ export class OrchestratorPermissionIsland {
    * 解除一条还挂着的审批。连接器界面放弃等待（notifications/cancelled）时用：
    * 机器取消，不是用户拒绝；界面收卡靠 resolved 且不带 decision。
    */
-  cancelPendingRequest(id: string): boolean {
+  cancelPendingRequest(id: string, options?: { withdrawal?: 'env-blocked-sibling' }): boolean {
     const entry = this.pendingPermissions.get(id);
     if (!entry) return false;
+    if (options?.withdrawal === 'env-blocked-sibling' && entry.parked) return false;
     noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
     const repo = this.getPendingApprovalRepo();
     if (entry.parked && repo) {
@@ -477,6 +480,12 @@ export class OrchestratorPermissionIsland {
       } catch (err) {
         logger.warn(`Parked approval cancel-resolve failed for ${id}`, err);
       }
+    } else if (options?.withdrawal === 'env-blocked-sibling' && repo) {
+      try {
+        repo.deleteLiveToolApprovalMirror(id);
+      } catch (err) {
+        logger.warn(`Withdrawn approval mirror cleanup failed for ${id}`, err);
+      }
     }
     this.pendingPermissions.delete(id);
     try {
@@ -487,7 +496,7 @@ export class OrchestratorPermissionIsland {
     } catch (err) {
       logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
     }
-    entry.resolve('deny', 'cancelled');
+    entry.resolve('deny', 'cancelled', undefined, undefined, undefined, options?.withdrawal === 'env-blocked-sibling');
     clearAttendedApprovalLive(id);
     logger.info('Cancelled pending permission', { requestId: id, tool: entry.request.tool });
     return true;
@@ -573,6 +582,7 @@ export class OrchestratorPermissionIsland {
     // 「Approval request raised」日志。fullRequest 是本方法新建的副本，在这里摘掉 origin，
     // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
     const origin = fullRequest.origin;
+    const toolBatch = origin?.toolBatch;
     delete fullRequest.origin;
     const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
@@ -831,17 +841,29 @@ export class OrchestratorPermissionIsland {
       }, APPROVAL_UI_RECHECK_MS);
 
       this.pendingPermissions.set(fullRequest.id, {
-        resolve: (response, machineDenial, updatedArgs, _message, attendedFeedback) => {
+        resolve: (response, machineDenial, updatedArgs, _message, attendedFeedback, skipAttendedMirrorSettlement) => {
           clearInterval(watchdog);
           recordHumanGrant(response, fullRequest, updatedArgs);
-          settleMirror(
-            isApproveResponse(response) ? 'approved' : 'rejected',
-            attendedFeedback ?? (response === 'user_did_it' ? 'user did it themselves' : machineDenial === 'cancelled' ? 'run cancelled' : null),
-          );
+          if (skipAttendedMirrorSettlement) clearAttendedApprovalLive(fullRequest.id);
+          else {
+            settleMirror(
+              isApproveResponse(response) ? 'approved' : 'rejected',
+              attendedFeedback ?? (response === 'user_did_it' ? 'user did it themselves' : machineDenial === 'cancelled' ? 'run cancelled' : null),
+            );
+          }
           resolve(toAskResult(response, machineDenial, updatedArgs, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : undefined));
         },
         request: fullRequest,
       });
+      const foreignBackgroundIdentity = Boolean(fullRequest.agentId
+        || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
+      const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
+        ? trackEnvBlockedApprovalCancellation({
+          toolBatch,
+          requestId: fullRequest.id,
+          cancel: () => this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' }),
+        })
+        : 'untracked';
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
       if (sessionId && parentToolUseId && !approvalTerminal) {
@@ -869,6 +891,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
+      if (toolBatchTrack === 'already-withdrawn') this.cancelPendingRequest(requestId, { withdrawal: 'env-blocked-sibling' });
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 

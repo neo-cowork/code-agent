@@ -208,6 +208,21 @@ async function defaultProductionJevCall(
   return productionSystemOne(state, questions, options);
 }
 
+/**
+ * 判官拒掉一次提前打开时留下的结构化定案。分数显式可空：回答残缺时哪一格
+ * 没量出来就是 null，不能把「没打分」和「低分」揉在一起。reason 受控词表，
+ * 与 voiceInterruptCandidates 的 jev 段原因一一对应，绝不含字幕、目标或 prompt。
+ */
+interface VoiceEarlyFirstStepJudgeRejection {
+  reason: 'judge_unavailable' | 'invalid_response' | 'kind_defer' | 'target_none' | 'low_confidence' | 'unknown_target' | 'kind_mismatch' | 'judge_error';
+  kindConfidence: number | null;
+  targetConfidence: number | null;
+  readyNoul: number | null;
+}
+
+/** 调用方传进来的出参：判官返回 null 时填上为什么拒；返回 verdict 时保持 undefined。 */
+export type VoiceEarlyFirstStepJudgeDiagnostics = { rejection?: VoiceEarlyFirstStepJudgeRejection };
+
 export async function judgeVoiceEarlyFirstStepWithJev(
   input: {
     text: string;
@@ -216,6 +231,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     candidates?: EarlyFirstStepCandidate[];
   },
   call?: JevSystemOneCall,
+  diagnostics?: VoiceEarlyFirstStepJudgeDiagnostics,
 ): Promise<EarlyFirstStepVerdict | null> {
   if (!isVoiceEarlyFirstStepEnabled()) return null;
   const candidates = input.candidates ?? extractEarlyFirstStepCandidates(input.text);
@@ -254,34 +270,43 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     const targetAnswer = readChoice(answers.early_first_step_target);
     const readyNoul = readNoul(answers.early_first_step_confident);
 
+    const measured = {
+      kindConfidence: kindAnswer?.confidence ?? null,
+      targetConfidence: targetAnswer?.confidence ?? null,
+      readyNoul,
+    };
+    const reject = (reason: VoiceEarlyFirstStepJudgeRejection['reason']): null => {
+      if (diagnostics) diagnostics.rejection = { reason, ...measured };
+      return null;
+    };
     if (!kindAnswer || !targetAnswer || readyNoul === null) {
       logger.warn('voice early first-step judge answer malformed; deferring to full turn');
-      return null;
+      return reject('invalid_response');
     }
     if (kindAnswer.choice !== 'open_app' && kindAnswer.choice !== 'navigate_url') {
-      return null;
+      return reject('kind_defer');
     }
     if (targetAnswer.choice === VOICE_EARLY_FIRST_STEP_TARGET_NONE) {
-      return null;
+      return reject('target_none');
     }
     if (
       kindAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minChoiceConfidence
       || targetAnswer.confidence < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minTargetConfidence
       || readyNoul < VOICE_EARLY_FIRST_STEP_THRESHOLDS.minReadyNoul
     ) {
-      return null;
+      return reject('low_confidence');
     }
     const chosen = candidateByKey.get(targetAnswer.choice);
     if (!chosen) {
       logger.warn('voice early first-step judge picked unknown candidate; deferring to full turn');
-      return null;
+      return reject('unknown_target');
     }
     const kindMatches =
       (kindAnswer.choice === 'open_app' && chosen.action.kind === 'open_application')
       || (kindAnswer.choice === 'navigate_url' && chosen.action.kind === 'navigate');
     if (!kindMatches) {
       logger.warn('voice early first-step judge kind/target mismatch; deferring to full turn');
-      return null;
+      return reject('kind_mismatch');
     }
     return {
       action: chosen.action,
@@ -297,6 +322,14 @@ export async function judgeVoiceEarlyFirstStepWithJev(
       logger.warn('voice early first-step judge failed; deferring to full turn', {
         code: typeof code === 'string' ? code : 'unknown',
       });
+    }
+    if (diagnostics) {
+      diagnostics.rejection = {
+        reason: code === 'TYPESAFE_KEY_MISSING' ? 'judge_unavailable' : 'judge_error',
+        kindConfidence: null,
+        targetConfidence: null,
+        readyNoul: null,
+      };
     }
     return null;
   }
