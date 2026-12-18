@@ -183,7 +183,8 @@ function permissionData(event: AgentEvent): PermissionRequest | undefined {
 function deliverPermissionEvent(event: AgentEvent): void {
   if (event.type !== 'permission_request') return;
   const request = event.data as PermissionRequest;
-  applyPermissionQueueEvent({ type: 'permission_request', data: event.data, sessionId: event.sessionId ?? request.sessionId ?? SESSION_ID }, {
+  const eventSessionId = (event as AgentEvent & { sessionId?: string }).sessionId;
+  applyPermissionQueueEvent({ type: 'permission_request', data: event.data, sessionId: eventSessionId ?? request.sessionId ?? SESSION_ID }, {
     clearForegroundPermissionRequestsForSession: (id) => useAppStore.getState().clearForegroundPermissionRequestsForSession(id),
     removePermissionRequestsForBackgroundRun: (identity) => useAppStore.getState().removePermissionRequestsForBackgroundRun(identity),
     debug: () => undefined,
