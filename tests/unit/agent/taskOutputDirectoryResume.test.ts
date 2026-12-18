@@ -277,4 +277,28 @@ suite('named output directory survives resume / restart (real AgentLoop.run + re
     expect(down?.success).not.toBe(true);
     expect(fs.readFileSync(deck, 'utf8')).toBe('v1');
   });
+
+  it('exact save-as file in visible Full access turn allows foreground cp to that file only and blocks siblings/follow-ups', async () => {
+    const src = path.join(workspace, `src-${n}.pptx`);
+    const dest = path.join(outDir, `远程办公小贴士-${n}.pptx`);
+    const sibling = path.join(outDir, `sibling-${n}.pptx`);
+    fs.writeFileSync(src, 'pptx-payload');
+    const prompt = `/ppt 帮我做一份 3 页的「远程办公效率小贴士」PPT，用 minimal。成品用 Bash cp 复制，保存为 ${dest}`;
+
+    const copyResult = await runTurn(prompt, `cp ${q(src)} ${q(dest)}`);
+    expect(copyResult?.success, JSON.stringify(copyResult)).toBe(true);
+    expect(fs.readFileSync(dest, 'utf8')).toBe('pptx-payload');
+    expect(probe.infos.some((e) => e.message === 'Task output file applied to shell sandbox'
+      && (e.meta as { file?: string } | undefined)?.file === dest)).toBe(true);
+
+    // Sibling write in the same parent folder is still denied by real seatbelt
+    const siblingResult = await runTurn(prompt, `cp ${q(src)} ${q(sibling)}`);
+    expect(siblingResult?.success).not.toBe(true);
+    expect(fs.existsSync(sibling)).toBe(false);
+
+    // Follow-up turn without save-as does not retain the previous turn's exact-file grant
+    const followUp = await runTurn('再复制一次', `printf 'overwritten' > ${q(dest)}`);
+    expect(followUp?.success).not.toBe(true);
+    expect(fs.readFileSync(dest, 'utf8')).toBe('pptx-payload');
+  });
 });
