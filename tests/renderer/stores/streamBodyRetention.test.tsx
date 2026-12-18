@@ -801,7 +801,11 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     ]);
   });
 
-  it.each([false, true])('splits a missed B2 redirect during forced reload (hydrated base and early suffix: %s)', async (hydrated) => {
+  it.each([
+    { hydrated: false, persisted: false },
+    { hydrated: true, persisted: false },
+    { hydrated: true, persisted: true },
+  ])('splits a missed B2 redirect during forced reload ($hydrated, $persisted)', async ({ hydrated, persisted }) => {
     const sessionId = 'session-missed-b2';
     const turnId = 'turn-missed-b2';
     const user: Message = { id: 'u', role: 'user', content: '续写', timestamp: 1 };
@@ -827,7 +831,12 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
         notify();
         await pending;
       }
-      return { success: true, data: makeSessionPayload(sessionId, user, reload ? snapshot : base) };
+      const data = makeSessionPayload(sessionId, user, reload ? snapshot : base);
+      if (reload && persisted) data.messages.push({
+        id: 'db-partial', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } },
+        content: first + '\n\n[连接中断 — 部分回答已保留]',
+      });
+      return { success: true, data };
     } } });
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [], streamSnapshot: null });
     useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
@@ -873,6 +882,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       clone.querySelectorAll('.sr-only').forEach(node => node.remove());
       return clone.textContent?.trim();
     })).toEqual([first, continuation + '补']);
+    if (persisted) expect(messages.filter(m => m.role === 'assistant').map(m => m.id)).toEqual(['db-partial', turnId]);
     if (hydrated) expect(messages.filter(m => m.role === 'assistant').map(m => m.reasoning)).toEqual(['思', '思']);
   });
 

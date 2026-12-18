@@ -14,6 +14,7 @@ import type { StreamRecoverySnapshot } from '@shared/contract/session';
 import {
   deriveStreamInterruptionReason,
   isPersistedStreamInterruptionMessage,
+  streamInterruptionReasonFromContent,
 } from './streamInterruptionPresentation';
 import {
   advanceTurnWatermarkOnMerge,
@@ -173,16 +174,26 @@ function stripSnapshotInterruptionMarker(content: string): string {
 function hasPersistedInterruptedSnapshotTurn(
   turnPrefix: Message[],
   snapshot: StreamRecoverySnapshot,
+  active: boolean,
 ): boolean {
   const snapshotBody = stripSnapshotInterruptionMarker(snapshot.content);
+  // Each earlier B2 partial belongs to a completed segment, not to the
+  // numbered continuation. A stop marker for this segment still wins.
+  let priorBreaks = active && typeof snapshot.deltaSeq === 'number'
+    && snapshot.deltaSeq > (snapshot.segmentBaseDeltaSeq ?? 0)
+    && (snapshot.segmentBaseDeltaSeq ?? 0) > 0 ? snapshot.streamSegment ?? 0 : 0;
   for (let index = turnPrefix.length - 1; index >= 0; index -= 1) {
     const message = turnPrefix[index];
     if (message.role === 'user') break;
     if (isStreamRecoveryMessage(message) || !isPersistedStreamInterruptionMessage(message)) continue;
     const messageTurnId = message.metadata?.correlation?.turnId?.trim();
     if (messageTurnId) {
-      if (messageTurnId === snapshot.turnId) return true;
-      continue;
+      if (messageTurnId !== snapshot.turnId) continue;
+      if (priorBreaks > 0 && streamInterruptionReasonFromContent(message.content) === 'stream-break') {
+        priorBreaks--;
+        continue;
+      }
+      return true;
     }
     if (snapshotBody && stripSnapshotInterruptionMarker(message.content) === snapshotBody) {
       return true;
@@ -221,7 +232,7 @@ export function mergeStreamSnapshotIntoMessages(
   if (!hasPartial) return messages;
   const turnEnd = getStreamRecoveryTurnEnd(messages, snapshot);
   const turnPrefix = messages.slice(0, turnEnd);
-  const persistedInterruptedTurn = hasPersistedInterruptedSnapshotTurn(turnPrefix, snapshot);
+  const persistedInterruptedTurn = hasPersistedInterruptedSnapshotTurn(turnPrefix, snapshot, isSessionActive);
   // 续跑起跑后（isSessionActive=true）在新 turn 落首包快照前，磁盘快照仍指向上一次已落库的
   // 停止 turn；无未决工具时其正文已在落库停止行里，再按活跃快照回填会造出第二份半截正文。
   if (isSessionActive && persistedInterruptedTurn && !hasToolCalls) return messages;

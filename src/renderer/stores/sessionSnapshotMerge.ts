@@ -1,6 +1,6 @@
 import type { ContentPart, Message, SessionStatus, StreamRecoverySnapshot } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
-import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
+import { isPersistedStreamInterruptionMessage, streamInterruptionReasonFromContent } from '../utils/streamInterruptionPresentation';
 import {
   isSessionActiveForStreamRecovery,
   isStreamRecoveryMessage,
@@ -574,7 +574,29 @@ export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) 
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
   const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
+  const persistedBreaks = new Map<string, number>();
   const merged = snapshot.flatMap((message): Message[] => {
+    // A saved B2 partial has its own DB id. Pair it with the old draft
+    // before processing the continuation, which owns the original turn id.
+    const turnId = correlationTurnId(message);
+    const continuation = turnId && snapshotById.get(turnId);
+    if (turnId && continuation && isNumberedStreamRecoveryMessage(continuation)
+      && message.role === 'assistant' && streamInterruptionReasonFromContent(message.content) === 'stream-break') {
+      const segment = persistedBreaks.get(turnId) ?? 0;
+      persistedBreaks.set(turnId, segment + 1);
+      const meta = continuation.metadata?.streamRecovery;
+      const draft = liveById.get(turnId);
+      if (draft?.role === 'assistant' && !liveById.has(message.id) && segment < (meta?.streamSegment ?? 0)
+        && resolveLivePrimaryDraftSegment(draft, turnId) === segment) {
+        liveById.delete(turnId);
+        const frozen = freezeDraftThroughSequence(draft, turnId, segment, meta?.segmentBaseDeltaSeq ?? 0);
+        return [mergeAssistantPair(message, {
+          ...frozen,
+          ...stripStreamRecoveryMarker(frozen),
+          content: message.content,
+        })];
+      }
+    }
     if (isNumberedStreamRecoveryMessage(message)) {
       return mergeNumberedRecoverySnapshotMessage(message, { live, liveById, snapshotById });
     }
