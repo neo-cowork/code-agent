@@ -223,6 +223,27 @@ describe('QueuedInputTray', () => {
     expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
   });
 
+  it('ignores an older list after a stale update refresh removes just the target', async () => {
+    items = [input('a'), input('b')];
+    const onEditingGone = vi.fn();
+    const tray = (revision: number) => (
+      <QueuedInputTray sessionId="session-1" revision={revision} editingId={revision ? null : 'a'}
+        onEdit={vi.fn()} onEditingGone={onEditingGone} />
+    );
+    const view = render(tray(0));
+    await screen.findByTestId('queued-input-row-a');
+    const old = Promise.withResolvers<QueuedInput[]>();
+    ipc.invokeDomain.mockImplementationOnce(() => old.promise);
+    await act(async () => ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'sending' }));
+    items = [input('b')];
+    view.rerender(tray(1));
+    await waitFor(() => expect(screen.queryByTestId('queued-input-row-a')).toBeNull());
+    await act(async () => old.resolve([input('a'), input('b')]));
+    expect(screen.queryByTestId('queued-input-row-a')).toBeNull();
+    expect(screen.getByTestId('queued-input-row-b')).toBeTruthy();
+    expect(onEditingGone).not.toHaveBeenCalled();
+  });
+
   it('reports a settled edit even when the list is folded and other rows remain', async () => {
     items = [input('a'), input('b')];
     const onEditingGone = vi.fn();
