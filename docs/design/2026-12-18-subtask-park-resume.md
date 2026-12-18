@@ -1,4 +1,4 @@
-让后台登记表限时保留原子任务的执行现场，确认辅助功能或屏幕录制已允许后自动接着做，子任务始终不进入持久停车状态。
+让后台登记表限时保留原来的子任务的执行现场，确认辅助功能或屏幕录制已允许后自动接着做，子任务始终不进入持久停车状态。
 
 ```text
 普通聊天委派 ──→ 后台执行 ──→ 电脑操作因缺权限受阻
@@ -42,7 +42,7 @@
 
 | 方案 | 授权后谁继续 | 父轮次已结束时 | 代价与取舍 |
 |---|---|---|---|
-| 采用后台登记表托管等待 | 原子任务在原调用边界醒来 | 已独立交接的任务仍有接收结果的会话 | 保留内存和执行名额，设硬期限，重启明确报中断 |
+| 采用后台登记表托管等待 | 原来的子任务在原调用边界醒来 | 已独立交接的任务仍有接收结果的会话 | 保留内存和执行名额，设硬期限，重启明确报中断 |
 | 电脑控制工具回前台主 run | 根任务可复用已有停车与恢复 | 已委派后才发现需要看屏幕，须重新建立前台轮次并交回上下文 | 预先路由难覆盖中途发现的需要。中途移交要重建工具范围、审批、已做步骤和预算，可能重复操作，还会占住聊天。故不选 |
 | 直接允许子任务持久停车 | 需要新增子任务检查点和恢复器 | 现有启动恢复会按中断处理 | 仅改判据会让等待没有接手者，且会牵连其他阻塞类型，排除 |
 
@@ -50,7 +50,7 @@
 
 1. 仅接普通聊天明确委派、已登记且可取消的本机后台任务。用 `context.events.backgroundDurableAgentId` 与登记表核对会话、父血缘、活跃实例及账本启动成功，不能依赖可能继承的 `executionRunId`。限定 `isHelperEnvBlocker` @ `src/host/permissions/envAssist/EnvBlockedError.ts` 的两对类和目标。无所有者、无可用设置入口、已终止或无法确定权限主体时保留原失败路径，明确说明未完成，不承诺续做。
 2. 在分类后、发卡及写入模型结果前，登记表创建一次性等待对象。键由会话、后台任务、原调用、权限目标和随机代次组成。对象持有唤醒回调、取消订阅、截止时刻和清理函数。原执行循环在这里等待，原完成承诺保持未决。账本维持 `running` 和心跳，新增独立的等待进度字段，记录原因、期限和代次，不保存屏幕、参数、审批凭据或回调。登记或写卡失败要撤销等待并返回可见失败，禁止无限等。
-3. 卡是等待的视图。给通知增加可选后台等待摘要，包含代次、数量、最近期限和展示阶段。每个会话同一助手权限共用一张后台卡，卡号独立生成。现有 `publishEnvAssistNotice` 会把同类同目标的未决卡改指向新运行，须在查找、写队列和更新时区分根卡与后台卡。后台卡保留稳定身份，登记表保存成员集合，逐个过期或取消，最后一个退出才收卡。根卡沿用原逻辑。禁止挪用 `parkedToolCallId`、覆盖父运行号或让前端指定恢复对象。
+3. 卡是等待的视图。给通知增加可选后台等待摘要，包含代次、数量、最近期限和展示阶段。每个会话同一助手权限共用一张后台卡，卡号独立生成。现有 `publishEnvAssistNotice` 会把同类同目标的未决卡改指向新运行，须在查找和更新时区分根卡与后台卡，沿用同一写队列串行化。后台卡保留稳定身份，每次成员变化递增版本并广播，动作校验卡号与代次，登记表保存成员集合，逐个过期或取消，最后一个退出才收卡。根卡沿用原逻辑。禁止挪用 `parkedToolCallId`、覆盖父运行号或让前端指定恢复对象。
 4. 卡片落地即补探，之后按 `ENV_RESUME_POLL_INTERVAL_MS` 每秒被动检查，点击返回、窗口回焦也触发合并补探。仅真实点击能请求系统授权。检查助手自身对应权限，打开设置、点击成功、主应用有权限均不算通过。探针不可用或暂时为假时继续等，明确拒绝、跳过立即结束。助手一次请求未生效时按既有设置引导处理，不反复弹窗。
 5. 从首次阻塞起按 `ENV_RESUME_TIMEOUT_MS` 给该后台任务总计最多两分钟的等待窗口，两项权限共用截止时间。已有更早的强制截止优先。只冻结该子任务的空闲检测和可暂停执行计时，不影响同会话其他任务。独立到期器不依赖探针返回，休眠恢复先查时限。期间不推理、不占电脑操作锁、不结束目录租用。每个任务每种权限最多自动唤醒一次，再遇同一拒绝就明确报告未完成。
 
@@ -69,6 +69,7 @@
 |---|---|---|
 | `runBackgroundSubagent` @ `src/host/tools/modules/multiagent/spawnAgent.ts`，`SubagentExecutor` @ `src/host/agent/subagentExecutor.ts`，`publishEnvAssistToolNotice` @ `src/host/permissions/envAssist/toolNotice.ts` | 发卡后仍把失败交回模型，或误停其他任务 | 从普通聊天委派入口分别制造两种助手拒绝。检查登记先于发卡、等待期间推理次数不变、未发终态。缺后台身份、普通截屏、登录、额度仍走原路，带父标记的停车判据仍为假 |
 | `BackgroundSubagentRegistry.spawn / attachCompletion / cancelSession` @ `src/host/agent/backgroundSubagentRegistry.ts`，新增 `waitForHelperGrant` @ `src/host/agent/backgroundSubagentEnvWait.ts` | 重复执行、停止后复活、遗漏通知 | 双击和探针同时成功只接手一次。让父轮次先结束、让父任务树取消、删除会话、让写卡抛错，分别断言一次回传或取消，等待表归零 |
+| `executeCollectAgent` @ `src/host/tools/modules/multiagent/collectAgent.ts`，`formatBackgroundSubagentRows` @ `src/host/tools/modules/commandCenter/backgroundSubagentTaskRows.ts` | 父任务误判卡死或完成 | 等待时查询立即返回缺少的权限与剩余时间，后台列表一致。授权接手后清除等待标记，完成后仍能收取结果 |
 | `createSubagentCancellationLifecycle` @ `src/host/agent/subagentExecutorCancellation.ts`，`createTimedAbortController` @ `src/host/agent/shutdownProtocol.ts`，超时常量 @ `src/shared/constants/envResume.ts` | 空闲误杀或冻结其他任务 | 假钟跨过空闲阈值，旁路任务仍按时超时。探针挂死、两项连续缺失、到期同刻授权都不得越过总期限，清理后无轮询 |
 | `BackgroundSubagentDurableLedger.noteProgress / finalize` @ `src/host/agent/backgroundSubagentDurableLedger.ts`，`createBackgroundSubagentRecoveryHandler` @ `src/host/runtime/durableRecoveryHandlers.ts`，`scheduleBackgroundSubagentIdleWake` @ `src/host/agent/backgroundSubagentIdleWake.ts` | 重启残卡、丢账或重复唤醒 | 等待中查账本心跳和进度，强杀后重启查一次中断、无可点残卡、无电脑调用。已停止的仍记停止。父忙转闲只投递一次 |
 | `routes / settle` @ `src/host/ipc/envAssist.ipc.ts`，`cuaHelperProbe` @ `src/host/permissions/envAssist/probes/cuaHelperProbe.ts`，`publishEnvAssistNotice` @ `src/host/permissions/envAssist/toolNotice.ts` | 主体串用、旧卡误唤醒、不同任务互相覆盖 | 仅主应用允许时零唤醒。两个同会话成员共卡，取消其一后仅另一个继续。另会话和根卡不被改写。伪造卡号、代次、权限面板均拒绝，探针零弹窗 |
