@@ -44,6 +44,7 @@ const runWorkbenchState = vi.hoisted(() => ({
 }));
 
 const backgroundTaskStore = vi.hoisted(() => ({
+  tasks: [] as Array<{id: string; status: string; sessionId: string}>,
   readFailure: null as { message: string; failedAt: number } | null,
   isLoading: false,
   requestStatusReadRetry: vi.fn(),
@@ -169,6 +170,7 @@ beforeEach(() => {
   statusRailState.context.items = [];
   statusRailState.outputs.files = [];
   statusRailState.outputs.count = 0;
+  backgroundTaskStore.tasks = [];
   backgroundTaskStore.readFailure = null;
   artifactOwnershipState.current = null;
   previewItemsState.items = [];
@@ -703,4 +705,20 @@ describe('上下文模块 MCP 行人话名（FB-2291）', () => {
     expect(text).not.toContain('totally-unknown-server');
     expect(text).toContain('Totally Unknown Server');
   });
+});
+
+it('shows a queued local task as pending until a slot opens', () => {
+  locale.language = 'en';
+  backgroundTaskStore.tasks = [{ id: 'brief', status: 'queued', sessionId: 'session-1' }];
+  runWorkbenchState.tasks = [{
+    id: 'background:brief', scope: 'global', source: 'session_command_center',
+    title: 'Rollout briefing', status: 'in_progress', steps: [],
+  }];
+  const view = render(<TaskWorkspaceOverview />);
+  expect(screen.getByTestId('task-record-status').textContent).toBe('Pending');
+  expect(screen.getByTestId('task-record-row').textContent).toContain('Queued · Rollout briefing');
+  backgroundTaskStore.tasks = [{ ...backgroundTaskStore.tasks[0], status: 'running' }];
+  view.rerender(<TaskWorkspaceOverview />);
+  expect(screen.getByTestId('task-record-status').textContent).toBe('Running');
+  expect(screen.getByTestId('task-record-row').textContent).not.toContain('Queued');
 });

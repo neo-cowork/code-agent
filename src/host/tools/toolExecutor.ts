@@ -119,6 +119,7 @@ import { skillBoundaryAllowsTool } from './skillBoundaryScope';
 import { sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
 import { prepareNativeToolCheckpoint } from './nativeToolCheckpoint';
 import { observeInToolApproval } from './inToolApprovalObserve';
+import { attachEnvBlockedToolBatchOrigin, wasEnvBlockedSiblingWithdrawn } from '../agent/runtime/envBlockedToolBatch';
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
@@ -1487,6 +1488,7 @@ export class ToolExecutor {
         const request = sessionId === rawRequest.sessionId
           && (rawRequest.turnOrigin || !options.turnOrigin)
           && rawRequest.sourceMessageId === approvalQuoteMessageId
+          && rawRequest.parentToolUseId === options.currentToolCallId
           ? rawRequest
           : {
             ...rawRequest,
@@ -1494,6 +1496,9 @@ export class ToolExecutor {
             ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
             // 用户原话锚点只由 host 锚定：工具体内自报的同名值在这里被盖掉或清掉。
             sourceMessageId: approvalQuoteMessageId,
+            // 工具体内审批也归到触发它的那张工具调用卡：停车/出席镜像、撤回范围与
+            // renderer 步骤旁存证都靠这个 host 锚点，工具体内自报的同名值不能作数。
+            parentToolUseId: options.currentToolCallId ?? rawRequest.parentToolUseId,
           };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
@@ -1520,6 +1525,7 @@ export class ToolExecutor {
             return true;
           }
         }
+        attachEnvBlockedToolBatchOrigin(request, { runId: effectiveRunId, toolCallId: options.currentToolCallId });
         beginApprovalWait(options.currentToolCallId, effectiveSessionId);
         try {
           const askStartedAt = Date.now();
@@ -1529,7 +1535,9 @@ export class ToolExecutor {
           });
           if (ask.approved && ask.approvalSource === 'user' && request.tool === executionToolName && request.details?.grantEligible === true) inToolUserApproved = true;
           context.permissionAskResults?.set(rawRequest, ask);
-          if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
+          const withdrawnBeforeExecution = !ask.approved && ask.denialSource === 'cancelled'
+            && Boolean(options.currentToolCallId && wasEnvBlockedSiblingWithdrawn(effectiveRunId, options.currentToolCallId));
+          if (!request.ledgerRecordedByChild && !withdrawnBeforeExecution) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
             getApprovalWaitMs(options.currentToolCallId, Date.now()),
           );
@@ -2528,6 +2536,7 @@ export class ToolExecutor {
           },
         } : {}),
       };
+      attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId });
 
       // E2: 确认门控 - 为高风险写操作附加预览并强制确认
       if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
@@ -2730,8 +2739,10 @@ export class ToolExecutor {
           : defaultDenialReason;
         const denialError = hostReasonModelText(hostReason);
 
+        const withdrawnBeforeExecution = denialSource === 'cancelled'
+          && Boolean(options.currentToolCallId && wasEnvBlockedSiblingWithdrawn(effectiveRunId, options.currentToolCallId));
         // Log permission denial
-        if (this.auditEnabled) {
+        if (this.auditEnabled && !withdrawnBeforeExecution) {
           const auditLogger = getAuditLogger();
           auditLogger.log({
             eventType: 'permission_check',
@@ -2745,15 +2756,17 @@ export class ToolExecutor {
         }
         // Fire-and-forget: emit PermissionDenied hook
         // deniedBy：真人拒才是 'user'，其余一律 'runtime'（环境/运行时自动拒），细节在 reason 里。
-        options.hookManager?.triggerPermissionDenied(
-          executionToolName, denialError, denialSource === 'user' ? 'user' : 'runtime',
-          effectiveSessionId || 'unknown',
-        ).catch(() => {});
+        if (!withdrawnBeforeExecution) {
+          options.hookManager?.triggerPermissionDenied(
+            executionToolName, denialError, denialSource === 'user' ? 'user' : 'runtime',
+            effectiveSessionId || 'unknown',
+          ).catch(() => {});
+        }
         traceBuilder.addStep('plan_approval', 'ask_denied', 'deny', hostReason);
         // ADR-067 D4：ask-denied 写入跨 agent 否认登记（sessionId + 动作指纹），
         // 后续同指纹动作按洗白闸处置（peer 转述 BLOCK / 真人拒且同消息 sticky / 其余 ask 一次）。
         // goal-sticky-host 是本轮真人拒之后的宿主守卫拦截，不重写登记以免把早先的 byUser:true 降级。
-        if (actionFingerprint && effectiveSessionId && denialSource !== 'goal-sticky-host') {
+        if (actionFingerprint && effectiveSessionId && denialSource !== 'goal-sticky-host' && !withdrawnBeforeExecution) {
           getDenialRegistry().record({
             sessionId: effectiveSessionId,
             fingerprint: actionFingerprint,
@@ -2766,7 +2779,9 @@ export class ToolExecutor {
             byUser: denialSource === 'user',
           });
         }
-        recordDecision(executionToolName, params, 'ask-denied', denialReason, permStartTime, traceBuilder.build('deny'), effectiveSessionId, this.ledgerOrigin, getApprovalWaitMs(options.currentToolCallId, Date.now()));
+        if (!withdrawnBeforeExecution) {
+          recordDecision(executionToolName, params, 'ask-denied', denialReason, permStartTime, traceBuilder.build('deny'), effectiveSessionId, this.ledgerOrigin, getApprovalWaitMs(options.currentToolCallId, Date.now()));
+        }
 
         return {
           success: false,
@@ -2855,6 +2870,19 @@ export class ToolExecutor {
       if (writeIsolationScope) {
         const waitStart = Date.now();
         releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+        // A parked background question has no workspace operation in flight. Keep both
+        // execution phases exclusive, including checkpoints and all post-answer work.
+        if (executionToolName === 'AskUserQuestion' && this.questionTask) {
+          context.waitForBackgroundAnswer = async (answer) => {
+            releaseWriteIsolation?.();
+            releaseWriteIsolation = undefined;
+            try {
+              return await answer;
+            } finally {
+              releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+            }
+          };
+        }
         writeIsolationMetadata = {
           kind: writeIsolationScope.kind,
           targetPath: writeIsolationScope.targetPath,
