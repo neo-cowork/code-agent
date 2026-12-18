@@ -7,8 +7,8 @@ import {
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
-import { getSessionManager } from '../services';
-import { loadStreamSnapshot } from '../session/streamSnapshot';
+import { getSessionManager, type SessionWithMessages } from '../services';
+import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { isExternalAgentEngine } from '../services/agentEngine';
@@ -124,7 +124,7 @@ export class SessionLifecycleAppService {
     return session;
   }
 
-  async loadSession(sessionId: string): Promise<Session> {
+  async loadSession(sessionId: string): Promise<SessionWithMessages> {
     const session = await getSessionManager().restoreSession(sessionId);
     if (!session) throw new Error(`Session ${sessionId} not found`);
 
@@ -147,10 +147,7 @@ export class SessionLifecycleAppService {
     }
 
     rehydrateModelOverrideFromSession(session);
-    const streamSnapshot = loadStreamSnapshot({
-      workingDir: session.workingDirectory,
-      sessionId: session.id,
-    });
+    const streamSnapshot = loadStreamSnapshotForSession(session);
     return streamSnapshot?.sessionId === session.id
       ? { ...session, streamSnapshot }
       : session;

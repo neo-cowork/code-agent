@@ -7,31 +7,38 @@
 // ============================================================================
 
 import type { MeetingActionItem, MeetingSummaryRecord } from '@shared/contract/audioCapture';
+import { defaultLanguage, type Language } from '../i18n';
+import { MEETING_ACTION_TASK_COPY } from '../i18n/rendererUtilsCopy';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 
 const TITLE_MAX = 40;
 
-function meetingDate(ms: number): string {
+function meetingDate(ms: number, language: Language): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return MEETING_ACTION_TASK_COPY[language].formatDate(d, pad);
 }
 
-function buildMeetingActionSeed(meeting: Pick<MeetingSummaryRecord, 'id' | 'title' | 'startedAtMs'>, item: MeetingActionItem): string {
-  return [
-    `会议「${meeting.title}」（${meetingDate(meeting.startedAtMs)}）上的一条行动项，请帮我推进：${item.text}`,
-    `原话：「${item.quote}」`,
-    `负责人：${item.owner ?? '会上没定'}；截止：${item.due ?? '会上没定'}`,
-    `可用 meeting_records 查这场会（meeting_id: ${meeting.id}）。`,
-  ].join('\n');
+function buildMeetingActionSeed(
+  meeting: Pick<MeetingSummaryRecord, 'id' | 'title' | 'startedAtMs'>,
+  item: MeetingActionItem,
+  language: Language,
+): string {
+  return MEETING_ACTION_TASK_COPY[language]
+    .buildSeed(meeting, item, meetingDate(meeting.startedAtMs, language))
+    .join('\n');
 }
 
-export async function startMeetingActionTask(meeting: MeetingSummaryRecord, item: MeetingActionItem): Promise<void> {
+export async function startMeetingActionTask(
+  meeting: MeetingSummaryRecord,
+  item: MeetingActionItem,
+  language: Language = defaultLanguage,
+): Promise<void> {
   const app = useAppStore.getState();
   app.setShowLibraryPanel(false);
   const title = item.text.length > TITLE_MAX ? `${item.text.slice(0, TITLE_MAX)}…` : item.text;
   const session = await useSessionStore.getState().createSession(title);
   if (!session) return;
-  app.setPendingRoleChatSeed(buildMeetingActionSeed(meeting, item));
+  app.setPendingRoleChatSeed(buildMeetingActionSeed(meeting, item, language));
 }

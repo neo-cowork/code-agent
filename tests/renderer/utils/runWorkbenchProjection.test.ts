@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RUN_WORKBENCH_COPY } from '../../../src/renderer/i18n/runWorkbenchCopy';
 import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import {
@@ -936,6 +937,104 @@ describe('runWorkbenchProjection', () => {
       expect(phaseOf({ turnId: 't', phase: 'generating', step: '回复完成', tool: 'calendar' })).toBe('回复完成');
       expect(phaseOf({ turnId: 't', phase: 'tool_running', step: '正在修复网页预览', tool: 'write' })).toBe('正在修复网页预览');
       expect(hintOf({ turnId: 't', phase: 'generating', step: '回复完成' })).toBe('回复完成');
+    });
+  });
+
+  describe('localized phase labels across languages', () => {
+    const emptyProjection: TraceProjection = { sessionId: 's-lang', activeTurnIndex: -1, turns: [] };
+
+    const cases: Array<{
+      name: string;
+      args: Omit<Parameters<typeof buildRunUiState>[0], 'language'>;
+      expectedStatus: string;
+      zhPhase: string;
+      enPhase: string;
+    }> = [
+      {
+        name: 'planning',
+        args: { projection: emptyProjection, sessionId: 's-lang', sessionStatus: 'queued' },
+        expectedStatus: 'planning',
+        zhPhase: '规划任务',
+        enPhase: 'Planning',
+      },
+      {
+        name: 'running',
+        args: { projection: emptyProjection, sessionId: 's-lang', sessionStatus: 'running' },
+        expectedStatus: 'running',
+        zhPhase: '执行中',
+        enPhase: 'Running',
+      },
+      {
+        name: 'using_tools',
+        args: {
+          projection: emptyProjection,
+          sessionId: 's-lang',
+          taskProgress: { turnId: 't-1', phase: 'tool_running' },
+        },
+        expectedStatus: 'using_tools',
+        zhPhase: '调用工具',
+        enPhase: 'Using tools',
+      },
+      {
+        name: 'completed',
+        args: {
+          projection: {
+            sessionId: 's-lang',
+            activeTurnIndex: 0,
+            turns: [{ turnNumber: 1, turnId: 't-done', status: 'completed', startTime: 1, endTime: 2, nodes: [] }],
+          },
+          sessionId: 's-lang',
+        },
+        expectedStatus: 'completed',
+        zhPhase: '已完成',
+        enPhase: 'Done',
+      },
+      {
+        name: 'blocked',
+        args: { projection: emptyProjection, sessionId: 's-lang', sessionStatus: 'error' },
+        expectedStatus: 'blocked',
+        zhPhase: '已阻塞',
+        enPhase: 'Blocked',
+      },
+      {
+        name: 'cancelled',
+        args: { projection: emptyProjection, sessionId: 's-lang', sessionStatus: 'cancelled' },
+        expectedStatus: 'cancelled',
+        zhPhase: '已取消',
+        enPhase: 'Cancelled',
+      },
+    ];
+
+    it.each(cases)('returns English phase for $name under en and old Chinese under zh', ({ args, expectedStatus, zhPhase, enPhase }) => {
+      const enState = buildRunUiState({ ...args, language: 'en' });
+      const zhState = buildRunUiState({ ...args, language: 'zh' });
+      expect(enState.status).toBe(expectedStatus);
+      expect(zhState.status).toBe(expectedStatus);
+      expect(enState.phase).toBe(enPhase);
+      expect(zhState.phase).toBe(zhPhase);
+      expect(enState.phase).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+
+    it('provides localized verifying phase copy and English completion/decision/memory text', () => {
+      expect(RUN_WORKBENCH_COPY.en.phase.verifying).toBe('Checking results');
+      expect(RUN_WORKBENCH_COPY.zh.phase.verifying).toBe('验证结果');
+
+      const completedStateEn = buildRunUiState({
+        projection: {
+          sessionId: 's-lang',
+          activeTurnIndex: 0,
+          turns: [{ turnNumber: 1, turnId: 't-done', status: 'completed', startTime: 1, endTime: 2, nodes: [] }],
+        },
+        sessionId: 's-lang',
+        language: 'en',
+      });
+      expect(completedStateEn.completionSignal).toBe('Final reply ready');
+
+      const decisionsEn = buildLoopDecisionViews(projection, 'en');
+      expect(decisionsEn.length).toBeGreaterThan(0);
+      for (const decision of decisionsEn) {
+        expect(decision.action).not.toMatch(/[\u4e00-\u9fff]/);
+      }
     });
   });
 });

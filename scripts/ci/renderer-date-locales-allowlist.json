@@ -90,12 +90,6 @@
     "reason": "Tool receipt label displays only the time."
   },
   {
-    "file": "components/features/settings/tabs/KnowledgeInboxSection.tsx",
-    "call": "date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })",
-    "count": 1,
-    "reason": "Inbox grouping date omits the time."
-  },
-  {
     "file": "components/features/settings/tabs/MemoryDiagnosticsSections.tsx",
     "call": "date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })",
     "count": 1,

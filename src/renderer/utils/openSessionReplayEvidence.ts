@@ -1,4 +1,6 @@
 import type { SessionReplayEvidence } from './sessionReplayEvidence';
+import { defaultLanguage, type Language } from '../i18n';
+import { OPEN_REPLAY_EVIDENCE_COPY } from '../i18n/sidebarUtilsCopy';
 
 type EvidenceToastTone = 'success' | 'warning' | 'error';
 
@@ -8,6 +10,7 @@ export interface OpenSessionReplayEvidenceDeps {
   openExternal: (url: string) => boolean;
   copyText: (text: string) => Promise<boolean>;
   notify: (tone: EvidenceToastTone, message: string) => void;
+  language?: Language;
 }
 
 function evidenceKindLabel(evidence: SessionReplayEvidence): string {
@@ -18,6 +21,7 @@ export async function openSessionReplayEvidenceTarget(
   evidence: SessionReplayEvidence,
   deps: OpenSessionReplayEvidenceDeps,
 ): Promise<void> {
+  const copy = OPEN_REPLAY_EVIDENCE_COPY[deps.language ?? defaultLanguage];
   if (evidence.actionKind === 'sessionReplay') {
     await deps.openSessionReplay();
     return;
@@ -25,31 +29,31 @@ export async function openSessionReplayEvidenceTarget(
 
   const target = evidence.pathOrUrl?.trim();
   if (!target) {
-    deps.notify('warning', '这个 Replay/Trace 证据没有可打开的路径');
+    deps.notify('warning', copy.noOpenablePath);
     return;
   }
 
   if (evidence.actionKind === 'file') {
     try {
       await deps.openPath(target);
-      deps.notify('success', `已打开 ${evidenceKindLabel(evidence)} 证据`);
+      deps.notify('success', copy.openedEvidence(evidenceKindLabel(evidence)));
     } catch (error) {
       const copied = await deps.copyText(target);
-      const suffix = copied ? '，已复制路径' : '';
-      deps.notify('error', `打开证据失败：${error instanceof Error ? error.message : String(error)}${suffix}`);
+      const suffix = copied ? copy.pathCopiedSuffix : '';
+      deps.notify('error', copy.openFailed(error instanceof Error ? error.message : String(error), suffix));
     }
     return;
   }
 
   if (evidence.actionKind === 'url') {
     if (deps.openExternal(target)) {
-      deps.notify('success', `已打开 ${evidenceKindLabel(evidence)} 链接`);
+      deps.notify('success', copy.openedLink(evidenceKindLabel(evidence)));
       return;
     }
     const copied = await deps.copyText(target);
     deps.notify(
       copied ? 'success' : 'warning',
-      copied ? '已复制证据链接' : '无法打开或复制证据链接',
+      copied ? copy.copiedLink : copy.failedLink,
     );
     return;
   }
@@ -57,6 +61,6 @@ export async function openSessionReplayEvidenceTarget(
   const copied = await deps.copyText(target);
   deps.notify(
     copied ? 'success' : 'warning',
-    copied ? '已复制证据位置' : '无法复制证据位置',
+    copied ? copy.copiedLocation : copy.failedLocation,
   );
 }

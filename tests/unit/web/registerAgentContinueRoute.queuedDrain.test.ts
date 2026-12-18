@@ -83,11 +83,13 @@ describe('continue route drains queued inputs when the resumed run settles', () 
       repository.enqueue({ id: 'q1', sessionId: SESSION, envelope: { content: '追加一条', sessionId: SESSION }, now: 1 });
       drain.handleEnqueued(SESSION);
     };
-    const post = async () => {
+    const post = async (expectedRunId?: string) => {
       await ready;
       const addr = server!.address() as { port: number };
       return fetch(`http://127.0.0.1:${addr.port}/api/continue`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: SESSION }),
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: SESSION, ...(expectedRunId ? { expectedRunId } : {}) }),
       });
     };
     return {
@@ -142,5 +144,17 @@ describe('continue route drains queued inputs when the resumed run settles', () 
     t.finish!();
     await vi.waitFor(() => expect(t.ran).toEqual(['追加一条']));
     expect(t.repository.getById('q1')?.status).toBe('consumed');
+  });
+
+  it('(e) stale expectedRunId returns 409 without resuming; matching expectedRunId continues', async () => {
+    const t = setup();
+    const stale = await t.post('run-other');
+    expect(stale.status).toBe(409);
+    expect(t.finish).toBeUndefined();
+
+    const matching = t.post(RUN);
+    await vi.waitFor(() => expect(typeof t.finish).toBe('function'));
+    t.finish!();
+    expect((await matching).status).toBe(200);
   });
 });
