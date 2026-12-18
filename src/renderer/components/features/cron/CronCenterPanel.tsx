@@ -96,7 +96,6 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     jobs,
     allJobs,
     jobNamesLoaded,
-    loadingNames,
     stats,
     selectedJobId,
     locationFilter,
@@ -317,8 +316,8 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
         lastExecutionId = executionId;
         void refreshHistory('refresh');
         const store = useCronStore.getState();
-        if (!store.allJobs.some(job => job.id === jobId) && !store.jobs.some(job => job.id === jobId)) {
-          void store.loadJobNames();
+        if (!store.isEditorOpen && !store.allJobs.some(job => job.id === jobId) && !store.jobs.some(job => job.id === jobId)) {
+          void store.loadJobs();
         }
       });
     };
@@ -402,13 +401,13 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   useEffect(() => {
     // loadJobs replaces the editor's job/copySource. Leave missing IDs
     // unchecked until close so the pending lookup resumes without losing a draft.
-    if (loadingNames || isEditorOpen || !jobNamesLoaded || isLoading) return;
+    if (isEditorOpen || !jobNamesLoaded || isLoading) return;
     if (checkedCatalog.jobs !== allJobs || needsCatalog) {
       setCheckedCatalog({ jobs: allJobs, ids: new Set(missingJobIds) });
       if (needsCatalog) void useCronStore.getState().loadJobs();
     }
-  }, [allJobs, loadingNames, checkedCatalog, isEditorOpen, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
-  const namesReady = jobNamesLoaded && !loadingNames && !isLoading && !needsCatalog;
+  }, [allJobs, checkedCatalog, isEditorOpen, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
+  const namesReady = jobNamesLoaded && !isLoading && !needsCatalog;
 
   const runsOnByJobId = useMemo(
     () => Object.fromEntries(jobs.map((job) => [job.id, job.runsOn])),

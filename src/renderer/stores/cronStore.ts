@@ -99,8 +99,6 @@ interface CronState {
   openEditEditor: (jobId: string) => void;
   openCopyEditor: (jobId: string) => void;
   closeEditor: () => void;
-  loadingNames: boolean;
-  loadJobNames: () => Promise<void>;
   loadJobs: () => Promise<void>;
   loadStats: () => Promise<void>;
   loadExecutions: (jobId: string, limit?: number) => Promise<void>;
@@ -234,24 +232,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
     set({ isEditorOpen: false, editingJobId: null, copyingJobId: null });
   },
 
-  loadingNames: false,
-  loadJobNames: async () => {
-    const version = ++catalogVersion;
-    set({ loadingNames: true });
-    try {
-      const allJobs = await cronClient.listJobs();
-      if (version === catalogVersion) set({ allJobs, jobNamesLoaded: true });
-    } catch (error) {
-      logger.warn('Failed to refresh cron job names', { error });
-    } finally {
-      if (version === catalogVersion) set({ loadingNames: false });
-    }
-  },
-
   loadJobs: async () => {
     const version = ++catalogVersion;
-    const { filterMode } = get();
-    set({ isLoading: true, loadingNames: false, error: null });
+    const { filterMode, isEditorOpen: editingAtStart } = get();
+    set({ isLoading: true, error: null });
 
     const filter = filterMode === 'all' ? undefined : { enabled: filterMode === 'enabled' };
     const filteredJobsPromise = cronClient.listJobs(filter);
@@ -260,11 +244,21 @@ export const useCronStore = create<CronState>()((set, get) => ({
     const allJobsPromise = filterMode === 'all' ? filteredJobsPromise : cronClient.listJobs();
     const [filteredResult, allResult] = await Promise.allSettled([filteredJobsPromise, allJobsPromise]);
 
+    if (version !== catalogVersion) return;
+    if (allResult.status === 'fulfilled') {
+      set({ allJobs: allResult.value, jobNamesLoaded: true });
+    } else {
+      logger.warn('Failed to load complete cron job catalog', {
+        errorMessage: allResult.reason instanceof Error ? allResult.reason.message : String(allResult.reason),
+      });
+    }
+
     if (filteredResult.status === 'fulfilled') {
       const jobs = filteredResult.value;
       const latestPairs = await Promise.all(
         jobs.map(async (job) => [job.id, await loadLatestExecution(job.id)] as const)
       );
+      if (version !== catalogVersion) return;
       const latestExecutions = Object.fromEntries(latestPairs);
 
       set((state) => {
@@ -275,7 +269,12 @@ export const useCronStore = create<CronState>()((set, get) => ({
           currentLanguage(),
         );
         return {
-          jobs,
+          // A background read may finish after the user starts editing or copying.
+          jobs: !editingAtStart && state.isEditorOpen ? jobs.map(job =>
+            job.id === state.editingJobId || job.id === state.copyingJobId
+              ? state.jobs.find(current => current.id === job.id) ?? job
+              : job,
+          ) : jobs,
           latestExecutions,
           selectedJobId: resolveSelectedCronJobId(visibleJobs, state.selectedJobId),
         };
@@ -288,14 +287,6 @@ export const useCronStore = create<CronState>()((set, get) => ({
     }
 
     set({ isLoading: false });
-    if (version !== catalogVersion) return;
-    if (allResult.status === 'fulfilled') {
-      set({ allJobs: allResult.value, jobNamesLoaded: true });
-    } else {
-      logger.warn('Failed to load complete cron job catalog', {
-        errorMessage: allResult.reason instanceof Error ? allResult.reason.message : String(allResult.reason),
-      });
-    }
   },
 
   loadStats: async () => {

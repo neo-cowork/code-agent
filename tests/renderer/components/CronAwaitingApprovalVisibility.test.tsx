@@ -189,8 +189,27 @@ describe('visible run history', () => {
     await act(async () => { finish(); });
     await advance(1);
     expect(first()).toContain('会议议程预览运行中');
+    expect(useCronStore.getState().jobs).toContainEqual(added);
+    expect(useCronStore.getState().latestExecutions).toHaveProperty(added.id);
     expect(history).toHaveBeenCalledTimes(3);
     expect(catalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a draft opened while the start catalog is in flight and adds the new task', async () => {
+    const store = useCronStore.getState();
+    const added = { ...store.jobs[0], id: 'new-job', name: '会议议程预览' };
+    let finish!: () => void;
+    vi.mocked(cronClient.listJobs).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([...store.jobs.map(job => ({ ...job })), added]);
+    }));
+    history.mockResolvedValue([{ ...next, jobId: added.id }]);
+    await act(async () => { start(added.id); });
+    fireEvent.click(screen.getByTestId('cron-center-tab-jobs'));
+    await act(async () => { store.openEditEditor('job-1'); });
+    fireEvent.change(screen.getByDisplayValue(/^每日晨报/), { target: { value: '未保存的晨报' } });
+    await act(async () => { finish(); });
+    expect(screen.getByDisplayValue('未保存的晨报')).toBeTruthy();
+    expect(useCronStore.getState().jobs).toContainEqual(added);
   });
 
   it('keeps the new name when a cold catalog arrives late', async () => {
@@ -209,6 +228,7 @@ describe('visible run history', () => {
     expect(first()).toContain('会议议程预览运行中');
     await act(async () => { finish(); });
     expect(first()).toContain('会议议程预览运行中');
+    expect(useCronStore.getState().jobs).toContainEqual(added);
     expect(catalog).toHaveBeenCalledTimes(2);
   });
 
