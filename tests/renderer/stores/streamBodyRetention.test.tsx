@@ -1027,6 +1027,186 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     if (hydrated) expect(messages.filter(m => m.role === 'assistant').map(m => m.reasoning)).toEqual(['思', '思']);
   });
 
+  describe('host segment identity through forced recovery', () => {
+    const renderTurnBodies = async (sessionId: string): Promise<string[]> => {
+      cleanup();
+      const messages = useSessionStore.getState().messages;
+      const projection = applyStreamingMessageDeltasToProjection(
+        projectTurns(messages, sessionId, true),
+        messages,
+        useStreamingMessageAccumulatorStore.getState().entries,
+      );
+      await act(async () => {
+        render(<TurnCard turn={projection.turns[0]} sessionId={sessionId} isLastTurn />);
+      });
+      return Array.from(document.querySelectorAll('[data-trace-node-type="assistant_text"] .select-text'), (node) => {
+        const clone = node.cloneNode(true) as Element;
+        clone.querySelectorAll('.sr-only').forEach((child) => child.remove());
+        return clone.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      });
+    };
+
+    const setUpRenderer = (sessionId: string, user: Message, loadPayload: () => Promise<unknown>) => {
+      Object.assign(window, {
+        domainAPI: {
+          invoke: async (domain: string, action: string) => (
+            domain === IPC_DOMAINS.SESSION && action === 'load'
+              ? { success: true, data: await loadPayload() }
+              : { success: true, data: [] }
+          ),
+        },
+      });
+      useSessionStore.setState({
+        sessions: [],
+        currentSessionId: sessionId,
+        messages: [user],
+        todos: [],
+        sessionTasks: [],
+        streamSnapshot: null,
+        isLoading: false,
+        isHydratingSession: false,
+        error: null,
+      });
+      useAppStore.setState({ isProcessing: true, processingSessionIds: new Set([sessionId]) });
+      useTaskStore.setState({ sessionStates: {} });
+      const state: Parameters<typeof applyConversationStreamEvent>[1] = {
+        currentTurnMessageId: null,
+        committedAssistantMessageIds: new Set(),
+        lastDeltaSeqByTurn: new Map(),
+        segmentRedirectByTurn: new Map(),
+      };
+      let segmentCounter = 0;
+      const store = useSessionStore.getState;
+      const emit = (type: string, data: unknown) => applyConversationStreamEvent({ type, data, sessionId } as AgentEvent, state, {
+        addMessage: (m) => store().addMessage(m),
+        updateMessage: (id, u) => store().updateMessage(id, u),
+        appendStreamingMessageDelta: useStreamingMessageAccumulatorStore.getState().appendDelta,
+        setMessages: (m) => store().setMessages(m),
+        getMessages: () => store().messages,
+        queueUpdate: () => {},
+        generateId: () => `seg-${String(++segmentCounter)}`,
+      });
+      // Same flush the production hook runs before stream_reconnecting.
+      const flush = (id: string) => {
+        const buffered = useStreamingMessageAccumulatorStore.getState().consumeDelta(id);
+        if (!buffered) return;
+        const message = store().messages.find((m) => m.id === id);
+        store().updateMessage(id, {
+          content: (message?.content || '') + buffered.contentDelta,
+          ...(buffered.reasoningDelta ? { reasoning: (message?.reasoning || '') + buffered.reasoningDelta } : {}),
+        });
+      };
+      return { state, emit, flush, store };
+    };
+
+    it('keeps a newer live delta when a thinking-only retry leaves segment 0 with a nonzero base', async () => {
+      const sessionId = 'session-seg0-retry-base';
+      const turnId = 'turn-seg0-retry-base';
+      const user: Message = { id: 'u-seg0', role: 'user', content: '写交接', timestamp: 1 };
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-seg0');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-seg0', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+
+      // Thinking only, then a retry: no body was shown, so the host stays on segment 0 and only moves its base.
+      hostTurn.recordEmittedMessageDelta('reasoning', '想一');
+      hostTurn.recordEmittedMessageDelta('reasoning', '想二');
+      hostTurn.resetStreamedContent();
+      hostTurn.recordEmittedMessageDelta('content', 'A段。');
+      capture.onSnapshot({ content: 'A段。', reasoning: '', toolCalls: [], estimatedTokens: 3, timestamp: 40, isFinal: false });
+      expect(loadStreamSnapshot({ workingDir: workspaceDir, sessionId })).toMatchObject({
+        turnId, deltaSeq: 3, streamSegment: 0, segmentBaseDeltaSeq: 2, content: 'A段。',
+      });
+
+      let snapshotRead!: () => void;
+      const read = new Promise<void>((resolve) => { snapshotRead = resolve; });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { emit } = setUpRenderer(sessionId, user, async () => {
+        const snap = loadStreamSnapshot({ workingDir: workspaceDir, sessionId });
+        snapshotRead();
+        await gate;
+        return makeSessionPayload(sessionId, user, snap);
+      });
+      const delta = (deltaSeq: number, text: string, path = 'content') => emit('message_delta', {
+        role: 'assistant', path, op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+
+      emit('turn_start', { turnId });
+      delta(1, '想一', 'reasoning');
+      delta(2, '想二', 'reasoning');
+      delta(3, 'A段。');
+      const loading = useSessionStore.getState().switchSession(sessionId, { force: true });
+      await read;
+      hostTurn.recordEmittedMessageDelta('content', 'B段。');
+      delta(4, 'B段。');
+      release();
+      await loading;
+
+      expect(await renderTurnBodies(sessionId)).toEqual(['A段。B段。']);
+      delta(4, 'B段。');
+      delta(5, 'C段。');
+      expect(await renderTurnBodies(sessionId)).toEqual(['A段。B段。C段。']);
+    });
+
+    it('pairs the current continuation draft by its own segment after two persisted B2 breaks', async () => {
+      const sessionId = 'session-double-b2';
+      const turnId = 'turn-double-b2';
+      const user: Message = { id: 'u-double-b2', role: 'user', content: '写交接', timestamp: 1 };
+      const marker = '\n\n[连接中断 — 部分回答已保留]';
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-double-b2');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-double-b2', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+
+      hostTurn.recordEmittedMessageDelta('content', '甲段。');
+      hostTurn.resetStreamedContent();
+      hostTurn.recordEmittedMessageDelta('content', '乙段。');
+      hostTurn.resetStreamedContent();
+      hostTurn.recordEmittedMessageDelta('content', '丙段');
+      capture.onSnapshot({ content: '丙段', reasoning: '', toolCalls: [], estimatedTokens: 2, timestamp: 40, isFinal: false });
+      expect(loadStreamSnapshot({ workingDir: workspaceDir, sessionId })).toMatchObject({
+        turnId, deltaSeq: 3, streamSegment: 2, segmentBaseDeltaSeq: 2, content: '丙段',
+      });
+
+      const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
+        const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
+        data.messages.push(
+          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` },
+          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId } }, content: `乙段。${marker}` },
+        );
+        return data;
+      });
+      const delta = (deltaSeq: number, text: string) => emit('message_delta', {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+
+      emit('turn_start', { turnId });
+      delta(1, '甲段。');
+      flush(turnId);
+      emit('stream_reconnecting', { turnId, attempt: 1, maxReconnects: 3, segment: 'b2' });
+      delta(2, '乙段。');
+      flush('seg-1');
+      emit('stream_reconnecting', { turnId, attempt: 2, maxReconnects: 3, segment: 'b2' });
+      delta(3, '丙段');
+      expect(store().messages.filter((m) => m.role === 'assistant').map((m) => m.id)).toEqual([turnId, 'seg-1', 'seg-2']);
+
+      await store().switchSession(sessionId, { force: true });
+      delta(4, '续。');
+
+      expect(store().messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content])).toEqual([
+        ['db-partial-0', `甲段。${marker}`],
+        ['db-partial-1', `乙段。${marker}`],
+        ['seg-2', '丙段'],
+      ]);
+      // Fold the pending delta in, as the hook's flush tick does, before reading the settled bodies.
+      flush('seg-2');
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。', '丙段续。']);
+    });
+  });
+
   it('fills a missing increment on replay_gap via real /api/events SSE reconnect and appends subsequent text without a hole before final-message replacement', async () => {
     const sessionId = 'session-replay-gap';
     const turnId = 'turn-replay-gap';

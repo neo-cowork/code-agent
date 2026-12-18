@@ -13,6 +13,7 @@ import {
   freezeDraftThroughSequence,
   mergeSequencedSnapshotFields,
   noteSnapshotSegmentBoundary,
+  resolveB2DraftSegment,
   resolveLivePrimaryDraftSegment,
   setPrimaryDraftSegment,
 } from './streamTurnWatermark';
@@ -500,8 +501,16 @@ function mergeNumberedRecoverySnapshotMessage(
     noteSnapshotSegmentBoundary(recoveryTurnId, targetSegment, segmentBaseDeltaSeq);
   }
 
+  // Persisted earlier segments can already have consumed their drafts, so a draft's
+  // position in b2Drafts is not its segment; use the ordinal recorded at the split.
+  const draftSegment = (draft: Message, index: number): number => resolveB2DraftSegment(draft.id) ?? index + 1;
+  const earlierB2Drafts = (): Message[] => b2Drafts.filter((draft, index) => (
+    draftSegment(draft, index) < targetSegment && liveById.has(draft.id)
+  ));
   const sameIdLive = liveById.get(message.id);
-  const matchingB2Live = targetSegment >= 1 ? b2Drafts[targetSegment - 1] : undefined;
+  const matchingB2Live = targetSegment >= 1
+    ? b2Drafts.find((draft, index) => draftSegment(draft, index) === targetSegment)
+    : undefined;
 
   if (matchingB2Live) {
     liveById.delete(matchingB2Live.id);
@@ -514,12 +523,9 @@ function mergeNumberedRecoverySnapshotMessage(
       liveById.delete(sameIdLive.id);
       earlierSegments.push(sameIdLive);
     }
-    for (let index = 0; index < targetSegment - 1; index += 1) {
-      const priorB2 = b2Drafts[index];
-      if (priorB2 && liveById.has(priorB2.id)) {
-        liveById.delete(priorB2.id);
-        earlierSegments.push(priorB2);
-      }
+    for (const priorB2 of earlierB2Drafts()) {
+      liveById.delete(priorB2.id);
+      earlierSegments.push(priorB2);
     }
     return [...earlierSegments, mergeAssistantPair(message, matchingB2Live, targetSegment)];
   }
@@ -535,14 +541,8 @@ function mergeNumberedRecoverySnapshotMessage(
       liveById.delete(sameIdLive.id);
       const preBreak = freezeDraftThroughSequence(sameIdLive, recoveryTurnId, liveSegment, segmentBaseDeltaSeq);
       const frozenPreBreak = buildFrozenPreRecoveryDraft(preBreak, snapshotById, liveById);
-      const earlierB2: Message[] = [];
-      for (let index = 0; index < Math.min(b2Drafts.length, targetSegment - 1); index += 1) {
-        const priorB2 = b2Drafts[index];
-        if (priorB2 && liveById.has(priorB2.id)) {
-          liveById.delete(priorB2.id);
-          earlierB2.push(priorB2);
-        }
-      }
+      const earlierB2 = earlierB2Drafts();
+      for (const priorB2 of earlierB2) liveById.delete(priorB2.id);
       setPrimaryDraftSegment(recoveryTurnId, targetSegment);
       return [
         frozenPreBreak,

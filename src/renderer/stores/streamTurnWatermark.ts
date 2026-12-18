@@ -38,6 +38,8 @@ const hydratedSegmentBases = new Map<string, Map<number, HydratedSegmentBaseReco
 const turnSequencedDeltas = new Map<string, Map<number, SequencedTurnDeltaEntry>>();
 const turnSegmentSplitBases = new Map<string, Map<number, number>>();
 const activeTurnSegments = new Map<string, number>();
+// B2 continuation draft id -> the segment ordinal it was split into.
+const b2DraftSegments = new Map<string, number>();
 const primaryDraftSegments = new Map<string, number>();
 const registeredLiveWatermarkMaps = new Set<Map<string, number>>();
 
@@ -97,9 +99,10 @@ export function noteSnapshotSegmentBoundary(
   if (!key) return;
   const ordinal = normalizeSegmentOrdinal(segment, segmentBaseDeltaSeq);
   const baseSeq = normalizeBaseDeltaSeq(segmentBaseDeltaSeq);
-  if (ordinal <= 0 && baseSeq <= 0) return;
+  // Segment 0 never starts at a split: its base only moves on a retry before any body text.
+  if (ordinal <= 0) return;
 
-  const effectiveOrdinal = Math.max(1, ordinal);
+  const effectiveOrdinal = ordinal;
   if (baseSeq > 0) {
     let splits = turnSegmentSplitBases.get(key);
     if (!splits) {
@@ -222,6 +225,7 @@ export function resetTurnStreamSequence(
 export function recordTurnSegmentSplit(
   turnId: string | undefined,
   splitBaseDeltaSeq: number | undefined,
+  segmentMessageId?: string,
 ): number {
   const key = turnId?.trim();
   if (!key) return 0;
@@ -238,7 +242,16 @@ export function recordTurnSegmentSplit(
     trimOldestKey(turnSegmentSplitBases, MAX_TRACKED_TURNS);
   }
   splits.set(nextOrdinal, baseSeq);
+  if (segmentMessageId) {
+    b2DraftSegments.delete(segmentMessageId);
+    b2DraftSegments.set(segmentMessageId, nextOrdinal);
+    trimOldestKey(b2DraftSegments, MAX_TRACKED_TURNS);
+  }
   return nextOrdinal;
+}
+
+export function resolveB2DraftSegment(draftId: string): number | undefined {
+  return b2DraftSegments.get(draftId);
 }
 
 export function resolveLivePrimaryDraftSegment(
@@ -271,6 +284,7 @@ export function clearAllTurnSequencedDeltaBuffers(): void {
   turnSegmentSplitBases.clear();
   activeTurnSegments.clear();
   primaryDraftSegments.clear();
+  b2DraftSegments.clear();
 }
 
 export function resolveTurnKeyForStreamTarget(

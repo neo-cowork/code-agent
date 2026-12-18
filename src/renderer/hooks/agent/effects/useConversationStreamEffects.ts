@@ -419,7 +419,7 @@ export function applyConversationStreamEvent(
               streamResumeNote: { attempt: reconnectData.attempt, maxReconnects: reconnectData.maxReconnects },
             },
           };
-          recordTurnSegmentSplit(turnId, state.lastDeltaSeqByTurn.get(turnId) ?? 0);
+          recordTurnSegmentSplit(turnId, state.lastDeltaSeqByTurn.get(turnId) ?? 0, segmentMessage.id);
           actions.addMessage(segmentMessage);
           state.segmentRedirectByTurn.set(turnId, {
             segmentId: segmentMessage.id,
