@@ -167,7 +167,14 @@ export interface RunEnvelope {
   /** Wall-clock time a quota_wait park may continue. Cleared with the cause. */
   quotaWaitDueAt?: number;
   envBlocked?:
-    | { class: Exclude<EnvBlockerClass, 'offline' | 'quota_exhausted' | 'model_capability'>; target: string; toolCallId: string; approvedCallKey?: string }
+    | {
+        class: Exclude<EnvBlockerClass, 'offline' | 'quota_exhausted' | 'model_capability'>;
+        target: string;
+        toolCallId: string;
+        approvedCallKey?: string;
+        /** Persisted only after confirmed Calendar access when post-restart automatic recovery fails or times out. */
+        autoRecoveryFallback?: { reason: 'failed' | 'timeout'; at: number };
+      }
     | { class: 'quota_exhausted' | 'model_capability'; target: string; toolCallId?: never }
     | { class: 'offline'; target: 'network'; toolCallId?: never; endpoint: string; provider: string; deadlineAt: number };
   terminal?: RunTerminal;
@@ -369,18 +376,46 @@ export function assertRunEnvelope(envelope: RunEnvelope): void {
   assertChildRunProjection(envelope.runId, envelope.childRuns ?? []);
 }
 
+/** Calendar blockers (current EventKit perm_calendars and legacy pre-switch perm_automation). */
+export function isCalendarEnvBlock(
+  block: RunEnvelope['envBlocked'] | undefined,
+): block is Extract<NonNullable<RunEnvelope['envBlocked']>, { toolCallId: string }> {
+  return block?.target === 'calendar' && (block.class === 'perm_calendars' || block.class === 'perm_automation');
+}
+
+function isValidCalendarAutoRecoveryFallback(value: unknown): value is { reason: 'failed' | 'timeout'; at: number } {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { reason?: unknown; at?: unknown };
+  return (candidate.reason === 'failed' || candidate.reason === 'timeout')
+    && typeof candidate.at === 'number'
+    && Number.isFinite(candidate.at);
+}
+
+/** True only when a Calendar env_blocked park recorded a post-grant automatic recovery fallback. */
+export function hasCalendarAutoRecoveryFallback(block: RunEnvelope['envBlocked'] | undefined): boolean {
+  return isCalendarEnvBlock(block) && isValidCalendarAutoRecoveryFallback(block.autoRecoveryFallback);
+}
+
 /** Runtime validation shared by assertRunParkMetadata and crash-recovery pendingEnvResume. */
 export function isValidEnvBlockedMetadata(block: unknown): block is NonNullable<RunEnvelope['envBlocked']> {
   if (!block || typeof block !== 'object') return false;
-  const candidate = block as Partial<NonNullable<RunEnvelope['envBlocked']>>;
+  const candidate = block as Partial<NonNullable<RunEnvelope['envBlocked']>> & { autoRecoveryFallback?: unknown };
   if (!isEnvBlockerClass(candidate.class)) return false;
   if (typeof candidate.target !== 'string' || !candidate.target.trim()) return false;
   if (candidate.class === 'offline') {
-    return candidate.target === 'network' && candidate.toolCallId === undefined && Number.isFinite(candidate.deadlineAt)
+    return candidate.target === 'network' && candidate.toolCallId === undefined && candidate.autoRecoveryFallback === undefined
+      && Number.isFinite(candidate.deadlineAt)
       && typeof candidate.endpoint === 'string' && Boolean(candidate.endpoint)
       && typeof candidate.provider === 'string' && Boolean(candidate.provider);
   }
-  if (isModelEnvBlockerClass(candidate.class)) return candidate.toolCallId === undefined;
+  if (isModelEnvBlockerClass(candidate.class)) {
+    return candidate.toolCallId === undefined && candidate.autoRecoveryFallback === undefined;
+  }
+  if (candidate.autoRecoveryFallback !== undefined) {
+    if (!isCalendarEnvBlock(candidate as RunEnvelope['envBlocked']) || !isValidCalendarAutoRecoveryFallback(candidate.autoRecoveryFallback)) {
+      return false;
+    }
+  }
   return typeof candidate.toolCallId === 'string' && Boolean(candidate.toolCallId.trim());
 }
 
