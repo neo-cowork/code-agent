@@ -3,7 +3,8 @@
   "allowedScenarios": [
     "ctrl-p-ctrl-f-session-search",
     "resident-host-quit-cim-baseline",
-    "resident-host-attach-lifecycle"
+    "resident-host-attach-lifecycle",
+    "resident-host-nonascii-path"
   ],
   "seededConversation": {
     "sessionId": "win-realrun-meeting-notes-01",
@@ -36,7 +37,8 @@
     },
     "attachPrompts": {
       "backgroundContinue": "请总结本周周会纪要的待办事项与负责人（附着后台续跑验收 TASK-ATTACH-01）",
-      "attachedStop": "请整理本周周会风险跟进项（附着守护停止退出验收 TASK-ATTACH-STOP-02）"
+      "attachedStop": "请整理本周周会风险跟进项（附着守护停止退出验收 TASK-ATTACH-STOP-02）",
+      "nonAscii": "Please summarize the release action items from our weekly product sync in the background"
     }
   },
   "scenarios": {
@@ -170,6 +172,48 @@
         "daemonLockAfterReopen": "diagnostics/daemon-pid-after-reopen.json",
         "appLogsDir": "diagnostics/app-logs"
       }
+    },
+    "resident-host-nonascii-path": {
+      "phase": "attach",
+      "usesLoopbackModelStub": true,
+      "description": "Attach to the installed resident host under a Unicode NSIS path, continue in background and reopen onto the same task.",
+      "steps": [
+        {
+          "id": "attach-three-button-dialog",
+          "assertedScreen": "three-button-quit-dialog-active-task",
+          "screenshot": "screenshots/01-attach-three-button-dialog.png"
+        },
+        {
+          "id": "attach-reopen-same-daemon-and-task",
+          "assertedScreen": "reopened-shell-same-daemon-continuing-task",
+          "screenshot": "screenshots/02-attach-reopen-continuing-task.png"
+        },
+        {
+          "id": "attach-same-run-completed",
+          "assertedScreen": "reopened-shell-same-run-completed",
+          "screenshot": "screenshots/03-attach-same-run-completed.png"
+        }
+      ],
+      "requiredArtifacts": {
+        "resultJson": "result.json",
+        "scenarioLog": "diagnostics/scenario.log",
+        "tasklist": "diagnostics/tasklist.txt",
+        "tasklistAfterStop": "diagnostics/tasklist-after-stop.txt",
+        "nativeWindows": "diagnostics/native-windows.json",
+        "cimBeforeReopenStdout": "diagnostics/cim-probe-before-reopen-stdout.txt",
+        "cimBeforeReopenStderr": "diagnostics/cim-probe-before-reopen-stderr.txt",
+        "cimBeforeReopenExit": "diagnostics/cim-probe-before-reopen-exit.txt",
+        "cimAfterReopenStdout": "diagnostics/cim-probe-after-reopen-stdout.txt",
+        "cimAfterReopenStderr": "diagnostics/cim-probe-after-reopen-stderr.txt",
+        "cimAfterReopenExit": "diagnostics/cim-probe-after-reopen-exit.txt",
+        "daemonLockBeforeReopen": "diagnostics/daemon-pid-before-reopen.json",
+        "daemonLockAfterReopen": "diagnostics/daemon-pid-after-reopen.json",
+        "appLogsDir": "diagnostics/app-logs",
+        "tasklistBeforeReopen": "diagnostics/tasklist-before-reopen.txt",
+        "installation": "diagnostics/installation.json"
+      },
+      "installDir": "C:\\测试 目录\\Agent Neo",
+      "dataLeaf": "用户 数据"
     }
   }
 }
