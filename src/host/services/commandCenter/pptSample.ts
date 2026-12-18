@@ -14,19 +14,23 @@ export type PptSampleJob =
 
 interface PptSampleTarget {
   title: string;
-  shortName: string;
-  laneKey: string;
   submissionKey: string;
-  prompt: string;
 }
 
-const pptTargetPattern = /pptx?|powerpoint|slides?|deck|presentation|演示|幻灯片|样张|风格|主题|预览|封面|preview|sample|theme|frontend-slides|corporate|minimal|bold-editorial/i;
-const nonPptDeliverablePattern = /\b(?:excel|xlsx?|csv|spreadsheet|workbook|word|docx|email|mail)\b|电子表格|预算表|工作簿|数据表|邮件/i;
-
-function matchesPptTarget(target: PptSampleTarget): boolean {
-  const header = `${target.title} ${target.shortName} ${target.laneKey}`;
-  if (nonPptDeliverablePattern.test(header) && !pptTargetPattern.test(header)) return false;
-  return pptTargetPattern.test(`${header} ${target.prompt}`);
+// The lane can be shared and the plan can mention downstream uses. Only
+// specialize a task whose own title names the deliverable of this step.
+function matchesPptTarget(title: string, preview: boolean): boolean {
+  const goal = title.trim().replace(/[。.!！]+$/, '');
+  const renders = /^(?:生成|制作|设计|绘制|手绘|渲染|输出|出|(?:generate|create|draw|render|design)\b)/i.test(goal);
+  const sample = /(?:样张图?|(?:主题|风格|幻灯片|PPT)预览图?)(?:生成|制作|渲染)?$/i.test(goal)
+    || /\b(?:slide|pptx?|presentation|theme|style)\s+(?:samples?|previews?)(?:\s+images?)?$/i.test(goal);
+  if (sample && (renders || /^(?:样张|PPT|幻灯片|主题|风格|slides?\b|theme\b|style\b)/i.test(goal))) return true;
+  if (preview) {
+    // A model may propose drawing covers instead of rendering the requested samples.
+    return renders && /pptx?|幻灯片|汇报|演示稿|slides?|三[张种款]|3\s*[张种款]|three\b/i.test(goal)
+      && /(?:封面图?|预览图|\bcovers?|\bpreview images?)$/i.test(goal);
+  }
+  return /(?:合成|生成|制作|导出|compose|build|create|export).*(?:pptx?|powerpoint|幻灯片|演示稿|deck|slides|presentation)(?:文件)?$/i.test(goal);
 }
 
 const themeDecisionPattern = /(?:选[定择]了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/gi;
@@ -76,10 +80,11 @@ export function pptSampleJob(
   tasks: () => SessionCommandTask[],
   target: PptSampleTarget,
 ): PptSampleJob | undefined {
-  if (!matchesPptTarget(target)) return;
+  const wantsPreview = previewRequest(request);
+  if (!matchesPptTarget(target.title, wantsPreview)) return;
   const list = tasks();
   let job: PptSampleJob;
-  if (previewRequest(request)) {
+  if (wantsPreview) {
     const suffix = createHash('sha256').update(sourceId).digest('hex').slice(0, 12);
     job = { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
   } else {
