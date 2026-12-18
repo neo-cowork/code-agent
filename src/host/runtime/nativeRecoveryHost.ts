@@ -102,6 +102,11 @@ export interface NativeRecoveryOperationInput {
   descriptor: NativeRecoveryDescriptor;
   operation: PendingOperation;
   onAutoResumeStart?: () => void;
+  /** Optional attempt fence for bounded automatic recovery: aborts/throws when superseded or timed out. */
+  attemptSignal?: AbortSignal;
+  assertAttemptActive?: () => void;
+  /** True only for post-restart Calendar automatic recovery or Retry of a fallback-parked run. */
+  calendarRecoveryFallback?: boolean;
 }
 
 export function isNativeRecoveryDescriptor(value: unknown): value is NativeRecoveryDescriptor {

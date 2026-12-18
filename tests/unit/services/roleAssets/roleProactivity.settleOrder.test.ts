@@ -119,6 +119,10 @@ vi.mock('../../../../src/host/hooks', () => ({
   }),
 }));
 
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import { reportHarness } from './reportHarness';
+import { installReportDelivery } from '../../../../src/host/services/roleAssets/roleReportRouting';
 import { wakeRole } from '../../../../src/host/services/roleAssets/roleProactivity';
 import { ensureRoleAssetDirs, appendRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
@@ -163,6 +167,46 @@ describe('wakeRole realtime notice vs late task_complete settlement', () => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
     await fs.rm(mockConfigDir.dir, { recursive: true, force: true });
+  });
+
+  it('caps 33 cadence reports across roles sharing one disconnected pairing at 32', async () => {
+    const db = new Database(':memory:');
+    try {
+      const h = await reportHarness(db, ROLE);
+      const target = h.enable();
+      mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+      mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'daily' } } };
+      for (let id = 0; id < 33; id++) {
+        const role = 'editor-' + id;
+        const session = 'brief-' + id;
+        await ensureRoleAssetDirs(role);
+        await appendRoleHistory(role, { date: TODAY, artifactLabel: 'Brief', artifactRef: 'brief.md', summary: 'Draft' });
+        h.connect(true);
+        h.service.set(role, target);
+        h.connect(false);
+        mockSessionManager.createSession.mockResolvedValue({ id: session });
+        mockSessionManager.getSession.mockResolvedValue({
+          id: session, messages: [{ id: 'final', role: 'assistant', content: session + '<decision>report</decision>' }],
+        });
+        expect(await wakeRole(role, 'cadence')).toMatchObject({ decision: 'report', sessionId: session });
+      }
+      expect(h.rows()[0]).toMatchObject({ report: 'brief-0', state: 'dropped' });
+      expect(db.prepare("SELECT count(*) AS pending FROM role_report_outbox WHERE state='pending'").get()).toEqual({ pending: 32 });
+      expect(h.sendMessage).not.toHaveBeenCalled();
+    } finally { installReportDelivery(); db.close(); }
+  });
+
+  it('wakeRole cadence never forwards a fallback report without an explicit decision', async () => {
+    const db = new Database(':memory:');
+    try {
+      const h = await reportHarness(db, ROLE);
+      h.enable();
+      mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+      mockSessionManager.getSession.mockResolvedValue({ id: SESSION, messages: [{ role: 'assistant', content: 'Unclassified text' }] });
+      expect(await wakeRole(ROLE, 'cadence')).toMatchObject({ decision: 'report' });
+      expect(h.rows()).toEqual([]);
+      expect(h.sendMessage).not.toHaveBeenCalled();
+    } finally { installReportDelivery(); db.close(); }
   });
 
   it('task_complete settled after the run promise resolved: exactly the role summary notice, no generic notice', async () => {

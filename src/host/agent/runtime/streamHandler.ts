@@ -52,12 +52,14 @@ export class StreamHandler {
         textLength: (response.content || '').length,
         inputTokens: response.usage?.inputTokens,
         outputTokens: response.usage?.outputTokens,
+        cacheReadTokens: response.usage?.cacheReadTokens,
+        cacheCreationTokens: response.usage?.cacheCreationTokens,
         runtimeDiagnostics: response.runtimeDiagnostics,
       },
     });
 
     // Accumulate token usage for task stats
-    const inputTokens = response.usage?.inputTokens || 0;
+    const inputTokens = (response.usage?.inputTokens || 0) + (response.usage?.cacheCreationTokens ?? 0);
     const outputTokens = response.usage?.outputTokens || 0;
     this.ctx.stats.addTokenUsage(inputTokens, outputTokens);
   }
@@ -150,7 +152,9 @@ export class StreamHandler {
     this.runFinalizer.emitTaskStats(iterations);
 
     // F1: Goal Re-Injection（内容随轮次变化，走 transient 尾巴槽，不进持久历史）
-    const goalCheckpoint = this.ctx.goalTracker.getGoalCheckpoint(iterations);
+    const goalCheckpoint = this.ctx.nudgeManager?.isExplicitBoundedPollingActive?.()
+      ? null
+      : this.ctx.goalTracker.getGoalCheckpoint(iterations);
     if (goalCheckpoint) {
       this.contextAssembly.injectAdvisoryTailMessage(goalCheckpoint, 'goal-checkpoint', 'goal-checkpoint');
       logger.debug(`[AgentLoop] Goal checkpoint injected at iteration ${iterations}`);

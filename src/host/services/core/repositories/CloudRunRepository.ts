@@ -88,9 +88,12 @@ function rowToRecord(row: SQLiteRow): CloudRunRecord {
   };
 }
 
-/** A channel row that never ran a turn and has no cancellation can be reclaimed (ADR-087 delivery key). */
+/**
+ * A channel row whose turn ended without a reply and has no cancellation can be reclaimed (ADR-087 delivery key),
+ * including one a restart interrupted after its execution was bound. The reclaim clears that dead binding.
+ */
 function isReclaimableChannelRun(record: CloudRunRecord): boolean {
-  return record.trigger === 'channel' && record.executionRunId === null && record.cancelRequestedAt === null
+  return record.trigger === 'channel' && record.cancelRequestedAt === null
     && (record.state === 'interrupted' || record.state === 'abandoned');
 }
 
@@ -119,7 +122,10 @@ function resolveFirstRunningAt(
 }
 
 export class CloudRunRepository {
-  constructor(private db: BetterSqlite3.Database) {}
+  constructor(
+    private db: BetterSqlite3.Database,
+    private checkBudget: (account: string, operation: string) => void,
+  ) {}
 
   insertRun(input: InsertCloudRunInput): CloudRunRecord {
     this.db.prepare(
@@ -170,6 +176,7 @@ export class CloudRunRepository {
         const existing = this.findByClientMessage(input.accountId, input.sessionId, input.clientMessageId);
         if (existing) return { record: existing, duplicate: true };
       }
+      this.checkBudget(input.accountId, 'admit');
       const record = this.insertRun({
         ...input,
         ...this.admissionSlot(input.accountId, input.sessionId, input.maxInFlight),
@@ -221,12 +228,18 @@ export class CloudRunRepository {
     record: CloudRunRecord;
     reclaimTransition: CloudRunTransitionRecord;
   } {
+    this.checkBudget(existing.accountId, 'reclaim');
     const { state, enqueuedSeq } = this.admissionSlot(existing.accountId, existing.sessionId, maxInFlight);
     const result = this.db.prepare(
       `UPDATE cloud_runs SET state = ?, enqueued_seq = ?, updated_at = ?
        WHERE run_id = ? AND state = ?`,
     ).run(state, enqueuedSeq, now, existing.runId, existing.state);
     if (result.changes !== 1) throw new Error(`Cloud run ${existing.runId} reclaim did not apply`);
+    // The restart killed that execution. Only a reclaim clears it (the set-once trigger allows NULL);
+    // recorded usage stays with the run ID and the reclaiming turn binds its own execution before inference.
+    if (existing.executionRunId !== null) {
+      this.db.prepare('UPDATE cloud_runs SET execution_run_id = NULL WHERE run_id = ?').run(existing.runId);
+    }
     const reclaimTransition = this.insertTransition({
       runId: existing.runId,
       fromState: existing.state,
@@ -498,6 +511,7 @@ export class CloudRunRepository {
            LIMIT 1`,
         ).get(accountId, candidate.sessionId, candidate.runId, candidate.enqueuedSeq);
         if (sessionConflict || !canPromote(candidate)) continue;
+        this.checkBudget(accountId, 'promoteNext');
         const transition = this.applyTransitionInTransaction({
           runId: candidate.runId,
           fromState: 'queued',

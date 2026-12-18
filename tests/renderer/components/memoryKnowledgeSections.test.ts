@@ -6,6 +6,7 @@ import {
   buildMemoryInboxResolvePayload,
   hashInboxContent,
 } from '../../../src/renderer/components/features/settings/tabs/memoryAuditClient';
+import { en, zh } from '../../../src/renderer/i18n';
 import { KnowledgeInboxList } from '../../../src/renderer/components/features/settings/tabs/KnowledgeInboxSection';
 import {
   LightMemoryHealthPanel,
@@ -326,10 +327,163 @@ describe('设置 → 记忆：Knowledge Inbox 与诊断分区（自 KnowledgeMem
       }),
     );
 
-    expect(html).toContain('Injection Trace');
-    expect(html).toContain('memory_index');
-    expect(html).toContain('已注入');
-    expect(html).toContain('未注入');
+    expect(html).toContain('对话中用到的记忆');
+    expect(html).not.toContain('Injection Trace');
+    expect(html).toContain('记忆目录');
+    expect(html).not.toContain('memory_index');
+    expect(html).not.toContain('seed-memory');
+    expect(html).toContain('对话提到相关内容');
+    expect(html).not.toContain('memory_intent');
+    expect(html).not.toContain('session_start_error');
+    expect(html).toContain('120 字符');
+    expect(html).not.toContain('chars');
+    expect(html).toContain('已带上');
+    expect(html).toContain('未带上');
+    expect(html.replace(/<[^>]+>/g, ' ')).not.toMatch(/injection|注入/i);
     expect(html).not.toContain('Stored Memories');
+  });
+
+  it('parses recent conversation lines with and without project tags into plain cards without internal leaks', () => {
+    const forbidden = ['recent-conversations', '.code-agent', '[project:', 'proj_', '**'];
+    const cases = [
+      '- **2026-12-15** [project:proj_3cc92377d064]: "Bill review" — flag items over 1000, user declined saving',
+      '- **2026-12-15**: "Bill review" — flag items over 1000, user declined saving',
+    ];
+
+    for (const line of cases) {
+      const [item] = buildInboxItems({
+        projectPath: '/repo/code-agent',
+        sessionId: 'session-1',
+        lightFiles: [],
+        lightStats: {
+          totalFiles: 0,
+          byType: {},
+          sessionStats: null,
+          recentConversations: [line],
+        },
+        databaseMemories: [],
+        seedCandidates: [],
+      }, en);
+
+      expect(item.title).toBe('Bill review');
+      expect(item.summary).toBe('flag items over 1000, user declined saving');
+      expect(item.content).toBe('Bill review — flag items over 1000, user declined saving');
+      expect(item.source).toBe('Recent conversation');
+      expect(item.reason).toBe('Helps Neo remember a takeaway from a recent conversation.');
+      expect(item.updatedAt).not.toBeNull();
+      const parsedDate = new Date(item.updatedAt!);
+      expect(parsedDate.getFullYear()).toBe(2026);
+      expect(parsedDate.getMonth()).toBe(11);
+      expect(parsedDate.getDate()).toBe(15);
+
+      for (const [field, value] of Object.entries(item)) {
+        if (field === 'id' || field === 'contentHash') continue;
+        const text = String(value ?? '');
+        for (const token of forbidden) {
+          expect(text, `field ${field} should not contain ${token}`).not.toContain(token);
+        }
+      }
+    }
+
+    const [fallbackItem] = buildInboxItems({
+      projectPath: '/repo/code-agent',
+      sessionId: 'session-1',
+      lightFiles: [],
+      lightStats: {
+        totalFiles: 0,
+        byType: {},
+        sessionStats: null,
+        recentConversations: ['- Unstructured summary note'],
+      },
+      databaseMemories: [],
+      seedCandidates: [],
+    }, zh);
+    expect(fallbackItem.title).toBe('最近会话 1');
+    expect(fallbackItem.source).toBe('最近的对话');
+    expect(fallbackItem.source).not.toContain('recent-conversations');
+    expect(fallbackItem.source).not.toContain('.code-agent');
+  });
+
+  it('omits projectPath and sessionId from session_extracted candidate sources', () => {
+    const payload = {
+      projectPath: '/Users/demo/secret-workspace',
+      sessionId: 'sess_99887766',
+      lightFiles: [],
+      lightStats: {
+        totalFiles: 0,
+        byType: {},
+        sessionStats: null,
+        recentConversations: [],
+      },
+      databaseMemories: [
+        {
+          id: 'mem-session-1',
+          type: 'project_knowledge' as const,
+          category: 'flush_decision',
+          content: 'Always use concise weekly report headings',
+          summary: 'Weekly report headings',
+          source: 'session_extracted' as const,
+          projectPath: '/Users/demo/secret-workspace',
+          sessionId: 'sess_99887766',
+          confidence: 0.9,
+          accessCount: 0,
+          createdAt: 1778664100000,
+          updatedAt: 1778664100000,
+          lastAccessedAt: null,
+          metadata: {},
+        },
+      ],
+      seedCandidates: [],
+    };
+
+    const [zhItem] = buildInboxItems(payload, zh);
+    const [enItem] = buildInboxItems(payload, en);
+    expect(zhItem.source).toBe('压缩前提取');
+    expect(enItem.source).toBe('Extracted before compaction');
+    for (const source of [zhItem.source, enItem.source]) {
+      expect(source).not.toContain('/Users/demo/secret-workspace');
+      expect(source).not.toContain('sess_99887766');
+    }
+  });
+
+  it('hides recent conversation candidates when a decision matches the hash of the resolved payload content', () => {
+    const recentLine = '- **2026-12-15** [project:proj_3cc92377d064]: "Bill review" — flag items over 1000, user declined saving';
+    const baseData = {
+      projectPath: '/repo/code-agent',
+      sessionId: 'session-1',
+      lightFiles: [],
+      lightStats: {
+        totalFiles: 0,
+        byType: {},
+        sessionStats: null,
+        recentConversations: [recentLine],
+      },
+      databaseMemories: [],
+      seedCandidates: [],
+    };
+
+    const [item] = buildInboxItems(baseData, en);
+    const resolvePayload = buildMemoryInboxResolvePayload(item, 'reject');
+    expect(resolvePayload.content).toBe('Bill review — flag items over 1000, user declined saving');
+
+    const hiddenItems = buildInboxItems({
+      ...baseData,
+      inboxDecisions: [
+        {
+          candidateId: 'conversation:99',
+          decision: 'reject',
+          contentHash: hashInboxContent(resolvePayload.content),
+          title: resolvePayload.title,
+          kind: resolvePayload.kind,
+          source: resolvePayload.source,
+          reason: resolvePayload.reason,
+          decidedAt: 1778664300000,
+          memoryId: null,
+          decisionMemoryId: 'mem-decision-new',
+        },
+      ],
+    }, en);
+
+    expect(hiddenItems).toEqual([]);
   });
 });

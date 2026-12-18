@@ -156,7 +156,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           stepStatus,
           tc.stepLabel,
           { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
-            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined, resultMetadata: tc.metadata },
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result, metadata: tc.metadata }) : undefined, resultMetadata: tc.metadata },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({

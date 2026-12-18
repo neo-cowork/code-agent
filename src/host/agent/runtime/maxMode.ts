@@ -70,6 +70,8 @@ export interface MaxModeStats {
   overheadEntries: Array<{
     inputTokens: number;
     outputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
     actualProvider?: string;
     actualModel?: string;
     /** 响应实报 service_tier（缺席 = standard 计价）：候选/judge 的折价随条目透传给预算（r2） */
@@ -101,6 +103,8 @@ function toOverheadEntries(responses: Array<ModelResponse | undefined>): MaxMode
     entries.push({
       inputTokens: response.usage.inputTokens,
       outputTokens: response.usage.outputTokens,
+      cacheReadTokens: response.usage.cacheReadTokens,
+      cacheCreationTokens: response.usage.cacheCreationTokens,
       actualProvider: response.actualProvider,
       actualModel: response.actualModel,
       serviceTier: response.usage.serviceTier,
@@ -126,6 +130,8 @@ export function recordMaxModeOverheadUsage(
     getBudgetService(scope).recordUsage({
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
+      cacheReadTokens: entry.cacheReadTokens,
+      cacheCreationTokens: entry.cacheCreationTokens,
       serviceTier: entry.serviceTier,
       model: entry.actualModel ?? requestConfig.model,
       provider: entry.actualProvider ?? requestConfig.provider,

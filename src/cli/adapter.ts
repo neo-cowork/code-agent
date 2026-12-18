@@ -456,13 +456,13 @@ export class CLIAgent {
 
     // 累计真实 token 用量
     if (event.type === 'stream_usage') {
-      const usage = event.data as { inputTokens?: number; outputTokens?: number };
-      if (usage.inputTokens) this.realInputTokens += usage.inputTokens;
+      const usage = event.data as { inputTokens?: number; outputTokens?: number; cacheCreationTokens?: number };
+      this.realInputTokens += (usage.inputTokens ?? 0) + (usage.cacheCreationTokens ?? 0);
       if (usage.outputTokens) this.realOutputTokens += usage.outputTokens;
     }
     if (event.type === 'model_response') {
-      const resp = event.data as { inputTokens?: number; outputTokens?: number };
-      if (resp.inputTokens) this.realInputTokens += resp.inputTokens;
+      const resp = event.data as { inputTokens?: number; outputTokens?: number; cacheCreationTokens?: number };
+      this.realInputTokens += (resp.inputTokens ?? 0) + (resp.cacheCreationTokens ?? 0);
       if (resp.outputTokens) this.realOutputTokens += resp.outputTokens;
     }
 

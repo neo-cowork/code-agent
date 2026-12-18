@@ -52,7 +52,7 @@ describe('triage builtin skill', () => {
     expect(body).toMatch(/批中不改|中途.*不改|冻结/);
     // 批量上限与置信门槛。
     expect(body).toContain('32');
-    expect(body).toContain('0.7');
+    expect(body).toContain('0.85');
     // 产出两份清单。
     expect(body).toMatch(/可直接处理.*清单/s);
     expect(body).toMatch(/需人工复核.*清单|人工复核清单/s);

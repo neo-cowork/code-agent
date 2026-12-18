@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLocalBridgeStore } from '../../../stores/localBridgeStore';
+import { useI18n } from '../../../hooks/useI18n';
 import { Button, IconButton, Modal } from '../../primitives';
 import {
   invokeLocalBridgeTool,
@@ -49,6 +50,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   onSelect,
   onClose,
 }) => {
+  const { language } = useI18n();
   const { token, setWorkingDirectory } = useLocalBridgeStore();
   const [homeDir, setHomeDir] = useState<string | null>(null);
   const [tree, setTree] = useState<DirNode[]>([]);
@@ -56,8 +58,8 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const invokeToolOnBridge = useCallback(
-    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params),
-    [token]
+    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params, language),
+    [language, token]
   );
 
   const fetchHomeDir = useCallback(async () => {

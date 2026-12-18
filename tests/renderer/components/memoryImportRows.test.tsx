@@ -69,4 +69,75 @@ it.each(['zh', 'en'] as const)('renders readable memory statistics and import di
     .not.toMatch(/健康门|health-gated|\btokens?\b/i);
   expect(screen.getByText(zh ? /^查看对话中使用过的记忆/ : /^See which memories were used/).textContent)
     .not.toMatch(/注入|injection/i);
+  expect(document.body.textContent)
+    .toContain(zh ? '对话中用到的记忆' : 'Memories used in conversations');
+  expect(document.body.textContent)
+    .toContain(zh ? '暂无对话记忆使用记录。' : 'No memories used in conversations yet.');
+  expect(document.body.textContent)
+    .not.toMatch(/memory export|bundle|\bv2\b|mirror|mem_entry_|new-entry|1 entries|injection|注入|Injection Trace/i);
+});
+
+it.each(['zh', 'en'] as const)('renders populated memory diagnostics traces in %s without internal codes or injection terms', async (lang) => {
+  state.lang = lang;
+  useAuthStore.setState({ user: { id: 'admin', email: 'admin@example.com', isAdmin: true } });
+  const zh = lang === 'zh';
+  state.invokeDomain.mockImplementation(async (_domain, action) => {
+    if (action === 'lightList') return [];
+    if (action === 'lightHealth') {
+      return {
+        totalFiles: 1,
+        indexExists: true,
+        indexLineCount: 2,
+        indexTooLong: false,
+        missingInIndex: [],
+        orphanInIndex: [],
+        invalidFrontmatter: [],
+        unreadableFiles: [],
+        duplicateNames: [],
+        duplicateDescriptions: [],
+      };
+    }
+    if (action === 'memoryAudit') {
+      return {
+        injectionTraces: [
+          {
+            id: 'session-1:memory_index:1778665200000:0',
+            blockType: 'memory_index',
+            trigger: 'memory_index_available',
+            chars: 120,
+            injected: true,
+            source: 'light-memory-index',
+            count: 2,
+            timestamp: 1778665200000,
+            sessionId: 'session-1',
+          },
+          {
+            id: 'session-1:user-memory:1778665300000:1',
+            blockType: 'user-memory',
+            trigger: 'unknown_internal_trigger',
+            chars: 1,
+            injected: false,
+            source: 'memory-packer',
+            count: 0,
+            timestamp: 1778665300000,
+            sessionId: 'session-1',
+          },
+        ],
+        databaseMemories: [],
+        lightFiles: [],
+        seedCandidates: [],
+        lightStats: { recentConversations: [] },
+      };
+    }
+    return null;
+  });
+
+  render(<MemoryTab />);
+  expect(await screen.findByText(zh ? '记忆目录' : 'Memory catalog')).toBeTruthy();
+  expect(document.body.textContent).toContain(zh ? '按需备查' : 'Available on demand');
+  expect(document.body.textContent).toContain(zh ? '常规检查' : 'Routine check');
+  expect(document.body.textContent).toContain(zh ? '已带上' : 'Included');
+  expect(document.body.textContent).toContain(zh ? '未带上' : 'Not included');
+  expect(document.body.textContent)
+    .not.toMatch(/memory export|bundle|\bv2\b|mirror|mem_entry_|new-entry|1 entries|injection|注入|Injection Trace|memory_index|user-memory|unknown_internal_trigger/i);
 });
