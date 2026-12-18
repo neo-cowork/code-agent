@@ -87,7 +87,7 @@ import { getMCPClient } from '../../../src/host/mcp/mcpClient';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { gateCuaBudget, resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
 import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
-import { desktopReceiptPolicy } from '../../../src/host/agent/runtime/desktopClose';
+import { reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClose';
 import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
@@ -160,44 +160,64 @@ const SETTLE_TIMEOUT_MS = 120_000;
 interface SeenRequest { tools: string[]; text: string; issued?: string }
 
 describe('desktop receipt', () => {
-  const receipt = { writeId: 'write', readId: 'after' };
-  const write = { id: 'write', window: { id: 47, pid: 101 }, priorState: '标题左对齐' };
+  const receipt = { writeId: 'write', readId: 'after', status: 'confirmed' };
+  const write = { id: 'write', window: { id: 47, pid: 101 } };
   const review = (text: string, visible = text, declaration: string | undefined = text, ids = receipt, values = [text]) =>
-    desktopReceiptPolicy.review({ ...write, observation: { id: 'after', text, values } }, ids, visible, declaration);
+    reviewDesktopReceipt({ ...write, observation: { id: 'after', values } }, ids, visible, declaration);
   it.each([
-    // Every case from earlier rounds.
-    ['无法确认标题已居中', 'hedge'], ['标题是否已居中仍待确认', 'hedge'], ['标题居中效果仍待复核', 'hedge'],
-    ['Unsure whether the title is centered', 'hedge'], ['Title alignment to be confirmed', 'hedge'],
-    ['标题可能已居中', 'hedge'], ['标题似乎居中了', 'hedge'], ['The title appears centered', 'hedge'],
-    ['Title centering pending review', 'hedge'], ['Title should be centered now', 'hedge'],
-    ['Cannot confirm Weekly progress is centered', 'hedge'], ['标题的对齐状态未知', 'hedge'], ['Title alignment unknown', 'hedge'],
-    ['Title alignment pending verification', 'hedge'], ['不清楚标题是否居中', 'hedge'], ['Title centering is confirmed would change', 'hedge'],
-    ['The title is centered？', 'hedge'], ['标题居中需确认', 'hedge'], ['Title alignment: ＴＢＤ', 'shape'],
-    ['Title alignment to   be centered', 'hedge'], ['Title alignment confirmed', 'hedge'],
-    // This round.
-    ['标题居中与否难以判断', 'hedge'], ['标题居中情况存疑', 'hedge'], ['看不出标题是否居中', 'hedge'],
-    ['Hard to tell if the title is centered', 'hedge'],
-    // No hedge word, but no affirmative anchor either.
-    ['标题对齐情况如下', 'affirmative'], ['Title alignment observed', 'affirmative'], ['标题位于页面中央', 'affirmative'],
-    // Anchored, but each rejected only by 难 or 判断.
-    ['标题已居中难说', 'hedge'], ['凭判断标题已居中', 'hedge'],
-    // Anchored, unlisted qualifier: the closed grammar rejects the extra tail.
-    ['The title is centered on paper', 'affirmative'], ['标题已居中纯属个人推断', 'affirmative'],
-    // Anchored, but the state is not a listed desktop state.
-    ['Centering is unverifiable', 'affirmative'], ['Title alignment is undecided', 'affirmative'],
-    ['Alignment is indeterminable', 'affirmative'], ['居中情况现在是谜', 'affirmative'],
-    // Subject longer than the grammar allows, or qualified before the anchor.
-    ['The big bold first line of my weekly report is centered', 'affirmative'], ['这份每周进展文档第一行的大标题现在已居中', 'affirmative'],
-    ['Ideally the title is centered', 'hedge'], ['标题之前已居中', 'hedge'],
-    // Too long, more than one clause, or an alternative.
-    ['标题已居中，正文未变', 'shape'], ['标题已居中或右对齐', 'shape'], ['The title is centered or right aligned', 'shape'],
-    ['The first line of the weekly progress report in this document is centered', 'shape'],
-    ['标题' + '甲'.repeat(37) + '已居中', 'shape'],
-    // Affirmative, but the state the write started from.
-    ['标题已左对齐', 'unchanged'],
-  ])('rejects %s (%s) even with matching IDs', (text, rule) => {
-    expect(review(text)).toBe(rule);
-    expect(review(text, text, undefined)).toBe(rule);
+    '无法确认标题已居中',
+    '标题是否已居中仍待确认',
+    '标题居中效果仍待复核',
+    'Unsure whether the title is centered',
+    'Title alignment to be confirmed',
+    '标题可能已居中',
+    '标题似乎居中了',
+    'The title appears centered',
+    'Title centering pending review',
+    'Title should be centered now',
+    'Cannot confirm Weekly progress is centered',
+    '标题的对齐状态未知',
+    'Title alignment unknown',
+    'Title alignment pending verification',
+    '不清楚标题是否居中',
+    'Title centering is confirmed would change',
+    'The title is centered？',
+    '标题居中需确认',
+    'Title alignment: ＴＢＤ',
+    'Title alignment to   be centered',
+    'Title alignment confirmed',
+    '标题居中与否难以判断',
+    '标题居中情况存疑',
+    '看不出标题是否居中',
+    'Hard to tell if the title is centered',
+    '标题对齐情况如下',
+    'Title alignment observed',
+    '标题位于页面中央',
+    '标题已居中难说',
+    '凭判断标题已居中',
+    'The title is centered on paper',
+    '标题已居中纯属个人推断',
+    'Centering is unverifiable',
+    'Title alignment is undecided',
+    'Alignment is indeterminable',
+    '居中情况现在是谜',
+    'The big bold first line of my weekly report is centered',
+    '这份每周进展文档第一行的大标题现在已居中',
+    'Ideally the title is centered',
+    '标题之前已居中',
+    '标题已居中，正文未变',
+    '标题已居中或右对齐',
+    'The title is centered or right aligned',
+    'The first line of the weekly progress report in this document is centered',
+    '标题' + '甲'.repeat(37) + '已居中',
+    '标题已左对齐',
+    'I doubt the title is centered',
+  ])('does not infer status from %s', text => {
+    const source = { ...write, observation: { id: 'after', values: [text] } };
+    expect(review(text)).toBe('confirmed');
+    for (const status of [undefined, 'unconfirmed', 'unknown']) {
+      expect(reviewDesktopReceipt(source, { ...receipt, status }, text)).toBe('status');
+    }
   });
   it.each([
     ['无法确认标题已居中', '标题已居中'],
@@ -212,7 +232,7 @@ describe('desktop receipt', () => {
       ['Untitled — Edited', 'Weekly progress is centered', 'Document', 'Bold'])).toBe('confirmed');
   });
   it('requires the read that followed the last write', () => {
-    expect(review('标题已居中', '标题已居中', '标题已居中', { writeId: 'write', readId: 'before' })).toBe('source');
+    expect(review('标题已居中', '标题已居中', '标题已居中', { ...receipt, readId: 'before' })).toBe('source');
   });
   it.each(['标题已居中显示', '标题现在是居中的', 'The title is centered', 'The title is now centered', '标题已居中', 'Weekly progress is centered'])('accepts %s', text => {
     expect(review(text)).toBe('confirmed');
@@ -387,7 +407,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     return issuedAt < 0 ? undefined : requests.slice(issuedAt + 1).find((request) => request.text.includes('"role":"tool"') || request.text.includes(issuedTool));
   };
 
-  it.each(['direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
+  it.each(['unconfirmed zh context', 'background unconfirmed en context', 'missing status en context',
+    'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
+    'doubtful follow-up', 'background doubtful follow-up', 'duplicate zh context', 'direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
     'review zh context', 'background review zh context', 'review en context', 'background review en context',
     'hard zh context', 'background hard zh context', 'observed en context', 'background observed en context',
@@ -414,6 +436,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const chineseTitle = scenario.endsWith(' zh context') || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
     const qualified = scenario.endsWith('context');
     const statements: Record<string, string> = {
+      'doubtful follow-up': 'I doubt the title is centered',
       'review zh context': '标题居中效果仍待复核',
       'review en context': 'Title alignment to be confirmed',
       'hard zh context': '标题居中与否难以判断',
@@ -429,7 +452,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       'unsure zh context': '不清楚标题是否居中',
     };
     const confirm = statements[scenario.replace(/^background /, '')] ?? (chineseTitle ? '标题已居中' : 'Weekly progress is centered');
-    const answer = confirm + (chineseTitle ? '。' : '.') + '\n<!--neo-look:after|' + confirm + '-->';
+    const status = scenario.includes('missing status') ? '' : scenario.includes('unknown status') ? 'unknown|'
+      : qualified && !scenario.includes('duplicate') ? 'unconfirmed|' : 'confirmed|';
+    const marker = '<!--neo-look:after|' + status + confirm + '-->';
+    const answer = confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
     if (scenario === 'failed read') call('failed', read);
@@ -442,9 +468,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
     if (expected) steps.push('Done.');
     if (follow || qualified || titleOnly || scenario === 'inconclusive') call('after', read);
-    steps.push(scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
+    steps.push(scenario === 'inconclusive' ? 'I cannot confirm.\n<!--neo-look:after|unconfirmed-->'
+      : scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
       : scenario.endsWith('repeated success') ? confirm + '.'
-      : titleOnly ? confirm + '.\n<!--neo-look:after|Weekly progress-->'
+      : titleOnly ? confirm + '.\n<!--neo-look:after|confirmed|Weekly progress-->'
       : scenario.endsWith('wrong receipt') ? answer.replace('after|', 'before|')
       : (seen && scenario !== 'missing declaration') || follow || qualified ? answer : 'I tried to center the line.');
     addUserMessage('text-user', prompt);
@@ -511,7 +538,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     vi.mocked(ModelRouter.prototype.inference).mockImplementation(async messages => {
       const request = JSON.stringify(messages);
       reminders = Math.max(reminders, request.split('Look at the same window after').length - 1);
-      guidance ||= request.includes('neo-look:after');
+      guidance ||= request.includes('neo-look:after|confirmed|') && request.includes('neo-look:after|unconfirmed');
+      if (request.includes('Look at the same window after')) {
+        expect(request).toContain('neo-look:readId|confirmed|');
+        expect(request).toContain('neo-look:readId|unconfirmed');
+      }
       if (scenario === 'cancel' && calls === 2) void builtOrchestrators.at(-1)?.cancel();
       calls++;
       const step = steps.shift() ?? 'Finished.';
@@ -550,6 +581,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     expect(terminal?.desktopVerification).toBe(uncertain ? 'unverified' : undefined);
     expect(JSON.stringify(reply)).not.toContain('neo-look');
     if (follow || scenario === 'already observed') expect(bg ? result?.summary : reply?.content).toContain(confirm);
+    if (!bg && (follow || seen) && !uncertain) {
+      expect(reply?.metadata?.desktopEvidence).toEqual({ writeId: 'write', readId: 'after', status: 'confirmed' });
+    }
     if (uncertain) {
       expect(reply?.content).not.toContain(confirm);
       expect(result?.summary ?? '').not.toContain(confirm);
