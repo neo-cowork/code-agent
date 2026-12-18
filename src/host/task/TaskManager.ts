@@ -1,3 +1,4 @@
+import { projectInferenceHistory } from '../context/inferenceHistory';
 // ============================================================================
 // TaskManager - Multi-session task orchestration
 // Wave 5: 多任务并行支持
@@ -277,7 +278,7 @@ export class TaskManager extends EventEmitter {
     const existingHandle = this.runRegistry.get(runId);
     if (existingHandle && existingHandle.context.sessionId !== sessionId) throw new Error(`Durable run ${runId} belongs to session ${existingHandle.context.sessionId}`);
     if (!clientMessageId) throw new Error(`Durable run ${runId} resume requires source message id`);
-    const inferenceMessages = messages.filter(isInferenceHistoryMessage);
+    const inferenceMessages = projectInferenceHistory(messages);
     const sourceIndex = inferenceMessages.findIndex((message) => message.id === clientMessageId && message.role === 'user'); const source = sourceIndex >= 0 ? inferenceMessages[sourceIndex] : undefined; if (!source) throw new Error(`Durable run ${runId} source message ${clientMessageId} is unavailable`);
     const laterUserMessage = inferenceMessages.slice(sourceIndex + 1).some((message) => message.role === 'user'); if (laterUserMessage) throw new Error(`Durable run ${runId} resume history cannot contain a later user message after ${clientMessageId}`);
     const currentStatus = this.sessionStates.get(sessionId)?.status ?? ''; if (['running', 'paused', 'queued', 'cancelling'].includes(currentStatus)) throw new Error(`Session ${sessionId} is already ${currentStatus}`);
@@ -770,7 +771,7 @@ export class TaskManager extends EventEmitter {
     // 任务运行期间重新打开会话后，序列会变成：
     // assistant(delegate_task) -> meta user(child prompt) -> tool(spawn accepted)，
     // AI SDK 会把本来存在的 tool result 判成缺失，后续正常聊天直接失败。
-    const inferenceMessages = messages.filter(isInferenceHistoryMessage);
+    const inferenceMessages = projectInferenceHistory(messages);
     const wrapper = this.activeOrchestrators.get(sessionId);
     if (wrapper) {
       wrapper.orchestrator.setMessages(inferenceMessages);
