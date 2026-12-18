@@ -99,6 +99,8 @@ interface CronState {
   openEditEditor: (jobId: string) => void;
   openCopyEditor: (jobId: string) => void;
   closeEditor: () => void;
+  loadingNames: boolean;
+  loadJobNames: () => Promise<void>;
   loadJobs: () => Promise<void>;
   loadStats: () => Promise<void>;
   loadExecutions: (jobId: string, limit?: number) => Promise<void>;
@@ -159,6 +161,8 @@ async function loadExecutionsForSessions(sessionIds: readonly string[], recheck:
   }
 }
 
+// A cold load may still be fetching latest executions when a newer catalog arrives.
+let catalogVersion = 0;
 export const useCronStore = create<CronState>()((set, get) => ({
   jobs: [],
   allJobs: [],
@@ -230,9 +234,24 @@ export const useCronStore = create<CronState>()((set, get) => ({
     set({ isEditorOpen: false, editingJobId: null, copyingJobId: null });
   },
 
+  loadingNames: false,
+  loadJobNames: async () => {
+    const version = ++catalogVersion;
+    set({ loadingNames: true });
+    try {
+      const allJobs = await cronClient.listJobs();
+      if (version === catalogVersion) set({ allJobs, jobNamesLoaded: true });
+    } catch (error) {
+      logger.warn('Failed to refresh cron job names', { error });
+    } finally {
+      if (version === catalogVersion) set({ loadingNames: false });
+    }
+  },
+
   loadJobs: async () => {
+    const version = ++catalogVersion;
     const { filterMode } = get();
-    set({ isLoading: true, error: null });
+    set({ isLoading: true, loadingNames: false, error: null });
 
     const filter = filterMode === 'all' ? undefined : { enabled: filterMode === 'enabled' };
     const filteredJobsPromise = cronClient.listJobs(filter);
@@ -268,6 +287,8 @@ export const useCronStore = create<CronState>()((set, get) => ({
       });
     }
 
+    set({ isLoading: false });
+    if (version !== catalogVersion) return;
     if (allResult.status === 'fulfilled') {
       set({ allJobs: allResult.value, jobNamesLoaded: true });
     } else {
@@ -275,8 +296,6 @@ export const useCronStore = create<CronState>()((set, get) => ({
         errorMessage: allResult.reason instanceof Error ? allResult.reason.message : String(allResult.reason),
       });
     }
-
-    set({ isLoading: false });
   },
 
   loadStats: async () => {

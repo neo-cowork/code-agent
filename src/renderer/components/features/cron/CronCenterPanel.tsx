@@ -96,6 +96,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     jobs,
     allJobs,
     jobNamesLoaded,
+    loadingNames,
     stats,
     selectedJobId,
     locationFilter,
@@ -172,10 +173,16 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const refreshHistory = useCallback(async (reason: 'enter' | 'refresh' | 'poll') => {
-    while (historyRequest.current) {
+  const queuedRefresh = useRef<Promise<void> | null>(null);
+  const refreshHistory = useCallback(async (reason: 'enter' | 'refresh' | 'poll'): Promise<void> => {
+    if (historyRequest.current) {
       if (reason === 'poll') return;
-      await historyRequest.current;
+      // Share one trailing read among invalidations received during the same request.
+      queuedRefresh.current ??= historyRequest.current.then(() => {
+        queuedRefresh.current = null;
+        return refreshHistory(reason);
+      });
+      return queuedRefresh.current;
     }
     if (!mounted.current || document.hidden) return;
     const store = useCronStore.getState();
@@ -297,6 +304,32 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     };
   }, []);
 
+  useEffect(() => {
+    if (activeTab !== 'runs' || typeof ipcService.on !== 'function') return;
+    let unsubscribe: (() => void) | undefined;
+    const listen = () => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (document.hidden) return;
+      let lastExecutionId: string | undefined;
+      unsubscribe = ipcService.on(IPC_CHANNELS.CRON_EXECUTION_STARTED, ({ executionId, jobId }) => {
+        if (document.hidden || lastExecutionId === executionId) return;
+        lastExecutionId = executionId;
+        void refreshHistory('refresh');
+        const store = useCronStore.getState();
+        if (!store.allJobs.some(job => job.id === jobId) && !store.jobs.some(job => job.id === jobId)) {
+          void store.loadJobNames();
+        }
+      });
+    };
+    listen();
+    document.addEventListener('visibilitychange', listen);
+    return () => {
+      unsubscribe?.();
+      document.removeEventListener('visibilitychange', listen);
+    };
+  }, [activeTab, refreshHistory]);
+
   // 运行记录 tab 首次进入/切回时拉最新执行流
   useEffect(() => {
     if (activeTab === 'runs') void refreshHistory('enter');
@@ -369,13 +402,13 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   useEffect(() => {
     // loadJobs replaces the editor's job/copySource. Leave missing IDs
     // unchecked until close so the pending lookup resumes without losing a draft.
-    if (isEditorOpen || !jobNamesLoaded || isLoading) return;
+    if (loadingNames || isEditorOpen || !jobNamesLoaded || isLoading) return;
     if (checkedCatalog.jobs !== allJobs || needsCatalog) {
       setCheckedCatalog({ jobs: allJobs, ids: new Set(missingJobIds) });
       if (needsCatalog) void useCronStore.getState().loadJobs();
     }
-  }, [allJobs, checkedCatalog, isEditorOpen, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
-  const namesReady = jobNamesLoaded && !isLoading && !needsCatalog;
+  }, [allJobs, loadingNames, checkedCatalog, isEditorOpen, isLoading, jobNamesLoaded, missingJobIds, needsCatalog]);
+  const namesReady = jobNamesLoaded && !loadingNames && !isLoading && !needsCatalog;
 
   const runsOnByJobId = useMemo(
     () => Object.fromEntries(jobs.map((job) => [job.id, job.runsOn])),

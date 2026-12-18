@@ -6,6 +6,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const starts = vi.hoisted(() => new Set<(event: { jobId: string; executionId: string }) => void>());
 const invokeDomain = vi.hoisted(() => vi.fn());
 const invoke = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }));
@@ -16,7 +17,10 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
     invokeDomain,
     invoke,
-    on: vi.fn().mockReturnValue(() => undefined),
+    on: vi.fn((channel, listener) => {
+      if (channel === IPC_CHANNELS.CRON_EXECUTION_STARTED) starts.add(listener);
+      return () => { starts.delete(listener); };
+    }),
   },
 }));
 vi.mock('../../../src/renderer/utils/budgetSettingsNavigation', () => ({ openBudgetSettings: vi.fn() }));
@@ -79,6 +83,8 @@ beforeEach(() => {
   ] as never);
   useCronStore.setState({
     jobs: [],
+    allJobs: [],
+    jobNamesLoaded: false,
     stats: null,
     latestExecutions: {},
     executionsByJobId: {},
@@ -163,6 +169,65 @@ describe('visible run history', () => {
     await advance(1);
     expect(history).toHaveBeenCalledTimes(5);
     expect(awaitingCalls()).toHaveLength(count);
+  });
+
+  const start = (jobId: string, executionId = next.id as string) => {
+    for (const listener of starts) listener({ jobId, executionId });
+  };
+
+  it('shows the named scheduled start before the next idle tick despite a stale history request', async () => {
+    const jobs = useCronStore.getState().allJobs;
+    const added = { ...jobs[0], id: 'new-job', name: '会议议程预览' };
+    const catalog = vi.mocked(cronClient.listJobs).mockClear().mockResolvedValueOnce([...jobs, added]);
+    let finish!: () => void;
+    history.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([prior]); }))
+      .mockResolvedValue([{ ...next, jobId: added.id }, prior]);
+    await advance(4062);
+    await act(async () => { start(added.id); start(added.id); });
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledTimes(2);
+    await act(async () => { finish(); });
+    await advance(1);
+    expect(first()).toContain('会议议程预览运行中');
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(catalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the new name when a cold catalog arrives late', async () => {
+    const jobs = useCronStore.getState().allJobs;
+    const added = { ...jobs[0], id: 'cold', name: '会议议程预览' };
+    let finish!: () => void;
+    const catalog = vi.mocked(cronClient.listJobs).mockClear()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(jobs); }))
+      .mockResolvedValueOnce([...jobs, added]);
+    await act(async () => {
+      useCronStore.setState({ allJobs: [], jobs: [], jobNamesLoaded: false });
+      void useCronStore.getState().loadJobs();
+    });
+    history.mockResolvedValue([{ ...next, jobId: added.id }]);
+    await act(async () => { start(added.id); });
+    expect(first()).toContain('会议议程预览运行中');
+    await act(async () => { finish(); });
+    expect(first()).toContain('会议议程预览运行中');
+    expect(catalog).toHaveBeenCalledTimes(2);
+  });
+
+  it('listens only in visible history and skips catalog reads for known starts', async () => {
+    const catalog = vi.mocked(cronClient.listJobs).mockClear();
+    expect(starts.size).toBe(1);
+    history.mockResolvedValue([next]);
+    await act(async () => { start(next.jobId); });
+    expect(first()).toContain('每日晨报运行中');
+    expect(catalog).not.toHaveBeenCalled();
+    await visibility(true);
+    expect(starts.size).toBe(0);
+    await visibility(false);
+    expect(starts.size).toBe(1);
+    fireEvent.click(screen.getByTestId('cron-center-tab-jobs'));
+    expect(starts.size).toBe(0);
+    await act(async () => { fireEvent.click(screen.getByTestId('cron-center-tab-runs')); });
+    cleanup();
+    expect(starts.size).toBe(0);
   });
 
   it('resolves an externally created job once and keeps genuinely deleted jobs distinct', async () => {
