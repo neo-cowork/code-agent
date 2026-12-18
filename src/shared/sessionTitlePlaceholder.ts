@@ -83,8 +83,6 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const TITLE_PATH_ROOT_RE = /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
-/** Last `/` or `\` (an escaped space `\ ` is not a separator) and everything after it. */
-const LAST_PATH_SEPARATOR_RE = /(?:\/|\\(?! ))(?:\\ |[^/\\])*$/;
 /** First word that ends with a file extension, before trailing dots or a character a file name does not continue with. */
 const FILE_NAME_WORD_END_RE = /\S\.[A-Za-z0-9]{1,10}(?=\.*(?:$|[^A-Za-z0-9_.\\-]))/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
@@ -187,7 +185,11 @@ function lastNamingSeparator(range: string): number {
   for (let i = 0; i < range.length; i += 1) {
     const next = range[i + 1] ?? '';
     const separator = range[i] === '/' || (range[i] === '\\' && next !== ' ');
-    if (separator && next && next !== '/' && next !== '\\' && isBarePathTokenChar(next)) found = i;
+    if (!separator || !next || next === '/' || next === '\\' || !isBarePathTokenChar(next)) continue;
+    // A standalone date in trailing prose (e.g. "在 12/18 前完成") does not start another name.
+    if (range[i] === '/' && /\s\d{1,2}$/.test(range.slice(Math.max(0, i - 3), i))
+      && /^\d{1,2}(?:\s|$)/.test(range.slice(i + 1))) continue;
+    found = i;
   }
   return found;
 }
@@ -195,23 +197,17 @@ function lastNamingSeparator(range: string): number {
 /**
  * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
  * a path's range runs from its root to the next root, the line end or the title end, and nothing
- * before its last separator is shown. With a file-extension word in the range, that separator is
- * the last one before the range's last such word (a later date such as `12/18` cannot pull it
- * back), and the file name ends with the first such word after it. A directory keeps `scanEnd`
- * unless the scan stopped before the last separator that starts a name; then the path runs
- * through that name.
+ * before its last naming separator is shown. Only look for a file extension in the leaf:
+ * a dotted volume or account name can precede an extensionless leaf.
  */
 function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
   const nextRoot = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   nextRoot.lastIndex = rootLength;
   const range = input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
-  const lastFileWord = [...range.matchAll(new RegExp(FILE_NAME_WORD_END_RE.source, 'g'))].pop();
-  if (lastFileWord) {
-    const nameStart = (LAST_PATH_SEPARATOR_RE.exec(range.slice(0, lastFileWord.index + 1))?.index ?? 0) + 1;
-    const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
-    if (fileName) return nameStart + fileName.index + fileName[0].length;
-  }
   const separator = lastNamingSeparator(range);
+  const nameStart = separator + 1;
+  const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
+  if (fileName) return nameStart + fileName.index + fileName[0].length;
   if (separator < scanEnd) return scanEnd;
   let end = separator + 1;
   while (end < range.length && isBarePathTokenChar(range[end] ?? '')) end += 1;

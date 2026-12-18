@@ -526,6 +526,18 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
   });
 
   it.each([
+    ['/Volumes/Budget v2.0/Private Plans/README', 'README'],
+    ['/Volumes/Backup 2024.01/photos/img_1234', 'img_1234'],
+    ['整理 /Users/john.doe/Projects 里的仓库', '整理 Projects 里的仓库'],
+    ['Open /Users/example/a.txt/README carefully', 'Open README carefully'],
+  ])('hides dotted parents of an extensionless leaf in %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input), buildSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Budget|Private Plans|Backup|photos|john\.doe|example|a\.txt|[\\/]/i);
+    }
+  });
+
+  it.each([
     ['/Users/Demo and family account/Documents', 'Documents'],
     ['/Volumes/Team Drive/research and development/Documents', 'Documents'],
     ['整理 /Users/Demo and family account/Documents/ 里的材料', '整理 Documents 里的材料'],
