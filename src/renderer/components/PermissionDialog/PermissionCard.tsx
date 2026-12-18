@@ -79,6 +79,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   // Self-wake cancellation and memory draft confirmation consequences.
   'self_wake',
   'local_connector',
+  'image_read',
   'memory_draft',
 ]);
 
@@ -604,7 +605,7 @@ export function PermissionCard({
       headerEnd={headerEnd}
       headerLine={requesterLine}
       question={question}
-      quietFace={quietFace}
+      quietFace={quietFace && described.kind !== 'image_read'}
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
         {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}

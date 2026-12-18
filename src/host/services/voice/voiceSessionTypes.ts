@@ -14,6 +14,7 @@ import type { VoiceSayDoGuard } from './voiceSayDoGuard';
 
 /** 读设置页「实时通话」组；读不到一律 undefined（= 全部走默认），绝不让设置读写炸掉通话。 */
 export interface ActiveSession {
+  releaseDriverPreparation?: () => void;
   id: string;
   neoSessionId: string;
   startedAt: number;

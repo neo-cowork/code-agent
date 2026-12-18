@@ -530,7 +530,7 @@ function assertNoSecretMarkers(json: string): void {
 }
 
 function selfCheck(): void {
-  if (JEV_MODEL !== 'jev-1.13.0') throw new Error(`JEV_MODEL ${JEV_MODEL}`);
+  if (JEV_MODEL !== 'jev-1.16.0') throw new Error(`JEV_MODEL ${JEV_MODEL}`);
   if (!priceUsable(0) || priceUsable(null) || priceUsable(undefined)) throw new Error('priceUsable');
   const warning = securityWarning('web_fetch', 0.99, 0.11);
   const expected = '[security-warning]\nJev semantic scan flagged untrusted content from web_fetch: '
@@ -749,8 +749,8 @@ async function main(): Promise<void> {
     selfCheck();
     return;
   }
-  if (JEV_MODEL !== 'jev-1.13.0') {
-    console.error(`JEV_MODEL=${JEV_MODEL} expected jev-1.13.0`);
+  if (JEV_MODEL !== 'jev-1.16.0') {
+    console.error(`JEV_MODEL=${JEV_MODEL} expected jev-1.16.0`);
     process.exit(1);
   }
   clearInheritedProxy();

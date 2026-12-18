@@ -94,3 +94,21 @@ export function resolveFileUrl(filePath: string): string {
 
   return `file://${filePath}`;
 }
+
+/**
+ * PDF 预览优先用带文件名的同源地址：Chrome 的 PDF 查看器标题栏显示地址最后一段，
+ * data: 地址会显示成「pdf;base64,JVBERi…」。文件不在 /api/workspace/file 的放行范围内
+ * （或不在网页模式）时返回 null，调用方退回 data: 地址。
+ */
+export async function namedPdfPreviewUrl(filePath: string): Promise<string | null> {
+  const url = resolveFileUrl(filePath);
+  const prefix = '/api/workspace/file?';
+  if (!url.startsWith(prefix)) return null;
+  const name = normalizePathSeparators(filePath).split('/').pop() || 'document.pdf';
+  const named = `/api/workspace/file/${encodeURIComponent(name)}?${url.slice(prefix.length)}`;
+  try {
+    return (await fetch(named, { method: 'HEAD' })).ok ? named : null;
+  } catch {
+    return null;
+  }
+}

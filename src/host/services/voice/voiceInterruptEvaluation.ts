@@ -17,7 +17,7 @@ import {
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
 import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
-import { handleVoiceEarlyFirstStepTranscript } from './voiceEarlyFirstStepSession';
+import { handleVoiceEarlyFirstStepTranscript, isSpeakerReadySync } from './voiceEarlyFirstStepSession';
 import { flushNarrationQueue } from './voiceNarrationQueue';
 import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS } from '../../../shared/constants/voice';
@@ -50,7 +50,10 @@ async function requestResponse(
   const latest = userFinal.trim();
   const bindOrigin = (outstanding: boolean) => session.responseOrigins?.requested(latest, candidateId, outstanding);
   const ambiguity = detectVoiceReceptionAmbiguity(latest);
-  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest);
+  const openTurn = candidateId && session.voiceToolsAvailable && isSpeakerReadySync(
+    session, candidateId, session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+  ) ? candidateId : undefined;
+  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest, openTurn);
   if (route && session.voiceToolsAvailable) {
     logger.info('voice action tool accepted', { provider: session.upstream.provider, origin: 'host_routed', toolName: route.toolName });
     const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed', candidateId);
@@ -136,7 +139,7 @@ export function evaluateInterrupt(
       const judged = verdict ? judgedDecision(verdict) : decision;
       logger.info('voice interrupt judged', { voiceSessionId: session.id, candidateId, verdict: verdict ?? 'fallback_rules', classification: judged.classification });
       if (judged.shouldRespond && subtitleHeld) {
-        releaseUserFinal(session, text, identity.itemId);
+        releaseUserFinal(session, text, candidateId, identity.itemId);
         identity.onUserFinalReleased?.(text);
       }
       applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence, suppressResponse: earlyStep.suppressResponse });
@@ -188,9 +191,9 @@ function judgedDecision(verdict: VoiceInterruptJevVerdict): VoiceInterruptDecisi
 }
 
 /** 判官放行的那句话：同步路径上被当 unverified 压住的字幕、落库、说做一致记账补回来。 */
-function releaseUserFinal(session: ActiveSession, text: string, itemId?: string): void {
+function releaseUserFinal(session: ActiveSession, text: string, candidateId: string, itemId?: string): void {
   send(session.clientRef.current, { type: 'user.transcript', text, done: true, ...(itemId ? { itemId } : {}) });
-  session.sayDoGuard.rememberUserTurn(text);
+  session.sayDoGuard.rememberUserTurn(text, candidateId);
   void persistTranscript(session.neoSessionId, session.id, 'user', text, session.transcriptCounter, session.transcriptMerge, itemId ? { itemId } : undefined);
 }
 

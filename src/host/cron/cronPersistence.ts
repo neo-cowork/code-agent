@@ -300,7 +300,7 @@ export function loadCronExecutionsByJob(jobId: string, limit: number): CronJobEx
       FROM cron_executions
       JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
       WHERE cron_executions.job_id = ?
-      ORDER BY cron_executions.scheduled_at DESC
+      ORDER BY cron_executions.scheduled_at DESC, cron_executions.rowid DESC
       LIMIT ?
     `).all(jobId, limit) as unknown[];
     return mapCronExecutionRows(rows.reverse());

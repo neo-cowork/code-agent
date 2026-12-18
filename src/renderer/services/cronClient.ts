@@ -113,6 +113,10 @@ export const cronClient = {
     return invokeCron<CronJobDefinition | null>('grantLoginPassThrough', { jobId, siteOrigin });
   },
 
+  resumeJob(jobId: string) {
+    return invokeCron<CronJobDefinition | null>('resumeJob', { jobId });
+  },
+
   /** 写授权（任务详情面板一键同意）：host 解析工作文件夹并写入 metadata.writeGrantRoot。 */
   grantWriteScope(jobId: string) {
     return invokeCron<CronJobDefinition | null>('grantWriteScope', { jobId });

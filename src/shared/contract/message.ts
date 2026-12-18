@@ -407,6 +407,13 @@ export interface MessageMetadata {
    * 与工具结果 metadata.artifacts 同一形状，聊天流和概览按同一条产物链列出。
    */
   replyFileArtifacts?: ToolArtifact[];
+  /**
+   * 收尾落盘核对（deliverableDiskCheck）补轮耗尽后仍未通过的未豁免缺漏种类。
+   * 仅宿主收尾闸落定失败时写入（用户亲手批准写入的豁免残留不写），供终态判决消费。
+   */
+  deliverableCheckFailure?: {
+    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced'>;
+  };
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
     turnId: string;

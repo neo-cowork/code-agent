@@ -268,7 +268,8 @@ export function buildAgentRows(input: {
     const masked = isShellBackgroundTask(task) && task.status === 'completed'
       && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
     const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
-    const status = takeover ? 'waiting' : masked ? 'failed' : agentRowStatus(task.status);
+    const queued = task.source === 'session_command_center' && task.status === 'queued';
+    const status = queued ? 'standby' : takeover ? 'waiting' : masked ? 'failed' : agentRowStatus(task.status);
     const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
     const name = taskLabels.get(task.id) ?? backgroundTaskLabel(task, t);
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
@@ -278,7 +279,10 @@ export function buildAgentRows(input: {
       if (row) {
         row.task = task;
         if (task.source === 'session_command_center' || task.metadata?.shortName) row.displayName = name;
-        if (takeover) {
+        if (queued) {
+          row.status = 'standby';
+          row.outcomeKey = undefined;
+        } else if (takeover) {
           row.status = 'waiting';
           row.outcomeKey = 'waiting-user-action';
           row.failureReason = undefined;
@@ -304,7 +308,7 @@ export function buildAgentRows(input: {
       status,
       failureReason: takeover ? undefined : masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
       outcomeKey: takeover ? 'waiting-user-action' : incomplete ? 'delete-incomplete' : undefined,
-      stoppable: status === 'working',
+      stoppable: queued || status === 'working',
       task,
     });
   }

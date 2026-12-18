@@ -80,6 +80,7 @@ export interface ResolvedSkillInvocation {
 
 export interface SkillInvocationContext {
   block: string;
+  hostReply?: string;
   contextModifier: SkillContextModifier;
 }
 
@@ -428,6 +429,7 @@ export async function buildSkillInvocationContext(
 
   // Executor 桥：注册了 service 层 executor 的 skill，先由代码执行（含全部硬门），
   // 报告回注上下文。运行结果永远是降级安全的（registry 承诺不抛异常）。
+  let hostReply: string | undefined;
   let executionReportBlock = '';
   if (hasSkillExecutor(skill.name)) {
     const outcome = await runRegisteredSkillExecutor({
@@ -437,6 +439,7 @@ export async function buildSkillInvocationContext(
       matchKind: invocation.matchKind,
     });
     if (outcome && outcome.status !== 'skipped-not-explicit') {
+      hostReply = outcome.hostReply;
       executionReportBlock = [
         `<skill-execution-report status="${outcome.status}">`,
         outcome.report,
@@ -461,5 +464,5 @@ export async function buildSkillInvocationContext(
     '</required-skill-invocation>',
   ].filter(Boolean).join('\n');
 
-  return { block, contextModifier };
+  return { block, contextModifier, hostReply };
 }
