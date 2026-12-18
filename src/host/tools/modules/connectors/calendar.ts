@@ -189,9 +189,11 @@ async function executeCalendar(
         timer.unref?.();
       });
       void readPromise.catch(() => undefined);
+      autoRecovery.pendingReads++;
       try {
         result = await Promise.race([readPromise, timeoutOrCancelPromise]);
       } finally {
+        autoRecovery.pendingReads--;
         if (timer) clearTimeout(timer);
         if (onCancelled) {
           ctx.abortSignal.removeEventListener('abort', onCancelled);
@@ -204,7 +206,8 @@ async function executeCalendar(
       if (!isCalendarAutoRecoveryCurrent(autoRecovery)) {
         throw new CalendarAutoRecoveryFallbackParkError(autoRecovery.currentToolCallId, 'timeout');
       }
-      clearCalendarAutoRecovery(recoveryRunId);
+      // Clearing aborts the shared signal, so let sibling reads finish first.
+      if (autoRecovery.pendingReads === 0) clearCalendarAutoRecovery(recoveryRunId);
     } else {
       result = await connector.execute(action, connectorArgs);
     }

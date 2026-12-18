@@ -8,6 +8,7 @@ export interface ActiveCalendarAutoRecovery {
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
   currentToolCallId: string;
+  pendingReads: number;
   fenced: boolean;
   released: boolean;
 }
@@ -45,6 +46,7 @@ export function beginCalendarAutoRecovery(input: {
     timeoutMs: input.timeoutMs ?? ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS,
     signal: controller.signal,
     currentToolCallId: input.toolCallId,
+    pendingReads: 0,
     fenced: false,
     released: false,
   };

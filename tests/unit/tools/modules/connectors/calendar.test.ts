@@ -24,6 +24,7 @@ import {
   beginCalendarAutoRecovery,
   CalendarAutoRecoveryFallbackParkError,
   clearCalendarAutoRecovery,
+  getActiveCalendarAutoRecovery,
 } from '../../../../../src/host/runtime/calendarAutoRecovery';
 import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../../src/host/agent/runtime/envBlockedNotes';
 
@@ -296,6 +297,35 @@ describe('calendarModule (native)', () => {
   });
 
   describe('post-restart auto-recovery fencing', () => {
+    it('keeps concurrent calendar reads alive until both appointments return on the same run', async () => {
+      const runId = 'cal-auto-recovery-parallel';
+      const release = beginCalendarAutoRecovery({ runId, sessionId: 'test-session', toolCallId: 'call-1' });
+      const event = (calendar: string, title: string) => ({
+        data: [{ calendar, title, startAtMs: 1700000000000, endAtMs: 1700001800000 }],
+      });
+      let finishSlowRead!: () => void;
+      const slowRead = new Promise<void>((resolve) => { finishSlowRead = resolve; });
+      execMock.mockResolvedValueOnce(event('Project', 'Handover'))
+        .mockImplementationOnce(async () => {
+          await slowRead;
+          return event('Work', 'Standup');
+        });
+      try {
+        const project = run({ action: 'list_events', calendar: 'Project' }, makeCtx({ runId }));
+        const work = run({ action: 'list_events', calendar: 'Work' }, makeCtx({ runId }));
+        await expect(project).resolves.toMatchObject({ ok: true, output: expect.stringContaining('Handover') });
+        expect(execMock).toHaveBeenCalledTimes(2);
+        finishSlowRead();
+        await expect(work).resolves.toMatchObject({ ok: true, output: expect.stringContaining('Standup') });
+        expect(getActiveCalendarAutoRecovery(runId)).toBeUndefined();
+        expect(peekEnvBlockedNote(runId)).toBeUndefined();
+      } finally {
+        finishSlowRead();
+        release();
+        clearEnvBlockedNote(runId);
+      }
+    });
+
     it('cancels internal timeout timer when outer recovery releases so subsequent manual retry is never polluted', async () => {
       vi.useFakeTimers();
       const runId = 'cal-auto-recovery-timeout-race';
