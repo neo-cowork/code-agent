@@ -1,3 +1,4 @@
+import { networkReply } from '../../../../src/host/agent/runtime/foregroundNetworkTurn';
 import { validateToolArgs } from '../../../../src/host/agent/runtime/toolArgsValidator';
 import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
 import { EventEmitter } from 'node:events';
@@ -445,6 +446,29 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     expect(events.some(e => e.type === 'message_delta' && JSON.stringify(e).includes('handed'))).toBe(false);
     expect(inferenceMock).not.toHaveBeenCalled();
     expect(events.filter(e => e.type === 'turn_end')).toHaveLength(1);
+  });
+
+  it('reports a repeated online check as still running without starting another task', async () => {
+    const options = { locale: 'en' as const, userPrompt: verify, scriptedTurns: [] };
+    await buildRuntimeHarness(options).runtime.run(verify);
+    const { runtime, persisted, inferenceMock } = buildRuntimeHarness(options);
+    await runtime.run(verify);
+    expect(taskManager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(persisted.find(m => m.toolResults)?.toolResults?.[0].metadata?.sessionTask).toMatchObject({ outcome: 'reused' });
+    expect(persisted.at(-1)?.content).toContain('still in progress');
+    expect(inferenceMock).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a queued duplicate, a decline, and an unanswered overflow card', () => {
+    const { ctx } = buildRuntimeHarness({ locale: 'en', userPrompt: verify, scriptedTurns: [] });
+    const call = makeDelegateCall('verify');
+    const reply = (sessionTask?: unknown) => networkReply(ctx, [call], [{
+      toolCallId: call.id, success: true, metadata: { sessionTask },
+    }], call);
+    expect(reply({ outcome: 'reused', tasks: [{ taskId: 'existing', status: 'queued' }] })).toContain('already queued');
+    expect(reply({ outcome: 'declined', tasks: [] })).toContain('did not create');
+    expect(reply()).toBeUndefined();
+    expect(reply({ outcome: 'reused', tasks: [{ taskId: 'old', status: 'completed' }] })).toBeUndefined();
   });
 
   it.each(['missing workspace', 'schema rejection'])('never confirms verification on %s', async failure => {

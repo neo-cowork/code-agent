@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/i18n/foregroundNetworkReplies';
+import { BACKGROUND_STILL_RUNNING_SENTENCE_EN } from '../../services/commandCenter/delegationGuidance';
 import { extractUserRequest } from '../turnScaffold';
 import { canHandOffToBackground } from './toolRunPolicy';
 import type { RuntimeContext } from './runtimeContext';
@@ -30,12 +31,20 @@ export function networkReply(ctx: RuntimeContext, calls: ToolCall[], results: To
   const [call] = calls;
   const [result] = results;
   if (call.id === verification?.id) {
-    const receipt = result?.metadata?.sessionTask as { outcome?: string; tasks?: { taskId?: string }[] } | undefined;
-    if (result?.success && receipt?.tasks?.[0]?.taskId) {
-      if (receipt.outcome === 'accepted') return replies.en.started;
-      if (receipt.outcome === 'queued') return replies.en.queued;
+    if (!result.success) return replies.en.failed;
+    const receipt = result.metadata?.sessionTask as { outcome?: string; tasks?: { taskId?: string; status?: string }[] } | undefined;
+    if (receipt?.outcome === 'declined') return replies.en.declined;
+    const task = receipt?.tasks?.[0];
+    if (task?.taskId) {
+      if (receipt?.outcome === 'accepted') return replies.en.started;
+      if (receipt?.outcome === 'queued') return replies.en.queued;
+      if (receipt?.outcome === 'reused') {
+        if (task.status === 'running') return BACKGROUND_STILL_RUNNING_SENTENCE_EN;
+        if (task.status === 'queued') return replies.en.alreadyQueued;
+      }
     }
-    return replies.en.failed;
+    // Let normal receipt handling explain unanswered cards and terminal task details.
+    return undefined;
   }
   if (call.name === 'web_fetch' && !result.success && result.metadata?.foregroundSignInRequired === true) {
     return replies[/\p{Script=Han}/u.test(extractUserRequest(ctx.turn.runUserPrompt)) ? 'zh' : 'en'].login;
