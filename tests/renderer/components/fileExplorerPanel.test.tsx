@@ -160,7 +160,7 @@ describe('FileExplorerPanel follows the current session', () => {
     fireEvent.click(screen.getByRole('button', { name: '打开项目目录' }));
 
     const messages = useToastStore.getState().toasts.map((t) => t.message);
-    expect(messages).toEqual(['网页版没法选这台电脑上的文件夹，请在桌面版里重新选择这个文件夹。']);
+    expect(messages).toEqual(['网页版没法打开这台电脑上的文件夹，请在桌面版里打开。']);
     expect(domainInvoke).not.toHaveBeenCalledWith(IPC_DOMAINS.WORKSPACE, 'selectDirectory', undefined);
   });
 });

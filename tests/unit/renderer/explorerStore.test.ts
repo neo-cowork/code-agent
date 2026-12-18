@@ -82,12 +82,11 @@ describe('explorerStore.syncSession', () => {
     expect(roots()).toEqual(['/b']);
   });
 
-  it('swaps only the session folder tab when the same session changes folder', () => {
-    const { syncSession, openOrFocusTab } = useExplorerStore.getState();
+  it('keeps every tab when the same session changes folder (desktop「＋」also moves the session folder)', () => {
+    const { syncSession } = useExplorerStore.getState();
     syncSession('s1', '/a', 'a');
-    openOrFocusTab('/manual', 'manual');
     syncSession('s1', '/b', 'b');
-    expect(roots()).toEqual(['/manual', '/b']);
+    expect(roots()).toEqual(['/a', '/b']);
     expect(active()).toBe('/b');
   });
 

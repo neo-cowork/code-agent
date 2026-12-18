@@ -18,6 +18,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { fileExplorerEn, fileExplorerZh } from '../../../i18n/fileExplorer';
 import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { toast } from '../../../hooks/useToast';
 import { isWebMode } from '../../../utils/platform';
 
 // ── Helpers ──
@@ -392,16 +393,21 @@ const FileTreeNode: React.FC<{
 
 // 「＋」和空状态的「打开项目目录」共用：网页版选不了本机文件夹，给出说明而不是没反应（FB-5624）。
 function usePickDirectoryTab(): () => Promise<void> {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const copy = language === 'en' ? fileExplorerEn : fileExplorerZh;
   const openOrFocusTab = useExplorerStore((s) => s.openOrFocusTab);
   return useCallback(async () => {
     if (isWebMode()) {
-      showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
+      showWebDirectoryPickerHint(copy.webCannotPickFolder);
       return;
     }
-    const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle).catch(() => null);
-    if (dirPath) openOrFocusTab(dirPath, dirPath.split('/').pop() || dirPath);
-  }, [openOrFocusTab, t]);
+    try {
+      const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
+      if (dirPath) openOrFocusTab(dirPath, dirPath.split('/').pop() || dirPath);
+    } catch {
+      toast.error(t.settings.workspace.actions.pickDirectoryFailed);
+    }
+  }, [copy, openOrFocusTab, t]);
 }
 
 // ── TabBar ──

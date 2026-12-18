@@ -27,9 +27,8 @@ interface ExplorerState {
   // Inline create under a folder path (or tab root). null = not active.
   pendingCreate: { parentPath: string; kind: 'file' | 'folder' } | null;
 
-  // 标签属于哪个会话、会话自己的目录是哪个。undefined = 还没认领（首次挂载沿用现有标签）。
+  // 标签属于哪个会话。undefined = 还没认领（首次挂载沿用现有标签）。
   ownerSessionId: string | null | undefined;
-  sessionRoot: string | null;
 
   // Actions
   addTab: (rootPath: string, label: string) => void;
@@ -59,7 +58,6 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
   selectedPaths: [],
   pendingCreate: null,
   ownerSessionId: undefined,
-  sessionRoot: null,
 
   addTab: (rootPath, label) => {
     const id = `tab-${++tabCounter}`;
@@ -86,15 +84,13 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
     });
   },
 
-  // 面板只显示当前会话的目录（FB-5623）：换会话就丢掉上一个会话的全部标签；同一会话里目录变了，
-  // 只换掉会话自己的那个标签，用户用「＋」另开的保留。
+  // 面板只显示当前会话的目录（FB-5623）：换会话就丢掉上一个会话的全部标签。同一会话里目录变了
+  // （桌面版「＋」选文件夹也会改会话目录）只打开或聚焦，已开的标签都留着。
   syncSession: (sessionId, rootPath, label) => {
     set((state) => {
       const switched = state.ownerSessionId !== undefined && state.ownerSessionId !== sessionId;
-      let tabs = switched
-        ? []
-        : state.tabs.filter((t) => t.rootPath !== state.sessionRoot || t.rootPath === rootPath);
-      let activeTabId = tabs.some((t) => t.id === state.activeTabId) ? state.activeTabId : (tabs[tabs.length - 1]?.id ?? '');
+      let tabs = switched ? [] : state.tabs;
+      let activeTabId = switched ? '' : state.activeTabId;
       if (rootPath) {
         const existing = tabs.find((t) => t.rootPath === rootPath);
         if (existing) {
@@ -109,7 +105,6 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
         tabs,
         activeTabId,
         ownerSessionId: sessionId,
-        sessionRoot: rootPath,
         ...(switched ? { pendingCreate: null, selectedPaths: [] } : {}),
       };
     });
@@ -182,6 +177,5 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
     selectedPaths: [],
     pendingCreate: null,
     ownerSessionId: undefined,
-    sessionRoot: null,
   }),
 }));
