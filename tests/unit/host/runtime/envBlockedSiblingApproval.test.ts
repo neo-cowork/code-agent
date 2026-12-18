@@ -536,23 +536,31 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     } as unknown as TaskManager;
 
     let continuationFailure: unknown;
+    let continuationSettled = false;
     const continuation = continueEnvBlockedRun({
       runId: RUN_ID,
       registry,
       tasks,
       getMessages: async () => repo().getMessages(SESSION_ID),
-    }).catch((error: unknown) => { continuationFailure = error; });
-    await vi.waitFor(() => {
-      if (continuationFailure) throw continuationFailure;
-      expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toBe(true);
-    }, { timeout: 10_000 });
-    const reissuedRequest = orchestrator.getPendingPermissionRequests().find((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL);
-    expect(reissuedRequest).toBeTruthy();
-    expect(reissuedRequest!.id).not.toBe(siblingRequest!.id);
-    expect(reissuedRequest!.details.action).toBe('list_events');
-    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_CALENDARS_CALL)).toBe(false);
-    expect(orchestrator.handlePermissionResponse(reissuedRequest!.id, 'allow')).toBe('delivered');
+    }).then(
+      () => { continuationSettled = true; },
+      (error: unknown) => { continuationFailure = error; continuationSettled = true; },
+    );
+    const continuationProbeStartedAt = Date.now();
+    let reissuedRequestDuringContinuation: PermissionRequest | undefined;
+    while (!continuationSettled && !reissuedRequestDuringContinuation && Date.now() - continuationProbeStartedAt < 10_000) {
+      reissuedRequestDuringContinuation = events.map(permissionData).find((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL && request.resolved !== true);
+      if (!continuationSettled && !reissuedRequestDuringContinuation) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    if (continuationFailure) throw continuationFailure;
+    expect(reissuedRequestDuringContinuation).toBeUndefined();
+    expect(continuationSettled).toBe(true);
     await continuation;
+    expect(events.map(permissionData).filter((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toHaveLength(0);
+    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toBe(false);
+    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_CALENDARS_CALL)).toBe(false);
 
     expect(resumeCount).toBe(1);
     expect(inferenceInputs).toHaveLength(3);
@@ -592,14 +600,16 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(reissuedSibling?.output).toContain(EVENT.title);
 
     const finalRows = decisions.getBySession(SESSION_ID);
-    expect(finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user')).toHaveLength(2);
+    expect(finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user')).toHaveLength(1);
     expect(finalRows.some((row) => row.reason === 'parked_call_approval')).toBe(true);
+    expect(finalRows.some((row) => row.reason === 'env_batch_carryover')).toBe(true);
     expect(finalRows.filter((row) => row.historyOutcome === 'ask-denied')).toHaveLength(0);
     expect(events.map(permissionData).filter((request) => request?.id === siblingRequest!.id && request.resolved !== true)).toHaveLength(1);
     expect(events.map(permissionData).filter((request) => request?.id === firstRequest!.id && request.resolved !== true)).toHaveLength(1);
 
     const completed = await runs.get(RUN_ID);
     expect(completed?.status).toBe('completed');
+    const carryoverDecisionRow = finalRows.find((row) => row.reason === 'env_batch_carryover');
 
     process.stdout.write(`ENV_SIBLING_RESUME ${JSON.stringify({
       originalCalls: {
@@ -629,7 +639,13 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       requestIds: {
         first: firstRequest!.id,
         withdrawnSibling: siblingRequest!.id,
-        freshReissuedApproval: reissuedRequest!.id,
+      },
+      reissuedApprovalRequestCount: events.map(permissionData).filter((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL).length,
+      userApprovalCount: finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user').length,
+      carryoverDecision: carryoverDecisionRow && {
+        historyOutcome: carryoverDecisionRow.historyOutcome,
+        finalOutcome: carryoverDecisionRow.finalOutcome,
+        reason: carryoverDecisionRow.reason,
       },
       connectorAttempts,
       results: {

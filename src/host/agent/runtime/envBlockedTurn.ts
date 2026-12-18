@@ -34,7 +34,15 @@ export function settleEnvBlockedTool(error: unknown, input: {
       ? { approvedCallKey: callKey(input.toolName, error.approvedCallArgs) }
       : {}),
   });
-  if (firstBlocker) withdrawEnvBlockedToolBatch({ runId: input.runId, toolCallId: input.toolCallId });
+  if (firstBlocker) withdrawEnvBlockedToolBatch({
+    runId: input.runId,
+    toolCallId: input.toolCallId,
+    carryover: {
+      approved: error.approvedCallArgs !== undefined,
+      toolName: input.toolName,
+      blockerClass: error.class,
+    },
+  });
   // The user already confirmed this call and it never ran: keep a one-shot credential for the resumed run (parkedCallApproval.ts).
   if (input.toolName && error.approvedCallArgs !== undefined) recordParkedCallApproval({ sessionId: input.sessionId, runId: input.runId, tool: input.toolName, args: error.approvedCallArgs, blockerClass: error.class });
   input.markCancelled();
