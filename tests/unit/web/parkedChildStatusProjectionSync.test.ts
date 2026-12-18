@@ -16,6 +16,7 @@ import { PendingApprovalRepository } from '../../../src/host/services/core/repos
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
 import { assembleDurableRun } from '../../../src/host/app/initializeDurableRun';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
 import type { ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
@@ -316,6 +317,37 @@ describe('parked child status projection and multi-subscriber sync after restart
       expect(childRow?.terminal).toBeUndefined();
     },
   );
+
+  it('ignores a persisted launch without a live waiter before and after gate hydration', async () => {
+    const sessionId = 'sess-orphan-launch';
+    const session = makeSession(sessionId);
+    await seedCompletedRootAndParkedChild(sessionId, 'root-ended', 'child-paused', 'budget_exhausted');
+    const id = 'launch-without-waiter';
+    approvals.insert({
+      id,
+      kind: 'launch',
+      agentId: 'child-paused',
+      agentName: 'Helper',
+      coordinatorId: sessionId,
+      payload: { id, sessionId, runId: 'child-paused', treeId: 'tree-ended', tasks: [] },
+      submittedAt: Date.now(),
+    });
+
+    const assembly = assembleAfterRestart();
+    const before = await withDurableSessionReplayPayload(session, assembly.readService);
+    const gate = getSwarmLaunchApprovalGate();
+    try {
+      expect(gate.attachPersistence(approvals)).toBe(1);
+      expect(gate.getRequest(id)?.status).toBe('pending');
+      expect(gate.hasLiveWaiter(id)).toBe(false);
+      const after = await withDurableSessionReplayPayload(session, assembly.readService);
+      expect.soft(presentSessionStatus(before).hasNeedsInput).toBe(false);
+      expect(presentSessionStatus(after).hasNeedsInput).toBe(false);
+      expect(presentSessionStatus(after).presentation.kind).toBe('incomplete');
+    } finally {
+      gate.cancelAll('test teardown');
+    }
+  });
 
   it('keeps approval status when a second parked approval remains pending after resolving the first', async () => {
     const sessionId = 'sess-two-parked';

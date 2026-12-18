@@ -7,7 +7,6 @@ import { listPendingUserQuestions } from '../tools/utils/userQuestionPrompt';
 const SESSION_PENDING_APPROVAL_KINDS: readonly PendingApprovalKind[] = [
   'tool_approval',
   'directory_access',
-  'launch',
   'user_question',
   'plan',
 ];
@@ -50,7 +49,9 @@ export function hasSessionActionablePendingInput(sessionId: string): boolean {
   }
 
   try {
-    if (getSwarmLaunchApprovalGate().getPendingRequests().some((request) => request.sessionId === sessionId)) {
+    // As in the inbox, a persisted launch alone cannot accept an answer after restart.
+    const gate = getSwarmLaunchApprovalGate();
+    if (gate.getPendingRequests().some((request) => request.sessionId === sessionId && gate.hasLiveWaiter(request.id))) {
       return true;
     }
   } catch {

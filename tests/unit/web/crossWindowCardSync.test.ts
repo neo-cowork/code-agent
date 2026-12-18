@@ -61,6 +61,7 @@ import {
 import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { promptUserInChat } from '../../../src/host/tools/utils/userQuestionPrompt';
+import { hasSessionActionablePendingInput } from '../../../src/host/app/sessionActionablePendingInput';
 import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
 import { listLaunchApprovalsBySession } from '../../../src/host/services/sessionAutomation/launchApprovalsBySession';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
@@ -197,6 +198,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
     const requestId = getSwarmLaunchApprovalGate().getPendingRequests()[0]?.id;
     expect(requestId).toBeTruthy();
 
+    expect(hasSessionActionablePendingInput(sessionId)).toBe(true);
     const late = sseClient();
     replayFromCursor(late.res, { ...getSSEStreamCursor(), seq: 0 });
     expect(parsed(late.frames).some((frame) => frame.channel === 'swarm:event' && frame.args.type === 'swarm:launch:requested')).toBe(true);
@@ -215,6 +217,7 @@ describe('两个窗口里答一张卡，另一边收到收口', () => {
       data: { source: 'team-launch-approval', decision: 'approved' },
     });
     await expect(decision).resolves.toMatchObject({ approved: true });
+    expect(hasSessionActionablePendingInput(sessionId)).toBe(false);
     expect(sseClients.has(windowA.res)).toBe(true);
     expect(sseClients.has(windowB.res)).toBe(true);
 
