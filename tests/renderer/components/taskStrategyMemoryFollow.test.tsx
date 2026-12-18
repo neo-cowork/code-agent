@@ -328,3 +328,27 @@ it('marks switching back to the factory vision model as an explicit selection', 
   rerender(<TaskStrategySettingsPanel {...unavailable} strategy={strategy} />);
   expect(onChange.mock.calls.at(-1)?.[0].profiles.vision).toMatchObject({ selectionSource: 'automatic' });
 });
+
+it('preserves a disabled legacy vision choice on mount and restores it when re-enabled', () => {
+  const settings = buildSettings(null);
+  const current = { provider: 'gemini' as const, model: 'gemini-helium' };
+  const vision = { provider: 'xiaomi' as const, model: 'mimo-v2.6-pro' };
+  const legacy = { ...strategy, profiles: { ...strategy.profiles, vision } };
+  const onChange = vi.fn();
+  const props = { settings, config: current, defaultModel: current, strategy: legacy, onChange, onMemoryRouteChange: vi.fn() };
+  const providers = { ...settings.models.providers, gemini: { enabled: true, apiKeyConfigured: true } };
+  const { rerender } = render(<TaskStrategySettingsPanel {...props} providerConfigs={{
+    ...providers, xiaomi: { ...providers.xiaomi, models: { [vision.model]: { enabled: false } } },
+  }} />);
+  const select = screen.getAllByRole('combobox')[3] as HTMLSelectElement;
+  expect(select.selectedOptions[0].textContent).toContain('不可用');
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(<TaskStrategySettingsPanel {...props} providerConfigs={{
+    ...providers, xiaomi: { enabled: true, apiKeyConfigured: false },
+  }} />);
+  expect(screen.getByText('视觉任务模型').parentElement?.textContent).toContain('不可用');
+  rerender(<TaskStrategySettingsPanel {...props} providerConfigs={providers} />);
+  expect(select.value).toBe('xiaomi:::mimo-v2.6-pro');
+  expect(select.selectedOptions[0].textContent).not.toContain('不可用');
+  expect(onChange).not.toHaveBeenCalled();
+});

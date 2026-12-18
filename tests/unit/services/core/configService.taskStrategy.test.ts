@@ -85,6 +85,18 @@ describe('ConfigService task strategy migration', () => {
       return new ModelRouter().getVisionPreflightCandidates({ provider: 'xiaomi', model: 'text' } as ModelConfig)[0];
     };
     expect(await reload()).toMatchObject(helium);
+    const legacy = { ...flash, model: 'mimo-v2.6-pro' };
+    for (const enabled of [false, true]) {
+      const current = service.getSettings().models;
+      await service.updateSettings({ models: {
+        ...current,
+        ...(!enabled ? { taskStrategy: { ...strategy, profiles: { ...strategy.profiles, vision: legacy } } } : {}),
+        providers: { xiaomi: { enabled: true, models: { [legacy.model]: { enabled } } } },
+      } });
+      const first = await reload();
+      expect(getConfigService().getSettings().models.taskStrategy?.profiles.vision).toEqual(legacy);
+      expect(first).toMatchObject(enabled ? { provider: legacy.provider, model: legacy.model } : helium);
+    }
     const automatic = { ...strategy, profiles: { ...strategy.profiles, vision: {
       ...flash, model: 'mimo-v2.6-pro', selectionSource: 'automatic' as const,
     } } };
@@ -95,7 +107,7 @@ describe('ConfigService task strategy migration', () => {
       await service.updateSettings({ models: { ...service.getSettings().models, taskStrategy: next } });
       expect(await reload()).toMatchObject({ provider: choice.provider, model: choice.model });
     }
-  }, 30_000);
+  }, 120_000);
 
   it('adds a missing built-in artifact rule and resolves a legacy artifact turn above fast', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'code-agent-task-strategy-'));

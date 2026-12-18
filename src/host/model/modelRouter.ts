@@ -12,6 +12,7 @@ import type {
   ModelFallbackTraceStep
 } from '../../shared/contract';
 import type { TaskModelStrategySettings } from '../../shared/contract/settings';
+import { isUserSelectedVisionSlot } from '../../shared/modelRuntime';
 import { PROVIDER_REGISTRY } from './providerRegistry';
 import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, modelHasCapability, VISION_DEFAULT_MODELS, VISION_RELEASE_DATES } from '../../shared/constants';
 import { isFallbackEligible, abortableSleep, isCancellationError, describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
@@ -78,8 +79,6 @@ import { XiaomiProvider } from './providers/xiaomiProvider';
 // Re-export PROVIDER_REGISTRY for external use
 export { PROVIDER_REGISTRY };
 
-/** 出厂写进设置的视觉默认。存盘里出现它不代表用户选过。 */
-const SHIPPED_VISION_DEFAULT = `xiaomi/${DEFAULT_MODELS.vision}`;
 /** routing.vision 的历史出厂默认；这个槽没有设置入口，落盘的只会是它。任务策略面板里选的 glm-4.6v 照样算数。 */
 const LEGACY_ROUTING_VISION_DEFAULT = 'zhipu/glm-4.6v';
 
@@ -352,11 +351,11 @@ export class ModelRouter {
       const models = getConfigService().getSettings().models;
       const profile = models?.taskStrategy?.profiles?.vision;
       const routing = models?.routing?.vision;
-      const selected = profile?.selectionSource === 'automatic' ? undefined : profile;
-      return [selected, routing && `${routing.provider}/${routing.model}` !== LEGACY_ROUTING_VISION_DEFAULT ? routing : undefined]
-        .filter((slot): slot is NonNullable<typeof slot> & { model: string } => Boolean(slot?.provider && slot.model))
-        .filter((slot) => (slot === profile && profile.selectionSource === 'user')
-          || `${slot.provider}/${slot.model}` !== SHIPPED_VISION_DEFAULT);
+      const picked: Array<{ provider: string; model: string }> = [];
+      if (profile?.provider && profile.model && isUserSelectedVisionSlot(profile)) picked.push(profile);
+      if (routing?.provider && routing.model && isUserSelectedVisionSlot(routing)
+        && `${routing.provider}/${routing.model}` !== LEGACY_ROUTING_VISION_DEFAULT) picked.push(routing);
+      return picked;
     } catch {
       return [];
     }

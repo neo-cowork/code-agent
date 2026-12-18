@@ -9,7 +9,7 @@ import type {
   TaskStrategyProfileId,
 } from '@shared/contract';
 import { PROVIDER_MODELS } from '@shared/constants';
-import { buildRuntimeModelOptions, isDynamicCustomProviderId, isRuntimeProviderAvailable } from '@shared/modelRuntime';
+import { buildRuntimeModelOptions, isDynamicCustomProviderId, isRuntimeProviderAvailable, isUserSelectedVisionSlot } from '@shared/modelRuntime';
 import { Button, Select, Toggle } from '../../../primitives';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { Language } from '../../../../i18n';
@@ -158,7 +158,7 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
     const profiles = { ...strategy.profiles };
     for (const profile of SELF_HEAL_PROFILES) {
       const slot = strategy.profiles[profile];
-      if (profile === 'vision' && slot.selectionSource === 'user') continue;
+      if (profile === 'vision' && isUserSelectedVisionSlot(slot)) continue;
       if (!available.has(optionValue(slot.provider, slot.model))) {
         profiles[profile] = {
           ...slot, provider: config.provider, model: config.model,
@@ -225,12 +225,15 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
             const slot = strategy.profiles[profile];
             const value = optionValue(slot.provider, slot.model);
             const unavailable = !selectedOptionSet.has(value);
+            const connection = providerConfigs[slot.provider];
+            const inactiveVision = profile === 'vision' && (connection?.enabled === false
+              || !isRuntimeProviderAvailable(slot.provider, connection));
             return (
               <div key={profile} className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/40 p-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
                   <Brain className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                   <span className="truncate">{strategyText.profiles[profile].label}</span>
-                  {unavailable ? (
+                  {unavailable || inactiveVision ? (
                     <span className="shrink-0 rounded border border-badge-warning/30 bg-badge-warning px-1 text-[10px] text-badge-warning">
                       {strategyText.unavailableBadge}
                     </span>
