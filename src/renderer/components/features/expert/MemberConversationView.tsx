@@ -524,7 +524,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
                 <ul className="mt-2 space-y-0.5">
                   {outputRefs.map((ref) => (
                     <li key={ref.id} data-testid="member-output-ref" className="truncate text-[11px] text-zinc-400">
-                      {toolScreenshotDisplayName(ref.label ?? ref.path, t.deliveryExperience, language) ?? ref.label ?? ref.path ?? ref.id}
+                      {toolScreenshotDisplayName(ref.label ?? ref.path, t.deliveryExperience, language) ?? ref.label
+                        ?? (ref.path?.split(/[\\/]/).pop() || t.workbenchTabs.overviewUnnamedOutput)}
                     </li>
                   ))}
                 </ul>
