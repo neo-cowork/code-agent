@@ -8,6 +8,8 @@ import {
   findCronExecutionForSidebarSession,
   type CronExecutionLookupState,
 } from '../components/features/sidebar/sidebarCronRunFolding';
+import { defaultLanguage, type Language } from '../i18n';
+import { SIDEBAR_PROJECT_SUMMARY_COPY } from '../i18n/sidebarUtilsCopy';
 import { getSessionStatusPresentation } from './sessionPresentation';
 
 export interface SidebarProjectGoalMeta {
@@ -186,20 +188,21 @@ function truncateSummaryItem(value: string, maxLength: number): string {
   return `${trimmed.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
-function formatCompactRelativeTime(timestamp: number, now = Date.now()): string {
+function formatCompactRelativeTime(timestamp: number, language: Language, now = Date.now()): string {
   if (!timestamp || !Number.isFinite(timestamp)) return '';
   const diff = now - timestamp;
   if (!Number.isFinite(diff) || diff < 0) return '';
   const minutes = Math.floor(diff / (1000 * 60));
   const hours = Math.floor(diff / (1000 * 60 * 60));
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+  const copy = SIDEBAR_PROJECT_SUMMARY_COPY[language];
 
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes}m`;
-  if (hours < 24) return `${hours}h`;
-  if (days < 7) return `${days}d`;
-  if (days < 30) return `${Math.floor(days / 7)}w`;
-  return `${Math.floor(days / 30)}mo`;
+  if (minutes < 1) return copy.justNow;
+  if (minutes < 60) return copy.minutesAgo(minutes);
+  if (hours < 24) return copy.hoursAgo(hours);
+  if (days < 7) return copy.daysAgo(days);
+  if (days < 30) return copy.weeksAgo(Math.floor(days / 7));
+  return copy.monthsAgo(Math.floor(days / 30));
 }
 
 export interface FormatSidebarProjectSummaryLineOptions {
@@ -208,6 +211,7 @@ export interface FormatSidebarProjectSummaryLineOptions {
   isFiltered: boolean;
   workspacePaths: string[];
   now?: number;
+  language?: Language;
 }
 
 export function formatSidebarProjectSummaryLine({
@@ -216,42 +220,44 @@ export function formatSidebarProjectSummaryLine({
   isFiltered,
   workspacePaths,
   now,
+  language = defaultLanguage,
 }: FormatSidebarProjectSummaryLineOptions): string {
+  const copy = SIDEBAR_PROJECT_SUMMARY_COPY[language];
   const items: string[] = [];
   if (!isUncategorized) {
     // 未分类组不再前缀「空白会话」——与组名重复、且用户反馈该措辞看不懂；
     // 「N 会话 · 最近 X」已足够表达，完整解释保留在组标题 hover tooltip。
     const pathLabel = formatWorkspacePathLabel(workspacePaths[0]);
     if (pathLabel) {
-      items.push(workspacePaths.length > 1 ? `${pathLabel} +${workspacePaths.length - 1} 工作区` : pathLabel);
+      items.push(workspacePaths.length > 1 ? copy.extraFolders(pathLabel, workspacePaths.length - 1) : pathLabel);
     }
     if (summary.activeGoalTitle) {
-      items.push(`目标：${truncateSummaryItem(summary.activeGoalTitle, 24)}`);
+      items.push(copy.activeGoal(truncateSummaryItem(summary.activeGoalTitle, 24)));
     }
   }
   if (summary.needsInputCount > 0) {
-    items.push(`${summary.needsInputCount} 待确认`);
+    items.push(copy.needsInputCount(summary.needsInputCount));
   }
   if (summary.runningCount > 0) {
-    items.push(`${summary.runningCount} 执行中`);
+    items.push(copy.runningCount(summary.runningCount));
   }
   if (summary.attentionCount > 0) {
     // 与头部聚合「未完成」区分：这里是其中需要你看一眼的子集（出错/暂停/未跑完），用"需关注"避免同词歧义。
-    items.push(`${summary.attentionCount} 需关注`);
+    items.push(copy.attentionCount(summary.attentionCount));
   }
   if (summary.reviewIssueCount > 0) {
-    items.push(`${summary.reviewIssueCount} 待审`);
+    items.push(copy.reviewIssueCount(summary.reviewIssueCount));
   }
   if (typeof summary.goalCount === 'number') {
-    items.push(`${summary.goalCount} 目标`);
+    items.push(copy.goalCount(summary.goalCount));
   }
   if (typeof summary.artifactCount === 'number') {
-    items.push(`${summary.artifactCount} 产物`);
+    items.push(copy.artifactCount(summary.artifactCount));
   }
-  items.push(`${summary.sessionCount} ${isFiltered ? '命中' : '会话'}`);
-  const relative = formatCompactRelativeTime(summary.latestActivityAt, now);
+  items.push(copy.sessionCount(summary.sessionCount, isFiltered));
+  const relative = formatCompactRelativeTime(summary.latestActivityAt, language, now);
   if (relative) {
-    items.push(`最近 ${relative}`);
+    items.push(copy.lastActive(relative));
   }
   return items.join(' · ');
 }

@@ -147,8 +147,12 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  * 典型来源：派出去的后台任务在别的记录里跑，文件路径只随结果摘要回到这条回复里。
  * 没有这样的文件时返回 undefined。
  */
-export async function collectReplyFileArtifacts(input: ProducedFileInput & { finalText: string }): Promise<ToolArtifact[] | undefined> {
+export async function collectReplyFileArtifacts(input: ProducedFileInput & {
+  finalText: string;
+  excludedPaths?: readonly string[];
+}): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
+  for (const excluded of input.excludedPaths ?? []) carried.add(resolve(excluded).normalize('NFC'));
   const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
   const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(

@@ -1,3 +1,6 @@
+import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { explicitVoiceWebOpen } from './voiceWebDestination';
 // ============================================================================
 // 通话态的专家路由（方案 §4.1 / §6.7）
 //
@@ -120,7 +123,7 @@ export function detectVoiceReceptionAmbiguity(text: string): VoiceReceptionAmbig
   const normalized = text.trim().replace(/[\s，。！？、,.!?；;：:]+/gu, '');
   if (!normalized) return undefined;
   if (NUMERIC_COLLISION.test(normalized)) return 'numeric_collision';
-  if (DANGLING_QUANTIFIER.test(normalized)) return 'dangling_quantifier';
+  if (DANGLING_QUANTIFIER.test(normalized) && !explicitVoiceWebOpen(text)) return 'dangling_quantifier';
   if (INCOMPLETE_TAIL.test(normalized)) return 'incomplete_tail';
   return undefined;
 }
@@ -143,7 +146,7 @@ export function buildVoiceTurnPrompt(latest: string): string | undefined {
  * 防止把“别派任务”“delegate_task 是什么”之类讨论误变成真实执行。
  */
 export interface VoiceActionRoute {
-  toolName: 'steer_task' | 'task_status' | 'cancel_task';
+  toolName: 'delegate_task' | 'steer_task' | 'task_status' | 'cancel_task';
   rawArguments: string;
 }
 
@@ -157,11 +160,26 @@ function explicitTarget(prefix: string): string | undefined {
 
 /**
  * Qwen Omni Realtime 的 tool_choice 只支持 auto/none，无法用 required 约束控制轮。
- * 明确的改项、状态和取消语句在 Host 侧直接落到窄工具；派新任务仍由模型补齐结构化参数。
+ * 明确的改项、状态和取消语句在 Host 侧直接落到窄工具；只有已绑定说话轮的单一网址命令可以直接派新任务。
  */
-export function resolveVoiceActionRoute(text: string): VoiceActionRoute | undefined {
+export function resolveVoiceActionRoute(text: string, utteranceId?: string): VoiceActionRoute | undefined {
   const normalized = text.trim().toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return undefined;
+
+  const url = utteranceId && explicitVoiceWebOpen(text);
+  if (url) {
+    const copy = VOICE_WEB_OPEN[getHostUiLocale()];
+    return {
+      toolName: 'delegate_task',
+      rawArguments: JSON.stringify({
+        title: copy.title(new URL(url).hostname),
+        short_name: copy.shortName,
+        lane_key: `web:${utteranceId}`,
+        submission_key: `open:${utteranceId}`,
+        prompt: `用托管浏览器打开 ${url}，保留页面供我查看。`,
+      }),
+    };
+  }
 
   const steer = /^(.*?)(?:那件|这件|任务|活).{0,16}(?:继续)?(?:改成|改为|调整为|补充|追加)/u.exec(normalized)
     ?? /^(.*?)(?:继续|顺便|再).{0,8}(?:改成|改为|调整|补充|追加)/u.exec(normalized);
