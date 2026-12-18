@@ -7,6 +7,7 @@
 
 import type { CronJobDefinition, CronJobExecution, CronServiceStats } from '../../shared/contract/cron';
 import { isIncompleteCronResult } from '../../shared/cronRunDigest';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 
 export function buildCronServiceStats(
   definitions: CronJobDefinition[],
@@ -18,14 +19,14 @@ export function buildCronServiceStats(
 
   return {
     totalJobs: definitions.length,
-    activeJobs: definitions.filter((definition) => definition.enabled).length,
+    activeJobs: definitions.filter((definition) => isCronJobRunnable(definition)).length,
     jobsByStatus: {
       pending: 0,
       running: executions.filter((e) => e.status === 'running').length,
       completed: completedExecutions.length,
       failed: failedExecutions,
       cancelled: executions.filter((e) => e.status === 'cancelled').length,
-      paused: definitions.filter((definition) => !definition.enabled).length,
+      paused: definitions.filter((definition) => !isCronJobRunnable(definition)).length,
       interrupted: executions.filter((e) => e.status === 'interrupted').length,
     },
     totalExecutions: executions.length,

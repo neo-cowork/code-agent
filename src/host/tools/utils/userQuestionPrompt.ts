@@ -67,6 +67,8 @@ export interface PromptUserOptions {
   abortSignal?: AbortSignal;
   /** 覆盖无交互 renderer 路径的默认超时（INTERACTION_TIMEOUTS.USER_QUESTION）。 */
   timeoutMs?: number;
+  waitForBackgroundAnswer?: <T>(answer: Promise<T>) => Promise<T>;
+  bindOverflow?: (id: string, answer: (label: string) => void) => () => void;
   /** 桌面通知（best-effort）。 */
   notify?: { title: string; body: string };
 }
@@ -76,6 +78,7 @@ const pending = new Map<string, {
   resolve: (r: UserQuestionResponse) => void;
   timeout: ReturnType<typeof setTimeout>;
   reminder?: ReturnType<typeof setTimeout>;
+  unbind?: () => void;
   settle?: ReturnType<typeof persistBackgroundQuestion>;
 }>();
 
@@ -95,7 +98,8 @@ function closePendingQuestion(
   clearTimeout(entry.timeout);
   clearTimeout(entry.reminder);
   pending.delete(request.id);
-  if (request.agentId || request.requesterTaskId) {
+  entry.unbind?.();
+  if (request.backgroundTaskOverflow || request.agentId || request.requesterTaskId) {
     AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
       id: request.id,
       sessionId: request.sessionId,
@@ -166,6 +170,7 @@ export async function promptUserInChat(
     sessionId: opts.sessionId,
     ...(opts.agentId ? { agentId: opts.agentId }
       : opts.requesterTask ? { requesterTaskId: opts.requesterTask.id, requesterName: opts.requesterTask.name } : {}),
+    ...(opts.bindOverflow ? { backgroundTaskOverflow: true } : {}),
     questions: normalizedQuestions,
     timestamp: Date.now(),
   };
@@ -218,7 +223,10 @@ export async function promptUserInChat(
             logger.info('Background helper question reminder sent', { requestId: request.id });
           }, reminderDelay)
           : undefined;
-        pending.set(request.id, { request, resolve, timeout, reminder, settle });
+        const unbind = opts.bindOverflow?.(request.id, (label) => settleUserQuestionResponse({
+          requestId: request.id, answers: { [questions[0].header]: label },
+        }));
+        pending.set(request.id, { request, resolve, timeout, reminder, settle, unbind });
         opts.abortSignal?.addEventListener('abort', abortWait, { once: true });
       });
 
@@ -253,12 +261,14 @@ export async function promptUserInChat(
       try {
         if (notify) notifyDecisionNeeded({ sessionId: opts.sessionId, ...notify });
 
-        const response = await responsePromise;
+        const response = await (opts.requesterTask && opts.waitForBackgroundAnswer
+          ? opts.waitForBackgroundAnswer(responsePromise)
+          : responsePromise);
         if (response.delegated === true) return { status: 'delegated', response };
         return { status: response.declined === true ? 'declined' : 'answered', response };
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
-        if (msg === 'aborted') return { status: 'aborted' };
+        if (msg === 'aborted' || opts.abortSignal?.aborted) return { status: 'aborted' };
         return {
           status: 'timeout',
           reason: hasInteractiveRenderer

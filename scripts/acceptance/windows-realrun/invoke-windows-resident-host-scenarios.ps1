@@ -224,15 +224,11 @@ function Invoke-AttachResidentHostScenario {
 
   [void](Start-AndAttachNeoShell -LaunchExePath $Staged.exePath -Invocations $shellInvocations)
   $firstShellPid = [int]$script:appProcess.Id
-  if (-not (Test-Path -LiteralPath $lockPath)) {
-    $script:errorCode = 'DAEMON_PID_LOCK_MISSING'
-    throw "Attach scenario requires $lockPath when WINDOWS_LOCK_ENABLED is true"
-  }
-  $lockBeforeRaw = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8
+  $daemonPid1 = Get-LatestOwnedHostPidForShell -ShellPid $firstShellPid
+  $cimBefore = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-before-reopen
+  $lockBeforeRaw = Get-CheckedDaemonLock -ExpectedPid $daemonPid1 -Cim $cimBefore
   Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'daemon-pid-before-reopen.json') -Content $lockBeforeRaw
   $lockBefore = $lockBeforeRaw | ConvertFrom-Json
-  $daemonPid1 = [int]$lockBefore.pid
-  $cimBefore = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-before-reopen
 
   $script:failureStage = 'step-execution'
   $task1 = Start-ControlledMeetingNotesTask -PromptText ([string]$spec.controlledTask.attachPrompts.backgroundContinue) -KnownRunIds $knownRunIds
@@ -271,10 +267,10 @@ function Invoke-AttachResidentHostScenario {
     $relaunch = [ordered]@{ mode = 'new-shell'; shellPid = [int]$script:appProcess.Id; launchPid = [int]$script:appProcess.Id }
   }
 
-  $lockAfterRaw = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8
+  $cimAfter = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-after-reopen
+  $lockAfterRaw = Get-CheckedDaemonLock -ExpectedPid $daemonPid1 -Cim $cimAfter -PreviousStart $cimBefore.parsedTimestamp
   Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'daemon-pid-after-reopen.json') -Content $lockAfterRaw
   $lockAfter = $lockAfterRaw | ConvertFrom-Json
-  $cimAfter = Invoke-ProductionCimProbe -TargetPid ([int]$lockAfter.pid) -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-after-reopen
   $qgAfterReopen = Get-HostQuitGuardSnapshot
   $stillRunningAfterReopen = Test-TaskRemainsActive -Task $task1
   $tlContinuing = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
@@ -323,14 +319,16 @@ function Invoke-AttachResidentHostScenario {
   $alreadyAttached = @(Get-ShellEventsRecords | Where-Object {
     $_.event -eq 'desktop-shell-attached-daemon' -and [int]$_.pid -eq $currentShellPid
   }).Count -gt 0
+  $expectedDaemon = $cimBefore
   if (-not $alreadyAttached) {
     Invoke-IdleQuitNow
-    [void](Start-StandalonePackagedDaemon -StageDir $Staged.stageDir)
+    $expectedDaemon = Start-StandalonePackagedDaemon -StageDir $Staged.stageDir
     [void](Start-AndAttachNeoShell -LaunchExePath $Staged.exePath -Invocations $shellInvocations)
   }
 
   $attachedShellPid = [int]$script:appProcess.Id
-  $attachLock = (Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8) | ConvertFrom-Json
+  $cimAttached = Invoke-ProductionCimProbe -TargetPid $expectedDaemon.targetPid -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-attached
+  $attachLock = (Get-CheckedDaemonLock -ExpectedPid $expectedDaemon.targetPid -Cim $cimAttached -PreviousStart $expectedDaemon.parsedTimestamp) | ConvertFrom-Json
   $attachedDaemonPid = [int]$attachLock.pid
   $attachedDaemonStart = [string]$attachLock.startTime
 

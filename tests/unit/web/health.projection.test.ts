@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, type CreateAppDeps } from '../../../src/web/app';
 import { SERVER_AUTH_TOKEN } from '../../../src/web/middleware/auth';
+import { WEB_SERVER_SERVICE } from '../../../src/shared/constants/webServer';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import type { BuildInfo, RendererServeDecision } from '../../../src/shared/contract';
 
@@ -76,6 +77,7 @@ describe('health public projection and authenticated detail route', () => {
     const body = await response.json() as Record<string, unknown>;
 
     expect(response.status).toBe(200);
+    expect(response.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBeNull();
     expect(Object.keys(body).sort()).toEqual([
       'build',
       'durableRunReady',
@@ -115,6 +117,7 @@ describe('health public projection and authenticated detail route', () => {
     const body = await response.json() as Record<string, unknown>;
 
     expect(response.status).toBe(200);
+    expect(response.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBeNull();
     expect(body.rendererServe).toEqual({ source: 'active', reason: 'active-healthy' });
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain('serveDir');
@@ -177,6 +180,13 @@ describe('health public projection and authenticated detail route', () => {
     vi.stubEnv('CODE_AGENT_TAURI_BOOT_TOKEN', 'boot-1');
     const missing = await fetch(`${baseUrl}/api/health/detail`);
     expect(missing.status).toBe(401);
+    expect(missing.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBeNull();
+
+    const invalid = await fetch(`${baseUrl}/api/health/detail`, {
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    expect(invalid.status).toBe(403);
+    expect(invalid.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBeNull();
 
     const response = await fetch(`${baseUrl}/api/health/detail`, {
       headers: { Authorization: `Bearer ${SERVER_AUTH_TOKEN}` },
@@ -184,6 +194,9 @@ describe('health public projection and authenticated detail route', () => {
     const body = await response.json() as Record<string, unknown>;
 
     expect(response.status).toBe(200);
+    expect(response.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBe(
+      encodeURIComponent('/tmp/health-safe-projection'),
+    );
     expect(body).toMatchObject({
       status: 'ok',
       mode: 'web-standalone',
@@ -196,5 +209,42 @@ describe('health public projection and authenticated detail route', () => {
     expect(body).toHaveProperty('pid');
     expect(body).toHaveProperty('handlers');
     expect(body).toHaveProperty('persistence');
+  });
+
+  it('delivers the runtime data dir in the authenticated /api/events connected frame', async () => {
+    const unauthed = await fetch(`${baseUrl}/api/events`);
+    expect(unauthed.status).toBe(401);
+    expect(unauthed.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBeNull();
+
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/api/events?token=${encodeURIComponent(SERVER_AUTH_TOKEN)}`, {
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get(WEB_SERVER_SERVICE.DATA_DIR_HEADER)).toBe(
+      encodeURIComponent('/tmp/health-safe-projection'),
+    );
+
+    const reader = response.body?.getReader();
+    expect(reader).toBeDefined();
+    let buffer = '';
+    try {
+      while (!buffer.includes('\n\n')) {
+        const chunk = await reader!.read();
+        if (chunk.done) break;
+        buffer += new TextDecoder().decode(chunk.value, { stream: true });
+      }
+    } finally {
+      controller.abort();
+    }
+
+    const dataLine = buffer.split('\n').find((line) => line.startsWith('data:'));
+    expect(dataLine).toBeDefined();
+    const payload = JSON.parse(dataLine!.slice(5).trim()) as {
+      channel: string;
+      args: Record<string, unknown>;
+    };
+    expect(payload.channel).toBe('connected');
+    expect(payload.args.dataDir).toBe('/tmp/health-safe-projection');
   });
 });

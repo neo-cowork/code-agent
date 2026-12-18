@@ -10,6 +10,15 @@ interface FakeOAuthMcpServerOptions {
   clientIdMetadataDocumentSupported?: boolean;
 }
 
+export interface FakeAuthorizeObservation {
+  redirectUri: string;
+  status: number;
+  redirectLocationHost?: string;
+  redirectLocationPort?: number;
+  redirectLocationPath?: string;
+  redirectMatchesRedirectUri: boolean;
+}
+
 export interface FakeOAuthMcpServer {
   url: string;
   issuer: string;
@@ -20,8 +29,12 @@ export interface FakeOAuthMcpServer {
   registeredRedirectUris: string[][];
   /** 每次 /authorize 请求的 redirect_uri。 */
   authorizeRedirectUris: string[];
+  /** 每次 /authorize 的脱敏结果：状态、回环跳转端口与 redirect_uri 是否一致；不含 code/state。 */
+  authorizeObservations: FakeAuthorizeObservation[];
   /** 让 /register 回指定状态与原文（如 Figma 的 403 Forbidden）；undefined 恢复正常登记。 */
   rejectRegistration(response?: { status: number; body: string }): void;
+  /** 让 /authorize 回指定状态与原文；undefined 恢复正常的 302 回环跳转。 */
+  rejectAuthorization(response?: { status: number; body: string }): void;
   toolCallStatuses: number[];
   /** 服务端丢弃所有已签发 token：此后带旧 token 的请求回 401（过期与撤销在线上不可区分）。 */
   revokeAllTokens(): void;
@@ -41,7 +54,9 @@ export async function startFakeOAuthMcpServer(
   const registeredRedirectUris: string[][] = [];
   const authorizeRedirectUris: string[] = [];
   const registeredClients = new Map<string, string[]>();
+  const authorizeObservations: FakeAuthorizeObservation[] = [];
   let registrationRejection: { status: number; body: string } | undefined;
+  let authorizationRejection: { status: number; body: string } | undefined;
   let base = '';
 
   const readBody = (req: http.IncomingMessage) => new Promise<string>((resolve) => {
@@ -89,9 +104,41 @@ export async function startFakeOAuthMcpServer(
     if (url.pathname === '/authorize') {
       const redirectUri = url.searchParams.get('redirect_uri') ?? '';
       authorizeRedirectUris.push(redirectUri);
+      const recordAuthorizeObservation = (status: number, location?: string) => {
+        let redirectLocationHost: string | undefined;
+        let redirectLocationPort: number | undefined;
+        let redirectLocationPath: string | undefined;
+        let redirectMatchesRedirectUri = false;
+        if (location) {
+          const redirectUrl = new URL(location);
+          redirectLocationHost = redirectUrl.hostname;
+          redirectLocationPort = redirectUrl.port ? Number(redirectUrl.port) : undefined;
+          redirectLocationPath = redirectUrl.pathname;
+          try {
+            const expected = new URL(redirectUri);
+            redirectMatchesRedirectUri = redirectUrl.origin === expected.origin && redirectUrl.pathname === expected.pathname;
+          } catch {
+            redirectMatchesRedirectUri = false;
+          }
+        }
+        authorizeObservations.push({
+          redirectUri,
+          status,
+          ...(redirectLocationHost !== undefined ? { redirectLocationHost } : {}),
+          ...(redirectLocationPort !== undefined ? { redirectLocationPort } : {}),
+          ...(redirectLocationPath !== undefined ? { redirectLocationPath } : {}),
+          redirectMatchesRedirectUri,
+        });
+      };
       const registered = registeredClients.get(url.searchParams.get('client_id') ?? '');
       if (registered && !registered.includes(redirectUri)) {
+        recordAuthorizeObservation(400);
         return json(res, 400, { error: 'invalid_request', error_description: 'Invalid redirect URI' });
+      }
+      if (authorizationRejection) {
+        recordAuthorizeObservation(authorizationRejection.status);
+        res.writeHead(authorizationRejection.status, { 'content-type': 'text/plain' });
+        return res.end(authorizationRejection.body);
       }
       const scope = url.searchParams.get('scope') ?? '';
       authorizeScopes.push(scope);
@@ -101,7 +148,9 @@ export async function startFakeOAuthMcpServer(
       const redirect = new URL(url.searchParams.get('redirect_uri') ?? '');
       redirect.searchParams.set('code', code);
       redirect.searchParams.set('state', url.searchParams.get('state') ?? '');
-      res.writeHead(302, { location: redirect.toString() });
+      const location = redirect.toString();
+      recordAuthorizeObservation(302, location);
+      res.writeHead(302, { location });
       return res.end();
     }
     if (url.pathname === '/token') {
@@ -150,7 +199,9 @@ export async function startFakeOAuthMcpServer(
     get registerCount() { return registerCount; },
     registeredRedirectUris,
     authorizeRedirectUris,
+    authorizeObservations,
     rejectRegistration: (response) => { registrationRejection = response; },
+    rejectAuthorization: (response) => { authorizationRejection = response; },
     toolCallStatuses,
     revokeAllTokens: () => { tokens.clear(); },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),

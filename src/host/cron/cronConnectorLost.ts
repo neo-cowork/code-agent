@@ -11,7 +11,7 @@
 
 import type { CronJobDefinition } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
-import { CLI_CONNECTOR_DESCRIPTORS } from '../../shared/constants/cliConnectorDescriptors';
+import { connectorLostDisplayNames } from '../../shared/cronRunLedger';
 import { CONNECTOR_CARD_TIMEOUTS } from '../../shared/constants/timeouts';
 import { resolveSessionConnectorIds } from '../../shared/contract/expertConnectors';
 import { resolveAgent } from '../agent/agentRegistry';
@@ -32,8 +32,7 @@ const recordedKeys = new Set<string>();
 const recordingKeys = new Map<string, Promise<void>>();
 
 function displayName(connectorId: string, locale: HostUiLocale): string {
-  const descriptor = CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === connectorId);
-  return (locale === 'en' ? descriptor?.displayNameEn : undefined) ?? descriptor?.displayName ?? connectorId;
+  return connectorLostDisplayNames([connectorId], locale)[0] ?? connectorId;
 }
 
 function coreCliConnectorIds(roleId: string | undefined): string[] {

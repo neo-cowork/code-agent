@@ -18,6 +18,8 @@ export const durableStoppedZh = {
     envPreparingStep: '正在准备{target}',
     envWaitingModel: '等你确认切换模型',
     envTargetFallback: '所需权限',
+    calendarRestartFallback: '日历已允许，上次查询被重启打断，点这里重新查',
+    calendarRestartRetry: '重试',
   },
 };
 
@@ -38,5 +40,7 @@ export const durableStoppedEn: typeof durableStoppedZh = {
     envPreparingStep: 'Preparing {target}',
     envWaitingModel: 'Paused until you decide whether to switch models',
     envTargetFallback: 'the needed access',
+    calendarRestartFallback: 'Calendar access is allowed. The last query was interrupted by a restart. Retry to check again.',
+    calendarRestartRetry: 'Retry',
   },
 };

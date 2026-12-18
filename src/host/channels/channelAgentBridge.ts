@@ -18,7 +18,7 @@ import { IngressPipeline, type IngressMessage, type IngressMessagePart } from '.
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { summarizeUserFacingError } from '../security/userFacingError';
 import type { ChannelResponseCallback } from './channelInterface';
-import { summarizeChannelError } from './channelErrorSummary';
+import { channelFailureReply, channelNoResponseReply } from './channelFallbackReply';
 import { CHANNEL_INGRESS } from '../../shared/constants';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
@@ -37,7 +37,8 @@ import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } 
 import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
 import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
-import { admitChannelIngressThroughCloud, getCloudChannelCallback, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
+import { replyCloudBudget, admitChannelIngressThroughCloud, getCloudChannelCallback, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
 const logger = createLogger('ChannelAgentBridge');
 
@@ -441,6 +442,10 @@ export class ChannelAgentBridge {
     return this.runAdmittedChannelTurn(payload, runId);
   }
 
+  notifyCloudBudget(payload: ChannelCloudRunPayload, block: CloudBudgetBlock): Promise<void> {
+    return replyCloudBudget(this.cloudSurface(), payload.accountId, payload.message, block);
+  }
+
   /** 云端账本路径用的桥面：私有步骤收进闭包，编排逻辑全住在 channelCloudAdmission.ts。 */
   private cloudSurface(): ChannelBridgeCloudSurface {
     return {
@@ -450,8 +455,9 @@ export class ChannelAgentBridge {
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
       callback: getCloudChannelCallback,
-      turn: (accountId, message, orchestrator, attachments, responseCallback, senderId) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId),
-      locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
+      turn: (accountId, message, orchestrator, attachments, responseCallback, executionRunId, senderId) =>
+        this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId, executionRunId),
+      locale: () => this.resolveChannelLocale(),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },
       fail: (accountId, message, errorMessage) => this.sendErrorResponse(accountId, message, errorMessage),
       markPart: (accountId, messageId, ok) => { if (ok) this.markMessageCompleted(accountId, messageId); else this.markMessageFailed(accountId, messageId); },
@@ -468,6 +474,7 @@ export class ChannelAgentBridge {
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
     senderId?: string,
+    executionRunId?: string,
   ): Promise<boolean> {
     // 收集响应
     let fullResponse = '';
@@ -508,6 +515,7 @@ export class ChannelAgentBridge {
         attachments,
         {
           mode: 'normal',
+          ...(executionRunId ? { runId: executionRunId } : {}),
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
           ...channelOverflowOptions(message, senderId),
@@ -546,17 +554,15 @@ export class ChannelAgentBridge {
           : softLimitChannelReply);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
       } else {
-        const result = await send('处理完成，但没有生成响应。');
+        const result = await send(channelNoResponseReply(this.resolveChannelLocale()));
         logCollector.log('agent', 'INFO', `[Channel] Default response sent: success=${result.success}`);
       }
       return true;
     } catch (error) {
       if (consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '')) return true;
       const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-      const { summary, retryHint } = summarizeUserFacingError(error, { surface: 'channel_reply' });
-      const channelSummary = summarizeChannelError(error).message;
       logCollector.log('agent', 'ERROR', `[Channel] Error: ${errorMsg}`);
-      await send(`处理失败: ${summary || channelSummary}${retryHint ? `\n${retryHint}` : ''}`);
+      await send(channelFailureReply(error, this.resolveChannelLocale()));
       return false;
     } finally {
       await this.stopTyping(responseCallback);

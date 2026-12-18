@@ -45,7 +45,7 @@ const VoiceAuditDialog = React.lazy(() => import('./features/voice/VoiceAuditDia
 })));
 
 export const SessionActionsMenu: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sam = t.sessionReplay.sessionActionsMenu;
   const [open, setOpen] = useState(false);
   const [voiceAuditOpen, setVoiceAuditOpen] = useState(false);
@@ -294,8 +294,9 @@ export const SessionActionsMenu: React.FC = () => {
       openExternal: openExternalLink,
       copyText: copyPathToClipboard,
       notify: showToast,
+      language,
     });
-  }, [handleOpenReplay, showToast]);
+  }, [handleOpenReplay, language, showToast]);
 
   // 无会话或无可用动作时不渲染
   if (!currentSession) return null;

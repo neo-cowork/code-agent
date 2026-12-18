@@ -11,6 +11,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { buildVendorCompatSettings } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { convertToOpenAIMessages, convertToTextOnlyMessages } from '../../../src/host/model/providers/shared';
+import type { ModelMessage } from '../../../src/host/model/types';
 import type { ModelConfig } from '../../../src/shared/contract/model';
 
 const xiaomi = (over: Partial<ModelConfig> = {}): ModelConfig =>
@@ -218,5 +220,109 @@ describe('buildVendorCompatSettings — glm-5.3 默认引擎低推理白名单',
     const body = buildVendorCompatSettings({ provider: 'qwen', model: 'glm-5.3' } as ModelConfig)
       .transformRequestBody?.({ messages: [] });
     expect(body).toMatchObject({ enable_search: true, reasoning_effort: 'low' });
+  });
+});
+
+describe('buildVendorCompatSettings — neohorse-1.5-flash-preview singleSystemMessage wire collapsing', () => {
+  it('collapses post-takeover multi-system chat-completions messages into a single leading system message', () => {
+    const settings = buildVendorCompatSettings(xiaomi({
+      model: 'neohorse-1.5-flash-preview',
+      reasoningEffort: 'high',
+    } as Partial<ModelConfig>));
+    const nonSystemTail = [
+      { role: 'user', content: 'open local vault page' },
+      { role: 'user', content: 'delegated takeover order' },
+      {
+        role: 'assistant',
+        content: '页面跳到了登录页，标题显示「需要登录」。按你的要求，我直接把浏览器交给你接管。',
+        tool_calls: [{ id: 'call_wait', type: 'function', function: { name: 'Browser', arguments: '{"action":"wait_for_user"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_wait', content: 'The user says they finished.' },
+      { role: 'user', content: '<system-reminder>\ndynamic tail\n</system-reminder>' },
+    ];
+    const body = settings.transformRequestBody!({
+      model: 'neohorse-1.5-flash-preview',
+      messages: [
+        { role: 'system', content: 'root system prompt' },
+        { role: 'system', content: 'surface state update' },
+        { role: 'system', content: 'P2 checkpoint nudge' },
+        ...nonSystemTail,
+      ],
+    });
+
+    expect(body.messages).toEqual([
+      {
+        role: 'system',
+        content: 'root system prompt\n\nsurface state update\n\nP2 checkpoint nudge',
+      },
+      ...nonSystemTail,
+    ]);
+  });
+
+  it('preserves multiple system messages for the same model on other providers', () => {
+    for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-relay-slot']) {
+      const model = 'neohorse-1.5-flash-preview';
+      const settings = buildVendorCompatSettings({ provider, model, apiKey: 'k' } as ModelConfig);
+      const messages = [
+        { role: 'system', content: 'root system prompt' },
+        { role: 'system', content: 'recent conversations summary' },
+        { role: 'user', content: 'hello' },
+      ];
+      const body = { model, messages };
+      const result = settings.transformRequestBody ? settings.transformRequestBody(body) : body;
+      expect(result.messages, provider).toBe(messages);
+    }
+  });
+
+  it('leaves single-system neohorse requests and multi-system mimo-v2.5-pro requests unchanged', () => {
+    const singleMessages = [
+      { role: 'system', content: 'root system prompt' },
+      { role: 'user', content: 'hello' },
+    ];
+    const neohorseBody = buildVendorCompatSettings(xiaomi({ model: 'neohorse-1.5-flash-preview' }))
+      .transformRequestBody!({ messages: singleMessages });
+    expect(neohorseBody.messages).toBe(singleMessages);
+
+    const mimoMessages = [
+      { role: 'system', content: 'root system prompt' },
+      { role: 'system', content: 'extra system note' },
+      { role: 'user', content: 'hello' },
+    ];
+    const mimoBody = buildVendorCompatSettings(xiaomi({ model: 'mimo-v2.5-pro' }))
+      .transformRequestBody!({ messages: mimoMessages });
+    expect(mimoBody.messages).toBe(mimoMessages);
+  });
+
+  it('collapses interleaved system messages on legacy OpenAI message converters when singleSystemMessage is enabled', () => {
+    const history: ModelMessage[] = [
+      { role: 'system', content: 'root system prompt' },
+      { role: 'user', content: 'open vault' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_wait', name: 'Browser', arguments: '{"action":"wait_for_user"}' }],
+      },
+      { role: 'system', content: 'surface state update' },
+      { role: 'tool', toolCallId: 'call_wait', content: 'done' },
+      { role: 'system', content: 'P2 checkpoint nudge' },
+      { role: 'system', content: 'dynamic tail', transient: true },
+    ];
+
+    const converted = convertToOpenAIMessages(history, { thinkingMode: true, singleSystemMessage: true });
+    expect(converted.filter((m) => m.role === 'system')).toEqual([
+      {
+        role: 'system',
+        content: 'root system prompt\n\nsurface state update\n\nP2 checkpoint nudge',
+      },
+    ]);
+    expect(converted.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user']);
+
+    const textOnly = convertToTextOnlyMessages(history, { singleSystemMessage: true });
+    expect(textOnly.filter((m) => m.role === 'system')).toEqual([
+      {
+        role: 'system',
+        content: 'root system prompt\n\nsurface state update\n\nP2 checkpoint nudge',
+      },
+    ]);
   });
 });

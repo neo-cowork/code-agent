@@ -53,7 +53,7 @@ export const oauthConsentZh = {
     'im:message': '收发消息',
   },
   separator: '、',
-  otherPermissions: '服务方自定义的权限：{list}',
+  otherPermissions: '服务方要求的其他权限',
   defaultAccess: '服务方默认权限',
 };
 
@@ -90,6 +90,6 @@ export const oauthConsentEn = {
     'im:message': 'Read and send messages',
   },
   separator: ', ',
-  otherPermissions: 'Other permissions named by the service: {list}',
+  otherPermissions: 'Other permissions requested by the service',
   defaultAccess: "The service's default access",
 } satisfies typeof oauthConsentZh;

@@ -7,9 +7,7 @@ import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 
 import type {
   AgentEvent,
-  Message,
-  MessageAttachment,
-  MessageMetadata,
+  Message, MessageAttachment, MessageMetadata,
   PermissionRequest,
   PermissionResponse,
   ModelConfig,
@@ -561,7 +559,8 @@ export class AgentOrchestrator {
     logger.info('Working directory changed to:', path);
     if (options.syncWorkspaceServices !== false) {
       // 仍然不阻塞调用方；链串到实例上，排空出口（drainWorkspaceServices）可等。
-      this.workspaceServicesChain = this.workspaceServicesChain.then(() => Promise.all([initializeLSP(path), updateSkillWatcher(path)]));
+      // initializeLSP 在同步段登记作废令牌后再等前序链，覆盖「排队但未进 acquisition」窗口。
+      this.workspaceServicesChain = Promise.all([initializeLSP(path, undefined, this.sessionId, this.workspaceServicesChain), this.workspaceServicesChain.then(() => updateSkillWatcher(path))]);
     }
   }
 
@@ -1034,12 +1033,15 @@ export class AgentOrchestrator {
       // LSPManager / SkillWatcher 是 Host 级单例。辅助 run 若用自己的工作区反复重置它们，
       // 会和主 run 互抢全局指针；真机上 LSP 重建还会卡住实时语音心跳。
       // 辅助 run 仍然拿到独立 runContext 和正确 cwd，只是不改写这两个全局服务。
-      if (workspaceScope && options?.runRegistration !== 'auxiliary') {
+      // 无 scope 的普通会话也要每轮点火：命中既有条目只是廉价 lease 刷新，
+      // 否则长会话撑过 IDLE_REAP_TTL 会被空闲回收误杀且不再重建。
+      if (options?.runRegistration !== 'auxiliary') {
         initializeLSP(
-          workspaceScope.primaryRoot,
-          workspaceScope.roots.map((root) => root.path),
+          workspaceScope?.primaryRoot ?? runWorkingDirectory,
+          workspaceScope?.roots.map((root) => root.path),
+          sessionId ?? this.sessionId,
         );
-        updateSkillWatcher(workspaceScope.primaryRoot);
+        if (workspaceScope) updateSkillWatcher(workspaceScope.primaryRoot);
       }
       const auxiliaryRun = options?.runRegistration === 'auxiliary';
       const browserShellDetour = auxiliaryRun && this.backgroundTaskId
@@ -1088,6 +1090,7 @@ export class AgentOrchestrator {
       effortLevel: options?.effortLevel ?? automaticEffort,
       neoTag: options?.neoTag,
       goalContract,
+      stoppedListPrefix: options?.stoppedListPrefix,
       goalRecoverySnapshot: options?.goalRecoverySnapshot,
       // 迭代数硬上限（角色主动性醒来等预算受限场景，内部文档 §6）
       maxIterations: options?.maxIterations, completionReportOnly: options?.completionReportOnly,
