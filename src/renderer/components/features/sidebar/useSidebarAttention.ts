@@ -21,7 +21,7 @@ interface Receipt {
 
 function loadReceipts(): Map<string, Receipt> {
   try {
-    return new Map(JSON.parse(localStorage.getItem(storageKey) ?? '[]'));
+    return new Map(JSON.parse(localStorage.getItem(storageKey) ?? '[]') as Array<[string, Receipt]>);
   } catch {
     return new Map();
   }
