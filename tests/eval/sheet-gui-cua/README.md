@@ -1,7 +1,7 @@
 # Native spreadsheet pilot
 
 Use Node 24 from the repository root. The checked-in XLSX is the reference.
-Regenerate it only when replacing both fixtures. First-launch agreements need
+Regenerate it with `node tests/eval/sheet-gui-cua/fixture.mjs` only when replacing both fixtures. First-launch agreements need
 the owner's decision before either app can be used. Never dismiss them in a runner.
 
 ## Prepare once
@@ -36,15 +36,21 @@ drive() { node scripts/neo-drive/neo-drive.mjs "$@"; }
 drive browser start --dev=2
 workspace=$(node "$D/prepare.mjs" "$root" "WPS Office" insert 1)
 drive new-session
-drive select-model neohorse-1.5-flash-preview
 ```
 
 Repeat from workspace creation for each key in tasks.json, repetitions 1–3,
 for WPS Office and Numbers. Use a new root for a new series. Retry suffixes
 such as 1-retry1 preserve the original evidence. Keep raw receipts outside
 the repository. Before sending, verify the current chat ID, selected route,
-exact file, app PID and window. Stop if the selection fails. Check that
-the grid is visible and unchanged. Start the clock just before send.
+exact file, app PID and window. Use the fresh chat default. After new-session
+settles, verify the active session ID against the read-only sessions row.
+Require model_provider xiaomi and model_name neohorse-1.5-flash-preview.
+The installed picker omits that model. Stop if the default differs. Check that
+the grid is visible and unchanged. For this baseline WPS starts on Sales and
+Numbers starts on Summary. Keep the original views for comparability and
+report the extra sheet selection when comparing results. A matched-start
+experiment should open Sales in both before timing and use a separate series.
+Start the clock just before send.
 
 ```sh
 drive send "$(cat "$workspace.prompt")"
@@ -55,7 +61,7 @@ Follow the child to its terminal event even after parent idle. Record elapsed
 milliseconds from submission. Approve only individual scoped app or trial-copy
 requests. Keep each decision and receipt. Save raw parent delegation, child
 link, terminal record, original prompt, screen evidence and read-only DB export.
-For example, substitute actual linked IDs in this read-only query.
+For example, substitute the actual chat ID in this read-only query.
 
 ```sql
 SELECT id, recorded_at, execution_id, session_id, tool_call_id,
@@ -63,7 +69,7 @@ SELECT id, recorded_at, execution_id, session_id, tool_call_id,
 FROM tool_execution_events
 WHERE execution_id IN (
   SELECT execution_id FROM tool_execution_events
-  WHERE session_id IN ('parent-id','child-id')
+  WHERE session_id = 'parent-id'
 )
 ORDER BY id;
 ```
@@ -80,7 +86,13 @@ path. Never fix a result. Close the disposable document before the next copy.
 
 Use the typed input in score.ts and the example in
 tests/scripts/sheet-gui-cua/score.test.ts. Save a reviewed JSON file per attempt.
-Match the delegate receipt to both sessions and the exact prompt. Pair begin and complete strictly
+Both lanes share the chat. Set parent, delegate.session and each call.session
+to the actual chat session_id. Set child and delegate.child to the delegated
+task ID linked by the delegate_task receipt. For each call, independently
+verify its taskId using nativeRunId on the approval or the delegated
+relayedInput.taskId and correlated child trace. Never assign calls by shared
+session alone. A model turn runId can differ from the task ID. Require the
+matching background_task_terminal_tasks.id and the exact prompt. Pair begin and complete strictly
 by execution_id, even when completions arrive out of order. Use the begin
 row for session, tool, parameters and tool_call_id. Use that call ID as id
 or the execution_id when absent. Only a unique matching complete with
@@ -90,7 +102,12 @@ by raw host records. Never infer success from adjacent rows. Check that
 the final observation started after the last input completed. In chronological order include
 all child desktop calls and any alternative editing calls. This pilot counts
 explicit pointer movement as desktop input even when permission checks treat
-it as metadata. Unscoped discovery (including list_apps and get_desktop_state)
+it as metadata. Count list_windows as discovery with 0 for omitted PID or window.
+It can never confirm a mutation. Record launch_app as a separate setup
+event in the raw trace. If the child calls it, include it in calls as well.
+This strict scorer marks the trial unverified because app launch has no
+verified target window. Other unscoped tools (including list_apps,
+get_accessibility_tree and get_desktop_state)
 cannot verify a window. Record these separately in the raw trace and classify
 such attempts as unverified under this strict app-window protocol. Use correlated host
 records for target IDs. Mark mutation only for observed changes by Dev.

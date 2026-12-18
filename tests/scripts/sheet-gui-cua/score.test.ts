@@ -4,7 +4,7 @@ import { score } from '../../eval/sheet-gui-cua/score';
 import tasks from '../../eval/sheet-gui-cua/tasks.json';
 
 function example(): Parameters<typeof score>[0] {
-  const base = { session: 'child', pid: 21, window: 11, ok: true };
+  const base = { session: 'chat', taskId: 'child', pid: 21, window: 11, ok: true };
   const observe = { ...base, tool: 'mcp__cua-driver__get_window_state' };
   const input = { ...base, tool: 'mcp__cua-driver__click' };
   return {
@@ -27,6 +27,24 @@ describe('desktop trial', () => {
       handoffs: 1, takeovers: 0, elapsedMs: 8300 });
   });
 
+  it('links desktop events in the shared chat to the delegated task', () => {
+    const t = example();
+    expect(score(t).pass).toBe(true);
+    t.calls[2].taskId = 'sibling';
+    expect(score(t).pass).toBe(false);
+  });
+
+  it('counts window discovery without treating it as confirmation', () => {
+    const t = example();
+    const discovery = { ...t.calls[0], id: 'list', tool: 'mcp__cua-driver__list_windows',
+      pid: 0, window: 0, receipt: 'trace#0' };
+    t.calls.unshift(discovery);
+    expect(score(t)).toMatchObject({ pass: true, observations: 3 });
+    t.calls.pop();
+    t.calls.push({ ...discovery, id: 'again' });
+    expect(score(t).pass).toBe(false);
+  });
+
   it('rejects an otherwise correct result without final observation', () => {
     const trial = example();
     trial.calls.pop();
@@ -34,7 +52,7 @@ describe('desktop trial', () => {
   });
 
   it.each([
-    { session: 'other' }, { tool: 'computer_use' }, { pid: 9 }, { window: 20 },
+    { session: 'other' }, { taskId: 'sibling' }, { tool: 'computer_use' }, { pid: 9 }, { window: 20 },
     { ok: false }, { receipt: '' }, { id: 'a' },
   ])('rejects invalid final observation %j', change => {
     const trial = example();

@@ -4,9 +4,11 @@ const prefix = 'mcp__cua-driver__';
 const windowState = prefix + 'get_window_state';
 const inputs = new Set(['click', 'double_click', 'right_click', 'drag', 'type_text', 'press_key',
   'hotkey', 'set_value', 'scroll', 'move_cursor', 'bring_to_front'].map(name => prefix + name));
-const observations = new Set([windowState, prefix + 'list_windows', prefix + 'get_accessibility_tree', prefix + 'zoom']);
+const listWindows = prefix + 'list_windows';
+const observations = new Set([windowState, listWindows, prefix + 'zoom']);
 
 type Call = {
+  taskId: string;
   session: string;
   id: string;
   tool: string;
@@ -47,8 +49,10 @@ export function score(trial: Trial) {
   const linked = parent && child && parent !== child && delegate.session === parent &&
     delegate.tool === 'delegate_task' && delegate.child === child && delegate.receipt;
   const scoped = trial.pid > 0 && trial.window > 0 && new Set(calls.map(c => c.id)).size === calls.length &&
-    calls.every(c => c.id && c.receipt && c.session === child && c.pid === trial.pid &&
-      c.window === trial.window && (inputs.has(c.tool) || observations.has(c.tool)));
+    calls.every(c => c.id && c.receipt && c.session === parent && c.taskId === child &&
+      (c.tool === listWindows
+        ? !c.mutation && (c.pid === 0 || c.pid === trial.pid) && (c.window === 0 || c.window === trial.window)
+        : c.pid === trial.pid && c.window === trial.window && (inputs.has(c.tool) || observations.has(c.tool))));
   const mutation = actions.some(c => c.ok === true && c.mutation === true);
   const lastInput = calls.map(c => inputs.has(c.tool)).lastIndexOf(true);
   const confirmed = calls.slice(lastInput + 1).some(c => c.tool === windowState && c.ok === true);
