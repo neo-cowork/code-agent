@@ -118,6 +118,23 @@ const PATH_CLAUSE_STOP_RE = /[，。；！？]/u;
 const CLOSING_CITATION_CHAR_RE = /[」』”’》】"'`]/u;
 const CITATION_OR_EXAMPLE_RE = /(?:示例|例子|举例|例如|比如|解释|说明一下|含义|意思|原样|如下|\bexample\b|\be\.g\.|\bfor example\b|\bexplain\b)/iu;
 
+// Match the whole lead-in, not just the verb. A new line or comma in reported
+// speech must not turn a mention into an independent instruction.
+const SAVE_INSTRUCTION_LEAD_RE = /^(?:请?(?:帮我)?(?:[将把](?:成品|结果|文件|它))?|please|then|and)$/iu;
+const OUTPUT_TASK_START_RE = /^(?:请?(?:帮我)?(?:制作|生成|做|创建|复制|成品用)|(?:please\s+)?(?:create|generate|make|copy)\b)/iu;
+
+function hasDirectSaveInstruction(beforeVerb: string): boolean {
+  const intro = beforeVerb.trimStart().replace(/^\/ppt\s+/iu, '');
+  const clauses = intro.split(/[，,。；;！!\n]/u);
+  const lead = clauses.pop()?.trim() ?? '';
+  if (!SAVE_INSTRUCTION_LEAD_RE.test(lead)) return false;
+  if (!clauses.length) return true;
+  // A continuation must belong to an output task. Inspect its introduction
+  // across lines, including labels introducing quoted text or examples.
+  return OUTPUT_TASK_START_RE.test(intro)
+    && !/[：:？?]/u.test(intro) && !CITATION_OR_EXAMPLE_RE.test(intro);
+}
+
 function isInsideInlineQuoteOrBracket(text: string, index: number): boolean {
   const depths = new Array<number>(INLINE_PAIRED_DELIMITERS.length).fill(0);
   const sym = new Array<boolean>(INLINE_SYMMETRIC_QUOTES.length).fill(false);
@@ -218,6 +235,7 @@ function extractExactSaveAsFile(userText: string): { file: string; requestedFile
   const phraseMatch = SAVE_AS_PHRASE_RE.exec(userText);
   if (!phraseMatch) return undefined;
   const matchOffset = phraseMatch.index;
+  if (!hasDirectSaveInstruction(userText.slice(0, matchOffset))) return undefined;
   if (isInsideInlineQuoteOrBracket(userText, matchOffset)) return undefined;
   const lineStart = userText.lastIndexOf('\n', matchOffset) + 1;
   const lineEndIdx = userText.indexOf('\n', matchOffset);

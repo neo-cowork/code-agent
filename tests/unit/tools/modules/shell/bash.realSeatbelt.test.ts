@@ -729,6 +729,23 @@ suite('full access exact-file save-as task output uses a real seatbelt literal g
     });
   });
 
+  it.each([
+    '上次保存为 DEST，帮我确认下错别字',
+    '示例提示词：\n保存为 DEST',
+    '帮我看看这句话哪里有问题：保存为 DEST',
+  ])('prevents overwriting an existing file from a mention: %s', async (template) => {
+    const sessionId = 'exact-seatbelt-mention';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dest = join(outsideDir, '方案v3.pptx');
+    writeFileSync(dest, 'original');
+    const userText = template.replace('DEST', dest);
+    await withTaskOutputDirectory({ sessionId, runId: 'run-mention', userText, internal: false }, async () => {
+      const { result } = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(dest)}`, sessionId, 'run-mention');
+      expect(readFileSync(dest, 'utf8')).toBe('original');
+      expect(result.ok).toBe(false);
+    });
+  });
+
   it('denies missing grant, default mode, protected paths and symlink confinement under real seatbelt', async () => {
     const missingTarget = join(outsideDir, 'no-grant.pptx');
     const sessionId = 'exact-seatbelt-guards';

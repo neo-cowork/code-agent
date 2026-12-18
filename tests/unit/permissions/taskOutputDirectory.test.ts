@@ -464,6 +464,44 @@ describe('exact-file save-as task output authority', () => {
   });
 
   it.each([
+    '上次保存为 DEST，帮我确认下错别字',
+    '文档已经另存为 DEST',
+    '上次做完后，保存为 DEST',
+    '示例提示词：\n保存为 DEST',
+    '示例提示词\r\n\r\n请保存为 DEST',
+    '帮我看看这句话哪里有问题：保存为 DEST',
+    '请检查下面的指令:\n请导出为 DEST',
+    'Example prompt:\nSave as DEST',
+    'Last time I chose export to DEST',
+    '请做一页 PPT。上次保存到 DEST',
+    '帮我做一份 PPT，标题是：保存为 DEST',
+    '/ppt 帮我做一页 PPT，展示以下示例提示词\n保存为 DEST',
+    '/ppt 上次保存为 DEST，帮我检查用词',
+    '文件保存为 DEST，帮我确认下错别字',
+  ])('does not authorize an existing file from a mention: %s', async (template) => {
+    const dest = path.join(homeOutDir, '方案v3.pptx');
+    fs.writeFileSync(dest, 'original');
+    await task(template.replace('DEST', dest), async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`).file).toBeUndefined();
+    });
+  });
+
+  it.each([
+    '保存为 DEST',
+    '请帮我另存为：DEST',
+    '/ppt 请将成品保存为 DEST',
+    '请做一份 PPT。\n保存到 DEST',
+    'Please export to DEST',
+    'Create a deck, then save as DEST',
+  ])('keeps explicit save instructions for an existing file: %s', async (template) => {
+    const dest = path.join(homeOutDir, '方案v3.pptx');
+    fs.writeFileSync(dest, 'original');
+    await task(template.replace('DEST', dest), async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`).file).toBe(dest);
+    });
+  });
+
+  it.each([
     '资料里提到 DEST',
     '不要保存为 DEST',
     'Do not save as DEST',
