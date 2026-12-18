@@ -1,3 +1,4 @@
+import { declinedTaskName } from './MessageBubble/ToolCallDisplay/delegationPresentation';
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
 import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
@@ -119,9 +120,15 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const envParkedStep = useEnvParkedStep(sessionId);
   const label = useMemo(() => {
     if (streamVisibleNodes.length === 0) return '';
+    const declinedLabel = (tc: NonNullable<TraceNode['toolCall']>) => {
+      const name = tc.success && declinedTaskName(tc.name, tc.metadata);
+      return name ? t.chat.delegationReceipt.headlines.declined.replace('{name}', () => name) : undefined;
+    };
     if (streamVisibleNodes.length === 1) {
       const tc = streamVisibleNodes[0].toolCall;
       if (tc) {
+        const declined = declinedLabel(tc);
+        if (declined) return declined;
         const connectorId = findConnectorIdForToolName(tc.name);
         const terminal = terminalById.get(tc.id);
         if (!terminal) return '';
@@ -156,7 +163,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           stepStatus,
           tc.stepLabel,
           { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
-            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined, resultMetadata: tc.metadata },
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result, metadata: tc.metadata }) : undefined, resultMetadata: tc.metadata },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({
@@ -184,6 +191,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     for (const node of streamVisibleNodes) {
       const tc = node.toolCall;
       if (!tc) continue;
+      const declined = declinedLabel(tc);
+      if (declined) {
+        helperOutcomeLabels.push(declined);
+        continue;
+      }
       // 自动加载重试和已恢复的失败是良性/已收尾状态：**不按失败计**，但**仍要计数**。
       //  · 不按失败计——否则组状态是 ok（无红点、无原因行），组头却写「…未成功」，
       //    正好是 status 那边注释要防的「把成功的一轮演成翻车」。

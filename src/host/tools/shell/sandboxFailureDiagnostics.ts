@@ -1,3 +1,6 @@
+import path from 'node:path';
+import { isPathWithinRoot } from '../../runtime/workspaceScope';
+import { resolveSandboxNetworkPolicy } from '../../sandbox/networkPolicy';
 import { detectScreenshotFailureCause } from '../../permissions/envAssist/screenshotFailureCause';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
 import { containsAppleScriptCommand } from '../../permissions/shellDesktopAutomation';
@@ -197,10 +200,20 @@ export function diagnoseSandboxDenial(input: {
   if (!input.sandboxed || !SANDBOX_DENIAL_PATTERN.test(input.failureText)) return undefined;
 
   const deniedPath = readSandboxDeniedPath(input.failureText);
+  const insideWorkspace = !deniedPath || !path.isAbsolute(deniedPath) || (input.workingDirectory !== undefined && isPathWithinRoot(deniedPath, input.workingDirectory));
+  if (insideWorkspace && /[\\/]?\.env(?:\.[\w-]+)?['"]?(?:$|\s|:)/m.test(deniedPath ?? input.failureText)) {
+    return '沙盒拒绝：没有请用户确认过的命令读不了 .env（里面通常是密钥）。下一步：把 .env 的路径直接写进命令里（例如作为脚本参数），会请用户确认。';
+  }
+  if (insideWorkspace && /(?:^|[\\/])\.(?:git|husky)(?:[\\/'":]|$)/m.test(deniedPath ?? input.failureText)) {
+    return '沙盒拒绝：这条命令没有逐次请用户确认，不能改 .git 或 .husky。下一步：装依赖时加 --ignore-scripts 重试；确实要改就单独用一条写明该路径的命令，会请用户确认。';
+  }
   return deniedPath
     ? `沙盒拒绝：${deniedPath}（沙盒只允许写 ${input.workingDirectory ?? '工作目录'} 与临时目录）。原文件内容没有被改动。下一步：请用户在对话里确认要写入这个位置（或写明「输出目录：路径」），也可以先把文件写到工作目录内再交付。`
     : '沙盒拒绝了工作目录外的写入';
 }
+
+const NETWORK_DENIAL_PATTERN = /\bURLError\b|\bgetaddrinfo\b|\bENOTFOUND\b|\bconnect EPERM\b|NameResolutionError|NewConnectionError|\bConnectError\b|nodename nor servname/;
+const NETWORK_DENIAL_HINT = '沙盒拒绝：脚本里不能直接联网。下一步：先用 curl -o 把内容下载到工作目录（会请用户确认），再让脚本处理本地文件；只是读网页就用网页读取工具。';
 
 export interface BashFailureDiagnosticsInput {
   command: string;
@@ -248,7 +261,7 @@ function diagnoseTccDenial(input: {
     return '诊断：macOS 拒绝了 Neo 模拟键鼠操作（辅助功能权限未开）。请到「系统设置 > 隐私与安全性 > 辅助功能」打开 Neo，再试。';
   }
   if (usesScreencapture && cause.kind === 'screen_recording_permission') {
-    return '诊断：macOS 拒绝了截屏（屏幕录制权限未开）。请到「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo，然后重启 Neo 再试。';
+    return '诊断：macOS 拒绝了截屏（屏幕录制权限未开）。请到「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo，再试。';
   }
   return undefined;
 }
@@ -277,7 +290,10 @@ export function diagnoseBashFailure(input: BashFailureDiagnosticsInput): string[
   const nodeTool = input.command.match(NODE_TOOL_PATTERN)?.[1];
   const failureText = [input.message, input.stdout, input.stderr].filter(Boolean).join('\n');
 
-  const sandboxDenial = diagnoseSandboxDenial({
+  // 命令里没有 curl / pip 这类联网程序时沙盒断网：脚本里的请求会失败，别把它说成写到了文件夹外。
+  const networkDenied = input.sandboxed && NETWORK_DENIAL_PATTERN.test(failureText)
+    && !resolveSandboxNetworkPolicy({ command: input.command });
+  const sandboxDenial = networkDenied ? NETWORK_DENIAL_HINT : diagnoseSandboxDenial({
     failureText,
     sandboxed: input.sandboxed,
     workingDirectory: input.workingDirectory,

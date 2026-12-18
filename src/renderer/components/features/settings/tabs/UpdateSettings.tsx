@@ -402,7 +402,11 @@ export function getDesktopShellDiagnosticRows(
   if (diagnostics.repairActions?.length) {
     rows.push({
       label: labels.repairActions,
-      value: diagnostics.repairActions.map((action) => action.label).join(' · '),
+      value: diagnostics.repairActions.map((action) => (
+        action.kind === 'clear-webserver-port'
+          ? text.desktopShell.repairActionLabels.clearWebserverPort
+          : action.label
+      )).join(' · '),
     });
   }
   return rows;
@@ -454,7 +458,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
   onUpdateInfoChange,
   onShowUpdateModal,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const updateText = t.settings.update;
   const [isChecking, setIsChecking] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
@@ -740,9 +744,9 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
   // Whether the check/update buttons should be disabled
   const isDisabled = shouldDisableUpdateActions(isWebMode(), hasNativeUpdateBridge());
   const rendererBundlePendingActivation = hasRendererBundlePendingActivation(rendererBundleStatus, loadedRendererBundle);
-  const rendererBundleActivationText = getRendererBundleActivationText(rendererBundleStatus, loadedRendererBundle);
+  const rendererBundleActivationText = getRendererBundleActivationText(rendererBundleStatus, loadedRendererBundle, language);
   const rendererBundleReloadBlockedReason = rendererBundlePendingActivation
-    ? getRendererBundleReloadBlockedReason({ runningSessionCount, processingSessionCount, isProcessing })
+    ? getRendererBundleReloadBlockedReason({ runningSessionCount, processingSessionCount, isProcessing, language })
     : null;
   const visibleRuntimeCapabilities = buildRuntimeCapabilityRows(runtimeAssetsStatus, updateText.runtimeAssets, isDeveloperMode);
 

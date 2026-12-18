@@ -82,6 +82,7 @@ describe('screenshot_page — execute', () => {
     existsSyncMock.mockReturnValue(true);
     statSyncMock.mockReturnValue({ size: 4096 });
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue('test-zhipu-key'),
     });
   });
@@ -353,6 +354,7 @@ describe('screenshot_page — execute', () => {
 
   it('vision analysis silently skipped without zhipu key', async () => {
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({}),
       getApiKey: vi.fn().mockReturnValue(undefined),
     });
     global.fetch = vi.fn().mockResolvedValue({

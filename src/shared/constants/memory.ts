@@ -195,6 +195,8 @@ export const ROLE_ASSETS = {
   PROJECTS_DIR: 'projects',
   /** 角色/项目记忆正文子目录名 */
   MEMORIES_SUBDIR: 'memories',
+  /** 角色/项目记忆冲突待确认候选子目录名（同域、不在注入索引与主动召回内） */
+  CANDIDATES_SUBDIR: 'candidates',
   /** 记忆索引文件名（注入用，格式与全局 Light Memory INDEX.md 一致） */
   INDEX_FILENAME: 'MEMORY.md',
   /** 工作履历文件名（产物清单，设计 §4.3） */
@@ -269,6 +271,11 @@ export const ROLE_FIRST_WAKE_THINKING_TIMER_MAX_AGE_MS = 10 * 60 * 1000;
 
 /** 角色主动性（cadence 触发器 + 醒来循环，内部文档） */
 export const ROLE_PROACTIVITY = {
+  REPORT_RETRY_MS: 30_000,
+  REPORT_SEND_TIMEOUT_MS: 15_000,
+  REPORT_PENDING_LIMIT: 32,
+  TELEGRAM_PART_LENGTH: 4096,
+  FEISHU_PART_LENGTH: 4096,
   /** 单次醒来最大工具调用轮数（硬约束，传给醒来实例的 maxIterations）。
    *  提示词按「读履历 → 逐个检查产物 → 四选一决策」的多步工作流设计，15 轮是完整预算。 */
   WAKE_MAX_ITERATIONS: 15,
@@ -301,6 +308,8 @@ export const ROLE_PROACTIVITY = {
   /** 提取不到决策标记时的保守兜底决策 */
   FALLBACK_DECISION: 'report',
   BASIS_TAG_PATTERN: /<basis>\s*([^<>]*?)\s*<\/basis>/i,
+  WAKE_CHECKPOINT_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+  WAKE_OBSERVE_TIMEOUT_MS: 15_000,
   WAKE_LEDGER_MAX_ROWS: 256,
   WAKE_LEDGER_DEDUP_DAYS: 30,
   WAKE_LEDGER_FUNNEL_DAYS: 7,

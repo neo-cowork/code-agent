@@ -3,11 +3,13 @@
 // 所有 Provider 共享，避免重复实现
 // ============================================================================
 
+import { classifyProviderFallbackReason } from '../modelRouterPolicy';
 import { logger } from './shared';
 import { EventEmitter } from 'events';
 import { getProviderHealthMonitor } from '../providerHealthMonitor';
 import { normalizeErrorMessage } from '../../lightMemory/normalizeErrorMessage';
 import { formatThrownError } from '../../../shared/utils/providerError';
+import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { isQuotaSuspendWaitMs, isQuotaWaitSuspendEligible, isQuotaWaitSuspendError, QuotaWaitSuspendError } from './quotaWaitSuspend';
 
 import { BAD_SUCCESS_BODY_MAX_RETRIES, isRetryableBadSuccessBody } from './badSuccessBody';
@@ -157,6 +159,8 @@ export function isRetryableModelCallError(err: unknown): boolean {
   const errCode = (err as NodeJS.ErrnoException).code;
   if (includesAnyPattern(msg, NON_RETRYABLE_PATTERNS)) return false;
   if (includesAnyPattern(msg, FALLBACK_ONLY_PATTERNS)) return false;
+  // 套餐用量用完要等到重置，几秒后再试没有意义；能停靠的主循环另走 quotaSuspendErrorFor 挂起。
+  if (!isQuotaWaitSuspendEligible() && detectUsageLimit(err)) return false;
   // 2xx 但响应体不可用（截断/空体/HTML）：结构判定，状态码 200 不在下面的白名单里。
   if (isRetryableBadSuccessBody(err)) return true;
   const status = getErrorStatus(err);
@@ -342,7 +346,18 @@ export function quotaSuspendErrorFor(err: unknown, now = Date.now()): QuotaWaitS
   if (isQuotaWaitSuspendError(err)) return err;
   const waitMs = extractUncappedRetryAfterMs(err, now);
   if (waitMs == null || !isQuotaSuspendWaitMs(waitMs)) return null;
-  return new QuotaWaitSuspendError(now + waitMs, waitMs);
+  return new QuotaWaitSuspendError(now + waitMs, waitMs, waitFailureCategory(err), err);
+}
+
+function waitFailureCategory(err: unknown): QuotaWaitSuspendError['failureCategory'] {
+  const status = getErrorStatus(err);
+  if (status === 429) return 'rate_limit';
+  const { message, code } = describeFallbackError(err);
+  if (status === 402 || /billing|payment required/i.test(message)) return 'billing';
+  const category = classifyProviderFallbackReason(message, code);
+  if (category === 'quota' || category === 'rate_limit') return category;
+  if (status !== undefined && status >= 500 && status < 600) return 'transient_5xx';
+  return undefined;
 }
 
 /**

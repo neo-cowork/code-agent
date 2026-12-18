@@ -57,6 +57,7 @@ type VoiceWorkEvent =
   | {
       phase: 'first_cua_action';
       workItemId: string;
+      turnId?: string;
       speechStoppedAt: number;
       firstCuaAt: number;
       speechToDispatchMs: number;
@@ -66,6 +67,8 @@ type VoiceWorkEvent =
       thinkMs: number;
       actMs: number;
       firstAction: string;
+      /** 仅 shell 启动回执携带：命令行 open 链的成败。CUA 回执不带这个字段。 */
+      firstActionOutcome?: 'success' | 'failure';
     }
   /**
    * 通话里采了一次屏幕上下文。**没有 workItemId**——采集发生在派活之前，此刻还没有活；
@@ -199,6 +202,7 @@ export function recordVoiceWorkEvent(event: VoiceWorkEvent): void {
           }
         : { 'voice_work.work_item_id': event.workItemId }),
       ...(event.phase === 'first_cua_action' ? {
+        ...(event.turnId ? { 'voice_work.turn_id': event.turnId } : {}),
         'voice_work.speech_stopped_at': event.speechStoppedAt,
         'voice_work.first_cua_at': event.firstCuaAt,
         'voice_work.speech_to_dispatch_ms': event.speechToDispatchMs,
@@ -208,6 +212,7 @@ export function recordVoiceWorkEvent(event: VoiceWorkEvent): void {
         'voice_work.think_ms': event.thinkMs,
         'voice_work.act_ms': event.actMs,
         'voice_work.first_action': event.firstAction,
+        ...(event.firstActionOutcome ? { 'voice_work.first_action_outcome': event.firstActionOutcome } : {}),
       } : {}),
       ...(event.phase === 'narration_spoken' || event.phase === 'narration_dropped' ? {
         'voice_work.narration_status': event.status,

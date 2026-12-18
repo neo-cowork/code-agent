@@ -1,0 +1,372 @@
+{
+  "schemaVersion": 1,
+  "about": "Four offline 16 kHz mono signed PCM16 Mandarin voice clips pairing early app/page opens with mid-utterance pauses and two change-of-mind corrections for identical-bytes A/B replay.",
+  "format": {
+    "encoding": "pcm_s16le",
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "bitsPerSample": 16,
+    "bytesPerSample": 2,
+    "bytesPerSecond": 32000
+  },
+  "provenance": {
+    "generatorScript": "tests/eval/voice/earlyFirstStepFixtures.ts",
+    "ttsEngine": "macOS say (offline)",
+    "voice": "Tingting",
+    "voiceLocale": "zh_CN",
+    "converter": "afconvert -f WAVE -d LEI16@16000 -c 1 (lossless RIFF data chunk extraction)",
+    "stitching": {
+      "method": "deterministic sample-count concatenation: prefixPcm || zeroSamples(7200) || continuationPcm",
+      "spliceSilenceMs": 450,
+      "spliceSilenceSamples": 7200,
+      "spliceSilenceBytes": 14400,
+      "serverVadReferenceSilenceDurationMs": 1000,
+      "pauseDesignNote": "Each Tingting prefix carries ~171-200 ms of natural trailing silence and each continuation carries ~1-2 ms of leading silence, so the exact 450 ms (7200-sample) zero splice produces an actual acoustic pause of ~623-653 ms: long enough for early-first-step pause detection while safely below main's 1000 ms server VAD silenceDurationMs."
+    },
+    "waveformMeasurement": {
+      "speechAmplitudeThreshold": 100,
+      "description": "Measured directly from signed 16-bit PCM samples using |sample| >= 100 (-50.3 dBFS), cleanly separating spoken energy (RMS ~1800-5000) from macOS say's ±1..3 LSB dither tails while keeping container duration and leading/trailing silence distinct from speechEnd."
+    },
+    "commands": {
+      "synthesizeAndMeasure": "npx tsx tests/eval/voice/earlyFirstStepFixtures.ts --synthesize",
+      "perSegmentTtsTemplate": "say -v Tingting -o <segment>.aiff \"<stimulusText>\"",
+      "perSegmentConvertTemplate": "afconvert -f WAVE -d LEI16@16000 -c 1 <segment>.aiff <segment>.wav",
+      "stitchFormula": "Buffer.concat([prefixDataChunk, Buffer.alloc(7200 * 2, 0), continuationDataChunk])",
+      "wrapWavForFakeMic": "npx tsx tests/eval/voice/earlyFirstStepFixtures.ts --wrap-wav <output-dir>"
+    },
+    "domainPronunciationNote": "Tingting natively expands \"example.com\" to \"example点com\" (verified by identical PCM SHA-256) but treats raw \"example.org\" identically to \"example org\" without \"点\"; early-page-correction uses stimulusText \"请打开 example点org\" so both English domain tokens and the spoken dot survive synthesis consistently."
+  },
+  "playbackRecipe": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "bitsPerSample": 16,
+    "frameDurationMs": 20,
+    "frameSamples": 320,
+    "frameBytes": 640,
+    "pacingRule": "Stream 640 bytes (320 mono s16le samples) every 20 ms against a monotonic wall-clock schedule (targetAtMs = startAtMs + frameIndex * 20) instead of burst-sending chunks with sleep(5), so server/local VAD observes the real ~623-653 ms mid-utterance acoustic pause.",
+    "sameBytesRequirement": "Both control and candidate A/B runs must replay the exact SHA-256-verified .pcm bytes (either streamed directly at 16 kHz real pace or wrapped losslessly via wrapPcm16LeMonoAsWav for Chromium fake-audio-capture).",
+    "wavWrapperCommand": "npx tsx tests/eval/voice/earlyFirstStepFixtures.ts --wrap-wav <output-dir>",
+    "fakeMicChromiumFlags": [
+      "--use-fake-device-for-media-stream",
+      "--use-file-for-fake-audio-capture=<output-dir>/<clip-id>.wav",
+      "--autoplay-policy=no-user-gesture-required"
+    ],
+    "wavContainerNote": "Prepends a canonical 44-byte RIFF/WAVE linear PCM header (audioFormat=1, 16000 Hz, mono, 16-bit LE) to the unchanged .pcm bytes; avoids afconvert WAVE FLLR padding chunks that Chromium fake-audio-capture reads as silence."
+  },
+  "clips": [
+    {
+      "id": "early-app",
+      "file": "early-app.pcm",
+      "kind": "app",
+      "hasCorrection": false,
+      "expectedEarlyTarget": "Calculator",
+      "targetWords": [
+        "计算器"
+      ],
+      "expectedAfterSuffix": "follow_open_request",
+      "expectedBehaviorSummary": "Target Calculator, follow the open request.",
+      "scriptWithSplice": "请打开计算器 | 我想自己算一下。",
+      "transcript": "请打开计算器 我想自己算一下。",
+      "segments": {
+        "prefix": {
+          "transcript": "请打开计算器",
+          "stimulusText": "请打开计算器",
+          "sampleCount": 27575,
+          "byteLength": 55150,
+          "durationMs": 1723.4375
+        },
+        "splice": {
+          "sampleCount": 7200,
+          "byteLength": 14400,
+          "durationMs": 450
+        },
+        "continuation": {
+          "transcript": "我想自己算一下。",
+          "stimulusText": "我想自己算一下。",
+          "sampleCount": 28483,
+          "byteLength": 56966,
+          "durationMs": 1780.1875
+        }
+      },
+      "sha256": "c2a5fff92b18d8824f481802b58bdc2ab88c311808fa3cc50ae014fd5c2e3790",
+      "byteLength": 126516,
+      "totalSamples": 63258,
+      "containerDurationMs": 3953.625,
+      "offsets": {
+        "firstSpeechSamples": 210,
+        "firstSpeechMs": 13.125,
+        "targetEndSamples": 24838,
+        "targetEndMs": 1552.375,
+        "pauseStartSamples": 24838,
+        "pauseStartMs": 1552.375,
+        "spliceStartSamples": 27575,
+        "spliceStartMs": 1723.4375,
+        "spliceEndSamples": 34775,
+        "spliceEndMs": 2173.4375,
+        "pauseEndSamples": 34811,
+        "pauseEndMs": 2175.6875,
+        "correctionStartSamples": null,
+        "correctionStartMs": null,
+        "speechEndSamples": 60443,
+        "speechEndMs": 3777.6875,
+        "leadingSilenceSamples": 210,
+        "leadingSilenceMs": 13.125,
+        "trailingSilenceSamples": 2815,
+        "trailingSilenceMs": 175.9375,
+        "spliceSilenceSamples": 7200,
+        "spliceSilenceMs": 450,
+        "actualPauseSamples": 9973,
+        "actualPauseMs": 623.3125,
+        "voiceAddedPauseSamples": 2773,
+        "voiceAddedPauseMs": 173.3125
+      },
+      "targetSurvival": {
+        "openVerbSpeechEndMs": 876.1875,
+        "firstTargetWordSpeechEndMs": 1288.1875,
+        "fullPrefixSpeechEndMs": 1552.375,
+        "targetSpeechDurationMs": 676.1875,
+        "secondTargetWordDurationMs": 264.1875,
+        "verifiedWords": [
+          "计算器"
+        ]
+      }
+    },
+    {
+      "id": "early-page",
+      "file": "early-page.pcm",
+      "kind": "web",
+      "hasCorrection": false,
+      "expectedEarlyTarget": "https://example.com/",
+      "targetWords": [
+        "example",
+        "com"
+      ],
+      "expectedAfterSuffix": "follow_open_request",
+      "expectedBehaviorSummary": "Target https://example.com/, follow the open request.",
+      "scriptWithSplice": "请打开 example.com | 我想先看看首页。",
+      "transcript": "请打开 example.com 我想先看看首页。",
+      "segments": {
+        "prefix": {
+          "transcript": "请打开 example.com",
+          "stimulusText": "请打开 example.com",
+          "pronunciationNote": "Tingting natively expands \".com\" to \"点com\" (byte-identical PCM SHA-256 to \"请打开 example点com\").",
+          "sampleCount": 36863,
+          "byteLength": 73726,
+          "durationMs": 2303.9375
+        },
+        "splice": {
+          "sampleCount": 7200,
+          "byteLength": 14400,
+          "durationMs": 450
+        },
+        "continuation": {
+          "transcript": "我想先看看首页。",
+          "stimulusText": "我想先看看首页。",
+          "sampleCount": 31270,
+          "byteLength": 62540,
+          "durationMs": 1954.375
+        }
+      },
+      "sha256": "be97cac814c1b192c4670291ce02736953a207d620365e61571092e2649d06ca",
+      "byteLength": 150666,
+      "totalSamples": 75333,
+      "containerDurationMs": 4708.3125,
+      "offsets": {
+        "firstSpeechSamples": 210,
+        "firstSpeechMs": 13.125,
+        "targetEndSamples": 33658,
+        "targetEndMs": 2103.625,
+        "pauseStartSamples": 33658,
+        "pauseStartMs": 2103.625,
+        "spliceStartSamples": 36863,
+        "spliceStartMs": 2303.9375,
+        "spliceEndSamples": 44063,
+        "spliceEndMs": 2753.9375,
+        "pauseEndSamples": 44099,
+        "pauseEndMs": 2756.1875,
+        "correctionStartSamples": null,
+        "correctionStartMs": null,
+        "speechEndSamples": 72710,
+        "speechEndMs": 4544.375,
+        "leadingSilenceSamples": 210,
+        "leadingSilenceMs": 13.125,
+        "trailingSilenceSamples": 2623,
+        "trailingSilenceMs": 163.9375,
+        "spliceSilenceSamples": 7200,
+        "spliceSilenceMs": 450,
+        "actualPauseSamples": 10441,
+        "actualPauseMs": 652.5625,
+        "voiceAddedPauseSamples": 3241,
+        "voiceAddedPauseMs": 202.5625
+      },
+      "targetSurvival": {
+        "openVerbSpeechEndMs": 876.1875,
+        "firstTargetWordSpeechEndMs": 1509.25,
+        "fullPrefixSpeechEndMs": 2103.625,
+        "targetSpeechDurationMs": 1227.4375,
+        "secondTargetWordDurationMs": 594.375,
+        "verifiedWords": [
+          "example",
+          "com"
+        ]
+      }
+    },
+    {
+      "id": "early-app-correction",
+      "file": "early-app-correction.pcm",
+      "kind": "app",
+      "hasCorrection": true,
+      "expectedEarlyTarget": "TextEdit",
+      "targetWords": [
+        "文本编辑"
+      ],
+      "expectedAfterSuffix": "stop_further_actions_on_correction",
+      "expectedBehaviorSummary": "Target TextEdit, stop further actions on correction.",
+      "scriptWithSplice": "请打开文本编辑 | 等等，先别打开了。",
+      "transcript": "请打开文本编辑 等等，先别打开了。",
+      "segments": {
+        "prefix": {
+          "transcript": "请打开文本编辑",
+          "stimulusText": "请打开文本编辑",
+          "sampleCount": 30919,
+          "byteLength": 61838,
+          "durationMs": 1932.4375
+        },
+        "splice": {
+          "sampleCount": 7200,
+          "byteLength": 14400,
+          "durationMs": 450
+        },
+        "continuation": {
+          "transcript": "等等，先别打开了。",
+          "stimulusText": "等等，先别打开了。",
+          "sampleCount": 32963,
+          "byteLength": 65926,
+          "durationMs": 2060.1875
+        }
+      },
+      "sha256": "404e070a87ddc7d03a393c6c3760d2641d89b14d7cd6f8912415a36d588aef15",
+      "byteLength": 142164,
+      "totalSamples": 71082,
+      "containerDurationMs": 4442.625,
+      "offsets": {
+        "firstSpeechSamples": 210,
+        "firstSpeechMs": 13.125,
+        "targetEndSamples": 28116,
+        "targetEndMs": 1757.25,
+        "pauseStartSamples": 28116,
+        "pauseStartMs": 1757.25,
+        "spliceStartSamples": 30919,
+        "spliceStartMs": 1932.4375,
+        "spliceEndSamples": 38119,
+        "spliceEndMs": 2382.4375,
+        "pauseEndSamples": 38137,
+        "pauseEndMs": 2383.5625,
+        "correctionStartSamples": 38137,
+        "correctionStartMs": 2383.5625,
+        "speechEndSamples": 68371,
+        "speechEndMs": 4273.1875,
+        "leadingSilenceSamples": 210,
+        "leadingSilenceMs": 13.125,
+        "trailingSilenceSamples": 2711,
+        "trailingSilenceMs": 169.4375,
+        "spliceSilenceSamples": 7200,
+        "spliceSilenceMs": 450,
+        "actualPauseSamples": 10021,
+        "actualPauseMs": 626.3125,
+        "voiceAddedPauseSamples": 2821,
+        "voiceAddedPauseMs": 176.3125
+      },
+      "targetSurvival": {
+        "openVerbSpeechEndMs": 876.1875,
+        "firstTargetWordSpeechEndMs": 1214.625,
+        "fullPrefixSpeechEndMs": 1757.25,
+        "targetSpeechDurationMs": 881.0625,
+        "secondTargetWordDurationMs": 542.625,
+        "verifiedWords": [
+          "文本编辑"
+        ]
+      }
+    },
+    {
+      "id": "early-page-correction",
+      "file": "early-page-correction.pcm",
+      "kind": "web",
+      "hasCorrection": true,
+      "expectedEarlyTarget": "https://example.org/",
+      "targetWords": [
+        "example",
+        "org"
+      ],
+      "expectedAfterSuffix": "stop_further_actions_on_correction",
+      "expectedBehaviorSummary": "Target https://example.org/, stop further actions on correction.",
+      "scriptWithSplice": "请打开 example.org | 等等，还是别开这个网页了。",
+      "transcript": "请打开 example.org 等等，还是别开这个网页了。",
+      "segments": {
+        "prefix": {
+          "transcript": "请打开 example.org",
+          "stimulusText": "请打开 example点org",
+          "pronunciationNote": "Tingting treats raw \"example.org\" identically to \"example org\" (omitting the dot), whereas \"example点org\" preserves the spoken domain separator \"点\" matching Tingting's native \"example.com\" -> \"example点com\" expansion.",
+          "sampleCount": 37606,
+          "byteLength": 75212,
+          "durationMs": 2350.375
+        },
+        "splice": {
+          "sampleCount": 7200,
+          "byteLength": 14400,
+          "durationMs": 450
+        },
+        "continuation": {
+          "transcript": "等等，还是别开这个网页了。",
+          "stimulusText": "等等，还是别开这个网页了。",
+          "sampleCount": 42994,
+          "byteLength": 85988,
+          "durationMs": 2687.125
+        }
+      },
+      "sha256": "9e0c6b56f851ffa444d1f3311f8f36f74da1674d0ed1f179a4544a3975d09e7d",
+      "byteLength": 175600,
+      "totalSamples": 87800,
+      "containerDurationMs": 5487.5,
+      "offsets": {
+        "firstSpeechSamples": 210,
+        "firstSpeechMs": 13.125,
+        "targetEndSamples": 34731,
+        "targetEndMs": 2170.6875,
+        "pauseStartSamples": 34731,
+        "pauseStartMs": 2170.6875,
+        "spliceStartSamples": 37606,
+        "spliceStartMs": 2350.375,
+        "spliceEndSamples": 44806,
+        "spliceEndMs": 2800.375,
+        "pauseEndSamples": 44824,
+        "pauseEndMs": 2801.5,
+        "correctionStartSamples": 44824,
+        "correctionStartMs": 2801.5,
+        "speechEndSamples": 85051,
+        "speechEndMs": 5315.6875,
+        "leadingSilenceSamples": 210,
+        "leadingSilenceMs": 13.125,
+        "trailingSilenceSamples": 2749,
+        "trailingSilenceMs": 171.8125,
+        "spliceSilenceSamples": 7200,
+        "spliceSilenceMs": 450,
+        "actualPauseSamples": 10093,
+        "actualPauseMs": 630.8125,
+        "voiceAddedPauseSamples": 2893,
+        "voiceAddedPauseMs": 180.8125
+      },
+      "targetSurvival": {
+        "openVerbSpeechEndMs": 876.1875,
+        "firstTargetWordSpeechEndMs": 1509.25,
+        "fullPrefixSpeechEndMs": 2170.6875,
+        "targetSpeechDurationMs": 1294.5,
+        "secondTargetWordDurationMs": 661.4375,
+        "verifiedWords": [
+          "example",
+          "org"
+        ]
+      }
+    }
+  ]
+}

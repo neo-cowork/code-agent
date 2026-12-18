@@ -3,12 +3,15 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { quotaSuspendErrorFor } from '../../../src/host/model/providers/retryStrategy';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { PROVIDER_REGISTRY } from '../../../src/host/model/providerRegistry';
 import {
   DEFAULT_PROVIDER,
   DEFAULT_MODELS,
+  MODEL_API_ENDPOINTS,
   PROVIDER_FALLBACK_CHAIN,
+  VISION_DEFAULT_MODELS,
 } from '../../../src/shared/constants';
 import type { ModelConfig, ModelProvider } from '../../../src/shared/contract';
 import type { ModelMessage } from '../../../src/host/model/types';
@@ -59,10 +62,11 @@ const ARTIFACT_REPAIR_FULL_REWRITE_TIMEOUT_OPTIONS = {
 // Mocks
 // --------------------------------------------------------------------------
 
+const loggerWarnMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: loggerWarnMock,
     error: vi.fn(),
     debug: vi.fn(),
   }),
@@ -472,12 +476,19 @@ describe('ModelRouter', () => {
       expect(router.getModelInfo(fallback!.provider, fallback!.model)?.supportsVision).toBe(true);
     });
 
+    it('picks the latest vision model of the same provider, not the first id that contains flash', () => {
+      const fallback = router.getFallbackConfig('vision', {
+        provider: 'zhipu', model: 'glm-5.3', maxTokens: 8192, baseUrl: MODEL_API_ENDPOINTS.zhipuOfficial,
+      });
+      expect(fallback).toMatchObject({ provider: 'zhipu', model: VISION_DEFAULT_MODELS.zhipu });
+    });
+
     it('should allow overriding fallback models', () => {
       router.setFallbackModel('vision', 'openai', 'gpt-4o');
-      // 用 deepseek（无 vision 模型），强制走默认 fallback 而非 same-provider
+      // 用 perplexity（无 vision 模型），强制走默认 fallback 而非 same-provider
       const originalConfig: ModelConfig = {
-        provider: 'deepseek',
-        model: 'deepseek-chat',
+        provider: 'perplexity',
+        model: 'sonar',
         maxTokens: 8192,
       };
       const fallback = router.getFallbackConfig('vision', originalConfig);
@@ -1748,8 +1759,9 @@ describe('ModelRouter', () => {
     });
 
     it('classifies quota fallback reasons distinctly from timeout exhaustion wording', async () => {
+      const primaryErr = new Error('Xiaomi API error: 402 - insufficient balance');
       const primaryProvider = {
-        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 402 - insufficient balance')),
+        inference: vi.fn().mockRejectedValue(primaryErr),
       } as any;
       const zhipuProvider = {
         inference: vi.fn().mockResolvedValue({ type: 'text', content: 'fallback ok', finishReason: 'stop' }),
@@ -1758,49 +1770,26 @@ describe('ModelRouter', () => {
       (router as any).providers.set('xiaomi', primaryProvider);
       (router as any).providers.set('zhipu', zhipuProvider);
 
-      const result = await router.inference(
-        [{ role: 'user', content: '生成一个 HTML 游戏' }],
-        [],
-        {
-          provider: 'xiaomi',
-          model: 'mimo-v2.5-pro',
-          apiKey: 'test-key',
-          maxTokens: 1000,
-          adaptive: true,
-        },
-        vi.fn(),
-      );
-
-      expect(result.fallback).toMatchObject({
-        category: 'quota',
-        to: { provider: 'zhipu', model: 'glm-4.7-flash' },
-        tried: [
+      await expect(
+        router.inference(
+          [{ role: 'user', content: '生成一个 HTML 游戏' }],
+          [],
           {
             provider: 'xiaomi',
             model: 'mimo-v2.5-pro',
-            status: 'tried',
-            reason: 'primary_failed',
-            category: 'quota',
+            apiKey: 'test-key',
+            maxTokens: 1000,
+            adaptive: true,
           },
-          {
-            provider: 'zhipu',
-            model: 'glm-4.7-flash',
-            status: 'selected',
-            reason: 'fallback_selected',
-            category: 'quota',
-          },
-        ],
-      });
-      expect(broadcastToRendererMock).toHaveBeenCalledWith(
-        'provider:fallback',
-        expect.objectContaining({
-          category: 'quota',
-          reason: expect.stringContaining('insufficient balance'),
-          tried: expect.arrayContaining([
-            expect.objectContaining({ provider: 'xiaomi', status: 'tried', reason: 'primary_failed' }),
-            expect.objectContaining({ provider: 'zhipu', status: 'selected', reason: 'fallback_selected' }),
-          ]),
-        }),
+          vi.fn(),
+        ),
+      ).rejects.toBe(primaryErr);
+
+      expect((primaryErr as Error & { modelFallback?: unknown }).modelFallback).toBeUndefined();
+      expect(zhipuProvider.inference).toHaveBeenCalledTimes(0);
+      expect(broadcastToRendererMock).not.toHaveBeenCalled();
+      expect(loggerWarnMock).toHaveBeenCalledWith(
+        expect.stringMatching(/Cross-provider fallback refused \(consent_required\).*xiaomi\/mimo-v2\.5-pro.*category=quota/),
       );
     });
 
@@ -1850,7 +1839,7 @@ describe('ModelRouter', () => {
           : null,
       );
       const primaryProvider = {
-        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 402 - insufficient balance')),
+        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 503 Service Unavailable')),
       } as any;
       const zhipuProvider = {
         inference: vi.fn().mockResolvedValue({ type: 'text', content: 'should skip', finishReason: 'stop' }),
@@ -1858,10 +1847,15 @@ describe('ModelRouter', () => {
       const openaiProvider = {
         inference: vi.fn().mockResolvedValue({ type: 'text', content: 'openai fallback ok', finishReason: 'stop' }),
       } as any;
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      const responsesProvider = {
+        inference: vi.fn().mockRejectedValue(new Error('DeepSeek API error: 503 service unavailable')),
+      } as any;
 
       (router as any).providers.set('xiaomi', primaryProvider);
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('openai', openaiProvider);
+      (router as any).providers.set('responses', responsesProvider);
 
       const result = await router.inference(
         [{ role: 'user', content: '生成一个 HTML 游戏' }],
@@ -1874,6 +1868,8 @@ describe('ModelRouter', () => {
           adaptive: true,
         },
         vi.fn(),
+        undefined,
+        { artifactRepairActive: true },
       );
 
       expect(result).toMatchObject({
@@ -1907,7 +1903,7 @@ describe('ModelRouter', () => {
 
     it('attaches exhausted fallback trace when every fallback candidate fails', async () => {
       const primaryProvider = {
-        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 402 - insufficient balance')),
+        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 503 Service Unavailable')),
       } as any;
       const zhipuProvider = {
         inference: vi.fn().mockRejectedValue(new Error('Zhipu API error: 503 service unavailable')),
@@ -1927,6 +1923,8 @@ describe('ModelRouter', () => {
       (router as any).providers.set('openai', openaiProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
       (router as any).providers.set('deepseek', deepseekProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', deepseekProvider);
 
       let thrown: unknown;
       try {
@@ -1941,6 +1939,8 @@ describe('ModelRouter', () => {
             adaptive: true,
           },
           vi.fn(),
+          undefined,
+          { artifactRepairActive: true },
         );
       } catch (error) {
         thrown = error;
@@ -1950,7 +1950,7 @@ describe('ModelRouter', () => {
       expect((thrown as Error & { modelFallback?: unknown }).modelFallback).toMatchObject({
         from: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
         to: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
-        category: 'quota',
+        category: 'provider_unavailable',
         strategy: 'adaptive-provider-fallback',
         tried: expect.arrayContaining([
           expect.objectContaining({ provider: 'xiaomi', status: 'tried', reason: 'primary_failed' }),
@@ -2147,7 +2147,7 @@ describe('ModelRouter', () => {
 
     it('reorders persistent artifact fallback chain to prefer deepseek before moonshot', async () => {
       const primaryProvider = {
-        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 402 - insufficient balance')),
+        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 503 Service Unavailable')),
       } as any;
       const zhipuProvider = {
         inference: vi.fn().mockRejectedValue(new Error('zhipu temporary failure')),
@@ -2184,6 +2184,8 @@ describe('ModelRouter', () => {
         [],
         config,
         vi.fn(),
+        undefined,
+        { artifactRepairActive: true },
       );
 
       expect(result).toMatchObject({ type: 'text', content: 'deepseek artifact fallback' });
@@ -2211,6 +2213,10 @@ describe('ModelRouter', () => {
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('openai', openaiProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', {
+        inference: vi.fn().mockResolvedValue({ type: 'text', content: '', finishReason: 'stop' }),
+      } as any);
 
       const config: ModelConfig = {
         provider: 'xiaomi',
@@ -2247,6 +2253,10 @@ describe('ModelRouter', () => {
       (router as any).providers.set('xiaomi', primaryProvider);
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', {
+        inference: vi.fn().mockResolvedValue({ type: 'text', content: '', finishReason: 'stop' }),
+      } as any);
       healthMonitorMock.getHealth.mockImplementation((provider: string) => {
         if (provider === 'openai') {
           return { status: 'unavailable' };
@@ -2337,6 +2347,214 @@ describe('ModelRouter', () => {
       // 余额不足是 quota（「余额或额度用完了」），不冒充密钥
       expect(healthMonitorMock.recordFailure).toHaveBeenCalledWith('xiaomi', { scope: 'provider', kind: 'quota' });
     });
+
+    describe('ADR-090 consent_required refusal vs transient fallback', () => {
+      const adaptiveXiaomiConfig: ModelConfig = {
+        provider: 'xiaomi',
+        model: 'mimo-v2.5-pro',
+        apiKey: 'test-key',
+        maxTokens: 1000,
+        adaptive: true,
+      };
+
+      it('(a) refuses cross-provider fallback on 402 insufficient balance in adaptive mode and logs consent_required', async () => {
+        const quota402 = Object.assign(
+          new Error('Xiaomi API error: 402 Payment Required - insufficient balance'),
+          { statusCode: 402 },
+        );
+        const primaryProvider = { inference: vi.fn().mockRejectedValue(quota402) } as any;
+        const zhipuProvider = {
+          inference: vi.fn().mockResolvedValue({ type: 'text', content: 'fallback must not run', finishReason: 'stop' }),
+        } as any;
+        (router as any).providers.set('xiaomi', primaryProvider);
+        (router as any).providers.set('zhipu', zhipuProvider);
+
+        const outcome = await router
+          .inference([{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig)
+          .then(
+            (res) => ({ ok: true as const, res }),
+            (err: unknown) => ({ ok: false as const, err }),
+          );
+
+        expect(zhipuProvider.inference).toHaveBeenCalledTimes(0);
+        expect(outcome).toEqual({ ok: false, err: quota402 });
+        expect(quota402.message).toBe('Xiaomi API error: 402 Payment Required - insufficient balance');
+        expect((quota402 as Error & { modelFallback?: unknown }).modelFallback).toBeUndefined();
+        expect(broadcastToRendererMock).not.toHaveBeenCalled();
+        expect(loggerWarnMock).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /^[^\n]*Cross-provider fallback refused \(consent_required\): xiaomi\/mimo-v2\.5-pro \(category=quota, blocker=quota_exhausted\)[^\n]*$/,
+          ),
+        );
+      });
+
+      it('(b) refuses cross-provider fallback on 429 usage_limit without near resetAt in adaptive mode', async () => {
+        const usage429 = Object.assign(new Error('429 usage limit reached'), { statusCode: 429 });
+        const primaryProvider = { inference: vi.fn().mockRejectedValue(usage429) } as any;
+        const zhipuProvider = {
+          inference: vi.fn().mockResolvedValue({ type: 'text', content: 'fallback must not run', finishReason: 'stop' }),
+        } as any;
+        (router as any).providers.set('xiaomi', primaryProvider);
+        (router as any).providers.set('zhipu', zhipuProvider);
+
+        const outcome = await router
+          .inference([{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig)
+          .then(
+            (res) => ({ ok: true as const, res }),
+            (err: unknown) => ({ ok: false as const, err }),
+          );
+
+        expect(zhipuProvider.inference).toHaveBeenCalledTimes(0);
+        expect(outcome).toEqual({ ok: false, err: usage429 });
+        expect(usage429.message).toBe('429 usage limit reached');
+        expect((usage429 as Error & { modelFallback?: unknown }).modelFallback).toBeUndefined();
+        expect(broadcastToRendererMock).not.toHaveBeenCalled();
+        expect(loggerWarnMock).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /^[^\n]*Cross-provider fallback refused \(consent_required\): xiaomi\/mimo-v2\.5-pro \(category=rate_limit, blocker=quota_exhausted\)[^\n]*$/,
+          ),
+        );
+      });
+
+      it('(c) still falls back on transient 503 with category provider_unavailable', async () => {
+        const primaryProvider = {
+          inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 503 Service Unavailable')),
+        } as any;
+        const zhipuProvider = {
+          inference: vi.fn().mockResolvedValue({ type: 'text', content: '503 fallback ok', finishReason: 'stop' }),
+        } as any;
+        (router as any).providers.set('xiaomi', primaryProvider);
+        (router as any).providers.set('zhipu', zhipuProvider);
+
+        const result = await router.inference(
+          [{ role: 'user', content: 'Summarize notes.txt' }],
+          [],
+          adaptiveXiaomiConfig,
+        );
+
+        expect(result.content).toBe('503 fallback ok');
+        expect(result.actualProvider).toBe('zhipu');
+        expect(result.fallback?.category).toBe('provider_unavailable');
+        expect(zhipuProvider.inference).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['429 Too Many Requests', 'busy'])('keeps same-provider artifact retries after %s', async message => {
+        const limited = Object.assign(new Error(message), { statusCode: 429 });
+        const primary = vi.fn().mockRejectedValueOnce(new Error('503 Service Unavailable'))
+          .mockRejectedValueOnce(limited).mockResolvedValueOnce({ type: 'text', content: 'recovered' });
+        const second = vi.fn();
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        await expect(router.inference(
+          [{ role: 'user', content: '修复 /tmp/game.html 这个单文件 HTML 游戏，直接编辑并通过验收。' }],
+          [], adaptiveXiaomiConfig, undefined, undefined, { artifactRepairActive: true },
+        )).resolves.toMatchObject({ content: 'recovered' });
+        expect(primary).toHaveBeenCalledTimes(3);
+        expect(second).not.toHaveBeenCalled();
+      });
+
+      it('retains the bare 429 across exhausted same-provider artifact retries', async () => {
+        const limited = Object.assign(new Error('busy'), { statusCode: 429 });
+        const primary = vi.fn().mockRejectedValueOnce(new Error('503 Service Unavailable'))
+          .mockRejectedValueOnce(limited).mockRejectedValueOnce(new Error('503 Service Unavailable'));
+        const second = vi.fn();
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        await expect(router.inference(
+          [{ role: 'user', content: '修复 /tmp/game.html 这个单文件 HTML 游戏，直接编辑并通过验收。' }],
+          [], adaptiveXiaomiConfig, undefined, undefined, { artifactRepairActive: true },
+        )).rejects.toBe(limited);
+        expect(primary).toHaveBeenCalledTimes(3);
+        expect(second).not.toHaveBeenCalled();
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringContaining('category=rate_limit'));
+      });
+
+      async function candidateWait(statusCode: 429 | 503) {
+        const blocker = Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } });
+        const wait = quotaSuspendErrorFor(blocker);
+        expect(wait?.waitMs).toBe(120000);
+        expect(wait?.failureCategory).toBe(statusCode === 429 ? 'rate_limit' : 'transient_5xx');
+        const primary = vi.fn().mockRejectedValueOnce(wait).mockRejectedValueOnce(new Error('503 Service Unavailable'));
+        const second = vi.fn().mockRejectedValueOnce(wait);
+        const third = vi.fn().mockResolvedValueOnce({ type: 'text', content: 'third' });
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        (router as any).providers.set('openai', { inference: third });
+        const run = () => router.inference([{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig);
+        await expect(run()).rejects.toBe(wait);
+        expect(second).not.toHaveBeenCalled();
+        return { run, blocker, second, third };
+      }
+
+      it('blocks candidate 429 Retry-After after primary 503 and preserves primary wait', async () => {
+        const { run, blocker, second, third } = await candidateWait(429);
+        const outcome = await run().catch(error => error);
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(third).toHaveBeenCalledTimes(0);
+        expect(outcome).toBe(blocker);
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringMatching(
+          /Cross-provider fallback refused .*consent_required.*zhipu\/.*category=rate_limit/,
+        ));
+      });
+
+      it('skips candidate 503 Retry-After after primary 503 and preserves primary wait', async () => {
+        const { run, second, third } = await candidateWait(503);
+        await expect(run()).resolves.toMatchObject({ content: 'third' });
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(third).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['(d) bare 429', false, 429, '429 Too Many Requests', 'rate_limit'],
+        ['503 then candidate 402', true, 402, '402 insufficient balance', 'quota'],
+        ['503 then candidate usage_limit 429', true, 429, '429 usage limit reached', 'rate_limit'],
+        ['503 then candidate bare 429', true, 429, 'request denied', 'rate_limit'],
+      ] as const)('stops on %s before another provider', async (_, candidate, statusCode, message, category) => {
+        const blocker = Object.assign(new Error(message), { statusCode });
+        const primary = vi.fn().mockRejectedValue(candidate ? new Error('503 Service Unavailable') : blocker);
+        const second = candidate ? vi.fn().mockRejectedValue(blocker) : vi.fn().mockResolvedValue({ type: 'text', content: 'second' });
+        const third = vi.fn().mockResolvedValue({ type: 'text', content: 'third' });
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        (router as any).providers.set('openai', { inference: third });
+
+        const outcome = await router.inference(
+          [{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig,
+        ).catch(error => error);
+
+        expect(primary).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(candidate ? 1 : 0);
+        expect(third).toHaveBeenCalledTimes(0);
+        expect(outcome).toBe(blocker);
+        expect(blocker).not.toHaveProperty('modelFallback');
+        expect(broadcastToRendererMock).not.toHaveBeenCalled();
+        const provider = candidate ? 'zhipu' : 'xiaomi';
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringMatching(
+          new RegExp(`Cross-provider fallback refused .*consent_required.*${provider}/.*category=${category}`),
+        ));
+      });
+
+      it('(e) still falls back on reasoning loop detected model degeneration', async () => {
+        const loopErr = new Error('reasoning loop detected: repetitive reasoning');
+        const primaryProvider = { inference: vi.fn().mockRejectedValue(loopErr) } as any;
+        const zhipuProvider = {
+          inference: vi.fn().mockResolvedValue({ type: 'text', content: 'loop fallback ok', finishReason: 'stop' }),
+        } as any;
+        (router as any).providers.set('xiaomi', primaryProvider);
+        (router as any).providers.set('zhipu', zhipuProvider);
+
+        const result = await router.inference(
+          [{ role: 'user', content: 'Summarize notes.txt' }],
+          [],
+          adaptiveXiaomiConfig,
+        );
+
+        expect(result.content).toBe('loop fallback ok');
+        expect(result.actualProvider).toBe('zhipu');
+        expect(result.fallback?.category).toBe('model');
+        expect(zhipuProvider.inference).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   // --------------------------------------------------------------------------
@@ -2351,7 +2569,7 @@ describe('ModelRouter', () => {
 
     it('主模型失败走 fallback 成功后，主模型同一请求不命中缓存', async () => {
       const primaryProvider = {
-        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 402 - insufficient balance')),
+        inference: vi.fn().mockRejectedValue(new Error('Xiaomi API error: 503 Service Unavailable')),
       } as any;
       const zhipuProvider = {
         inference: vi.fn().mockResolvedValue({ type: 'text', content: 'fallback answer', finishReason: 'stop' }),

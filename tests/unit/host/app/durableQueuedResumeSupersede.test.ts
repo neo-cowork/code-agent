@@ -154,6 +154,7 @@ describe('queued auto-resume superseded by a new user message', () => {
     setChannelCloudRunPort({
       admit: () => { throw new Error('not admitted in this test'); },
       settle: () => {},
+      bindExecutionRunId: () => { throw new Error('unexpected execution'); },
       deferUnstarted: () => {},
       waitForSettled: async () => 'succeeded',
       ownsInterruptedTurn: (sessionId) => sessionId === 'session-b',

@@ -40,6 +40,7 @@ interface ApprovalRequestDetailsInputs {
   options: Pick<ToolContext, 'currentToolCallId'>;
   cuaSensitiveStep: CuaSensitiveStep | null;
   exactCommandTarget: string | null | undefined;
+  folderGrant: string | undefined;
   standingGrantTarget: string | null;
   preAskBlocked: boolean;
   computerApp: ComputerTargetApp | null;
@@ -74,6 +75,7 @@ export async function decorateApprovalRequest(
     options,
     cuaSensitiveStep,
     exactCommandTarget,
+    folderGrant,
     standingGrantTarget,
     preAskBlocked,
     computerApp,
@@ -88,6 +90,12 @@ export async function decorateApprovalRequest(
     .find((v): v is string => typeof v === 'string' && v.length > 0);
   const pathDisplay = displayTarget ? classifyToolPath(displayTarget) : undefined;
   if (pathDisplay) permissionRequest.details.pathDisplay = pathDisplay;
+  // Batch targets (image_analyze paths[]): one host classification per entry, aligned by index.
+  delete permissionRequest.details.pathDisplays;
+  if (Array.isArray(params.paths)) {
+    const pathDisplays = params.paths.map((entry) => (typeof entry === 'string' ? classifyToolPath(entry) : undefined));
+    if (pathDisplays.some(Boolean)) permissionRequest.details.pathDisplays = pathDisplays;
+  }
   // 日历写回：批准卡的补充信息（默认日历名 / 要改或删那条的标题时间）只在这唯一一次审批里补，不改 params
   // Only the host enrichment may label display-only calendar snapshot fields.
   delete permissionRequest.details.calendarApprovalSnapshotFields;
@@ -111,8 +119,9 @@ export async function decorateApprovalRequest(
     try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
     catch (error) { return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } }; }
   }
-  // 邮件草稿没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
-  const mailRecipientError = executionToolName === 'mail_draft' ? mailDraftRecipientError(params) : null;
+  // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
+  const mailRecipientTool = executionToolName === 'mail_draft' || executionToolName === 'mail_send' ? executionToolName : null;
+  const mailRecipientError = mailRecipientTool ? mailDraftRecipientError(params, mailRecipientTool) : null;
   if (mailRecipientError) return { kind: 'early', result: { success: false, error: mailRecipientError, metadata: { code: 'MAIL_RECIPIENT_REQUIRED' } } };
   // Never trust an identically named model argument in the default request branch.
   delete permissionRequest.details.scheduleWriteTargets;
@@ -209,6 +218,8 @@ export async function decorateApprovalRequest(
     permissionRequest.argsFingerprint = survival.argsFingerprint;
     permissionRequest.ledgerFaithful = survival.ledgerFaithful;
   }
+  if (folderGrant === undefined) delete permissionRequest.details.folderGrant;
+  else permissionRequest.details.folderGrant = folderGrant;
   if (exactCommandTarget === undefined) delete permissionRequest.details.commandGrantTarget;
   else permissionRequest.details.commandGrantTarget = exactCommandTarget;
   if (standingGrantTarget) permissionRequest.details.standingGrantTarget = standingGrantTarget;

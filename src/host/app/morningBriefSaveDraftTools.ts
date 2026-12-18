@@ -44,13 +44,13 @@ export function resolveRoleChatToolFace(
   const declared = declaredToolNames?.length ? declaredToolNames : undefined;
   if (!declared || !baseToolNames) {
     return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
-      baseToolNames, declaredToolNames, roleId, turnExtraToolNames,
+      baseToolNames, declaredToolNames, roleId, turnExtraToolNames, foreground: foregroundFace,
     }), declaredToolNames);
   }
   const standing = new Set((foregroundFace ? getTextForegroundToolNames() : []).map(key));
   const callerAllowed = new Set(baseToolNames.map(key));
   const faceTurnExtraToolNames = foregroundFace
-    ? [...(turnExtraToolNames ?? []), ...baseToolNames.filter((name) => !standing.has(key(name)))]
+    ? [...(turnExtraToolNames ?? []), ...baseToolNames.filter((name) => name !== 'web_fetch' && !standing.has(key(name)))]
     : turnExtraToolNames;
   return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
     declaredToolNames: declared, roleId,

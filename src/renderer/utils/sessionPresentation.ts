@@ -18,6 +18,7 @@ import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import { languages, type Language } from '../i18n';
+import { SESSION_STATUS_LABELS } from '../i18n/sidebarUtilsCopy';
 import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
 import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
 import { useRoleLabelsStore } from '../stores/roleLabelsStore';
@@ -34,14 +35,14 @@ export interface SessionStatusPresentation {
 
 const PRESENTATION: Record<SessionStatusKind, SessionStatusPresentation> = {
   // 每种状态用各自精确的词，不再把 error/paused/incomplete 全叫"待处理"（同词三义、且红色误导）。
-  error:      { kind: 'error',      label: '出错',   toneClassName: 'text-badge-danger bg-red-500/10 border-red-500/20', showBadge: true },
-  background: { kind: 'background', label: '执行中', toneClassName: 'text-badge-info bg-sky-500/10 border-badge-info/20', showBadge: true },
-  paused:     { kind: 'paused',     label: '已暂停', toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
-  live:       { kind: 'live',       label: '执行中', toneClassName: 'text-badge-success bg-emerald-500/10 border-badge-success/20', showBadge: true },
-  approval:   { kind: 'approval',   label: '待确认', toneClassName: 'text-badge-accent bg-violet-500/10 border-badge-accent/20', showBadge: true },
-  done:       { kind: 'done',       label: '已完成', toneClassName: 'text-zinc-300 bg-zinc-700/40 border-zinc-600/50', showBadge: false },
-  incomplete: { kind: 'incomplete', label: '未完成', toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
-  idle:       { kind: 'idle',       label: '就绪',   toneClassName: 'text-zinc-400 bg-zinc-700/30 border-zinc-600/40', showBadge: false },
+  error:      { kind: 'error',      label: SESSION_STATUS_LABELS.zh.error,      toneClassName: 'text-badge-danger bg-red-500/10 border-red-500/20', showBadge: true },
+  background: { kind: 'background', label: SESSION_STATUS_LABELS.zh.background, toneClassName: 'text-badge-info bg-sky-500/10 border-badge-info/20', showBadge: true },
+  paused:     { kind: 'paused',     label: SESSION_STATUS_LABELS.zh.paused,     toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
+  live:       { kind: 'live',       label: SESSION_STATUS_LABELS.zh.live,       toneClassName: 'text-badge-success bg-emerald-500/10 border-badge-success/20', showBadge: true },
+  approval:   { kind: 'approval',   label: SESSION_STATUS_LABELS.zh.approval,   toneClassName: 'text-badge-accent bg-violet-500/10 border-badge-accent/20', showBadge: true },
+  done:       { kind: 'done',       label: SESSION_STATUS_LABELS.zh.done,       toneClassName: 'text-zinc-300 bg-zinc-700/40 border-zinc-600/50', showBadge: false },
+  incomplete: { kind: 'incomplete', label: SESSION_STATUS_LABELS.zh.incomplete, toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
+  idle:       { kind: 'idle',       label: SESSION_STATUS_LABELS.zh.idle,       toneClassName: 'text-zinc-400 bg-zinc-700/30 border-zinc-600/40', showBadge: false },
 };
 
 const SCHEDULED_DONE_PRESENTATION: SessionStatusPresentation = {

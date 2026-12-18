@@ -600,5 +600,35 @@ describe('user-flagged sources (N-MEM-SOURCE-WRONG-FEEDBACK)', () => {
       expect(audit.flaggedSources).toEqual(['alpha.md']);
     }
   });
+
+  it('aborts memoryTask signal immediately when MEMORY_CONSOLIDATION.TIMEOUT_MS elapses', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      mocks.memoryTask.mockImplementationOnce((_prompt: string, _maxTokens?: number, signal?: AbortSignal) => {
+        receivedSignal = signal;
+        return new Promise(() => {});
+      });
+
+      const pending = consolidateLightMemory({
+        dryRun: true,
+        force: true,
+        instructionFiles: [{ path: instructionsPath, content: instructions }],
+      });
+      for (let i = 0; i < 50 && !receivedSignal; i += 1) {
+        await Promise.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(receivedSignal).toBeInstanceOf(AbortSignal);
+      await vi.advanceTimersByTimeAsync(MEMORY_CONSOLIDATION.TIMEOUT_MS);
+      const report = await pending;
+
+      expect(report.applied).toBe(false);
+      expect(report.error).toContain('Consolidation LLM timed out');
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 });

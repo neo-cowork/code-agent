@@ -238,6 +238,7 @@ export function selectSurfaceExecutionRunSessionV1(
 export function selectActiveBrowserSurfaceSessionV1(
   sessionsByScope: Record<string, RendererSurfaceSessionProjectionV1>,
   conversationId: string | null,
+  options: { excludeUserOpened?: boolean } = {},
 ): RendererSurfaceSessionProjectionV1 | null {
   const scopedConversationId = conversationId?.trim();
   if (!scopedConversationId) return null;
@@ -246,6 +247,7 @@ export function selectActiveBrowserSurfaceSessionV1(
       candidate.scope.conversationId === scopedConversationId
       && sessionOwnsScope(candidate)
       && candidate.session.surface === 'browser'
+      && !(options.excludeUserOpened && isUserOpenedSurfaceV1(candidate))
       && !TERMINAL_SURFACE_SESSION_STATES.has(candidate.session.state)
     ))
     .sort((left, right) => (

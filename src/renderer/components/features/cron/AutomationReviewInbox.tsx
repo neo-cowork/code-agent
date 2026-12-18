@@ -36,7 +36,7 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
@@ -48,6 +48,32 @@ import { AutomationRoleChip } from './AutomationRoleChip';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
 
 const logger = createLogger('AutomationReviewInbox');
+
+function voidedSummary(rows: ParkedApprovalInboxItem[], t: ReturnType<typeof useI18n>['t']): string {
+  const copy = t.cronCenter.parkedVoided;
+  const summary = interpolatePlural(copy.summary, rows.length);
+  const counts = new Map<string, number>();
+  for (const { voidReason } of rows) {
+    if (voidReason) counts.set(voidReason, (counts.get(voidReason) ?? 0) + 1);
+  }
+
+  // Map preserves expanded row order. Only a strictly larger group breaks a tie.
+  let distinct = 0;
+  let affected = 0;
+  let reason = '';
+  for (const [text, count] of counts) {
+    const localized = localizeParkedApprovalClosureText(text, t, copy.reasons);
+    if (!localized) continue;
+    distinct++;
+    if (count > affected) {
+      affected = count;
+      reason = localized;
+    }
+  }
+  if (!affected) return summary;
+  const template = affected === rows.length ? copy.shared : distinct > 1 ? copy.mixed : copy.partial;
+  return interpolate(template, { summary, reason, affected, distinct, total: rows.length });
+}
 
 // Decode only the persisted restart marker; never change host/storage titles.
 function voidedToolTitle(title: string, copy: ReturnType<typeof useI18n>['t']['cronCenter']['parkedVoided']): string {
@@ -328,12 +354,25 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
   const voided = parked.filter((item) => item.status === 'voided');
   const foldVoided = voided.length >= 2;
   const hasContent = items.length > 0 || parked.length > 0 || drafts.length > 0;
-  const urgencyGroups: Record<CronUrgency, SessionAutomationRecord[]> = {
+  type ReviewRow = { record: SessionAutomationRecord; text?: string; index: number; primary: boolean };
+  const urgencyGroups: Record<CronUrgency, ReviewRow[]> = {
     must_today: [],
     can_wait: [],
     fyi: [],
   };
-  for (const record of items) urgencyGroups[recordUrgency(record)].push(record);
+  for (const record of items) {
+    const tier = recordUrgency(record);
+    const entries = record.config?.pendingReview?.digest?.triage?.items;
+    if (!Array.isArray(entries) || !entries.some(entry => entry?.urgency === tier)
+      || !entries.every(entry => isCronUrgency(entry?.urgency) && typeof entry.text === 'string' && entry.text.trim())) {
+      urgencyGroups[tier].push({ record, index: 0, primary: true });
+      continue;
+    }
+    const primaryIndex = entries.findIndex(entry => entry.urgency === tier);
+    entries.forEach(({ urgency, text }, index) => {
+      urgencyGroups[urgency].push({ record, text, index, primary: index === primaryIndex });
+    });
+  }
 
   const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[] }) => (
     <ParkedArgsDisclosure
@@ -565,8 +604,8 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                 })}
                 {foldVoided && (
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-1 text-xs text-zinc-500" data-testid="parked-approval-voided-summary">
-                    <span>{interpolatePlural(cc.parkedVoided.summary, voided.length)}</span>
-                    <Button variant="ghost" size="sm" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
+                    <span className="min-w-0 break-words">{voidedSummary(voided, t)}</span>
+                    <Button variant="ghost" size="sm" className="shrink-0 whitespace-nowrap" aria-expanded={voidedExpanded} data-testid="parked-approval-voided-toggle" onClick={() => setVoidedExpanded((expanded) => !expanded)}>
                       {voidedExpanded ? cc.parkedVoided.collapse : cc.parkedVoided.expand}
                     </Button>
                   </div>
@@ -609,7 +648,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         {sectionTitle}
                       </div>
                       <div className="space-y-1.5">
-                        {tierItems.map((record) => {
+                        {tierItems.map(({ record, text, index, primary }) => {
                         const isCloud = record.config?.runsOn === 'cloud';
                         const urgencyRaw = record.config?.pendingReview?.urgencyRaw;
                         const digest = record.config?.pendingReview?.digest;
@@ -630,7 +669,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         );
                         return (
                         <div
-                          key={record.id}
+                          key={`${record.id}:${index}`}
                           className={`flex items-center gap-3 rounded-lg border px-3 py-2 ${isMustToday ? 'border-badge-warning/30 bg-amber-500/[0.04]' : 'border-zinc-800 bg-zinc-950/50'}`}
                           data-testid="automation-review-item"
                         >
@@ -663,10 +702,12 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                 </span>
                               )}
                             </div>
+                            {text && <div className="break-words text-sm text-zinc-300">{text}</div>}
+                            {primary && <>
                             {digest && (
                               <CronReviewDigest
                                 key={resultSessionId}
-                                digest={digest}
+                                digest={text ? { ...digest, summaryLine: digest.triage?.notes, summaryText: undefined } : digest}
                                 run={reviewRun}
                                 trailing={hasPendingApproval ? (
                                   <span
@@ -736,6 +777,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                   : formatDateTime(record.config.pendingReview.at, language)}
                               </div>
                             )}
+                            </>}
                           </div>
                           {resultSessionId && (
                             <button /* ds-allow:button: 收件箱行内超小文本按钮（py-1 text-xs），primitive 最小 sm 仍更大 */
@@ -782,7 +824,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             leftIcon={<Check className="h-3.5 w-3.5" />}
                             data-testid="automation-review-done"
                           >
-                            {cc.inboxMarkDone}
+                            {text ? cc.inboxMarkRunDone : cc.inboxMarkDone}
                           </Button>
                         </div>
                         );

@@ -116,11 +116,13 @@ export function createStaticRouter(deps: StaticDeps): Router {
       // Desktop/dev inject auth into the local WebView. Service mode passes null so a
       // public GET / can never disclose the bearer secret supplied by the orchestrator.
       const loadedRendererBundle = getLoadedRendererBundleMeta(serveDir);
+      const injectedDataDir = serverAuthToken ? deps.dataDir ?? null : null;
       const injectedHtml = cachedIndexHtml.replace(
         /<head(\s[^>]*)?>/i,
         (headTag) => (
           `${headTag}<script>` +
           `window.__CODE_AGENT_TOKEN__=${toInlineScriptJson(serverAuthToken)};` +
+          `window.__CODE_AGENT_DATA_DIR__=${toInlineScriptJson(injectedDataDir)};` +
           `window.__CODE_AGENT_RENDERER_BUNDLE__=${toInlineScriptJson(loadedRendererBundle)};` +
           `window.${TELEMETRY_ENV_WINDOW_KEY}=${toInlineScriptJson(telemetryPageEnv(process.env))};` +
           '</script>'
