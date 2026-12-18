@@ -113,11 +113,8 @@ export function createWebSessionContext(deps: WebSessionContextDependencies): Se
 
     // —— load 装饰：streamSnapshot + activeRun（runtime-only 字段，不进 DB） ——
     decorateLoadedSession: async (session: Session) => {
-      const { loadStreamSnapshot } = await import('../host/session/streamSnapshot');
-      const streamSnapshot = loadStreamSnapshot({
-        workingDir: session.workingDirectory,
-        sessionId: session.id,
-      });
+      const { loadStreamSnapshotForSession } = await import('../host/app/streamSnapshotLoader');
+      const streamSnapshot = loadStreamSnapshotForSession(session);
       if (streamSnapshot?.sessionId === session.id) {
         (session as { streamSnapshot?: unknown }).streamSnapshot = streamSnapshot;
       }
