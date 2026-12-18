@@ -32,6 +32,7 @@ import {
   getSidebarCronTaskId,
   usesCronCenterHistory,
 } from './sidebarCronRunFolding';
+import type { useSidebarAttention } from './useSidebarAttention';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
 import type { SidebarRowActions } from './useSidebarRowActions';
@@ -73,6 +74,7 @@ function getForkParentSessionId(session: SessionWithMeta): string | null {
 }
 
 export interface SidebarSessionItemProps {
+  attention?: ReturnType<typeof useSidebarAttention>;
   session: SessionWithMeta;
   overlapTarget?: 'latest' | 'activity';
   unreadSessionIds: Set<string>;
@@ -126,6 +128,7 @@ export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'sessi
 export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   session,
   overlapTarget,
+  attention,
   unreadSessionIds,
   currentSessionId,
   cronRunAggregatesByTaskId,
@@ -199,7 +202,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const cronRunStatusLabel = !isRenaming && !isRunning
     ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
     : undefined;
-  const attentionDotClass = takeover ? 'bg-mark-warning' : cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
+  const visible = isSelected && attention?.visibleSessionId === session.id;
+  const acknowledged = (status.kind === 'approval' && visible)
+    || (status.kind === 'error' && attention?.viewedFailure(session));
+  const attentionDotClass = takeover ? 'bg-mark-warning' : cronRunStatusLabel || acknowledged ? null : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
   const waitingText = takeover ? status.label : waitingDetail?.kind === 'permission'
@@ -425,7 +431,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
                 <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
               ) : attentionDotClass ? (
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} title={shortReason} aria-label={localizedStatusLabel} />
-              ) : isUnread && !multiSelectMode ? (
+              ) : isUnread && !(visible && acknowledged) && !multiSelectMode ? (
                 <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
               ) : forkParentSessionId && !multiSelectMode ? (
                 <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
