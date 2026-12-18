@@ -1,0 +1,253 @@
+// @vitest-environment jsdom
+
+import React from 'react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TraceNode } from '../../../src/shared/contract/trace';
+import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
+
+const OWNER_SESSION_ID = 'session-owner';
+const OWNER_WORKING_DIRECTORY = '/tmp/owner-workspace';
+const ACTIVE_WORKING_DIRECTORY = '/tmp/other-active-workspace';
+
+const mocks = vi.hoisted(() => ({
+  openHttpLinkInRail: vi.fn(({ href }: { href?: string }) => /^https?:\/\//i.test(href ?? '')),
+  openExternalLink: vi.fn(() => true),
+}));
+const { openHttpLinkInRail, openExternalLink } = mocks;
+
+vi.mock('../../../src/renderer/services/userBrowserLink', () => ({
+  openHttpLinkInRail: mocks.openHttpLinkInRail,
+}));
+
+vi.mock('../../../src/renderer/utils/platform', () => ({
+  isWebMode: () => false,
+  copyPathToClipboard: vi.fn(),
+  openExternalLink: mocks.openExternalLink,
+}));
+
+const originalOpenPreview = useAppStore.getState().openPreview;
+const openPreview = vi.fn();
+
+function ownerSession(): SessionWithMeta {
+  return {
+    id: OWNER_SESSION_ID,
+    title: 'Owner session',
+    modelConfig: { provider: 'openai', model: 'gpt-5' },
+    workingDirectory: OWNER_WORKING_DIRECTORY,
+    createdAt: 1,
+    updatedAt: 1,
+    messageCount: 2,
+    turnCount: 1,
+  };
+}
+
+function seedOwnerSession() {
+  useSessionStore.setState({
+    sessions: [ownerSession()],
+    currentSessionId: OWNER_SESSION_ID,
+    messages: [],
+  });
+  useAppStore.setState({
+    workingDirectory: ACTIVE_WORKING_DIRECTORY,
+    openPreview,
+  });
+}
+
+function assistantNode(id: string, content: string, metadata?: TraceNode['metadata']): TraceNode {
+  return {
+    id: `${id}-text`,
+    messageId: id,
+    type: 'assistant_text',
+    content,
+    timestamp: 1,
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function renderAssistantLink(node: TraceNode, sessionId = OWNER_SESSION_ID) {
+  return render(<TraceNodeRenderer node={node} sessionId={sessionId} />);
+}
+
+async function clickLink(view: ReturnType<typeof render>, name: string) {
+  const link = await view.findByRole('link', { name });
+  fireEvent.click(link);
+  return link;
+}
+
+describe('MessageContent relative file links', () => {
+  beforeEach(() => {
+    openPreview.mockClear();
+    openHttpLinkInRail.mockClear();
+    openExternalLink.mockClear();
+    seedOwnerSession();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({ openPreview: originalOpenPreview, workingDirectory: null });
+    useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
+  });
+
+  it('opens a relative text link in the owning session preview', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-foreground',
+      'Done: [dogfood-9442-shells.txt](dogfood-9442-shells.txt)',
+    ));
+
+    await clickLink(view, 'dogfood-9442-shells.txt');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
+      `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
+    ));
+    expect(openPreview).not.toHaveBeenCalledWith(`${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
+    expect(openExternalLink).not.toHaveBeenCalled();
+  });
+
+  it('opens a directory-qualified relative file in the owning session preview', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-nested',
+      'Done: [handout](notes/dogfood-9442-shells.txt)',
+    ));
+
+    await clickLink(view, 'handout');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
+      `${OWNER_WORKING_DIRECTORY}/notes/dogfood-9442-shells.txt`,
+    ));
+  });
+
+  it('opens a link in a background task completion reply', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'session-task-result-task-9442',
+      'Background handout ready: [dogfood-9442-background.txt](dogfood-9442-background.txt)',
+      {
+        backgroundTaskResult: {
+          source: 'agent-result',
+          taskId: 'task-9442',
+          shortName: 'Prepare handout',
+          status: 'completed',
+          summary: 'Background handout ready',
+        },
+      },
+    ));
+
+    await clickLink(view, 'dogfood-9442-background.txt');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
+      `${OWNER_WORKING_DIRECTORY}/dogfood-9442-background.txt`,
+    ));
+  });
+
+  it('opens the same link again after the session context is restored', async () => {
+    const node = assistantNode(
+      'assistant-restored',
+      'Restored output: [dogfood-9442-shells.txt](dogfood-9442-shells.txt)',
+    );
+    const first = renderAssistantLink(node);
+    await clickLink(first, 'dogfood-9442-shells.txt');
+    await waitFor(() => expect(openPreview).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
+    useAppStore.setState({ workingDirectory: null });
+    useSessionStore.setState({
+      sessions: [ownerSession()],
+      currentSessionId: OWNER_SESSION_ID,
+      messages: [],
+    });
+    useAppStore.setState({ workingDirectory: OWNER_WORKING_DIRECTORY });
+
+    const restored = renderAssistantLink(node);
+    await clickLink(restored, 'dogfood-9442-shells.txt');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledTimes(2));
+    expect(openPreview).toHaveBeenLastCalledWith(`${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
+  });
+
+  it('routes an external HTTP URL ending in a previewable suffix to the browser rail', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-external',
+      'Reference: [external notes](https://example.test/notes.txt)',
+    ));
+
+    await clickLink(view, 'external notes');
+
+    expect(openHttpLinkInRail).toHaveBeenCalledExactlyOnceWith({
+      href: 'https://example.test/notes.txt',
+      conversationId: OWNER_SESSION_ID,
+      workspace: ACTIVE_WORKING_DIRECTORY,
+    });
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a root web route as a workspace file only because it ends in a previewable suffix', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-root-route',
+      'Route: [site notes](/notes.txt)',
+    ));
+
+    await clickLink(view, 'site notes');
+
+    expect(openExternalLink).toHaveBeenCalledExactlyOnceWith('/notes.txt');
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
+  it('keeps neo in-app navigation on its existing branch', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-in-app',
+      'Open [a new thread](neo://thread/new)',
+    ));
+
+    expect(await view.findByRole('button', { name: 'a new thread' })).toBeTruthy();
+    expect(view.container.querySelector('a[href="neo://thread/new"]')).toBeNull();
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
+  it('keeps local HTML links on the existing HTML preview branch', async () => {
+    const view = renderAssistantLink(assistantNode(
+      'assistant-html',
+      'Preview [report.html](report.html)',
+    ));
+
+    await clickLink(view, 'report.html');
+
+    await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
+      `${ACTIVE_WORKING_DIRECTORY}/report.html`,
+    ));
+  });
+
+  it.each(['../outside.txt', '%2e%2e/outside.txt', 'nested/../../outside.txt'])(
+    'does not resolve %s outside the owning workspace',
+    async (href) => {
+      const view = renderAssistantLink(assistantNode(
+        'assistant-traversal',
+        `Output: [outside](${href})`,
+      ));
+
+      await clickLink(view, 'outside');
+
+      expect(openPreview).not.toHaveBeenCalled();
+      expect(openExternalLink).toHaveBeenCalledWith(href);
+    },
+  );
+
+  it.each([undefined, 'session-unknown'])(
+    'does not guess a workspace when the message owner is ambiguous: %s',
+    async (sessionId) => {
+      const view = render(
+        <TraceNodeRenderer
+          node={assistantNode('assistant-ambiguous', 'Output: [notes.txt](notes.txt)')}
+          sessionId={sessionId}
+        />,
+      );
+
+      await clickLink(view, 'notes.txt');
+
+      expect(openPreview).not.toHaveBeenCalled();
+      expect(openExternalLink).toHaveBeenCalledWith('notes.txt');
+    },
+  );
+});

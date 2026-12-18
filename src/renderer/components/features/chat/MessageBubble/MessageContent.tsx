@@ -64,6 +64,41 @@ export function localHtmlHrefToPath(href: string | undefined): string | null {
   return /\.html?(?:[?#].*)?$/i.test(path) ? path : null;
 }
 
+const ABSOLUTE_LOCAL_PATH_RE = /^(?:\/|\\\\|[A-Za-z]:[\\/])/;
+const URL_SCHEME_OR_HOST_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function resolveSessionRelativeFileHref(href: string | undefined, workingDirectory: string | null | undefined): string | null {
+  if (!href || !workingDirectory || !ABSOLUTE_LOCAL_PATH_RE.test(workingDirectory)) return null;
+  if (href !== href.trim() || URL_SCHEME_OR_HOST_RE.test(href)) return null;
+  if (/^[\\/~#?]/.test(href) || /[?#\0]/.test(href)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(href);
+  } catch {
+    return null;
+  }
+  const trimmedDecoded = decoded.trim();
+  if (!trimmedDecoded || trimmedDecoded !== decoded || /[\\?#\0]/.test(decoded)) return null;
+  const relative = decoded.replace(/^(?:\.\/)+/, '');
+  const segments = relative.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || hasControlCharacter(segment))) {
+    return null;
+  }
+  const relativePath = segments.join('/');
+  if (!isPreviewable(relativePath)) return null;
+  const separator = workingDirectory.includes('\\') && !workingDirectory.includes('/') ? '\\' : '/';
+  const root = workingDirectory.replace(/[\\/]+$/, '');
+  return root ? `${root}${separator}${segments.join(separator)}` : null;
+}
+
 // ============================================================================
 // IACT !send chip 渲染（2026-08-02 拍板 B+A 组合，设计稿 neo-iact-chip-design.html）：
 // 链接语义不穿按钮外观——单个 !send 是句中轻链接（A：品牌青字 + dotted 下划线，
@@ -108,6 +143,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const openPreview = useAppStore((state) => state.openPreview);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const owningSessionWorkingDirectory = useSessionStore((state) => {
+    const sessionId = mediaContext?.sessionId;
+    return sessionId
+      ? state.sessions.find((session) => session.id === sessionId)?.workingDirectory ?? null
+      : null;
+  });
   const isCronRunSession = useIsCronRunSession(mediaContext?.sessionId);
   const streamingNeedsMarkdown = !isUser && isStreaming && shouldRenderStreamingContentAsMarkdown(content);
   const markdownSource = useThrottledStreamingContent(content, streamingNeedsMarkdown);
@@ -534,6 +575,22 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
           );
         }
 
+        const sessionFilePath = resolveSessionRelativeFileHref(href, owningSessionWorkingDirectory);
+        if (sessionFilePath) {
+          return (
+            <a
+              href={href}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleOpenFile(sessionFilePath);
+              }}
+              className="text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
+            >
+              {children}
+            </a>
+          );
+        }
+
         // raw URL（链接文字就是 URL 本身）：favicon + 下划线链接，帮用户一眼认站点。
         // 轻呈现——只有 16px 图标，没有 chip 边框/底色。
         if (href && isRawUrlLink(href, children)) {
@@ -582,7 +639,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines]
+    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)
