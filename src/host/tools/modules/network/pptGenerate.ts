@@ -23,7 +23,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import PptxGenJS from 'pptxgenjs';
-import { ZHIPU_VISION_MODEL, MODEL_MAX_TOKENS } from '../../../../shared/constants';
+import { ZHIPU_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL } from '../../../../shared/constants';
 import { resolveZhipuVisionFallbackBaseUrl } from '../../../model/providers/providerResolution';
 import type { PPTGenerateParams, SlideImage, ChartMode, ResearchContext, VlmCallback, SlideData } from '../../media/ppt/types';
 import { getThemeConfig } from '../../media/ppt/themes';
@@ -319,7 +319,7 @@ export async function executePptGenerate(
                 { type: 'image_url', image_url: { url: `data:${mime};base64,${base64}` } },
               ],
             }],
-            max_tokens: MODEL_MAX_TOKENS.VISION,
+            max_tokens: ZHIPU_VISION_MAX_TOKENS,
           });
 
           const apiUrl = new URL(`${resolveZhipuVisionFallbackBaseUrl()}/chat/completions`);

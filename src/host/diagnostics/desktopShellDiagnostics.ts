@@ -436,7 +436,6 @@ function deriveRepairActions(input: {
       kind: 'clear-webserver-port',
       label: '清理 webServer 端口',
       reason: `localhost:${input.boot?.webPort ?? 'unknown'} healthcheck 未确认当前壳进程`,
-      command: 'lsof -ti tcp:<port> | xargs kill',
     });
   }
 

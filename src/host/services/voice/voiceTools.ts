@@ -173,8 +173,9 @@ export async function executeVoiceTool(
   name: string,
   rawArguments: string,
   origin: VoiceToolCallOrigin = 'function_call',
+  utteranceId?: string,
 ): Promise<string> {
-  const output = await runVoiceTool(name, rawArguments, origin);
+  const output = await runVoiceTool(name, rawArguments, origin, utteranceId);
   // 三条出口（参数解析失败 / 正常派发 / 抛异常）共用这一个记录点：分散到各出口去记，
   // 迟早会漏掉一条，而漏掉的那条恰恰是出问题时最想看的。
   logger.info('voice tool output', {
@@ -190,8 +191,9 @@ async function runVoiceTool(
   name: string,
   rawArguments: string,
   origin: VoiceToolCallOrigin,
+  utteranceId?: string,
 ): Promise<string> {
-  const intent = toIntent(name, rawArguments, origin);
+  const intent = toIntent(name, rawArguments, origin, utteranceId);
   if (typeof intent === 'string') return intent;
   try {
     return await dispatchVoiceIntent(intent);
@@ -203,7 +205,7 @@ async function runVoiceTool(
 }
 
 /** 解析成功返回 Intent，失败返回一句给通话 brain 的人话。 */
-function toIntent(name: string, rawArguments: string, origin: VoiceToolCallOrigin): VoiceIntent | string {
+function toIntent(name: string, rawArguments: string, origin: VoiceToolCallOrigin, utteranceId?: string): VoiceIntent | string {
   switch (name) {
     case 'get_active_tasks':
     case 'task_status':
@@ -255,6 +257,7 @@ function toIntent(name: string, rawArguments: string, origin: VoiceToolCallOrigi
         ...(submissionKey ? { submissionKey } : {}),
         prompt,
         ...(replaceCurrent ? { replaceCurrent } : {}),
+        ...(utteranceId ? { utteranceId } : {}),
       };
     }
     case 'steer_task': {

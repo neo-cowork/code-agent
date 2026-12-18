@@ -428,7 +428,7 @@ describe('provider identity ownership in route diagnostics', () => {
           reason: 'fallback-availability',
           role: null,
           billingMode: 'unknown',
-          fallbackFrom: 'custom-beta/gpt-4o',
+          fallbackFrom: null,
         }}
       />,
     );
@@ -560,7 +560,7 @@ describe('custom provider names in the fallback toast, error card, quality strip
 });
 
 describe('custom provider names in the route chip fallback sentence', () => {
-  // 宿主 buildModelDecisionWithToolStrategy 拼的回落记录（原始 id + 写死中文的 strategySummary）原样喂给路由 chip。
+  // 宿主 buildModelDecisionWithToolStrategy 拼的回落记录原样喂给路由 chip。
   const cases = [
     ['zh', 'custom-provider', undefined, '自定义模型服务'],
     ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
@@ -605,8 +605,15 @@ describe('custom provider names in the route chip fallback sentence', () => {
       reason: 'Relay API error: 503 service unavailable',
       category: 'provider_unavailable',
     });
-    expect(decision).toMatchObject({ reason: 'fallback-availability', fallbackKind: 'availability' });
-    expect(decision.strategySummary).toContain(`${provider}/relay-model`);
+    expect(decision).toMatchObject({
+      reason: 'fallback-availability',
+      fallbackKind: 'availability',
+      fallbackRoute: {
+        from: { provider, model: 'relay-model' },
+        to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      },
+    });
+    expect(decision.strategySummary).toBe(baseDecision.strategySummary);
     const { container, titles, chip, details } = renderChip(decision);
     const expected = language === 'zh'
       ? `原模型 ${label}/relay-model 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。`
@@ -626,7 +633,16 @@ describe('custom provider names in the route chip fallback sentence', () => {
       reason: 'vision',
       category: 'capability',
     });
-    expect(decision).toMatchObject({ reason: 'capability-vision', fallbackKind: 'capability', fallbackCapability: 'vision' });
+    expect(decision).toMatchObject({
+      reason: 'capability-vision',
+      fallbackKind: 'capability',
+      fallbackCapability: 'vision',
+      fallbackRoute: {
+        from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+        to: { provider, model: 'vision-model' },
+      },
+    });
+    expect(decision.strategySummary).toBe(baseDecision.strategySummary);
     const { container, titles, chip, details } = renderChip(decision);
     const expected = language === 'zh'
       ? `原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 ${label}/vision-model 完成当前任务。`
@@ -635,6 +651,57 @@ describe('custom provider names in the route chip fallback sentence', () => {
     expect(details.textContent).toContain(expected);
     expect(container.textContent).not.toMatch(/custom-/i);
     expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(['zh', 'en'] as const)('uses legacy route fields for an %s availability row saved before fallbackRoute existed', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'relay-text' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    delete decision.fallbackRoute;
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 不可用，切到 River Service/relay-text 完成当前任务。'
+      : 'The original model Custom provider/relay-model was unavailable, so River Service/relay-text took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+  });
+
+  it.each(['zh', 'en'] as const)('composes the %s fallback sentence without a host summary', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'relay-text' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    delete decision.strategySummary;
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 不可用，切到 River Service/relay-text 完成当前任务。'
+      : 'The original model Custom provider/relay-model was unavailable, so River Service/relay-text took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+  });
+
+  it.each(['zh', 'en'] as const)('names a built-in service in the %s fallback sentence without Chinese host prose', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    const decision = hostDecision({
+      from: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'MiMo API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    const { chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? '原模型 xiaomi/neohorse-1.5-flash-preview 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。'
+      : 'The original model xiaomi/neohorse-1.5-flash-preview was unavailable, so deepseek/deepseek-v4-flash took over this task.';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+    if (language === 'en') expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
   });
 
   it.each(['zh', 'en'] as const)('names the missing reasoning capability in %s instead of the host code', (language) => {
@@ -652,30 +719,38 @@ describe('custom provider names in the route chip fallback sentence', () => {
       : 'The original model Custom provider/relay-model lacks deep reasoning, so Custom provider 2/reasoning-model took over this task.');
   });
 
-  it.each(['zh', 'en'] as const)('keeps the host sentence of a %s reasoning fallback saved before fallbackKind existed', (language) => {
+  it.each(['zh', 'en'] as const)('uses a neutral localized switch sentence for a %s reasoning fallback saved before fallbackKind existed', (language) => {
     useAppStore.setState({ language, providerDisplayNames: {} });
     // 升级前落库的记录：没有 fallbackKind / fallbackCapability，推理能力回落和可用性回落一样记成 fallback-availability。
-    const { fallbackKind: _kind, fallbackCapability: _capability, ...legacy } = hostDecision({
+    const { fallbackKind: _kind, fallbackCapability: _capability, fallbackRoute: _route, ...current } = hostDecision({
       from: { provider: 'custom-provider', model: 'relay-model' },
       to: { provider: 'custom-provider-2', model: 'reasoning-model' },
       reason: 'reasoning',
       category: 'capability',
     });
-    expect(legacy).toMatchObject({
-      reason: 'fallback-availability',
+    const legacy = {
+      ...current,
       strategySummary: '原模型 custom-provider/relay-model 缺少 reasoning 能力，切到 custom-provider-2/reasoning-model 完成当前任务。',
-    });
-    const { chip, details } = renderChip(legacy);
+    };
+    expect(legacy).toMatchObject({ reason: 'fallback-availability' });
+    const { container, titles, chip, details } = renderChip(legacy);
     const detailSummary = details.firstElementChild?.textContent ?? '';
-    expect(chip.title).toBe(legacy.strategySummary);
-    expect(detailSummary).toBe(legacy.strategySummary);
+    const expected = language === 'zh'
+      ? '本轮从 自定义模型服务/relay-model 切到 自定义模型服务 2/reasoning-model 完成当前任务。'
+      : 'This task switched from Custom provider/relay-model to Custom provider 2/reasoning-model.';
+    expect(chip.title).toBe(expected);
+    expect(detailSummary).toBe(expected);
     expect(`${chip.title}\n${detailSummary}`).not.toMatch(/不可用|unavailable/i);
+    expect(chip.title).not.toBe(legacy.strategySummary);
+    expect(detailSummary).not.toBe(legacy.strategySummary);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
   });
 
   it.each(['zh', 'en'] as const)('still names a %s vision fallback saved before fallbackKind existed', (language) => {
     useAppStore.setState({ language, providerDisplayNames: {} });
     // 旧的视觉回落有单独的 reason capability-vision，认得出是能力回落，照常按界面语言组句。
-    const { fallbackKind: _kind, fallbackCapability: _capability, ...legacy } = hostDecision({
+    const { fallbackKind: _kind, fallbackCapability: _capability, fallbackRoute: _route, ...legacy } = hostDecision({
       from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
       to: { provider: 'custom-provider', model: 'vision-model' },
       reason: 'vision',
@@ -685,5 +760,142 @@ describe('custom provider names in the route chip fallback sentence', () => {
     expect(chip.title).toBe(language === 'zh'
       ? '原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 自定义模型服务/vision-model 完成当前任务。'
       : 'The original model deepseek/deepseek-v4-flash lacks image understanding, so Custom provider/vision-model took over this task.');
+  });
+
+  it.each(['zh', 'en'] as const)('ignores Chinese host strategySummary when a %s fallback row lacks a parseable fallback source', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const unparseableSource = {
+      ...baseDecision,
+      requestedProvider: 'custom-provider',
+      requestedModel: 'relay-model',
+      resolvedProvider: 'custom-provider-2',
+      resolvedModel: 'relay-text',
+      reason: 'fallback-availability' as const,
+      fallbackFrom: null,
+      strategySummary: '用户指定模型，未做自动切换。',
+    };
+    const { container, titles, chip, details } = renderChip(unparseableSource);
+    const expected = language === 'zh'
+      ? '自定义模型服务/relay-model -> River Service/relay-text'
+      : 'Custom provider/relay-model -> River Service/relay-text';
+    expect(chip.title).toBe(expected);
+    expect(details.firstElementChild?.textContent).toBe(expected);
+    expect(chip.title).not.toBe(unparseableSource.strategySummary);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+    if (language === 'en') {
+      expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+      expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+    }
+
+    const trailingSlashLegacy = {
+      ...unparseableSource,
+      fallbackFrom: 'custom-provider/',
+      strategySummary: '原模型 custom-provider/ 不可用，切到 custom-provider-2/relay-text 完成当前任务。',
+    };
+    cleanup();
+    const slashRender = renderChip(trailingSlashLegacy);
+    const expectedSlash = language === 'zh'
+      ? '本轮从 自定义模型服务 切到 River Service/relay-text 完成当前任务。'
+      : 'This task switched from Custom provider to River Service/relay-text.';
+    expect(slashRender.chip.title).toBe(expectedSlash);
+    expect(slashRender.details.firstElementChild?.textContent).toBe(expectedSlash);
+    expect(slashRender.container.textContent).not.toMatch(/custom-/i);
+    if (language === 'en') {
+      expect(slashRender.chip.title).not.toMatch(/[\u3400-\u9fff]/);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('localizes non-fallback route chip summaries in %s from structured fields instead of decision.strategySummary', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: { 'custom-provider-2': 'River Service' } });
+    const nonFallbackCases = [
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'custom-provider',
+          resolvedModel: 'relay-text',
+          reason: 'user-selected' as const,
+          costPolicy: 'user-locked' as const,
+          strategySummary: '用户指定模型，未做自动切换。',
+        },
+        expected: language === 'zh'
+          ? '使用用户选定的主任务模型，未做自动切换。'
+          : 'Used your selected model without automatic switching.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-alias',
+          resolvedProvider: 'custom-provider-2',
+          resolvedModel: 'relay-text',
+          reason: 'user-selected' as const,
+          strategySummary: '用户指定模型，未做自动切换。',
+        },
+        expected: language === 'zh'
+          ? '已按你的选择使用 River Service/relay-text（请求 自定义模型服务/relay-alias）。'
+          : 'Used your selected model River Service/relay-text (requested Custom provider/relay-alias).',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'xiaomi',
+          requestedModel: 'neohorse-1.5-flash-preview',
+          resolvedProvider: 'xiaomi',
+          resolvedModel: 'neohorse-1.5-flash-preview',
+          reason: 'strategy-main' as const,
+          strategySummary: '任务策略选择主模型，平衡速度和质量。',
+        },
+        expected: language === 'zh'
+          ? '任务策略选择主模型，平衡速度和质量。'
+          : 'Task strategy selected the main model to balance speed and quality.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'xiaomi',
+          resolvedModel: 'neohorse-1.5-flash-preview',
+          reason: 'simple-task-free' as const,
+          strategySummary: '识别为简单任务，按量计费下切到快模型降低成本和延迟。',
+        },
+        expected: language === 'zh'
+          ? '识别为简单任务，按量计费下切到快模型降低成本和延迟。'
+          : 'Detected a simple task and switched to a fast model under pay-as-you-go billing to reduce cost and latency.',
+      },
+      {
+        decision: {
+          ...baseDecision,
+          requestedProvider: 'custom-provider-2',
+          requestedModel: 'relay-text',
+          resolvedProvider: 'custom-provider-2',
+          resolvedModel: 'relay-text',
+          reason: 'billing-gate-skip' as const,
+          billingMode: 'unknown' as const,
+          strategySummary: '识别为简单任务，但 provider 计费方式未知，保守沿用主任务模型。',
+        },
+        expected: language === 'zh'
+          ? '识别为简单任务，但服务计费方式未知，保守沿用主任务模型。'
+          : 'Detected a simple task and kept the main model because the billing mode is unknown.',
+      },
+    ];
+
+    for (const { decision, expected } of nonFallbackCases) {
+      cleanup();
+      const { container, titles, chip, details } = renderChip(decision);
+      expect(chip.title).toBe(expected);
+      expect(details.firstElementChild?.textContent).toBe(expected);
+      expect(chip.title).not.toContain('provider 计费方式未知');
+      expect(details.firstElementChild?.textContent ?? '').not.toContain('provider 计费方式未知');
+      if (language === 'en') {
+        expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
+        expect(details.firstElementChild?.textContent ?? '').not.toMatch(/[\u3400-\u9fff]/);
+      }
+      expect(container.textContent).not.toMatch(/custom-/i);
+      expect(titles).not.toMatch(/custom-/i);
+    }
   });
 });

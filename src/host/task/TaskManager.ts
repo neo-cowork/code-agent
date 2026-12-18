@@ -47,12 +47,15 @@ import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer, withdrawBackgroundApprovalsForIdleSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
+import { BrowserTakeoverErrors } from './browserTakeoverErrors';
 import { BackgroundDenialTimeout } from './backgroundDenialTimeout';
-import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
+import { captureWorkspaceSnapshot } from '../agent/workspaceSnapshot';
+import { backgroundRunError, releaseBackgroundRun, resolveBackgroundRunCompletion, resolveParkedBrowserTakeoverCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
+import { cancelBackgroundRun, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -325,7 +328,11 @@ export class TaskManager extends EventEmitter {
       }
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         runId,
         error: errorMessage,
@@ -365,10 +372,13 @@ export class TaskManager extends EventEmitter {
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
+    // The workspace as this run found it: files listed there are inputs, not new outputs.
+    const baseline = session?.workingDirectory ? captureWorkspaceSnapshot(session.workingDirectory) : undefined;
     const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> =>
-      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
+      resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId, baseline);
     const denial = new BackgroundDenialTimeout(taskId, completionForRun);
-    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial);
+    const takeover = new BrowserTakeoverErrors((): Message[] => orchestrator.getMessages().filter(m => !inheritedMessageIds.has(m.id)));
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial, takeover);
     // workspaceScope 仍可缺省：无项目后台 run 可以继续执行读任务，但不会获得写边界。
     if (workspaceScope) orchestrator.setWorkspaceScopeAuthority(workspaceScope);
 
@@ -394,6 +404,7 @@ export class TaskManager extends EventEmitter {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
         const completion = denial.resolve() ?? completionForRun();
+        if (completion.type === 'task_waiting_for_user') takeover.settle(true);
         this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
@@ -401,21 +412,26 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = error instanceof Error && denial.resolve(error);
+        const completion = (error instanceof Error ? denial.resolve(error) : undefined)
+          ?? resolveParkedBrowserTakeoverCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
+        if (completion?.type === 'task_waiting_for_user') takeover.settle(true);
         if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
         else this.emitEvent('task_error', sessionId, { taskId, ...backgroundRunError(error) });
       }
     } finally {
+      for (const event of takeover.settle(false)) void this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, taskId));
       releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners);
     }
   }
 
-  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
-    const run = this.backgroundRuns.get(taskId);
-    if (!run) return false;
-    Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
-    await run.orchestrator.cancel(reason);
-    return true;
+  executeBoundedBackgroundTool(input: BoundedBackgroundToolInput) {
+    return runBoundedBackgroundTool({ initialized: Boolean(this.configService && this.onAgentEvent), backgroundRuns: this.backgroundRuns,
+      createOrchestrator: (s, k, t) => this.createOrchestrator(s, k, t), emitEvent: (t, s, d) => this.emitEvent(t, s, d),
+      emitAgentEvent: (s, e, k) => this.handleAgentEvent(s, e, k), release: (id) => releaseBackgroundRun(id, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners) }, input);
+  }
+
+  cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
+    return cancelBackgroundRun(this.backgroundRuns, taskId, reason);
   }
 
   /** A new message withdraws only background tasks currently waiting for approval. */
@@ -1084,7 +1100,11 @@ export class TaskManager extends EventEmitter {
       const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       // 结构化失败标记：message 已被归一成字符串，能救回来的原因只剩生产者带的字段。
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage });
+      await settleBackgroundRunOnRejection(sessionId, errorMessage, runId, {
+        awaitPendingTerminal: () => this.whenAgentEventsSettled(sessionId),
+        readRunError: () => this.backgroundRunTerminalErrors.get(sessionId),
+      });
       this.emitEvent('task_error', sessionId, {
         error: errorMessage,
         ...(failure ? { failure } : {}),
@@ -1239,7 +1259,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string, confirmBeforeRun = false, denial?: BackgroundDenialTimeout): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string, confirmBeforeRun = false, denial?: BackgroundDenialTimeout, takeover?: BrowserTakeoverErrors): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1255,7 +1275,7 @@ export class TaskManager extends EventEmitter {
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
       questionTaskName,
-      onEvent: async (event: AgentEvent) => denial?.intercept(event) ? undefined : this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
+      onEvent: async (event: AgentEvent) => denial?.intercept(event) || takeover?.hold(event) ? undefined : this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
         for (const win of AppWindow.getAllWindows()) {

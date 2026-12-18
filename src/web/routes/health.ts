@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { WEB_BOOT_CHALLENGE } from '../../shared/constants/webServer';
+import { WEB_BOOT_CHALLENGE, WEB_SERVER_SERVICE } from '../../shared/constants/webServer';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { IPC_CHANNELS } from '../../shared/ipc';
@@ -31,6 +31,7 @@ interface HealthDeps {
   getBuildInfo: () => BuildInfo | null;
   getPersistenceHealth: () => PersistenceHealth;
   getDurableRunReady: () => boolean;
+  getDataDir?: () => string | null;
   getRendererServeDecision?: () => RendererServeDecision | null;
   getPendingPermissionRequests?: () => PermissionRequest[];
   logger?: Pick<WebRouteLogger, 'info'>;
@@ -88,6 +89,16 @@ function projectPublicHealth(payload: WebHealthDetail): WebHealthPublic {
 
 export function createHealthRouter(deps: HealthDeps): Router {
   const router = Router();
+
+  router.use((req: Request, res: Response, next) => {
+    if (req.path !== '/health') {
+      const dataDir = deps.getDataDir?.();
+      if (dataDir) {
+        res.setHeader(WEB_SERVER_SERVICE.DATA_DIR_HEADER, encodeURIComponent(dataDir));
+      }
+    }
+    next();
+  });
 
   // ── Health ──────────────────────────────────────────────────────────
   router.get('/health', (req: Request, res: Response) => {
@@ -155,8 +166,10 @@ export function createHealthRouter(deps: HealthDeps): Router {
     }
 
     const watermark = getSSEStreamCursor();
+    const dataDir = deps.getDataDir?.() ?? null;
     sendSSEPayload(res, 'connected', {
       ...watermark,
+      ...(dataDir ? { dataDir } : {}),
       requiresSnapshot: needsHostSnapshot,
       reason: snapshotReason,
     });

@@ -5,6 +5,7 @@ import type { SkillInvocationMatchKind } from '../../services/skills/skillInvoca
 
 export interface ActiveSkillInvocation {
   skillName: string;
+  hostReply?: string;
   source: string;
   basePath: string;
   matchKind: SkillInvocationMatchKind;

@@ -26,6 +26,7 @@ import {
   type ParsedShellCommand,
   type SegmentTerminator,
 } from './commandParse';
+import { curlSendsLocalData, httpArgsSend } from './commandReach';
 import {
   rmIsContainedInWorkspace,
   type RecursiveRmPathContext,
@@ -207,11 +208,9 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
   // base64: 不带 -o/--output 是安全的（只输出到 stdout）
   base64: (args) => !args.some(a => a === '-o' || a.startsWith('--output')),
 
-  // Short options can be clustered and take an attached argument (-sLoFILE).
-  curl: (args) => !args.some(arg =>
-    /^-[^-]/.test(arg) ? /[oODcdFTX]/.test(arg)
-      : /^--(?:(?:output|remote-name|remote-name-all|dump-header|cookie-jar|json|upload-file|request)(?:=|$)|trace|data|form)/.test(arg)
-  ),
+  // curl: 只有 GET 到 stdout 是安全的；上传、提交、改请求方法、落盘（含连写）都不算
+  curl: (args) => !httpArgsSend(args) && !curlSendsLocalData(args)
+    && !args.some((a) => /^(?:-[^-]*[oODcdFTX]|--(?:output|remote-name|dump-header|cookie-jar|trace))/.test(a)),
 
   // wget: 版本查询，或 -q -O - 管道模式安全
   wget: (args) => args[0] === '--version'

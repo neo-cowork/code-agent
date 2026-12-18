@@ -101,7 +101,16 @@ export interface MemoryAuditPayload {
 
 export interface MemoryInjectionTrace {
   id: string;
-  blockType: 'user-directives' | 'user-memory' | 'seed-memory' | 'memory_index' | 'memory_hint' | 'recent_conversations';
+  blockType:
+    | 'user-directives'
+    | 'user-memory'
+    | 'seed-memory'
+    | 'memory_index'
+    | 'memory_hint'
+    | 'recent_conversations'
+    | 'failure_journal'
+    | 'library_pins'
+    | 'automatic_memory';
   trigger: string;
   chars: number;
   injected: boolean;
@@ -271,9 +280,44 @@ export function hashInboxContent(content: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-function parseRecentTitle(line: string): string | null {
-  const match = line.match(/^- \*\*.+?\*\*: "(.+?)"/);
-  return match?.[1] ?? null;
+interface ParsedRecentConversation {
+  dateMs: number | null;
+  title: string;
+  highlights: string;
+}
+
+function parseRecentDate(rawDate: string): number | null {
+  const trimmed = rawDate.trim();
+  if (!trimmed) return null;
+  const isoDate = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDate) {
+    const year = Number(isoDate[1]);
+    const month = Number(isoDate[2]);
+    const day = Number(isoDate[3]);
+    const localNoon = new Date(year, month - 1, day, 12, 0, 0, 0);
+    if (
+      localNoon.getFullYear() === year
+      && localNoon.getMonth() === month - 1
+      && localNoon.getDate() === day
+    ) {
+      return localNoon.getTime();
+    }
+    return null;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseRecentConversationLine(line: string): ParsedRecentConversation | null {
+  const match = line.match(/^- \*\*(.+?)\*\*(?: \[project:[^\]]+\])?: "(.+?)"(?: — (.*))?$/);
+  if (!match) return null;
+  const title = match[2].trim();
+  if (!title) return null;
+  return {
+    dateMs: parseRecentDate(match[1]),
+    title,
+    highlights: (match[3] ?? '').trim(),
+  };
 }
 
 function sourceLabelForStored(memory: StoredMemory, t: Translations = zh): string {
@@ -282,9 +326,7 @@ function sourceLabelForStored(memory: StoredMemory, t: Translations = zh): strin
     user_defined: t.knowledgeMemory.sourceUserDefined,
     session_extracted: t.knowledgeMemory.sourceSessionExtracted,
   };
-  const project = memory.projectPath ? ` · ${memory.projectPath}` : '';
-  const session = memory.sessionId ? ` · session ${memory.sessionId}` : '';
-  return `${sourceMap[memory.source]}${project}${session}`;
+  return sourceMap[memory.source];
 }
 
 export function buildInboxItems(data: MemoryAuditPayload, t: Translations = zh): InboxItem[] {
@@ -314,17 +356,31 @@ export function buildInboxItems(data: MemoryAuditPayload, t: Translations = zh):
       updatedAt: memory.updatedAt || memory.createdAt || null,
     }));
 
-  const fromRecentConversations = data.lightStats.recentConversations.slice(0, 6).map((line, index): InboxItem => ({
-    id: `conversation:${index}`,
-    contentHash: hashInboxContent(line.replace(/^- /, '').trim()),
-    kind: t.knowledgeMemory.kindConversationOutcome,
-    title: parseRecentTitle(line) || t.knowledgeMemory.recentSessionTitle.replace('{index}', String(index + 1)),
-    summary: compactText(line.replace(/^- /, ''), 180) || t.knowledgeMemory.emptyPlaceholder,
-    content: line.replace(/^- /, '').trim(),
-    source: '~/.code-agent/memory/recent-conversations.md',
-    reason: t.knowledgeMemory.inboxReasonRecentConversation,
-    updatedAt: null,
-  }));
+  const fromRecentConversations = data.lightStats.recentConversations
+    .slice(0, 6)
+    .map((line, index): { item: InboxItem; legacyContentHash: string } => {
+      const rawLine = line.replace(/^- /, '').trim();
+      const parsed = parseRecentConversationLine(line);
+      const title = parsed?.title || t.knowledgeMemory.recentSessionTitle.replace('{index}', String(index + 1));
+      const summarySource = parsed ? (parsed.highlights || parsed.title) : rawLine;
+      const content = parsed
+        ? (parsed.highlights ? `${parsed.title} — ${parsed.highlights}` : parsed.title)
+        : rawLine;
+      return {
+        item: {
+          id: `conversation:${index}`,
+          contentHash: hashInboxContent(content),
+          kind: t.knowledgeMemory.kindConversationOutcome,
+          title,
+          summary: compactText(summarySource, 180) || t.knowledgeMemory.emptyPlaceholder,
+          content,
+          source: t.knowledgeMemory.sourceRecentConversation,
+          reason: t.knowledgeMemory.inboxReasonRecentConversation,
+          updatedAt: parsed?.dateMs ?? null,
+        },
+        legacyContentHash: hashInboxContent(rawLine),
+      };
+    });
 
   const fromFailurePatterns = data.databaseMemories
     .filter((memory) => !isResolvedInboxMemory(memory))
@@ -342,16 +398,24 @@ export function buildInboxItems(data: MemoryAuditPayload, t: Translations = zh):
       updatedAt: memory.updatedAt || memory.createdAt || null,
     }));
 
+  const candidates: Array<{ item: InboxItem; legacyContentHash?: string }> = [
+    ...fromSessionExtracted.map((item) => ({ item })),
+    ...fromRecentConversations,
+    ...fromFailurePatterns.map((item) => ({ item })),
+  ];
+
   const seen = new Set<string>();
-  return [...fromSessionExtracted, ...fromRecentConversations, ...fromFailurePatterns]
-    .filter((item) => {
+  return candidates
+    .filter(({ item, legacyContentHash }) => {
       const key = `${item.kind}:${item.title}:${item.summary}`;
       if (seen.has(key)) return false;
       if (resolvedCandidateIds.has(item.id)) return false;
       if (resolvedContentHashes.has(item.contentHash)) return false;
+      if (legacyContentHash && resolvedContentHashes.has(legacyContentHash)) return false;
       seen.add(key);
       return true;
     })
+    .map(({ item }) => item)
     .slice(0, 16);
 }
 

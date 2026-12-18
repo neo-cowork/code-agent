@@ -138,3 +138,77 @@ it('keeps the foreground timeout when no task has appeared', async () => {
   expect(await outcome).toBe('等待回合收尾超时（240s）');
   expect(env.note).toHaveBeenCalledWith(expect.stringContaining('未看到后台任务条目'));
 });
+
+function dbWith(messages: Array<Record<string, unknown>>): Awaited<ReturnType<AttemptEnv['readDb']>> {
+  return {
+    file: 'db-f08.json',
+    data: {
+      messages,
+      sessions: [{ id: 'f08-session', status: 'error' }],
+      toolEvents: [],
+      pendingApprovals: [],
+      permissionDecisions: [],
+      cronJobs: [],
+      cronExecutions: [],
+    },
+  };
+}
+
+/** 停止键消失且右栏没有后台任务：回合已收尾，步骤 2 走到缺行诊断。 */
+async function finishTurnWithoutRow(env: AttemptEnv, ui: { composerStop: boolean }): Promise<string> {
+  setTimeout(() => { ui.composerStop = false; }, 500);
+  const outcome = f08.steps[1].run(env).then(() => 'pass', (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(5_000);
+  return outcome;
+}
+
+it('names the recorded first-byte timeout when the handoff turn dies before a row (continuation context)', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { ui, env } = fakeAttempt();
+  env.readDb = async () => dbWith([
+    { session_id: 'f08-session', role: 'user', content: '把这三个页面整理成周报，放后台去做，做完告诉我' },
+    { session_id: 'f08-session', role: 'assistant', content: '我先把周报交给后台。\n\n[连接中断 — 部分回答已保留]' },
+    {
+      session_id: 'f08-session',
+      role: 'system',
+      content: '<failed-run-continuation-context>\n失败错误：first-byte timeout\n</failed-run-continuation-context>',
+    },
+  ]);
+  expect(await finishTurnWithoutRow(env, ui)).toBe('回合结束了，「后台任务」面板里没有任务');
+  expect(env.note).toHaveBeenCalledWith('交接前回合已以终态错误结束：first-byte timeout（面板里没有后台任务）');
+  expect(vi.mocked(env.note).mock.calls.some((call) => String(call[0]).includes('模型没有走 delegate_task'))).toBe(false);
+});
+
+it('names RUN_FAILED from agentError metadata and still fails the missing row', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { ui, env } = fakeAttempt();
+  env.readDb = async () => dbWith([
+    { session_id: 'f08-session', role: 'user', content: '把这三个页面整理成周报，放后台去做，做完告诉我' },
+    {
+      session_id: 'f08-session',
+      role: 'system',
+      content: '<failed-run-continuation-context>\n失败错误：first-byte timeout\n</failed-run-continuation-context>',
+    },
+    {
+      session_id: 'f08-session',
+      role: 'assistant',
+      content: '',
+      metadata: JSON.stringify({
+        agentError: { code: 'RUN_FAILED', rawMessage: 'first-byte timeout', category: 'network', goalAbort: false },
+      }),
+    },
+  ]);
+  expect(await finishTurnWithoutRow(env, ui)).toBe('回合结束了，「后台任务」面板里没有任务');
+  expect(env.note).toHaveBeenCalledWith('交接前回合已以终态错误结束：RUN_FAILED first-byte timeout（面板里没有后台任务）');
+});
+
+it('keeps the missing-row model branch when the turn finished without a recorded terminal error', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { ui, env } = fakeAttempt();
+  env.readDb = async () => dbWith([
+    { session_id: 'f08-session', role: 'user', content: '把这三个页面整理成周报，放后台去做，做完告诉我' },
+    { session_id: 'f08-session', role: 'assistant', content: '我先在前台整理。\n\n[连接中断 — 部分回答已保留]' },
+  ]);
+  expect(await finishTurnWithoutRow(env, ui)).toBe('回合结束了，「后台任务」面板里没有任务');
+  expect(env.note).toHaveBeenCalledWith('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
+});

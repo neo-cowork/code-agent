@@ -37,9 +37,14 @@ vi.mock('../../../../src/host/services/infra/logger', async (importOriginal) => 
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), error: vi.fn(), warn }),
 }));
 
-import { harness, databasePorts } from './envResumeHarness';
-import { registerEnvResumeContinuer } from '../../../../src/host/runtime/envResumeWaiter';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS } from '../../../../src/shared/constants/envResume';
+import { harness, databasePorts, type EnvResumeHarnessOptions } from './envResumeHarness';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, registerEnvResumeContinuer } from '../../../../src/host/runtime/envResumeWaiter';
+import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
+import { continueParkedDurableRun } from '../../../../src/host/app/durableRunContinuation';
+import { buildCalendarFallbackParkError } from '../../../../src/host/runtime/calendarAutoRecovery';
+import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../src/host/agent/runtime/envBlockedNotes';
+import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
+import { ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS } from '../../../../src/shared/constants/envResume';
 import { envResumeProbeFactory, registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ipc';
 import { ipcHost, type HandlerFn } from '../../../../src/host/platform';
 import { getDefaultWorkDirectory } from '../../../../src/host/config/configPaths';
@@ -77,12 +82,29 @@ async function settled(f: NonNullable<typeof fixture>) {
   await f.resumeIdle();
 }
 
-async function parkedCalendar(plannedFolder?: string) {
+async function parkedCalendar(plannedFolder?: string, options?: EnvResumeHarnessOptions) {
   vi.useFakeTimers();
   workspace = plannedFolder ?? realpathSync(mkdtempSync(path.join(tmpdir(), 'env-resume-cal-')));
-  fixture = await harness(workspace, ':memory:', false, true);
+  fixture = await harness(workspace, ':memory:', false, true, false, undefined, undefined, options);
   store.db = databasePorts.current;
   return fixture;
+}
+
+/** Simulate restart lease reclaim on a fresh kernel instance so attempt increments (> 1). */
+async function simulateRestartReclaim(f: NonNullable<typeof fixture>, now = Date.now() + 180_000) {
+  clearEnvResumeWaiter('env-run');
+  const nextKernel = new DurableRunKernel({
+    stores: f.repository,
+    ownerId: 'env-host-restarted',
+    processInstanceId: `env-process-restarted-${process.pid}`,
+    leaseDurationMs: 120_000,
+  });
+  f.registry.clear();
+  f.registry.configureDurableKernel(nextKernel);
+  const plans = await f.registry.recoverDurable(now);
+  expect(plans).toHaveLength(1);
+  expect(plans[0].resumeBlocked).toBe(true);
+  expect((await f.repository.get('env-run'))?.attempt).toBe(2);
 }
 
 describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
@@ -163,5 +185,255 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
   it('the production continue route is registered with the real resume probe (static wiring)', () => {
     const agentRoutes = readFileSync(path.join(__dirname, '../../../../src/web/routes/agent.ts'), 'utf8');
     expect(agentRoutes).toContain('registerAgentContinueRoute(router, runRegistry, undefined, undefined, envResumeProbeFactory, queuedInputDrain.handleReleasedSession);');
+  });
+
+  it('calendar fallback: post-restart bridge read_failed publishes retryable fallback, blocks re-arm loop, and Retry recovers same run', async () => {
+    let postRestartCalls = 0;
+    const f = await parkedCalendar(undefined, {
+      calendarExecute: async () => {
+        postRestartCalls += 1;
+        if (postRestartCalls === 1) return { ok: false, error: 'Calendar read failed', code: 'read_failed' };
+        return { ok: true, output: '- [Project] Project handover' };
+      },
+    });
+    store.bridge = passive;
+    tcc.status = 2;
+    f.wireFactory(envResumeProbeFactory);
+    await f.park();
+    await simulateRestartReclaim(f);
+    f.green();
+    tcc.status = 3;
+
+    armEnvResumeOnSessionReturn('env-session', f.registry, 'GET /sessions/:id');
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await settled(f);
+
+    const parked = await f.repository.get('env-run');
+    expect(parked).toMatchObject({
+      status: 'waiting',
+      interruptCause: 'env_blocked',
+      envBlocked: {
+        class: 'perm_calendars',
+        target: 'calendar',
+        toolCallId: 'env-call',
+        autoRecoveryFallback: { reason: 'failed' },
+      },
+    });
+    const projected = projectDurableRunToSessionPayload({ ...mapDurableRunView('session_replay', parked!), continuable: true });
+    expect(projected.status).toBe('interrupted');
+    expect(projected.durableResume).toMatchObject({
+      runId: 'env-run',
+      mode: 'continue',
+      canContinue: true,
+      interruptCause: 'env_blocked',
+      envBlocked: { autoRecoveryFallback: { reason: 'failed' } },
+    });
+    // Lease guard: before reclaim (continuable: false) Retry is not actionable.
+    const unreclaimed = projectDurableRunToSessionPayload({ ...mapDurableRunView('session_replay', parked!), continuable: false });
+    expect(unreclaimed.durableResume?.canContinue).toBe(false);
+    // Re-opening session while in fallback does not re-arm automatic polling.
+    armEnvResumeOnSessionReturn('env-session', f.registry, 'domain:session:load');
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
+    expect(postRestartCalls).toBe(1);
+    expect(f.messages().some((m) => m.role === 'tool')).toBe(false);
+
+    // Stale run guard rejects mismatched expectedRunId.
+    await expect(continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'other-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+    })).rejects.toThrow('Environment continuation run changed');
+
+    // Retry via production continuation entry replays the same run & call once and clears fallback.
+    await continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+    });
+    await f.resumeIdle();
+    const done = await f.repository.get('env-run');
+    expect(done?.status).toBe('completed');
+    expect(projectDurableRunToSessionPayload(mapDurableRunView('session_replay', done!)).durableResume).toBeUndefined();
+    expect(postRestartCalls).toBe(2);
+    expect(f.counts()).toMatchObject({ executions: 3, resumes: 1, seenCalls: ['env-call', 'env-call', 'env-call'], seenRuns: ['env-run', 'env-run', 'env-run'] });
+    expect(f.messages().filter((m) => m.role === 'user')).toHaveLength(1);
+    expect(f.messages().find((m) => m.role === 'tool')?.toolResults?.[0]).toMatchObject({
+      toolCallId: 'env-call',
+      success: true,
+      output: '- [Project] Project handover',
+    });
+  });
+
+  it('calendar fallback: thrown recovery port publishes failed fallback; timeout fences delayed completion and blocks duplicate retry', async () => {
+    let releaseDelayed: ((value: { ok: true; output: string }) => void) | undefined;
+    let releaseRetry: ((value: { ok: true; output: string }) => void) | undefined;
+    let postRestartCalls = 0;
+    const f = await parkedCalendar(undefined, {
+      calendarExecute: async () => {
+        postRestartCalls += 1;
+        if (postRestartCalls === 1) {
+          return await new Promise<{ ok: true; output: string }>((resolve) => { releaseDelayed = resolve; });
+        }
+        return await new Promise<{ ok: true; output: string }>((resolve) => { releaseRetry = resolve; });
+      },
+    });
+    store.bridge = passive;
+    tcc.status = 2;
+    f.wireFactory(envResumeProbeFactory);
+    await f.park();
+    await simulateRestartReclaim(f);
+    f.green();
+    tcc.status = 3;
+
+    // 1. Thrown continuation through the production recovery port records failed fallback.
+    await expect(continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+      autoRecovery: { calendarFallback: true },
+      envRecoveryPorts: {
+        ...f.ports,
+        tool: { ...f.ports.tool, dispatchPrepared: async () => { throw new Error('port dispatch exploded'); } },
+      },
+    })).rejects.toThrow('port dispatch exploded');
+    expect((await f.repository.get('env-run'))?.envBlocked).toMatchObject({ autoRecoveryFallback: { reason: 'failed' } });
+
+    // 1b. CalendarAutoRecoveryFallbackParkError (subclass of EnvBlockedError thrown by real calendar.ts)
+    // must preserve failed fallback rather than being stripped as not_authorized, and must clear envBlockedNotes.
+    await f.registry.parkDurable('env-run', {
+      reason: 'env_blocked',
+      envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: 'env-call' },
+      armEnvWaiter: false,
+    });
+    await expect(continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+      autoRecovery: { calendarFallback: true },
+      envRecoveryPorts: {
+        ...f.ports,
+        tool: {
+          ...f.ports.tool,
+          dispatchPrepared: async () => {
+            throw buildCalendarFallbackParkError({ runId: 'env-run', toolCallId: 'env-call', reason: 'failed' });
+          },
+        },
+      },
+    })).rejects.toThrow();
+    expect((await f.repository.get('env-run'))?.envBlocked).toMatchObject({ autoRecoveryFallback: { reason: 'failed' } });
+    expect(peekEnvBlockedNote('env-run')).toBeUndefined();
+    clearEnvBlockedNote('env-run');
+
+    // 2. Re-park cleanly (without fallback) to test timeout through session return.
+    await f.registry.parkDurable('env-run', {
+      reason: 'env_blocked',
+      envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: 'env-call' },
+      armEnvWaiter: false,
+    });
+    armEnvResumeOnSessionReturn('env-session', f.registry, 'domain:session:load');
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await vi.waitFor(() => expect(releaseDelayed).toBeDefined(), { timeout: 5000 });
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_CALENDAR_AUTO_TIMEOUT_MS);
+    await vi.waitFor(async () => {
+      const env = await f.repository.get('env-run');
+      expect(env?.status).toBe('waiting');
+      expect(env?.envBlocked).toMatchObject({ autoRecoveryFallback: { reason: 'timeout' } });
+    }, { timeout: 5000 });
+    expect(warn).toHaveBeenCalledWith('Environment auto-continue stopped', expect.objectContaining({
+      runId: 'env-run',
+      reason: 'continuer_timeout',
+      calendarFallback: true,
+    }));
+
+    // Delayed completion after timeout cannot settle the run or persist a tool message.
+    releaseDelayed!({ ok: true, output: 'stale delayed appointment' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await f.repository.get('env-run'))?.status).toBe('waiting');
+    expect(f.counts().resumes).toBe(0);
+    expect(f.messages().some((m) => m.role === 'tool')).toBe(false);
+
+    // Concurrent duplicate Retry clicks: second returns alreadyContinuing without launching a second replay.
+    const firstRetry = continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+    });
+    await vi.waitFor(() => expect(releaseRetry).toBeDefined(), { timeout: 5000 });
+    const duplicateRetry = await continueParkedDurableRun({
+      sessionId: 'env-session',
+      expectedRunId: 'env-run',
+      runRegistry: f.registry,
+      taskManager: f.tasks,
+      getMessages: async () => f.messages(),
+    });
+    expect(duplicateRetry).toEqual({ runId: 'env-run', alreadyContinuing: true });
+    expect(postRestartCalls).toBe(2);
+
+    releaseRetry!({ ok: true, output: '- [Project] Project handover' });
+    await firstRetry;
+    await f.resumeIdle();
+    expect((await f.repository.get('env-run'))?.status).toBe('completed');
+    expect(f.counts().resumes).toBe(1);
+    expect(f.messages().filter((m) => m.role === 'user')).toHaveLength(1);
+  });
+
+  it('calendar fallback guards: red probe timeout, live-run failure, and revoked not_authorized never publish granted-state fallback', async () => {
+    // 1. Live-run park (attempt = 1, no restart): green probe + read_failed must NOT re-park into env_blocked
+    // or publish restart fallback; it finishes the resumed turn with the normal tool error result.
+    const liveFixture = await parkedCalendar(undefined, {
+      calendarExecute: async () => ({ ok: false, error: 'Calendar read failed', code: 'read_failed' }),
+    });
+    store.bridge = passive;
+    tcc.status = 2;
+    liveFixture.wireFactory(envResumeProbeFactory);
+    await liveFixture.park();
+    warn.mockClear();
+    liveFixture.green();
+    tcc.status = 3;
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await settled(liveFixture);
+    const liveDone = await liveFixture.repository.get('env-run');
+    expect(liveDone?.status).toBe('completed');
+    expect(liveDone?.envBlocked).toBeUndefined();
+    expect(liveFixture.counts().resumes).toBe(1);
+    liveFixture.close();
+    fixture = undefined;
+    store.messages.length = 0;
+    if (workspace) { rmSync(workspace, { recursive: true, force: true }); workspace = ''; }
+
+    // 2. Restart reclaim (attempt = 2) with RED probe timing out or revoked not_authorized: no granted-state fallback.
+    const f = await parkedCalendar(undefined, {
+      calendarExecute: async () => ({ ok: false, error: 'Calendar not authorized', code: 'not_authorized' }),
+    });
+    store.bridge = passive;
+    tcc.status = 2;
+    f.wireFactory(envResumeProbeFactory);
+    await f.park();
+    warn.mockClear();
+    await simulateRestartReclaim(f);
+    tcc.status = 2;
+    armEnvResumeOnSessionReturn('env-session', f.registry, 'GET /sessions/:id');
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS + 1);
+    expect((await f.repository.get('env-run'))?.envBlocked).not.toHaveProperty('autoRecoveryFallback');
+
+    // Restart reclaim with probe green then bridge returning 403 not_authorized: no granted-state fallback.
+    warn.mockClear();
+    tcc.status = 3;
+    armEnvResumeOnSessionReturn('env-session', f.registry, 'GET /sessions/:id');
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await settled(f);
+    const reparked = await f.repository.get('env-run');
+    expect(reparked?.status).toBe('waiting');
+    expect(reparked?.envBlocked).not.toHaveProperty('autoRecoveryFallback');
   });
 });

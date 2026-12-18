@@ -11,6 +11,15 @@ const mockDomainInvoke = vi.fn();
 const mockInvoke = vi.fn();
 
 const OPEN_PAGES = {
+  showPromptManager: true,
+  showActivityPanel: true,
+  showTimeCapabilityCenter: true,
+  showDesktopPanel: true,
+  showLab: true,
+  showProjectSpacePage: true,
+  projectSpaceCreateRequested: true,
+  activeInternalFeatureId: 'feature',
+  cronCenterJobDetailRequested: { jobId: 'job' },
   showCapabilityHub: true,
   showLibraryPanel: true,
   showCronCenter: true,
@@ -22,18 +31,19 @@ const OPEN_PAGES = {
 
 function readPageFlags() {
   const s = useAppStore.getState();
-  return {
-    showCapabilityHub: s.showCapabilityHub,
-    showLibraryPanel: s.showLibraryPanel,
-    showCronCenter: s.showCronCenter,
-    showLocalOpsPanel: s.showLocalOpsPanel,
-    showInAppValidation: s.showInAppValidation,
-    showProjectCollaborationPage: s.showProjectCollaborationPage,
-    expertDetailRoleId: s.expertDetailRoleId,
-  };
+  return Object.fromEntries(Object.keys(OPEN_PAGES).map((key) => [key, s[key as keyof typeof OPEN_PAGES]]));
 }
 
 const ALL_CLOSED = {
+  showPromptManager: false,
+  showActivityPanel: false,
+  showTimeCapabilityCenter: false,
+  showDesktopPanel: false,
+  showLab: false,
+  showProjectSpacePage: false,
+  projectSpaceCreateRequested: false,
+  activeInternalFeatureId: null,
+  cronCenterJobDetailRequested: null,
   showCapabilityHub: false,
   showLibraryPanel: false,
   showCronCenter: false,
@@ -62,6 +72,10 @@ describe('落到会话时二级页让位', () => {
       electronAPI: { invoke: mockInvoke, on: vi.fn(() => () => {}), off: vi.fn() },
     };
     mockDomainInvoke.mockImplementation(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.AGENT && action === 'applyNewTaskPermissionModeToDraft') {
+        return { success: true, data: null };
+      }
+      if (domain === IPC_DOMAINS.SESSION && action === 'getMessages') return { success: true, data: [] };
       if (domain === IPC_DOMAINS.SESSION && action === 'load') return { success: true, data: persisted };
       if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') return { success: true, data: [] };
       if (domain === IPC_DOMAINS.SESSION && action === 'create') {
@@ -86,7 +100,7 @@ describe('落到会话时二级页让位', () => {
       isLoadingOlder: false,
       sessionDesignBriefs: new Map(),
     });
-    useAppStore.setState({ ...OPEN_PAGES });
+    useAppStore.setState({ ...OPEN_PAGES, showSettings: false, settingsReturnTo: null });
   });
 
   it('switchSession 关掉互斥表里全部二级页', async () => {
@@ -107,11 +121,40 @@ describe('落到会话时二级页让位', () => {
     expect(readPageFlags()).toEqual(ALL_CLOSED);
   });
 
+  it.each(['fresh', 'reuse'])('New Chat exits Settings to an empty chat (%s)', async (mode) => {
+    const { createSession } = useSessionStore.getState();
+    if (mode === 'reuse') {
+      expect(await createSession('新对话')).toMatchObject({ id: 'session-new' });
+      mockDomainInvoke.mockClear();
+    }
+    useAppStore.setState({ ...ALL_CLOSED, showSettings: true, settingsReturnTo: 'cronCenter' });
+    const focus = useAppStore.getState().composerFocusNonce;
+
+    const session = await createSession('新对话');
+
+    expect(session?.id).toBe('session-new');
+    expect(useSessionStore.getState()).toMatchObject({
+      currentSessionId: session?.id, messages: [], isLoading: false, isCreatingSession: false, error: null,
+    });
+    expect(useAppStore.getState()).toMatchObject({ showSettings: false, settingsReturnTo: null });
+    expect(readPageFlags()).toEqual(ALL_CLOSED);
+    const createCall = [IPC_DOMAINS.SESSION, 'create', expect.anything()];
+    if (mode === 'reuse') {
+      expect(mockDomainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'getMessages', { sessionId: session?.id });
+      expect(mockDomainInvoke).not.toHaveBeenCalledWith(...createCall);
+      expect(useAppStore.getState().composerFocusNonce).toBeGreaterThan(focus);
+    } else {
+      expect(mockDomainInvoke).toHaveBeenCalledWith(...createCall);
+    }
+  });
+
   it('工作流创建目标会话时保留宿主二级页', async () => {
+    useAppStore.setState({ showSettings: true, settingsReturnTo: 'cronCenter' });
     await useSessionStore.getState().createSession('工作流目标', {
       workingDirectory: '/project-a',
       preserveSecondaryPages: true,
     });
     expect(readPageFlags()).toEqual(OPEN_PAGES);
+    expect(useAppStore.getState()).toMatchObject({ showSettings: true, settingsReturnTo: 'cronCenter' });
   });
 });

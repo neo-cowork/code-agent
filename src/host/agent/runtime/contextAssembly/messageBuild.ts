@@ -98,6 +98,7 @@ import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
+import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun } from './handoffOriginalRecall';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -184,7 +185,7 @@ export function buildDynamicPromptCacheKey(
   ].join('\u0000');
 }
 
-async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<DynamicPromptParts> {
+async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx, retryOnRollover = true): Promise<DynamicPromptParts> {
   const lastUserMessage = getLastUserMessage(ctx);
   const userQuery = typeof lastUserMessage?.content === 'string' ? lastUserMessage.content : '';
   const artifactRepairMode = isArtifactRepairMode(ctx);
@@ -198,7 +199,9 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
   const cached = cache.dynamicPrompt;
   const now = Date.now();
 
-  if (cached?.key === cacheKey && now - cached.createdAt < DYNAMIC_PROMPT_CACHE_TTL_MS) {
+  // Even a short cache hit must not carry yesterday's anchor and <env> into a new day.
+  if (cached?.key === cacheKey && now - cached.createdAt < DYNAMIC_PROMPT_CACHE_TTL_MS
+    && new Date(cached.createdAt).toDateString() === new Date(now).toDateString()) {
     logger.debug('[ContextAssembly] dynamic system prompt cache hit', { tokens: cached.tokens });
     // GAP-023: 缓存命中时恢复该 prompt 构建时的丢弃记录，保持可见化与实际 prompt 一致
     ctx.runtime.contextHealth.restoreDroppedPromptBlocks([...(cached.droppedBlocks ?? [])]);
@@ -363,13 +366,21 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
     }
   }
 
+  // Assemble the date anchor and <env> synchronously, before enhancement can span midnight.
+  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
+
+  // The default anchor and <env> read the clock independently. If midnight fell between
+  // them, discard this prefix before recording it. Retry only once even if the clock jumps.
+  if (retryOnRollover && new Date(now).toDateString() !== new Date().toDateString()) {
+    return buildCachedDynamicSystemPrompt(ctx, false);
+  }
+
   const genNum = 8;
   if (genNum >= 3 && !ctx.runtime.turn.isSimpleTaskMode) {
     // Only enhance with RAG for non-simple tasks
     systemPrompt = await buildEnhancedSystemPrompt(systemPrompt, userQuery, ctx.runtime.turn.isSimpleTaskMode);
   }
 
-  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
   systemPrompt += buildRuntimeModeBlock(ctx.runtime.workingDirectory, ctx.runtime.foregroundToolFace);
   recordBasePromptLayer(ctx, systemPrompt, projectSystemPrompt.custom === null ? CONTEXT_LEDGER.BASE_SOURCE.TASK : CONTEXT_LEDGER.BASE_SOURCE.PROJECT, appendedBlocks.values());
 
@@ -1057,6 +1068,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
+  let originalRecallAvailable: boolean | undefined;
   logger.debug('[AgentLoop] Building model messages, total messages:', contextApiView.length);
   for (const entry of contextApiView) {
     logger.debug(` Message role=${entry.role}, hasAttachments=${!!entry.attachments?.length}, attachmentCount=${entry.attachments?.length || 0}`);
@@ -1106,7 +1118,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     } else {
       modelMessages.push({
         role: entry.role,
-        content: entry.content,
+        content: entry.role === 'system' && entry.compactionSource === 'auto_threshold'
+          ? applyAutoHandoffOriginalRecall(entry.content, entry.compactionSource, originalRecallAvailable ??= canUseOriginalRecallForRun(ctx))
+          : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
       });
       modelMessageSourceIds.push(entry.originMessageId);

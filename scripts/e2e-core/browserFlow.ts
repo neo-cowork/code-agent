@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
+import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef } from './types';
 import { approveCard, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
 
@@ -335,8 +335,10 @@ export const f12: FlowDef = {
         }, TAKEOVER_WAIT_TIMEOUT_MS);
 
         if (!(await bar.isVisible().catch(() => false))) {
-          await assertNoNonBrowserTools(env);
-          throw new Error('未出现人工接管提示条 browser-human-takeover-bar');
+          const data = await assertNoNonBrowserTools(env);
+          const terminal = recordedTerminalRunError(data, family(data, env.sessionIds));
+          const missingBar = '未出现人工接管提示条 browser-human-takeover-bar';
+          throw new Error(terminal ? `${missingBar}（接管前运行失败：${terminal}）` : missingBar);
         }
         if (fixture.state.signedInAtMs !== null) {
           throw new Error('人工接管前测试站点已被登录（模型自行点击了登录控件）');

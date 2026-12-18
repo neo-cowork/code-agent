@@ -11,6 +11,10 @@ export interface ModelCapabilityMatrixEntry {
     noStreamOptions?: true;
     /** The relay can stop early when the model repeats reasoning delimiters. */
     describeThinkTags?: true;
+    /** Collapse multiple chat-completions system messages into one when upstream channels reject repeated system turns. */
+    singleSystemMessage?: true;
+    /** The relay ignores thinking.type=disabled unless reasoning_effort is none. */
+    thinkingOffViaReasoningEffort?: true;
   };
   /**
    * ADR-068 D1 断流续接能力分档（2026-09-14 核查，逐家附官方来源）。只有官方文档证实的
@@ -104,7 +108,9 @@ const MATRIX: ModelCapabilityMatrix = {
   },
   xiaomi: {
     models: {
-      'neohorse-1.5-flash-preview': { requestCompat: { describeThinkTags: true } },
+      'neohorse-1.5-flash-preview': {
+        requestCompat: { describeThinkTags: true, singleSystemMessage: true, thinkingOffViaReasoningEffort: true },
+      },
     },
   },
   'custom-tokenrhythm': {
