@@ -219,6 +219,17 @@ export interface PermissionRequest {
     pluginName?: string;
     /** Host-only snapshot field names: prefilled context, not proposed update arguments. */
     calendarApprovalSnapshotFields?: string[];
+    /**
+     * Host-owned exact native calendar read scopes presented together on one batch confirmation card.
+     * Renderer displays this list; it must never be trusted from tool/model arguments.
+     */
+    calendarBatchReadScopes?: Array<{
+      action: 'get_status' | 'list_calendars' | 'list_events';
+      calendar?: string;
+      from_ms?: number;
+      to_ms?: number;
+      limit?: number;
+    }>;
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
     /** Host-resolved card annotation for the same draft after a restart. */

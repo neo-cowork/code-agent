@@ -6,13 +6,21 @@
 // small registry owns batch/call correlation and the registration race window.
 // ============================================================================
 
-import type { PermissionRequestOrigin } from '../../../shared/contract/permission';
+import type { PermissionRequest, PermissionRequestOrigin } from '../../../shared/contract/permission';
 import type { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
+import { callKey as parkedCallKey } from '../../permissions/parkedCallApproval';
+import { normalizeCalendarListWindow } from '../../tools/calendarEventTime';
+
+interface CalendarReadScope {
+  toolCallId: string;
+  args: Record<string, unknown>;
+}
 
 interface ActiveBatch {
   runId: string;
   batchId: string;
   toolCallIds: ReadonlySet<string>;
+  calendarReadScopes: readonly CalendarReadScope[];
 }
 
 interface PendingCancellation {
@@ -23,6 +31,7 @@ interface PendingCancellation {
 interface WithdrawalCarryover {
   toolName: string;
   blockerClass: EnvBlockedError['class'];
+  blockerArgs: unknown;
 }
 
 interface WithdrawnBatch {
@@ -56,13 +65,55 @@ function identityFromOrigin(origin: PermissionRequestOrigin | undefined): {
   return { runId: batch.runId, batchId: batch.batchId, toolCallId: batch.toolCallId };
 }
 
+function normalizedCalendarReadScopeArgs(args: unknown): Record<string, unknown> | undefined {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
+  const record = args as Record<string, unknown>;
+  const action = record.action;
+  if (action === 'get_status' || action === 'list_calendars') return { action };
+  if (action !== 'list_events') return undefined;
+  const window = normalizeCalendarListWindow({ ...record });
+  if (!window.ok) return undefined;
+  // Keep exactly the schema-supported inputs that determine what the connector reads.
+  // Undeclared model params are stripped before approval/execution, so they are not
+  // part of the effective scope and must not make an otherwise valid confirmation fail.
+  const scope: Record<string, unknown> = { action };
+  if (typeof window.args.calendar === 'string') scope.calendar = window.args.calendar;
+  for (const field of ['from_ms', 'to_ms', 'limit'] as const) {
+    const value = window.args[field];
+    if (typeof value === 'number' && Number.isFinite(value)) scope[field] = value;
+  }
+  return scope;
+}
+
+function calendarReadScopeForCall(toolCall: { id: string; name?: string; arguments?: unknown }): CalendarReadScope | undefined {
+  if (toolCall.name !== 'calendar') return undefined;
+  const args = normalizedCalendarReadScopeArgs(toolCall.arguments);
+  if (!args) return undefined;
+  try {
+    return { toolCallId: toolCall.id, args: structuredClone(args) };
+  } catch {
+    return undefined;
+  }
+}
+
+function displayCalendarReadScope(args: Record<string, unknown>): NonNullable<PermissionRequest['details']['calendarBatchReadScopes']>[number] {
+  const scope: NonNullable<PermissionRequest['details']['calendarBatchReadScopes']>[number] = {
+    action: args.action as 'get_status' | 'list_calendars' | 'list_events',
+  };
+  if (typeof args.calendar === 'string') scope.calendar = args.calendar;
+  if (typeof args.from_ms === 'number' && Number.isFinite(args.from_ms)) scope.from_ms = args.from_ms;
+  if (typeof args.to_ms === 'number' && Number.isFinite(args.to_ms)) scope.to_ms = args.to_ms;
+  if (typeof args.limit === 'number' && Number.isFinite(args.limit)) scope.limit = args.limit;
+  return scope;
+}
+
 /**
  * Register one model-response tool batch for the duration of its execution.
  * Nested/re-entrant batches restore any previous mapping for the same call.
  */
 function beginEnvBlockedToolBatch(input: {
   runId?: string;
-  toolCalls: ReadonlyArray<{ id: string }>;
+  toolCalls: ReadonlyArray<{ id: string; name?: string; arguments?: unknown }>;
 }): { end: () => void } | undefined {
   const runId = input.runId?.trim();
   if (!runId || input.toolCalls.length < 2) return undefined;
@@ -71,6 +122,7 @@ function beginEnvBlockedToolBatch(input: {
     runId,
     batchId: `env-tool-batch-${nextBatchSequence}`,
     toolCallIds: new Set(input.toolCalls.map((toolCall) => toolCall.id)),
+    calendarReadScopes: input.toolCalls.map(calendarReadScopeForCall).filter((scope) => scope !== undefined),
   };
   const key = batchKey(runId, batch.batchId);
   activeBatches.set(key, batch);
@@ -104,7 +156,7 @@ function beginEnvBlockedToolBatch(input: {
 /** Execute a tool batch with its env-block identity registered for the whole settlement window. */
 export async function executeEnvBlockedToolBatch<T>(input: {
   runId?: string;
-  toolCalls: ReadonlyArray<{ id: string }>;
+  toolCalls: ReadonlyArray<{ id: string; name?: string; arguments?: unknown }>;
   execute: () => Promise<T>;
 }): Promise<T> {
   const batch = beginEnvBlockedToolBatch(input);
@@ -117,9 +169,12 @@ export async function executeEnvBlockedToolBatch<T>(input: {
 
 /** Stamp host-only batch provenance on an approval request before it enters the island. */
 export function attachEnvBlockedToolBatchOrigin(
-  request: { origin?: PermissionRequestOrigin },
+  request: { origin?: PermissionRequestOrigin; details?: PermissionRequest['details'] },
   input: { runId?: string; toolCallId?: string; approvalArgs?: unknown },
 ): void {
+  // This scope list is display/consent evidence owned by the host. A model-controlled
+  // lookalike field must never survive into the emitted request.
+  if (request.details) delete request.details.calendarBatchReadScopes;
   const runId = input.runId?.trim();
   const toolCallId = input.toolCallId?.trim();
   if (!runId || !toolCallId) return;
@@ -146,6 +201,33 @@ export function envBlockedToolBatchApprovalArgs(
   return toolBatch ? approvalArgsByToolBatch.get(toolBatch) : undefined;
 }
 
+/** Display scopes for the permission owner to stamp immediately before the request is emitted. */
+export function envBlockedBatchCalendarReadScopesForDisplay(
+  toolBatch: NonNullable<PermissionRequestOrigin['toolBatch']> | undefined,
+): PermissionRequest['details']['calendarBatchReadScopes'] {
+  if (!toolBatch) return undefined;
+  const batch = activeBatches.get(batchKey(toolBatch.runId, toolBatch.batchId));
+  if (!batch?.toolCallIds.has(toolBatch.toolCallId) || batch.calendarReadScopes.length < 2) return undefined;
+  return batch.calendarReadScopes.map((scope) => displayCalendarReadScope(scope.args));
+}
+
+/**
+ * Exact scope check against the batch read list that was put on the confirmation card.
+ * Raw local-time arguments and their normalized millisecond form denote the same scope.
+ */
+export function envBlockedBatchCalendarReadScopeCovers(
+  toolBatch: NonNullable<PermissionRequestOrigin['toolBatch']> | undefined,
+  args: unknown,
+): boolean {
+  if (!toolBatch) return false;
+  const batch = activeBatches.get(batchKey(toolBatch.runId, toolBatch.batchId));
+  if (!batch?.toolCallIds.has(toolBatch.toolCallId)) return false;
+  const normalized = normalizedCalendarReadScopeArgs(args);
+  if (!normalized) return false;
+  const key = parkedCallKey('calendar', normalized);
+  return batch.calendarReadScopes.some((scope) => parkedCallKey('calendar', normalizedCalendarReadScopeArgs(scope.args)) === key);
+}
+
 /**
  * First eligible environment blocker wins: cancel the batch's live sibling approval
  * waiters through the island-owned per-request cancellation closure. Returns how
@@ -159,6 +241,7 @@ export function withdrawEnvBlockedToolBatch(input: {
     approved: boolean;
     toolName?: string;
     blockerClass?: EnvBlockedError['class'];
+    blockerArgs?: unknown;
   };
 }): number {
   const runId = input.runId?.trim();
@@ -168,9 +251,18 @@ export function withdrawEnvBlockedToolBatch(input: {
   const key = batchKey(batch.runId, batch.batchId);
   let withdrawn = withdrawnBatches.get(key);
   if (!withdrawn) {
-    const carryover = input.carryover?.approved && input.carryover.toolName && input.carryover.blockerClass
-      ? { toolName: input.carryover.toolName, blockerClass: input.carryover.blockerClass }
-      : undefined;
+    let carryover: WithdrawalCarryover | undefined;
+    if (input.carryover?.approved && input.carryover.toolName && input.carryover.blockerClass && input.carryover.blockerArgs !== undefined) {
+      try {
+        carryover = {
+          toolName: input.carryover.toolName,
+          blockerClass: input.carryover.blockerClass,
+          blockerArgs: structuredClone(input.carryover.blockerArgs),
+        };
+      } catch {
+        carryover = undefined;
+      }
+    }
     withdrawn = { toolCallIds: new Set<string>(), ...(carryover ? { carryover } : {}) };
     withdrawnBatches.set(key, withdrawn);
   }

@@ -43,7 +43,7 @@ import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
-import { trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
+import { envBlockedBatchCalendarReadScopesForDisplay, trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
 import { recordEnvBlockedSiblingCarryover } from './runtime/envBlockedApprovalCarryover';
 import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
@@ -584,6 +584,8 @@ export class OrchestratorPermissionIsland {
     // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
     const origin = fullRequest.origin;
     const toolBatch = origin?.toolBatch;
+    const batchCalendarReadScopes = envBlockedBatchCalendarReadScopesForDisplay(toolBatch);
+    if (batchCalendarReadScopes) fullRequest.details.calendarBatchReadScopes = batchCalendarReadScopes;
     delete fullRequest.origin;
     const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
@@ -858,16 +860,16 @@ export class OrchestratorPermissionIsland {
       });
       const foreignBackgroundIdentity = Boolean(fullRequest.agentId
         || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
-      const cancelEnvBlockedSibling = (recordCarryover: boolean) => {
+      const cancelEnvBlockedSibling = () => {
         const cancelled = this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' });
-        if (cancelled && recordCarryover) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
+        if (cancelled) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
         return cancelled;
       };
       const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
         ? trackEnvBlockedApprovalCancellation({
           toolBatch,
           requestId: fullRequest.id,
-          cancel: () => cancelEnvBlockedSibling(true),
+          cancel: cancelEnvBlockedSibling,
         })
         : 'untracked';
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
@@ -897,10 +899,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-      // A request that lost the registration race is still withdrawn immediately, but it was not
-      // already live when the batch decision was made. It must ask again on resume rather than
-      // minting carryover from a card the user never had a chance to inspect.
-      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling(false);
+      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling();
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 

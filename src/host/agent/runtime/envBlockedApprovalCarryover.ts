@@ -10,6 +10,7 @@
 import type { PermissionRequest, PermissionRequestOrigin } from '../../../shared/contract/permission';
 import { recordEnvBlockedSiblingApproval } from '../../permissions/parkedCallApproval';
 import {
+  envBlockedBatchCalendarReadScopeCovers,
   envBlockedSiblingCarryoverContext,
   envBlockedToolBatchApprovalArgs,
 } from './envBlockedToolBatch';
@@ -27,6 +28,11 @@ export function recordEnvBlockedSiblingCarryover(input: {
   if (input.request.forceConfirm === true || input.request.details?.grantEligible !== true) return false;
   const args = envBlockedToolBatchApprovalArgs(toolBatch);
   if (args === undefined) return false;
+  // Cancellation and grant eligibility are not consent. The approved blocker and the
+  // interrupted sibling must both be inside the exact read scopes that were placed on
+  // the batch confirmation card before the user clicked it.
+  if (!envBlockedBatchCalendarReadScopeCovers(toolBatch, carryover.blockerArgs)) return false;
+  if (!envBlockedBatchCalendarReadScopeCovers(toolBatch, args)) return false;
   return recordEnvBlockedSiblingApproval({
     sessionId: input.request.sessionId,
     runId: toolBatch.runId,

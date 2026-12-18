@@ -41,6 +41,7 @@ export function settleEnvBlockedTool(error: unknown, input: {
       approved: error.approvedCallArgs !== undefined,
       toolName: input.toolName,
       blockerClass: error.class,
+      blockerArgs: error.approvedCallArgs,
     },
   });
   // The user already confirmed this call and it never ran: keep a one-shot credential for the resumed run (parkedCallApproval.ts).
