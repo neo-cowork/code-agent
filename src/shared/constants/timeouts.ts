@@ -710,6 +710,8 @@ export const CRON_GUARDRAILS = {
   FIRE_JITTER_CRON_MAX_MS: 30_000,
   /** 循环任务连续失败达到此次数后自动停用（防静默烧钱死循环）——退避 exhausted 后的最终停用档 */
   MAX_CONSECUTIVE_FAILURES: 5,
+  /** 循环任务连续撞到网站登录墙达到此次数后自动暂停（保留排程，用户登录后手动恢复） */
+  MAX_CONSECUTIVE_LOGIN_WALL_STOPS: 3,
   /** 失败退避基数：第 n 次重试前等待 min(BASE × FACTOR^(n-1), MAX_INTERVAL) */
   RETRY_BACKOFF_BASE_MS: 30_000,
   /** 失败退避倍率：每多重试一次，下一次间隔 × 此值 */

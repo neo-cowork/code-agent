@@ -15,6 +15,7 @@ import {
   collectGuardStepResults,
   noteGuardSignals,
   type DoomLoopGuard,
+  type GuardCallResult,
   type GuardToolCall,
 } from './doomLoopGuard';
 import { ObservationStallGuard } from './observationStallGuard';
@@ -40,6 +41,18 @@ export interface ToolStepGuardRailsArgs<TToolAction> {
   inject: (text: string, source: ContextInjectionSource) => void;
   /** 执行本步工具（messageProcessor.handleToolResponse），返回其动作。 */
   runTools: (messagesBeforeTools: number, keepWatching: boolean) => Promise<TToolAction>;
+}
+
+function resultsMatchCalls(
+  ctx: RuntimeContext,
+  fromIndex: number,
+  results: readonly GuardCallResult[],
+  callCount: number,
+): boolean {
+  if (results.length !== callCount || results.some(result => !result.name)) return false;
+  const ids = ctx.messages.slice(fromIndex)
+    .flatMap(message => (message.role === 'tool' ? message.toolResults ?? [] : []).map(result => result.toolCallId));
+  return new Set(ids).size === ids.length;
 }
 
 export async function runToolStepGuardRails<TToolAction>(
@@ -76,6 +89,10 @@ export async function runToolStepGuardRails<TToolAction>(
   const messagesBeforeTools = ctx.messages.length;
   const toolAction = await args.runTools(messagesBeforeTools, observation.waitingForAction);
   const stepResults = collectGuardStepResults(ctx.messages, messagesBeforeTools);
+  // A missing, duplicated or unmatched result keeps the read round a repeat.
+  ctx.antiPatternDetector?.recordReadRoundResults?.(
+    resultsMatchCalls(ctx, messagesBeforeTools, stepResults, args.toolCalls.length) ? stepResults : [],
+  );
   const signalHit = guard.recordResults(stepResults);
   if (signalHit.signals.length > 0) noteGuardSignals(ctx.turnTrace, signalHit.signals);
   for (const nudge of [doomCheck.nudge, signalHit.nudge]) {

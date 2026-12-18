@@ -166,6 +166,9 @@ export async function maybeInjectThinking(
   if (!ctx.shouldThink(hasErrors)) {
     return;
   }
+  if (!hasErrors && ctx.runtime.nudgeManager?.isExplicitBoundedPollingActive?.()) {
+    return;
+  }
 
   try {
     const thinkingPrompt = ctx.generateThinkingPrompt(toolCalls, toolResults);

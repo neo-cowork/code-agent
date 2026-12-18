@@ -28,6 +28,7 @@ import type {
 import {
   findSourceSessionRef,
   formatBatchReviewSkippedDetail,
+  formatMemoryEntriesTotalCaption,
   injectionPausedBadgeLabel,
   injectionPausedReasonLabel,
   visibleCandidateEntryIds,
@@ -232,7 +233,6 @@ export const MemoryEntriesManager: React.FC<{
   const [sourceSessionProbe, setSourceSessionProbe] = useState<'exists' | 'missing' | 'probe-failed' | 'checking' | null>(null);
   const [openingSourceSession, setOpeningSourceSession] = useState(false);
 
-  const fileCount = entries.filter((entry) => entry.source.sourceOfTruth === 'light_file').length;
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedEntryId) ?? null,
     [entries, selectedEntryId],
@@ -509,7 +509,7 @@ export const MemoryEntriesManager: React.FC<{
       <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
         <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
           {[
-            [memoryText.entries.stats.total, String(entries.length), memoryText.entries.stats.totalCaption.replace('{files}', String(fileCount)).replace('{db}', String(entries.length - fileCount))],
+            [memoryText.entries.stats.total, String(entries.length), formatMemoryEntriesTotalCaption(entries, memoryText.entries.stats)],
             [memoryText.entries.stats.currentMatched, String(rows.length), memoryText.entries.stats.filteredCaption],
             [memoryText.entries.stats.active, String(entries.filter((entry) => entry.status === 'active').length), memoryText.entries.stats.activeCaption],
             [memoryText.entries.stats.governance, String(entries.filter((entry) => entry.status === 'candidate' || entry.status === 'stale').length), memoryText.entries.stats.governanceCaption],
