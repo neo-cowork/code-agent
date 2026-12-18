@@ -1,7 +1,8 @@
+import process from 'node:process';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import tasks from './tasks.json' with { type: 'json' };
 
 const [root, app, task, attempt] = process.argv.slice(2);

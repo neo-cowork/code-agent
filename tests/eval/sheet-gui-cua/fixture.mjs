@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 
 const book = new ExcelJS.Workbook();
 for (const name of ['Sales', 'Summary']) {
@@ -18,6 +18,7 @@ for (const name of ['Sales', 'Summary']) {
     ].forEach((row, i) => { sheet.getRow(i + 1).values = row; });
   }
   // Keep the empty extent on native import, including on Summary.
+  sheet.getCell('A8').alignment = { vertical: 'middle' };
   sheet.getCell('D8').alignment = { vertical: 'middle' };
 }
 await book.xlsx.writeFile(fileURLToPath(new URL('./fixtures/sales-start.xlsx', import.meta.url)));
