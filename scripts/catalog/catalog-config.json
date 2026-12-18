@@ -175,6 +175,7 @@
         {
           "id": "gemini-helium",
           "label": "Gemini Helium",
+          "desc": "1M · 多模态推理",
           "evalEligible": false
         },
         {
@@ -626,6 +627,7 @@
           "id": "google/gemini-helium",
           "label": "Gemini Helium",
           "group": "Google Gemini",
+          "desc": "1M · 多模态推理",
           "evalEligible": false
         },
         {
@@ -755,6 +757,7 @@
         {
           "id": "doubao-seed-2-2-turbo-261215",
           "label": "Doubao Seed 2.2 Turbo",
+          "desc": "1M · 多模态推理",
           "evalEligible": false
         },
         {
