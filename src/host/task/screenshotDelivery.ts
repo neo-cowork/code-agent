@@ -15,15 +15,15 @@ function captureObjective(request: string) {
   // The command center can carry the same request in both the detour context and the envelope.
   const text = request.replace(/^([\s\S]+)\n\1$/, '$1')
     .replace(NO_COPY_ZH, ' ').replace(NO_COPY_EN, ' ')
-    .replace(/(?:吧|呀|啊|呢|哦|啦|哈|谢谢|就好|即可)(?=[\s，。！？,.!?]|$)/gu, ' ')
+    .replace(/(?:吧|呀|啊|呢|吗|嘛|哦|啦|哈|谢谢|就好|即可)(?=[\s，。！？,.!?]|$)/gu, ' ')
     .replace(/\b(?:use|using|with)\s+(?:delegate_task(?:\s+and\s+screenshot)?|screenshot)\b/gi, '')
-    .replace(/\b(?:please|thanks|could you|can you|to|and|then|here|me|my|the|a|of|this|now|current)\b|[.,!?，。！？]|麻烦|请|帮我|给我|现在的?|当前的?|一下|在这里|然后|并且?/gi, ' ')
+    .replace(/\b(?:please|thanks|could you|can you|to|and|then|here|me|my|the|a|of|this|now|current)\b|[.,!?，。！？]|麻烦|请|(?:能不能|可以|能)?帮我|给我|现在的?|当前的?|一下|在这里|然后|并且?/gi, ' ')
     .replace(/\s+/g, ' ').trim();
   const capture = /^(?:(?:(?:take|capture) )?screen ?shot(?: screen)?|capture screen)\b|^截\s*(?:张|一张|个)?\s*(?:屏幕|屏|图)/i.exec(text);
   if (!capture) return;
   const rest = text.slice(capture[0].length).trim();
-  if (!rest || /^(?:show (?:screen ?shot|it)|展示截图|显示截图)$/i.test(rest)) return 'capture';
-  if (/^(?:(?:tell|list|show|identify|describe) )?(?:(?:what|which) )?(?:apps|applications)(?: are open| open)?$/i.test(rest)
+  if (!rest || /^(?:show (?:screen ?shot|it)|展示截图|显示截图|看看)$/i.test(rest)) return 'capture';
+  if (/^(?:(?:tell|list|show|identify|describe) )?(?:(?:what|which) )?(?:open )?(?:apps|applications)(?: are open| open)?$/i.test(rest)
     || /^(?:看看|告诉我|列出)?\s*(?:开着哪些应用|哪些应用开着|打开了哪些应用)$/.test(rest)) return 'apps';
   if (/\b(?:save|export|copy|write)\b|保存|另存|导出|拷贝|复制/i.test(rest)) return 'export';
 }
@@ -43,7 +43,9 @@ export function screenshotDelivery(messages: readonly Message[], sessionId: stri
   if (!declinedCaptureCopy(calls[1], results[1], shot.file, workspace)) return;
   const objective = captureObjective(request);
   if (!objective) return;
-  const analysisMissing = (objective === 'apps' || shot.analysisRequested) && !shot.observation;
+  // The agent can opt into analysis on its own. Only the original request
+  // makes that a separate obligation.
+  const analysisMissing = (objective === 'apps' || (objective === 'export' && shot.analysisRequested)) && !shot.observation;
   const available = stillAvailable(shot);
   // Pixel descriptions are untrusted. Leave complex or path-bearing observations
   // to the normal response pipeline instead of turning them into host-authored text.

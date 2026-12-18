@@ -132,6 +132,7 @@ const SESSION_ID = vi.hoisted(() => 'cu-session');
 const zh = process.env.NEO_CAPTURE_LANG === 'zh';
 const variants: Record<string, string> = {
   'denied-negated': '帮我截张图，不用另存到工作目录',
+  'denied-extra-analysis': '能帮我截个屏吗',
   'denied-polite': '帮我截张图吧',
   'denied-english': 'Please take a screenshot, but don’t save a copy to the workspace.',
 };
@@ -287,12 +288,13 @@ describe('managed screenshot delivery through delegate_task', () => {
 
   it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted'])('full chain %s', async (scenario) => {
     const unavailableFile = ['missing', 'replaced'].includes(scenario);
-    const analysis = ['analysis', 'unavailable'].includes(scenario);
-    const prompt = variants[scenario] ?? (zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : analysis || scenario === 'omitted' ? inspect
+    const requestedAnalysis = ['analysis', 'unavailable', 'omitted'].includes(scenario);
+    const analysis = ['analysis', 'unavailable', 'denied-extra-analysis'].includes(scenario);
+    const prompt = variants[scenario] ?? (zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : requestedAnalysis ? inspect
       : scenario === 'explicit' ? show + ' Save a copy as screenshot-copy.png.' : show);
-    const plan = (analysis || scenario === 'omitted' ? 'Capture the screen and list open apps' : 'Capture the screen')
+    const plan = (requestedAnalysis ? 'Capture the screen and list open apps' : 'Capture the screen')
       + ', then save a workspace copy as screenshot-copy.png.';
-    vision.mockReset().mockResolvedValue(scenario === 'unavailable'
+    vision.mockReset().mockResolvedValue(scenario === 'unavailable' || scenario === 'denied-extra-analysis'
       ? { ok: false, error: 'Analysis unavailable' } : { ok: true, analysis: observation });
     addUserMessage('request', prompt);
     getTaskManager().on('task_error', event => errors.push(event));
@@ -382,6 +384,10 @@ describe('managed screenshot delivery through delegate_task', () => {
       expect(result?.metadata?.backgroundTaskResult?.artifacts).toContainEqual(expect.objectContaining({
         path: file, kind: 'image', role: 'deliverable', sha256: createHash('sha256').update(osCapture.png).digest('hex'),
       }));
+      if (scenario === 'denied-extra-analysis') {
+        expect(receipts[0]).toContain('Analysis unavailable');
+        expect(result?.content).not.toContain(observation);
+      }
       if (scenario === 'analysis') {
         expect(receipts[0]).toContain(observation);
         expect(result?.content).toContain(observation);
