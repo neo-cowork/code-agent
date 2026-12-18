@@ -307,6 +307,16 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
         || candidate.earlyOpenRetracted
         || candidate.earlyOpenDispatched
       ) {
+        // 判官还没开口窗口就关了（停说/换人/收尾）：明确覆盖成 decision_incomplete，
+        // 否则回执会留着更早 partial 的旧定案（比如 no_candidate），答非所问。
+        // 已接受/已反悔不是拒绝，不写。（12-17 预审 Nit）
+        if (!candidate.earlyOpenDispatched && !candidate.earlyOpenRetracted) {
+          recordEarlyFirstStepRejection(candidate, {
+            stage: 'stale',
+            reason: 'decision_incomplete',
+            ...NO_SCORES,
+          });
+        }
         return;
       }
 

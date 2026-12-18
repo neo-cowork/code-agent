@@ -204,6 +204,12 @@ it('ignores other Bash, non-app opens, and quoted text with no execution; first 
   end(id, 'b4');
   startBash(id, 'b5', 'pgrep -x Calculator || echo missing');
   end(id, 'b5');
+  startBash(id, 'b6', 'true || open -a Calculator');
+  end(id, 'b6');
+  startBash(id, 'b7', 'echo bash -c \'open -a Calculator\'');
+  end(id, 'b7');
+  startBash(id, 'b8', 'pgrep -x Calculator && open -a Calculator');
+  end(id, 'b8');
   vi.advanceTimersByTime(40);
   // 真正的首个动作仍是 CUA 点击：计时与字段形状和纯 CUA 完全一致（无 outcome 字段）。
   startTool(id, 'first', prefix + 'click');
@@ -218,6 +224,36 @@ it('ignores other Bash, non-app opens, and quoted text with no execution; first 
     'voice_work.act_ms': 12,
   });
   expect('voice_work.first_action_outcome' in attrs).toBe(false);
+});
+
+it('does not count `pgrep -x X || open -a X`: a successful check means the open never ran, and the following CUA click is timed from its own start', async () => {
+  noteVoiceSpeechStopped();
+  vi.advanceTimersByTime(25);
+  await dispatch();
+  const [[id]] = runtime.startBackgroundTask.mock.calls;
+  // 检查成功 = 应用已在跑，`||` 右臂的 open 根本没执行——不许抢占首步计时。
+  startBash(id, 'bash-check', 'pgrep -x Calculator || open -a Calculator');
+  vi.advanceTimersByTime(15);
+  end(id, 'bash-check', true);
+  vi.advanceTimersByTime(40);
+  startTool(id, 'real-first', prefix + 'click');
+  vi.advanceTimersByTime(12);
+  end(id, 'real-first');
+  settle(id);
+  // 零 shell 启动回执；唯一动作是这次点击，从它自己的起止计时（80=25+15+40，act 12）。
+  expect(actions()).toEqual([{ name: 'voice_work', attributes: {
+    'voice_work.phase': 'first_cua_action',
+    'voice_work.work_item_id': id,
+    'voice_work.speech_stopped_at': epoch,
+    'voice_work.first_cua_at': epoch + 80,
+    'voice_work.speech_to_dispatch_ms': 25,
+    'voice_work.speech_to_first_cua_ms': 80,
+    'voice_work.speech_to_first_action_ms': 80,
+    'voice_work.observe_ms': 0,
+    'voice_work.think_ms': 80,
+    'voice_work.act_ms': 12,
+    'voice_work.first_action': 'click',
+  } }]);
 });
 
 it('ignores a foreground shell open with no task owner', async () => {

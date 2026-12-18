@@ -20,22 +20,27 @@ const SHELL_OPEN_APP_ACTION = 'shell_open_app';
 const BASH_TOOL_NAMES = new Set(['Bash', 'bash']);
 
 /**
- * 这条 shell 命令会不会真的启动一个 macOS 应用（`open -a/-b`）。只认被执行的命令位：
+ * 这条 shell 命令会不会真的启动一个 macOS 应用（`open -a/-b`）。只认**链首**被执行的
+ * open：解析器把 `&&`/`||` 两臂都摊平进 executions，`pgrep -x X || open -a X` 里检查
+ * 一旦成功（应用已在跑）open 根本不会执行，`pgrep && open`/`true || open`/`cd /tmp && open`
+ * 同理——启动不在链首就不计，宁可漏计不可抢占首个动作的计时位（12-17 预审 Important）。
+ * 保留两类计时的：`open -a X` 裸启动，与真机证据链 `open -a X && sleep 2 && pgrep -x X`
+ * 这种「启动在前、验证在后」的链——open 在 executions[0]，确实无条件先执行。
  * 复用审批同款的 parseShellCommand——`echo "open -a X"` 里那只是 echo 的字符串参数、
  * `open file` / `open https://…` 没有 -a/-b 旗标，都不算。解析失败宁可不计（遥测的
  * fail 方向是不多记，与审批的 fail-closed 方向相反、各自正确）。命令文本本身不出这个函数。
  */
-function commandOpensMacApplication(command: string): boolean {
+function commandOpensMacApplicationAtStart(command: string): boolean {
   if (!command.trim()) return false;
   const parsed = parseShellCommand(command);
   if (parsed.parsingFailed) return false;
-  return parsed.executions.some((execution) => {
-    const program = execution.program.split('/').pop();
-    if (program !== 'open') return false;
-    return execution.args.some((arg, index) =>
-      (arg === '-a' || arg === '-b') && index + 1 < execution.args.length && execution.args[index + 1] !== ''
-    );
-  });
+  const first = parsed.executions[0];
+  if (!first) return false;
+  const program = first.program.split('/').pop();
+  if (program !== 'open') return false;
+  return first.args.some((arg, index) =>
+    (arg === '-a' || arg === '-b') && index + 1 < first.args.length && first.args[index + 1] !== ''
+  );
 }
 
 function resolveTimedBareToolName(name: string, args: unknown): string | null {
@@ -47,7 +52,7 @@ function resolveTimedBareToolName(name: string, args: unknown): string | null {
     const command = args && typeof args === 'object'
       ? (args as Record<string, unknown>).command
       : undefined;
-    return typeof command === 'string' && commandOpensMacApplication(command) ? SHELL_OPEN_APP_ACTION : null;
+    return typeof command === 'string' && commandOpensMacApplicationAtStart(command) ? SHELL_OPEN_APP_ACTION : null;
   }
   const catalogTool = normalizeBrowserComputerCatalogToolName(name);
   const action = args && typeof args === 'object'

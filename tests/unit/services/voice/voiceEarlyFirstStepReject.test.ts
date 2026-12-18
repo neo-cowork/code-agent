@@ -31,6 +31,7 @@ const harness = vi.hoisted(() => ({
   jevCalls: [] as Array<{ state: Record<string, unknown>; questions: Record<string, JevQuestionSpec> }>,
   jevResponder: null as null | ((state: Record<string, unknown>, questions: Record<string, JevQuestionSpec>) => Promise<JevAnswers>),
   speakerVerdicts: new Map<string, 'match' | 'mismatch' | 'unknown'>(),
+  evaluatePartialImpl: null as null | ((candidateId: string, startedAt: number) => Promise<'match' | 'mismatch' | 'unknown'>),
   pendingVoiceprintActivation: false,
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
   backgroundRuns: new Map<string, unknown>(),
@@ -214,6 +215,9 @@ vi.mock('../../../../src/host/services/voice/voiceprintService', async (importOr
           onSpeechStopped: vi.fn(async () => undefined),
           admitCandidate: vi.fn(),
           verdictFor: (candidateId: string) => harness.speakerVerdicts.get(candidateId) ?? 'match',
+          ...(harness.evaluatePartialImpl
+            ? { evaluatePartial: (candidateId: string, startedAt: number) => harness.evaluatePartialImpl!(candidateId, startedAt) }
+            : {}),
           isOwnerRecognized: () => true,
           collectOwnerSamples: () => [],
         },
@@ -334,6 +338,7 @@ describe('voice early first-step rejection receipts (production path)', () => {
     harness.jevRouteAvailable = true;
     harness.permissionBehavior = 'deny';
     harness.speakerVerdicts.clear();
+    harness.evaluatePartialImpl = null;
     harness.pendingVoiceprintActivation = false;
     harness.backgroundRuns.clear();
     harness.startBackgroundTask.mockClear();
@@ -585,6 +590,39 @@ describe('voice early first-step rejection receipts (production path)', () => {
     await flushMicrotasks();
     expect(rejectRows()).toHaveLength(0);
     expect(harness.toolCalls).toHaveLength(0);
+  });
+
+  it('decision incomplete: speech stop during voiceprint wait overwrites an earlier partial verdict instead of leaking it', async () => {
+    // 场景（12-17 预审 Nit）：第一条 partial 没有候选记了 no_candidate；改口说出候选后
+    // 声纹还在路上窗口就关了——回执必须答「定案没走完」，不许拿上一条 partial 的旧定案充数。
+    let resolveVoiceprint!: (verdict: 'match' | 'mismatch' | 'unknown') => void;
+    harness.evaluatePartialImpl = () => new Promise<'match' | 'mismatch' | 'unknown'>((resolve) => { resolveVoiceprint = resolve; });
+    harness.speakerVerdicts.set('utt-voiceprint-wait', 'unknown');
+    const { onEvent } = await startCall();
+    onEvent({ type: 'speech.started', candidateId: 'utt-voiceprint-wait' });
+    onEvent({ type: 'user.transcript', text: 'What is the weather in Tokyo today?', done: false, candidateId: 'utt-voiceprint-wait', itemId: 'turn-voiceprint-wait' });
+    await flushMicrotasks();
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-voiceprint-wait', itemId: 'turn-voiceprint-wait' });
+    await flushMicrotasks();
+    // 声纹未决，判官还没被咨询。
+    expect(earlyStepJevCalls()).toHaveLength(0);
+    onEvent({ type: 'speech.stopped', candidateId: 'utt-voiceprint-wait', durationMs: 700 });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: true, candidateId: 'utt-voiceprint-wait', itemId: 'turn-voiceprint-wait' });
+    await flushMicrotasks();
+    // 评估链还在途：final 先不落回执。
+    expect(rejectRows()).toHaveLength(0);
+    resolveVoiceprint('match');
+    await flushMicrotasks();
+    expect(rejectRows()).toHaveLength(1);
+    expect(rejectRows()[0].data).toMatchObject({
+      candidateId: 'utt-voiceprint-wait',
+      stage: 'stale',
+      reason: 'decision_incomplete',
+      kindConfidence: null,
+      targetConfidence: null,
+      readyNoul: null,
+    });
+    expect(earlyStepJevCalls()).toHaveLength(0);
   });
 
   it('emits no receipt at all when the flag is intentionally disabled', async () => {
