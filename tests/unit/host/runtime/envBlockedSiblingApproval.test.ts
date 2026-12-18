@@ -495,7 +495,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
 
     granted = true;
     const tasks = {
-      resumeExistingDurableRun: async (_session: string, resumedRunId: string, history: Message[], options: Record<string, unknown> | undefined, metadata: Message['metadata'], clientMessageId: string) => {
+      resumeExistingDurableRun: async (_session: string, resumedRunId: string, history: Message[], options: Parameters<TaskManager['resumeExistingDurableRun']>[3], metadata: Message['metadata'], clientMessageId: string) => {
         resumeCount += 1;
         expect(resumedRunId).toBe(RUN_ID);
         const inferenceMessages = history.filter((message) => !message.isMeta && message.visibility !== 'rewound');
@@ -505,7 +505,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
         await orchestrator.resumeExistingDurableRun(
           source!.content,
           source!.attachments,
-          { ...options, runId: resumedRunId, resumeExistingDurableRun: true, disableAutoAgent: true },
+          { ...options, mode: options?.mode ?? 'normal', runId: resumedRunId, resumeExistingDurableRun: true, disableAutoAgent: true },
           metadata,
           clientMessageId,
         );
@@ -611,8 +611,8 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       ...extra,
     });
     const taggedRequest = (sessionId: string) => {
-      const request = {
-        type: 'mcp' as const,
+      const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
+        type: 'mcp',
         tool: 'calendar',
         sessionId,
         parentToolUseId: siblingCallId,
@@ -698,8 +698,8 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       toolCalls: [{ id: blockerCallId }, { id: siblingCallId }],
       execute: async () => {
         withdrawEnvBlockedToolBatch({ runId: raceRunId, toolCallId: blockerCallId });
-        const request = {
-          type: 'mcp' as const,
+        const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
+          type: 'mcp',
           tool: 'calendar',
           sessionId: SESSION_ID,
           parentToolUseId: siblingCallId,
