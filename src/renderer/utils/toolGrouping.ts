@@ -126,22 +126,22 @@ export function extractThinkingSummary(text: string | undefined): string | null 
 }
 
 const PROGRESS_KEYWORDS = [
-  '找到了',
-  '发现',
-  '定位',
-  '问题所在',
-  '加载成功',
-  '验证通过',
-  '修复',
-  '启动',
-  '初始化',
-  '准备',
-  '正在',
-  '完成',
-  '失败',
-  '下一步',
-  '现在',
-  '问一下',
+  /找到了/,
+  /发现/,
+  /定位/,
+  /问题所在/,
+  /加载成功/,
+  /验证通过/,
+  /修复/,
+  /启动/,
+  /初始化/,
+  /准备/,
+  /正在/,
+  /完成/,
+  /失败/,
+  /下一步/,
+  /现在/,
+  /问一下/,
 ];
 
 const LOW_SIGNAL_PROGRESS_PATTERNS = [
@@ -162,11 +162,11 @@ function normalizeProgressSummary(line: string): string {
   return line
     .replace(/^[-*]\s+/, '')
     .replace(/^好[，,]\s*/, '')
-    .replace(/^现在(?:来)?/, '现在')
-    .replace(/让我先/g, '先')
+    .replace(/^(现在)来/, '$1')
+    .replace(/让我(先)/g, '$1')
     .replace(/让我/g, '')
-    .replace(/我先/g, '先')
-    .replace(/我需要/g, '需要')
+    .replace(/我(先)/g, '$1')
+    .replace(/我(需要)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[：:]\s*$/, '');
@@ -177,7 +177,7 @@ function scoreProgressLine(line: string): number {
   const normalized = line.toLowerCase();
 
   for (const keyword of PROGRESS_KEYWORDS) {
-    if (line.includes(keyword)) score += 1;
+    if (keyword.test(line)) score += 1;
   }
 
   if (/^(找到了|发现|定位|已|正在|准备|先|现在|团队初始化|内容团队)/.test(line)) {
