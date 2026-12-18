@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- ponytail: object-src data: 和 frame-src data: 是给 PreviewPanel 内嵌 data: PDF 用的（Chrome 的 PDF 查看器里还有一层框，FB-5622）；frame-src data: 对所有 iframe 生效，PDF 改用同源地址预览后两处都收回，tauri.conf.json / tauri.dev.conf.json 同步。 -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob: https://us-assets.i.posthog.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: data:; object-src data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss: ws://localhost:* ws://127.0.0.1:*; frame-src 'self' https: http://localhost:* http://127.0.0.1:* data:;" />
     <link rel="icon" href="./favicon.ico" sizes="any" />
     <title></title>
