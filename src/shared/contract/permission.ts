@@ -159,6 +159,16 @@ export interface PermissionRequestOrigin {
     strict?: boolean;
     source?: import('./agentSkill').SkillSource;
   };
+  /**
+   * Host-only parallel tool-batch correlation used when an environment blocker
+   * withdraws sibling approval waiters. Consumed before the request is emitted
+   * or persisted; never part of the renderer/ledger contract.
+   */
+  toolBatch?: {
+    runId: string;
+    batchId: string;
+    toolCallId: string;
+  };
 }
 
 // 权限请求
