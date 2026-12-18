@@ -138,6 +138,7 @@ import { getPermissionModeManager, resetPermissionModeManager } from '../../../.
 import { executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { attachEnvBlockedToolBatchOrigin } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { withdrawEnvBlockedToolBatch } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
+import { resolveParkedCallApproval } from '../../../../src/host/permissions/parkedCallApproval';
 import { shutdownLSPManager, stopLSPWorkspaceIdleReaper } from '../../../../src/host/lsp';
 
 const USER_TEXT = "Check today's schedule in Neo E2E 专属日历 and list events in start-time order.";
@@ -851,15 +852,21 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       runId: raceRunId,
       toolCalls: [{ id: blockerCallId }, { id: siblingCallId }],
       execute: async () => {
-        withdrawEnvBlockedToolBatch({ runId: raceRunId, toolCallId: blockerCallId });
+        withdrawEnvBlockedToolBatch({
+          runId: raceRunId,
+          toolCallId: blockerCallId,
+          carryover: { approved: true, toolName: 'calendar', blockerClass: 'perm_calendars' },
+        });
         const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
           type: 'mcp',
           tool: 'calendar',
           sessionId: SESSION_ID,
           parentToolUseId: siblingCallId,
-          details: {},
+          details: { grantEligible: true },
         };
-        attachEnvBlockedToolBatchOrigin(request, { runId: raceRunId, toolCallId: siblingCallId });
+        attachEnvBlockedToolBatchOrigin(request, {
+          runId: raceRunId, toolCallId: siblingCallId, approvalArgs: LIST_EVENTS_ARGS,
+        });
         const ask = island.requestPermission(request);
         const requestId = raceEvents.map(permissionData).find((candidate) => candidate?.parentToolUseId === siblingCallId)?.id;
         expect(requestId).toBeTruthy();
@@ -873,6 +880,9 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(raceRequests.at(-1)).toMatchObject({ resolved: true });
     expect(raceRequests.at(-1)?.decision).toBeUndefined();
     expect(db.prepare('SELECT id FROM pending_approvals WHERE id = ?').get(outcome.requestId)).toBeUndefined();
+    expect(resolveParkedCallApproval({
+      toolName: 'calendar', params: LIST_EVENTS_ARGS, sessionId: SESSION_ID, runId: raceRunId, blockedByOtherGate: false,
+    })).toBeNull();
     process.stdout.write(`ENV_SIBLING_RACE ${JSON.stringify({
       requestId: outcome.requestId,
       eventSequence: raceRequests.map((request) => ({ resolved: request?.resolved === true, decision: request?.decision ?? null })),

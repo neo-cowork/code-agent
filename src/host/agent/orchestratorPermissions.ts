@@ -858,16 +858,16 @@ export class OrchestratorPermissionIsland {
       });
       const foreignBackgroundIdentity = Boolean(fullRequest.agentId
         || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
-      const cancelEnvBlockedSibling = () => {
+      const cancelEnvBlockedSibling = (recordCarryover: boolean) => {
         const cancelled = this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' });
-        if (cancelled) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
+        if (cancelled && recordCarryover) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
         return cancelled;
       };
       const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
         ? trackEnvBlockedApprovalCancellation({
           toolBatch,
           requestId: fullRequest.id,
-          cancel: cancelEnvBlockedSibling,
+          cancel: () => cancelEnvBlockedSibling(true),
         })
         : 'untracked';
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
@@ -897,7 +897,10 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling();
+      // A request that lost the registration race is still withdrawn immediately, but it was not
+      // already live when the batch decision was made. It must ask again on resume rather than
+      // minting carryover from a card the user never had a chance to inspect.
+      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling(false);
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
