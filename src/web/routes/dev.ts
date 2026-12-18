@@ -513,6 +513,10 @@ export function createDevRouter(deps: DevRouterDeps): Router {
 
     res.setHeader('Content-Type', getContentType(resolvedPath));
     res.setHeader('Content-Length', String(stats.size));
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
 
     const stream = fs.createReadStream(resolvedPath);
     stream.on('error', (error) => {
