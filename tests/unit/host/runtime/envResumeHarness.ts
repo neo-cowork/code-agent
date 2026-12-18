@@ -49,6 +49,8 @@ export interface EnvResumeHarnessOptions {
   modelFirstChunkMs?: number;
   killAfterModelStartMs?: number;
   killAfterToolSave?: boolean;
+  /** Optional fault hook at the calendar tool boundary (runs only after green() unblocks). */
+  calendarExecute?: () => Promise<{ ok: true; output: string } | { ok: false; error: string; code?: string }>;
 }
 
 /** mail: the real mail_draft tool over a fake Mail connector that refuses (-1743) until green(), then saves one draft. */
@@ -120,6 +122,7 @@ export async function harness(
     executions++; seenCalls.push(context.currentToolCallId!); seenRuns.push(context.runId!);
     if (blocked && calendar) return { ok: false, error: 'Calendar not authorized', code: 'not_authorized' };
     if (blocked) throw new EnvBlockedError('perm_automation', 'mail', context.currentToolCallId!);
+    if (calendar && options?.calendarExecute) return await options.calendarExecute();
     return { ok: true, output: 'green tool result' };
   } }) }));
   setToolLedgerSink({
@@ -216,11 +219,21 @@ export async function harness(
     executeTool: async (input) => {
       const plan = await registry.getDurableRehydrationPlan(runId);
       const handle = registry.bindRecoveredHandle(plan, workspace);
+      const release = () => { registry.unregister(runId, handle); };
+      input.signal?.addEventListener('abort', release, { once: true });
       try { return await executor().execute(input.name, input.arguments, { runId, sessionId, sourceMessageId: sourceId, currentToolCallId: input.toolCallId }); }
-      finally { registry.unregister(runId, handle); }
+      finally {
+        input.signal?.removeEventListener('abort', release);
+        registry.unregister(runId, handle);
+      }
     },
   });
-  const continueRun = () => continueParkedDurableRun({ sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(), envRecoveryPorts: ports });
+  const continueRun = (extra?: { expectedRunId?: string; autoRecovery?: { calendarFallback?: boolean; timeoutMs?: number }; ports?: typeof ports }) => continueParkedDurableRun({
+    sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(),
+    ...(extra?.expectedRunId ? { expectedRunId: extra.expectedRunId } : {}),
+    ...(extra?.autoRecovery ? { autoRecovery: extra.autoRecovery } : {}),
+    envRecoveryPorts: extra?.ports ?? ports,
+  });
   return { db, registry, repository, sessions, messages, tasks, ports, continueRun, kernel, reissue,
     counts: () => ({ executions, resumes, seenCalls, seenRuns }),
     resumedOutcome: () => ({ events: [...resumedEvents], results: [...resumedResults] }),
