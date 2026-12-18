@@ -10,7 +10,7 @@ export function isInferenceHistoryMessage(message: Message): boolean {
  * rows before it are already represented in the live transcript and must not
  * be resurrected; only the ordered suffix after it can be new input.
  */
-export function mergePersistedInferenceSuffix(
+function mergePersistedInferenceSuffix(
   liveInput: Message[],
   persistedInput: Message[],
 ): Message[] | null {
