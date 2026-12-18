@@ -115,7 +115,7 @@ export const WorkspaceSettings: React.FC = () => {
   );
   const browserOperationalHint = useMemo(
     () => normalizeBrowserOperationalHintForDisplay(
-      getBrowserWorkbenchOperationalHint({ mode: browserSessionMode, browserSession }),
+      getBrowserWorkbenchOperationalHint({ mode: browserSessionMode, browserSession, language }),
       language,
     ),
     [browserSession, browserSessionMode, language],
