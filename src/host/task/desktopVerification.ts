@@ -1,4 +1,4 @@
-import { desktopReceiptPolicy } from '../agent/runtime/desktopClose';
+import { reviewDesktopReceipt } from '../agent/runtime/desktopClose';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
@@ -45,14 +45,12 @@ function observedValues(result: ToolResult, text: string): string[] {
 export interface DesktopWrite {
   id: string;
   window: ReturnType<typeof target>;
-  priorState?: string;
-  observation?: { id: string; text: string; values: string[] };
+  observation?: { id: string; values: string[] };
 }
 
 // Results, not the assistant's proposed batch order, establish execution order.
 export function desktopWrite(messages: readonly Message[]): DesktopWrite | undefined {
   const calls = new Map<string, ToolCall>();
-  const states = new Map<number, string>();
   let write: DesktopWrite | undefined;
   const start = messages.findLastIndex(message => message.role === 'user' && message.visibility !== 'rewound');
   for (let index = start + 1; index < messages.length; index++) {
@@ -67,7 +65,7 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (!CUA_READONLY_TOOLS.has(name)) {
         const window = target(call, result);
         write = result.success && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK' && !result.metadata?.cancellationReason
-          ? { id: call.id, window, priorState: window && states.get(window.id) } : undefined;
+          ? { id: call.id, window } : undefined;
         continue;
       }
       if (!observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
@@ -76,9 +74,8 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (typeof result.output !== 'string' || result.metadata?.code === 'SENSITIVE_STEP_HANDBACK') continue;
       const text = result.output.trim();
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
-      states.set(seen.id, text);
       if (seen.id !== write?.window?.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
-      write.observation = { id: call.id, text, values: observedValues(result, text) };
+      write.observation = { id: call.id, values: observedValues(result, text) };
     }
   }
   return write;
@@ -90,13 +87,13 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
   if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
-    `If this confirms the last desktop change, use one exact, user-readable statement of the changed effect from this state (4–160 characters) as your entire visible answer. A title, tool name or unchanged text is not evidence. Append <!--neo-look:${result.toolCallId}|exact quote--> on its own line. If uncertain omit the comment and say you cannot confirm.` };
+    `Describe what you saw. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and user-facing answer. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
 }
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {
   const write = desktopWrite(messages);
   if (!write || final?.metadata?.workbench?.runCancellation || final?.content?.trimEnd().endsWith('[cancelled]')) return {};
   if (final && !final.metadata?.desktopVerification &&
-    desktopReceiptPolicy.review(write, final.metadata?.desktopEvidence, extractTaskOutcome(final.content).text) === 'confirmed') return {};
+    reviewDesktopReceipt(write, final.metadata?.desktopEvidence, extractTaskOutcome(final.content).text) === 'confirmed') return {};
   return { desktopVerification: 'unverified' as const };
 }

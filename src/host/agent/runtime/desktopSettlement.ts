@@ -1,4 +1,4 @@
-import { desktopReceiptPolicy } from './desktopClose';
+import { reviewDesktopReceipt } from './desktopClose';
 import type { Message } from '../../../shared/contract';
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
 import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
@@ -24,18 +24,18 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
   const window = write?.window;
   const reminder = write && !ctx.control.isCancelled && !write.observation && !ctx.control.forceFinalResponseReason
     && !ctx.control.isInterrupted && !ctx.control.runAbortController?.signal.aborted && ctx.turn.claimDesktopLook()
-    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Do not ask the user or repeat the action.`
+    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID. Do not ask the user or repeat the action.`
     : undefined;
   return { content, reminder, settle(message: Message) {
     if (content !== raw) message.contentParts = [{ type: 'text', text: message.content }];
     if (!write) return;
     const report = extractTaskOutcome(message.content);
-    const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([^\r\n]{4,160})-->\s*$/.exec(raw);
-    const [, readId, quote] = declaration ?? [];
+    const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([a-z]{1,16})(?:\|([^|\r\n]{4,160}))?-->\s*$/.exec(raw);
+    const [, readId, status, quote] = declaration ?? [];
     const verdict = !declaration || raw.indexOf('<!--neo-look') !== raw.lastIndexOf('<!--neo-look') ? 'declaration'
-      : desktopReceiptPolicy.review(write, { writeId: write.id, readId }, report.text, quote);
+      : reviewDesktopReceipt(write, { writeId: write.id, readId, status }, report.text, quote ?? '');
     if (verdict === 'confirmed') {
-      message.metadata = { ...message.metadata, desktopEvidence: { writeId: write.id, readId } };
+      message.metadata = { ...message.metadata, desktopEvidence: { writeId: write.id, readId, status: 'confirmed' } };
       return;
     }
     logger.warn('Desktop result left unverified', { rule: verdict, writeId: write.id, readId: write.observation?.id });
