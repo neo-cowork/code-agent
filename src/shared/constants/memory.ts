@@ -272,8 +272,10 @@ export const ROLE_FIRST_WAKE_THINKING_TIMER_MAX_AGE_MS = 10 * 60 * 1000;
 /** 角色主动性（cadence 触发器 + 醒来循环，内部文档） */
 export const ROLE_PROACTIVITY = {
   REPORT_RETRY_MS: 30_000,
+  REPORT_SEND_TIMEOUT_MS: 15_000,
   REPORT_PENDING_LIMIT: 32,
   TELEGRAM_PART_LENGTH: 4096,
+  FEISHU_PART_LENGTH: 4096,
   /** 单次醒来最大工具调用轮数（硬约束，传给醒来实例的 maxIterations）。
    *  提示词按「读履历 → 逐个检查产物 → 四选一决策」的多步工作流设计，15 轮是完整预算。 */
   WAKE_MAX_ITERATIONS: 15,

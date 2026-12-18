@@ -5,6 +5,9 @@ description = "Agent Neo desktop shell"
 authors = ["Lin Chen"]
 edition = "2021"
 
+[features]
+windows-realrun-attach = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
