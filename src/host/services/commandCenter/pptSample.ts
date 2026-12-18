@@ -43,7 +43,7 @@ function answeredPreview(list: SessionCommandTask[], messages: Message[], source
   const history = messages.slice(start + 1, end).filter(m => m.visibility !== 'rewound');
   if (history.some(m => m.role === 'user' && !m.isMeta)) return;
   const theme = selectedTheme(history);
-  return theme && { directory: preview.directory, theme };
+  return theme && { directory: preview.directory, theme, request: messages[start].content };
 }
 
 /**
@@ -66,12 +66,14 @@ export async function pptSampleRoute(
   // Same PPT signal as the reminder that tells the foreground to delegate the samples.
   if (!earlier && !detectTaskFeatures(request).isPPTTask) return;
   const answer = await quickTask(
-    buildPptStepPrompt({ request, title: target.title, plan: target.plan, choice: earlier?.theme }),
+    buildPptStepPrompt({
+      request, title: target.title, plan: target.plan, earlier: earlier && { request: earlier.request, choice: earlier.theme },
+    }),
     PPT_STEP_JUDGE.MAX_TOKENS,
     AbortSignal.any([signal, AbortSignal.timeout(PPT_STEP_JUDGE.TIMEOUT_MS)]),
     { literalText: true },
   );
-  const step = answer.success ? parsePptStep(answer.content) : undefined;
+  const step = answer.success ? parsePptStep(answer.content, Boolean(earlier)) : undefined;
   if (!step) {
     logger.warn('PPT step judge gave no answer; keeping the delegated plan', {
       reason: answer.success ? 'unrecognized_answer' : answer.failureReason, answer: answer.content?.slice(0, 40),
@@ -86,7 +88,7 @@ export async function pptSampleRoute(
   } else if (step === 'COMPOSE' && earlier) {
     // Naming another theme now overrides the answered question; leave that to the model's own plan.
     if (themes.some(t => t !== earlier.theme && request.toLowerCase().includes(t))) return;
-    job = { stage: 'compose', ...earlier };
+    job = { stage: 'compose', directory: earlier.directory, theme: earlier.theme };
   } else {
     return;
   }
