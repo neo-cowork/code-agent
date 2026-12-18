@@ -74,6 +74,10 @@ it.each([
   ['自绘三张 PPT 封面', request + delegate],
   ['为 Q3 汇报手绘三张 PPT 封面', request],
   ['为 Q3 汇报手绘三张 PPT 封面', request + delegate],
+  ['自绘三张 PPT 封面样张', request],
+  ['自绘三张 PPT 封面样张', request + delegate],
+  ['生成 PPT 封面预览图', request],
+  ['生成 PPT 封面预览图', request + delegate],
 ])('routes diverted PPT cover drawing %s (%s) to theme-samples.mjs', async (title, content) => {
   messages.getMessages.mockResolvedValue([{ ...first, content }]);
   expect((await executeDelegateTask({ ...args, title }, ctx, allow)).ok).toBe(true);
@@ -121,6 +125,46 @@ it.each([
   expect(input.options?.pptSample).toEqual({ stage: 'compose', directory: preview.options?.pptSample?.directory, theme: 'minimal' });
   expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${preview.options?.pptSample?.directory}' --text-only --theme minimal`);
   expect(input.prompt).not.toContain('theme-samples.mjs');
+});
+
+it.each([
+  '请生成一份招聘介绍 PPT',
+  '请生成招聘介绍 PPT',
+  '请用 minimal 生成一份招聘介绍 PPT',
+])('does not hijack a new PPT request after style selection: %s', async content => {
+  messages.getMessages.mockResolvedValue([first]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  const preview = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
+  messages.getMessages.mockResolvedValue([first,
+    {
+      role: 'assistant',
+      toolCalls: [{
+        id: 'style',
+        name: 'AskUserQuestion',
+        arguments: {
+          questions: [{
+            header: '风格',
+            question: '请选择 PPT 风格',
+            options: [
+              { label: 'corporate', description: '商务浅底蓝强调' },
+              { label: 'minimal(推荐)', description: '极简白底深色强调' },
+              { label: 'bold-editorial', description: '深底琥珀强调' },
+            ],
+          }],
+        },
+      }],
+    },
+    { role: 'tool', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
+    { role: 'user', content, id: 'new-deck' }]);
+  const fresh = { ...args, title: '生成招聘介绍 PPT', submission_key: 'recruiting', prompt: '撰写招聘介绍内容并生成 PPT' };
+  await executeDelegateTask(fresh, { ...ctx, sourceMessageId: 'new-deck' }, allow);
+  const input = spawn.mock.calls[0][0];
+  expect(input.options?.pptSample).toBeUndefined();
+  expect(input.prompt).toContain('撰写招聘介绍内容并生成 PPT');
+  expect(input.prompt).not.toContain('merge-to-pptx-hybrid.mjs');
 });
 
 it.each([
@@ -189,7 +233,9 @@ it.each([
   ['收集参考样张', '查找竞品的 PPT 样张'],
   ['制作网站封面', '为网站设计新版封面'],
   ['制作网站样张', '生成官网首页视觉样张'],
+  ['制作网站封面样张', '生成网站新版封面样张'],
   ['生成三张小说封面', '为连载小说绘制三张风格封面'],
+  ['生成三张小说封面预览图', '为小说生成三张封面预览图'],
   ['Draw three novel covers', 'Draw three cover options for the novel'],
   ['Start slide preview server', 'Serve the theme previews locally'],
 ])('keeps %s intact before the actual PPT sample delegation', async (title, prompt) => {
