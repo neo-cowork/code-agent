@@ -19,6 +19,9 @@ import { fileExplorerEn, fileExplorerZh } from '../../../i18n/fileExplorer';
 import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
+import { createLogger } from '../../../utils/logger';
+
+const logger = createLogger('FileExplorerPanel');
 import { isWebMode } from '../../../utils/platform';
 
 // ── Helpers ──
@@ -404,7 +407,8 @@ function usePickDirectoryTab(): () => Promise<void> {
     try {
       const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
       if (dirPath) openOrFocusTab(dirPath, dirPath.split('/').pop() || dirPath);
-    } catch {
+    } catch (error) {
+      logger.warn('Folder picker failed', error);
       toast.error(t.settings.workspace.actions.pickDirectoryFailed);
     }
   }, [copy, openOrFocusTab, t]);
