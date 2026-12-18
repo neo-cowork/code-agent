@@ -150,6 +150,18 @@ describe('workspace file previews', () => {
         expect(denied.status).toBe(403);
         expect(await denied.json()).toEqual({ error: 'Access denied: not a screenshot path' });
       }
+
+      // 带文件名的别名只给浏览器显示，读哪个文件、能不能读都和原地址一样。
+      const named = (file: string, shown: string) => fetch(`${base}/${encodeURIComponent(shown)}?${new URLSearchParams({ path: file })}`);
+      const alias = await named(diagram, 'shown name.pdf');
+      expect(alias.status).toBe(200);
+      expect(await alias.text()).toBe(path.basename(diagram));
+      const aliasDenied = await named(note, 'diagram.png');
+      expect(aliasDenied.status).toBe(403);
+      const probe = await fetch(`${base}/x.pdf?${new URLSearchParams({ path: diagram })}`, { method: 'HEAD' });
+      expect(probe.status).toBe(200);
+      expect(probe.headers.get('content-length')).toBe(String(path.basename(diagram).length));
+      expect((await fetch(`${base}/x/y?${new URLSearchParams({ path: diagram })}`)).status).toBe(404);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       dataPath.mockRestore();

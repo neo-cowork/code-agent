@@ -17,7 +17,7 @@ export function useTurnExecutionClarity(
   projection: TraceProjection,
 ): TraceProjection {
   const capabilities = useWorkbenchCapabilities();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const tasks = useBackgroundTaskStore((state) => state.tasks);
   const hasStopNote = projection.turns.some((turn) => turn.nodes.some((node) => node.metadata?.backgroundTaskStopped));
   const { snapshot } = useAgentTreeSnapshot(projection.sessionId || null, hasStopNote);
@@ -44,7 +44,7 @@ export function useTurnExecutionClarity(
       : null,
   );
 
-  const hookCopy = useI18n().t.turnHooks;
+  const hookCopy = t.turnHooks;
 
   return useMemo(
     () => buildTurnExecutionClarityProjection({
@@ -57,7 +57,8 @@ export function useTurnExecutionClarity(
       hookRunning,
       workingDirectory,
       hookCopy,
+      language,
     }),
-    [capabilities, hookCopy, hookEvents, hookRunning, launchRequests, projection, routingEvents, snapshot, swarmEvents, t, tasks, workingDirectory],
+    [capabilities, hookCopy, hookEvents, hookRunning, language, launchRequests, projection, routingEvents, snapshot, swarmEvents, t, tasks, workingDirectory],
   );
 }
