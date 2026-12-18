@@ -70,6 +70,20 @@ it.each(['手绘三张封面', '生成 PPT 风格预览图', 'Render slide previ
   });
 
 it.each([
+  ['自绘三张 PPT 封面', request],
+  ['自绘三张 PPT 封面', request + delegate],
+  ['为 Q3 汇报手绘三张 PPT 封面', request],
+  ['为 Q3 汇报手绘三张 PPT 封面', request + delegate],
+])('routes diverted PPT cover drawing %s (%s) to theme-samples.mjs', async (title, content) => {
+  messages.getMessages.mockResolvedValue([{ ...first, content }]);
+  expect((await executeDelegateTask({ ...args, title }, ctx, allow)).ok).toBe(true);
+  const child = getSessionCommandCenter().list('chat')[0];
+  expect(child.options?.pptSample?.stage).toBe('preview');
+  expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
+  expect(child.prompt).not.toContain(args.prompt);
+});
+
+it.each([
   '继续',
   '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
   '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
@@ -174,6 +188,9 @@ it.each([
   ['整理 PPT 样张所需数据', '为生成 PPT 样张图清洗数据'],
   ['收集参考样张', '查找竞品的 PPT 样张'],
   ['制作网站封面', '为网站设计新版封面'],
+  ['制作网站样张', '生成官网首页视觉样张'],
+  ['生成三张小说封面', '为连载小说绘制三张风格封面'],
+  ['Draw three novel covers', 'Draw three cover options for the novel'],
   ['Start slide preview server', 'Serve the theme previews locally'],
 ])('keeps %s intact before the actual PPT sample delegation', async (title, prompt) => {
   messages.getMessages.mockResolvedValue([{ ...first, content: title + '，同时' + request + delegate }]);

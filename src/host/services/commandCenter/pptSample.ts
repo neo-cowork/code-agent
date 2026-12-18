@@ -17,19 +17,40 @@ interface PptSampleTarget {
   submissionKey: string;
 }
 
+const pptNoun = '(?:pptx?|powerpoint|幻灯片|演示稿|汇报)';
+const zhRender = '(?:生成|制作|设计|绘制|手绘|自绘|画出|渲染|输出|出)';
+const zhCount = '(?:[一二三两\\d]+\\s*[张种款套个页份]?\\s*)';
+const zhQual = '(?:(?:不同|多种|多套|风格|主题|样式)\\s*)*';
+const zhPrefix = `(?:(?:先|再|后台)\\s*|(?:用|使用|通过)\\s*[^，。！？；,;!?\\n]{1,24}?\\s*|(?:为|给|针对)\\s*[^，。！？；,;!?\\n]{0,24}?${pptNoun}[^，。！？；,;!?\\n]{0,16}?\\s*){0,3}`;
+const zhLead = new RegExp(`^(${zhPrefix})${zhRender}\\s*(.+)$`, 'i');
+const zhPptPrefix = new RegExp(pptNoun, 'i');
+const zhPptSampleObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式)\\s*)*(?:的\\s*)?(?:样张图?|预览图?)$`, 'i');
+const zhPptCoverObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式)\\s*)*(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
+const zhGenericSampleObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:样张图?|(?:风格|主题)\\s*预览图?)$`, 'i');
+const zhGenericCoverObj = new RegExp(`^(?:[三3]\\s*[张种款套个]\\s*)${zhQual}(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
+const zhPrefixedCoverObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
+const zhBareSample = new RegExp(`^(?:${pptNoun}\\s*(?:的\\s*)?)?${zhCount}?(?:(?:${pptNoun}|不同|风格|主题)\\s*)*(?:的\\s*)?(?:样张图?|(?:风格|主题|幻灯片|pptx?)\\s*预览图?)(?:\\s*(?:生成|制作|渲染))?$`, 'i');
+const enRender = '(?:generate|create|draw|render|design|make|produce|sketch)';
+const enPpt = '(?:pptx?|powerpoint|slides?|deck|presentation)';
+const enSample = new RegExp(`^(?:${enRender}\\s+)?(?:(?:three|3)\\s+)?(?:different\\s+)?(?:(?:${enPpt}\\s+)+(?:(?:theme|style)\\s+)?|(?:theme|style)\\s+)(?:samples?|previews?)(?:\\s+images?)?(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
+const enCover = new RegExp(`^${enRender}\\s+(?:(?:(?:three|3)\\s+)?(?:different\\s+)?(?:${enPpt}\\s+)+|(?:three|3)\\s+(?:different\\s+)?(?:(?:theme|style)\\s+)?)(?:covers?|preview\\s+images?)(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
+
 // The lane can be shared and the plan can mention downstream uses. Only
 // specialize a task whose own title names the deliverable of this step.
 function matchesPptTarget(title: string, preview: boolean): boolean {
   const goal = title.trim().replace(/[。.!！]+$/, '');
-  const renders = /^(?:生成|制作|设计|绘制|手绘|渲染|输出|出|(?:generate|create|draw|render|design)\b)/i.test(goal);
-  const sample = /(?:样张图?|(?:主题|风格|幻灯片|PPT)预览图?)(?:生成|制作|渲染)?$/i.test(goal)
-    || /\b(?:slide|pptx?|presentation|theme|style)\s+(?:samples?|previews?)(?:\s+images?)?$/i.test(goal);
-  if (sample && (renders || /^(?:样张|PPT|幻灯片|主题|风格|slides?\b|theme\b|style\b)/i.test(goal))) return true;
-  if (preview) {
-    // A model may propose drawing covers instead of rendering the requested samples.
-    return renders && /pptx?|幻灯片|汇报|演示稿|slides?|三[张种款]|3\s*[张种款]|three\b/i.test(goal)
-      && /(?:封面图?|预览图|\bcovers?|\bpreview images?)$/i.test(goal);
+  if (zhBareSample.test(goal) || enSample.test(goal)) return true;
+  if (preview && enCover.test(goal)) return true;
+  const lead = zhLead.exec(goal);
+  if (lead) {
+    const [, prefix, obj] = lead;
+    if (zhPptSampleObj.test(obj) || zhGenericSampleObj.test(obj)) return true;
+    if (preview && (zhPptCoverObj.test(obj) || zhGenericCoverObj.test(obj)
+      || (zhPptPrefix.test(prefix) && zhPrefixedCoverObj.test(obj)))) {
+      return true;
+    }
   }
+  if (preview) return false;
   return /(?:合成|生成|制作|导出|compose|build|create|export).*(?:pptx?|powerpoint|幻灯片|演示稿|deck|slides|presentation)(?:文件)?$/i.test(goal);
 }
 
