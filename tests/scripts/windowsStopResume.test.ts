@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -156,6 +157,7 @@ it.each<[string, (f: Fixture) => void]>([
 
 it('serves a single foreground writer after a held skill and steer, then answers Continue without another call', async () => {
   const child = spawn(process.execPath, [path.join(root, 'loopback-model-stub.mjs'), '--stop-resume', '--out-dir', temp()]);
+  const closed = once(child, 'close');
   try {
     const line = (await createInterface({ input: child.stdout })[Symbol.asyncIterator]().next()).value;
     if (!line) throw new Error('Loopback stub exited before reporting its address');
@@ -175,5 +177,39 @@ it('serves a single foreground writer after a held skill and steer, then answers
     expect(await (await request(config.steer)).text()).not.toContain('tool_calls');
   } finally {
     child.kill();
+    await closed;
   }
+});
+
+it('binds a writable installed-shell PID and publishes measurements before failure', () => {
+  const flow = fs.readFileSync(path.join(root, 'stop-and-quit-resume.ps1'), 'utf8');
+  const samples = fs.readFileSync(path.join(root, 'stop-resume-observations.ps1'), 'utf8');
+  expect(/\$shellid\b/i.test(flow + samples)).toBe(false);
+  expect(flow).toContain('$installedShellPid = $script:appProcess.Id');
+  expect(flow).toContain('Get-LatestOwnedHostPidForShell $installedShellPid');
+  expect(samples).toContain('ProcessId=$installedShellPid OR ProcessId=$serverId');
+  expect(flow).toMatch(/\$script:residentExtraPayload = \[ordered\]@\{[\s\S]*stopResume = \$verdict[\s\S]*Measure-StopExit/);
+  expect(samples).toMatch(/Set-StopVerdict 'exit'[\s\S]*throw 'Owned process still active'[\s\S]*Set-StopVerdict 'directory'[\s\S]*throw 'Stale SQLite sidecars/);
+});
+
+it.each(['surviving host', 'stale WAL'])('produces and rejects measured failure for %s', async failure => {
+  const f = await fixture();
+  if (failure === 'surviving host') {
+    for (const sample of f.timeline.slice(2)) {
+      sample.tasklist.push('"node.exe","456","Console"');
+      sample.processes.push(f.timeline[0].processes[1]);
+    }
+  } else f.directory.files.push('notes.db-wal');
+  f.check();
+  const run = spawnSync(process.execPath, [path.join(root, 'stop-resume-verdict.mjs'),
+    path.join(f.dir, 'diagnostics'), '123', '456', failure === 'surviving host' ? 'exit' : 'directory'], { encoding: 'utf8' });
+  expect(run.status).toBe(0);
+  const verdict = JSON.parse(run.stdout);
+  expect(verdict).toMatchObject({ shellExited: true, hostExited: failure !== 'surviving host',
+    growthStopped: true, noSidecars: failure === 'surviving host' ? null : false });
+  Object.assign(f.result.stopResume, verdict);
+  f.result.status = 'failed';
+  const rejected = f.check();
+  expect(rejected.status).toBe(1);
+  expect(rejected.stderr).toContain(failure === 'surviving host' ? 'owned process survived' : 'stale SQLite sidecar');
 });

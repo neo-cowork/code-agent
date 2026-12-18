@@ -81,10 +81,21 @@ function Add-StopSample([int]$Second) {
   $bytes = (Get-Item -LiteralPath $progress).Length
   $rows = @(& tasklist.exe /fo csv /nh)
   if ($LASTEXITCODE -ne 0 -or !$rows.Count) { throw 'tasklist failed' }
-  $owned = @(Get-CimInstance Win32_Process -Filter "ProcessId=$shellId OR ProcessId=$serverId" -ErrorAction Stop |
+  $owned = @(Get-CimInstance Win32_Process -Filter "ProcessId=$installedShellPid OR ProcessId=$serverId" -ErrorAction Stop |
     ForEach-Object { @{ pid = [int]$_.ProcessId; image = $_.Name; started = $_.CreationDate.ToUniversalTime().ToString('o') } })
   $samples.Add(@{ second = $Second; at = $at; bytes = $bytes; processes = $owned; tasklist = $rows })
   Write-ScenarioLog "second=$Second at=$at bytes=$bytes owned=$(ConvertTo-Json -InputObject $owned -Compress)"
+}
+
+function Set-StopVerdict([string]$Phase) {
+  $raw = & node (Join-Path $scriptRoot 'stop-resume-verdict.mjs') $diagnosticsDir $installedShellPid $serverId $Phase
+  if ($LASTEXITCODE -ne 0) { throw 'Unable to read shutdown observations' }
+  $measured = $raw | ConvertFrom-Json
+  $verdict.shellExited = $script:appProcess.HasExited -and $measured.shellExited
+  $verdict.hostExited = $measured.hostExited
+  $verdict.growthStopped = $measured.growthStopped
+  $verdict.finalBytes = $measured.finalBytes
+  $verdict.noSidecars = $measured.noSidecars
 }
 
 function Measure-StopExit {
@@ -94,13 +105,15 @@ function Measure-StopExit {
     Add-StopSample $second
     Save-StopJson 'timeline.json' $samples.ToArray()
   }
-  if (!$script:appProcess.HasExited -or $samples[10].processes.Count -or $samples[11].processes.Count -or
-      $samples[10].bytes -ne $samples[11].bytes) { throw 'Processes or writer still active' }
+  Set-StopVerdict 'exit'
+  if (!$verdict.shellExited -or !$verdict.hostExited) { throw 'Owned process still active' }
   Stop-ActiveEdgeDriver
   Save-PostStopTasklistSnapshot
   $files = @(Get-ChildItem -LiteralPath $DataDir -File -Recurse -Force -ErrorAction Stop |
     ForEach-Object { $_.FullName.Substring($DataDir.Length + 1) })
   Save-StopJson 'before-reopen.json' @{ dataDir = $DataDir; files = $files; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
-  if ($files -match '\.db-(wal|shm)$') { throw 'Stale SQLite sidecars before reopen' }
+  Set-StopVerdict 'directory'
+  if (!$verdict.noSidecars) { throw 'Stale SQLite sidecars before reopen' }
+  if (!$verdict.growthStopped) { throw 'Checklist still growing' }
   Copy-Item -LiteralPath $progress -Destination (Join-Path $diagnosticsDir 'progress-checklist.md')
 }

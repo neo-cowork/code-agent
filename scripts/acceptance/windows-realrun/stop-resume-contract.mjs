@@ -143,6 +143,7 @@ export async function validateStopResume(result, config, dir, helpers, common, e
         row.status === ['running', 'running', 'waiting', 'completed'][i]) &&
       obs.parked.interruptCause === 'user_stop' && obs.guard.activeRuns > 0 && r.continued === true && obs.resumed.updatedAt >= obs.continueAt &&
       obs.parked.updatedAt <= obs.continueAt, 'same-session resume not proved');
+    verifyTimeline(samples, obs, result, common, read('progress-checklist.md'));
     const [first, reopened] = result.shellInvocations;
     requireProof(Date.parse(first.launchedAt) <= samples[0].at && samples.at(-1).at <= directory.at &&
       directory.at < Date.parse(reopened.launchedAt) && Date.parse(reopened.launchedAt) < obs.continueAt &&
@@ -150,7 +151,6 @@ export async function validateStopResume(result, config, dir, helpers, common, e
       directory.files.includes('checklist-workspace\\progress-checklist.md') &&
       directory.files.every(file => typeof file === 'string' && file.length), 'missing pre-reopen directory enumeration');
     requireProof(!directory.files.some(file => /\.db-(wal|shm)$/i.test(file)) && r.noSidecars === true, 'stale SQLite sidecar before reopen');
-    verifyTimeline(samples, obs, result, common, read('progress-checklist.md'));
     verifyReceipts(obs, config, read('writer.ndjson').trim().split(/\r?\n/).map(line => JSON.parse(line)),
       json('loopback-model-stub.json'), r, samples);
     if (obs.approval) {

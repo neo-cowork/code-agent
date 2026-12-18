@@ -13,8 +13,20 @@ function Invoke-StopAndQuitResume {
   $findings = [System.Collections.Generic.List[object]]::new()
   $obs = @{ approval = $null }
   [void](Start-AndAttachNeoShell -LaunchExePath $exePath -Invocations $launches)
-  $shellId = $script:appProcess.Id
-  $serverId = Get-LatestOwnedHostPidForShell $shellId
+  $installedShellPid = $script:appProcess.Id
+  $serverId = Get-LatestOwnedHostPidForShell $installedShellPid
+  # Publish the mutable verdict before any assertions can throw. Unknown checks remain null.
+  $verdict = @{
+    sessionId = $sessionId; shellPid = $installedShellPid; hostPid = $serverId
+    shellExited = $null; hostExited = $null; growthStopped = $null; noSidecars = $null; continued = $null
+  }
+  $script:residentExtraPayload = [ordered]@{
+    phase = $config.phase; dataDir = $DataDir; shellInvocations = $launches.ToArray()
+    stopResume = $verdict
+    extraArtifacts = @{ tasklistAfterStop = 'diagnostics/tasklist-after-stop.txt'; timeline = 'diagnostics/timeline.json'
+      observations = 'diagnostics/observations.json'; directory = 'diagnostics/before-reopen.json'
+      events = 'diagnostics/writer.ndjson'; model = 'diagnostics/loopback-model-stub.json' }
+  }
   $script:failureStage = 'step-execution'
   $observerArgs = @((Join-Path $scriptRoot 'observe-checklist.mjs'), $script:hostRoot, $DataDir, $eventsFile, $sessionId) |
     ForEach-Object { '"{0}"' -f $_ }
@@ -59,7 +71,7 @@ function Invoke-StopAndQuitResume {
     $button = @($dialog.ButtonElements | Where-Object { $_.Label -in @('Stop and Quit', '停止并退出') })[0]
     $obs.dialog = @{ pid = $dialog.Element.Current.ProcessId; handle = $dialog.Handle.ToInt64()
       title = $dialog.Title; buttons = $dialog.Buttons; clicked = $button.Label; body = $dialog.BodyText }
-    if ($obs.dialog.pid -ne $shellId -or !$button.Element.Current.IsEnabled) { throw 'Wrong quit dialog' }
+    if ($obs.dialog.pid -ne $installedShellPid -or !$button.Element.Current.IsEnabled) { throw 'Wrong quit dialog' }
     Save-StopScreen (Get-StopDom) "$($dialog.Title) $($dialog.BodyText) $($dialog.Buttons)"
     $obs.active = Get-ChecklistRun
     $obs.guard = Get-HostQuitGuardSnapshot
@@ -68,8 +80,12 @@ function Invoke-StopAndQuitResume {
     if ($ends.Count -or $obs.active.runId -ne $obs.skill.runId -or $obs.active.status -ne 'running' -or
         $obs.guard.activeRuns -lt 1 -or $samples[1].bytes -le $samples[0].bytes -or
         $samples[1].processes.Count -ne 2 -or $observer.HasExited) { throw 'Writer no longer active' }
-    Write-ScenarioLog "Stop=$($obs.dialog | ConvertTo-Json -Compress) shell=$shellId host=$serverId"
+    Write-ScenarioLog "Stop=$($obs.dialog | ConvertTo-Json -Compress) shell=$installedShellPid host=$serverId"
+    $verdict.runId = $obs.skill.runId
+    $verdict.turnId = $obs.turnId
+    $verdict.button = $obs.dialog.clicked
     $obs.clickedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Save-StopJson 'observations.json' $obs
     Invoke-UiaButton -ButtonElement $button.Element
     Measure-StopExit
   } finally {
@@ -101,16 +117,11 @@ function Invoke-StopAndQuitResume {
   Save-StopJson 'observations.json' $obs
   Write-ScenarioLog "Continue session=$sessionId run=$($obs.resumed.runId) status=$($obs.resumed.status)"
   Invoke-IdleQuitNow
-  return [ordered]@{
-    phase = $config.phase; dataDir = $DataDir; shellInvocations = $launches.ToArray()
-    screenHygiene = @{ checkedStepIds = @($config.steps | ForEach-Object { $_.id }); findings = $findings.ToArray(); clean = !$findings.Count }
-    stopResume = @{
-      sessionId = $sessionId; runId = $obs.resumed.runId; turnId = $obs.turnId; shellPid = $shellId; hostPid = $serverId
-      shellExited = $true; hostExited = $true; growthStopped = $true; noSidecars = $true
-      finalBytes = $samples[11].bytes; button = $obs.dialog.clicked; continued = $true
-    }
-    extraArtifacts = @{ tasklistAfterStop = 'diagnostics/tasklist-after-stop.txt'; timeline = 'diagnostics/timeline.json'
-      observations = 'diagnostics/observations.json'; directory = 'diagnostics/before-reopen.json'
-      events = 'diagnostics/writer.ndjson'; model = 'diagnostics/loopback-model-stub.json' }
+  $verdict.continued = $obs.resumed.runId -ceq $verdict.runId
+  $script:residentExtraPayload.shellInvocations = $launches.ToArray()
+  $script:residentExtraPayload.screenHygiene = @{
+    checkedStepIds = @($config.steps | ForEach-Object { $_.id })
+    findings = $findings.ToArray(); clean = !$findings.Count
   }
+  return $script:residentExtraPayload
 }
