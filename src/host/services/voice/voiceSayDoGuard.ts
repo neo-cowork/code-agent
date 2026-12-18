@@ -1,5 +1,7 @@
 import { quickTask, type QuickModelFailureReason } from '../../model/quickModel';
 import { createLogger } from '../infra/logger';
+import type { VoiceOpenAdmission } from './voiceDispatchTypes';
+import { explicitVoiceWebOpen } from './voiceWebDestination';
 import { executeVoiceTool } from './voiceTools';
 
 const MAX_USER_TURNS = 4;
@@ -33,23 +35,42 @@ type SayDoClassifier = (input: string) => Promise<SayDoClassification>;
 const logger = createLogger('VoiceSayDoGuard');
 
 export interface VoiceSayDoGuard {
-  rememberUserTurn(text: string): void;
+  rememberUserTurn(text: string, utteranceId?: string): void;
+  rememberOpen(open: VoiceOpenAdmission): void;
   rememberToolCall(): void;
-  audit(assistantText: string, responseId?: string, assistantItemId?: string): Promise<void>;
+  audit(assistantText: string, responseId?: string, assistantItemId?: string, utteranceId?: string): Promise<void>;
 }
 
 export function createVoiceSayDoGuard(
   voiceSessionId: string,
-  isCurrent: () => boolean,
+  isCurrent: (responseId?: string) => boolean,
   queueAssistantItemDeletion: (itemId: string, onDeleted: () => void) => boolean = () => false,
 ): VoiceSayDoGuard {
   const state = createVoiceSayDoGuardState();
+  // Early work can precede the final transcript. Keep the same bounded history
+  // as the relay response origins, scoped to this call, never keyed by URL alone.
+  const opens = new Map<string, VoiceOpenAdmission>();
+  let currentUtterance: string | undefined;
   return {
-    rememberUserTurn: (text) => rememberVoiceSayDoUserTurn(state, text),
+    rememberUserTurn(text, utteranceId) {
+      if (!text.trim()) return;
+      currentUtterance = utteranceId;
+      rememberVoiceSayDoUserTurn(state, text);
+    },
+    rememberOpen(open) {
+      opens.set(open.utteranceId, open);
+      if (opens.size > 32) {
+        const oldest = opens.keys().next().value;
+        if (oldest !== undefined) opens.delete(oldest);
+      }
+    },
+    // A tool result can trigger an unbound follow-up after another transcript.
+    // Preserve the relay's observation even when the call belongs to an older response.
     rememberToolCall: () => rememberVoiceSayDoToolCall(state),
-    async audit(assistantText, responseId, assistantItemId) {
+    async audit(assistantText, responseId, assistantItemId, utteranceId = currentUtterance) {
+      if (utteranceId !== currentUtterance) return;
       const result = await auditVoiceSayDoTurn(state, assistantText);
-      if (!isCurrent()) return;
+      if (!isCurrent(responseId)) return;
       if (result.kind === 'remove_context_pollution') {
         if (!assistantItemId || !queueAssistantItemDeletion(assistantItemId, () => {
           logger.info('voice say/do context pollution removed', {
@@ -83,8 +104,20 @@ export function createVoiceSayDoGuard(
       }
       if (result.kind !== 'intervene') return;
 
-      state.intervenedVersion = result.turnVersion;
+      // No await between the final checks and claiming compensation. Other
+      // response completions and admissions can arrive during classification.
+      if (state.turnVersion !== result.turnVersion || state.intervenedVersion === result.turnVersion
+        || state.toolObservedVersion === result.turnVersion) return;
       const latest = state.recentUserTurns.at(-1) ?? '语音请求';
+      const open = utteranceId && opens.get(utteranceId);
+      const url = open && explicitVoiceWebOpen(latest);
+      if (open && url && new URL(url).href === new URL(open.url).href) {
+        logger.info('voice say/do matched admitted open', {
+          voiceSessionId, responseId, utteranceId, workItemId: open.workItemId,
+        });
+        return;
+      }
+      state.intervenedVersion = result.turnVersion;
       const rawArguments = JSON.stringify({
         title: latest.slice(0, 30),
         short_name: '语音任务',
@@ -101,7 +134,7 @@ export function createVoiceSayDoGuard(
         ...(result.classificationFailure ? { classificationFailure: result.classificationFailure } : {}),
         action: 'host_routed_delegate_task',
       });
-      await executeVoiceTool('delegate_task', rawArguments, 'host_routed');
+      await executeVoiceTool('delegate_task', rawArguments, 'host_routed', utteranceId);
     },
   };
 }

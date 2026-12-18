@@ -328,4 +328,50 @@ describe.concurrent('environment park survives process kill', () => {
     expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":0,"saved":0,"saves":1');
     expect(second).not.toContain('Environment auto-continue armed on session return');
   }, PROCESS_CASE_TIMEOUT_MS);
+
+  it('calendar fallback: kill + restart + granted + failed auto-continue surfaces fallback and Retry recovers same run', async (context) => {
+    const { second } = await killThenRecover(context, 'park-calendar', 'recover-calendar-fail');
+    expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
+    expect(second).toContain('Environment auto-continue armed on session return');
+    expect(second).toContain('GET /sessions/:id');
+    expect(second).toContain('Environment auto-continue continuing');
+    expect(labeledLine(second, 'AFTER_CALENDAR_FALLBACK')).toContain('"reason":"failed"');
+    expect(labeledLine(second, 'AFTER_CALENDAR_FALLBACK')).toContain('"status":"interrupted"');
+    expect(labeledLine(second, 'STALE_RETRY_HTTP')).toBe('STALE_RETRY_HTTP 409');
+    expect(labeledLine(second, 'RETRY_HTTP')).toContain('"status":200');
+    expect(labeledLine(second, 'AFTER_CALENDAR_RETRY')).toContain('"status":"completed"');
+    expect(second).toContain('Project handover');
+    expect(countsLine(second)).toMatchObject({ executions: 2, resumes: 1 });
+    expect(countUserMessages(second)).toBe(1);
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it('calendar fallback: kill + restart + granted + timed-out auto-continue fences delayed completion and duplicate retry', async (context) => {
+    const { second } = await killThenRecover(context, 'park-calendar', 'recover-calendar-timeout');
+    expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
+    expect(second).toContain('Environment auto-continue armed on session return');
+    expect(second).toContain('domain:session:load');
+    expect(second).toContain('Environment auto-continue continuing');
+    expect(labeledLine(second, 'AFTER_CALENDAR_FALLBACK')).toContain('"reason":"timeout"');
+    expect(labeledLine(second, 'AFTER_CALENDAR_FALLBACK')).toContain('"status":"interrupted"');
+    expect(labeledLine(second, 'AFTER_DELAYED_COMPLETION')).toBe('AFTER_DELAYED_COMPLETION {"status":"waiting","resumes":0,"toolMessages":0}');
+    expect(labeledLine(second, 'STALE_RETRY_HTTP')).toBe('STALE_RETRY_HTTP 409');
+    expect(labeledLine(second, 'DUPLICATE_RETRY_HTTP')).toContain('"alreadyContinuing":true');
+    expect(labeledLine(second, 'RETRY_HTTP')).toContain('"status":200');
+    expect(labeledLine(second, 'AFTER_CALENDAR_RETRY')).toContain('"status":"completed"');
+    expect(second).toContain('Project handover');
+    expect(countsLine(second)).toMatchObject({ executions: 2, resumes: 1 });
+    expect(countUserMessages(second)).toBe(1);
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it('calendar green path: kill + restart + granted + healthy replay completes automatically without fallback', async (context) => {
+    const { second } = await killThenRecover(context, 'park-calendar', 'recover-calendar-green');
+    expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
+    expect(second).toContain('Environment auto-continue armed on session return');
+    expect(second).toContain('Environment auto-continue continuing');
+    expect(labeledLine(second, 'AFTER_GREEN')).toContain('"status":"completed"');
+    expect(second).not.toContain('autoRecoveryFallback');
+    expect(second).toContain('Project handover');
+    expect(countsLine(second)).toMatchObject({ executions: 1, resumes: 1 });
+    expect(countUserMessages(second)).toBe(1);
+  }, PROCESS_CASE_TIMEOUT_MS);
 });

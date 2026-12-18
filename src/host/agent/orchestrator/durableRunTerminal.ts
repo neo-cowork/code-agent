@@ -18,6 +18,8 @@ import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssemb
 import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
 import { clearHelperBlockerParks } from '../runtime/helperEnvBlock';
 import { createLogger } from '../../services/infra/logger';
+import { hasCalendarAutoRecoveryFallback } from '../../../shared/contract/durableRun';
+import { broadcastReparkedEnvState } from '../../app/durableRunContinuation';
 import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
 
@@ -94,12 +96,21 @@ export async function finalizeOrParkDurableRun(
     : canParkResumableUserStop(input);
   if (!timedOut && parkable) {
     try {
+      const calendarFallback = hasCalendarAutoRecoveryFallback(envBlocked);
       await input.registry.parkDurable(
         input.runId,
-        envBlocked ? { reason: 'env_blocked', envBlocked }
+        envBlocked
+          ? {
+              reason: 'env_blocked',
+              envBlocked,
+              ...(calendarFallback ? { armEnvWaiter: false } : {}),
+            }
           : dueAt !== undefined ? { reason: 'quota_wait', dueAt } : { reason: 'user_stop' },
         input.handle,
       );
+      if (calendarFallback && input.sessionId) {
+        broadcastReparkedEnvState(input.sessionId, input.registry.getDurableEnvelope(input.runId));
+      }
       clearEnvBlockedNote(input.runId);
       clearQuotaWaitNote(input.runId);
     } catch (error) {
