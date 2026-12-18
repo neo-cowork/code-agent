@@ -95,6 +95,19 @@ export interface ExpertContextBinding {
   createdAt: number;
 }
 
+/** 角色记忆的待确认冲突候选（同域持久化在 roles/<roleId>/candidates/） */
+export interface RolePanelMemoryCandidate {
+  candidateId: string;
+  filename: string;
+  supersedes: string;
+  name: string;
+  description: string;
+  content: string;
+  updatedAt: string;
+  stale: boolean;
+  actor?: string;
+}
+
 /** 角色面板的单条记忆 */
 export interface RolePanelMemory {
   filename: string;
@@ -103,6 +116,7 @@ export interface RolePanelMemory {
   content: string;
   updatedAt: string;
   lastChange?: { actor: string; timestamp: number };
+  pendingCandidates?: RolePanelMemoryCandidate[];
 }
 
 /** 详情页反向展示的角色 cron 绑定；编辑仍由自动化面板负责。 */
@@ -155,6 +169,7 @@ export type RoleWakeDecision = 'advance' | 'report' | 'suggest' | 'silence';
 export type RoleWakeTrigger = 'cadence' | 'event';
 
 export interface RoleWakeFunnel {
+  skipped?: number;
   wakes: number;
   reports: number;
   suppressed: number;
@@ -168,6 +183,7 @@ export type RoleWakeLedgerStoredDecision =
   | 'report'
   | 'suggest'
   | 'silent'
+  | 'skipped_no_delta'
   | 'suppressed_duplicate';
 
 /** 相对上一行新增的依据，只按邮件 / 日程计数，不含原始编号。 */
@@ -178,6 +194,7 @@ export interface RoleWakeLedgerBasisCounts {
 
 /** roles IPC wakeLedgerRecent 的一行。reason 是已知原因码，或模型写下的第一句。 */
 export interface RoleWakeLedgerRecentRow {
+  preflightUnreadable?: true;
   at: number;
   decision: RoleWakeLedgerStoredDecision;
   reason: string;
@@ -307,4 +324,9 @@ export interface RolePanelDetail {
   locallyModified?: boolean;
   /** 自建角色没有出厂定义；云包 registry 不可用时保留入口但禁用。 */
   restore?: { available: boolean; disabledReason?: string };
+}
+
+export interface RoleReportSettings {
+  selected: string | null;
+  destinations: Array<{ value: string; label: string }>;
 }

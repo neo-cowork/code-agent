@@ -577,6 +577,7 @@ const settingsHandlers: DomainRouteHandlers<SettingsDomainRequest, SettingsRoute
   checkApiKeyConfigured: async (getConfigService) => {
     return await handleCheckApiKeyConfigured(getConfigService);
   },
+  isConfigFileUnreadable: async (getConfigService) => getConfigService()?.isConfigFileUnreadable() ?? false,
   saveProviderIconAsset: async (_getConfigService, payload) => {
     const iconPayload = payload as { provider?: string; dataUrl?: string };
     return await saveProviderIconAsset({
@@ -596,6 +597,17 @@ const settingsHandlers: DomainRouteHandlers<SettingsDomainRequest, SettingsRoute
   },
   getAllServiceKeys: async (getConfigService) => {
     return await handleGetAllServiceKeys(getConfigService);
+  },
+  getCloudBudget: async () => {
+    const { getDatabase } = await import('../services/core/databaseService');
+    const ledger = getDatabase().getCloudRunLedger();
+    return ledger.resolveAccountId() ? ledger.getBudget() : null;
+  },
+  setCloudBudget: async (_ctx, payload) => {
+    const { getDatabase } = await import('../services/core/databaseService');
+    const { accountId, limit } = payload as { accountId?: unknown; limit?: unknown };
+    if (typeof accountId !== 'string' || typeof limit !== 'number') throw new Error('INVALID_CLOUD_LIMIT');
+    return getDatabase().getCloudRunLedger().saveBudget(accountId, limit);
   },
   getBudgetStatus: async () => {
     return await handleGetBudgetStatus();

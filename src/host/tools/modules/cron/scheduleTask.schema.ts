@@ -6,6 +6,7 @@ export const scheduleTaskSchema: ToolSchema = {
   inputSchema: {
     type: 'object',
     properties: {
+      trackChanges: { type: 'boolean', description: 'Suggest true only for explicit requests to compare checks and report changes or new items. Use false for explicit opt-outs. Omit for reminders and unclear intent.' },
       description: { type: 'string', minLength: 1, description: 'The user’s own request, including when to run and what Neo should do.' },
     },
     required: ['description'],

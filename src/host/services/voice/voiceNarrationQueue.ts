@@ -426,6 +426,15 @@ export function markNarrationUserTurn(session: NarrationSession): void {
   }
 }
 
+// A permission prompt queued while the caller was speaking is obsolete after a stop.
+export function dropQueuedApproval(session: NarrationSession, workItemId: string): void {
+  for (const [key, pending] of session.narration.queue) {
+    if (pending.narration.status !== 'milestone' || !key.startsWith(`${workItemId}:approval-`)) continue;
+    session.narration.queue.delete(key);
+    dropNarration(session, pending.narration, 'stale');
+  }
+}
+
 export function flushNarrationQueue(session: NarrationSession): void {
   const state = session.narration;
   state.userSpeaking = false;

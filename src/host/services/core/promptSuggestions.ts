@@ -236,7 +236,7 @@ ${recentMessages}
     });
 
     const call = beginQuickCall(run?.sessionId);
-    const result = await quickTask(prompt).finally(call.end);
+    const result = await quickTask(prompt, undefined, undefined, { lane: 'background' }).finally(call.end);
     if (call.stale) {
       logger.info('Follow-up suggestions dropped: a later run in this session ended on a user deny', {
         sessionId: run?.sessionId,

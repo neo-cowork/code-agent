@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -195,6 +195,48 @@ describe('win32 + WINDOWS_LOCK_ENABLED=true：锁生效，身份源是 PowerShel
 
 describe('win32 + WINDOWS_LOCK_ENABLED=true：acquire / release 走锁语义', () => {
   beforeEach(() => stubProbe());
+
+  it('checks launched PID and CIM identity across reattach through the hosted preflight', () => {
+    const dataDir = makeTempDir();
+    const file = path.join(dataDir, 'daemon.pid');
+    const check = (start = WIN_TS, previous = WIN_TS) => spawnSync(process.execPath, [
+      'scripts/acceptance/windows-realrun/resident-preflight.mjs', 'lock', dataDir, String(process.pid), start, previous,
+    ], { encoding: 'utf8' });
+    const restore = stubWin32();
+    try {
+      expect(check().status, 'missing').toBe(1);
+      fs.writeFileSync(file, '');
+      expect(check().status, 'unpublished').toBe(1);
+      fs.writeFileSync(file, '{');
+      expect(check().status, 'malformed').toBe(1);
+      fs.unlinkSync(file);
+      stubProbe('invalid CIM');
+      expect(acquireDaemonLock(dataDir).acquired).toBe(true);
+      expect(check().status, 'unknown identity').toBe(1);
+      releaseDaemonLock(dataDir);
+      stubProbe();
+      expect(acquireDaemonLock(dataDir).acquired).toBe(true);
+      const raw = fs.readFileSync(file, 'utf8');
+      expect(inspectDaemonPid(JSON.parse(raw))).toBe('owned');
+      expect(check().stdout).toBe(raw);
+      expect(check(WIN_TS, JSON.parse(raw).startTime).stdout).toBe(raw);
+      writePidRecord(dataDir, process.pid + 1, WIN_TS);
+      expect(check().status, 'wrong launched PID').toBe(1);
+      fs.writeFileSync(file, raw);
+      const recycled = WIN_TS.replace('42.', '43.');
+      stubProbe(WIN_NODE_LINE.replace(WIN_TS, recycled));
+      expect(inspectDaemonPid(JSON.parse(raw))).toBe('foreign');
+      expect(check(recycled, recycled).status, 'recycled PID').toBe(1);
+      writePidRecord(dataDir, process.pid, recycled);
+      expect(check(recycled).status, 'replaced lock on reattach').toBe(1);
+      fs.writeFileSync(file, raw);
+      stubProbe();
+      releaseDaemonLock(dataDir);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
 
   it('owned 持锁者在场：让位并拿到其 pid，不删不碰文件', () => {
     const dataDir = makeTempDir();

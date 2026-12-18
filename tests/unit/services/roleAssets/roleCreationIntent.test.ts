@@ -150,3 +150,45 @@ describe('matchRoleAuthoringSeed English create-expert phrasing', () => {
     expect(matchRoleAuthoringSeed(text)).toBeNull();
   });
 });
+
+describe('matchRoleAuthoringSeed duty-first Chinese expert/assistant requests', () => {
+  it.each([
+    '帮我建一个每天早上看日历、告诉我今天安排的专家',
+    '帮我建一个每天早上看日历、告诉我今天安排的专家吧',
+    '帮我创建一个每天早上查看日历、提醒今天重点安排的助理',
+    '新建一个每周五汇总会议纪要并整理行动项的助手',
+    '帮我建一个每天早上看日历、告诉我今天安排的专家，顺便提醒重要会议',
+    '帮我建一个每天跟进已有客户并整理回访的专家',
+  ])('affirmative duty-first → create-role seed preserving original text: %s', (text) => {
+    expect(matchRoleAuthoringSeed(text)).toEqual({
+      kind: 'natural-language',
+      skillName: 'create-role',
+      text: `/create-role ${text}`,
+    });
+  });
+
+  it.each([
+    '每周五汇总会议纪要，建成定时任务',
+    '帮我建一个每天早上看日历、告诉我今天安排的定时任务',
+    '不要帮我建一个每天早上看日历、告诉我今天安排的专家',
+    '先别建一个每天早上看日历、告诉我今天安排的专家',
+    '帮我建一个每天早上看日历、告诉我今天安排的专家吗？',
+    '要不要帮我建一个每天早上看日历、告诉我今天安排的专家',
+    '帮我建一个每天早上看日历、告诉我今天安排的专家介绍页面',
+    '帮我建一个展示每天早上看日历、告诉我今天安排的专家的介绍页面',
+    '帮我建一个小说里每天早上看日历、告诉我今天安排的专家',
+    '帮我建一个网页，展示每天早上看日历、告诉我今天安排的专家',
+    '帮我建一个在 postgres 里每天检查只读权限的数据库角色',
+    '帮我创建一个数据库角色并做一个每天检查备份的专家',
+    '帮我创建一个只读角色并配一个每天检查日历的专家',
+    '帮我创建一个游戏角色和一个每天看日历的专家',
+    '帮我创建一个小说角色他是每天早上看日历的专家',
+    '帮我创建一个助理网页并配一个每天看日历的专家',
+    '帮我创建一个用于分析全部生产库数据的只读角色并做一个每天看日历的专家',
+    '创建一个已有的专家',
+    '新建一个已有的助手',
+    `帮我建一个${'每天早上看日历并整理安排'.repeat(10)}的专家`,
+  ])('non-expert / negated / question / artifact / over-length → null: %s', (text) => {
+    expect(matchRoleAuthoringSeed(text)).toBeNull();
+  });
+});

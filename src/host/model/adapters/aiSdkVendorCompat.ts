@@ -60,6 +60,59 @@ function withDeepSeekReasoningContentCompat(
   };
 }
 
+function extractSystemMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as unknown[])
+    .map((part) => {
+      if (!part || typeof part !== 'object') return '';
+      const text = (part as Record<string, unknown>).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .filter((text) => text.length > 0)
+    .join('\n\n');
+}
+
+function collapseChatCompletionSystemMessages(messages: unknown[]): unknown[] {
+  const systemRecords: Array<Record<string, unknown>> = [];
+  for (const item of messages) {
+    if (item && typeof item === 'object' && (item as Record<string, unknown>).role === 'system') {
+      systemRecords.push(item as Record<string, unknown>);
+    }
+  }
+  if (systemRecords.length <= 1) return messages;
+
+  const mergedContent = systemRecords
+    .map((record) => extractSystemMessageText(record.content))
+    .filter((text) => text.length > 0)
+    .join('\n\n');
+  const headSystem: Record<string, unknown> = {
+    ...systemRecords[0],
+    role: 'system',
+    content: mergedContent,
+  };
+  const nonSystem = messages.filter(
+    (item) => !item || typeof item !== 'object' || (item as Record<string, unknown>).role !== 'system',
+  );
+  return [headSystem, ...nonSystem];
+}
+
+function withSingleSystemMessageCompat(
+  config: ModelConfig,
+  vendorTransform?: (body: Record<string, unknown>) => Record<string, unknown>,
+): ((body: Record<string, unknown>) => Record<string, unknown>) | undefined {
+  if (resolveModelCapabilities(config.provider, config.model).requestCompat?.singleSystemMessage !== true) {
+    return vendorTransform;
+  }
+  return (body) => {
+    const transformed = vendorTransform ? vendorTransform(body) : body;
+    if (!Array.isArray(transformed.messages)) return transformed;
+    const collapsed = collapseChatCompletionSystemMessages(transformed.messages as unknown[]);
+    if (collapsed === transformed.messages) return transformed;
+    return { ...transformed, messages: collapsed };
+  };
+}
+
 // ── ADR-068 刀 2：B1 续接请求（末条 assistant prefix）的 vendor body 注入 ──
 // prefix-param 档有两种参数形状，按能力表 streamResume.param 分发（缺省 'prefix'）：
 // - 'prefix'（deepseek）：顶层 body 键 prefix:true + /beta 端点
@@ -132,15 +185,26 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
       };
       break;
     case 'moonshot':
-      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）。
+      // Kimi K2.5 thinking-mode 官方采样 temp=1.0/top_p=0.95 + 自报 UA（沿用 legacy MoonshotProvider）；
+      // Kimi K3.1 Pro 等目录标记不支持 temperature 的模型省略 temperature，不写死 1.0。
       settings = {
         includeUsage: true,
         headers: { 'User-Agent': 'claude-code/1.0' },
-        transformRequestBody: (b) => ({
-          ...b,
-          temperature: b.temperature ?? 1.0,
-          top_p: b.top_p ?? 0.95,
-        }),
+        transformRequestBody: (b) => {
+          const out: Record<string, unknown> = { ...b };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+            out.top_p = b.top_p ?? 0.95;
+          }
+          return out;
+        },
       };
       break;
     case 'qwen':
@@ -159,18 +223,30 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
     case 'xiaomi': {
       // MiMo：thinking 字段（enabled/disabled 由 reasoningEffort/thinkingBudget 决定）+ 官方采样
       // temp=1.0/top_p=0.95 + 用 max_completion_tokens 而非 max_tokens（沿用 legacy XiaomiProvider）。
-      const thinkingEnabled = config.reasoningEffort === 'high'
+      const explicitOff = config.thinkingEnabled === false
+        && resolveModelCapabilities(config.provider, config.model).requestCompat?.thinkingOffViaReasoningEffort;
+      const thinkingEnabled = !explicitOff && (config.reasoningEffort === 'high'
         || (config.reasoningEffort as string | undefined) === 'xhigh'
-        || (config.thinkingBudget ?? 0) > 0;
+        || (config.thinkingBudget ?? 0) > 0);
       settings = {
         includeUsage: true,
         transformRequestBody: (b) => {
           const out: Record<string, unknown> = {
             ...b,
-            temperature: b.temperature ?? 1.0,
             top_p: b.top_p ?? 0.95,
+            ...(explicitOff ? { reasoning_effort: 'none' } : {}),
             thinking: { type: thinkingEnabled ? 'enabled' : 'disabled' },
           };
+          const resolvedTemp = resolveModelRequestTemperature(
+            config.model,
+            typeof b.temperature === 'number' ? b.temperature : 1.0,
+            config.provider,
+          );
+          if (resolvedTemp === undefined) {
+            delete out.temperature;
+          } else {
+            out.temperature = resolvedTemp;
+          }
           if (out.max_tokens != null && out.max_completion_tokens == null) {
             out.max_completion_tokens = out.max_tokens;
             delete out.max_tokens;
@@ -198,7 +274,10 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
       config,
       withStreamResumePrefixCompat(
         config,
-        withDeepSeekReasoningContentCompat(config, settings.transformRequestBody),
+        withSingleSystemMessageCompat(
+          config,
+          withDeepSeekReasoningContentCompat(config, settings.transformRequestBody),
+        ),
       ),
     ),
   };
@@ -231,7 +310,7 @@ export function resolveAiSdkRequestTemperature(
   if (isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config)) {
     return undefined;
   }
-  return resolveModelRequestTemperature(config.model, config.temperature);
+  return resolveModelRequestTemperature(config.model, config.temperature, config.provider);
 }
 
 export function isAnthropicCompactionMetadata(providerMetadata: unknown): boolean {

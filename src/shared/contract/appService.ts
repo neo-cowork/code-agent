@@ -23,6 +23,8 @@ import type {
   RewindConversationResult,
 } from './sessionRewind';
 import type {
+  LostFileRecord,
+  RestoreLostFilesResult,
   RestoreWorkspaceFilesAtCheckpointRequest,
   RestoreWorkspaceFilesAtCheckpointResult,
 } from './fileRestore';
@@ -66,6 +68,8 @@ import type {
 
 export type AppServiceRunMode = 'normal' | 'deep-research';
 export type {
+  LostFileRecord,
+  RestoreLostFilesResult,
   RestoreWorkspaceFilesAtCheckpointRequest,
   RestoreWorkspaceFilesAtCheckpointResult,
 } from './fileRestore';
@@ -337,6 +341,8 @@ export interface AgentApplicationService {
   ): Promise<ConversationEvaluationAttribution[]>;
   rewindConversation(params: RewindConversationRequest): Promise<RewindConversationResult>;
   restoreConversationRewind(params: RestoreConversationRewindRequest): Promise<RestoreConversationRewindResult>;
+  listLostFiles(sessionId: string): Promise<LostFileRecord[]>;
+  restoreLostFiles(params: { sessionId: string; recordId: string }): Promise<RestoreLostFilesResult>;
   restoreWorkspaceFilesAtCheckpoint(
     params: RestoreWorkspaceFilesAtCheckpointRequest,
   ): Promise<RestoreWorkspaceFilesAtCheckpointResult>;
@@ -370,5 +376,5 @@ export interface AgentApplicationService {
   pause(sessionId?: string): void;
   resume(sessionId?: string): void;
   /** Continue a parked durable foreground run, preserving its runId and history. */
-  continueDurableRun?(sessionId?: string): Promise<void>;
+  continueDurableRun?(sessionId?: string, expectedRunId?: string): Promise<void>;
 }

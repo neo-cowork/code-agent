@@ -277,6 +277,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
 
 const HIGH_RISK_CAPABILITIES = new Set([
   makeShellCapabilityId(IPC_DOMAINS.AGENT, 'send'),
+  makeShellCapabilityId(IPC_DOMAINS.AGENT, 'answerOverflow'),
   makeShellCapabilityId(IPC_DOMAINS.ADMIN, 'updateAdminSettings'),
   // oauthSetSecret 落用户机密、oauthSaveDescriptor 改授权与注入边界、oauthConnect 发起
   // 对外授权。判据自身够不着 high：set / save 在词中只到 medium，而 oauthConnect 切词是
@@ -293,6 +294,7 @@ const HIGH_RISK_CAPABILITIES = new Set([
   // receipt table; neither segment of "recoverHistory" is a mutation verb, so
   // inferRisk would silently fall through to low without this entry.
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'recoverHistory'),
+  makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreLostFiles'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreWorkspaceFilesAtCheckpoint'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnCheckout'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnRedo'),

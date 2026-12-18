@@ -184,6 +184,8 @@ function makeAppService(sessionId: string, messages: Message[], modelOverride?: 
     listConversationEvaluationAttributions: unsupportedAppServiceOperation,
     rewindConversation: unsupportedAppServiceOperation,
     restoreConversationRewind: unsupportedAppServiceOperation,
+    listLostFiles: unsupportedAppServiceOperation,
+    restoreLostFiles: unsupportedAppServiceOperation,
     restoreWorkspaceFilesAtCheckpoint: unsupportedAppServiceOperation,
     turnCheckout: unsupportedAppServiceOperation,
     turnRedo: unsupportedAppServiceOperation,
@@ -777,11 +779,11 @@ describe('resolveContextHealthForSession', () => {
     expect(compressor.getConfig().enabled).toBe(true);
     expect(compressor.getConfig().preserveRecentCount).toBe(10);
     const glmWindow = getContextWindow('glm-4.7');
-    expect(glmWindow).toBe(200_000);
-    // 0.5 × 200K would be the stale slider. 100000 is the legacy fixed trigger.
-    // Neither is the derived point (170000).
+    expect(glmWindow).toBe(202_752);
+    // 0.5 × 202752 would be the stale slider. 100000 is the legacy fixed trigger.
+    // Neither is the derived point (172339).
     expect(compressor.shouldTriggerByTokens(100_000, glmWindow)).toBe(false);
-    expect(compressor.shouldTriggerByTokens(170_000, glmWindow)).toBe(true);
+    expect(compressor.shouldTriggerByTokens(172_339, glmWindow)).toBe(true);
 
     const updated = await setHandler!({}, {
       enabled: false,

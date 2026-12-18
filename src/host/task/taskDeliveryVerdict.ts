@@ -118,6 +118,19 @@ export function hasDeliverableProgress(messages: readonly Message[]): boolean {
   return false;
 }
 
+function hasUnrecoveredDeliverableCheckFailure(messages: readonly Message[]): boolean {
+  const foregroundRun = messages.some((message) => message.role === 'user' && message.isMeta !== true);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'assistant') {
+      if (foregroundRun && message.isMeta === true) continue;
+      return (message.metadata?.deliverableCheckFailure?.kinds.length ?? 0) > 0;
+    }
+    if (message.role === 'user' && (!foregroundRun || message.isMeta !== true)) return false;
+  }
+  return false;
+}
+
 export function getTaskDeliveryFailure(
   messages: readonly Message[],
   deliverableArtifactCount: number,
@@ -197,7 +210,9 @@ export function getTaskDeliveryFailure(
   }
 
   if (mailSendBlocked && !mailSent) return 'mail_send_blocked';
-  if (deliverableArtifactCount > 0 || writeSucceeded) return undefined;
+  if (deliverableArtifactCount > 0 || writeSucceeded) {
+    return hasUnrecoveredDeliverableCheckFailure(messages) ? 'deliverable_incomplete' : undefined;
+  }
   // 写失败语义与原来一致：只有成功的写（或交付产物）能救；执行类成功不救。
   if (writeFailed) return writeDeniedByUser ? 'user_denied' : 'write_failed';
   // 仅被拒的执行类工具：之后认不出只读的成功执行才算有进展。证明只读的 Bash 不救。
@@ -207,6 +222,7 @@ export function getTaskDeliveryFailure(
   if (directoryNoProject) return 'directory_no_project';
   // 没有非规划工具成功（纯清单编辑，或非规划读/查工具均失败）且规划写工具未恢复地失败，仍保留写失败结论。
   if (!nonPlanningToolSucceeded && planningWriteFailed) return 'write_failed';
+  if (hasUnrecoveredDeliverableCheckFailure(messages)) return 'deliverable_incomplete';
   return undefined;
 }
 

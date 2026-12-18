@@ -5,7 +5,9 @@
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
-import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
+import { imageReadApproval } from '../../i18n/imageReadApproval';
+import { imageReadBatchEntries, presentApprovalPath, presentImageBatchPaths } from './imageReadApprovalPresentation';
+import { isWebActionInput, WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
 import { WritebackFieldsView } from './WritebackFields';
@@ -24,7 +26,7 @@ import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
-import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
+import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
 import { estimateMediaPriceCny } from './mediaPriceEstimate';
@@ -45,30 +47,30 @@ function humanizeParamLabels(diff: string): string {
 
 /**
  * 网页操作卡（web_action）：host 预览是「参数名: 值」逐行（action/text/selector…）。action 已由标题
- * 「操作网页」表达，其余每一行都上卡（只去掉 action），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
+ * 「操作网页」表达，其余每一行都上卡（去掉 action 和内部 engine、tabId），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
  * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
  */
-type WebActionField = 'savedSecret' | 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
-const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
-  text: 'text', value: 'text', secretRef: 'savedSecret',
-  selector: 'target', targetRef: 'target', ref: 'target',
-  dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
-  task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
-};
 function webActionRows(diff: string | undefined, action: unknown, savedSecret: string): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
-  for (const line of (diff ?? '').split('\n')) {
-    const at = line.indexOf(':');
+  // ConfirmationGate prefixes each continuation with two spaces, even when it contains a colon.
+  const entries = (diff ?? '').split(/\r?\n(?! {2})/u);
+  const hasTarget = entries.some((entry) =>
+    /^(?:selector|targetRef|ref):\s*\S/u.test(entry) && !/\btref_[\w-]+/iu.test(entry));
+  for (const entry of entries) {
+    const at = entry.indexOf(':');
     if (at < 0) continue;
-    const key = line.slice(0, at).trim();
-    const value = line.slice(at + 1).trim();
-    if (!value || key === 'action') continue;
-    const field = WEB_ACTION_FIELDS[key] ?? null;
-    // Continuation lines belong to the previous value. Older previews may
-    // still carry the opaque snapshot ID in place of a label.
-    if ((action === 'click' || action === 'type') && field === 'target'
-      && (/^\s/u.test(line) || /\btref_[\w-]+/iu.test(value))) continue;
+    const key = entry.slice(0, at).trim();
+    if (key === 'action' || key === 'engine' || key === 'tabId') continue;
+    const field = Object.hasOwn(WEB_ACTION_FIELDS, key) ? WEB_ACTION_FIELDS[key] : null;
+    const raw = entry.slice(at + 1).replace(/^ /u, '').replace(/\r?\n {2}/gu, '\n');
+    let value = isWebActionInput(key) ? raw : raw.trim();
+    // Only suppress apparent target lines for an unresolved action. A resolved target has its own row.
+    if (!hasTarget && (action === 'click' || action === 'type') && field === 'text') {
+      value = value.replace(/\n[ \t]*(?:targetRef|ref|selector):[^\n]*/gu, '');
+    }
+    if (!value) continue;
+    if ((field === 'target' || field === 'destination') && /\btref_[\w-]+/iu.test(value)) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
@@ -129,7 +131,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -150,6 +152,10 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   }
   // 兼容旧版 API：path -> filePath；Excel 卡的工作簿路径在 file_path / output_path。
   const filePath = details.filePath || details.path || (kind === 'excel_workbook' ? excelApprovalFilePath(request) : undefined);
+  const batchEntries = kind === 'image_read' && !filePath ? imageReadBatchEntries(details) : [];
+  const batchPathText = batchEntries.length > 0
+    ? presentImageBatchPaths(batchEntries, language, resolvedPathContext)
+    : '';
 
   // ADR-067 D3：peer 消息触发的动作必须在卡上标明来源（写回分支同样适用）。
   const peerOriginNotice = details.triggeredByAgentMessage ? (
@@ -233,16 +239,23 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         </p>
       )}
 
-      {/* N-MEDIA-GEN-PRICE-CARD：付费生成工具（image/video/music_generate）的按次计费参考价 */}
-      <MediaPriceNotice request={request} />
-
       {/* 文件路径 */}
       {filePath && type !== 'directory_access' && kind !== 'local_connector' && (
         <DetailItem
-          label={labels.detailFile}
+          label={kind === 'image_read' ? imageReadApproval[language].picture : labels.detailFile}
           value={filePath}
           isPath
           pathDisplay={details.pathDisplay}
+          pathContext={resolvedPathContext}
+        />
+      )}
+
+      {batchEntries.length > 0 && (
+        <DetailItem
+          label={batchEntries.length > 1 ? imageReadApproval[language].pictures : imageReadApproval[language].picture}
+          value={batchPathText}
+          isPath
+          preserveWhitespace
           pathContext={resolvedPathContext}
         />
       )}
@@ -259,7 +272,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         />
       )}
 
-      {details.sandbox && (
+      {/* 沙盒正常生效不用说，只在没有生效时提醒。 */}
+      {details.sandbox && (details.sandbox.degraded || !details.sandbox.applied) && (
         <p
           className={`text-xs leading-5 ${details.sandbox.degraded ? 'text-badge-warning' : 'text-zinc-400'}`}
           data-testid="permission-sandbox-status"
@@ -303,6 +317,10 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         />
       )}
 
+      {kind === 'image_read' && details.imagePrompt && (
+        <DetailItem label={imageReadApproval[language].prompt} value={details.imagePrompt} collapsible />
+      )}
+
       {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
       {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
         <DetailItem key={row.label} label={row.label} value={row.value} />
@@ -315,9 +333,10 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
+            && details.preview.summary !== question
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
@@ -328,6 +347,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
             .map((row, index) => (
               <DetailItem
                 key={`${index}-${row.key}`}
+                preserveWhitespace={isWebActionInput(row.key)}
                 label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
                 value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
                   ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
@@ -460,7 +480,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
-function MediaPriceNotice({ request }: { request: PermissionRequest }) {
+export function MediaPriceNotice({ request }: { request: PermissionRequest }) {
   const { t } = useI18n();
   const labels = t.decisionCard.permission;
   const pending = useAppStore((s) => s.pendingPermissionRequest);
@@ -502,6 +522,7 @@ interface DetailItemProps {
   isUrl?: boolean;
   isDangerous?: boolean;
   collapsible?: boolean;
+  preserveWhitespace?: boolean;
 }
 
 const COMMAND_FOLD_MAX_LINES = 8;
@@ -545,7 +566,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
   );
 }
 
-function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible }: DetailItemProps) {
+function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible, preserveWhitespace }: DetailItemProps) {
   const { t, language } = useI18n();
   const [revealed, setRevealed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -553,10 +574,10 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const redactedValue = redactCredentialText(value);
   const hasRedaction = redactedValue !== value;
   const visibleValue = revealed && isCode ? value : redactedValue;
-  const humanPath = isPath ? humanizeToolPath(visibleValue, language === 'en' ? 'en' : 'zh', pathDisplay) : visibleValue;
-  // 审批卡：工作区内 ./相对；宿主真实家目录下 ~/…（未知时不折）；其余完整绝对路径，可见文字与 title 保持同口径。
-  const isPlainPath = isPath && humanPath === visibleValue;
-  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext) : humanPath;
+  // 审批卡路径统一走 presentApprovalPath（先按原值核对 host 位置词再脱敏，未命中则工作区内 ./、家目录 ~/）。
+  const fullPathText = isPath
+    ? presentApprovalPath(value, language === 'en' ? 'en' : 'zh', pathDisplay, pathContext)
+    : visibleValue;
   const rawDisplayValue = fullPathText;
 
   const lines = rawDisplayValue.split('\n');
@@ -581,7 +602,9 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
       <div
         className={`
           p-2 rounded font-mono text-xs
-          ${isCode ? 'max-h-48 overflow-y-auto whitespace-pre-wrap break-all' : 'break-all'}
+          break-all
+          ${isCode ? 'max-h-48 overflow-y-auto' : ''}
+          ${isCode || preserveWhitespace ? 'whitespace-pre-wrap' : ''}
           ${
             isCode
               ? isDangerous

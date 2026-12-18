@@ -93,7 +93,9 @@ export async function bindInitializedSessionBroadcasts(
       useTaskStore.getState().updateSessionState(sessionId, { status: 'idle' });
       // 对账：终局事件只走 run 响应流，流若静默失联，上面只清指示不补消息——
       // 这里挂宽限期检查，超时仍未见 assistant 终稿就走快照重灌把 DB 真相拉回页面。
-      handleTerminalStatusReconcile(event);
+      if (!updates?.durableResume?.canContinue) {
+        handleTerminalStatusReconcile(event);
+      }
     }
 
     // 宿主说开始跑了就点亮。可继续的停靠不能被更旧的 running 广播重新点亮；

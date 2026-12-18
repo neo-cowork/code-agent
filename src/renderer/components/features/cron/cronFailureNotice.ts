@@ -2,6 +2,7 @@
 // App 只负责把结果交给系统通知，避免 App.tsx 再涨行。
 
 import { CRON_LOGIN_WALL_STOP } from '@shared/utils/browserLoginWall';
+import { CRON_LOGIN_WALL_PAUSED_CODE } from '@shared/utils/cronLoginWallPause';
 import {
   CRON_FAILURE_CODE,
   type CronFailureClassification,
@@ -17,6 +18,8 @@ import { cronTrustFailureSentence } from '../../../i18n/cronTrustFailure';
 interface CronFailureCopy {
   loginWallNotificationTitle: string;
   loginWallNotificationBody: string;
+  loginWallPausedNotificationTitle?: string;
+  loginWallPausedNotificationBody?: string;
   failureNotificationTitle: string;
   failureToastView: string;
   missedAlertsMerged: PluralTemplates;
@@ -126,6 +129,12 @@ export function translateCronOsNotification(
   language: 'zh' | 'en',
   now = new Date(),
 ): CronOsNotice {
+  if (event.code === CRON_LOGIN_WALL_PAUSED_CODE && event.siteOrigin) {
+    return {
+      title: (copy.loginWallPausedNotificationTitle ?? event.title).replace('{site}', event.siteOrigin),
+      body: (copy.loginWallPausedNotificationBody ?? event.body).replace('{site}', event.siteOrigin),
+    };
+  }
   if (event.code === CRON_LOGIN_WALL_STOP && event.siteOrigin) {
     return {
       title: copy.loginWallNotificationTitle,

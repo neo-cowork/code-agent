@@ -82,7 +82,7 @@ describe('mail_send outbound sensitive guard', () => {
       connectorCalls.push({ action, payload });
       return {
         data: {
-          subject: '已发出', to: ['a@example.com'], cc: [], bcc: [], attachments: [], sent: true,
+          subject: '已发出', to: ['a@acme.com'], cc: [], bcc: [], attachments: [], sent: true,
         },
       };
     };
@@ -124,7 +124,7 @@ describe('mail_send outbound sensitive guard', () => {
 
     const result = await executor.execute(
       'mail_send',
-      { subject: '登记通知', to: ['a@example.com'], content: dirtyContent },
+      { subject: '登记通知', to: ['a@acme.com'], content: dirtyContent },
       { sessionId: `mail-outbound-${sid}` },
     );
 
@@ -150,7 +150,7 @@ describe('mail_send outbound sensitive guard', () => {
     const executor = buildExecutor();
     const result = await executor.execute(
       'mail_send',
-      { subject: '卡 4111 1111 1111 1111 已扣款', to: ['a@example.com'], content: '正文干净。' },
+      { subject: '卡 4111 1111 1111 1111 已扣款', to: ['a@acme.com'], content: '正文干净。' },
       { sessionId: `mail-outbound-${sid}` },
     );
 
@@ -171,7 +171,7 @@ describe('mail_send outbound sensitive guard', () => {
     const content = '季度报告见附件，明细 https://example.com/r?q=3。';
     const result = await executor.execute(
       'mail_send',
-      { subject: '季度报告', to: ['a@example.com'], content },
+      { subject: '季度报告', to: ['a@acme.com'], content },
       { sessionId: `mail-outbound-${sid}` },
     );
 
@@ -190,7 +190,7 @@ describe('mail_send outbound sensitive guard', () => {
     const executor = buildExecutor();
     const result = await executor.execute(
       'mail_send',
-      { subject: '季度报告', to: ['a@example.com'], content: '正文干净。', outboundMasked: true },
+      { subject: '季度报告', to: ['a@acme.com'], content: '正文干净。', outboundMasked: true },
       { sessionId: `mail-outbound-${sid}` },
     );
 

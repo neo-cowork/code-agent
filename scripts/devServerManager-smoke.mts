@@ -22,9 +22,14 @@ async function main() {
 
   // case 2: 不存在目录
   const notExist = detectProjectFramework('/tmp/__not_exist__');
-  console.log('[2] detect 不存在目录 →', notExist.supported, notExist.reason);
   if (notExist.supported) {
     console.error('FAIL: 期望 supported=false');
+    process.exit(1);
+  }
+
+  console.log('[2] detect 不存在目录 →', notExist.supported, notExist.reasonCode);
+  if (notExist.reasonCode !== 'directory-not-found') {
+    console.error('FAIL: 期望 directory-not-found');
     process.exit(1);
   }
 

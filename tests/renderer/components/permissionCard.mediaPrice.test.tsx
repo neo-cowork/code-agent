@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 import {
@@ -105,6 +105,16 @@ describe('PermissionCard 付费生成工具参考价行（N-MEDIA-GEN-PRICE-CARD
     );
   });
 
+  it('卡面直接看得到张数和总价，只出一行', () => {
+    storeState.request = baseRequest({
+      details: { prompt: ['同一句', '同一句'], reference_images: ['a.png', 'b.png'] } as ContractPermissionRequest['details'],
+    });
+    cleanup();
+    mount(React.createElement(PermissionCard));
+    expect(screen.getByTestId('permission-media-price').textContent).toBe('按次计费 · 参考价 2 张 × ¥0.50 ≈ ¥1.00');
+    expect(screen.getAllByTestId('permission-media-price')).toHaveLength(1);
+  });
+
   it('image_generate 单条 prompt：出「参考价 ¥x / 张」，zh/en 都在', () => {
     const request = baseRequest({ details: { prompt: '一只猫的插画' } as ContractPermissionRequest['details'] });
     const zh = renderInLanguage(request, 'zh');
@@ -189,7 +199,5 @@ describe('PermissionCard 付费生成工具参考价行（N-MEDIA-GEN-PRICE-CARD
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }

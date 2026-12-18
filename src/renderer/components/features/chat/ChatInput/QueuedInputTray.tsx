@@ -1,9 +1,12 @@
+import { CloudBudgetNotice } from '../CloudBudgetNotice';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import type { QueuedInput, RetractQueuedInputResult } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { useCloudQueueStore } from '../../../../stores/cloudQueueStore';
+import { useCloudQueueEtaTime } from '../../../../hooks/useCloudQueueEtaTime';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
@@ -29,7 +32,9 @@ export function QueuedInputTray({
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
-  const position = useCloudQueueStore(state => sessionId ? state.positions.get(sessionId) : undefined);
+  const workspace = useSessionStore(state => state.sessions?.find(session => session.id === sessionId)?.workingDirectory);
+  const queueEntry = useCloudQueueStore(state => sessionId ? state.entries.get(sessionId) : undefined);
+  const queueEta = useCloudQueueEtaTime(queueEntry?.estimatedStartAt);
   const copy = t.waitingInputTray;
   const [items, setItems] = useState<QueuedInput[]>([]);
   const [collapsed, setCollapsed] = useState(false);
@@ -114,9 +119,10 @@ export function QueuedInputTray({
     }
   }, [copy.editFailed, refresh]);
 
-  const marker = position && (
+  const marker = queueEntry?.budgetBlock ? <CloudBudgetNotice block={queueEntry.budgetBlock} /> : queueEntry && (
     <div role="status" className="px-3 py-2 text-xs text-text-secondary" data-testid="cloud-queue-position">
-      {copy.cloudQueue.replace('{n}', String(position))}
+      {(queueEta ? copy.cloudQueueWithEta.replace('{time}', queueEta) : copy.cloudQueue)
+        .replace('{n}', String(queueEntry.position))}
     </div>
   );
   if (items.length === 0) return marker ?? null;
@@ -143,6 +149,13 @@ export function QueuedInputTray({
       {!collapsed && (
         <div className="border-t border-zinc-800/80">
           {items.map((item) => {
+            const source = item.envelope.context?.mcpAppSource;
+            const content = stripAppshotBlocks(item.envelope.content);
+            const preview = item.origin === 'delegation' && workspace && workspace.length > 1
+              ? content.replaceAll(workspace + '/', './').replaceAll(workspace + '\\', '.\\')
+              : content;
+            const denial = item.pausedReason === 'CLOUD_BUDGET_REACHED' ? copy.cloudLimit
+              : item.pausedReason === 'CLOUD_USAGE_UNAVAILABLE' ? copy.cloudMeter : undefined;
             const paused = item.pausedReason !== null || item.status === 'failed';
             return (
               <div
@@ -165,7 +178,13 @@ export function QueuedInputTray({
                   </span>
                 )}
                 <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                  {stripAppshotBlocks(item.envelope.content)}
+                  {source && (
+                    <span className="block truncate text-[11px] text-text-secondary">
+                      {t.mcpAppView.messageSource.replace('{name}', () => source)}
+                    </span>
+                  )}
+                  {denial && <span className="mr-2 text-badge-warning">{denial}</span>}
+                  {preview}
                 </span>
                 <div
                   className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"

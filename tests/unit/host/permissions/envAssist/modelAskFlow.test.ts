@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 
+const mockWarn = vi.hoisted(() => vi.fn());
 const mockInferenceViaAiSdk = vi.hoisted(() => vi.fn());
 const mockAiSdkSupportsProvider = vi.hoisted(() => vi.fn(() => true));
 const mockGetApiKey = vi.hoisted(() => vi.fn());
@@ -55,7 +56,7 @@ vi.mock('../../../../../src/host/services/agentEngine/agentEngineEventSink', () 
 
 vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) => ({
   ...await importOriginal<object>(),
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: mockWarn, error: vi.fn() }),
 }));
 
 import { runAiSdkInferenceWithProviderFallback } from '../../../../../src/host/agent/runtime/contextAssembly/inferenceProviderFallback';
@@ -64,6 +65,7 @@ import { settleModelEnvBlockedInference } from '../../../../../src/host/agent/ru
 import { clearExhaustedProvidersForRun, pickAvailableModel, resolveRunModelConfig } from '../../../../../src/host/agent/orchestrator/modelConfigResolver';
 import { finalizeOrParkDurableRun } from '../../../../../src/host/agent/orchestrator/durableRunTerminal';
 import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../../src/host/agent/runtime/envBlockedTurn';
+import { quotaSuspendErrorFor } from '../../../../../src/host/model/providers/retryStrategy';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../../../../../src/host/agent/runtime/contextAssembly/quotaWaitTurn';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../../src/host/app/applicationRunRegistry';
 import { continueParkedDurableRun } from '../../../../../src/host/app/durableRunContinuation';
@@ -195,6 +197,70 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     return { repository, registry, handle, userMsg, runId, sessionId };
   }
 
+  function candidateWait(statusCode: 429 | 503) {
+    const blocker = Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } });
+    const wait = quotaSuspendErrorFor(blocker);
+    expect(wait?.waitMs).toBe(120000);
+    expect(wait?.failureCategory).toBe(statusCode === 429 ? 'rate_limit' : 'transient_5xx');
+    mockGetApiKey.mockReturnValue('test-key');
+    mockInferenceViaAiSdk.mockReset()
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockRejectedValueOnce(wait)
+      .mockResolvedValueOnce({ type: 'text', content: 'third' });
+    const run = () => runAiSdkInferenceWithProviderFallback(
+      [{ role: 'user', content: 'Summarize notes.txt' }], [],
+      makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+    );
+    return { run, blocker };
+  }
+
+  it('AI SDK blocks candidate 429 Retry-After after primary 503', async () => {
+    const { run, blocker } = candidateWait(429);
+    const outcome = await run().catch(error => error);
+    const providers = mockInferenceViaAiSdk.mock.calls.map(call => call[2].provider);
+    expect(providers.filter(provider => provider === 'openai')).toHaveLength(0);
+    expect(providers).toEqual(['xiaomi', 'zhipu']);
+    expect(outcome).toBe(blocker);
+    expect(mockWarn).toHaveBeenCalledWith(expect.stringMatching(
+      /Cross-provider fallback refused .*consent_required.*zhipu\/.*category=rate_limit/,
+    ));
+  });
+
+  it('AI SDK skips candidate 503 Retry-After after primary 503', async () => {
+    const { run } = candidateWait(503);
+    const result = await run();
+    expect(mockInferenceViaAiSdk.mock.calls.map(call => call[2].provider)).toEqual(['xiaomi', 'zhipu', 'openai']);
+    expect(result.content).toBe('third');
+  });
+
+  it.each([
+    ['(d) bare 429', false, 429, '429 Too Many Requests', 'rate_limit'],
+    ['503 then candidate 402', true, 402, '402 insufficient balance', 'quota'],
+    ['503 then candidate usage_limit 429', true, 429, '429 usage limit reached', 'rate_limit'],
+    ['503 then candidate bare 429', true, 429, 'request denied', 'rate_limit'],
+  ] as const)('AI SDK stops on %s before another provider', async (_, candidate, statusCode, message, category) => {
+    const blocker = Object.assign(new Error(message), { statusCode });
+    mockGetApiKey.mockReturnValue('test-key');
+    mockInferenceViaAiSdk.mockReset();
+    if (candidate) mockInferenceViaAiSdk.mockRejectedValueOnce(new Error('503 Service Unavailable'));
+    mockInferenceViaAiSdk.mockRejectedValueOnce(blocker).mockResolvedValueOnce({ type: 'text', content: 'unexpected' });
+
+    const outcome = await runAiSdkInferenceWithProviderFallback(
+      [{ role: 'user', content: 'Summarize notes.txt' }], [],
+      makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+    ).catch(error => error);
+    const providers = mockInferenceViaAiSdk.mock.calls.map(call => call[2].provider);
+    mockInferenceViaAiSdk.mockReset();
+
+    expect(providers).toEqual(candidate ? ['xiaomi', 'zhipu'] : ['xiaomi']);
+    expect(outcome).toBe(blocker);
+    expect(blocker).not.toHaveProperty('modelFallback');
+    const provider = candidate ? 'zhipu' : 'xiaomi';
+    expect(mockWarn).toHaveBeenCalledWith(expect.stringMatching(
+      new RegExp(`Cross-provider fallback refused .*consent_required.*${provider}/.*category=${category}`),
+    ));
+  });
+
   it('never switches silently on HTTP 402 or 429 usage_limit even in adaptive mode, while transient 503 keeps fallback', async () => {
     const quota402 = Object.assign(new Error('Moonshot API error: 402 Payment Required - insufficient balance'), { statusCode: 402 });
     mockInferenceViaAiSdk.mockRejectedValueOnce(quota402);
@@ -239,6 +305,30 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     );
     expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(2);
     expect(loopRes.actualProvider).toBe('deepseek');
+  });
+
+  it.each([
+    ['402', 402, '402 insufficient balance', undefined],
+    ['billing wait', 402, '402 insufficient balance', 'billing'],
+    ['quota wait', 503, 'quota exceeded', 'quota'],
+  ] as const)('parks for the actual candidate after network failure then %s', async (_, statusCode, message, category) => {
+    const { runId, sessionId } = await setupDurableHarness();
+    const config = makeConfig();
+    const blocker = Object.assign(new Error(message), { statusCode, ...(category && { retryAfterMs: 120000 }) });
+    const wait = quotaSuspendErrorFor(blocker);
+    expect(wait?.failureCategory).toBe(category);
+    mockInferenceViaAiSdk.mockRejectedValueOnce(new Error('ECONNRESET')).mockRejectedValueOnce(wait ?? blocker);
+    const messages = [{ role: 'user' as const, content: 'Summarize notes.txt' }];
+    const error = await runAiSdkInferenceWithProviderFallback(messages, [], config).catch(err => err);
+    expect(error).toBe(blocker);
+    expect(mockInferenceViaAiSdk.mock.calls.map(call => call[2].provider)).toEqual(['moonshot', 'deepseek']);
+
+    const events: AgentEvent[] = [];
+    const { ctx } = makeFakeCtx({ sessionId, runId, config, events });
+    expect(await settleModelEnvBlockedInference({ ctx, error, failedConfig: config, messages, tools: [] })).toBe(true);
+    expect(peekEnvBlockedNote(runId)).toEqual({ class: 'quota_exhausted', target: 'deepseek' });
+    expect(events.filter(event => event.type === 'env_assist_notice')).toHaveLength(1);
+    expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(2);
   });
 
   it('parks on 402 without calling fallback, stays parked until user clicks confirm, then switches override and continues same run', async () => {

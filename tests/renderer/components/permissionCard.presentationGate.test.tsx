@@ -12,8 +12,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
+import { getChatUploadRoots } from '../../../src/host/tools/file/pathUtils';
+import { classifyToolPath } from '../../../src/host/tools/utils/toolPathKind';
+import { ConfirmationGate } from '../../../src/host/agent/confirmationGate';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
 
 const state = vi.hoisted(() => ({
@@ -36,6 +39,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     setPendingPermissionRequest: vi.fn(),
     recordPermissionDecision: vi.fn(),
     developerMode: false,
+    workingDirectory: '/project',
   }),
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
@@ -292,6 +296,267 @@ function withoutBrowserGrant(request: PermissionRequest): PermissionRequest {
 const isShell = (c: Captured) => c.tool === 'Bash' || Boolean((c.request.details as Record<string, unknown>).command);
 
 describe('PermissionCard presentation gate (production host request shapes)', () => {
+  it.each(LANGUAGES)('names the picture and explains model transfer without quality flags (%s)', (language) => {
+    const english = language === 'en';
+    const upload = path.join(getChatUploadRoots()[0], '12345678-1234-1234-1234-123456789abc', 'receipt.png');
+    for (const [file, display] of [
+      ['/project/photos/receipt.png', './photos/receipt.png'],
+      [upload, english ? 'Your uploaded file: receipt.png' : '你上传的文件：receipt.png'],
+      [path.join(os.tmpdir(), 'receipt.png'), english ? 'Temporary file: receipt.png' : '临时文件：receipt.png'],
+    ]) {
+      const params = { path: file, prompt: 'Total?', detail: english ? 'high' : 'low' };
+      const request = toRequest({
+        tool: 'image_analyze', type: 'network',
+        details: { ...params, pathDisplay: classifyToolPath(file), preview: new ConfirmationGate().buildPreview('image_analyze', params, { workspaceRoot: '/project' }) },
+      }, 'picture');
+      const { text, html } = renderCard(request, language);
+      expect(screen.getByText(english ? 'Look at a picture' : '查看图片').closest('.sr-only')).toBeNull();
+      expect(text).toContain(english ? 'Look at a picture' : '查看图片');
+      expect(text).toContain(english ? 'Let Neo send receipt.png to the model to read?' : '允许 Neo 把 receipt.png 发给模型识别吗？');
+      expect(screen.getByTestId('permission-consequence').textContent).toBe(english
+        ? 'The picture is sent to the model service to be read; its content leaves this computer.'
+        : '图片会发给模型服务识别，内容会离开这台电脑。');
+      expect(text).toContain(english ? 'Picture' : '图片');
+      expect(text).toContain(display);
+      expect(text).toContain(english ? 'What to look for' : '要看什么');
+      expect(text).toContain('Total?');
+      expect(html).not.toContain(file);
+      expect(text).not.toMatch(/\b(low|high)\b|image_analyze/u);
+    }
+    const batch = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: {
+        prompt: 'Unused prompt',
+        filter: 'Receipts',
+        preview: new ConfirmationGate().buildPreview('image_analyze', { prompt: 'Unused prompt', filter: 'Receipts' }, { workspaceRoot: '/project' }),
+      },
+    }, 'batch');
+    const bare = renderCard(batch, language).text;
+    expect(describeApproval(batch as never, english ? en : zh, language).kind).toBe('network');
+    expect(bare).toContain(english ? 'Network request' : '网络请求');
+    expect(bare).toContain('Unused prompt');
+    expect(bare).toContain('Receipts');
+    expect(bare).not.toContain(english ? 'Look at a picture' : '查看图片');
+  });
+
+  it.each(LANGUAGES)('lists every batch image path in place words with no absolute root (%s)', async (language) => {
+    const english = language === 'en';
+    const uploadRoot = getChatUploadRoots()[0];
+    const upload = path.join(uploadRoot, '12345678-1234-1234-1234-123456789abc', 'x.png');
+    const tmpFile = path.join(os.tmpdir(), 'scan.png');
+    const paths = ['/tmp/a/*.jpg', '/tmp/b.png', upload, tmpFile, '/project/photos/c.png'];
+    // Production host shape: ToolExecutor builds the request, then it crosses JSON like the SSE event.
+    const requests: unknown[] = [];
+    const executor = new ToolExecutor({
+      requestPermission: async (req: unknown) => { requests.push(JSON.parse(JSON.stringify(req))); return false; },
+      workingDirectory: sampleDir,
+      forcePermissionHandler: true,
+    });
+    executor.setAuditEnabled(false);
+    await executor.execute('image_analyze', { paths, filter: 'has a cat', detail: 'low' }, { sessionId: 'session-current' });
+    expect(requests).toHaveLength(1);
+    const request = toRequest(requests[0] as Record<string, unknown>, 'image-batch');
+    const { text, html } = renderCard(request, language);
+    process.stdout.write(`image-batch ${language}: ${text}\n`);
+    const temp = english ? 'Temporary file: ' : '临时文件：';
+    const uploaded = english ? 'Your uploaded file: ' : '你上传的文件：';
+    expect(text).toContain([`${temp}a/*.jpg`, `${temp}b.png`, `${uploaded}x.png`, `${temp}scan.png`, './photos/c.png'].join('\n'));
+    expect(text).toContain('has a cat');
+    const question = english
+      ? 'Let Neo send these 5 image paths or patterns to the model to read?'
+      : '允许 Neo 把这 5 条图片路径或匹配规则发给模型识别吗？';
+    expect(text).toContain(question);
+    expect(screen.getByTestId('permission-consequence').textContent).toBe(english
+      ? 'The picture is sent to the model service to be read; its content leaves this computer.'
+      : '图片会发给模型服务识别，内容会离开这台电脑。');
+    const roots = ['/tmp/', os.tmpdir(), fs.realpathSync(os.tmpdir()), uploadRoot, '/project/'];
+    for (const root of roots) {
+      expect(text, `card text shows ${root}`).not.toContain(root);
+      expect(html, `card markup carries ${root}`).not.toContain(root);
+    }
+    expect(text).not.toMatch(/""|''|「」|“”|‘’/u);
+    expect(text).not.toMatch(/\b(?:low|high)\b|image_analyze/u);
+
+    // Older rows may carry non-string entries: classifications stay on their own entry after
+    // filtering, and one that names a different path is ignored.
+    const mixedPaths = ['/tmp/a/*.jpg', 42, null, '/tmp/b.png', '/tmp/c.png'];
+    const mixed = toRequest(JSON.parse(JSON.stringify({
+      tool: 'image_analyze', type: 'network',
+      details: {
+        paths: mixedPaths,
+        filter: 'has a cat',
+        pathDisplays: [
+          ...mixedPaths.slice(0, 4).map((entry) => (typeof entry === 'string' ? classifyToolPath(entry) : undefined)),
+          { path: '/tmp/other.png', kind: 'temp', rest: 'other.png' },
+        ],
+      },
+    })), 'image-batch-mixed');
+    const mixedText = renderCard(mixed, language).text;
+    expect(mixedText).toContain(`${temp}a/*.jpg\n${temp}b.png\n/tmp/c.png`);
+    expect(mixedText).not.toContain('other.png');
+    expect(mixedText).toContain(english ? 'these 3 image paths' : '这 3 条');
+    expect(mixedText).not.toContain('42');
+  });
+
+  it.each(LANGUAGES)('keeps the single picture question for one image_analyze path (%s)', (language) => {
+    const english = language === 'en';
+    const request = toRequest({
+      tool: 'image_analyze', type: 'network',
+      details: { path: '/project/photos/receipt.png', prompt: 'Total?' },
+    }, 'image-one');
+    const { text } = renderCard(request, language);
+    expect(text).toContain(english ? 'Look at a picture' : '查看图片');
+    expect(text).toContain(english
+      ? 'Let Neo send receipt.png to the model to read?'
+      : '允许 Neo 把 receipt.png 发给模型识别吗？');
+    expect(text).toContain('./photos/receipt.png');
+    expect(text).toContain('Total?');
+    expect(text).not.toContain(english ? 'image paths or patterns' : '条图片路径或匹配规则');
+  });
+
+  it.each(LANGUAGES)('places a temp folder that masking rewrites by its original path, then masks it (%s)', async (language) => {
+    const english = language === 'en';
+    const temp = english ? 'Temporary file: ' : '临时文件：';
+    const uploadRoot = getChatUploadRoots()[0];
+    const secretFolder = '/tmp/sk-vacation/receipt.png';
+    const ask = async (params: Record<string, unknown>, id: string) => {
+      const requests: unknown[] = [];
+      const executor = new ToolExecutor({
+        requestPermission: async (req: unknown) => { requests.push(JSON.parse(JSON.stringify(req))); return false; },
+        workingDirectory: sampleDir,
+        forcePermissionHandler: true,
+      });
+      executor.setAuditEnabled(false);
+      await executor.execute('image_analyze', params, { sessionId: 'session-current' });
+      expect(requests).toHaveLength(1);
+      return toRequest(requests[0] as Record<string, unknown>, id);
+    };
+    const roots = ['/tmp/', os.tmpdir(), fs.realpathSync(os.tmpdir()), uploadRoot, '/project/'];
+    const expectNoSecretOrRoot = ({ text, html }: { text: string; html: string }) => {
+      for (const leak of ['sk-vacation', ...roots]) {
+        expect(text, `card text shows ${leak}`).not.toContain(leak);
+        expect(html, `card markup or title carries ${leak}`).not.toContain(leak);
+      }
+    };
+
+    const batch = renderCard(await ask({
+      paths: [secretFolder, path.join(os.tmpdir(), 'scans', '*.png'), path.join(uploadRoot, '12345678-1234-1234-1234-123456789abc', 'x.png'), '/project/photos/c.png'],
+      filter: 'has a cat',
+    }, 'image-batch-masked'), language);
+    process.stdout.write(`image-batch-masked ${language}: ${batch.text}\n`);
+    expect(batch.text).toContain([
+      `${temp}sk-[REDACTED]/receipt.png`,
+      `${temp}scans/*.png`,
+      `${english ? 'Your uploaded file: ' : '你上传的文件：'}x.png`,
+      './photos/c.png',
+    ].join('\n'));
+    expect(batch.text).toContain(english
+      ? 'Let Neo send these 4 image paths or patterns to the model to read?'
+      : '允许 Neo 把这 4 条图片路径或匹配规则发给模型识别吗？');
+    expectNoSecretOrRoot(batch);
+
+    const single = renderCard(await ask({ path: secretFolder, prompt: 'Total?' }, 'image-one-masked'), language);
+    process.stdout.write(`image-one-masked ${language}: ${single.text}\n`);
+    expect(single.text).toContain(english ? 'Let Neo send receipt.png to the model to read?' : '允许 Neo 把 receipt.png 发给模型识别吗？');
+    expect(single.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
+    expectNoSecretOrRoot(single);
+
+    // No usable host label (names another path, or has a '..' segment): the raw path is still masked.
+    for (const [entry, display] of [
+      [secretFolder, { path: '/tmp/sk-vacation/other.png', kind: 'temp', rest: 'sk-vacation/other.png' }],
+      ['/tmp/sk-vacation/../receipt.png', { path: '/tmp/sk-vacation/../receipt.png', kind: 'temp', rest: 'sk-vacation/../receipt.png' }],
+    ] as const) {
+      const cards = [
+        renderCard(toRequest({ tool: 'image_analyze', type: 'network', details: { paths: [entry], filter: 'has a cat', pathDisplays: [display] } }, 'image-batch-unmatched'), language),
+        renderCard(toRequest({ tool: 'image_analyze', type: 'network', details: { path: entry, prompt: 'Total?', pathDisplay: display } }, 'image-one-unmatched'), language),
+      ];
+      for (const { text, html } of cards) {
+        expect(text).toContain('sk-[REDACTED]/');
+        expect(text).not.toContain(temp);
+        expect(text).not.toContain('sk-vacation');
+        expect(html).not.toContain('sk-vacation');
+      }
+    }
+  });
+
+  it.each(LANGUAGES)('keeps image targets visible without echoing private paths from user requests (%s)', async (language) => {
+    const english = language === 'en';
+    const temp = english ? 'Temporary file: ' : '临时文件：';
+    const uploaded = english ? 'Your uploaded file: ' : '你上传的文件：';
+    const uploadRoot = getChatUploadRoots()[0];
+    const roots = ['/tmp/', os.tmpdir(), fs.realpathSync(os.tmpdir()), uploadRoot, '/project/'];
+    const ask = async (tool: string, params: Record<string, unknown>, id: string, userRequest: { text: string; truncated: boolean }) => {
+      const requests: Array<Record<string, unknown>> = [];
+      const executor = new ToolExecutor({
+        requestPermission: async (req: unknown) => { requests.push(JSON.parse(JSON.stringify(req)) as Record<string, unknown>); return false; },
+        workingDirectory: sampleDir,
+        forcePermissionHandler: true,
+      });
+      executor.setAuditEnabled(false);
+      await executor.execute(tool, params, { sessionId: 'session-current' });
+      expect(requests).toHaveLength(1);
+      const raw = requests[0];
+      const rawDetails = (raw.details ?? {}) as Record<string, unknown>;
+      return toRequest({ ...raw, details: { ...rawDetails, userRequest } }, id);
+    };
+    const expectNoRootInWholeCard = ({ text, html }: { text: string; html: string }, extraForbidden: string[] = []) => {
+      for (const leak of [...roots, ...extraForbidden]) {
+        expect(text, `whole card text shows ${leak}`).not.toContain(leak);
+        expect(html, `whole card html shows ${leak}`).not.toContain(leak);
+      }
+    };
+
+    // 1. Single path under os.tmpdir()
+    const singleTmp = path.join(os.tmpdir(), 'receipt.png');
+    const singleCard = renderCard(await ask(
+      'image_analyze',
+      { path: singleTmp, prompt: 'Total?' },
+      'image-quote-single-tmp',
+      { text: `Please read my receipt at ${singleTmp} and total it`, truncated: false },
+    ), language);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(singleCard.text).toContain(`${temp}receipt.png`);
+    expectNoRootInWholeCard(singleCard);
+
+    // 2. Batch paths mixing a temp glob, an upload file, a workspace file and a secret-like temp path
+    const secretTmp = '/tmp/sk-vacation/receipt.png';
+    const tmpGlob = path.join(os.tmpdir(), 'scans', '*.png');
+    const uploadFile = path.join(uploadRoot, '12345678-1234-1234-1234-123456789abc', 'x.png');
+    const workspaceFile = '/project/photos/c.png';
+    const batchCard = renderCard(await ask(
+      'image_analyze',
+      { paths: [secretTmp, tmpGlob, uploadFile, workspaceFile], filter: 'shows a total amount' },
+      'image-quote-batch-mixed',
+      { text: `Compare ${secretTmp}, ${tmpGlob}, ${uploadFile} and ${workspaceFile} for totals`, truncated: false },
+    ), language);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(batchCard.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
+    expect(batchCard.text).toContain(`${temp}scans/*.png`);
+    expect(batchCard.text).toContain(`${uploaded}x.png`);
+    expectNoRootInWholeCard(batchCard, ['sk-vacation']);
+
+    // 3. Quote already carries a credential-redacted temp path (host ***REDACTED*** form + truncation ellipsis)
+    const redactedHostCard = renderCard(await ask(
+      'image_analyze',
+      { path: secretTmp, prompt: 'Total?' },
+      'image-quote-redacted-host',
+      { text: 'Please read my receipt at /tmp/sk-***REDACTED***/receipt.png and total it', truncated: true },
+    ), language);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(redactedHostCard.text).toContain(`${temp}sk-[REDACTED]/receipt.png`);
+    expectNoRootInWholeCard(redactedHostCard, ['sk-vacation', '***REDACTED***']);
+
+    // 4. Control case: a non-image card (Bash) also omits the quote but preserves the command
+    const bashCard = renderCard(await ask(
+      'Bash',
+      { command: 'ls /tmp/x' },
+      'bash-quote-control',
+      { text: 'Please inspect /tmp/x and list its files', truncated: false },
+    ), language);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+    expect(bashCard.text).toContain('/tmp/x');
+  });
+
   it('lists every approval-capable entry with its resolved kind and neutral defaults', () => {
     const lines = captured.map((c) => `${c.origin} -> type=${c.request.type} kind=${describeApproval(c.request as never, en, 'en').kind}`);
     process.stdout.write(`approval-capable entries (${captured.length}):\n${lines.join('\n')}\n`);
@@ -563,7 +828,8 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     ['click', 'object', 'Preview weekly report', '#preview-report', undefined],
     ['type', 'string', 'Report title', '#report-title', 'Weekly report for December 10'],
     ['type', 'object', 'Report title', '#report-title', 'Weekly report for December 10'],
-  ] as const)('renders the snapshot label for a grant-marked %s with a %s reference', async (action, shape, name, selector, value) => {
+    ['type', 'object', 'Payment instructions', '#payment', 'Payment note\nref: INV-2048\nPlease send a receipt'],
+  ] as const)('renders the snapshot label for a grant-marked %s with reference type %s ($2)', async (action, shape, name, selector, value) => {
     const targetRef: BrowserTargetRef = {
       refId: 'tref_weekly_report_snapshot_1', snapshotId: 'weekly_report_snapshot',
       source: 'dom', tabId: 'weekly-report', name, selector,
@@ -572,7 +838,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     const input = shape === 'string' ? targetRef.refId : { ...targetRef, name: 'Unverified name', selector: '#unverified' };
     const browser = browserPool.acquire('primary');
     const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
-    const origin = `executor:Browser ${action} targetRef ${shape}`;
+    const origin = `executor:Browser ${action} targetRef ${shape} ${name}`;
     try {
       await askThroughExecutor('Browser', {
         action, targetRef: input, tabId: targetRef.tabId, engine: 'managed', ...(value ? { text: value } : {}),
@@ -592,6 +858,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       const targetLabel = language === 'zh' ? '目标元素' : 'Target';
       expect(text).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
       expect(text).toContain(`${targetLabel}${name}`);
+      expect(screen.getAllByText(targetLabel, { exact: true })).toHaveLength(1);
       if (value) expect(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${value}`);
       expect(text).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b|tref_|targetRef|tabId|engine|selector:|Unverified|无法确认当前网站|could not be confirmed|本次对话允许|for this session/iu);
       process.stdout.write(`${origin} ${language}: ${text}\n`);
@@ -785,6 +1052,68 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     process.stdout.write(`rendered grant-free Browser click_text cards:\n${lines.join('\n')}\n`);
   });
 
+  it.each(LANGUAGES)('preserves literal browser input, including indented lines with colons (%s)', (language) => {
+    for (const input of ['false', 'true', '周五见\n请带收据', '周五见\n  时间: 10:00\n\n请带收据', '  Notes\nkey: End  ']) {
+      const params = { action: 'type', selector: 'Calendar', text: input, dry_run: 'false' };
+      const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+      if (!preview) throw new Error('Missing browser input preview');
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'literal');
+      expect.soft(preview.diff).toContain(`text: ${input.replaceAll('\n', '\n  ')}`);
+      const { text } = renderCard(request, language);
+      expect(text).toContain('Calendar');
+      expect.soft(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${input}`);
+      expect(text).not.toMatch(/dry[ _]run/u);
+    }
+  });
+
+  it.each(LANGUAGES)('hides opaque tab metadata while retaining the key and named target (%s)', (language) => {
+    const params = { action: 'press_key', tabId: 'tab-opaque-972', key: 'End', selector: 'Calendar' };
+    const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+    if (!preview) throw new Error('Missing browser key preview');
+    for (const diff of [preview.diff, 'action: press_key\ntabId: tab-opaque-972\nkey: End\nselector: Calendar']) {
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview: { ...preview, diff }, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'press-key');
+      const { text } = renderCard(request, language);
+      expect(text).toContain('Calendar');
+      expect(text).toContain(language === 'zh' ? '按键End' : 'KeyEnd');
+      expect.soft(text).not.toMatch(/tabId|tab-opaque-972|press_key/u);
+    }
+    expect(preview.diff).not.toContain(params.tabId);
+  });
+
+  it.each(LANGUAGES)('keeps browser input and target in either host parameter order (%s)', (language) => {
+    for (const fields of [{ selector: 'Calendar', text: 'Friday' }, { text: 'Friday', selector: 'Calendar' }]) {
+      const params = { action: 'type', engine: 'managed', ...fields };
+      const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'browser-input');
+      const { text } = renderCard(request, language);
+      expect.soft(text).toContain('Calendar');
+      expect.soft(text).toContain('Friday');
+      expect(text).not.toMatch(/engine|managed|selector|command\.shell/u);
+    }
+  });
+
+  it.each(LANGUAGES)('hides the browser engine while keeping input, task and target (%s)', (language) => {
+    const params = { action: 'execute_goal', engine: 'managed', text: 'Friday', task: 'Book room', targetRef: 'Calendar' };
+    const request = toRequest({
+      tool: 'Browser', type: 'command',
+      details: { ...params, preview: new ConfirmationGate().buildPreview('Browser', params, {}) },
+    }, 'web');
+    const { text } = renderCard(request, language);
+    expect(text).toContain('Friday');
+    expect(text).toContain('Book room');
+    expect(text).toContain('Calendar');
+    expect(text).not.toMatch(/engine|managed|targetRef/u);
+  });
+
   it('grant-free Browser dialog / goal cards keep what will be submitted (PR#3355 review: whitelist dropped them)', () => {
     const lines: string[] = [];
     for (const [origin, must, label] of [
@@ -865,7 +1194,5 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
 function renderDetails(): string {
   cleanup();
   const { container } = mount(React.createElement(PermissionCard));
-  const toggle = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
-  if (toggle) fireEvent.click(toggle);
   return container.innerHTML;
 }

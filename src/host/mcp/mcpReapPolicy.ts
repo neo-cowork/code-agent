@@ -2,7 +2,7 @@ import type { Client } from '@modelcontextprotocol/client';
 import type { ToolResult } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
 import type { MCPServerConfig } from './types';
-import { isStdioConfig } from './types';
+import { CUA_DRIVER_SERVER_NAME, isStdioConfig } from './types';
 
 const logger = createLogger('MCPReapPolicy', { lane: 'mcp' });
 
@@ -168,7 +168,7 @@ export async function acquireMcpToolClient(input: McpToolClientAcquire): Promise
   let client = input.getClient();
   if (!client) {
     const status = input.getStatus();
-    if (status === 'lazy' || status === 'disconnected') {
+    if (status === 'lazy' || status === 'disconnected' || (status === 'connecting' && input.serverName === CUA_DRIVER_SERVER_NAME)) {
       logger.info(`Server ${input.serverName} not connected, triggering lazy-load for tool: ${input.toolName}`);
       const connected = await input.ensureConnected(input.signal);
       if (!connected) {

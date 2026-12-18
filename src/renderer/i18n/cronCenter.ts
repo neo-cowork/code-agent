@@ -3,7 +3,7 @@ import { cronCloudEn, cronCloudZh } from './cronCloud'; import { cronRoutineRest
 import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided'; import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
-import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
+import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete'; import { cronLoginWallPauseEn, cronLoginWallPauseZh } from './cronLoginWallPause';
 // 自动化面板词条（features/cron 全家桶）—— zh/en 同文件相邻维护。
 // 独立文件避免 zh.ts/en.ts 撞 max-lines 棘轮（同 sidebar.ts / chatInput.ts 先例）。
 // 注：types.ts 里的 formatActionSummary/formatDateTime 等格式化函数文案暂未迁移
@@ -13,7 +13,7 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh, ...cronCloudZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh, ...cronCloudZh, ...cronLoginWallPauseZh,
     parkedVoided: parkedApprovalVoidedZh, ...parkedApprovalInboxZh,
     groupListenCheck: {
       title: '检查群消息是否连通',
@@ -285,6 +285,7 @@ export const cronCenterZh = {
       extraParametersDisclosure: '高级：附加参数（可选）',
       extraParametersHint: '填写 JSON 对象，为任务传入额外参数。没有附加参数时保持空白或 {} 即可。',
       extraParametersExample: '示例：{"channel":"feishu"}',
+      trackChanges: { label: '记住上次看到哪', hint: '首次运行时记下结果，下次对比有哪些变化。' },
       extraParametersInputLabel: '附加参数（JSON）',
       unknownAgentTypeDescription: '这是已有设置，除非你主动选择其他类型，否则会保留原值。',
       agentTypes: {
@@ -398,7 +399,7 @@ export const cronCenterZh = {
     inboxTitle: '{count} 条待过目',
     inboxAllClear: '都过目完了 ✓',
     inboxOpenResult: '查看结果',
-    inboxMarkDone: '已过目',
+    inboxMarkDone: '已过目', inboxMarkRunDone: '整轮已过目',
     inboxDigestArtifacts: { one: '{count} 个产物', other: '{count} 个产物' },
     inboxDigestExpand: '展开',
     inboxDigestCollapse: '收起',
@@ -543,7 +544,7 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn, ...cronCloudEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn, ...cronCloudEn, ...cronLoginWallPauseEn,
     parkedVoided: parkedApprovalVoidedEn, ...parkedApprovalInboxEn,
     groupListenCheck: {
       title: 'Check group message reception',
@@ -803,6 +804,7 @@ export const cronCenterEn: typeof cronCenterZh = {
       extraParametersDisclosure: 'Advanced: extra parameters (optional)',
       extraParametersHint: 'Enter a JSON object to pass extra parameters to the task. Leave it blank or use {} when none are needed.',
       extraParametersExample: 'Example: {"channel":"feishu"}',
+      trackChanges: { label: 'Remember what I saw last time', hint: 'Save the first result and compare it with the next check.' },
       extraParametersInputLabel: 'Extra parameters (JSON)',
       unknownAgentTypeDescription: 'This is an existing setting and stays unchanged unless you choose another type.',
       agentTypes: {
@@ -914,7 +916,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     inboxTitle: '{count} to review',
     inboxAllClear: 'All reviewed ✓',
     inboxOpenResult: 'View result',
-    inboxMarkDone: 'Done',
+    inboxMarkDone: 'Done', inboxMarkRunDone: 'Mark run reviewed',
     inboxDigestArtifacts: { one: '{count} artifact', other: '{count} artifacts' },
     inboxDigestExpand: 'Expand',
     inboxDigestCollapse: 'Collapse',
