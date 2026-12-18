@@ -376,5 +376,5 @@ export interface AgentApplicationService {
   pause(sessionId?: string): void;
   resume(sessionId?: string): void;
   /** Continue a parked durable foreground run, preserving its runId and history. */
-  continueDurableRun?(sessionId?: string): Promise<void>;
+  continueDurableRun?(sessionId?: string, expectedRunId?: string): Promise<void>;
 }
