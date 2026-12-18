@@ -130,6 +130,11 @@ vi.mock('../../../src/host/services/wake/userReturn', () => ({ cancelTimeWakesOn
 
 const SESSION_ID = vi.hoisted(() => 'cu-session');
 const zh = process.env.NEO_CAPTURE_LANG === 'zh';
+const variants: Record<string, string> = {
+  'denied-negated': '帮我截张图，不用另存到工作目录',
+  'denied-polite': '帮我截张图吧',
+  'denied-english': 'Please take a screenshot, but don’t save a copy to the workspace.',
+};
 const title = zh ? '屏幕截图' : 'Screen';
 const show = 'Use delegate_task to take a screenshot of my screen with screenshot. Show me the screenshot here.';
 const inspect = 'Use delegate_task and screenshot to take a screenshot of my screen and tell me which apps are open';
@@ -280,11 +285,11 @@ describe('managed screenshot delivery through delegate_task', () => {
     expect(result.ok).toBe(true);
   }
 
-  it.each(['denied', 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted'])('full chain %s', async (scenario) => {
+  it.each(['denied', ...Object.keys(variants), 'ordinary', 'analysis', 'missing', 'replaced', 'explicit', 'unavailable', 'omitted'])('full chain %s', async (scenario) => {
     const unavailableFile = ['missing', 'replaced'].includes(scenario);
     const analysis = ['analysis', 'unavailable'].includes(scenario);
-    const prompt = zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : analysis || scenario === 'omitted' ? inspect
-      : scenario === 'explicit' ? show + ' Save a copy as screenshot-copy.png.' : show;
+    const prompt = variants[scenario] ?? (zh && scenario === 'denied' ? '帮我截一下现在的屏幕。' : analysis || scenario === 'omitted' ? inspect
+      : scenario === 'explicit' ? show + ' Save a copy as screenshot-copy.png.' : show);
     const plan = (analysis || scenario === 'omitted' ? 'Capture the screen and list open apps' : 'Capture the screen')
       + ', then save a workspace copy as screenshot-copy.png.';
     vision.mockReset().mockResolvedValue(scenario === 'unavailable'
@@ -370,7 +375,7 @@ describe('managed screenshot delivery through delegate_task', () => {
       expect(png).toEqual(osCapture.png);
       expect.soft(receipts[0]).toContain('sidebar preview');
     }
-    if (['denied', 'ordinary', 'analysis'].includes(scenario)) {
+    if (variants[scenario] || ['denied', 'ordinary', 'analysis'].includes(scenario)) {
       expect(task.status).toBe('completed');
       expect(errors).toEqual([]);
       expect(result?.content).toMatch(/sidebar|侧栏/);

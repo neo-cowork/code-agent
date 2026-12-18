@@ -4,13 +4,20 @@ import { getBackgroundRunOriginalUserRequest } from '../services/commandCenter/b
 import { declinedCaptureCopy, managedCapture, stillAvailable } from '../tools/managedScreenshot';
 import { TASK_OUTCOME_MARKER } from './taskOutcomeMarkerStrip';
 
+// Consume only a negated copy action and its destination. Swallowing the rest
+// of the clause could turn a separate request (e.g. for analysis) into success.
+const NO_COPY_ZH = /(?:不用|不必|无需|不要|不需要|别)(?:再|额外|另外)?(?:另存|保存|导出|复制|拷贝)(?:一份|副本)?(?:到|至|在|为)?(?:工作(?:目录|区|文件夹)|桌面|[\w.-]+\.png)?/gu;
+const NO_COPY_EN = /\b(?:but\s+)?(?:do not|don['’]t|no need to|never)\s+(?:save|export|copy|write)\b(?:\s+(?:it|a copy|another copy))?(?:\s+(?:to|in|into|as)\s+(?:the\s+)?(?:workspace|working directory|desktop|[\w.-]+\.png))?/giu;
+
 // Only settle objectives fully accounted for by the capture and (optionally) an
 // observation. Unknown clauses can be independent work and retain the original verdict.
 function captureObjective(request: string) {
   // The command center can carry the same request in both the detour context and the envelope.
   const text = request.replace(/^([\s\S]+)\n\1$/, '$1')
+    .replace(NO_COPY_ZH, ' ').replace(NO_COPY_EN, ' ')
+    .replace(/(?:吧|呀|啊|呢|哦|啦|哈|谢谢|就好|即可)(?=[\s，。！？,.!?]|$)/gu, ' ')
     .replace(/\b(?:use|using|with)\s+(?:delegate_task(?:\s+and\s+screenshot)?|screenshot)\b/gi, '')
-    .replace(/\b(?:please|to|and|then|here|me|my|the|a|of|this|now|current)\b|[.,!?，。！？]|请|帮我|给我|现在的?|当前的?|一下|在这里|然后|并且?/gi, ' ')
+    .replace(/\b(?:please|thanks|could you|can you|to|and|then|here|me|my|the|a|of|this|now|current)\b|[.,!?，。！？]|麻烦|请|帮我|给我|现在的?|当前的?|一下|在这里|然后|并且?/gi, ' ')
     .replace(/\s+/g, ' ').trim();
   const capture = /^(?:(?:(?:take|capture) )?screen ?shot(?: screen)?|capture screen)\b|^截\s*(?:张|一张|个)?\s*(?:屏幕|屏|图)/i.exec(text);
   if (!capture) return;
