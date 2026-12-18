@@ -70,6 +70,7 @@ const logger = {
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  getMessages: vi.fn(async () => []),
 }));
 
 function makeOrchestrator() {
@@ -89,6 +90,7 @@ const taskManager = vi.hoisted(() => {
   return {
     getOrchestrator: (sessionId?: string) => (sessionId ? orchestrators.get(sessionId) : undefined),
     setSessionContext: vi.fn(),
+    reconcileSessionContextIfIdle: vi.fn(() => true),
     getOrCreateCurrentOrchestrator: (sessionId?: string) => {
       const key = sessionId ?? 'default';
       if (!orchestrators.has(key)) orchestrators.set(key, makeOrchestrator());
@@ -223,6 +225,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     sessionManager.createSession.mockReset();
     sessionManager.createSession.mockImplementation(async () => ({ id: `session-${sessionManager.createSession.mock.calls.length}` }));
     sessionManager.getSession.mockReset();
+    sessionManager.getMessages.mockClear();
     sessionManager.getSession.mockImplementation(async (sessionId: string) => ({ id: sessionId, messages: [] }));
     transcribeAudioFileMock.mockReset();
   });

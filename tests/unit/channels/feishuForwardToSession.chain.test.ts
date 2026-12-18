@@ -13,6 +13,7 @@ vi.unmock('better-sqlite3');
 const services = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  getMessages: vi.fn(async () => []),
   updateSession: vi.fn(),
   getOrchestrator: vi.fn(),
   getResponseCallback: vi.fn(),
@@ -22,12 +23,13 @@ vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => ({
     createSession: services.createSession,
     getSession: services.getSession,
+    getMessages: services.getMessages,
     updateSession: services.updateSession,
   }),
 }));
 
 vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({ getOrchestrator: services.getOrchestrator }),
+  getTaskManager: () => ({ getOrchestrator: services.getOrchestrator, reconcileSessionContextIfIdle: vi.fn(() => true) }),
 }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
