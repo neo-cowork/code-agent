@@ -13,13 +13,12 @@ export function isInferenceHistoryMessage(message: Message): boolean {
 export function mergePersistedInferenceSuffix(
   liveInput: Message[],
   persistedInput: Message[],
-): { messages: Message[]; addedCount: number } | null {
+): Message[] | null {
   const persistedMessages = persistedInput.filter(isInferenceHistoryMessage);
   if (persistedMessages.length === 0) return null;
+  if (liveInput.length === 0) return persistedMessages;
   const liveMessages = liveInput.filter(isInferenceHistoryMessage);
-  if (liveMessages.length === 0) {
-    return { messages: persistedMessages, addedCount: persistedMessages.length };
-  }
+  if (liveMessages.length === 0) return null;
 
   const persistedPositions = new Map<string, number>();
   persistedMessages.forEach((message, index) => persistedPositions.set(message.id, index));
@@ -34,7 +33,7 @@ export function mergePersistedInferenceSuffix(
   const additions = persistedMessages.slice(newestSharedPosition + 1)
     .filter((message) => !liveIds.has(message.id));
   if (additions.length === 0) return null;
-  return { messages: [...liveMessages, ...additions], addedCount: additions.length };
+  return [...liveInput, ...additions];
 }
 
 interface InferenceHistoryStore {
@@ -72,6 +71,6 @@ export function reconcileSessionContextIfIdle(
   if (!state.orchestrator) return false;
   const merged = mergePersistedInferenceSuffix(state.orchestrator.getMessages(), messages);
   if (!merged) return true;
-  state.orchestrator.setMessages(merged.messages);
+  state.orchestrator.setMessages(merged);
   return true;
 }

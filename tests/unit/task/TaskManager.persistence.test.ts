@@ -202,9 +202,10 @@ describe('TaskManager message event persistence', () => {
     const channelAssistant: Message = { id: 'channel-assistant', role: 'assistant', content: 'same answer', timestamp: 2 };
     const webUser: Message = { id: 'web-user', role: 'user', content: 'same text', timestamp: 3 };
     const webAssistant: Message = { id: 'web-assistant', role: 'assistant', content: 'same answer', timestamp: 4 };
+    const liveMeta: Message = { id: 'live-meta', role: 'user', content: 'live meta', timestamp: 2.5, isMeta: true };
     manager.setSessionContext('session-1', [channelUser, channelAssistant]);
     orchestratorMocks.setMessages.mockClear();
-    orchestratorMocks.getMessages.mockReturnValue([channelUser, channelAssistant]);
+    orchestratorMocks.getMessages.mockReturnValue([channelUser, channelAssistant, liveMeta]);
 
     expect(manager.reconcileSessionContextIfIdle('session-1', [
       channelUser,
@@ -217,6 +218,7 @@ describe('TaskManager message event persistence', () => {
     expect(merged.map((message) => message.id)).toEqual([
       'channel-user',
       'channel-assistant',
+      'live-meta',
       'web-user',
       'web-assistant',
     ]);
