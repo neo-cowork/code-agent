@@ -137,6 +137,7 @@ import { getPermissionModeManager, resetPermissionModeManager } from '../../../.
 import { executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { attachEnvBlockedToolBatchOrigin } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { withdrawEnvBlockedToolBatch } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
+import { shutdownLSPManager, stopLSPWorkspaceIdleReaper } from '../../../../src/host/lsp';
 
 const USER_TEXT = "Check today's schedule in Neo E2E 专属日历 and list events in start-time order.";
 const CALENDAR_NAME = 'Neo E2E 专属日历';
@@ -344,6 +345,8 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
 
   afterEach(async () => {
     await orchestrator.drainWorkspaceServices();
+    await shutdownLSPManager('test-teardown');
+    stopLSPWorkspaceIdleReaper();
     await orchestrator.drainPostTerminalWork();
     resetApplicationRunRegistryForTests();
     resetPermissionModeManager();
