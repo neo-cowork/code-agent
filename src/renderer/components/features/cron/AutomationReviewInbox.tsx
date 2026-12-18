@@ -375,11 +375,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     });
   }
 
-  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[] }) => (
+  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[]; voidedFileLocation?: string }) => (
     <ParkedArgsDisclosure
       tool={item.tool}
       argsPreview={item.argsPreview}
       groupPaths={item.groupPaths}
+      voidedFileLocation={item.voidedFileLocation}
+      workingFolder={cc.parkedVoided.workingFolder}
       previewLabel={cc.parkedArgsPreviewLabel}
       groupSeparator={cc.parkedGroupFileSep}
       showCommand={t.automationPresentation.showCommand}
