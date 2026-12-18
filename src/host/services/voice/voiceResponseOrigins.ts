@@ -31,6 +31,10 @@ export class VoiceResponseOrigins {
     remember(this.responses, responseId, this.pending.shift() ?? this.latest);
   }
 
+  forResponse(responseId?: string): Origin | undefined {
+    return responseId ? this.responses.get(responseId) : undefined;
+  }
+
   toolMeta(callId: string, responseId: string): void {
     remember(this.calls, callId, responseId);
   }
