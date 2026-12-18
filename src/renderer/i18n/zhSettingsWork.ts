@@ -681,7 +681,9 @@ export const zhSettingsWork = {
         stats: {
           total: '总数',
           currentMatched: '当前匹配',
-          totalCaption: '{files} 条来自记忆文件 · {db} 条来自应用内记忆',
+          totalCaptionManual: '{count} 条手动添加',
+          totalCaptionFiles: '{count} 条来自记忆文件',
+          totalCaptionDb: '{count} 条来自应用内记忆',
           filteredCaption: '受搜索和筛选影响',
           active: '启用',
           activeCaption: 'Neo 可以在对话中参考',
