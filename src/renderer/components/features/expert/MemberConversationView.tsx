@@ -21,6 +21,7 @@ import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
+import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
@@ -249,7 +250,7 @@ const StopMemberButton: React.FC<{
 };
 
 export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert.workRecord;
   const memberText = t.expert.memberBar;
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
@@ -523,7 +524,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
                 <ul className="mt-2 space-y-0.5">
                   {outputRefs.map((ref) => (
                     <li key={ref.id} data-testid="member-output-ref" className="truncate text-[11px] text-zinc-400">
-                      {ref.label ?? ref.path ?? ref.id}
+                      {toolScreenshotDisplayName(ref.label ?? ref.path, t.deliveryExperience, language) ?? ref.label ?? ref.path ?? ref.id}
                     </li>
                   ))}
                 </ul>
