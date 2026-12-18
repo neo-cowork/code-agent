@@ -123,6 +123,10 @@ const CITATION_OR_EXAMPLE_RE = /(?:示例|例子|举例|例如|比如|解释|说
 const SAVE_INSTRUCTION_LEAD_RE = /^(?:请?(?:帮我)?(?:[将把](?:成品|结果|文件|它))?|please|then|and)$/iu;
 const OUTPUT_TASK_START_RE = /^(?:请?(?:帮我)?(?:制作|生成|做|创建|复制|成品用)|(?:please\s+)?(?:create|generate|make|copy)\b)/iu;
 
+// Ignore only self-contained numeric ratios in the brief. A second colon
+// (including one immediately after a ratio) can still introduce quoted text.
+const ASPECT_RATIO_RE = /\b[1-9]\d{0,2}[:：][1-9]\d{0,2}\b/gu;
+
 function hasDirectSaveInstruction(beforeVerb: string): boolean {
   const intro = beforeVerb.trimStart().replace(/^\/ppt\s+/iu, '');
   const clauses = intro.split(/[，,。；;！!\n]/u);
@@ -132,7 +136,7 @@ function hasDirectSaveInstruction(beforeVerb: string): boolean {
   // A continuation must belong to an output task. Inspect its introduction
   // across lines, including labels introducing quoted text or examples.
   return OUTPUT_TASK_START_RE.test(intro)
-    && !/[：:？?]/u.test(intro) && !CITATION_OR_EXAMPLE_RE.test(intro);
+    && !/[：:？?]/u.test(intro.replace(ASPECT_RATIO_RE, '')) && !CITATION_OR_EXAMPLE_RE.test(intro);
 }
 
 function isInsideInlineQuoteOrBracket(text: string, index: number): boolean {

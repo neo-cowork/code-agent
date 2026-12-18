@@ -589,12 +589,15 @@ suite('full access exact-file save-as task output uses a real seatbelt literal g
     return { result, infoLogs, approvalCalls };
   }
 
-  it('delivers the exact save-as PPTX outside workspace with zero escalation cards and blocks sibling writes', async () => {
+  it.each([
+    '/ppt 帮我做一份 3 页的「远程办公效率小贴士」PPT，用 minimal。成品用 Bash cp 复制，保存为',
+    '/ppt 帮我做一份 3 页 16:9 的「远程办公效率小贴士」PPT，用 minimal。建议包括固定专注时段、异步更新、会议前发议程。成品用 Bash cp 复制，保存为',
+  ])('delivers the exact save-as PPTX outside workspace with zero escalation cards and blocks sibling writes: %s', async (instruction) => {
     const sessionId = 'exact-seatbelt-full-deliver';
     getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
     const dest = join(outsideDir, '远程办公小贴士.pptx');
     const sibling = join(outsideDir, 'sibling.pptx');
-    const prompt = `/ppt 帮我做一份 3 页的「远程办公效率小贴士」PPT，用 minimal。成品用 Bash cp 复制，保存为 ${dest}`;
+    const prompt = `${instruction} ${dest}`;
 
     await withTaskOutputDirectory({ sessionId, runId: 'run-deliver', userText: prompt, internal: false }, async () => {
       const okRun = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(dest)}`, sessionId, 'run-deliver');
