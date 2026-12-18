@@ -29,6 +29,7 @@ import type { ToolExecutionRequest } from './subagentPipeline';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import { normalizeCancellationReason } from '../../shared/contract/cancellation';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
+import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 
 /**
  * ADR-008 Phase 3: 通过 EventBus 发布 plan review 事件
@@ -202,7 +203,7 @@ export class PlanApprovalGate {
 
     // Check for file deletion patterns
     if (request.command) {
-      if (/\brm\s+(-[rf]+\s+)/i.test(request.command)) {
+      if (hasRmRecursiveOrForce(request.command)) {
         reasons.push('File deletion command');
       }
       if (/\brmdir\b/i.test(request.command)) {
