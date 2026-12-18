@@ -370,7 +370,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     resetBackgroundTaskLedgerForTest();
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     if (driverFixture) bindToolGrantDatabase(null, true);
-    db.close(); rmSync(root, { recursive: true, force: true });
+    db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }, RUN_TIMEOUT_MS);
 
   async function runMainTurn(prompt: string): Promise<void> {
