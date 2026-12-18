@@ -447,7 +447,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       phase: 'needs_user',
       parkedToolCallId: LIST_CALENDARS_CALL,
     });
-    expect(envCard?.action?.kind).toBeTruthy();
+    expect(envCard?.action?.kind).toBe('request_grant');
 
     expect(orchestrator.getPendingPermissionRequests().some((request) => request.id === siblingRequest!.id)).toBe(false);
     expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === 'unrelated-call')).toBe(true);
