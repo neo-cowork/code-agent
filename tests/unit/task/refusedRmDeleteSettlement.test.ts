@@ -215,7 +215,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       { force: true },
     );
   });
-
   it('delegated task: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
     const { task, row } = await runDelegated(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -234,7 +233,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       { force: true },
     );
   });
-
   it('delegated task: a refused rm followed by self-reported failure settles DELETE_INCOMPLETE', async () => {
     const { task, row } = await runDelegated(async () => ({
       ...notDeleted,
@@ -250,7 +248,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
     });
   });
-
   it('delegated task: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
     const { task, row } = await runDelegated(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -269,7 +266,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       { force: true },
     );
   });
-
   it('delegated task: refused find . -name -delete settles DELETE_INCOMPLETE with only matching nested file', async () => {
     const nestedDir = join(workspace, 'nested', 'deep');
     await mkdir(nestedDir, { recursive: true });
@@ -317,7 +313,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       unobservePerm();
     }
   });
-
   it('delegated task: find . -name -delete settles completed once the matching nested file is removed', async () => {
     const nestedDir = join(workspace, 'nested', 'deep');
     await mkdir(nestedDir, { recursive: true });
@@ -359,7 +354,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       unobservePerm();
     }
   });
-
   it('delegated task: stays completed when a later step really deleted the paths', async () => {
     const { task, row } = await runDelegated(async () => {
       await unlink(file);
@@ -374,7 +368,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0].succeeded).not.toBe(false);
   });
-
   it('desktop run moved to background: settles DELETE_INCOMPLETE at the terminal entry', async () => {
     const row = await runDesktopInBackground(async () => notDeleted);
     expectRefusedBeforeApproval();
@@ -387,7 +380,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
-
   it('desktop run moved to background: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
     const row = await runDesktopInBackground(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -401,7 +393,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
-
   it('desktop run moved to background: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
     const row = await runDesktopInBackground(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -415,7 +406,6 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
-
   it('desktop run moved to background: stays completed when a later step really deleted the paths', async () => {
     const row = await runDesktopInBackground(async () => {
       await unlink(file);
@@ -567,7 +557,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
-
   it('settles DELETE_INCOMPLETE when the refused rm named only directories', async () => {
     const row = await runWeb(classifierRefusal, undefined, false, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expect(existsSync(dir)).toBe(true);
@@ -600,7 +589,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
-
   it('stays completed when a later step really deleted the paths', async () => {
     const row = await runWeb(classifierRefusal, async () => {
       await unlink(file);
@@ -609,7 +597,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
-
   it('leaves an rm handed off to a background task to that task', async () => {
     const row = await runWeb({
       success: false,
@@ -650,6 +637,33 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
 
+  const conditionalDelete = 'test -f cache.json && unlink cache.json';
+  it.each([
+    ['', { success: false, error: 'Command failed with exit code 1\n[stderr]: unlink: cache.json: Permission denied' }],
+    ['; echo "exit=$?"', { success: true, output: "unlink: cannot unlink 'cache.json': Permission denied\nexit=1" }],
+  ] as const)('tracks attempted conditional unlink%s', async (suffix, result) => {
+    const cache = join(workspace, 'cache.json');
+    await writeFile(cache, 'old');
+    const row = await runWeb(result, undefined, false, conditionalDelete + suffix);
+    expect(row).toMatchObject({
+      status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [realpathSync(cache)],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+  it('ignores unrelated diagnostics for skipped conditional unlink', async () => {
+    await writeFile(join(workspace, 'cache.json'), 'keep');
+    const row = await runWeb({ success: false, error: 'unlink: other-cache.json: Permission denied' },
+      undefined, false, 'test ! -f cache.json && unlink cache.json; unlink other-cache.json');
+    expect(row?.status).toBe('completed');
+  });
+  it('rechecks attempted conditional unlink after retry', async () => {
+    const cache = join(workspace, 'cache.json');
+    await writeFile(cache, 'old');
+    const row = await runWeb({ success: false, error: 'unlink: cache.json: Permission denied' },
+      () => unlink(cache), false, conditionalDelete);
+    expect(row?.status).toBe('completed');
+  });
   it('settles DELETE_INCOMPLETE when unlink or rmdir fails behind a trailing status echo', async () => {
     const unlinkRow = await runWeb(
       { success: true, output: `unlink: ${file}: Operation not permitted\nexit=1\n` },
@@ -672,7 +686,6 @@ describe('a web run moved to background whose rm ended with the file still on di
       leftoverPaths: [dir],
     });
   });
-
   it('settles DELETE_INCOMPLETE when unlink leaves a symlink on disk', async () => {
     const link = join(outside, 'old-report-cache-link');
     await symlink(file, link);
@@ -683,7 +696,6 @@ describe('a web run moved to background whose rm ended with the file still on di
       leftoverPaths: [link],
     });
   });
-
   it('stays completed when a later step deletes the target of a failed unlink', async () => {
     const row = await runWeb(classifierRefusal, async () => {
       await unlink(file);
@@ -721,7 +733,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
-
   it('I3 isolates child cd from the following parent unlink', async () => {
     await mkdir(join(workspace, 'sub'));
     await writeFile(join(workspace, 'sub', 'b'), 'keep');
@@ -737,7 +748,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
-
   it('I3 keeps real child and parent targets in separate scopes', async () => {
     const child = join(workspace, 'sub', 'a');
     const parent = join(workspace, 'b');
@@ -754,7 +764,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     const row = await runWeb(classifierRefusal, undefined, false, `find ${mode} ${link} -type f -delete`);
     expect(row).toMatchObject({ status: 'failed', leftoverPaths: [link] });
   });
-
   it('settles DELETE_INCOMPLETE when inline python or node delete fails behind a trailing status echo', async () => {
     const pyRow = await runWeb(
       { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
@@ -779,7 +788,6 @@ describe('a web run moved to background whose rm ended with the file still on di
       leftoverPaths: [file],
     });
   });
-
   it('stays completed when a later step deletes the file after a masked inline python delete', async () => {
     const row = await runWeb(
       { success: true, output: "PermissionError: Operation not permitted\nexit=1\n" },
@@ -789,7 +797,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
-
   it('settles DELETE_INCOMPLETE for masked inline python and node deletes whose filenames contain mutation words (open/copy)', async () => {
     const openFile = join(outside, 'old-report-cache-open.tmp');
     const copyFile = join(outside, 'copy.tmp');
@@ -833,7 +840,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(retryRow?.status).toBe('completed');
     expect(retryRow?.leftoverPaths).toBeUndefined();
   });
-
   it('settles DELETE_INCOMPLETE for recursive find -name matching only a nested file without registering the root', async () => {
     const deepDir = join(outside, 'nested', 'deep');
     await mkdir(deepDir, { recursive: true });
@@ -866,7 +872,6 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(retryRow?.status).toBe('completed');
     expect(retryRow?.leftoverPaths).toBeUndefined();
   });
-
   it('respects maxdepth, mindepth, and type filters for recursive find -name -delete', async () => {
     const deepDir = join(outside, 'nested', 'deep');
     await mkdir(deepDir, { recursive: true });
@@ -914,7 +919,6 @@ describe('a web run moved to background whose rm ended with the file still on di
       leftoverPaths: [deepDir],
     });
   });
-
   it('resolves literal dot search root for find . -name -delete while keeping filters and never registering cwd', async () => {
     const deepDir = join(workspace, 'nested', 'deep');
     await mkdir(deepDir, { recursive: true });
