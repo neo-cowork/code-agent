@@ -408,7 +408,7 @@ function usePickDirectoryTab(): () => Promise<void> {
       const dirPath = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
       if (dirPath) openOrFocusTab(dirPath, dirPath.split('/').pop() || dirPath);
     } catch (error) {
-      logger.warn('Folder picker failed', error);
+      logger.warn('Folder picker failed', { error: String(error) });
       toast.error(t.settings.workspace.actions.pickDirectoryFailed);
     }
   }, [copy, openOrFocusTab, t]);
