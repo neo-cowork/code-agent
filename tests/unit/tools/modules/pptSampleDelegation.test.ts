@@ -100,7 +100,7 @@ it.each([
   // Every wording reaches the judge whole: the user's words, the task title and the model's drawing plan.
   expect(judge).toHaveBeenCalledTimes(1);
   for (const text of [content, title, args.prompt]) expect(judged()).toContain(inJson(text));
-  expect(judged()).not.toContain('"earlier_choice"');
+  expect(judged()).not.toContain('"earlier"');
   const child = center.list('chat')[0];
   expect(child.options?.pptSample?.stage).toBe('preview');
   expect(child.options?.confirmBeforeRun).toBe(true);
@@ -206,7 +206,7 @@ it.each([
   const target = { ...args, title: '用 minimal 风格合成 8 页 Q3 汇报 PPTX', prompt: '用 python-pptx 自己排版 8 页' };
   await executeDelegateTask(target, { ...ctx, sourceMessageId: 'next' }, allow);
   // The judge is told which style the user answered; the host, not the judge, supplies it to the merge.
-  expect(judged()).toContain('"earlier_choice":"minimal"');
+  expect(judged()).toContain(`"earlier":{"request":"${inJson(request)}","choice":"minimal"}`);
   for (const text of [content, target.title, target.prompt]) expect(judged()).toContain(inJson(text));
   const input = spawn.mock.calls[0][0];
   expect(input.options?.pptSample).toEqual({ stage: 'compose', directory, theme: 'minimal' });
@@ -234,7 +234,10 @@ it('does not compose without a completed preview and an answered style question'
   messages.getMessages.mockResolvedValue([{ ...first, content: '我已从三张样张中选定 minimal，请合成 8 页 PPTX。' }]);
   judge.mockResolvedValue(answer('COMPOSE'));
   await executeDelegateTask(args, ctx, allow);
-  expect(judged()).not.toContain('"earlier_choice"');
+  // Without an answered style question COMPOSE is not offered, and answering it anyway counts as no answer.
+  expect(judged()).not.toContain('"earlier"');
+  expect(judged()).toContain('Answer with exactly one word: PREVIEW or OTHER.');
+  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; keeping the delegated plan', expect.objectContaining({ reason: 'unrecognized_answer' }));
   const child = getSessionCommandCenter().list('chat')[0];
   expect(child.options?.pptSample).toBeUndefined();
   expect(child.prompt).toContain(args.prompt);
