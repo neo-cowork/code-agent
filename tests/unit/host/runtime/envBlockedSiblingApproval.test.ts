@@ -119,6 +119,7 @@ import { DEFAULT_SETTINGS } from '../../../../src/host/services/core/configDefau
 import type { ConfigService } from '../../../../src/host/services/core/configService';
 import { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
 import { ModelRouter } from '../../../../src/host/model/modelRouter';
+import type { ModelMessage } from '../../../../src/host/model/types';
 import type { TaskManager } from '../../../../src/host/task';
 import { continueEnvBlockedRun } from '../../../../src/host/app/envBlockedContinuation';
 import { getProtocolRegistry } from '../../../../src/host/tools/protocolRegistry';
@@ -180,6 +181,18 @@ function permissionData(event: AgentEvent): PermissionRequest | undefined {
   return event.type === 'permission_request' ? event.data as PermissionRequest : undefined;
 }
 
+function modelToolIntent(messages: ModelMessage[], toolCallId: string): { name: string; arguments: Record<string, unknown> } | undefined {
+  const toolCall = messages
+    .flatMap((message) => message.toolCalls ?? [])
+    .find((candidate) => candidate.id === toolCallId);
+  if (!toolCall) return undefined;
+  return { name: toolCall.name, arguments: JSON.parse(toolCall.arguments) as Record<string, unknown> };
+}
+
+function modelToolClosure(messages: ModelMessage[], toolCallId: string): ModelMessage | undefined {
+  return messages.find((message) => message.role === 'tool' && message.toolCallId === toolCallId);
+}
+
 /** Feed host permission events through the production renderer queue reducer and real appStore actions. */
 function deliverPermissionEvent(event: AgentEvent): void {
   if (event.type !== 'permission_request') return;
@@ -226,6 +239,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
   let granted: boolean;
   let connectorAttempts: Array<{ action: string; payload: Record<string, unknown>; granted: boolean }>;
   let inferenceCount: number;
+  let inferenceInputs: ModelMessage[][];
   let resumeCount: number;
   let hadCalendarTool: boolean;
   let previousConnector: Connector | undefined;
@@ -276,6 +290,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     granted = false;
     connectorAttempts = [];
     inferenceCount = 0;
+    inferenceInputs = [];
     resumeCount = 0;
 
     const protocol = getProtocolRegistry();
@@ -319,7 +334,9 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     orchestrator.setSessionId(SESSION_ID);
     orchestrator.setWorkingDirectory(workspace, { syncWorkspaceServices: false });
 
-    vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async () => {
+    vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages) => {
+      const inputSnapshot = structuredClone(messages) as ModelMessage[];
+      inferenceInputs.push(inputSnapshot);
       inferenceCount += 1;
       if (inferenceCount === 1) {
         return toolUseResponse([
@@ -328,8 +345,11 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
         ]);
       }
       if (inferenceCount === 2) {
+        const recoveredSibling = modelToolIntent(inputSnapshot, LIST_EVENTS_CALL);
+        if (!recoveredSibling) throw new Error('recovered sibling intent is missing from continuation inference input');
+        expect(recoveredSibling.arguments).toEqual(LIST_EVENTS_ARGS);
         return toolUseResponse([
-          { id: LIST_EVENTS_REISSUED_CALL, name: 'calendar', arguments: { ...LIST_EVENTS_ARGS } },
+          { id: LIST_EVENTS_REISSUED_CALL, name: recoveredSibling.name, arguments: recoveredSibling.arguments },
         ]);
       }
       return finalTextResponse('Events are listed in start-time order.');
@@ -515,13 +535,15 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       },
     } as unknown as TaskManager;
 
+    let continuationFailure: unknown;
     const continuation = continueEnvBlockedRun({
       runId: RUN_ID,
       registry,
       tasks,
       getMessages: async () => repo().getMessages(SESSION_ID),
-    });
+    }).catch((error: unknown) => { continuationFailure = error; });
     await vi.waitFor(() => {
+      if (continuationFailure) throw continuationFailure;
       expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toBe(true);
     }, { timeout: 10_000 });
     const reissuedRequest = orchestrator.getPendingPermissionRequests().find((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL);
@@ -533,6 +555,22 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     await continuation;
 
     expect(resumeCount).toBe(1);
+    expect(inferenceInputs).toHaveLength(3);
+    const resumedInferenceInput = inferenceInputs[1];
+    const recoveredSiblingIntent = modelToolIntent(resumedInferenceInput, LIST_EVENTS_CALL);
+    const recoveredFirstIntent = modelToolIntent(resumedInferenceInput, LIST_CALENDARS_CALL);
+    expect(recoveredSiblingIntent).toMatchObject({
+      name: 'calendar',
+      arguments: LIST_EVENTS_ARGS,
+    });
+    expect(recoveredFirstIntent).toMatchObject({
+      name: 'calendar',
+      arguments: LIST_CALENDARS_ARGS,
+    });
+    const withdrawnClosure = modelToolClosure(resumedInferenceInput, LIST_EVENTS_CALL);
+    expect(String(withdrawnClosure?.content ?? '')).toContain('cancelled before a result was recorded');
+    const replayedFirstResult = modelToolClosure(resumedInferenceInput, LIST_CALENDARS_CALL);
+    expect(String(replayedFirstResult?.content ?? '')).toContain(CALENDAR_NAME);
     const successfulActions = connectorAttempts.filter((attempt) => attempt.granted).map((attempt) => attempt.action).sort();
     expect(successfulActions).toEqual(['list_calendars', 'list_events']);
     expect(connectorAttempts.filter((attempt) => attempt.action === 'list_calendars')).toHaveLength(2);
@@ -574,6 +612,20 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
         listEvents: LIST_EVENTS_ARGS,
       },
       reissuedArgs: listEventsReissuedAttempt?.payload,
+      recoveredInferenceInput: {
+        siblingSourceCall: LIST_EVENTS_CALL,
+        siblingIntent: recoveredSiblingIntent,
+        siblingClosure: {
+          toolCallId: withdrawnClosure?.toolCallId ?? null,
+          content: typeof withdrawnClosure?.content === 'string' ? withdrawnClosure.content : JSON.stringify(withdrawnClosure?.content ?? null),
+        },
+        firstSourceCall: LIST_CALENDARS_CALL,
+        firstIntent: recoveredFirstIntent,
+        firstReplayedResult: {
+          toolCallId: replayedFirstResult?.toolCallId ?? null,
+          content: typeof replayedFirstResult?.content === 'string' ? replayedFirstResult.content : JSON.stringify(replayedFirstResult?.content ?? null),
+        },
+      },
       requestIds: {
         first: firstRequest!.id,
         withdrawnSibling: siblingRequest!.id,
@@ -592,7 +644,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     })}\n`);
   }, 120_000);
 
-  it('does not withdraw parked, background-lane, background-task, or untracked approval waiters', async () => {
+  it('does not withdraw parked, background-lane, background-task, background-run, or untracked approval waiters', async () => {
     const scopeRunId = 'env-sibling-scope-run';
     const blockerCallId = 'scope-blocker-call';
     const siblingCallId = 'scope-sibling-call';
@@ -613,13 +665,14 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
       injectedPendingApprovalRepo: store.pendingApprovals as PendingApprovalRepository,
       ...extra,
     });
-    const taggedRequest = (sessionId: string) => {
+    const taggedRequest = (sessionId: string, extra: Partial<Parameters<OrchestratorPermissionIsland['requestPermission']>[0]> = {}) => {
       const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
         type: 'mcp',
         tool: 'calendar',
         sessionId,
         parentToolUseId: siblingCallId,
         details: {},
+        ...extra,
       };
       attachEnvBlockedToolBatchOrigin(request, { runId: scopeRunId, toolCallId: siblingCallId });
       return request;
@@ -649,6 +702,29 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
         taskIsland.cancelPendingRequest(taskId!);
         await expect(taskAsk).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
 
+        const agentIdentityEvents: AgentEvent[] = [];
+        const agentIdentityIsland = makeIsland(agentIdentityEvents);
+        const agentIdentityAsk = agentIdentityIsland.requestPermission(taggedRequest('env-scope-agent-identity', {
+          agentId: 'scope-background-agent',
+          runId: scopeRunId,
+        }));
+        const agentIdentityId = agentIdentityEvents.map(permissionData).find((request) => request?.parentToolUseId === siblingCallId)?.id;
+        expect(agentIdentityId).toBeTruthy();
+        expect(agentIdentityIsland.listPendingRequests().some((request) => request.id === agentIdentityId)).toBe(true);
+        agentIdentityIsland.cancelPendingRequest(agentIdentityId!);
+        await expect(agentIdentityAsk).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+
+        const foreignRunEvents: AgentEvent[] = [];
+        const foreignRunIsland = makeIsland(foreignRunEvents);
+        const foreignRunAsk = foreignRunIsland.requestPermission(taggedRequest('env-scope-foreign-run', {
+          runId: 'scope-background-child-run',
+        }));
+        const foreignRunId = foreignRunEvents.map(permissionData).find((request) => request?.parentToolUseId === siblingCallId)?.id;
+        expect(foreignRunId).toBeTruthy();
+        expect(foreignRunIsland.listPendingRequests().some((request) => request.id === foreignRunId)).toBe(true);
+        foreignRunIsland.cancelPendingRequest(foreignRunId!);
+        await expect(foreignRunAsk).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+
         const parkedSessionId = 'env-scope-parked';
         getPermissionModeManager().markUnattendedSession(parkedSessionId);
         const parkedEvents: AgentEvent[] = [];
@@ -677,6 +753,65 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
         expect(wasEnvBlockedSiblingWithdrawn(scopeRunId, siblingCallId)).toBe(false);
       },
     });
+  });
+
+  it('keeps a degraded parked sibling answerable instead of withdrawing the inbox row', async () => {
+    const conversionRunId = 'env-sibling-conversion-run';
+    const blockerCallId = 'conversion-blocker-call';
+    const siblingCallId = 'conversion-sibling-call';
+    const conversionEvents: AgentEvent[] = [];
+    let detached = false;
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => {
+        const conversionSettings = structuredClone(DEFAULT_SETTINGS);
+        conversionSettings.permissions.autoApprove = { read: false, write: false, execute: false, network: false };
+        return conversionSettings;
+      },
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      isDetachedRun: () => detached,
+      onEvent: (event) => { conversionEvents.push(event); },
+      injectedPendingApprovalRepo: store.pendingApprovals as PendingApprovalRepository,
+    });
+
+    vi.useFakeTimers();
+    try {
+      await executeEnvBlockedToolBatch({
+        runId: conversionRunId,
+        toolCalls: [{ id: blockerCallId }, { id: siblingCallId }],
+        execute: async () => {
+          const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
+            type: 'mcp',
+            tool: 'calendar',
+            sessionId: SESSION_ID,
+            parentToolUseId: siblingCallId,
+            details: {},
+          };
+          attachEnvBlockedToolBatchOrigin(request, { runId: conversionRunId, toolCallId: siblingCallId });
+          const ask = island.requestPermission(request);
+          const requestId = conversionEvents.map(permissionData).find((candidate) => candidate?.parentToolUseId === siblingCallId)?.id;
+          expect(requestId).toBeTruthy();
+          expect(island.listPendingRequests().some((candidate) => candidate.id === requestId)).toBe(true);
+
+          detached = true;
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(db.prepare("SELECT status FROM pending_approvals WHERE id = ?").get(requestId)).toMatchObject({ status: 'pending' });
+          expect(island.listPendingRequests().some((candidate) => candidate.id === requestId)).toBe(true);
+
+          withdrawEnvBlockedToolBatch({ runId: conversionRunId, toolCallId: blockerCallId });
+          expect(island.listPendingRequests().some((candidate) => candidate.id === requestId)).toBe(true);
+          expect(db.prepare("SELECT status FROM pending_approvals WHERE id = ?").get(requestId)).toMatchObject({ status: 'pending' });
+          expect(wasEnvBlockedSiblingWithdrawn(conversionRunId, siblingCallId)).toBe(false);
+
+          expect(island.handlePermissionResponse(requestId!, 'allow')).toBe('delivered');
+          await expect(ask).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+          expect(db.prepare("SELECT status FROM pending_approvals WHERE id = ?").get(requestId)).toMatchObject({ status: 'approved' });
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('covers a sibling approval that registers only after the blocker won the batch race', async () => {
