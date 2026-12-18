@@ -10,6 +10,7 @@ export interface TurnStreamSnapshotRuntimeSource {
   sessionId?: string;
   runId?: string;
   workingDirectory?: string;
+  control?: { readonly isCancelled: boolean };
   turn?: {
     currentTurnId?: string;
     turnStartTime?: number;
@@ -118,12 +119,15 @@ export function createTurnStreamSnapshotCapture(
           return true;
         },
         syncCaptureBeforeRead() {
-          if (settledFinal) return;
+          if (settledFinal || runtime.control?.isCancelled) return;
           const visible = getVisibleTurnState();
           const activeTurnId = visible.turnId || boundTurnId;
           syncBoundTurn(activeTurnId);
           const toolCallsJson = JSON.stringify(lastRawToolCalls);
-          const hasProgress = visible.deltaSeq > 0 || lastRawToolCalls.length > 0;
+          // Refresh a published snapshot to the read boundary; only shown body text may create the first one.
+          const hasProgress = lastPersistedDeltaSeq >= 0
+            ? visible.deltaSeq > 0 || lastRawToolCalls.length > 0
+            : visible.content.length > 0 || lastRawToolCalls.length > 0;
           const changedSincePersist = activeTurnId !== lastPersistedTurnId
             || visible.deltaSeq > lastPersistedDeltaSeq
             || visible.streamSegment !== lastPersistedStreamSegment
@@ -156,6 +160,9 @@ export function createTurnStreamSnapshotCapture(
         });
         return;
       }
+      // After a cancel the Stop path has already marked (and reset) the turn; a late
+      // abort flush must not overwrite that recovery snapshot with the cleared bytes.
+      if (runtime.control?.isCancelled) return;
       persistCurrentVisibleSnapshot(rawSnapshot.timestamp);
     },
     dispose() {
