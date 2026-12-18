@@ -221,10 +221,12 @@ export function ToolCallDisplay({
   );
 
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
-  // Pending delivery is a receipt snapshot, not live delegated work.
+  // Local queued tasks are live. Cloud delivery receipts only report a dispatch snapshot.
   const state = delegationPresentation?.state;
+  const declined = state === 'declined';
   const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
-    state === 'queued' || state === 'awaitingStart' ? undefined : state);
+    state === 'queued' && toolCall.name === 'delegate_task' ? 'working'
+      : state === 'queued' || state === 'awaitingStart' || state === 'declined' ? undefined : state);
   const showRecoveredEdit = toolCall.result?.metadata?.recovered === true
     && toolCall.result.metadata.bounced !== true && !terminal.neverRun && !terminal.handedOff
     && /^(edit|edit_file)$/i.test(toolCall.name);
@@ -364,7 +366,9 @@ export function ToolCallDisplay({
           }
         }}
       >
-        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />
+        {declined
+          ? <span aria-hidden="true" className="w-4 shrink-0 text-center text-zinc-500">–</span>
+          : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />}
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader
@@ -379,7 +383,7 @@ export function ToolCallDisplay({
               showDetailName={canExpand && isExpanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
-        {receipt && (
+        {receipt && !declined && (
           <ToolReceiptMeta receipt={receipt} />
         )}
         {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !isExpanded && !isBashTool(toolCall) && status !== 'interrupted' && !(mcpAppLink && mcpAppReady) && (
@@ -430,7 +434,7 @@ export function ToolCallDisplay({
           }}>{t.deliveryExperience.continueQuestion}</Button>
       )}
 
-      {delegationPresentation && <DelegationReceipt presentation={delegationPresentation} />}
+      {delegationPresentation && !declined && <DelegationReceipt presentation={delegationPresentation} />}
 
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />
@@ -453,14 +457,17 @@ export function ToolCallDisplay({
       )}
 
       {/* Expanded details - indented under tool name */}
-      {!backgroundShellLaunch && isExpanded && receipt && (
+      {declined && isExpanded && (
+        <div className="ml-6 text-xs text-zinc-500">{t.chat.delegationReceipt.declinedDetail}</div>
+      )}
+      {!declined && !backgroundShellLaunch && isExpanded && receipt && (
         <ReceiptDetail
           receipt={receipt}
           toolCall={displayToolCall}
           highlightText={searchRevealed && searchReveal?.text ? searchReveal.text : undefined}
         />
       )}
-      {!backgroundShellLaunch && !isQuestion && isExpanded && !receipt && (
+      {!declined && !backgroundShellLaunch && !isQuestion && isExpanded && !receipt && (
         <div className="ml-6 animate-fadeIn">
           <ToolDetails
             toolCall={displayToolCall}

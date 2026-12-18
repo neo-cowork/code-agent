@@ -1023,7 +1023,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         const next = new Map(state.pendingUserQuestionsBySessionId);
         const existing = next.get(sessionId) ?? [];
         const deduped = existing.filter((item) => item.id !== request.id);
-        next.set(sessionId, [...deduped, request]);
+        // The foreground overflow decision must stay reachable while background helpers wait.
+        next.set(sessionId, request.backgroundTaskOverflow ? [request, ...deduped] : [...deduped, request]);
         return { pendingUserQuestionsBySessionId: next };
       });
     },

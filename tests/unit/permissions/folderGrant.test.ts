@@ -158,6 +158,21 @@ describe('在这个文件夹里跑命令', () => {
     expect(asked[0].details.folderGrant).toBeUndefined();
   });
 
+  it.each([
+    "echo '127.0.0.1 example.com' >> /etc/hosts", 'command -- tee /etc/hosts', 'nohup -- tee /etc/hosts',
+    'nice -n 5 tee /etc/hosts', 'timeout --preserve-status 5 tee /etc/hosts',
+    'PATH=./bin ls', 'LD_PRELOAD=/tmp/evil.so ls', 'PATH=./bin; ls',
+    './ls', '/tmp/ls', './env ls', '../bin/ls', 'bin/ls',
+    "bash script.sh -c 'echo ok'", 'bash -- script.sh -c "echo ok"', 'sh setup.sh',
+    'cd x && python3 -c "print(1)"', `bash -c 'cd x && python3 -c "print(1)"'`,
+    'cd /etc && tee hosts', 'cd .. && tee out.txt', 'cd .git && tee config',
+    'cd && tee a.txt', 'cd - && tee a.txt', 'cd ~ && tee a.txt', 'cd sub && tee out.txt',
+  ])('写系统路径或执行身份不可证的命令仍先问：%s', async (command) => {
+    await bash(command);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].details.folderGrant).toBeUndefined();
+  });
+
   it.each(['git clone -c core.hooksPath=x https://example.com/a', 'git clone https://example.com/a .code-agent/skills/a', 'python3 upload.py; curl --version', 'curl -o a.csv https://example.com && python3 a.py', 'npm run build', 'npm install && node a.js', 'git clone https://example.com/a && unzip a/x.zip', `git clone https://example.com/b && printf 'x' >> b/.git/config`,
   ])('联网但不只是下载：已有文件夹授权也要问，而且不给按文件夹记住：%s', async (command) => {
     await bash(DOWNLOADS[0]);

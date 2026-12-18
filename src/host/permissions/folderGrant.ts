@@ -32,6 +32,9 @@ const TAR_RUNS = /^--(?:to-command|checkpoint|use-compress|info-script|new-volum
 // 命令里点名了 .env（含内联脚本里的）：里面通常是密钥。脚本文件里的读取由严沙盒禁读。
 const NAMES_ENV_FILE = /(?<![\w.-])\.env(?!\.(?:example|sample|template)\b)(?:\.[\w-]+)*(?![\w-])/;
 const PROJECT_META = /(?:^|[/=])\.(?:git|husky|code-agent|agents|codex|claude)(?:\/|$)/i;
+// 会换掉解释器/加载器/后续命令查找身份的段首赋值；普通业务变量（MODE=1 等）仍按普通命令判。
+const EXECUTION_IDENTITY_ASSIGNMENT = /^(?:PATH|CDPATH|ENV|BASH_ENV|SHELLOPTS|GCONV_PATH|LOCPATH|BASH_FUNC_[^=]*|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+)=/;
+const WRITE_DISCARDS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr']);
 
 function isDownload({ program, args }: ShellExecution): boolean {
   const name = programName(program);
@@ -53,11 +56,70 @@ function onlyDownloads(command: string, executions: readonly ShellExecution[]): 
 
 // 会把文件搬进或解压进工作文件夹的步骤，不能和「允许写 .git」搭在一起。
 const MOVES_FILES = new Set(['cp', 'mv', 'unzip', 'gunzip', 'tar']);
+const POST_CD_READ_STEPS = new Set(['cd', 'ls', 'echo', 'printf', 'pwd', 'cat', 'head', 'tail', 'wc', 'file', 'which', 'test', '[', 'true', 'date', 'shasum', 'md5']);
 const isGit = ({ program }: ShellExecution): boolean => programName(program) === 'git';
+
+function resolveContainedCdTarget(args: readonly string[], cwd: string, root: string): string | undefined {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === '--') {
+      index += 1;
+      break;
+    }
+    if (/^-[LP]+$/.test(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) return undefined;
+    break;
+  }
+  if (args.length - index !== 1) return undefined;
+  const target = args[index];
+  if (!target || target === '-' || target.startsWith('~') || /[$`*?{}]/.test(target) || PROJECT_META.test(target)) {
+    return undefined;
+  }
+  try {
+    const nextCwd = resolveCanonicalRunPath(path.resolve(cwd, target));
+    return isPathWithinRoot(nextCwd, root) && !isGuardedProjectWrite(nextCwd, cwd, root) ? nextCwd : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cdSegmentsStayContained(
+  parsed: ReturnType<typeof parseShellCommand>,
+  canonicalCwd: string,
+  root: string,
+): boolean {
+  let cwd = canonicalCwd;
+  let sawCd = false;
+  for (const execution of parsed.executions) {
+    const name = programName(execution.program);
+    if (name === 'cd') {
+      const nextCwd = resolveContainedCdTarget(execution.args, cwd, root);
+      if (!nextCwd) return false;
+      cwd = nextCwd;
+      sawCd = true;
+      continue;
+    }
+    // cd 改了后续段的相对路径基准，parseShellCommand 的写目标与脚本内部路径不再对齐初始目录；只留纯查看步。
+    if (sawCd && (
+      !POST_CD_READ_STEPS.has(name)
+      || (name === 'printf' && execution.args.some((arg) => arg.startsWith('-v')))
+      || execution.args.some((arg) => PROJECT_META.test(arg))
+    )) {
+      return false;
+    }
+  }
+  return !sawCd || parsed.writeTargets.every((target) => WRITE_DISCARDS.has(target.path));
+}
 
 /** git 下载加只读的本地步骤：只有它需要写 .git，仓库里自带的 .husky 等目录也要能落盘。 */
 export function isRepositoryDownload(command: string): boolean {
-  const { executions, segments } = parseShellCommand(command);
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length > 0) return false;
+  const { executions, segments } = parsed;
   // 放开 .git 时不许再夹带写文件：改子仓库的 .git/config 就能让以后的 git 命令执行别的程序。
   if (segments.some((segment) => segment.redirects.some((target) => target.path !== '/dev/null'))) return false;
   return executions.some(isGit) && onlyDownloads(command, executions)
@@ -75,7 +137,13 @@ export function commandFolder(command: unknown, input: {
   // ponytail: 没问过的命令要进严沙盒（confined），目前只有 macOS 有；bwrap 补上只读名单后再放开 Linux。
   if (process.platform !== 'darwin') return undefined;
   const root = containWriteFenceWorkspaceRoot(input.workspaceRoot ?? input.workingDirectory);
-  if (!root || !isPathWithinRoot(resolveCanonicalRunPath(input.workingDirectory), root)) return undefined;
+  let canonicalCwd: string;
+  try {
+    canonicalCwd = resolveCanonicalRunPath(input.workingDirectory);
+  } catch {
+    return undefined;
+  }
+  if (!root || !isPathWithinRoot(canonicalCwd, root)) return undefined;
   if (!resolveOsSandboxDecision({
     command, permissionMode: input.permissionMode, unattended: false, writeFence: false,
     evalRealRoot: false, multiRoot: false, sandboxAvailable: isOsWriteFenceAvailable(),
@@ -84,7 +152,19 @@ export function commandFolder(command: unknown, input: {
   const segments = splitCompoundCommand(shell);
   if (!segments?.length) return undefined;
   const parsed = parseShellCommand(shell);
+  if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length > 0) return undefined;
+  if (!cdSegmentsStayContained(parsed, canonicalCwd, root)) return undefined;
   if (parsed.writeTargets.some((target) => isGuardedProjectWrite(target.path, input.workingDirectory, root))) return undefined;
+  // 沙盒能拦住越界写，但命令的意图已经出了工作文件夹；按既有口径先问，不把失败当无害。
+  if (parsed.writeTargets.some((target) => {
+    if (WRITE_DISCARDS.has(target.path)) return false;
+    if (target.uncertain || target.path.startsWith('~')) return true;
+    return !isPathWithinRoot(path.resolve(input.workingDirectory, target.path), root);
+  })) return undefined;
+  if (parsed.executions.some((execution) => (
+    execution.environmentAssignments?.some((assignment) => EXECUTION_IDENTITY_ASSIGNMENT.test(assignment))
+    || [execution.program, ...execution.wrappers].some((program) => program.includes('/') && !isKnownToolPath(program))
+  ))) return undefined;
   if (parsed.executions.some(({ program, args }) => REMOTE_CLIS.has(programName(program))
     || (programName(program) === 'git' && (args.includes('remote') || args.includes('config'))))) return undefined;
   // 和 bash 用同一份判断：带 git 的组合要么沙盒放开 .git，要么照旧问，不能给了授权又写不进去。
