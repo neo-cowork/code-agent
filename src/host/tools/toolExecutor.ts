@@ -2308,6 +2308,8 @@ export class ToolExecutor {
               if (
                 classification.traceStep?.rule === 'B1: sensitive_credential_read'
                 || classification.traceStep?.rule === 'B1: git_remote_or_credential_write'
+                || classification.traceStep?.rule === 'B1: git_execution_config'
+                || classification.traceStep?.rule === 'B1: git_forced_branch_delete'
               ) {
                 deterministicAskReason = classification.reason;
               }
@@ -2870,6 +2872,19 @@ export class ToolExecutor {
       if (writeIsolationScope) {
         const waitStart = Date.now();
         releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+        // A parked background question has no workspace operation in flight. Keep both
+        // execution phases exclusive, including checkpoints and all post-answer work.
+        if (executionToolName === 'AskUserQuestion' && this.questionTask) {
+          context.waitForBackgroundAnswer = async (answer) => {
+            releaseWriteIsolation?.();
+            releaseWriteIsolation = undefined;
+            try {
+              return await answer;
+            } finally {
+              releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+            }
+          };
+        }
         writeIsolationMetadata = {
           kind: writeIsolationScope.kind,
           targetPath: writeIsolationScope.targetPath,
