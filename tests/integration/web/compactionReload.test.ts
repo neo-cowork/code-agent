@@ -45,7 +45,7 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
   let db: Database.Database | undefined;
   let publishMarker: (() => void) | undefined;
   const requests = new AbortController();
-  const captures: string[] = [];
+  const captures: { history: string; recall: boolean }[] = [];
   const reply = 'Review received.';
   const provider = createServer((request, response) => {
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -56,10 +56,12 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
       const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        tools?: { function: { name: string } }[];
         stream?: boolean; messages: { role: string; content: unknown }[];
       };
-      captures.push(JSON.stringify(payload.messages));
-      if (JSON.stringify(payload.messages).includes('Summarize the weekly review.')) publishMarker?.();
+      const history = JSON.stringify(payload.messages);
+      captures.push({ history, recall: payload.tools?.some(tool => tool.function.name === 'EpisodicRecall') ?? false });
+      if (history.includes('Summarize the weekly review.')) publishMarker?.();
       if (payload.stream) {
         response.writeHead(200, { 'Content-Type': 'text/event-stream' });
         response.write(`data: ${JSON.stringify({ choices: [{ delta: { role: 'assistant', content: reply } }] })}\n\n`);
@@ -164,7 +166,7 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
       const body = await response.text();
       expect(response.status, body).toBe(200);
       expect(body).toContain('event: agent_complete');
-      const wire = captures.slice(index).find(request => request.includes(prompt));
+      const wire = captures.slice(index).find(request => request.history.includes(prompt));
       expect(wire).toBeDefined();
       return wire!;
     }
@@ -182,21 +184,23 @@ it('createAgentRouter /run retains handoff and tail without compacted prefix aft
       publishMarker = undefined;
     };
     const initial = await run('Summarize the weekly review.');
-    expect(initial).toContain('compacted prefix A129');
+    expect(initial.recall).toBe(false);
+    expect(initial.history).toContain('compacted prefix A129');
     for (const phase of ['warm', 'cold']) {
       if (phase === 'cold') {
         await stop();
         await start();
       }
-      const wire = await run('Describe the ' + phase + ' review.');
+      const { history: wire, recall } = await run('Describe the ' + phase + ' review.');
       const observation = {
+        recall,
         handoff: wire.includes('Amber handoff'),
         reminder: wire.includes('MUST search this session'),
         prefix: wire.includes('compacted prefix A129'),
         tail: wire.includes('retained tail B237'),
       };
       process.stdout.write(JSON.stringify({ phase, ...observation }) + '\n');
-      expect.soft(observation).toEqual({ handoff: true, reminder: true, prefix: false, tail: true });
+      expect.soft(observation).toEqual({ recall: true, handoff: true, reminder: true, prefix: false, tail: true });
     }
     expect(db.prepare('SELECT content FROM messages WHERE id=?').get('original')).toEqual({ content: 'compacted prefix A129' });
     expect(db.prepare('SELECT compaction FROM messages WHERE id=?').get('marker')).toEqual({ compaction: JSON.stringify(marker) });
