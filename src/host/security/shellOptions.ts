@@ -29,7 +29,7 @@ const BOOLEAN_LONG_OPTIONS = new Set([
 const VALUE_LONG_OPTIONS = new Set(['--rcfile', '--init-file']);
 
 export type ShellScriptLookup =
-  | { command: string }
+  | { command: string; commandIndex: number }
   | { scriptIndex: number }
   | { unknownOption: string };
 
@@ -55,7 +55,7 @@ export function shellScript(args: string[]): ShellScriptLookup | null {
     for (let position = 0; position < letters.length; position += 1) {
       const letter = letters[position];
       if (letter === 'c' && arg.startsWith('-')) {
-        return args[index + 1] === undefined ? null : { command: args[index + 1] };
+        return args[index + 1] === undefined ? null : { command: args[index + 1], commandIndex: index + 1 };
       }
       if (letter === 'O' && letters.length > position + 1 && letters.endsWith('c')) {
         // On zsh `-O`/`+O` are plain flags (probed: `zsh -O c '…'` runs c as a file operand), so a
@@ -63,7 +63,7 @@ export function shellScript(args: string[]): ShellScriptLookup | null {
         // really runs; bash/sh/dash die on the spelling first. Read the command string: exact on
         // zsh, safe over-report elsewhere — same call as the unknown-letter case below. Longer
         // tails keep their -O value reading (FB-330: `-Ocheckwinsize` never reaches this branch).
-        return args[index + 1] === undefined ? null : { command: args[index + 1] };
+        return args[index + 1] === undefined ? null : { command: args[index + 1], commandIndex: index + 1 };
       }
       if (VALUE_LETTERS.has(letter)) {
         // Attached value ends the cluster; otherwise the next word is the value.
@@ -77,7 +77,7 @@ export function shellScript(args: string[]): ShellScriptLookup | null {
         // on the unknown letter first — read the command string (safe over-report). A `c` AT the
         // unknown letter keeps the word unclassified (bare `+c` stays unknownOption).
         if (letters.slice(position + 1).includes('c')) {
-          return args[index + 1] === undefined ? null : { command: args[index + 1] };
+          return args[index + 1] === undefined ? null : { command: args[index + 1], commandIndex: index + 1 };
         }
         return { unknownOption: arg };
       }
