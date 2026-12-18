@@ -44,7 +44,7 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
   for (const sentence of prompt.split(/[。！!？?]|\.(?=\s|$)/)) {
     // A contrast or a direct prohibition starts a new instruction. Otherwise a negative predicate
     // can qualify the whole clause, so never turn its prefix into a command.
-    for (const part of sentence.split(/[；;，,\n]|但是?(?=不|无需)|(?=不要(?:发送|发出|起草|草拟))/)) {
+    for (const part of sentence.split(/[；;，,\n]|(?:但是?|而)(?=不|无需)|(?=不要(?:发送|发出|起草|草拟))/)) {
       if (postposedBan.test(part)) break;
       const clause = part.split(uncertain, 1)[0];
       collectActions(clause.trim(), ids);
