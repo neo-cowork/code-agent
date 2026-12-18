@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/constants/foregroundNetworkReplies';
+import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/i18n/foregroundNetworkReplies';
 import { extractUserRequest } from '../turnScaffold';
 import { canHandOffToBackground } from './toolRunPolicy';
 import type { RuntimeContext } from './runtimeContext';
