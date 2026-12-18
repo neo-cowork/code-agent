@@ -265,6 +265,7 @@ describe('Settings -> Memory & Models plain words (zh + en)', () => {
       }
 
       expect(text).toContain('Bill review');
+      expect(text).toContain(language === 'zh' ? '12月15日' : 'Dec 15');
       expect(text).toContain('flag items over 1000, user declined saving');
       if (language === 'zh') {
         expect(text).toContain('最近的对话');
