@@ -889,8 +889,8 @@ describe('Voice early first-step open (production path)', () => {
 
     // Window left open (no close call, no second open).
     expect(harness.toolCalls).toHaveLength(1);
-    // Spoken acknowledgment emitted ONCE with "I stopped there."
-    const stopInjections = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'));
+    // Spoken acknowledgment emitted ONCE with "Calculator is already open. I'll stop here."
+    const stopInjections = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes("Calculator is already open. I'll stop here."));
     expect(stopInjections).toHaveLength(1);
     // No follow-on response or delegate in that turn.
     expect(harness.upstreamRespond).not.toHaveBeenCalled();
@@ -900,7 +900,7 @@ describe('Voice early first-step open (production path)', () => {
       prompt: 'Check figures in Calculator',
       utteranceId: 'utt-retract',
     });
-    expect(blockedDelegate).toBe('I stopped there.');
+    expect(blockedDelegate).toBe("Calculator is already open. I'll stop here.");
     expect(harness.startBackgroundTask).not.toHaveBeenCalled();
   });
 
@@ -1023,11 +1023,11 @@ describe('Voice early first-step open (production path)', () => {
       speechToFirstActionMs: timed[0].attributes['voice_work.speech_to_first_action_ms'],
     });
 
-    // Follow-up utterance "Actually, stop" leaves Calculator open and speaks "I stopped there." once.
+    // Follow-up utterance "Actually, stop" leaves Calculator open and speaks "Calculator is already open. I'll stop here." once.
     onEvent({ type: 'speech.started', candidateId: 'utt-cu-stop' });
     onEvent({ type: 'user.transcript', text: 'Actually, stop', done: true, candidateId: 'utt-cu-stop' });
     await flushMicrotasks();
-    const stops = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'));
+    const stops = harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes("Calculator is already open. I'll stop here."));
     expect(stops).toHaveLength(1);
 
     // Direct bounded executor boundary rejects click/type actions with zero tool executions.
@@ -1200,7 +1200,7 @@ describe('Voice early first-step open (production path)', () => {
       }),
       origin: 'function_call',
     });
-    expect(delayedC).toBe('I stopped there.');
+    expect(delayedC).toBe("Calculator is already open. I'll stop here.");
     expect(harness.startBackgroundTask).not.toHaveBeenCalled();
   });
 
@@ -1491,7 +1491,7 @@ describe('Voice early first-step open (production path)', () => {
       }),
       origin: 'function_call',
     });
-    expect(delayedRetractedA2).toBe('I stopped there.');
+    expect(delayedRetractedA2).toBe("Calculator is already open. I'll stop here.");
     expect(harness.startBackgroundTask).not.toHaveBeenCalled();
 
     // Independent utterance B3 still opens Calculator cleanly.
@@ -1550,7 +1550,7 @@ describe('Voice early first-step open (production path)', () => {
     onEvent({ type: 'user.transcript', text: final, done: true, candidateId });
     await flushMicrotasks();
     expect.soft(harness.upstreamRespond).toHaveBeenCalledTimes(1);
-    expect.soft(harness.upstreamInjectItem.mock.calls.filter(([text]) => String(text).includes('I stopped there.'))).toHaveLength(0);
+    expect.soft(harness.upstreamInjectItem).not.toHaveBeenCalled();
     onEvent({ type: 'response.created', responseId: 'resp-meeting' });
     await onToolCall({
       callId: 'call-meeting', responseId: 'resp-meeting', name: 'delegate_task', origin: 'function_call',
@@ -1643,7 +1643,7 @@ describe('Voice early first-step open (production path)', () => {
     await flushMicrotasks();
 
     const stopAcks = harness.upstreamInjectItem.mock.calls.filter(
-      ([text]) => String(text).includes('I stopped there.'),
+      ([text]) => String(text).includes("Calendar is already open. I'll stop here."),
     );
     expect(stopAcks).toHaveLength(1);
     expect(harness.toolCalls).toHaveLength(1);
@@ -1662,7 +1662,7 @@ describe('Voice early first-step open (production path)', () => {
       }),
       origin: 'function_call',
     });
-    expect(blockedAfterStop).toBe('I stopped there.');
+    expect(blockedAfterStop).toBe("Calendar is already open. I'll stop here.");
     expect(harness.startBackgroundTask).not.toHaveBeenCalled();
 
     // Non-retraction phrases containing "stop"/"cancel" must NOT false-trigger retraction.

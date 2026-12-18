@@ -1,4 +1,5 @@
 import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
+import { VOICE_APP_STOP } from '../../../shared/i18n/voiceAppStop';
 import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy, voiceDomains } from './voiceWebDestination';
@@ -49,6 +50,9 @@ interface EarlyFirstStepRecord {
   dispatchedAt: number;
   keptServiceKey?: string;
   speechStoppedAt?: number;
+  appLocale?: keyof typeof VOICE_APP_STOP;
+  toolCallId?: string;
+  launchConfirmed?: boolean;
   executionStartedAt?: number;
   executionEndedAt?: number;
   retracted: boolean;
@@ -60,7 +64,7 @@ export interface VoiceEarlyFirstStepLedger {
   currentUtteranceId: string | null;
   recordsByUtterance: Map<string, EarlyFirstStepRecord>;
   utteranceByWorkItem: Map<string, string>;
-  retractedUtterances: Map<string, { mode: EarlyFirstStepRetractionKind; acknowledged: boolean }>;
+  retractedUtterances: Map<string, { mode: EarlyFirstStepRetractionKind; speech?: string }>;
   speechStoppedAtByUtterance: Map<string, number>;
 }
 
@@ -117,31 +121,42 @@ export function observeEarlyFirstStepAgentEvent(
   const utteranceId = state.earlyFirstStep.utteranceByWorkItem.get(taskId);
   if (!utteranceId) return;
   const record = state.earlyFirstStep.recordsByUtterance.get(utteranceId);
-  if (!record) return;
+  if (record?.workItemId !== taskId) return;
   if (event.type === 'permission_request') {
     if (record.status === 'provisional' || record.status === 'running') {
       record.status = 'awaiting_approval';
     }
   } else if (event.type === 'tool_call_start') {
+    const start = event.data;
+    if (start.name === record.toolName) record.toolCallId = start.id;
     record.status = 'running';
     record.executionStartedAt ??= Date.now();
   } else if (event.type === 'tool_call_end') {
     record.executionEndedAt = Date.now();
+    // The bounded executor emits the receipt before its promise settles.
+    const end = event.data;
+    if (record.toolCallId && end.toolCallId === record.toolCallId && end.success === true && end.metadata?.executionStarted === true) {
+      record.launchConfirmed = true;
+    }
   }
 }
 
-function speakStoppedOnce(state: LedgerState, record: EarlyFirstStepRecord): void {
-  if (record.retractionAcknowledged) return;
-  record.retractionAcknowledged = true;
-  const entry = state.earlyFirstStep.retractedUtterances.get(record.utteranceId);
-  if (entry) entry.acknowledged = true;
+function stopSpeech(record?: EarlyFirstStepRecord): string {
+  const copy = VOICE_APP_STOP[record?.appLocale ?? 'en'];
+  if (record?.action.kind === 'open_application' && record.launchConfirmed) {
+    return copy.opened(record.title);
+  }
+  return copy.stopped;
+}
+
+function speakStoppedOnce(state: LedgerState, record: EarlyFirstStepRecord, summary: string): void {
   if (!state.narrate) return;
   const speaker = resolveNarrationSpeaker(state.activeAgentId);
   state.narrate({
     workItemId: `${record.workItemId}:early-stop`,
     status: 'announcement',
     title: record.title,
-    summary: 'I stopped there.',
+    summary,
     ...(speaker ? { speaker } : {}),
   });
 }
@@ -252,6 +267,11 @@ export async function dispatchEarlyFirstStepIntent(
   const dispatchedAt = Date.now();
   const existingSpeechStoppedAt = state.earlyFirstStep.speechStoppedAtByUtterance.get(intent.utteranceId);
 
+  const appLocale = resolved.call.action.kind === 'open_application'
+    ? (/\p{Script=Han}/u.test(intent.transcript) ? 'zh' : 'en')
+    : undefined;
+  const spokenName = appLocale === 'zh' ? extractEarlyFirstStepCandidates(intent.transcript)
+    .find(candidate => canonicalEarlyActionKey(candidate.action) === resolved.call.actionKey)?.label : undefined;
   const record: EarlyFirstStepRecord = {
     utteranceId: intent.utteranceId,
     turnId,
@@ -259,7 +279,8 @@ export async function dispatchEarlyFirstStepIntent(
     action: resolved.call.action,
     actionKey: resolved.call.actionKey,
     label: resolved.call.label,
-    title: resolved.call.label,
+    title: spokenName ?? resolved.call.label,
+    appLocale,
     toolName: resolved.call.toolName,
     status: 'provisional',
     dispatchedAt,
@@ -339,13 +360,10 @@ export async function dispatchEarlyFirstStepIntent(
     const cancelled = isCancelled() || result.metadata?.cancelled === true;
 
     if (started && result.success) {
+      record.launchConfirmed = true;
       record.status = 'completed';
       record.executionEndedAt ??= Date.now();
       deps.settle(state, workItemId, keepManagedPage && !hasLiveResult(state.neoSessionId, record) ? 'unverified' : 'done');
-      if (record.retracted) {
-        const retraction = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
-        if (retraction?.mode === 'stop') speakStoppedOnce(state, record);
-      }
       return record.retracted ? 'EARLY_FIRST_STEP_RETRACTED' : 'EARLY_FIRST_STEP_COMPLETED';
     }
     if (cancelled) {
@@ -412,9 +430,9 @@ export async function retractEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_CANCELLED';
   }
   const previous = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
+  if (intent.mode === 'stop' && previous?.speech) return previous.speech;
   state.earlyFirstStep.retractedUtterances.set(intent.utteranceId, {
     mode: intent.mode,
-    acknowledged: previous?.acknowledged ?? false,
   });
 
   const targets: EarlyFirstStepRecord[] = [];
@@ -434,10 +452,6 @@ export async function retractEarlyFirstStepIntent(
         && !candidateRecord.retractionAcknowledged;
       if (isPending || isRecentCompleted) {
         targets.push(candidateRecord);
-        state.earlyFirstStep.retractedUtterances.set(candidateRecord.utteranceId, {
-          mode: 'stop',
-          acknowledged: candidateRecord.retractionAcknowledged,
-        });
       }
     }
   }
@@ -446,28 +460,27 @@ export async function retractEarlyFirstStepIntent(
     return 'EARLY_FIRST_STEP_RETRACTED';
   }
 
-  let ackAnchor: EarlyFirstStepRecord | undefined;
+  // Freeze one answer before any asynchronous cancellation or delayed delegate.
+  const anchor = direct ?? targets[0];
+  const shouldSpeak = !anchor.retractionAcknowledged;
+  const speech = stopSpeech(direct ?? (targets.length === 1 ? anchor : undefined));
   for (const record of targets) {
     record.retracted = true;
     if (intent.mode === 'stop') {
       record.suppressFinalDelegate = true;
-    }
-    await cancelPendingOpen(state, record);
-    if (!ackAnchor && !record.retractionAcknowledged) {
-      ackAnchor = record;
+      record.retractionAcknowledged = true;
+      state.earlyFirstStep.retractedUtterances.set(record.utteranceId, {
+        mode: 'stop', speech,
+      });
     }
   }
-
   if (intent.mode === 'stop') {
-    if (ackAnchor) {
-      speakStoppedOnce(state, ackAnchor);
-      for (const record of targets) {
-        record.retractionAcknowledged = true;
-        const entry = state.earlyFirstStep.retractedUtterances.get(record.utteranceId);
-        if (entry) entry.acknowledged = true;
-      }
-    }
-    return 'I stopped there.';
+    state.earlyFirstStep.retractedUtterances.set(intent.utteranceId, { mode: 'stop', speech });
+  }
+  for (const record of targets) await cancelPendingOpen(state, record);
+  if (intent.mode === 'stop') {
+    if (shouldSpeak) speakStoppedOnce(state, anchor, speech);
+    return speech;
   }
   return 'EARLY_FIRST_STEP_REPLACED';
 }
@@ -592,13 +605,13 @@ export function reconcileFinalDelegateWithEarlyStep(
 
   const retraction = state.earlyFirstStep.retractedUtterances.get(utteranceId);
   if (retraction?.mode === 'stop') {
-    return { decision: 'blocked_retracted', speech: 'I stopped there.' };
+    return { decision: 'blocked_retracted', speech: retraction.speech ?? VOICE_APP_STOP.en.stopped };
   }
 
   const record = state.earlyFirstStep.recordsByUtterance.get(utteranceId);
   if (!record) return { decision: 'proceed' };
   if (record.retracted && record.suppressFinalDelegate) {
-    return { decision: 'blocked_retracted', speech: 'I stopped there.' };
+    return { decision: 'blocked_retracted', speech: stopSpeech(record) };
   }
   if (record.retracted) {
     if (delegateTargetsSupersededRecord(record, input.title, input.prompt)) {
