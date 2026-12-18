@@ -1,0 +1,45 @@
+// Executed in the attached WebView by WebDriver, without renderer store access.
+const [action, sessionId] = arguments;
+const byId = id => document.querySelector('[data-testid="' + id + '"]');
+const visible = el => {
+  if (!el?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 &&
+    r.top < innerHeight && r.left < innerWidth;
+};
+const actionable = el => {
+  if (!visible(el) || el.disabled || el.matches('[aria-disabled=true]')) return false;
+  const r = el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+};
+const chat = document.querySelector('[data-current-session-id]');
+if (chat?.dataset.currentSessionId !== sessionId) throw Error('Wrong session');
+const editor = byId('chat-composer-textarea');
+const button = byId('continue-run-button');
+const notice = byId('durable-stopped-notice');
+const review = {
+  sessionId: chat.dataset.currentSessionId,
+  text: document.body.innerText,
+  labels: [...document.querySelectorAll('[title],[aria-label]')].filter(visible)
+    .flatMap(el => [el.title, el.getAttribute('aria-label')]).filter(Boolean),
+  composer: visible(editor) ? (editor.getAttribute('data-plain-text') || editor.innerText).trim() : null,
+  active: visible(byId('composer-stop-button')),
+  notice: visible(notice) ? notice.innerText.trim() : '',
+  button: actionable(button) ? button.innerText.trim() : '',
+};
+if (action === 'focus') {
+  if (!visible(editor)) throw Error('Composer unavailable');
+  editor.focus();
+} else if (action === 'continue') {
+  if (review.composer !== '' || !/^(继续|Continue)$/.test(review.button) ||
+      !/^(你停止了这次任务|You stopped this task)/.test(review.notice)) throw Error('Continue unavailable');
+  button.click();
+} else if (action === 'approve') {
+  const cards = [...document.querySelectorAll('[data-testid="permission-card"]')].filter(visible);
+  const options = cards.length === 1 ? [...cards[0].querySelectorAll('button')]
+    .filter(el => actionable(el) && /^(允许|Allow)$/.test(el.innerText.trim())) : [];
+  if (options.length !== 1) throw Error('No unique one-time permission');
+  options[0].focus();
+  review.allow = options[0].innerText.trim();
+}
+return review;

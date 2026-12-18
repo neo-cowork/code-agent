@@ -1,0 +1,96 @@
+function Save-StopJson($Name, $Value) {
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir $Name) -Content (ConvertTo-Json -InputObject $Value -Depth 14)
+}
+
+function Get-StopDom([string]$Action = 'observe') {
+  return Invoke-DomScript -Script $domSource -Arguments @($Action, $sessionId)
+}
+
+function Save-StopScreen($Dom, $Dialog = '') {
+  $step = $config.steps[$stepResults.Count]
+  $native = Get-NativeWindowObservation -Label $step.id
+  $shot = Save-FullScreenPng -RelativePath $step.screenshot
+  Audit-StepUserScreenHygiene -StepId $step.id -DialogText $Dialog -Findings $findings
+  $screens.Add(@{ id = $step.id; dom = $Dom; dialog = $Dialog; hash = $shot.sha256 })
+  $stepResults.Add(@{
+    id = $step.id; assertedScreen = $step.assertedScreen; passed = $true
+    screenshot = $shot.path; screenshotSha256 = $shot.sha256
+    screenshotDimensions = @{ width = $shot.width; height = $shot.height }
+    nativeWindow = $native; observedAt = [DateTime]::UtcNow.ToString('o')
+  })
+  Write-ScenarioLog "step=$($step.id) session=$sessionId sha256=$($shot.sha256)"
+}
+
+function Get-ChecklistRun {
+  $db = Invoke-LoopbackStub GET "/__stub/db-snapshot?sessionId=$sessionId"
+  if (@($db.runs).Count -ne 1 -or $db.runs[0].sessionId -cne $sessionId) { throw 'Expected one seeded run' }
+  return $db.runs[0]
+}
+
+function Read-WriterReceipts {
+  Get-Content -LiteralPath $eventsFile -Encoding UTF8 | ForEach-Object { ($_ | ConvertFrom-Json).event }
+}
+
+function Wait-ChecklistWriter {
+  $deadline = [DateTime]::UtcNow.AddSeconds(35)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $events = @(Read-WriterReceipts)
+    $tools = @($events | Where-Object type -eq 'tool_call_start')
+    $requests = @($events | Where-Object type -eq 'permission_request')
+    if ($requests.Count -gt 0 -and !$obs.approval) {
+      $request = $requests[0].data
+      if ($requests.Count -ne 1 -or $request.tool -cne 'Bash' -or $request.type -ne 'command' -or
+          $request.details.command -cne $config.command -or !$request.id -or
+          (Get-FileHash $writer).Hash -ne (Get-FileHash (Join-Path $scriptRoot 'verify-release-checklist.cjs')).Hash) {
+        throw 'Unexpected approval request'
+      }
+      $model = Invoke-LoopbackStub GET '/__stub/status'
+      if (!$model.writerCall -or (Get-ChecklistRun).runId -ne $obs.skill.runId) { throw 'Unmatched writer approval' }
+      Start-Sleep -Milliseconds 500
+      Focus-AppWindow
+      $card = Get-StopDom approve
+      $shot = Save-FullScreenPng 'screenshots/approval.png'
+      $obs.approval = @{ requestId = $request.id; card = $card; hash = $shot.sha256 }
+      Save-StopJson 'approval.json' $obs.approval
+      [void](Send-AppKeys -Keys '{ENTER}')
+    }
+    if ($tools.Count -eq 1 -and (Test-Path -LiteralPath $progress)) {
+      $tool = $tools[0].data
+      if ($tool.name -cne 'Bash' -or $tool.arguments.command -cne $config.command -or
+          $tool.arguments.run_in_background -ne $false -or !$tool.turnId) { throw 'Wrong writer tool' }
+      Write-ScenarioLog "run=$($obs.skill.runId) toolStart=$($tools[0] | ConvertTo-Json -Compress -Depth 8)"
+      return $tool.turnId
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  throw 'No active foreground checklist writer'
+}
+
+function Add-StopSample([int]$Second) {
+  $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $bytes = (Get-Item -LiteralPath $progress).Length
+  $rows = @(& tasklist.exe /fo csv /nh)
+  if ($LASTEXITCODE -ne 0 -or !$rows.Count) { throw 'tasklist failed' }
+  $owned = @(Get-CimInstance Win32_Process -Filter "ProcessId=$shellId OR ProcessId=$serverId" -ErrorAction Stop |
+    ForEach-Object { @{ pid = [int]$_.ProcessId; image = $_.Name; started = $_.CreationDate.ToUniversalTime().ToString('o') } })
+  $samples.Add(@{ second = $Second; at = $at; bytes = $bytes; processes = $owned; tasklist = $rows })
+  Write-ScenarioLog "second=$Second at=$at bytes=$bytes owned=$(ConvertTo-Json -InputObject $owned -Compress)"
+}
+
+function Measure-StopExit {
+  foreach ($second in 1..10) {
+    $delay = $obs.clickedAt + 1000 * $second - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+    Add-StopSample $second
+    Save-StopJson 'timeline.json' $samples.ToArray()
+  }
+  if (!$script:appProcess.HasExited -or $samples[10].processes.Count -or $samples[11].processes.Count -or
+      $samples[10].bytes -ne $samples[11].bytes) { throw 'Processes or writer still active' }
+  Stop-ActiveEdgeDriver
+  Save-PostStopTasklistSnapshot
+  $files = @(Get-ChildItem -LiteralPath $DataDir -File -Recurse -Force -ErrorAction Stop |
+    ForEach-Object { $_.FullName.Substring($DataDir.Length + 1) })
+  Save-StopJson 'before-reopen.json' @{ dataDir = $DataDir; files = $files; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+  if ($files -match '\.db-(wal|shm)$') { throw 'Stale SQLite sidecars before reopen' }
+  Copy-Item -LiteralPath $progress -Destination (Join-Path $diagnosticsDir 'progress-checklist.md')
+}
