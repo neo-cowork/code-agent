@@ -25,19 +25,19 @@ export function screenshotDelivery(messages: readonly Message[], sessionId: stri
   const relay = messages.findLast(m => m.role === 'user')?.metadata?.relayedInput;
   if (relay?.source !== 'delegated-task') return;
   const calls = messages.flatMap(m => m.toolCalls ?? []);
-  if (calls[0]?.name !== 'screenshot' || calls.length > 2) return;
+  // Ordinary captures get guidance, but keep their normal outcome. Only a
+  // declined copy of this exact capture warrants a host correction.
+  if (calls.length !== 2 || calls[0].name !== 'screenshot') return;
   const results = messages.flatMap(m => m.toolResults ?? []);
   if (results.length !== calls.length || results[0].toolCallId !== calls[0].id) return;
   const shot = managedCapture(results[0], sessionId);
   const request = getBackgroundRunOriginalUserRequest(relay.taskId);
   if (!shot || !request) return;
-  const declined = calls.length === 2;
-  if (declined && !declinedCaptureCopy(calls[1], results[1], shot.file, workspace)) return;
+  if (!declinedCaptureCopy(calls[1], results[1], shot.file, workspace)) return;
   const objective = captureObjective(request);
   if (!objective) return;
   const analysisMissing = (objective === 'apps' || shot.analysisRequested) && !shot.observation;
   const available = stillAvailable(shot);
-  if (!declined && available && !analysisMissing) return;
   // Pixel descriptions are untrusted. Leave complex or path-bearing observations
   // to the normal response pipeline instead of turning them into host-authored text.
   if (objective === 'apps' && /[/\\<>`]|__NEO_|!\[/.test(shot.observation)) return;
@@ -45,7 +45,7 @@ export function screenshotDelivery(messages: readonly Message[], sessionId: stri
   const complete = available && objective !== 'export' && !analysisMissing;
   const report = [
     available ? copy.saved : copy.unavailable,
-    declined && copy.declined,
+    copy.declined,
     analysisMissing ? copy.analysis : objective === 'apps' && shot.observation,
   ].filter(Boolean).join(' ');
   const outcome = { status: complete ? 'done' : available ? 'partial' : 'failed' };
