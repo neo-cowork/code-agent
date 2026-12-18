@@ -210,6 +210,11 @@ it('ignores other Bash, non-app opens, and quoted text with no execution; first 
   end(id, 'b7');
   startBash(id, 'b8', 'pgrep -x Calculator && open -a Calculator');
   end(id, 'b8');
+  // 壳包装的 open 一律保守不计：-n 只检查语法不执行，-c 虽真执行但宁可漏计。
+  startBash(id, 'b9', 'bash -n -c \'open -a Calculator\'');
+  end(id, 'b9');
+  startBash(id, 'b10', 'bash -c \'open -a Calculator\'');
+  end(id, 'b10');
   vi.advanceTimersByTime(40);
   // 真正的首个动作仍是 CUA 点击：计时与字段形状和纯 CUA 完全一致（无 outcome 字段）。
   startTool(id, 'first', prefix + 'click');

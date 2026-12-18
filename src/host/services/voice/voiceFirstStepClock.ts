@@ -36,6 +36,10 @@ function commandOpensMacApplicationAtStart(command: string): boolean {
   if (parsed.parsingFailed) return false;
   const first = parsed.executions[0];
   if (!first) return false;
+  // 带壳包装的不计：解析器把 `bash -c 'open -a X'` 的内层命令摊平成 executions[0]，
+  // 但 `bash -n -c …`（-n 只读语法不执行）、`sh -n` 这类壳旗标它不留痕迹——分不清
+  // 就宁可漏计。模型走 Bash 工具时直接写命令，几乎不会再套一层 bash -c（12-17 二审 Important）。
+  if (first.wrappers.length > 0) return false;
   const program = first.program.split('/').pop();
   if (program !== 'open') return false;
   return first.args.some((arg, index) =>
