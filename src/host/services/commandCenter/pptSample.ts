@@ -136,10 +136,11 @@ export function pptSamplePlan(job: PptSampleJob): string {
   return [limits, 'Preview only. Do not compose the final deck.',
     `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language.`,
     'When facts or figures are missing, write a qualitative review using concrete evaluation criteria and proposed actions.',
-    'Do not invent results, numbers, sources, examples or placeholders. State the limits of the supplied information on the cover.',
+    'Do not invent results, numbers, sources, examples or placeholders. State the limits of the supplied information once, in the cover footnote only.',
+    'Content slides give criteria and actions only. They never mention missing data or later replacement, and no slide uses 待补, 待填写, 占位, 示例数据, TBD or placeholder.',
     'JSON array, sequential index from 1, layout "cover" first, then "content". Each slide has index, layout, title, subtitle, bullets (string array), footnote.',
     'Keep titles short and on one line. Put metrics in bullets. For content slides set subtitle and footnote to empty strings.',
-    'Slide 2 must have a real content title and three short substantive bullets.',
+    'Slide 2 must cover the first topic the user listed, not an overview or usage note, with a real content title and three short substantive bullets.',
     'After Write succeeds run exactly this Bash command once:',
     command('theme-samples.mjs'),
     'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)].join('\n');

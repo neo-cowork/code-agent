@@ -108,7 +108,8 @@ it.each([
   expect(dir).toMatch(/Q3 report\/slides-[0-9a-f]+$/);
   expect(child.prompt).toContain(dir + '/slides.json');
   expect(child.prompt).toContain('Do not invent results');
-  expect(child.prompt).toContain('Slide 2 must have a real content title');
+  expect(child.prompt).toContain('Slide 2 must cover the first topic the user listed');
+  expect(child.prompt).toContain('They never mention missing data or later replacement');
   expect(child.prompt).toContain(`frontend-slides/scripts/theme-samples.mjs' '${dir}'`);
   expect(child.prompt).not.toContain(args.prompt);
   expect(child.prompt).not.toContain('merge-to-pptx');
