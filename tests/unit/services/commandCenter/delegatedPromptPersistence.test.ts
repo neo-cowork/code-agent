@@ -407,9 +407,10 @@ describe('delegate_task persists only the drafted plan as the background run use
     const inference = vi.mocked(ModelRouter.prototype.inference);
     const scriptedTurns: Array<() => Promise<never>> = [];
     if (scenario === 'provider parameter error after prior mutating execution') {
+      // A sandbox-only touch no longer asks. Redirect version output to require approval without making a network request.
       scriptedTurns.push(async () => ({
         type: 'tool_use',
-        toolCalls: [{ id: 'prior-exec', name: 'Bash', arguments: { command: 'touch prior-file.txt', description: 'Create prior marker' } }],
+        toolCalls: [{ id: 'prior-exec', name: 'Bash', arguments: { command: 'curl --version > prior-file.txt', description: 'Create prior marker' } }],
         finishReason: 'tool_calls',
         usage: { inputTokens: 10, outputTokens: 1 },
       }) as never);
