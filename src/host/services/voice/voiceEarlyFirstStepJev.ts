@@ -211,7 +211,7 @@ async function defaultProductionJevCall(
  * 没量出来就是 null，不能把「没打分」和「低分」揉在一起。reason 受控词表，
  * 与 voiceInterruptCandidates 的 jev 段原因一一对应，绝不含字幕、目标或 prompt。
  */
-export interface VoiceEarlyFirstStepJudgeRejection {
+interface VoiceEarlyFirstStepJudgeRejection {
   reason: 'judge_unavailable' | 'invalid_response' | 'kind_defer' | 'target_none' | 'low_confidence' | 'unknown_target' | 'kind_mismatch' | 'judge_error';
   kindConfidence: number | null;
   targetConfidence: number | null;

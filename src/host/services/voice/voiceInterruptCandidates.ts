@@ -14,10 +14,10 @@ import type { VoiceInterruptClassification } from '../../../shared/contract/voic
  * 提前第一步「没接受」的定案阶段。受控词表：加一档就在这里加，调用处不许拼串。
  * 停顿检测（input）/ 候选提取（candidates）/ 声纹闸（speaker）/ Jev 判定（jev）/ 过时失效（stale）。
  */
-export type VoiceEarlyFirstStepRejectStage = 'input' | 'candidates' | 'speaker' | 'jev' | 'stale';
+type VoiceEarlyFirstStepRejectStage = 'input' | 'candidates' | 'speaker' | 'jev' | 'stale';
 
 /** 每个阶段内的细分原因，同样是受控词表。 */
-export type VoiceEarlyFirstStepRejectReason =
+type VoiceEarlyFirstStepRejectReason =
   | 'no_pre_stop_partial'
   | 'late_partial'
   | 'no_candidate'
