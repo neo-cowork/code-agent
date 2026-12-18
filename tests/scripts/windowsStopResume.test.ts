@@ -158,6 +158,7 @@ it('serves a single foreground writer after a held skill and steer, then answers
   const child = spawn(process.execPath, [path.join(root, 'loopback-model-stub.mjs'), '--stop-resume', '--out-dir', temp()]);
   try {
     const line = (await createInterface({ input: child.stdout })[Symbol.asyncIterator]().next()).value;
+    if (!line) throw new Error('Loopback stub exited before reporting its address');
     const { baseUrl } = JSON.parse(line);
     const request = (content: string, signal?: AbortSignal) => fetch(baseUrl + '/v1/chat/completions', {
       method: 'POST', signal, body: JSON.stringify({ stream: true, messages: [{ role: 'user', content }],
