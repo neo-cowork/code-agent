@@ -64,8 +64,9 @@ export async function checkSpreadsheetWrite(file: string): Promise<void> {
       .then(entry => entry.isFile(), () => false)),
   ]);
   if (holder.state !== 'held') return;
-  const app = office && /^Microsoft Excel$/i.test(holder.app) ? 'Microsoft Excel'
+  const app = office && /^(Microsoft Excel|Excel)$/i.test(holder.app) ? 'Microsoft Excel'
     : wps && /^(wps|wpsoffice|et)$/i.test(holder.app) ? 'WPS Office'
     : holder.app;
-  throw new OpenSpreadsheet(app);
+  // Process names are external input, never forward path or control characters.
+  throw new OpenSpreadsheet(app.replace(/[^\p{L}\p{M}\p{N} ._()+-]/gu, '').trim() || 'App');
 }

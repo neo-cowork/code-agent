@@ -7,6 +7,6 @@ export async function spreadsheetWriteFailure(file: string) {
   } catch (error) {
     if (!(error instanceof OpenSpreadsheet)) throw error;
     const failure = error.failure(getHostUiLocale());
-    return { ok: false as const, code: error.code, error: failure.error, meta: failure.metadata };
+    return { ok: false as const, code: error.code, error: failure.error, userMessage: failure.error, meta: failure.metadata };
   }
 }
