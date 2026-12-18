@@ -25,22 +25,23 @@ const zhPrefix = `(?:(?:先|再|后台)\\s*|(?:用|使用|通过)\\s*[^，。！
 const zhLead = new RegExp(`^(${zhPrefix})${zhRender}\\s*(.+)$`, 'i');
 const zhPptPrefix = new RegExp(pptNoun, 'i');
 const zhPptSampleObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式)\\s*)*(?:的\\s*)?(?:样张图?|预览图?)$`, 'i');
-const zhPptCoverObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式)\\s*)*(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
+const zhPptCoverObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式|封面)\\s*)*(?:的\\s*)?(?:封面图?|样张图?|预览图?)$`, 'i');
 const zhGenericSampleObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:样张图?|(?:风格|主题)\\s*预览图?)$`, 'i');
-const zhGenericCoverObj = new RegExp(`^(?:[三3]\\s*[张种款套个]\\s*)${zhQual}(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
-const zhPrefixedCoverObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:封面图?|预览图)$`, 'i');
+const zhGenericCoverObj = new RegExp(`^(?:[三3]\\s*[张种款套个]\\s*)${zhQual}(?:的\\s*)?(?:(?:封面\\s*)?(?:样张图?|预览图?)|封面图?)$`, 'i');
+const zhPrefixedCoverObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:(?:封面\\s*)?(?:样张图?|预览图?)|封面图?)$`, 'i');
 const zhBareSample = new RegExp(`^(?:${pptNoun}\\s*(?:的\\s*)?)?${zhCount}?(?:(?:${pptNoun}|不同|风格|主题)\\s*)*(?:的\\s*)?(?:样张图?|(?:风格|主题|幻灯片|pptx?)\\s*预览图?)(?:\\s*(?:生成|制作|渲染))?$`, 'i');
+const zhBareCover = new RegExp(`^${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|风格|主题|封面)\\s*)*(?:的\\s*)?(?:封面图?|样张图?|预览图?)(?:\\s*(?:生成|制作|渲染))?$`, 'i');
 const enRender = '(?:generate|create|draw|render|design|make|produce|sketch)';
 const enPpt = '(?:pptx?|powerpoint|slides?|deck|presentation)';
 const enSample = new RegExp(`^(?:${enRender}\\s+)?(?:(?:three|3)\\s+)?(?:different\\s+)?(?:(?:${enPpt}\\s+)+(?:(?:theme|style)\\s+)?|(?:theme|style)\\s+)(?:samples?|previews?)(?:\\s+images?)?(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
-const enCover = new RegExp(`^${enRender}\\s+(?:(?:(?:three|3)\\s+)?(?:different\\s+)?(?:${enPpt}\\s+)+|(?:three|3)\\s+(?:different\\s+)?(?:(?:theme|style)\\s+)?)(?:covers?|preview\\s+images?)(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
+const enCover = new RegExp(`^${enRender}\\s+(?:(?:(?:three|3)\\s+)?(?:different\\s+)?(?:${enPpt}\\s+)+|(?:three|3)\\s+(?:different\\s+)?(?:(?:theme|style)\\s+)?)(?:covers?|cover\\s+(?:samples?|previews?)(?:\\s+images?)?|preview\\s+images?)(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
 
 // The lane can be shared and the plan can mention downstream uses. Only
 // specialize a task whose own title names the deliverable of this step.
 function matchesPptTarget(title: string, preview: boolean): boolean {
   const goal = title.trim().replace(/[。.!！]+$/, '');
   if (zhBareSample.test(goal) || enSample.test(goal)) return true;
-  if (preview && enCover.test(goal)) return true;
+  if (preview && (zhBareCover.test(goal) || enCover.test(goal))) return true;
   const lead = zhLead.exec(goal);
   if (lead) {
     const [, prefix, obj] = lead;
@@ -114,9 +115,10 @@ export function pptSampleJob(
       ?? request.match(/^I selected the suggested option: "([^"]+)"\. Please continue/)?.[1]
       ?? request.trim();
     const resume = /^(?:继续|continue)[。！!.]?$/i.test(action);
-    const compose = /合成|生成|compose|build/i.test(action) && /pptx?|幻灯片|deck/i.test(action)
-      && !/不要|不用|取消|停止|don't|cancel|stop/i.test(action);
-    if (!resume && !compose) return;
+    const composeIntent = /(?:合成|生成|制作|导出|出|compose|build|generate|export)/i.test(action)
+      && /(?:pptx?|powerpoint|幻灯片|演示稿|deck|slides|presentation)/i.test(action)
+      && !/(?:不要|不用|取消|停止|don't|cancel|stop)/i.test(action);
+    if (!resume && !composeIntent) return;
     const previous = list.findLast(t => t.options?.pptSample !== undefined);
     const preview = previous?.options?.pptSample;
     if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
@@ -127,6 +129,12 @@ export function pptSampleJob(
     if (history.some(m => m.role === 'user' && !m.isMeta)) return;
     const theme = selectedTheme(history);
     if (!theme || themes.some(t => t !== theme && action.toLowerCase().includes(t))) return;
+    if (!resume) {
+      const requestsNewDeck = /(?:一[份套个]|新的|全新|另一|另外|换[一个套份]|改做|重做|\b(?:a\s+new|new|another)\b)/i.test(action);
+      const continuesPreview = /(?:继续|选好|选定|所选|刚才|这套|整套|完整|按(?:刚才|上面|该|这个)|continue|selected|chosen|full|complete|this\s+deck|that\s+(?:theme|style))/i.test(action)
+        || (/(?:合成|\bcompose\b)/i.test(action) && action.toLowerCase().includes(theme));
+      if (requestsNewDeck || !continuesPreview) return;
+    }
     job = { stage: 'compose', directory: preview.directory, theme };
   }
   const dir = job.directory;
