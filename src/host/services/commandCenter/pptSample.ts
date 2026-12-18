@@ -2,8 +2,13 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
 import type { WorkspaceScope } from '../../../shared/contract/project';
+import { PPT_STEP_JUDGE } from '../../../shared/constants';
+import { quickTask } from '../../model/quickModel';
+import type { Logger } from '../../protocol/tools';
+import { detectTaskFeatures } from '../../prompts/systemReminders';
 import { resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { FRONTEND_SLIDES_BUILTIN_SKILLS } from '../skills/builtinFrontendSlides';
+import { buildPptStepPrompt, parsePptStep } from './pptStepPrompt';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
@@ -14,75 +19,8 @@ export type PptSampleJob =
 
 interface PptSampleTarget {
   title: string;
+  plan: string;
   submissionKey: string;
-}
-
-const pptNoun = '(?:pptx?|powerpoint|幻灯片|演示稿|汇报)';
-const zhRender = '(?:生成|制作|设计|绘制|手绘|自绘|画出|渲染|输出|出)';
-const zhCount = '(?:[一二三两\\d]+\\s*[张种款套个页份]?\\s*)';
-const zhQual = '(?:(?:不同|多种|多套|风格|主题|样式)\\s*)*';
-const zhPrefix = `(?:(?:先|再|后台)\\s*|(?:用|使用|通过)\\s*[^，。！？；,;!?\\n]{1,24}?\\s*|(?:为|给|针对)\\s*[^，。！？；,;!?\\n]{0,24}?${pptNoun}[^，。！？；,;!?\\n]{0,16}?\\s*){0,3}`;
-const zhLead = new RegExp(`^(${zhPrefix})${zhRender}\\s*(.+)$`, 'i');
-const zhPptPrefix = new RegExp(pptNoun, 'i');
-const zhPptSampleObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式)\\s*)*(?:的\\s*)?(?:样张图?|预览图?)$`, 'i');
-const zhPptCoverObj = new RegExp(`^.*${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|多种|多套|风格|主题|样式|封面)\\s*)*(?:的\\s*)?(?:封面图?|样张图?|预览图?)$`, 'i');
-const zhGenericSampleObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:样张图?|(?:风格|主题)\\s*预览图?)$`, 'i');
-const zhGenericCoverObj = new RegExp(`^(?:[三3]\\s*[张种款套个]\\s*)${zhQual}(?:的\\s*)?(?:(?:封面\\s*)?(?:样张图?|预览图?)|封面图?)$`, 'i');
-const zhPrefixedCoverObj = new RegExp(`^${zhCount}?${zhQual}(?:的\\s*)?(?:(?:封面\\s*)?(?:样张图?|预览图?)|封面图?)$`, 'i');
-const zhBareSample = new RegExp(`^(?:${pptNoun}\\s*(?:的\\s*)?)?${zhCount}?(?:(?:${pptNoun}|不同|风格|主题)\\s*)*(?:的\\s*)?(?:样张图?|(?:风格|主题|幻灯片|pptx?)\\s*预览图?)(?:\\s*(?:生成|制作|渲染))?$`, 'i');
-const zhBareCover = new RegExp(`^${pptNoun}\\s*(?:的\\s*)?${zhCount}?(?:(?:${pptNoun}|不同|风格|主题|封面)\\s*)*(?:的\\s*)?(?:封面图?|样张图?|预览图?)(?:\\s*(?:生成|制作|渲染))?$`, 'i');
-const enRender = '(?:generate|create|draw|render|design|make|produce|sketch)';
-const enPpt = '(?:pptx?|powerpoint|slides?|deck|presentation)';
-const enSample = new RegExp(`^(?:${enRender}\\s+)?(?:(?:three|3)\\s+)?(?:different\\s+)?(?:(?:${enPpt}\\s+)+(?:(?:theme|style)\\s+)?|(?:theme|style)\\s+)(?:samples?|previews?)(?:\\s+images?)?(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
-const enCover = new RegExp(`^${enRender}\\s+(?:(?:(?:three|3)\\s+)?(?:different\\s+)?(?:${enPpt}\\s+)+|(?:three|3)\\s+(?:different\\s+)?(?:(?:theme|style)\\s+)?)(?:covers?|cover\\s+(?:samples?|previews?)(?:\\s+images?)?|preview\\s+images?)(?:\\s+for\\s+.*${enPpt}.*)?$`, 'i');
-
-// The lane can be shared and the plan can mention downstream uses. Only
-// specialize a task whose own title names the deliverable of this step.
-function matchesPptTarget(title: string, preview: boolean): boolean {
-  const goal = title.trim().replace(/[。.!！]+$/, '');
-  if (zhBareSample.test(goal) || enSample.test(goal)) return true;
-  if (preview && (zhBareCover.test(goal) || enCover.test(goal))) return true;
-  const lead = zhLead.exec(goal);
-  if (lead) {
-    const [, prefix, obj] = lead;
-    if (zhPptSampleObj.test(obj) || zhGenericSampleObj.test(obj)) return true;
-    if (preview && (zhPptCoverObj.test(obj) || zhGenericCoverObj.test(obj)
-      || (zhPptPrefix.test(prefix) && zhPrefixedCoverObj.test(obj)))) {
-      return true;
-    }
-  }
-  if (preview) return false;
-  return /(?:合成|生成|制作|导出|compose|build|create|export).*(?:pptx?|powerpoint|幻灯片|演示稿|deck|slides|presentation)(?:文件)?$/i.test(goal);
-}
-
-const themeDecisionPattern = /(?:选[定择]了?|选好(?:的|了)?|我选了?|最终用|决定用|\b(?:chose|chosen|selected|picked))\s*[:：]?\s*(corporate|minimal|bold-editorial|blueprint)\b/gi;
-const pendingChoicePrefix = /(?:(?<!不)(?:再|然后|之后|随后|稍后|待会儿?|等会儿?)\s*(?:来|去|才|自己|亲自|由我|让我|慢慢)?|(?<!不)(?:是否|要不要|能不能|还没|尚未|未|不确定|考虑(?:要不要)?|纠结(?:要不要)?)\s*|\b(?:not(?:\s+yet)?|haven't|hasn't|didn't|whether|before|then|will)\s+)$/i;
-const alternativeChoiceSuffix = /^(?:\s*(?:(?:的)?(?:风格|主题|样式|样张|版本)|(?:style|theme|sample)\b))?\s*(?:还是|或者?|\/|vs\.?|\bor\b|、\s*(?:corporate|minimal|bold-editorial|blueprint)\b|,\s*(?:corporate|minimal|bold-editorial|blueprint)\b[^.!?\n]*\b(?:or|vs)\b|(?:和|与|跟|\band\b)\s*(?:corporate|minimal|bold-editorial|blueprint)\b|等(?:风格|主题|哪))/i;
-
-function hasAffirmativeThemeChoice(text: string): boolean {
-  for (const match of text.matchAll(themeDecisionPattern)) {
-    const start = match.index ?? 0;
-    const before = text.slice(0, start);
-    const clauseBefore = before.slice(before.search(/[^，。！？；,;!?\n]*$/));
-    const after = text.slice(start + match[0].length);
-    if (!pendingChoicePrefix.test(clauseBefore) && !alternativeChoiceSuffix.test(after)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function previewRequest(text: string): boolean {
-  // Negation must apply to the previews themselves. Users can reject covers,
-  // hand-drawing or another method while explicitly requesting samples.
-  const declinesSamples = /(?:不用|不要|无需|跳过|不需要|别)\s*(?:先)?(?:给我)?(?:(?:看|展示|渲染|生成|提供)[^，。！？；\n]*|(?:做|出)?(?:风格|主题)?)(?:样张|预览)/.test(text)
-    || /\b(?:skip|without|no)\s+(?:the\s+)?(?:style\s+|theme\s+)?(?:samples?|previews?)\b/i.test(text);
-  // A pending choice between alternatives after preview is not a final choice.
-  const chosenTheme = hasAffirmativeThemeChoice(text);
-  return !declinesSamples && !chosenTheme && /pptx?|powerpoint|演示稿|幻灯片|slides?\b/i.test(text)
-    && /样张|风格预览|主题预览|style samples|theme previews/i.test(text)
-    && /先|选|挑|决定|before|first|choose|pick|decide/i.test(text)
-    && !/(?<!不要|不用|无需|别)直接做|你定|just do it/i.test(text);
 }
 
 function selectedTheme(history: Message[]): Theme | undefined {
@@ -94,60 +32,76 @@ function selectedTheme(history: Message[]): Theme | undefined {
   return themes.find(t => label === t || (label?.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))));
 }
 
-export function pptSampleJob(
+/** The latest PPT step of this chat was a completed preview, and the only user turn since it answered the style question. */
+function answeredPreview(list: SessionCommandTask[], messages: Message[], sourceId: string) {
+  const previous = list.findLast(t => t.options?.pptSample !== undefined);
+  const preview = previous?.options?.pptSample;
+  if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
+  const start = messages.findIndex(m => m.id === previous.approvalQuoteMessageId);
+  const end = messages.findIndex(m => m.id === sourceId);
+  if (start < 0 || end <= start) return;
+  const history = messages.slice(start + 1, end).filter(m => m.visibility !== 'rewound');
+  if (history.some(m => m.role === 'user' && !m.isMeta)) return;
+  const theme = selectedTheme(history);
+  return theme && { directory: preview.directory, theme };
+}
+
+/**
+ * Which packaged step, if any, replaces this delegated plan. `running` means the same step of this request is
+ * already open in another task, so the caller reuses it instead of starting the model's own plan.
+ * What a task is for cannot be read off its wording, so the quick model reads the user's message and the task.
+ * The host only checks facts it owns: the answered style question, the earlier preview and the workspace paths.
+ */
+export async function pptSampleRoute(
   request: string,
   sourceId: string,
   messages: Message[],
   scope: WorkspaceScope,
   tasks: () => SessionCommandTask[],
   target: PptSampleTarget,
-): PptSampleJob | undefined {
-  const wantsPreview = previewRequest(request);
-  if (!matchesPptTarget(target.title, wantsPreview)) return;
+  { signal, logger }: { signal: AbortSignal; logger: Pick<Logger, 'info' | 'warn'> },
+): Promise<{ job: PptSampleJob } | { running: SessionCommandTask } | undefined> {
   const list = tasks();
+  const earlier = answeredPreview(list, messages, sourceId);
+  // Same PPT signal as the reminder that tells the foreground to delegate the samples.
+  if (!earlier && !detectTaskFeatures(request).isPPTTask) return;
+  const answer = await quickTask(
+    buildPptStepPrompt({ request, title: target.title, plan: target.plan, choice: earlier?.theme }),
+    PPT_STEP_JUDGE.MAX_TOKENS,
+    AbortSignal.any([signal, AbortSignal.timeout(PPT_STEP_JUDGE.TIMEOUT_MS)]),
+    { literalText: true },
+  );
+  const step = answer.success ? parsePptStep(answer.content) : undefined;
+  if (!step) {
+    logger.warn('PPT step judge gave no answer; keeping the delegated plan', {
+      reason: answer.success ? 'unrecognized_answer' : answer.failureReason, answer: answer.content?.slice(0, 40),
+    });
+    return;
+  }
+  logger.info('PPT step judged', { step, provider: answer.provider, model: answer.model, composeChoice: earlier?.theme });
   let job: PptSampleJob;
-  if (wantsPreview) {
+  if (step === 'PREVIEW') {
     const suffix = createHash('sha256').update(sourceId).digest('hex').slice(0, 12);
     job = { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
+  } else if (step === 'COMPOSE' && earlier) {
+    // Naming another theme now overrides the answered question; leave that to the model's own plan.
+    if (themes.some(t => t !== earlier.theme && request.toLowerCase().includes(t))) return;
+    job = { stage: 'compose', ...earlier };
   } else {
-    // ChatInput wraps !send labels in the user's option confirmation.
-    const action = request.match(/^我选择了建议项：『([^』]+)』。请按该选项的语义继续/)?.[1]
-      ?? request.match(/^I selected the suggested option: "([^"]+)"\. Please continue/)?.[1]
-      ?? request.trim();
-    const resume = /^(?:继续|continue)[。！!.]?$/i.test(action);
-    const composeIntent = /(?:合成|生成|制作|导出|出|compose|build|generate|export)/i.test(action)
-      && /(?:pptx?|powerpoint|幻灯片|演示稿|deck|slides|presentation)/i.test(action)
-      && !/(?:不要|不用|取消|停止|don't|cancel|stop)/i.test(action);
-    if (!resume && !composeIntent) return;
-    const previous = list.findLast(t => t.options?.pptSample !== undefined);
-    const preview = previous?.options?.pptSample;
-    if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
-    const start = messages.findIndex(m => m.id === previous.approvalQuoteMessageId);
-    const end = messages.findIndex(m => m.id === sourceId);
-    if (start < 0 || end <= start) return;
-    const history = messages.slice(start + 1, end).filter(m => m.visibility !== 'rewound');
-    if (history.some(m => m.role === 'user' && !m.isMeta)) return;
-    const theme = selectedTheme(history);
-    if (!theme || themes.some(t => t !== theme && action.toLowerCase().includes(t))) return;
-    if (!resume) {
-      const requestsNewDeck = /(?:一[份套个]|新的|全新|另一|另外|换[一个套份]|改做|重做|\b(?:a\s+new|new|another)\b)/i.test(action);
-      const continuesPreview = /(?:继续|选好|选定|所选|刚才|这套|整套|完整|按(?:刚才|上面|该|这个)|continue|selected|chosen|full|complete|this\s+deck|that\s+(?:theme|style))/i.test(action)
-        || (/(?:合成|\bcompose\b)/i.test(action) && action.toLowerCase().includes(theme));
-      if (requestsNewDeck || !continuesPreview) return;
-    }
-    job = { stage: 'compose', directory: preview.directory, theme };
+    return;
   }
   const dir = job.directory;
-  if (list.some(t => t.options?.pptSample?.stage === job.stage
+  const running = list.find(t => t.options?.pptSample?.stage === job.stage
     && t.options.pptSample.directory === dir
     && t.submissionKey !== target.submissionKey
-    && t.status !== 'failed' && t.status !== 'cancelled')) return;
+    && (t.status === 'running' || t.status === 'queued'));
+  if (running) return { running };
   if (path.dirname(dir) !== scope.primaryRoot || /[<>\r\n]/.test(dir)) return;
   for (const candidate of [dir, path.join(dir, 'slides.json'), path.join(dir, 'theme-samples'),
     ...themes.map(t => samplePath(dir, t)), outputPath(dir)]) {
     if (resolveWorkspacePath(scope, candidate, 'read_write')?.canonicalPath !== candidate) return;
   }
-  return job;
+  return { job };
 }
 
 function samplePath(dir: string, theme: Theme): string {
