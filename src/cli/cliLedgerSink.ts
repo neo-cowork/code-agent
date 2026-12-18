@@ -37,10 +37,10 @@ export function createCliLedgerSink(provider: RawDbProvider): ToolLedgerSink {
         if (!db) return;
         db.prepare(`
           INSERT INTO tool_execution_events
-            (execution_id, session_id, tool_name, summary, params_json, phase, status, error, origin, recorded_at)
-          VALUES (?, ?, ?, ?, ?, 'begin', NULL, NULL, ?, ?)
+            (execution_id, session_id, tool_name, summary, params_json, phase, status, error, origin, tool_call_id, recorded_at)
+          VALUES (?, ?, ?, ?, ?, 'begin', NULL, NULL, ?, ?, ?)
         `).run(input.executionId, input.sessionId ?? null, input.toolName, input.summary ?? null,
-          JSON.stringify(input.params ?? {}), input.origin ?? null, input.recordedAt);
+          JSON.stringify(input.params ?? {}), input.origin ?? null, input.toolCallId ?? null, input.recordedAt);
       } catch {
         // 账本失败不能影响 CLI 的工具执行。
       }

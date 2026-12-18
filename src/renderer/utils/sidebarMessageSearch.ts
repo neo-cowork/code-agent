@@ -1,4 +1,6 @@
 import type { CrossSessionSearchResultItem } from '@shared/ipc/types';
+import { defaultLanguage, type Language } from '../i18n';
+import { SIDEBAR_MESSAGE_SEARCH_COPY } from '../i18n/sidebarUtilsCopy';
 
 export type SidebarSearchScope = 'current-project' | 'all';
 
@@ -49,42 +51,46 @@ export function formatSidebarMessageSearchHitLabel(
 export function formatSidebarMessageSearchHitMeta(
   hit: SidebarMessageSearchHit,
   now = Date.now(),
+  language: Language = defaultLanguage,
 ): string {
   const items = [hit.messagePositionLabel];
-  const relativeTime = formatRelativeTimestamp(hit.timestamp, now);
+  const relativeTime = formatRelativeTimestamp(hit.timestamp, now, language);
   if (relativeTime) {
     items.push(relativeTime);
   }
   return items.join(' · ');
 }
 
-function formatRelativeTimestamp(timestamp: number, now: number): string {
+function formatRelativeTimestamp(timestamp: number, now: number, language: Language): string {
   if (!timestamp || !Number.isFinite(timestamp)) return '';
   const diff = now - timestamp;
   if (!Number.isFinite(diff) || diff < 0) return '';
   const minutes = Math.floor(diff / (1000 * 60));
   const hours = Math.floor(diff / (1000 * 60 * 60));
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+  const copy = SIDEBAR_MESSAGE_SEARCH_COPY[language];
 
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes}分钟前`;
-  if (hours < 24) return `${hours}小时前`;
-  if (days < 7) return `${days}天前`;
-  if (days < 30) return `${Math.floor(days / 7)}周前`;
-  return `${Math.floor(days / 30)}月前`;
+  if (minutes < 1) return copy.justNow;
+  if (minutes < 60) return copy.minutesAgo(minutes);
+  if (hours < 24) return copy.hoursAgo(hours);
+  if (days < 7) return copy.daysAgo(days);
+  if (days < 30) return copy.weeksAgo(Math.floor(days / 7));
+  return copy.monthsAgo(Math.floor(days / 30));
 }
 
 function formatMessagePositionLabel(
   messageIndex: number | undefined,
   turnNumber: number | undefined,
+  language: Language,
 ): string {
+  const copy = SIDEBAR_MESSAGE_SEARCH_COPY[language];
   if (typeof turnNumber === 'number' && turnNumber > 0) {
-    return `第 ${turnNumber} 轮`;
+    return copy.turnNumber(turnNumber);
   }
   if (typeof messageIndex !== 'number' || messageIndex < 0) {
-    return '消息';
+    return copy.messageFallback;
   }
-  return `消息 ${messageIndex + 1}`;
+  return copy.messageAt(messageIndex + 1);
 }
 
 function getProjectSearchKey(session: SidebarSearchSession | undefined): string | null {
@@ -124,14 +130,17 @@ export function resolveSidebarSearchScope(
   return requestedScope;
 }
 
-function normalizeSidebarMessageSearchHit(result: CrossSessionSearchResultItem): SidebarMessageSearchHit {
+function normalizeSidebarMessageSearchHit(
+  result: CrossSessionSearchResultItem,
+  language: Language,
+): SidebarMessageSearchHit {
   return {
     sessionId: result.sessionId,
     messageId: result.messageId,
     messageIndex: result.messageIndex,
     turnNumber: result.turnNumber,
     snippet: stripSearchHighlightMarkers(result.snippet),
-    messagePositionLabel: formatMessagePositionLabel(result.messageIndex, result.turnNumber),
+    messagePositionLabel: formatMessagePositionLabel(result.messageIndex, result.turnNumber, language),
     role: result.role,
     timestamp: result.timestamp,
     matchOffset: result.matchOffset,
@@ -157,6 +166,7 @@ export function buildSidebarMessageSearchHitGroups(
   results: CrossSessionSearchResultItem[],
   allowedSessionIds?: Set<string>,
   limitPerSession = 3,
+  language: Language = defaultLanguage,
 ): Record<string, SidebarMessageSearchHitGroup> {
   const grouped: Record<string, SidebarMessageSearchHit[]> = {};
 
@@ -166,7 +176,7 @@ export function buildSidebarMessageSearchHitGroups(
     }
 
     grouped[result.sessionId] ??= [];
-    grouped[result.sessionId].push(normalizeSidebarMessageSearchHit(result));
+    grouped[result.sessionId].push(normalizeSidebarMessageSearchHit(result, language));
   }
 
   return Object.fromEntries(
@@ -187,9 +197,10 @@ export function buildSidebarMessageSearchHitGroups(
 export function buildSidebarMessageSearchHitMap(
   results: CrossSessionSearchResultItem[],
   allowedSessionIds?: Set<string>,
+  language: Language = defaultLanguage,
 ): Record<string, SidebarMessageSearchHit> {
   return Object.fromEntries(
-    Object.entries(buildSidebarMessageSearchHitGroups(results, allowedSessionIds, 1))
+    Object.entries(buildSidebarMessageSearchHitGroups(results, allowedSessionIds, 1, language))
       .map(([sessionId, group]) => [sessionId, group.bestHit]),
   );
 }

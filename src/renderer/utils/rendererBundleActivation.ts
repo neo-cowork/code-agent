@@ -1,4 +1,6 @@
 import type { RendererBundleActiveStatus, RendererBundleStatus } from '@shared/contract';
+import { defaultLanguage, type Language } from '../i18n';
+import { RENDERER_BUNDLE_ACTIVATION_COPY } from '../i18n/rendererUtilsCopy';
 
 export interface RendererBundleReloadBlockInput {
   runningSessionCount: number;
@@ -6,6 +8,7 @@ export interface RendererBundleReloadBlockInput {
   isProcessing: boolean;
   activeTaskCount?: number;
   backgroundSessionCount?: number;
+  language?: Language;
 }
 
 export interface RendererBundleAutoReloadInput extends RendererBundleReloadBlockInput {
@@ -55,12 +58,14 @@ export function hasRendererBundlePendingActivation(
 export function getRendererBundleActivationText(
   status: RendererBundleStatus | null,
   loadedBundle: RendererBundleActiveStatus | null,
+  language: Language = defaultLanguage,
 ): string | null {
   if (!hasRendererBundlePendingActivation(status, loadedBundle)) return null;
   const target = status?.disabled ? null : status?.activeBundle ?? null;
+  const copy = RENDERER_BUNDLE_ACTIVATION_COPY[language];
   return target
-    ? `刷新界面后使用 v${target.version}`
-    : '刷新界面后回到包内版本';
+    ? copy.activateVersion(target.version)
+    : copy.revertBuiltIn;
 }
 
 /** 现在有几个会被「重载界面 / 安装更新」打断的任务（重载与安装共用的唯一判据）。 */
@@ -90,18 +95,19 @@ export async function resolveInstallInterruptedTaskCount(
 
 export function getRendererBundleReloadBlockedReason(input: RendererBundleReloadBlockInput): string | null {
   if (countInterruptibleTasks(input) === 0) return null;
+  const copy = RENDERER_BUNDLE_ACTIVATION_COPY[input.language ?? defaultLanguage];
   if (input.runningSessionCount > 0) {
-    return `有 ${input.runningSessionCount} 个会话正在运行，完成后再刷新`;
+    return copy.runningSessions(input.runningSessionCount);
   }
   if (input.backgroundSessionCount && input.backgroundSessionCount > 0) {
-    return `有 ${input.backgroundSessionCount} 个后台任务正在运行，完成后再刷新`;
+    return copy.runningBackground(input.backgroundSessionCount);
   }
   if (
     input.activeTaskCount && input.activeTaskCount > 0 ||
     input.processingSessionCount > 0 ||
     input.isProcessing
   ) {
-    return '任务执行中，完成后再刷新';
+    return copy.taskRunning;
   }
   return null;
 }
@@ -123,14 +129,15 @@ export function getRendererBundleAutoReloadBlockedReason(input: RendererBundleAu
   }
   const workBlockedReason = getRendererBundleReloadBlockedReason(input);
   if (workBlockedReason) return workBlockedReason;
+  const copy = RENDERER_BUNDLE_ACTIVATION_COPY[input.language ?? defaultLanguage];
   if (input.documentHidden) {
-    return '页面未激活，暂不刷新';
+    return copy.pageInactive;
   }
   if (isRendererBundleTextEntryElement(input.focusedElement)) {
-    return '正在输入，暂不刷新';
+    return copy.userTyping;
   }
   if (input.idleMs < input.minIdleMs) {
-    return '页面刚有操作，等待空闲';
+    return copy.waitingForIdle;
   }
   return null;
 }

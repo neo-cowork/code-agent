@@ -89,6 +89,7 @@ export const AgentCancelBodySchema = z.object({
 
 export const AgentContinueBodySchema = z.object({
   sessionId: z.string().min(1),
+  expectedRunId: z.string().min(1).optional(),
 }).passthrough();
 
 export const AgentToolResultBodySchema = z.object({
