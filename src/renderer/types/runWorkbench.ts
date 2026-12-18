@@ -41,6 +41,8 @@ export interface RunUiState {
   toolStepOutcome?: { failed: number; total: number; deniedByUser?: number };
   /** 本轮交给后台的任务（按 toolCallId 对上）全部结束且有失败/取消时的终态词键；仍有在跑或都成功时缺省 */
   delegatedTerminal?: OutcomeKey;
+  /** 本轮交给后台的任务（同一 toolCallId 过滤）仍有未结束项；表头据此保持进行中 */
+  delegatedPending?: boolean;
   /** 当前轮起止时间（来自 TraceTurn），Overview Run header 的用时来源 */
   startedAt?: number;
   endedAt?: number;

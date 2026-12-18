@@ -444,6 +444,32 @@ describe('recordCronAutomationExecution', () => {
     ...over,
   });
 
+  it.each(['failed', 'completed'] as const)('keeps a login-paused routine in the session summary after a %s manual run', async (status) => {
+    const automation = new SessionAutomationService();
+    service.upsert.mockImplementation(automation.upsert.bind(automation));
+    service.getBySourceRef.mockImplementation(automation.getBySourceRef.bind(automation));
+    service.recordEvent.mockImplementation(automation.recordEvent.bind(automation));
+    dbState.db?.exec(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('sess', 'Source', 'test', 'test', 1, 1), ('result-sess', 'Result', 'test', 'test', 1, 1)
+    `);
+    const job = def({
+      action: { type: 'agent', agentType: 'default', prompt: 'Check status' },
+      metadata: {
+        sourceSessionId: 'sess',
+        loginWallPause: { reason: 'login_wall', siteOrigin: 'https://example.test', pausedAt: 1 },
+      },
+    });
+    syncCronAutomationFromJob(job, identityRuntime);
+    await recordCronAutomationExecution(job, exec({ status, sessionId: 'result-sess' }), identityRuntime);
+
+    expect(service.recordEvent.mock.calls[0][0]).toMatchObject({ event: status, status });
+    const record = automation.getBySourceRef('cron', job.id);
+    expect(record?.status).toBe('paused');
+    expect(automation.summarizeSessions(['sess']).sess.activeCount).toBe(1);
+    if (status === 'completed') expect(record?.config?.pendingReview?.resultSessionId).toBe('result-sess');
+  });
+
   it('maps a completed execution to a completed event, kept active for recurring jobs', async () => {
     await recordCronAutomationExecution(
       def({ metadata: { sourceSessionId: 'sess' }, scheduleType: 'every' }),

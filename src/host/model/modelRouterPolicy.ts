@@ -1,3 +1,5 @@
+import { stripAppshotBlocks } from '../../shared/contract/appshot';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { PROVIDER_FALLBACK_CHAIN } from '../../shared/constants';
 import type { ModelProvider } from '../../shared/contract';
 import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
@@ -229,18 +231,48 @@ export function hasExplicitFileArtifactIntent(messages: ModelMessage[]): boolean
   return false;
 }
 
-export function hasExplicitArtifactRepairIntent(messages: ModelMessage[]): boolean {
-  const repairIntentPattern = /\b(fix|repair|patch|correct|restore)\b|修复|修正|修好|改好|失败|不通过|报错|不过/i;
-  const artifactTargetPattern = /\b\w[\w.-]*\.(html|tsx?|jsx?|css|md|json|csv|xlsx?|pptx?|docx?)\b|\/[\w .@-]+\/[\w .@-]+\.(html|tsx?|jsx?|css|md|json|csv|xlsx?|pptx?|docx?)|\\[\w .@-]+\\[\w .@-]+\.(html|tsx?|jsx?|css|md|json|csv|xlsx?|pptx?|docx?)/i;
+// A target in a screen description or another sentence cannot supply the
+// missing object of a repair instruction.
+const repairTarget = /[\p{L}\p{N}_-]\.(?:html|tsx?|jsx?|css|md|json|csv|xlsx?|pptx?|docx?)\b/iu;
+const englishRepair = /^(?:(?:and|then) )?(?:(?:can|could|would|will) you |i (?:want|need) you to )?(?:please )?(?:help me )?(?:directly )?(?:fix|repair|patch|correct|restore)\b/i;
+const chineseRepair = /^(?:请|麻烦|能不能|可以)?你?(?:帮我|给我)?(?:(?:根据|按|参照|参考)(?:这张)?截图)?\s*(?:直接|立即|现在)?(?:修复|修正|修好|改好|(?:把|将).+?(?:修复|修正|修好|改好))/;
+const noEdit = /\b(?:do not|don['’]t|never|without) (?:actually )?(?:edit|modif|writ|chang|fix|repair|patch)\w*\b(?! (?:(?:any )?other\b|anything else\b))/i;
+const explainOnly = /\b(?:just|only) (?:explain|diagnose|describe)|(?:不要|别|禁止|无需|不许)(?:直接)?(?!修改其他|改动?其他)(?:改|修|编|写)|只(?:需|要)?(?:解释|分析|诊断|说明)/i;
+const diagnostic = /\b(?:how|why|whether|should i)\b|怎么|如何|为什么|是否|吗\??$|什么|^(?:修复|修正|修好|改好)了|^(?:修复|修正)(?:意见|日志|记录|方案|报告|说明|清单|历史|状态|进展|结果)(?!\.)|(?:失败|不通过)(?:了)?$|报错了$|^(?:(?:fix|repair|patch|correct|restore)\s*[:：]|(?:fix|repair)\s+(?:button|message|failed)\b|patch\s+notes?\b|restore\s+points?\b)/i;
 
+function requestsFileRepair(text: string): boolean {
+  const request = extractUserRequest(stripAppshotBlocks(text))
+    .replace(/^\/\s+/, '')
+    // A line break after an attribution can introduce screen text, not a new command.
+    .replace(/(?:(?:\b(?:says?|reads?|shows?|displays?)|写着|显示|提示|报错)[：:]?|(?:\b(?:screen(?:shot)?|error|message)|截图|屏幕文字)[：:])[ \t]*\r?\n[^\n]*/gi, ' ')
+    // Treat a quoted filename as one object, including spaces. Never split
+    // the contents of a quotation into independent instructions.
+    .replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`|(?<!\w)'[^'\n]*'/g, quote => {
+      const body = quote.slice(1, -1).trim();
+      if (englishRepair.test(body) || chineseRepair.test(body) || body.includes('\n')) return ' ';
+      const target = repairTarget.exec(body);
+      return target && body.endsWith(target[0]) ? target[0] : ' ';
+    });
+  if (noEdit.test(request) || explainOnly.test(request)) return false;
+
+  return request.split(/[。！？；，,;!?\n]|\.\s+/).some(part => {
+    const clause = part.trim();
+    return (englishRepair.test(clause) || chineseRepair.test(clause))
+      && repairTarget.test(clause)
+      && !diagnostic.test(clause);
+  });
+}
+
+export function hasExplicitArtifactRepairIntent(messages: ModelMessage[]): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user') continue;
-    const text = extractMessageText(message);
-    if (!text) continue;
-    if (repairIntentPattern.test(text) && artifactTargetPattern.test(text)) return true;
+    if (message.role === 'user' && !message.transient) {
+      // buildMultimodalContent puts the prompt before attachment descriptions.
+      const prompt = typeof message.content === 'string' ? message.content
+        : message.content.find(part => part.type === 'text')?.text;
+      return requestsFileRepair(prompt ?? '');
+    }
   }
-
   return false;
 }
 

@@ -20,12 +20,13 @@ import {
   PanelLeftClose,
   Download,
 } from 'lucide-react';
-import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { IPC_CHANNELS } from '@shared/ipc';
 import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
 import { toast } from '../hooks/useToast';
 import { IconButton, UndoToast } from './primitives';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { createLogger } from '../utils/logger';
+import { useSidebarAttention } from './features/sidebar/useSidebarAttention';
 import { useClearCurrentUnreadOnReturn } from './features/sidebar/useClearCurrentUnreadOnReturn';
 import { SessionContextMenu, type ContextMenuItem } from './features/sidebar/SessionContextMenu';
 import { SidebarSessionList } from './features/sidebar/SidebarSessionList';
@@ -56,7 +57,6 @@ import { useSidebarSearchShortcut } from './features/sidebar/useSidebarSearchSho
 import { SidebarSearchDialog } from './features/sidebar/SidebarSearchDialog';
 import { ArchiveUndoToast } from './features/sidebar/ArchiveUndoToast';
 import { SidebarNewTaskRow } from './features/sidebar/SidebarNewTaskRow';
-import { applySessionNotificationAttention } from './features/sidebar/sessionNotificationAttention';
 import {
   buildSessionStatusFilterOptions,
   buildSessionStatusFilterLabels,
@@ -153,23 +153,9 @@ export const Sidebar: React.FC = () => {
     archiveSession,
     unarchiveSession,
     unreadSessionIds,
-    markSessionUnread,
     sessionRuntimes,
     renameSession,
   } = useSessionStore();
-  // 挂断后才落地的语音派活由 host 发一条带 sessionId 的终态通知。
-  // 这里只接到既有 unreadSessionIds：圆点与点开即读沿用原行为。
-  useEffect(() => {
-    const unsubscribe = ipcService.on(
-      IPC_CHANNELS.NOTIFICATION_SHOW,
-      (event: NotificationShowEvent) => {
-        applySessionNotificationAttention(event, { markSessionUnread });
-      },
-    );
-    return () => {
-      unsubscribe?.();
-    };
-  }, [markSessionUnread]);
   useClearCurrentUnreadOnReturn();
   const {
     pinnedSessionIds,
@@ -333,6 +319,7 @@ export const Sidebar: React.FC = () => {
     setProjectMetaById,
   } = useSidebarDerivedSessions({ canOpenSessionReplay });
 
+  const attention = useSidebarAttention(backgroundSessionMap, sessionStates);
   const [automationSummariesBySessionId, setAutomationSummariesBySessionId] = useState<
     Record<string, SessionAutomationSessionSummary>
   >({});
@@ -617,6 +604,7 @@ export const Sidebar: React.FC = () => {
   );
 
   const sessionItemProps: SidebarSessionItemSharedProps = {
+    attention,
     unreadSessionIds,
     automationSummariesBySessionId,
     cronRunAggregatesByTaskId: cronRunAggregates,

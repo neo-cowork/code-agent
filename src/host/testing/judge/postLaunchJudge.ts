@@ -342,7 +342,7 @@ function jevVerdict(
 
 /**
  * 四个应判维全部决断才 fullyDecided；任一弃权 / cannot_tell / 形状不对则升级。
- * 空 toolCalls 改问 no_tools_but_needed：≥0.65 → tools=0，≤0.35 → tools 跳过（仍算决断），中间弃权。
+ * 空 toolCalls 改问 no_tools_but_needed：≥0.85 → tools=0，≤0.15 → tools 跳过（仍算决断），中间弃权。
  * userPromptSource=none 则 goal 不是应判维。已决断维写进 verdict，供预算停评时保留。
  */
 function decidePrescreen(

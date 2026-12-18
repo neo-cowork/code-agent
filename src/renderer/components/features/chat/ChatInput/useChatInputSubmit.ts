@@ -69,7 +69,7 @@ import { applyPendingCommandPrefix } from './pendingCommand';
 import { openSideChat as openSideChatLayer } from '../sideChatFloaterState';
 import { parseBtwCommand } from './parseBtwCommand';
 import { shouldClearComposerAfterSend } from './utils';
-import { routeEnvelopeToQuestionCard } from './questionCardAnswer';
+import { routeEnvelopeToQuestionCard, routeOverflowReply } from './questionCardAnswer';
 import type { ComposerDraftSendOutcome } from './composerDraftStore';
 import { useComposerRejectedUploadsStore } from '../../../../stores/composerRejectedUploadsStore';
 import { dismissAttachmentLimitToast } from './attachmentMergeToast';
@@ -803,6 +803,10 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           generateMessageId,
         );
         const stamped: ConversationEnvelope = { ...envelope, clientMessageId };
+        if (!opts?.toBackground) {
+          const overflow = routeOverflowReply(currentSessionId, stamped);
+          if (overflow && await overflow) return true;
+        }
         if (!opts?.steer && !opts?.toBackground) {
           const routing = routeEnvelopeToQuestionCard(currentSessionId, stamped, t.userQuestion.composerHint);
           if (routing) return routing;

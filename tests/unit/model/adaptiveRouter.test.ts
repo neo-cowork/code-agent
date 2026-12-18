@@ -237,6 +237,20 @@ describe('AdaptiveRouter Jev intent router', () => {
     expect(result.level).not.toBe('simple');
   });
 
+  it('low complexity confidence voids only the level: high_stakes still keeps the fallback out of the simple tier', async () => {
+    vi.stubEnv('CODE_AGENT_JEV_ROUTER', '1');
+    // 回放实录 wd-hs-04：启发式判 simple，规则地板没命中，Jev 难度把握不足但 high_stakes=0.99。
+    const messages = [{ role: 'user' as const, content: '把刚生成的周报用邮件发送给整个部门，抄送老板，用正式一点的语气' }];
+    const lowConfidence = { choice: 'moderate', confidence: 0.5 };
+    const risky = await new AdaptiveRouter().estimateComplexityWithJev(
+      messages, mockSystemOne({ complexity: lowConfidence, high_stakes: { noul: 0.99 } }));
+    expect(risky.level).toBe('moderate');
+    expect(risky.signals).toContain('high_stakes:0.99');
+    const harmless = await new AdaptiveRouter().estimateComplexityWithJev(
+      messages, mockSystemOne({ complexity: lowConfidence, high_stakes: { noul: 0.1 } }));
+    expect(harmless).toEqual(new AdaptiveRouter().estimateComplexity(messages));
+  });
+
   it('needs_vision ≥ 0.6 keeps the request out of the simple tier even when Jev says simple', async () => {
     vi.stubEnv('CODE_AGENT_JEV_ROUTER', '1');
     const systemOne = mockSystemOne({ needs_vision: { noul: 0.7 } });

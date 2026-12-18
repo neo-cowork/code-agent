@@ -16,6 +16,8 @@ import { getCronConnectorLostNotificationText } from '../../../shared/i18n/cronC
 import type { DeletePrivacyFolder } from '../../../shared/contract/backgroundTask';
 import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../shared/ipc';
+import { cronLoginWallPauseNoticeCopy } from '../../../shared/i18n/cronLoginWallPauseNotice';
+import { CRON_LOGIN_WALL_PAUSED_CODE } from '../../../shared/utils/cronLoginWallPause';
 import type { CronFailurePresentationKind } from '../../../shared/utils/cronFailureClassification';
 import type { ProjectSourceTrustFailureKind } from '../../../shared/contract/project';
 import { createLogger } from './logger';
@@ -137,9 +139,11 @@ export interface RecordedNotification extends Pick<NotificationShowEvent, 'sessi
   id: string;
   type: 'needs_input' | 'task_complete' | 'task_failed' | 'task_resuming' | 'plugin' | 'digest' | 'cron_connector_lost';
   sessionId: string;
+  jobId?: string;
   title: string;
   body: string;
   code?: string;
+  siteOrigin?: string;
   createdAt: number;
   delivery: 'sent' | 'dry_run';
 }
@@ -343,7 +347,9 @@ class NotificationService implements Disposable {
       title: item.title,
       body: item.body,
       ...(item.delivery.sessionIds ? { sessionIds: item.delivery.sessionIds } : {}),
+      ...(item.delivery.jobId ? { jobId: item.delivery.jobId } : {}),
       ...(item.delivery.code ? { code: item.delivery.code } : {}),
+      ...(item.delivery.siteOrigin ? { siteOrigin: item.delivery.siteOrigin } : {}),
     });
     this.deliver({
       id: entry.id,
@@ -630,6 +636,8 @@ class NotificationService implements Disposable {
     let shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
     if (data.code === BACKGROUND_TASK_CANCELLED) {
       shell = en ? 'Task stopped' : '任务已停止';
+    } else if (data.code === CRON_LOGIN_WALL_PAUSED_CODE) {
+      shell = cronLoginWallPauseNoticeCopy[locale].shellTitle;
     } else if (data.incomplete) {
       shell = getDeleteIncompleteText(locale).title;
     }
