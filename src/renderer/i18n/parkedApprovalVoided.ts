@@ -1,5 +1,11 @@
 // Read-only inbox history copy; tool keys match the registered host tool names.
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { voidedFileTools } from '@shared/utils/voidedFileTools';
+
+function fileLabels(language: 'zh' | 'en') {
+  return Object.fromEntries(voidedFileTools.map(key => [key, toolUserLabel(key, language)])) as Record<typeof voidedFileTools[number], string>;
+}
+
 export const parkedApprovalVoidedZh = {
   restartPrefix: '重启前发起 · ',
   startedAt: '开始于 {time}',
@@ -16,11 +22,13 @@ export const parkedApprovalVoidedZh = {
   expand: '展开',
   collapse: '收起',
   action: '一项操作',
+  workingFolder: '工作文件夹',
   tools: {
-    bash: toolUserLabel('bash', 'zh'), write: toolUserLabel('write', 'zh'), edit: toolUserLabel('edit', 'zh'), read: toolUserLabel('read', 'zh'),
+    ...fileLabels('zh'),
+    bash: toolUserLabel('bash', 'zh'), read: toolUserLabel('read', 'zh'),
     glob: toolUserLabel('glob', 'zh'), grep: toolUserLabel('grep', 'zh'), listdirectory: '查看目录',
-    webfetch: toolUserLabel('webfetch', 'zh'), websearch: toolUserLabel('websearch', 'zh'),
-    mail_send: '发送邮件', mail_draft: '起草邮件', mail: '邮件操作',
+    webfetch: toolUserLabel('webfetch', 'zh'),
+    mailsend: '发送邮件', maildraft: '起草邮件', mail: '邮件操作',
   },
 };
 
@@ -40,10 +48,12 @@ export const parkedApprovalVoidedEn = {
   expand: 'Expand',
   collapse: 'Collapse',
   action: 'An action',
+  workingFolder: 'Working folder',
   tools: {
-    bash: toolUserLabel('bash', 'en'), write: toolUserLabel('write', 'en'), edit: toolUserLabel('edit', 'en'), read: toolUserLabel('read', 'en'),
+    ...fileLabels('en'),
+    bash: toolUserLabel('bash', 'en'), read: toolUserLabel('read', 'en'),
     glob: toolUserLabel('glob', 'en'), grep: toolUserLabel('grep', 'en'), listdirectory: 'View a folder',
-    webfetch: toolUserLabel('webfetch', 'en'), websearch: toolUserLabel('websearch', 'en'),
-    mail_send: 'Send an email', mail_draft: 'Draft an email', mail: 'Email action',
+    webfetch: toolUserLabel('webfetch', 'en'),
+    mailsend: 'Send an email', maildraft: 'Draft an email', mail: 'Email action',
   },
 };

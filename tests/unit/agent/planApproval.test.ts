@@ -131,6 +131,25 @@ describe('PlanApprovalGate', () => {
       const risk = gate.assessRisk(request as never);
       expect(risk.level).toBe('low');
     });
+
+    it.each([
+      'rm -rf /tmp/x',
+      'rm -fr /tmp/x',
+      'rm -Rf /tmp/x',
+      'rm -R /tmp/x',
+      'rm -r -f /tmp/x',
+      'rm --recursive --force /tmp/x',
+      'rm -r --force /tmp/x',
+      'RM -RF /tmp/x',
+    ])('rm variant %s adds File deletion command', (command) => {
+      const risk = gate.assessRisk({ tool: 'Bash', command } as never);
+      expect(risk.reasons).toContain('File deletion command');
+    });
+
+    it('rm file.txt does not add File deletion command', () => {
+      const risk = gate.assessRisk({ tool: 'Bash', command: 'rm file.txt' } as never);
+      expect(risk.reasons).not.toContain('File deletion command');
+    });
   });
 
   // ==========================================================================

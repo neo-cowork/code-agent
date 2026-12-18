@@ -90,6 +90,12 @@ export async function decorateApprovalRequest(
     .find((v): v is string => typeof v === 'string' && v.length > 0);
   const pathDisplay = displayTarget ? classifyToolPath(displayTarget) : undefined;
   if (pathDisplay) permissionRequest.details.pathDisplay = pathDisplay;
+  // Batch targets (image_analyze paths[]): one host classification per entry, aligned by index.
+  delete permissionRequest.details.pathDisplays;
+  if (Array.isArray(params.paths)) {
+    const pathDisplays = params.paths.map((entry) => (typeof entry === 'string' ? classifyToolPath(entry) : undefined));
+    if (pathDisplays.some(Boolean)) permissionRequest.details.pathDisplays = pathDisplays;
+  }
   // 日历写回：批准卡的补充信息（默认日历名 / 要改或删那条的标题时间）只在这唯一一次审批里补，不改 params
   // Only the host enrichment may label display-only calendar snapshot fields.
   delete permissionRequest.details.calendarApprovalSnapshotFields;
