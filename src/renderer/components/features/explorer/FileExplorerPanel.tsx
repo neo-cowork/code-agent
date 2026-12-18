@@ -20,9 +20,9 @@ import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../servi
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { createLogger } from '../../../utils/logger';
+import { isWebMode } from '../../../utils/platform';
 
 const logger = createLogger('FileExplorerPanel');
-import { isWebMode } from '../../../utils/platform';
 
 // ── Helpers ──
 
