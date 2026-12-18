@@ -162,7 +162,7 @@ function sendImmediateCompletion(res, requestId, stream, contentText, toolCall) 
   res.end('data: [DONE]\n\n');
 }
 
-function readDbSnapshot(dataDir, sessionIdFilter) {
+function readDbSnapshot(dataDir, sessionIdFilter, stopResume) {
   if (!dataDir) {
     return { exists: false, dbPath: null, runs: [], sessions: [], messages: [] };
   }
@@ -187,6 +187,10 @@ function readDbSnapshot(dataDir, sessionIdFilter) {
           )
           .all(...(sessionIdFilter ? [sessionIdFilter] : []))
       : [];
+    if (stopResume && runs.length) {
+      const cause = db.prepare("SELECT json_extract(envelope_json, '$.interruptCause') AS cause FROM durable_runs WHERE run_id = ?");
+      for (const run of runs) run.interruptCause = cause.get(run.runId).cause;
+    }
     const sessions = tables.has('sessions')
       ? db
           .prepare(
@@ -281,7 +285,7 @@ async function main() {
       if (req.method === 'GET' && pathname === '/__stub/db-snapshot') {
         const sessionId = parsedUrl.searchParams.get('sessionId') || '';
         try {
-          writeJson(res, 200, { ok: true, ...readDbSnapshot(opts.dataDir, sessionId) });
+          writeJson(res, 200, { ok: true, ...readDbSnapshot(opts.dataDir, sessionId, opts.stopResume) });
         } catch (err) {
           writeJson(res, 500, {
             ok: false,
@@ -346,7 +350,8 @@ async function main() {
         const stream = payload.stream !== false;
         const messagesText = extractMessagesText(payload.messages);
         const bash = checklist && payload.tools?.find(t => t.function?.name === 'Bash');
-        const skill = bash && messagesText.includes(checklist.prompt.slice(6));
+        const skill = bash && messagesText.includes(checklist.prompt.slice(6)) &&
+          messagesText.includes('<required-skill-invocation name="test"');
         const matchedControlledPrompt = checklist ? Boolean(skill && !writerCall) : matchesControlledPrompt(messagesText);
         const promptPreview = messagesText.slice(-160);
         const startedAt = new Date().toISOString();

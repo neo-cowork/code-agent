@@ -30,6 +30,8 @@ function Invoke-StopAndQuitResume {
     [void](Get-StopDom focus)
     [void](Send-AppKeys -Keys $config.prompt)
     Start-Sleep -Milliseconds 400
+    $obs.prompt = (Get-StopDom).composer
+    if ($obs.prompt -cne $config.prompt) { throw 'Wrong skill prompt' }
     [void](Send-AppKeys -Keys '{ENTER}')
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
@@ -46,7 +48,7 @@ function Invoke-StopAndQuitResume {
     [void](Send-AppKeys -Keys $config.steer)
     Start-Sleep -Milliseconds 350
     $steer = Get-StopDom
-    if (!$steer.active -or $steer.composer -cne $config.steer) { throw 'Active steer not visible' }
+    if ((Get-ChecklistRun).runId -ne $obs.skill.runId -or $steer.composer -cne $config.steer) { throw 'Active steer not visible' }
     Save-StopScreen $steer
     [void](Send-AppKeys -Keys '^{ENTER}')
     $obs.turnId = Wait-ChecklistWriter
@@ -62,7 +64,8 @@ function Invoke-StopAndQuitResume {
     $obs.active = Get-ChecklistRun
     $obs.guard = Get-HostQuitGuardSnapshot
     Add-StopSample 0
-    if ($obs.active.runId -ne $obs.skill.runId -or $obs.active.status -ne 'running' -or
+    $ends = @(Read-WriterReceipts | Where-Object type -eq 'tool_call_end')
+    if ($ends.Count -or $obs.active.runId -ne $obs.skill.runId -or $obs.active.status -ne 'running' -or
         $obs.guard.activeRuns -lt 1 -or $samples[1].bytes -le $samples[0].bytes -or
         $samples[1].processes.Count -ne 2 -or $observer.HasExited) { throw 'Writer no longer active' }
     Write-ScenarioLog "Stop=$($obs.dialog | ConvertTo-Json -Compress) shell=$shellId host=$serverId"
@@ -82,7 +85,7 @@ function Invoke-StopAndQuitResume {
     if ([DateTime]::UtcNow -gt $deadline) { throw 'Missing stopped notice or Continue' }
   } until ($dom.notice -and $dom.button -and $dom.composer -ceq '')
   $obs.parked = Get-ChecklistRun
-  if ($obs.parked.status -ne 'waiting' -or $obs.parked.runId -ne $obs.skill.runId) { throw 'Wrong parked task' }
+  if ($obs.parked.interruptCause -cne 'user_stop' -or $obs.parked.status -ne 'waiting' -or $obs.parked.runId -ne $obs.skill.runId) { throw 'Wrong parked task' }
   Save-StopScreen $dom
   $obs.continueAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $obs.action = Get-StopDom continue

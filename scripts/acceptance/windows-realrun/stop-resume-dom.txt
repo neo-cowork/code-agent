@@ -39,7 +39,7 @@ if (action === 'focus') {
   const options = cards.length === 1 ? [...cards[0].querySelectorAll('button')]
     .filter(el => actionable(el) && /^(允许|Allow)$/.test(el.innerText.trim())) : [];
   if (options.length !== 1) throw Error('No unique one-time permission');
-  options[0].focus();
+  review.element = options[0];
   review.allow = options[0].innerText.trim();
 }
 return review;

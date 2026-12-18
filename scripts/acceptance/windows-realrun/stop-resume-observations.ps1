@@ -37,6 +37,17 @@ function Wait-ChecklistWriter {
     $events = @(Read-WriterReceipts)
     $tools = @($events | Where-Object type -eq 'tool_call_start')
     $requests = @($events | Where-Object type -eq 'permission_request')
+    if ($tools.Count -or $requests.Count) {
+      $model = Invoke-LoopbackStub GET '/__stub/status'
+      $call = $model.writerCall.call
+      $arguments = $call.function.arguments | ConvertFrom-Json
+      $tasks = @($events | Where-Object type -eq 'task_start')
+      if ($tasks.Count -ne 1 -or $tasks[0].data.runId -cne $obs.skill.runId -or
+          $tools.Count -ne 1 -or !$tools[0].data.turnId -or $tools[0].data.id -cne $call.id -or $tools[0].data.name -cne 'Bash' -or
+          $tools[0].data.arguments.command -cne $config.command -or $tools[0].data.arguments.run_in_background -ne $false -or
+          $arguments.command -cne $config.command -or $arguments.run_in_background -ne $false -or
+          (Get-ChecklistRun).runId -ne $obs.skill.runId) { throw 'Unmatched writer receipt' }
+    }
     if ($requests.Count -gt 0 -and !$obs.approval) {
       $request = $requests[0].data
       if ($requests.Count -ne 1 -or $request.tool -cne 'Bash' -or $request.type -ne 'command' -or
@@ -44,20 +55,19 @@ function Wait-ChecklistWriter {
           (Get-FileHash $writer).Hash -ne (Get-FileHash (Join-Path $scriptRoot 'verify-release-checklist.cjs')).Hash) {
         throw 'Unexpected approval request'
       }
-      $model = Invoke-LoopbackStub GET '/__stub/status'
-      if (!$model.writerCall -or (Get-ChecklistRun).runId -ne $obs.skill.runId) { throw 'Unmatched writer approval' }
       Start-Sleep -Milliseconds 500
       Focus-AppWindow
       $card = Get-StopDom approve
       $shot = Save-FullScreenPng 'screenshots/approval.png'
-      $obs.approval = @{ requestId = $request.id; card = $card; hash = $shot.sha256 }
+      $element = $card.element.'element-6066-11e4-a52e-4f735466cecf'
+      if (!$element) { throw 'Missing one-time approval element' }
+      $card.PSObject.Properties.Remove('element')
+      [void](Invoke-WebDriverRequest POST "/session/$driverSessionId/element/$element/click" @{})
+      $obs.approval = @{ requestId = $request.id; toolId = $call.id; card = $card; hash = $shot.sha256 }
       Save-StopJson 'approval.json' $obs.approval
-      [void](Send-AppKeys -Keys '{ENTER}')
     }
     if ($tools.Count -eq 1 -and (Test-Path -LiteralPath $progress)) {
       $tool = $tools[0].data
-      if ($tool.name -cne 'Bash' -or $tool.arguments.command -cne $config.command -or
-          $tool.arguments.run_in_background -ne $false -or !$tool.turnId) { throw 'Wrong writer tool' }
       Write-ScenarioLog "run=$($obs.skill.runId) toolStart=$($tools[0] | ConvertTo-Json -Compress -Depth 8)"
       return $tool.turnId
     }

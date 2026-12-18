@@ -1,6 +1,7 @@
 // Subscribe before submitting the skill. Only persist the seeded task's execution receipts.
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
 
 const [root, dataDir, output, sessionId] = process.argv.slice(2);
@@ -23,7 +24,7 @@ async function connect() {
 try {
   const stream = await connect();
   fs.writeFileSync(output, '', { flag: 'wx' });
-  for await (const line of createInterface({ input: (await import('node:stream')).Readable.fromWeb(stream) })) {
+  for await (const line of createInterface({ input: Readable.fromWeb(stream) })) {
     if (!line.startsWith('data:')) continue;
     const { channel, args } = JSON.parse(line.slice(5));
     if (channel !== 'agent:event' || args?.sessionId !== sessionId) continue;

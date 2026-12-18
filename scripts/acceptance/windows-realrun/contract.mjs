@@ -323,13 +323,13 @@ export async function validateEvidenceBundle(evidenceDir, options = {}) {
       }
     }
 
-    if (scenarioConfig.phase === 'baseline' || scenarioConfig.phase === 'attach') {
+    if (['baseline', 'attach', 'stop-resume'].includes(scenarioConfig.phase)) {
       await validateResidentHostEvidence(
         result,
         scenarioConfig,
         evidenceDir,
         {
-          inspectPngFile,
+          seed: SCENARIO_SPEC.seededConversation, inspectPngFile,
           readUtf8StripBom,
           listNonEmptyFilesRecursive,
         },
