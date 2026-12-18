@@ -51,6 +51,7 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       turnId?: string;
       mode: EarlyFirstStepRetractionKind | 'cancel_pending';
       fallbackToRecent?: boolean;
+      dropQueuedAppApproval?: (workItemId: string) => void;
     }
   /**
    * `target`：用户点名了要作用在哪一件活上（task_status 列出的编号）。

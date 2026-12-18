@@ -1,3 +1,4 @@
+import { registerAppStopCases } from './voiceAppStopCases';
 import { registerVoiceWebOpenCases } from './voiceWebOpenCases';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
@@ -25,6 +26,7 @@ const harness = vi.hoisted(() => ({
   permissionRequests: [] as Array<{ tool: string; details?: Record<string, unknown>; requestId: string }>,
   permissionBehavior: 'deny' as 'allow' | 'deny' | 'pending',
   pendingPermissionResolvers: [] as Array<(result: PermissionAskResult) => void>,
+  launch: null as null | ((name: string) => ToolExecutionResult),
   toolExecutionDelayMs: 80,
   cuaLaunchRegistered: true,
   legacyComputerRegistered: true,
@@ -61,6 +63,7 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
     }
     const endedAt = Date.now();
     harness.toolCalls.push({ toolName, params: { ...params }, startedAt, endedAt });
+    if (harness.launch && toolName === 'mcp__cua-driver__launch_app') return harness.launch(String(params.name));
     return { success: true, output: `Executed ${toolName}` };
   };
   const defs: Record<string, FakeToolEntry> = {};
@@ -512,6 +515,7 @@ describe('Voice early first-step open (production path)', () => {
     return { ws, onEvent: harness.lastOnEvent!, onToolCall: harness.lastOnToolCall! };
   }
 
+  registerAppStopCases(harness, startCall, name => mintAppGrantSession(SESSION_ID, { name }, EPOCH));
   registerVoiceWebOpenCases(harness, startCall);
   it('opens a named app before speech end, buffers timing until matching speech stop, and emits negative latency once', async () => {
     mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH);

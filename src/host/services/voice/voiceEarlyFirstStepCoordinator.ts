@@ -301,6 +301,7 @@ export async function dispatchEarlyFirstStepIntent(
     }),
   );
 
+  const appCopy = appLocale ? VOICE_APP_STOP[appLocale] : undefined;
   const isCancelled = () => record.retracted || record.status === 'cancelled';
   await deps.ensureListener(state);
   if (isCancelled() || state.emit === null) {
@@ -314,7 +315,7 @@ export async function dispatchEarlyFirstStepIntent(
   deps.upsert(state, {
     id: workItemId,
     title: record.title,
-    shortName: keepManagedPage ? VOICE_WEB_OPEN[getHostUiLocale()].shortName : record.title.slice(0, 6),
+    shortName: keepManagedPage ? VOICE_WEB_OPEN[getHostUiLocale()].shortName : record.title,
     laneKey: `early:${intent.utteranceId}`,
     submissionKey: `early:${intent.utteranceId}:${record.actionKey}`,
     dispatchOrigin: 'host_routed',
@@ -341,7 +342,7 @@ export async function dispatchEarlyFirstStepIntent(
     if (typeof tm.executeBoundedBackgroundTool !== 'function') {
       record.status = 'failed';
       state.firstStepClocks.delete(workItemId);
-      deps.settle(state, workItemId, 'failed', 'Bounded tool execution unavailable');
+      deps.settle(state, workItemId, 'failed', appCopy?.failed ?? 'Bounded tool execution unavailable');
       return 'EARLY_FIRST_STEP_FAILED';
     }
     const result = await tm.executeBoundedBackgroundTool({
@@ -376,20 +377,20 @@ export async function dispatchEarlyFirstStepIntent(
     if (!started) {
       record.status = 'denied';
       state.firstStepClocks.delete(workItemId);
-      deps.settle(state, workItemId, 'failed', result.error ?? 'Approval required or denied');
+      deps.settle(state, workItemId, 'failed', appCopy?.denied ?? result.error ?? 'Approval required or denied');
       return 'EARLY_FIRST_STEP_DENIED';
     }
     record.status = 'failed';
     const clock = state.firstStepClocks.get(workItemId);
     if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(workItemId);
-    deps.settle(state, workItemId, 'failed', result.error ?? 'Early open failed');
+    deps.settle(state, workItemId, 'failed', appCopy?.failed ?? result.error ?? 'Early open failed');
     return 'EARLY_FIRST_STEP_FAILED';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     record.status = record.retracted ? 'cancelled' : 'failed';
     const clock = state.firstStepClocks.get(workItemId);
     if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(workItemId);
-    deps.settle(state, workItemId, record.retracted ? 'cancelled' : 'failed', message);
+    deps.settle(state, workItemId, record.retracted ? 'cancelled' : 'failed', appCopy?.failed ?? message);
     return record.retracted ? 'EARLY_FIRST_STEP_CANCELLED' : 'EARLY_FIRST_STEP_FAILED';
   }
 }
@@ -467,10 +468,11 @@ export async function retractEarlyFirstStepIntent(
   for (const record of targets) {
     record.retracted = true;
     if (intent.mode === 'stop') {
+      if (record.action.kind === 'open_application') intent.dropQueuedAppApproval?.(record.workItemId);
       record.suppressFinalDelegate = true;
       record.retractionAcknowledged = true;
       state.earlyFirstStep.retractedUtterances.set(record.utteranceId, {
-        mode: 'stop', speech,
+        mode: 'stop', speech: record === anchor ? speech : stopSpeech(record),
       });
     }
   }
