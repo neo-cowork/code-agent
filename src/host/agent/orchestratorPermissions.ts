@@ -468,6 +468,7 @@ export class OrchestratorPermissionIsland {
   cancelPendingRequest(id: string, options?: { withdrawal?: 'env-blocked-sibling' }): boolean {
     const entry = this.pendingPermissions.get(id);
     if (!entry) return false;
+    if (options?.withdrawal === 'env-blocked-sibling' && entry.parked) return false;
     noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
     const repo = this.getPendingApprovalRepo();
     if (entry.parked && repo) {
@@ -854,7 +855,9 @@ export class OrchestratorPermissionIsland {
         },
         request: fullRequest,
       });
-      const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask
+      const foreignBackgroundIdentity = Boolean(fullRequest.agentId
+        || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
+      const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
         ? trackEnvBlockedApprovalCancellation({
           toolBatch,
           requestId: fullRequest.id,
