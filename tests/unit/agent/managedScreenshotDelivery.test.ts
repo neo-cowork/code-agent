@@ -1,5 +1,5 @@
 // Same capture boundary and temporary SessionRepository as computerUseScreenshotRuns.
-// Script inference and pixel analysis only. Permission responses go through TaskManager.
+// Script inference and pixel analysis. Permission responses go through TaskManager.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -65,6 +65,7 @@ import { applySessionsMigrations, applyTelemetryTurnsMigrations } from '../../..
 import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import { getComputerSurface } from '../../../src/host/services/desktop/computerSurface';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
@@ -122,6 +123,12 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
     saveTodos: async () => {},
   }),
 }));
+// Empty capture workspaces need no language servers. Keep the real workspace
+// watcher and drain logic without launching external processes per scenario.
+vi.mock(import('../../../src/host/agent/orchestrator/workspaceServices'), async (original) => ({
+  ...await original(),
+  initializeLSP: async () => {},
+}));
 vi.mock('../../../src/host/agent/agentRequirementsAnalyzer', () => ({
   getAgentRequirementsAnalyzer: () => ({ analyze: async () => ({ needsAutoAgent: false }) }),
 }));
@@ -178,6 +185,9 @@ describe('managed screenshot delivery through delegate_task', () => {
     mkdirSync(dataDir);
     mkdirSync(workspace);
     vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    // Isolate user hooks and keep the fixture independent of the host display.
+    vi.stubEnv('HOME', root);
+    vi.spyOn(getComputerSurface(), 'getDisplayInfo').mockResolvedValue(null);
     osCapture.commands.length = 0;
 
     db = new Database(path.join(dataDir, 'code-agent.db'));
