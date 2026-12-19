@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // ============================================================================
 // excel_generate (P1 Wave 4 D2b — network/document_generation: native ToolModule)
 //
@@ -349,6 +350,8 @@ export async function executeExcelGenerate(
       column.width = Math.min(Math.max(maxLength * 1.2, 10), 50);
     });
 
+    const blocked = await spreadsheetWriteFailure(finalPath);
+    if (blocked) return blocked;
     await workbook.xlsx.writeFile(finalPath);
 
     const stats = fs.statSync(finalPath);

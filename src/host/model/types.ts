@@ -83,6 +83,8 @@ export interface ModelResponse {
   searchTrace?: Array<{ id?: string; action?: string; query?: string; url?: string }>;
   // Token usage from API response（inputTokens = 非缓存输入，见 wrappers/usageNormalization.ts）
   usage?: {
+    /** A provider count was absent. Numeric defaults remain available for display only. */
+    usageIncomplete?: boolean;
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens?: number;
@@ -148,6 +150,7 @@ export interface StreamChunk {
     argumentsDelta?: string;
   };
   // Real-time token estimation (type: 'token_estimate') / real usage (type: 'usage')
+  usageIncomplete?: boolean;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
