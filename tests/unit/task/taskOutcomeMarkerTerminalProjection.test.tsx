@@ -699,7 +699,9 @@ describe('delegated empty final file receipt', () => {
     const path = join(host.workspace, target);
     mkdirSync(dirname(path), { recursive: true });
     const rewrite = scenario === 'rewritten input' || scenario.startsWith('in-place edit');
-    const timestamp = rewrite ? Math.floor(statSync(path).birthtimeMs) + 1 : Date.now() - 100;
+    // Linux keeps each staged file's own birthtime, so the run starts after the last one.
+    const staged = [path, ...inputs.map((input) => join(host.workspace, input))];
+    const timestamp = rewrite ? Math.floor(Math.max(...staged.map((file) => statSync(file).birthtimeMs))) + 1 : Date.now() - 100;
     const absent = scenario.endsWith('absent');
     const stale = scenario === 'wrapped stale';
     const csv = target.endsWith('.csv');

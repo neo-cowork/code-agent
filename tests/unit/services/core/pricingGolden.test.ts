@@ -7,7 +7,7 @@ const GOLDEN_PROVIDERS = [
   "openai", "openai", "openai", "openai", "openai", "openai",
   "openai", "openai", "openai", "openai", "openai", "openai",
   "openai", "claude", "claude", "claude", "claude", "claude",
-  "claude", "claude", "gemini", "gemini", "gemini", "gemini",
+  "claude", "claude", "gemini", "gemini", "gemini", "gemini", "gemini",
   "gemini", "gemini", "gemini", "deepseek", "deepseek", "zhipu",
   "zhipu", "zhipu", "zhipu", "zhipu", "zhipu", "zhipu",
   "zhipu", "zhipu", "zhipu", "zhipu", "qwen", "qwen",
@@ -16,9 +16,9 @@ const GOLDEN_PROVIDERS = [
   "moonshot", "moonshot", "moonshot", "minimax", "minimax", "minimax",
   "minimax", "longcat", "longcat", "xiaomi", "xiaomi", "xiaomi",
   "openrouter", "openrouter", "openrouter", "openrouter", "openrouter", "openrouter",
-  "openrouter", "openrouter", "openrouter", "openrouter", "openrouter", "openrouter",
+  "openrouter", "openrouter", "openrouter", "openrouter", "openrouter", "openrouter", "openrouter",
   "openrouter", "perplexity", "perplexity", "perplexity", "perplexity", "volcengine",
-  "volcengine", "volcengine", "volcengine", "volcengine", "volcengine", "volcengine",
+  "volcengine", "volcengine", "volcengine", "volcengine", "volcengine", "volcengine", "volcengine",
   "volcengine", "grok", "grok", "grok", "grok", "grok",
   "deepseek", "deepseek", "deepseek", "deepseek", "openai", "openai",
   "claude", "claude", "claude", "zhipu", "moonshot", "openai",
@@ -194,6 +194,14 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0.3645,
     "zero": 0,
     "large": 4.29
+  },
+  {
+    "inputOutput": 0.525,
+    "cacheRead": 0.5265,
+    "cacheCreation": 0.571875,
+    "allFour": 0.54525,
+    "zero": 0,
+    "large": 6.405
   },
   {
     "inputOutput": 0.525,
@@ -630,10 +638,18 @@ const GOLDEN_EXPECTED_COST_USD = [
   {
     "inputOutput": 0.525,
     "cacheRead": 0.5265,
-    "cacheCreation": 0.527083325,
-    "allFour": 0.5273333299999999,
+    "cacheCreation": 0.571875,
+    "allFour": 0.54525,
     "zero": 0,
-    "large": 6.0466666
+    "large": 6.405
+  },
+  {
+    "inputOutput": 0.525,
+    "cacheRead": 0.5265,
+    "cacheCreation": 0.571875,
+    "allFour": 0.54525,
+    "zero": 0,
+    "large": 6.405
   },
   {
     "inputOutput": 0.8,
@@ -660,12 +676,12 @@ const GOLDEN_EXPECTED_COST_USD = [
     "large": 0.3347
   },
   {
-    "inputOutput": 0.1642288,
-    "cacheRead": 0.1682288,
-    "cacheCreation": 0.191984675,
-    "allFour": 0.17933115000000002,
+    "inputOutput": 0.1635328,
+    "cacheRead": 0.1675328,
+    "cacheCreation": 0.191071175,
+    "allFour": 0.17854815000000002,
     "zero": 0,
-    "large": 2.388429
+    "large": 2.376249
   },
   {
     "inputOutput": 1.05,
@@ -706,6 +722,14 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0.32922645000000006,
     "zero": 0,
     "large": 3.889634
+  },
+  {
+    "inputOutput": 0.1566765,
+    "cacheRead": 0.1571241,
+    "cacheCreation": 0.1706655625,
+    "allFour": 0.16271972499999998,
+    "zero": 0,
+    "large": 1.9114545000000003
   },
   {
     "inputOutput": 0.15585550000000004,

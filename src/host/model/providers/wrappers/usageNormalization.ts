@@ -18,6 +18,7 @@ interface NormalizedContextTokenUsage {
 }
 
 export interface NormalizedTokenUsage {
+  usageIncomplete?: boolean;
   /** 非缓存输入 tokens（账单口径：多迭代时为各执行迭代之和） */
   inputTokens: number;
   outputTokens: number;
@@ -33,6 +34,7 @@ export interface NormalizedTokenUsage {
 }
 
 interface NormalizedIterationEntry {
+  usageIncomplete?: boolean;
   type?: string;
   inputTokens: number;
   outputTokens: number;
@@ -127,6 +129,7 @@ function buildIterationsNormalizedUsage(
   return {
     inputTokens,
     outputTokens,
+    ...(executorIterations.some(iter => iter.usageIncomplete) ? { usageIncomplete: true } : {}),
     ...(totalCacheRead > 0 ? { cacheReadTokens: totalCacheRead } : {}),
     ...(totalCacheCreation > 0 ? { cacheCreationTokens: totalCacheCreation } : {}),
     ...(contextUsage ? { contextUsage } : {}),
@@ -137,6 +140,7 @@ export function normalizeClaudeUsage(usage: ClaudeUsageShape): NormalizedTokenUs
   const rawIterations = Array.isArray(usage.iterations)
     ? (usage.iterations as ClaudeUsageIterationShape[]).map((iter) => ({
         type: iter?.type,
+        usageIncomplete: iter?.input_tokens == null || iter?.output_tokens == null,
         inputTokens: iter?.input_tokens ?? 0,
         outputTokens: iter?.output_tokens ?? 0,
         cacheReadTokens: iter?.cache_read_input_tokens,
@@ -154,6 +158,7 @@ export function normalizeClaudeUsage(usage: ClaudeUsageShape): NormalizedTokenUs
   const normalized: NormalizedTokenUsage = {
     inputTokens: usage.input_tokens ?? 0,
     outputTokens: usage.output_tokens ?? 0,
+    ...(usage.input_tokens == null || usage.output_tokens == null ? { usageIncomplete: true } : {}),
   };
   if (usage.cache_read_input_tokens && usage.cache_read_input_tokens > 0) {
     normalized.cacheReadTokens = usage.cache_read_input_tokens;
@@ -189,6 +194,7 @@ export function normalizeOpenAIUsage(usage: OpenAIUsageShape): NormalizedTokenUs
     // OpenAI 系 prompt_tokens 含缓存命中和写入部分 → 扣除后才是普通输入
     inputTokens: Math.max(0, promptTokens - cachedTokens - cacheWriteTokens),
     outputTokens: usage.completion_tokens ?? 0,
+    ...(usage.prompt_tokens == null || usage.completion_tokens == null ? { usageIncomplete: true } : {}),
   };
   if (cachedTokens > 0) {
     normalized.cacheReadTokens = cachedTokens;
@@ -239,6 +245,7 @@ function extractAiSdkAnthropicIterations(
   return rawIterations.map((item) => {
     const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
     return {
+      usageIncomplete: typeof rec.inputTokens !== 'number' || typeof rec.outputTokens !== 'number',
       type: typeof rec.type === 'string' ? rec.type : undefined,
       inputTokens: typeof rec.inputTokens === 'number' ? rec.inputTokens : 0,
       outputTokens: typeof rec.outputTokens === 'number' ? rec.outputTokens : 0,
@@ -270,6 +277,7 @@ export function normalizeAiSdkUsage(
   const normalized: NormalizedTokenUsage = {
     inputTokens: details?.noCacheTokens ?? Math.max(0, totalInput - cacheRead - cacheWrite),
     outputTokens: usage.outputTokens ?? 0,
+    ...((usage.inputTokens == null && details?.noCacheTokens == null) || usage.outputTokens == null ? { usageIncomplete: true } : {}),
   };
   if (cacheRead > 0) normalized.cacheReadTokens = cacheRead;
   if (cacheWrite > 0) normalized.cacheCreationTokens = cacheWrite;
@@ -288,6 +296,7 @@ export function normalizeGeminiUsage(usage: GeminiUsageShape): NormalizedTokenUs
   const normalized: NormalizedTokenUsage = {
     inputTokens: Math.max(0, promptTokens - cachedTokens),
     outputTokens: usage.candidatesTokenCount ?? 0,
+    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true } : {}),
   };
   if (cachedTokens > 0) {
     normalized.cacheReadTokens = cachedTokens;

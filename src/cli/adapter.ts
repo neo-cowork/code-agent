@@ -2,6 +2,7 @@
 // CLI Adapter - 适配 AgentLoop 到 CLI
 // ============================================================================
 
+import { projectInferenceHistory } from '../host/context/inferenceHistory';
 import {
   createAgentLoop,
   buildCLIConfig,
@@ -812,7 +813,7 @@ export class CLIAgent {
       const session = await sessionManager.restoreSession(sessionId);
       if (session) {
         this.sessionId = session.id;
-        this.messages = session.messages;
+        this.messages = projectInferenceHistory(session.messages);
         // 恢复 PR 关联信息
         if (session.prLink) {
           this.prLink = session.prLink;

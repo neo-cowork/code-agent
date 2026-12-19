@@ -7,7 +7,7 @@ import { PROVIDER_REGISTRY } from './providerRegistry';
  * 自定义连接直连的是哪家内置供应商（如智谱 Coding 套餐接成自定义连接）：按官方接口域名认。
  * 中转站（含 0ki）认不出，返回 undefined。
  */
-function builtinVendorByHost(baseUrl: string | undefined): string | undefined {
+export function builtinVendorByHost(baseUrl: string | undefined): string | undefined {
   if (!baseUrl) return undefined;
   try {
     const { host } = new URL(baseUrl);
