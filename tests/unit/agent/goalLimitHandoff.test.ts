@@ -96,3 +96,47 @@ describe('goal limit handoff', () => {
     expect(text).not.toMatch(/Done|Not done|\p{Script=Han}/u);
   });
 });
+
+describe('explicit handoff language across the goal limit', () => {
+  const french = [
+    '**Terminé**', 'Aucun résultat visible pour le moment.', '',
+    '**À faire**', 'La tâche reste à terminer.', '',
+    '**Comment continuer**', 'Répondez « Continuer » pour reprendre.',
+  ].join('\n');
+  const japanese = [
+    '**完了したこと**', 'まだ成果物はありません。', '',
+    '**残っていること**', '作業はまだ完了していません。', '',
+    '**再開するには**', '「続けて」と返信してください。',
+  ].join('\n');
+
+  for (const [label, content] of [['stale', stale], ['blank', '']] as const) {
+    it.each([
+      ['回复请使用法语。', 'Répondez entièrement en français', french],
+      ['请用日语回复', '日本語', japanese],
+    ])('%s overrides Chinese for ' + label, async (instruction, directive, expected) => {
+      const { text, forcedPrompt } = await run(content, task + ' ' + instruction);
+      expect(text).toBe(expected);
+      expect(text).not.toMatch(/summary\.md|项目周报|obsolete|Read|Wrote/);
+      expect(forcedPrompt).toContain(directive);
+    });
+  }
+
+  it('honors reply-first instructions and preserves valid Japanese with a Chinese filename', async () => {
+    const reply = 'まだ「项目周报.md」を読んでいません。「続けて」と返信してください。';
+    const result = await run(reply, task + ' 回答请使用日文。', 'en');
+    expect(result.forcedPrompt).toContain('日本語');
+    expect(result.text).toBe(reply);
+    expect((await run('', task + ' Respond in Japanese.', 'en')).text).toBe(japanese);
+  });
+
+  it('does not take language instructions from a quotation or filename', async () => {
+    const { text } = await run(stale, '请阅读 `请用日语回复.md`，摘录“回复请使用法语。”');
+    expect(text).toContain('**如何继续**');
+  });
+
+  it('uses the last affirmative language and ignores exclusions in either order', async () => {
+    expect((await run(stale, '请用日语回复，回复改用法语。')).text).toBe(french);
+    expect((await run('', '回复请使用法语，不要用日语回复。')).text).toBe(french);
+    expect((await run('', '请用日语回复，回复不要使用法语。')).text).toBe(japanese);
+  });
+});

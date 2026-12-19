@@ -101,8 +101,9 @@ export function buildMaxStepsPrompt(lang: PromptLanguage = readPromptLanguage())
 export function activateMaxStepsFinalResponse(ctx: RuntimeContext, limitReason?: string, code?: HostReasonCode): void {
   if (ctx.control.forceFinalResponseReason) return;
   const lang = handoffLanguage(ctx);
-  const prompt = buildMaxStepsPrompt(lang === 'fr' ? readPromptLanguage() : lang);
-  const instruction = lang === 'fr' ? '\nRépondez entièrement en français, titres compris. Pour reprendre, proposez de répondre « Continuer ».' : '';
+  const copy = extraHandoffCopy(lang);
+  const prompt = buildMaxStepsPrompt(lang === 'zh' || lang === 'en' ? lang : readPromptLanguage());
+  const instruction = copy ? `\n${copy.directive}` : '';
   const context = limitReason && code !== HostReasonCode.GoalAbortTurnLimit
     ? `\n<internal-context>Resource handoff: ${limitReason}. Do not repeat this internal context to the user.</internal-context>`
     : '';
@@ -131,6 +132,7 @@ function buildMaxStepsPartialResultContent(ctx: RuntimeContext): string {
   const pendingActions = goalSummary?.pending ?? [];
 
   const lang = handoffLanguage(ctx);
+  const copy = extraHandoffCopy(lang);
   const en = lang === 'en';
   const doneLines: string[] = [];
   if (modifiedFiles.length > 0) {
@@ -140,16 +142,16 @@ function buildMaxStepsPartialResultContent(ctx: RuntimeContext): string {
       return relativePath.startsWith('..') ? path.basename(file) : relativePath;
     }).join(lang === 'zh' ? '、' : ', ');
     const more = modifiedFiles.length > 10;
-    if (lang === 'fr') doneLines.push(`- Fichiers modifiés (${modifiedFiles.length}) : ${shown}${more ? '…' : ''}`);
+    if (copy) doneLines.push(`- ${copy.files} (${modifiedFiles.length}): ${shown}${more ? '…' : ''}`);
     else doneLines.push(en
       ? `- Files changed (${modifiedFiles.length}): ${shown}${more ? ' and more' : ''}`
       : `- 已改动文件（共 ${modifiedFiles.length} 个）：${shown}${more ? ' 等' : ''}`);
   }
-  if (lang === 'fr') {
+  if (copy) {
     return [
-      '**Terminé**', doneLines[0] ?? 'Aucun résultat visible pour le moment.', '',
-      '**À faire**', 'La tâche reste à terminer.', '',
-      '**Comment continuer**', 'Répondez « Continuer » pour reprendre.',
+      `**${copy.done}**`, doneLines[0] ?? copy.empty, '',
+      `**${copy.pending}**`, copy.remaining, '',
+      `**${copy.resume}**`, copy.guidance,
     ].join('\n');
   }
   if (lastAssistantText) {
@@ -181,18 +183,55 @@ function buildMaxStepsPartialResultContent(ctx: RuntimeContext): string {
   ].join('\n');
 }
 
-// Only explicit reply instructions select a local template. The model sees
-// the original turn for all other languages. Never infer intent from filenames.
-function handoffLanguage(ctx: RuntimeContext): PromptLanguage | 'fr' {
-  const request = ctx.turn?.runUserPrompt ?? '';
-  const instruction = /(?:用|以)\s*(英语|英文|中文|汉语|法语|法文)\s*(?:来)?(?:回复|回答|作答|答复|输出)|\b(?:reply|respond|answer)\s+in\s+(english|chinese|mandarin|french)\b/gi;
-  let selected: PromptLanguage | 'fr' = readPromptLanguage();
-  for (const match of request.matchAll(instruction)) {
+// Keep the model directive and the tool-free replacement together. A request
+// for a reply language does not change the UI or translate file names.
+const extraHandoffs = {
+  fr: {
+    directive: 'Répondez entièrement en français, titres compris. Pour reprendre, proposez de répondre « Continuer ».',
+    done: 'Terminé', files: 'Fichiers modifiés', empty: 'Aucun résultat visible pour le moment.',
+    pending: 'À faire', remaining: 'La tâche reste à terminer.',
+    resume: 'Comment continuer', guidance: 'Répondez « Continuer » pour reprendre.',
+  },
+  ja: {
+    directive: '見出しも本文もすべて日本語で書いてください。再開するには「続けて」と返信するよう案内してください。',
+    done: '完了したこと', files: '変更したファイル', empty: 'まだ成果物はありません。',
+    pending: '残っていること', remaining: '作業はまだ完了していません。',
+    resume: '再開するには', guidance: '「続けて」と返信してください。',
+  },
+};
+
+type HandoffLanguage = PromptLanguage | keyof typeof extraHandoffs;
+
+function extraHandoffCopy(lang: HandoffLanguage) {
+  return lang === 'zh' || lang === 'en' ? undefined : extraHandoffs[lang];
+}
+
+const languageNames: Record<string, HandoffLanguage> = {
+  英语: 'en', 英文: 'en', english: 'en',
+  中文: 'zh', 汉语: 'zh', chinese: 'zh', mandarin: 'zh',
+  法语: 'fr', 法文: 'fr', french: 'fr',
+  日语: 'ja', 日文: 'ja', japanese: 'ja',
+};
+
+// Match both 用…回复 and 回复请使用… without treating the language of
+// a document or the task itself as a request to switch reply languages.
+const replyVerb = '(?:回复|回答|作答|答复|输出)';
+const useLanguage = '(?:使用|采用|改用|换成|改为|用|以)';
+const names = Object.keys(languageNames).join('|');
+const replyInstruction = new RegExp([
+  `${useLanguage}\\s*(${names})\\s*(?:来)?${replyVerb}`,
+  `${replyVerb}\\s*(?:请|时请|时)?(?:全程|统一|全部)?${useLanguage}\\s*(${names})`,
+  `\\b(?:reply|respond|answer)\\s+in\\s+(${names})\\b`,
+].join('|'), 'gi');
+
+function handoffLanguage(ctx: RuntimeContext): HandoffLanguage {
+  const request = (ctx.turn?.runUserPrompt ?? '').replace(/`[^`\n]*`|“[^”\n]*”|「[^」\n]*」|"[^"\n]*"/g, ' ');
+  let selected: HandoffLanguage = readPromptLanguage();
+  for (const match of request.matchAll(replyInstruction)) {
+    if (/^\.\w/.test(request.slice(match.index + match[0].length))) continue;
     const prefix = request.slice(0, match.index).trimEnd();
-    if (/(?:不|不要|不用|请勿|别|禁止|避免|不得|不能|无需|不可)(?:再|使|采)?$|\b(?:not|never|don['’]t|avoid)$/i.test(prefix)) continue;
-    const language = match[1] ?? match[2];
-    if (/^(?:法|french)/i.test(language)) selected = 'fr';
-    else selected = /^(?:英|english)/i.test(language) ? 'en' : 'zh';
+    if (/(?:不|不要|不用|请勿|别|禁止|避免|不得|不能|无需|不可)(?:再)?$|\b(?:not|never|don['’]t|avoid)$/i.test(prefix)) continue;
+    selected = languageNames[(match[1] ?? match[2] ?? match[3]).toLowerCase()];
   }
   return selected;
 }
