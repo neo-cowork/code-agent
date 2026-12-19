@@ -162,6 +162,33 @@ describe('foreground task-result wake', () => {
     stateChangeListener = undefined;
   });
 
+  it('reports three PPT images with spaces before a single foreground style choice', async () => {
+    const directory = '/tmp/Q3 report';
+    const resultText = ['corporate', 'minimal', 'bold-editorial'].map(theme =>
+      `![${theme}](<${directory}/theme-samples/${theme}.png>)`).join('\n\n');
+    await createForegroundWake(dependencies())({
+      ...task(), resultText, options: { mode: 'normal', pptSample: { stage: 'preview', directory } },
+    }, 'completed');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const [prompt, , options] = sendMessage.mock.calls[0];
+    expect(prompt).toContain(resultText);
+    expect(prompt).toContain('AskUserQuestion once');
+    expect(prompt).toContain('After the user answers, call no more tools.');
+    expect(prompt).toContain('[用 <theme> 合成整套 PPT](!send)');
+    expect(options.allowedToolNames).toContain('AskUserQuestion');
+    expect(options.allowedToolNames).not.toContain('delegate_task');
+  });
+
+  it('delivers the composed PPT in the user language without script output', async () => {
+    const directory = '/tmp/Q3 report';
+    await createForegroundWake(dependencies())({
+      ...task(), resultText: `[PPTX](<${directory}/deck.pptx>)`, options: { mode: 'normal', pptSample: { stage: 'compose', directory, theme: 'minimal' } },
+    }, 'completed');
+    const [prompt] = sendMessage.mock.calls[0];
+    expect(prompt).toContain("In the user's language, deliver the completed minimal deck");
+    expect(prompt).toContain('Do not mention folders, slides.json, image counts or English script output.');
+  });
+
   it.each(['completed', 'failed'] as const)('wakes for %s with hidden input, a read-only tool face and no foreground brain block', async (status) => {
     const wake = createForegroundWake(dependencies());
 

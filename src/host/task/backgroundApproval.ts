@@ -1,6 +1,6 @@
 import type { AgentRunOptions } from '../research/types';
 
-export type BackgroundRunOptions = AgentRunOptions & { confirmBeforeRun?: boolean };
+export type BackgroundRunOptions = AgentRunOptions & { confirmBeforeRun?: boolean; pptSample?: import('../services/commandCenter/pptSample').PptSampleJob };
 
 // Admission records the lane policy only. The lane may never request permission.
 export function approvalReceipt(options: BackgroundRunOptions | undefined, locale: 'zh' | 'en'): string {

@@ -1,3 +1,4 @@
+import { pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -259,7 +260,8 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 用户绕过团长直接给这个任务补过话（N-SUBAGENT-INPUT）：收工汇总要知道，免得漏掉用户改过的要求
   const supplement = task.userInputCount ? `期间用户直接给它补了 ${task.userInputCount} 句。` : '';
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
-  const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
+  const resultText = (task.resultText ?? task.summary ?? task.detail ?? '无摘要')
+    + (status === 'completed' ? pptSampleReport(task) : '');
   // 宿主判了失败（如写文件没成功），摘要却是任务自己写的「已保存」：唤醒轮曾照摘要说成「已完成」，与任务卡的「已失败」打架
   const failedRule = status === 'failed'
     ? '结局以「已失败」为准：摘要是任务自己写的，即使里面说已完成或已保存，汇报时也要说明这个任务没有完成，不要说成已完成。'

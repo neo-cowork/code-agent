@@ -1,6 +1,7 @@
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
+import { pptSamplePlan, pptSampleReceipt, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -55,6 +56,9 @@ import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/
 import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
+// Model-facing: the drafted plan may be the drawing the packaged PPT workflow replaces, so it is not run either.
+const PPT_STEP_UNRESOLVED_MESSAGE = 'Nothing was started: the host could not confirm which PPT step this task is. '
+  + 'Tell the user in their language that the style preview could not start safely this time and can be retried. Do not run the drafted plan another way.';
 
 function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? args[key].trim() : '';
@@ -160,6 +164,7 @@ function delegateTaskReceipt(
   result: Exclude<SpawnSessionTaskResult, { outcome: 'requires_choice' }>,
   prefix = '',
   includeTaskIds = false,
+  pptSample?: PptSampleJob,
 ): ToolResult<string> {
   return {
     ok: true,
@@ -169,10 +174,10 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: result.task.options?.confirmBeforeRun
+      modelGuidance: (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
-        + '不要让用户去等或确认一张还没出现的审批卡。',
+        + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
     },
   };
 }
@@ -204,8 +209,8 @@ export async function executeDelegateTask(
   const rawShortName = stringArg(args, 'short_name');
   const laneKey = stringArg(args, 'lane_key');
   const submissionKey = stringArg(args, 'submission_key');
-  const prompt = stringArg(args, 'prompt');
-  if (!title || !rawShortName || !laneKey || !submissionKey || !prompt) {
+  const rawPrompt = stringArg(args, 'prompt');
+  if (!title || !rawShortName || !laneKey || !submissionKey || !rawPrompt) {
     return { ok: false, error: 'title, short_name, lane_key, submission_key and prompt are required', code: 'INVALID_ARGS' };
   }
   const shortName = normalizeSessionTaskShortName(rawShortName, title);
@@ -222,20 +227,38 @@ export async function executeDelegateTask(
     };
   }
 
+  let pptSample: PptSampleJob | undefined;
+  let pptRunning: SessionCommandTask | undefined;
+  let pptUnresolved: string | undefined;
   let originalRequest: string | undefined;
   let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
       const messages = await getSessionManager().getMessages(session);
       const source = messages.find((message) => message.id === ctx.sourceMessageId);
+      let route: ReturnType<typeof pptSampleRoute> | undefined;
       if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
         if (cleanedSource.trim()) originalRequest = cleanedSource;
+        if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
+          route = pptSampleRoute(originalRequest, source.id, messages, workspaceScope,
+            () => getSessionCommandCenter().list(session), { title, plan: rawPrompt, laneKey, submissionKey }, { signal: ctx.abortSignal, logger: ctx.logger })
+            .catch((error: unknown) => {
+              ctx.logger.warn('PPT step routing failed; not starting the delegation', { error: String(error) });
+              return { unresolved: String(error) };
+            });
+        }
       }
       // 要不要先问以用户原话为准，不看前台模型标没标；判断不了才用它标的。删除、外发等另由权限规则逐次问。
-      const wanted = source && await userWantsApproval(messages, prompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal);
+      const [routed, wanted] = await Promise.all([
+        route,
+        source && userWantsApproval(messages, rawPrompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal),
+      ]);
+      if (routed && 'job' in routed) pptSample = routed.job;
+      else if (routed && 'running' in routed) pptRunning = routed.running;
+      else pptUnresolved = routed?.unresolved;
       if (wanted !== undefined && wanted !== confirmBeforeRun) {
         confirmBeforeRun = wanted;
         ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
@@ -244,8 +267,18 @@ export async function executeDelegateTask(
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
   }
-  let plan = prompt;
-  if (!isDelegatedTaskPrompt(prompt)) {
+  if (pptUnresolved !== undefined) {
+    return { ok: false, code: 'PPT_STEP_UNRESOLVED', error: PPT_STEP_UNRESOLVED_MESSAGE };
+  }
+  if (pptRunning) {
+    // The same packaged step of this request is already open: reuse it rather than start the model's own plan.
+    ctx.logger.info('PPT delegation', { taskId: pptRunning.id, stage: pptRunning.options?.pptSample?.stage, reused: true });
+    return delegateTaskReceipt({ outcome: 'already_running', task: pptRunning }, '', options.includeTaskIds === true, pptRunning.options?.pptSample);
+  }
+  // The scoped execution plan contains internal commands and paths. Keep those out of the visible task row.
+  const prompt = pptSample ? title : rawPrompt;
+  let plan = pptSample ? pptSamplePlan(pptSample) : prompt;
+  if (!pptSample && !isDelegatedTaskPrompt(prompt)) {
     // The host handoff writes its own kept-window paragraph; a model-written plan needs the note here.
     // Dynamic: loading the registry initializes the browser pool.
     const { getKeptBrowserRegistry } = await import('../../../services/surfaceExecution/keptBrowserRegistry');
@@ -290,7 +323,7 @@ export async function executeDelegateTask(
     shortName,
     laneKey,
     submissionKey,
-    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
+    prompt: !pptSample && isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull,
     ...(options.pendingDraftPath ? { pendingDraftPath: options.pendingDraftPath } : {}),
@@ -298,6 +331,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
+      ...(pptSample ? { pptSample } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
@@ -312,13 +346,18 @@ export async function executeDelegateTask(
   };
   const includeTaskIds = options.includeTaskIds === true;
   const result = await getSessionCommandCenter().spawn(spawnInput);
+  if (pptSample && result.outcome !== 'requires_choice') {
+    ctx.logger.info('PPT delegation', {
+      taskId: result.task.id, stage: pptSample.stage, theme: pptSample.stage === 'compose' ? pptSample.theme : undefined,
+    });
+  }
   if (result.outcome === 'requires_choice') {
     const choiceResult = await resolveOverflowChoiceInHost(spawnInput, result.active, ctx, includeTaskIds, onProgress);
     onProgress?.({ stage: 'completing', percent: 100 });
     return choiceResult;
   }
   onProgress?.({ stage: 'completing', percent: 100 });
-  return delegateTaskReceipt(result, '', includeTaskIds);
+  return delegateTaskReceipt(result, '', includeTaskIds, pptSample);
 }
 
 function extractOverflowAnswer(result: PromptUserResult, header: string): string | undefined {
