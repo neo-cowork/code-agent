@@ -969,3 +969,106 @@ describe('prereview gaps (2026-12-19): a fetch from before this refresh, and sou
     ]);
   });
 });
+
+describe('prereview 2 gaps (2026-12-19): counted labels, a place-only calendar title, a blank line under a heading', () => {
+  const capped = (item: string) => `可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：「${item}」`;
+  const R1_SHORT = '客户要求今天11:00前本人到客户公司3楼会议室签合同';
+  const PLACE_ONLY_EVENT = [{ title: '客户公司3楼会议室', startMs: todayAt10() }];
+  const CALENDAR_AT_10 = '10:00 客户公司3楼会议室开会（日历）。';
+
+  it('「今日必办（1项）：」 and 「## 今日必办（1项）」 are downgraded even when the model\'s header already says can_wait: summary, review card and push', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['<cron_summary>', 'urgency: can_wait', `今日必办（1项）：${R1_SHORT}`, '## 今日必办（1项）', `- ${R1_ITEM}`, '仅供参考：明天没有安排。', '</cron_summary>'].join('\n');
+    scriptRun({ lists: [{ account: '163-count', mailbox: 'INBOX' }], syncReplies: ['163-count|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', answer });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.digest.summary.split('\n')).toEqual([
+      'urgency: can_wait',
+      CRON_MAIL_SYNC_UNCONFIRMED_NOTICE,
+      capped(R1_SHORT),
+      `## ${CRON_MAIL_SYNC_CAPPED_HEADING}`,
+      `- ${R1_ITEM}`,
+      '仅供参考：明天没有安排。',
+    ]);
+    expect(reviewCard()?.triage?.items).toEqual([
+      { urgency: 'can_wait', text: capped(R1_SHORT).replace(/^可以稍后：/, '') },
+      { urgency: 'fyi', text: '明天没有安排。' },
+    ]);
+    expect(result.digest.summary).not.toMatch(/今日必办（1项）/);
+  });
+
+  it('push: a counted English label is downgraded too', async () => {
+    const action: AgentAction = { type: 'agent', agentType: 'default', prompt: 'Check my inbox and tell me what is due today.' };
+    const definition = {
+      id: 'job-163-count-en', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
+    } as CronJobDefinition;
+    const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
+    scriptRun({
+      lists: [{ account: '163-count-en', mailbox: 'INBOX' }], syncReplies: ['163-count-en|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      answer: [`Must do today (1): ${R1_ITEM_EN}`, '', '<cron_summary>', 'urgency: must_today', '</cron_summary>'].join('\n'),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = executeCronAgentAction({
+      loadJob: () => definition, updateJob: vi.fn(async () => undefined), deliverCronResult, recordSessionId: vi.fn(async () => undefined),
+    }, definition, action, 'exec-163-count-en');
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    vi.useRealTimers();
+    await pending;
+    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
+    expect(pushed.split('\n')).toEqual([
+      CRON_MAIL_SYNC_UNCONFIRMED_NOTICE_EN,
+      '',
+      `Can wait: (your mailbox is not confirmed in sync, so this may come from an email that is no longer in your inbox; check your inbox before deciding whether anything is due today) Originally written as: "${R1_ITEM_EN}"`,
+    ]);
+  });
+
+  it.each([
+    ['the R1 line (11:00) against a 10:00 event titled only with the place', R1_ITEM],
+    ['the same contract with no time: its other words come from the unconfirmed mail', '客户要求今天到客户公司3楼会议室签合同'],
+  ])('a place-only calendar title does not confirm %s; the 10:00 calendar meeting keeps its tier', async (_label, item) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['<cron_summary>', 'urgency: must_today', `今日必办：${CALENDAR_AT_10}`, `今日必办：${item}`, '</cron_summary>'].join('\n');
+    scriptRun({ lists: [{ account: '163-place', mailbox: 'INBOX' }], syncReplies: ['163-place|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', calendarEvents: PLACE_ONLY_EVENT, answer });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.digest.summary.split('\n').slice(2)).toEqual([`今日必办：${CALENDAR_AT_10}`, capped(item)]);
+    expect(reviewCard()?.triage?.items).toEqual([
+      { urgency: 'must_today', text: CALENDAR_AT_10 },
+      { urgency: 'can_wait', text: capped(item).replace(/^可以稍后：/, '') },
+    ]);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('push: a blank line between "## 今日必办" and its list still counts the confirmed calendar item under it', async () => {
+    const action: AgentAction = { type: 'agent', agentType: 'default', prompt: '看看我的收件箱和日历，告诉我今天要处理什么。' };
+    const definition = {
+      id: 'job-163-blank', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
+    } as CronJobDefinition;
+    const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
+    scriptRun({
+      lists: [{ account: '163-blank', mailbox: 'INBOX' }], syncReplies: ['163-blank|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: PLACE_ONLY_EVENT,
+      answer: ['## 今日必办', '', `- ${CALENDAR_AT_10}`, `- ${R1_ITEM}`, '', '仅供参考：明天没有安排。', '<cron_summary>', 'urgency: must_today', '</cron_summary>'].join('\n'),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = executeCronAgentAction({
+      loadJob: () => definition, updateJob: vi.fn(async () => undefined), deliverCronResult, recordSessionId: vi.fn(async () => undefined),
+    }, definition, action, 'exec-163-blank');
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    vi.useRealTimers();
+    await pending;
+    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
+    expect(pushed.split('\n')).toEqual([
+      CRON_MAIL_SYNC_UNCONFIRMED_NOTICE,
+      '',
+      '## 今日必办',
+      '',
+      `- ${CALENDAR_AT_10}`,
+      `- ${capped(R1_ITEM)}`,
+      '',
+      '仅供参考：明天没有安排。',
+    ]);
+  });
+});
