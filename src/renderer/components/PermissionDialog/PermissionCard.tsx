@@ -192,6 +192,7 @@ export function PermissionCard({
     : null;
 
   const toPermissionResponse = (level: ApprovalLevel): PermissionResponse => {
+    if (level === 'session') return 'allow_session';
     if (level === 'always') return 'allow_standing';
     return level === 'once' ? 'allow' : 'deny';
   };
@@ -236,7 +237,8 @@ export function PermissionCard({
           }
         }
 
-        const response: PermissionResponse = level === 'user_did_it' ? 'user_did_it' : toPermissionResponse(level);
+        const response: PermissionResponse = level === 'user_did_it' ? 'user_did_it'
+          : toPermissionResponse(request.privateRead && level === 'once' ? 'session' : level);
         if (!ipcService.isAvailable()) throw new Error('IPC unavailable');
         // 改过的参数只随 'allow' 一次性放行送出（host 侧同样只认这个组合）
         const outcome = await ipcService.invoke(
@@ -420,8 +422,11 @@ export function PermissionCard({
       shortcut: 'n',
     },
   ];
-  const allowOption: DecisionOption = { id: allowLevel, label: allowLevel === 'always' ? p.alwaysAllow : p.allow };
-  const denyOption: DecisionOption = { id: 'deny', label: p.notNow, hint: p.denyHint };
+  const scope = request.privateRead;
+  const read = scope && p.privateRead[scope.category];
+  const readQuestion = scope?.category === 'mail' && !scope.account ? p.privateRead.allMail : read?.question;
+  const allowOption: DecisionOption = { id: allowLevel, label: read ? p.privateRead.allow : allowLevel === 'always' ? p.alwaysAllow : p.allow };
+  const denyOption: DecisionOption = { id: 'deny', label: read ? p.privateRead.deny : p.notNow, hint: read ? undefined : p.denyHint };
 
 
   // 可编辑写回工具的专属呈现：标题 / 图标 / 问句点题（不再是「创建文件」+「允许这次操作？」）
@@ -500,7 +505,7 @@ export function PermissionCard({
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
   // 网页上点击输入、交文件、读剪贴板和授权其他文件夹本身就是外发或越界。读取范围、通用提示留在详情里。
   const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
-  const faceConsequence = folderGrant
+  const faceConsequence = read ? p.privateRead.scope : folderGrant
     ? (request.type === 'command' ? p.folderGrantCommand : p.folderGrantSave).replace('{folder}', folderGrant.split(/[\\/]/).pop() ?? folderGrant)
     // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
     : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
@@ -601,11 +606,11 @@ export function PermissionCard({
       pinActions
       tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
       icon={icon}
-      title={title}
+      title={read?.title ?? title}
       headerEnd={headerEnd}
       headerLine={requesterLine}
-      question={question}
-      quietFace={quietFace && described.kind !== 'image_read'}
+      question={readQuestion ?? question}
+      quietFace={!read && quietFace && described.kind !== 'image_read'}
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
         {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}
@@ -615,7 +620,7 @@ export function PermissionCard({
         {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
-      details={
+      details={read ? undefined :
         <>
           {request.details.outboundMasked === true && <OutboundMaskNotice message={w.outboundMaskedNote} />}
           {sandboxPath ? (
