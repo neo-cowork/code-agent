@@ -1,10 +1,11 @@
 // ============================================================================
 // streamTurnWatermark - 本页按 host deltaSeq 记的「每轮流式正文账本」。
 //
-// 恢复快照带它覆盖到的 deltaSeq 与 host 段号。重载时不拿快照去「配对」本页草稿
-// （按前缀、全等、下标、交接表配对都试过：漏收一次分段信号或同一快照重载两次就配错），
-// 而是用账本重建这一轮：账本只追加（收到的增量按序号记、快照按 (base, deltaSeq] 记成一段），
-// 任一段的正文都是账本在该段序号区间里的内容，所以同一快照重载几次结果都一样。
+// 恢复快照带它覆盖到的 deltaSeq 与段基线，B2 断点落库行带它覆盖到的 deltaSeq。重载时
+// 不拿快照去「配对」本页草稿（按前缀、全等、下标、交接表、断点行计数都试过：漏收一次
+// 分段信号或同一快照重载两次就配错），而是用账本重建这一轮：账本只追加（收到的增量按
+// 序号记、快照按 (base, deltaSeq] 记成一段），任一段的正文都是账本在该段序号区间里的内容，
+// 所以同一快照重载几次结果都一样。
 // ============================================================================
 
 type StreamTextPath = 'content' | 'reasoning';
@@ -29,10 +30,8 @@ interface HydratedSpan {
 interface TurnLedger {
   entries: LedgerEntry[];
   spans: HydratedSpan[];
-  /** 本页这一轮的草稿 id → 它承载的 host 段号（漏收分段信号时只会偏小）。 */
+  /** 本页这一轮的草稿 id → 它的正文从哪个序号之后开始。 */
   drafts: Map<string, number>;
-  /** host 段号 → 该段从哪个序号之后开始（0 段恒为 0）。 */
-  segmentStarts: Map<number, number>;
   /** 流目前把这一轮的增量送到哪条草稿（与 segmentRedirectByTurn 同步）。 */
   routeId?: string;
   /** 恢复快照已覆盖到的序号：不超过它的增量是重放。 */
@@ -58,7 +57,6 @@ function ledgerFor(turnId: string): TurnLedger {
     entries: [],
     spans: [],
     drafts: new Map(),
-    segmentStarts: new Map(),
     coveredSeq: 0,
     heldSeq: 0,
     committed: false,
@@ -141,18 +139,16 @@ export function recordTurnSequencedDelta(
   ledger.heldSeq = Math.max(ledger.heldSeq, seq);
 }
 
-/** turn_start 新建的草稿承载 0 段。 */
+/** turn_start 新建的草稿从序号 0 之后开始。 */
 export function noteTurnDraftStarted(turnId: string): void {
   const ledger = ledgerFor(turnId);
   if (!ledger.drafts.has(turnId)) ledger.drafts.set(turnId, 0);
 }
 
-/** B2 分段：续答草稿承载下一段，从本页已持有的最大序号之后开始。 */
+/** B2 分段：续答草稿从本页已持有的最大序号之后开始，之后的增量都投给它。 */
 export function noteTurnSegmentSplit(turnId: string, segmentDraftId: string): void {
   const ledger = ledgerFor(turnId);
-  const ordinal = Math.max(0, ...ledger.drafts.values()) + 1;
-  if (!ledger.segmentStarts.has(ordinal)) ledger.segmentStarts.set(ordinal, ledger.heldSeq);
-  ledger.drafts.set(segmentDraftId, ordinal);
+  ledger.drafts.set(segmentDraftId, ledger.heldSeq);
   ledger.routeId = segmentDraftId;
 }
 
@@ -195,13 +191,11 @@ function textBetween(ledger: TurnLedger, lo: number, hi: number, path: StreamTex
 export interface TurnRecoveryLedger {
   readonly committed: boolean;
   readonly routeId: string | undefined;
-  readonly heldSeq: number;
-  ordinalOf(draftId: string): number | undefined;
-  segmentStart(ordinal: number): number | undefined;
+  startOf(draftId: string): number | undefined;
   /** 记下快照覆盖的区间与序号水位（只进不退）。 */
   hydrate(span: HydratedSpan): void;
   text(lo: number, hi: number): { content: string; reasoning: string };
-  adopt(drafts: Array<[string, number]>, segment: number, start: number | undefined): void;
+  adopt(drafts: Array<[string, number]>): void;
 }
 
 export function openTurnRecoveryLedger(turnId: string): TurnRecoveryLedger {
@@ -209,9 +203,7 @@ export function openTurnRecoveryLedger(turnId: string): TurnRecoveryLedger {
   return {
     get committed() { return ledger.committed; },
     get routeId() { return ledger.routeId; },
-    get heldSeq() { return ledger.heldSeq; },
-    ordinalOf: (draftId) => ledger.drafts.get(draftId),
-    segmentStart: (ordinal) => (ordinal === 0 ? 0 : ledger.segmentStarts.get(ordinal)),
+    startOf: (draftId) => ledger.drafts.get(draftId),
     hydrate(span) {
       const sameBase = ledger.spans.find((existing) => existing.from === span.from);
       // 同一段较新的快照（覆盖得更远）留着：晚到的旧快照不让已补齐的字退回去。
@@ -223,9 +215,8 @@ export function openTurnRecoveryLedger(turnId: string): TurnRecoveryLedger {
       ledger.heldSeq = Math.max(ledger.heldSeq, span.to);
     },
     text: (lo, hi) => ({ content: textBetween(ledger, lo, hi, 'content'), reasoning: textBetween(ledger, lo, hi, 'reasoning') }),
-    adopt(drafts, segment, start) {
+    adopt(drafts) {
       ledger.drafts = new Map(drafts);
-      if (segment > 0 && start !== undefined && !ledger.segmentStarts.has(segment)) ledger.segmentStarts.set(segment, start);
     },
   };
 }

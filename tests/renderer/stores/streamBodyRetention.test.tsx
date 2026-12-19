@@ -11,6 +11,8 @@ import type { AgentEvent, Message, Session, StreamRecoverySnapshot } from '../..
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import { getApplicationRunRegistry } from '../../../src/host/app/applicationRunRegistry';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { STREAM_BREAK_SEGMENT_MARKER, persistStreamedPartialBeforeResend } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 import { loadStreamSnapshot, saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
 import { createTurnStreamSnapshotCapture } from '../../../src/host/session/turnStreamSnapshotCapture';
 import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
@@ -974,7 +976,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       }
       const data = makeSessionPayload(sessionId, user, reload ? snapshot : base);
       if (reload && persisted) data.messages.push({
-        id: 'db-partial', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } },
+        id: 'db-partial', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 },
         content: first + '\n\n[连接中断 — 部分回答已保留]',
       });
       return { success: true, data };
@@ -1174,8 +1176,8 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
         const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
         data.messages.push(
-          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` },
-          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId } }, content: `乙段。${marker}` },
+          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 }, content: `甲段。${marker}` },
+          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 2 }, content: `乙段。${marker}` },
         );
         return data;
       });
@@ -1227,8 +1229,8 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
         const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
         data.messages.push(
-          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` },
-          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId } }, content: `乙段。${marker}` },
+          { id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 }, content: `甲段。${marker}` },
+          { id: 'db-partial-1', role: 'assistant', timestamp: 21, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 2 }, content: `乙段。${marker}` },
         );
         return data;
       });
@@ -1294,7 +1296,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
         const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
-        data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` });
+        data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 }, content: `甲段。${marker}` });
         snapshotRead();
         await gate;
         return data;
@@ -1358,7 +1360,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       let breakSaved = false;
       const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
         const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
-        if (breakSaved) data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` });
+        if (breakSaved) data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 2 }, content: `甲段。${marker}` });
         return data;
       });
       const delta = (deltaSeq: number, text: string, path = 'content') => emit('message_delta', {
@@ -1413,7 +1415,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
         const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
-        data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId } }, content: `甲段。${marker}` });
+        data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 }, content: `甲段。${marker}` });
         snapshotRead();
         await gate;
         return data;
@@ -1440,6 +1442,113 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       flush('seg-1');
       expect(assistants()).toEqual([['db-partial-0', `甲段。${marker}`], ['seg-1', '乙段。乙续。']]);
       expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。乙续。']);
+    });
+
+    it('keeps the continuation after a saved break when the split event was missed and the snapshot file still describes the broken segment', async () => {
+      const sessionId = 'session-stale-missed-split';
+      const turnId = 'turn-stale-missed-split';
+      const user: Message = { id: 'u-stale-missed-split', role: 'user', content: '写交接', timestamp: 1 };
+      const marker = '\n\n[连接中断 — 部分回答已保留]';
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-stale-missed-split');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-stale-missed-split', workingDirectory: workspaceDir, turn: hostTurn });
+      hostTurn.recordEmittedMessageDelta('content', '甲段。');
+      capture.onSnapshot({ content: '甲段。', reasoning: '', toolCalls: [], estimatedTokens: 2, timestamp: 40, isFinal: false });
+      // The failed call's capture is gone; the break row (through seq 1) is saved before the retried call writes a snapshot.
+      capture.dispose();
+      hostTurn.resetStreamedContent();
+      expect(loadStreamSnapshot({ workingDir: workspaceDir, sessionId })).toMatchObject({ turnId, deltaSeq: 1, streamSegment: 0 });
+
+      let snapshotRead!: () => void;
+      const read = new Promise<void>((resolve) => { snapshotRead = resolve; });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
+        const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
+        data.messages.push({ id: 'db-partial-0', role: 'assistant', timestamp: 20, metadata: { correlation: { turnId }, streamBreakDeltaSeq: 1 }, content: `甲段。${marker}` });
+        snapshotRead();
+        await gate;
+        return data;
+      });
+      const delta = (deltaSeq: number, text: string) => emit('message_delta', {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+
+      emit('turn_start', { turnId });
+      delta(1, '甲段。');
+      flush(turnId);
+      // stream_reconnecting never arrives: seq 2 still lands in the original draft.
+      const loading = store().switchSession(sessionId, { force: true });
+      await read;
+      delta(2, '乙段。');
+      release();
+      await loading;
+
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。']);
+      delta(2, '乙段。');
+      delta(3, '乙续。');
+      // Read before the hook's flush tick too: the saved segment stays on screen while the continuation streams.
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。乙续。']);
+      flush(turnId);
+      expect(await renderTurnBodies(sessionId)).toEqual(['甲段。', '乙段。乙续。']);
+    });
+
+    it('keeps the continuation when a break saves a half sentence that never reached the page and the host segment stays at 0', async () => {
+      const sessionId = 'session-half-sentence-break';
+      const turnId = 'turn-half-sentence-break';
+      const user: Message = { id: 'u-half-sentence-break', role: 'user', content: '写交接', timestamp: 1 };
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('写交接');
+      hostTurn.beginTurn(turnId, 'span-half-sentence-break');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-half-sentence-break', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+      hostTurn.recordEmittedMessageDelta('reasoning', '先想。');
+      // The first sentence is still in the narration hold: the provider text exists, nothing was emitted.
+      hostTurn.appendStreamedContent('首句还没说完');
+      const saved: Message[] = [];
+      await persistStreamedPartialBeforeResend({
+        runtime: { turn: hostTurn, sessionId, persistMessage: async (message: Message) => { saved.push(message); } },
+        generateId: () => 'db-partial-0',
+      } as unknown as ContextAssemblyCtx, STREAM_BREAK_SEGMENT_MARKER, '断流续接：test');
+      expect(saved).toMatchObject([{ id: 'db-partial-0', metadata: { streamBreakDeltaSeq: 1 } }]);
+      expect(hostTurn.streamSegment).toBe(0);
+      hostTurn.recordEmittedMessageDelta('content', '续答第一句。');
+      capture.onSnapshot({ content: '续答第一句。', reasoning: '', toolCalls: [], estimatedTokens: 3, timestamp: 40, isFinal: false });
+      expect(loadStreamSnapshot({ workingDir: workspaceDir, sessionId })).toMatchObject({
+        turnId, deltaSeq: 2, streamSegment: 0, segmentBaseDeltaSeq: 1, content: '续答第一句。',
+      });
+
+      const { emit, flush, store } = setUpRenderer(sessionId, user, async () => {
+        const data = makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }));
+        // The session store stamps the turn's correlation on persisted assistant rows.
+        data.messages.push({ ...saved[0], metadata: { ...saved[0].metadata, correlation: { turnId } } });
+        return data;
+      });
+      const delta = (deltaSeq: number, text: string, path = 'content') => emit('message_delta', {
+        role: 'assistant', path, op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      });
+      const assistants = () => store().messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content, m.reasoning ?? '']);
+
+      emit('turn_start', { turnId });
+      delta(1, '先想。', 'reasoning');
+      // The draft has no body yet, so the page does not split on this signal.
+      emit('stream_reconnecting', { turnId, attempt: 1, maxReconnects: 3, segment: 'b2' });
+      delta(2, '续答第一句。');
+      flush(turnId);
+      expect(assistants()).toEqual([[turnId, '续答第一句。', '先想。']]);
+
+      await store().switchSession(sessionId, { force: true });
+      expect(assistants()).toEqual([
+        ['db-partial-0', `首句还没说完${STREAM_BREAK_SEGMENT_MARKER}`, '先想。'],
+        [turnId, '续答第一句。', ''],
+      ]);
+      expect(await renderTurnBodies(sessionId)).toEqual(['首句还没说完', '续答第一句。']);
+
+      delta(2, '续答第一句。');
+      delta(3, '续答第二句。');
+      flush(turnId);
+      expect(await renderTurnBodies(sessionId)).toEqual(['首句还没说完', '续答第一句。续答第二句。']);
     });
 
     it('drops a stale numbered snapshot when the same turn reply is committed during the forced reload', async () => {

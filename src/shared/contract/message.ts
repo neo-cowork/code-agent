@@ -609,6 +609,11 @@ export interface MessageMetadata {
    * n/N 与断流信号同源（stream_reconnecting 事件）。
    */
   streamResumeNote?: { attempt: number; maxReconnects: number };
+  /**
+   * B2 断点落库行覆盖到的 message_delta 序号（落库时本轮已发出的最大 deltaSeq）。
+   * 重载时 renderer 据此判断哪段序号已在库里，不靠数断点行。
+   */
+  streamBreakDeltaSeq?: number;
 }
 
 export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped' | 'approval-withdrawn';
