@@ -122,6 +122,8 @@ function finishQuestion(entry: RecoveredQuestion, outcome: 'handoff' | 'dismisse
     id: request.id,
     sessionId: request.sessionId,
   });
+  // 会话行上的「等你确认」由宿主按剩余待答重算，让每个窗口重读会话列表。
+  AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
   if (hasRecoveredQuestion(helperId)) return;
   if (outcome !== 'handoff' && !entry.repo.hasRecoveredQuestionDisposition(helperId, 'handoff')) {
     const completion = completionFor(entry);

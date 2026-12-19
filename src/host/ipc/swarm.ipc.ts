@@ -38,6 +38,7 @@ import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
 import { getEventBus } from '../services/eventing/bus';
 import { SWARM_TRACE } from '../../shared/constants/storage';
+import { IPC_CHANNELS } from '../../shared/ipc';
 import { isLiveRunningStatus } from '../agent/spawnGuard';
 
 const logger = createLogger('SwarmIPC');
@@ -151,10 +152,13 @@ export function addSwarmEventListener(listener: SwarmEventListener): () => void 
  * 业务模块通过 getEventBus().publish('swarm', ...) 发布，不直接调本函数。
  */
 function deliverSwarmEvent(event: SwarmEvent): void {
+  // 批准、拒绝、取消、到期都经这里：会话行上的「等你确认」由宿主重算，让每个窗口重读会话列表。
+  const launchSettled = event.type === 'swarm:launch:approved' || event.type === 'swarm:launch:rejected';
   const windows = AppWindow.getAllWindows();
   for (const win of windows) {
     if (!win.isDestroyed()) {
       win.webContents.send('swarm:event', event);
+      if (launchSettled) win.webContents.send(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
     }
   }
   for (const listener of swarmEventListeners) {
