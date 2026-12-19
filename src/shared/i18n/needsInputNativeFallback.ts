@@ -4,6 +4,7 @@ type Locale = 'zh' | 'en';
 
 const messages = {
   zh: {
+    groupedTitle: (count: number) => `${count} 项操作等你确认`,
     multiple: (count: number, actions: readonly string[]) => {
       if (!actions.length) return `${count} 项操作等你确认`;
       const remaining = count - actions.length;
@@ -14,6 +15,7 @@ const messages = {
     untitledSession: '未命名任务',
   },
   en: {
+    groupedTitle: (count: number) => `${count} approvals needed`,
     multiple: (count: number, actions: readonly string[]) => {
       if (!actions.length) return `${count} actions are waiting for your confirmation`;
       const remaining = count - actions.length;
