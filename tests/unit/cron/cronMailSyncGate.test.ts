@@ -231,6 +231,8 @@ interface ScriptedRun {
   reminderTitles?: readonly string[];
   /** Before the mail lists, the model reads the calendar (real calendar tool) and it holds these events. */
   calendarEvents?: ReadonlyArray<{ readonly title: string; readonly startMs: number }>;
+  /** What Mail's list returns (default: the cached contract mail). */
+  listOutput?: string;
   answer: string;
 }
 
@@ -299,7 +301,7 @@ function scriptRun(run: ScriptedRun): void {
       const line = inboxLines.shift();
       return { stdout: withAccounts(line ?? `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`), stderr: '' };
     }
-    if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
+    if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: run.listOutput ?? LIST_OUTPUT, stderr: '' };
     if (script.includes('tell application "Reminders"')) {
       // The list read answers "id|list|title|completed|notes|remind date"; the access probe answers list names.
       const listsReminders = script.some((line) => line.includes('every reminder of reminderList'));
@@ -1037,6 +1039,20 @@ describe('prereview 2 gaps (2026-12-19): counted labels, a place-only calendar t
       { urgency: 'must_today', text: CALENDAR_AT_10 },
       { urgency: 'can_wait', text: capped(item).replace(/^可以稍后：/, '') },
     ]);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('the 10:00 meeting (until 11:00) does not confirm the R1 line at 11:00 even when the listed mail shares no words with it: only the start time counts', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['<cron_summary>', 'urgency: must_today', '## 今日必办（2项）', `- ${CALENDAR_AT_10}`, `- ${R1_ITEM}`, '</cron_summary>'].join('\n');
+    scriptRun({
+      lists: [{ account: '163-end', mailbox: 'INBOX' }], syncReplies: ['163-end|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: PLACE_ONLY_EVENT, listOutput: '700|本周周报|pm@example.com|2026-12-05T07:40:00|false', answer,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('can_wait');
+    // The heading keeps its tier (the 10:00 meeting is confirmed); its count no longer holds and is dropped.
+    expect(result.digest.summary.split('\n').slice(2)).toEqual(['## 今日必办', `- ${CALENDAR_AT_10}`, `- ${capped(R1_ITEM)}`]);
     expect(state.notifyTaskComplete).not.toHaveBeenCalled();
   });
 

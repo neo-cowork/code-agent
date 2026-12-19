@@ -48,6 +48,8 @@ const LABEL_ONLY_LINES = [
   new RegExp(`^([^\\S\\r\\n]*(?:[-*•][^\\S\\r\\n]+)?)(?:\\*\\*|__)([^:：\\r\\n\\d*_#]{1,24}?)${COUNT}(?:\\*\\*|__)[^\\S\\r\\n]*[:：]?[^\\S\\r\\n]*$`),
   new RegExp(`^([^\\S\\r\\n]*(?:[-*•][^\\S\\r\\n]+)?)([^:：\\r\\n\\d*_#]{1,24}?)${COUNT}[^\\S\\r\\n]*[:：][^\\S\\r\\n]*$`),
 ];
+/** The count in a heading ("（2项）", "(2)"): it no longer holds once some items under the heading are capped. */
+const HEADING_COUNT = /[^\S\r\n]*[（(][^）)\r\n]{0,12}[）)]/;
 /** A list item under a heading: its marker, then the item. */
 const LIST_ITEM_LINE = /^([^\S\r\n]*(?:[-*•]|\d{1,2}[.、)])[^\S\r\n]+)(\S.*)$/;
 
@@ -71,8 +73,8 @@ const cappedItem = (item: string, chinese: boolean) => (chinese
 /**
  * A due-today heading ("## 今日必办") and the list items under it (blank lines in between are part of
  * the section): if any item is confirmed by another source this run read, the heading stays and only the
- * other items are capped one by one; otherwise the heading itself is relabelled and the items under it
- * read as that note.
+ * other items are capped one by one (and a count in the heading is dropped); otherwise the heading itself
+ * is relabelled and the items under it read as that note.
  */
 function capMustTodaySections(lines: string[], sources: CronMailSyncSources): string[] {
   const out = [...lines];
@@ -89,9 +91,9 @@ function capMustTodaySections(lines: string[], sources: CronMailSyncSources): st
     if (!items.some(({ item }) => confirmedElsewhere(item, sources))) {
       out[index] = `${heading[1]}${chinese ? CRON_MAIL_SYNC_CAPPED_HEADING : CRON_MAIL_SYNC_CAPPED_HEADING_EN}`;
     } else {
-      for (const { at, lead, item } of items) {
-        if (!confirmedElsewhere(item, sources)) out[at] = `${lead}${cappedItem(item, chinese)}`;
-      }
+      const unconfirmed = items.filter(({ item }) => !confirmedElsewhere(item, sources));
+      for (const { at, lead, item } of unconfirmed) out[at] = `${lead}${cappedItem(item, chinese)}`;
+      if (unconfirmed.length > 0) out[index] = out[index].replace(HEADING_COUNT, '');
     }
     index = end - 1;
   }
