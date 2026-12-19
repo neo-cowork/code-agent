@@ -23,11 +23,18 @@ import { PARKED_CALL_APPROVAL_TTL_MS } from '../../shared/constants/envResume';
 import { getDenialRegistry } from '../security/denialRegistry';
 import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
 import { createLogger } from '../services/infra/logger';
+import { isNativeReadOnlyConnectorTool } from './connectorToolAccess';
 
 const logger = createLogger('ParkedCallApproval');
 const PARKED_APPROVAL_TOOL = 'mail_draft';
+type CredentialProvenance = 'parked_call' | 'env_batch_carryover';
+interface ParkedCredential {
+  sessionId: string;
+  expiresAt: number;
+  provenance: CredentialProvenance;
+}
 /** runId → credentials (one per distinct tool name + argument hash). */
-const credentials = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
+const credentials = new Map<string, Map<string, ParkedCredential>>();
 // A consumed or expired credential still identifies a same-process resume.
 const recordedRuns = new Set<string>();
 const restartNotes = new Map<string, { sessionId: string; key: string }>();
@@ -51,16 +58,48 @@ export function canRecordParkedCallApproval(tool: string, blockerClass?: EnvBloc
     || (tool === 'calendar' && blockerClass === 'perm_calendars');
 }
 
+function addCredential(input: {
+  sessionId: string; runId: string; tool: string; args: unknown; provenance: CredentialProvenance;
+}): void {
+  const perRun = credentials.get(input.runId) ?? new Map<string, ParkedCredential>();
+  perRun.set(callKey(input.tool, input.args), {
+    sessionId: input.sessionId,
+    expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS,
+    provenance: input.provenance,
+  });
+  credentials.set(input.runId, perRun);
+  recordedRuns.add(input.runId);
+  restartNotes.delete(input.runId);
+}
+
 export function recordParkedCallApproval(input: {
   sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
 }): void {
   if (!input.sessionId || !input.runId) return;
   if (!canRecordParkedCallApproval(input.tool, input.blockerClass)) return;
-  const perRun = credentials.get(input.runId) ?? new Map<string, { sessionId: string; expiresAt: number }>();
-  perRun.set(callKey(input.tool, input.args), { sessionId: input.sessionId, expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS });
-  credentials.set(input.runId, perRun);
-  recordedRuns.add(input.runId);
-  restartNotes.delete(input.runId);
+  addCredential({ sessionId: input.sessionId, runId: input.runId, tool: input.tool, args: input.args, provenance: 'parked_call' });
+}
+
+/**
+ * One interrupted-batch carryover is not a fresh grant and not a user decision: it only
+ * restores a same-batch native read whose approval waiter was machine-withdrawn after the
+ * user-approved blocker call had itself been confirmed. The exact arguments still have to
+ * match, hard gates still win, and consumption is one-shot.
+ */
+export function recordEnvBlockedSiblingApproval(input: {
+  sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
+}): boolean {
+  if (!input.sessionId || !input.runId) return false;
+  const action = input.args && typeof input.args === 'object'
+    ? (input.args as Record<string, unknown>).action
+    : undefined;
+  const eligible = input.tool === 'calendar'
+    && input.blockerClass === 'perm_calendars'
+    && typeof action === 'string'
+    && isNativeReadOnlyConnectorTool(input.tool, action);
+  if (!eligible) return false;
+  addCredential({ sessionId: input.sessionId, runId: input.runId, tool: input.tool, args: input.args, provenance: 'env_batch_carryover' });
+  return true;
 }
 
 /** Card copy only. The durable hash never becomes an approval credential. */
@@ -107,8 +146,16 @@ export function resolveParkedCallApproval(input: {
     { sessionId: input.sessionId, sourceMessageId: input.sourceMessageId, runId: input.runId, turnOrigin: input.turnOrigin, tool: input.toolName, details: {} },
     { log: false },
   )) return null;
+  const provenance = credential.provenance;
   perRun.delete(key);
   if (perRun.size === 0) credentials.delete(input.runId);
+  if (provenance === 'env_batch_carryover') {
+    return {
+      ledgerReason: 'env_batch_carryover',
+      traceRule: 'env_batch_carryover',
+      traceDetail: `同批环境阻塞撤回的日历读取按原参数续跑：${input.toolName}`,
+    };
+  }
   return { ledgerReason: 'parked_call_approval', traceRule: 'parked_call_approval', traceDetail: `停靠前已确认、未执行的同一调用：${input.toolName}` };
 }
 

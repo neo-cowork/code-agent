@@ -174,8 +174,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v216: read named files directly, reuse verified edits and follow requested checks without redundant discovery.
 // sys-v217: an unreadable page offers the background read as one (!send) choice.
 // sys-v218: combine foreground page guidance with main's read and edit tool instructions.
-// sys-v219: route folder PDFs through the document reader in chat and delegated work.
-export const PROMPT_VERSION = 'sys-v219' as const;
+// sys-v219: restore persisted compaction boundaries in model history.
+// sys-v220: route folder PDFs through the document reader in chat and delegated work.
+export const PROMPT_VERSION = 'sys-v220' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

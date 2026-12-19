@@ -24,7 +24,7 @@ function desktopIntentToolName(): string {
 
 type RuntimeForDeferredToolPreload = Pick<
   RuntimeContext,
-  'enableToolDeferredLoading' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
+  'enableToolDeferredLoading' | 'memoryMode' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
   | 'deniedToolNames' | 'allowedToolNames' | 'toolScope' | 'foregroundToolFace' | 'agentId' | 'unattendedTurn'
 > & { sessionId?: string };
 
@@ -96,6 +96,13 @@ export function getDeferredToolsToPreloadForTurn(
   // Goal 模式：预加载 attempt_completion，让模型每轮都能调它申请退出（触发闸1 验证）
   if (runtime.goalMode) {
     tools.add('attempt_completion');
+    // A restored handoff can require original-message lookup on the very first request.
+    // Preload its schema through the normal scope and policy filters, without invoking it.
+    if (runtime.memoryMode === 'auto' && runtime.messages.some(message =>
+      message.role === 'system' && !message.isMeta && message.visibility !== 'rewound'
+      && message.compaction?.source === 'auto_threshold')) {
+      tools.add('EpisodicRecall');
+    }
     // Swarm goal（P4）：allowSwarm 时同时预加载 workflow，让模型能扇出并行子 agent。
     // advance 发起的无人值守 goal run（allowSwarm=false）不预加载——无人监督不扇出。
     if (runtime.goalMode.allowsSwarm()) {

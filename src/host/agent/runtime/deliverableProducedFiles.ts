@@ -22,9 +22,13 @@ import {
   collectReportedFilesOnDisk,
   isCommandOutputTool,
 } from '../../tools/artifacts/commandProducedFiles';
-import { isUnlistedInSnapshot, type WorkspaceSnapshot } from '../workspaceSnapshot';
+import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import { isUnlistedInSnapshot, type RunStartFileEvidence, type RunStartPathProbeState, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('DeliverableDiskCheck');
 
 interface ProducedFileInput {
   messages: readonly Message[];
@@ -207,21 +211,69 @@ function baselineKey(root: string, workspace: string, path: string): string {
   return relative(path.startsWith(workspace) ? workspace : root, path).split(sep).join('/').normalize('NFC');
 }
 
+type RunStartState = RunStartPathProbeState;
+
+/**
+ * State of one explicitly named path when the run started. The probe keys are canonical;
+ * the lexical resolved key is also checked because a guard can make startup canonicalization
+ * impossible. No entry means the bounded probe did not cover this path, not that it was absent.
+ */
+function boundedRunStartState(evidence: RunStartFileEvidence | undefined, path: string): RunStartState | undefined {
+  if (!evidence) return undefined;
+  const keys = [path.normalize('NFC')];
+  try {
+    const canonical = canonicalizeWorkspacePath(path).normalize('NFC');
+    if (!keys.includes(canonical)) keys.unshift(canonical);
+  } catch {
+    // A path that can no longer be canonicalized cannot use affirmative run-start evidence.
+  }
+  const states = keys.map((key) => evidence.entries.get(key)).filter((state): state is RunStartState => state !== undefined);
+  if (states.includes('unknown')) return 'unknown';
+  return states[0];
+}
+
+/** Run-start fact for a candidate: affirmative direct probe first, complete recursive listing second. */
+function stateAtRunStartDetailed(
+  path: string,
+  key: string,
+  baseline: WorkspaceSnapshot | undefined,
+  evidence: RunStartFileEvidence | undefined,
+): { state: RunStartState; source: 'bounded' | 'snapshot' | 'none' } {
+  const probed = boundedRunStartState(evidence, path);
+  if (probed) return { state: probed, source: 'bounded' };
+  if (!baseline || baseline.truncated || isUnlistedInSnapshot(baseline, key)) return { state: 'unknown', source: 'none' };
+  return {
+    state: new Set([...baseline.entries.keys()].map((entry) => entry.normalize('NFC'))).has(key) ? 'present' : 'absent',
+    source: 'snapshot',
+  };
+}
+
+function stateAtRunStart(
+  path: string,
+  key: string,
+  baseline: WorkspaceSnapshot | undefined,
+  evidence: RunStartFileEvidence | undefined,
+): RunStartState {
+  return stateAtRunStartDetailed(path, key, baseline, evidence).state;
+}
+
 /**
  * A delegated prompt can name its file without a creation verb next to a format word
  * (「整理成一个新的 CSV 文件 meeting-actions.csv」). The requested format is then that of a file
  * this run created, absent from its starting listing, whose name the prompt states.
  */
-export function namedCreatedFormat(text: string, root: string, paths: string[], baseline: WorkspaceSnapshot | undefined): string | undefined {
-  if (!baseline || baseline.truncated) return undefined;
+export function namedCreatedFormat(
+  text: string, root: string, paths: string[], baseline: WorkspaceSnapshot | undefined,
+  runStartEvidence?: RunStartFileEvidence,
+): string | undefined {
+  if (!runStartEvidence && (!baseline || baseline.truncated)) return undefined;
   try {
     const workspace = realpathSync(root) + sep;
-    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
     for (const path of new Set(paths.map((value) => resolve(root, value)))) {
       const name = basename(path).normalize('NFC');
       const extension = extname(name).slice(1).toLowerCase();
       const key = baselineKey(root, workspace, path);
-      if (!extension || existed.has(key) || isUnlistedInSnapshot(baseline, key) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
+      if (!extension || stateAtRunStart(path, key, baseline, runStartEvidence) !== 'absent' || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
       if (!text.normalize('NFC').includes(name)) continue;
       return Object.keys(FORMAT_EXTENSIONS).find((format) => new RegExp(`^(?:${FORMAT_EXTENSIONS[format]})$`).test(extension)) ?? extension;
     }
@@ -235,35 +287,66 @@ export function namedCreatedFormat(text: string, root: string, paths: string[], 
  * The files of the requested format this run delivered, or [] when the disk cannot show it.
  * `baseline` lists the workspace as the run found it. A file in it is an input or the target of
  * an in-place save; only a file the run created is a new output. Every file of the format that
- * the request or plan names must be written this run or have existed before it.
+ * the request or plan names must be written this run or have existed before it. When bounded
+ * evidence supplies that run-start fact, a successful closeout leaves a path-free usage record.
  */
 export function verifyRequestedWrites(
   request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
   baseline: WorkspaceSnapshot | undefined,
+  runStartEvidence?: RunStartFileEvidence,
+  taskId?: string,
 ): { path: string; sizeBytes: number }[] {
   // Without a complete listing from the run's start a rewritten input looks like a new file.
-  if (!since || !paths.length || !baseline || baseline.truncated) return [];
+  const startStates = new Map<string, RunStartState>();
+  const startSources = new Map<string, 'bounded' | 'snapshot' | 'none'>();
+  const finish = (files: { path: string; sizeBytes: number }[]) => {
+    const affirmativeAbsentFiles = files.filter(({ path }) => startStates.get(path) === 'absent' && startSources.get(path) === 'bounded').length;
+    if (files.length && runStartEvidence && affirmativeAbsentFiles > 0) {
+      logger.info('close-out: bounded run-start file evidence credited', {
+        event: 'deliverable_run_start_evidence_used',
+        taskId: taskId ?? null,
+        probeBudget: runStartEvidence.probeBudget,
+        probed: runStartEvidence.probed,
+        affirmativeAbsentFiles,
+        unknownEntries: [...runStartEvidence.entries.values()].filter((state) => state === 'unknown').length,
+      });
+    }
+    return files;
+  };
+  if (!since || !paths.length || (!runStartEvidence && (!baseline || baseline.truncated))) return finish([]);
   const suffix = String.raw`\.(?:${FORMAT_EXTENSIONS[format] ?? format})`;
   const fileType = new RegExp(suffix + '$', 'i');
   const candidates = new Map<string, { path: string; sizeBytes: number }>();
   try {
     const workspace = realpathSync(root) + sep;
     const local = (path: string) => relative(path.startsWith(workspace) ? workspace : root, path);
-    const existed = new Set([...baseline.entries.keys()].map((key) => key.normalize('NFC')));
     for (const path of new Set(paths.map((value) => resolve(root, value)))) {
       if (!fileType.test(path) || resolveWrittenFileArtifactRole(path) !== 'deliverable') continue;
-      // The listing cannot say whether this file was there before the run.
-      if (isUnlistedInSnapshot(baseline, baselineKey(root, workspace, path))) continue;
+      const start = stateAtRunStartDetailed(path, baselineKey(root, workspace, path), baseline, runStartEvidence);
+      // Unknown run-start evidence cannot distinguish a new output from an old file.
+      if (start.state === 'unknown') continue;
       const info = statSync(path, { throwIfNoEntry: false });
       if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
+      startStates.set(path, start.state);
+      startSources.set(path, start.source);
       candidates.set(path, { path, sizeBytes: info.size });
     }
-    if (!candidates.size) return [];
+    if (!candidates.size) return finish([]);
 
     const written = [...candidates.values()];
     const known = (path: string) => ({ path, name: basename(path).normalize('NFC') });
     const files = written.map(({ path }) => known(path)).sort((a, b) => b.name.length - a.name.length);
-    const old = [...existed].filter((key) => fileType.test(key)).map((key) => known(resolve(root, key)));
+    const oldPaths = new Map<string, string>();
+    if (baseline && !baseline.truncated) {
+      for (const key of baseline.entries.keys()) {
+        const normalized = key.normalize('NFC');
+        if (fileType.test(normalized)) oldPaths.set(resolve(root, normalized).normalize('NFC'), resolve(root, normalized));
+      }
+    }
+    for (const [path, state] of runStartEvidence?.entries ?? []) {
+      if (state === 'present' && fileType.test(path)) oldPaths.set(path.normalize('NFC'), path);
+    }
+    const old = [...oldPaths.values()].map((path) => known(path));
     const fallback = plan?.normalize('NFC') ?? '';
     const named = new Set<string>();
     for (const text of [request.normalize('NFC'), fallback]) {
@@ -284,18 +367,18 @@ export function verifyRequestedWrites(
           ?? old.find(({ path, name }) => matches(path, name))
           ?? (text !== fallback ? files.find(({ path, name }) => matches(path, name, fallback)) : undefined);
         // A named file that was neither written this run nor present before it was not produced.
-        if (!hit) return [];
+        if (!hit) return finish([]);
         named.add(hit.path);
       }
     }
-    const created = written.filter(({ path }) => !existed.has(baselineKey(root, workspace, path)));
-    if (!named.size) return created;
+    const created = written.filter(({ path }) => startStates.get(path) === 'absent');
+    if (!named.size) return finish(created);
     const namedCreated = created.filter(({ path }) => named.has(path));
-    if (namedCreated.length) return namedCreated;
+    if (namedCreated.length) return finish(namedCreated);
     // No named file is new: an in-place save counts only when this run rewrote every named file
     // and created nothing else. A named file left untouched may be a destination from an earlier turn.
-    return !created.length && [...named].every((path) => candidates.has(path)) ? written.filter(({ path }) => named.has(path)) : [];
+    return finish(!created.length && [...named].every((path) => candidates.has(path)) ? written.filter(({ path }) => named.has(path)) : []);
   } catch {
-    return [];
+    return finish([]);
   }
 }
