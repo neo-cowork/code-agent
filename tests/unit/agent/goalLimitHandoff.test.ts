@@ -1,0 +1,78 @@
+import { buildRuntime } from './conversationRuntimeHarness';
+import { describe, expect, it, vi } from 'vitest';
+import { GoalModeController } from '../../../src/host/agent/goalModeController';
+import { MessageProcessor } from '../../../src/host/agent/runtime/messageProcessor';
+import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
+
+const locale = vi.hoisted(() => ({ language: 'zh' }));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: locale }) }),
+}));
+
+const task = 'Read 项目周报.md and write the next actions as three bullet points into summary.md.';
+const stale = '这次先做到这里。\n\n**Done**\nRead 项目周报.md. Wrote summary.md.\n**Not done**\nReview.\n**Continue**\nReply "continue".';
+
+async function run(content: string, prompt = task, language = 'zh') {
+  locale.language = language;
+  const goalMode = new GoalModeController({ goal: prompt, reviewCondition: 'three bullets', maxTurns: 1, tokenBudget: 100000 });
+  const { ctx, runtime, modules } = buildRuntime(false, { goalMode });
+  ctx.messages.push({ id: 'prior', role: 'assistant', timestamp: 1, content: 'obsolete.md' });
+  const handle = vi.spyOn(MessageProcessor.prototype, 'handleTextResponse');
+  let forcedPrompt = '';
+  modules.contextAssembly.inference.mockImplementation(async () => {
+    forcedPrompt = ctx.control.forceFinalResponsePrompt ?? '';
+    const stream = createInferenceStream({ runtime: ctx, inferenceRecovery: { consecutiveStreamBreakRounds: 0 } } as Parameters<typeof createInferenceStream>[0], [], new AbortController());
+    await stream.streamCallback({ type: 'text', content });
+    expect(stream.onSnapshot).toBeUndefined();
+    return stream.finish({ type: 'text', content, contentParts: [{ type: 'text', text: content }] });
+  });
+  await runtime.run(prompt);
+  expect(modules.contextAssembly.inference).toHaveBeenCalledTimes(1);
+  expect(modules.toolEngine.executeToolCalls).not.toHaveBeenCalled();
+  if (content) expect(handle).toHaveBeenCalledOnce();
+  handle.mockRestore();
+  expect(ctx.onEvent).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'goal_complete', data: expect.objectContaining({ status: 'aborted', turns: 1, reason: expect.objectContaining({ code: 'GOAL_ABORT_TURN_LIMIT' }) }),
+  }));
+  const stored = ctx.messages.filter(m => m.role === 'assistant' && m.id !== 'prior');
+  expect(stored).toHaveLength(1);
+  const message = stored[0];
+  expect(ctx.onEvent).toHaveBeenCalledWith({ type: 'message', data: message });
+  expect(ctx.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'message_delta', data: expect.objectContaining({ path: 'content', text: stale }) }));
+  expect(message.contentParts).toEqual([{ type: 'text', text: message.content }]);
+  return { text: message.content, forcedPrompt };
+}
+
+describe('goal limit handoff', () => {
+  it.each([stale, '', '   '])('replaces mixed-language or empty handoff %#', async content => {
+    const { text, forcedPrompt } = await run(content);
+    expect(forcedPrompt).toContain('不要调用任何工具');
+    expect(text).toContain('**已完成**');
+    expect(text).toContain('没有留下可见产出');
+    expect(text).toContain('**未完成**');
+    expect(text).toContain('**如何继续**');
+    expect(text).not.toMatch(/Done|Continue|obsolete|summary.md|已读|已写/i);
+  });
+
+  it('keeps quoted examples and foreign filenames', async () => {
+    const reply = '这次先做到这里。\n**已完成**\n原文如下\n> Done:\n> Not done:\n> Continue:\n**未完成**\n尚未读取 Done.md。\n**如何继续**\n回复「继续」。';
+    expect((await run(reply)).text).toBe(reply);
+  });
+
+  it('preserves English headings with a literal Chinese filename', async () => {
+    const reply = 'Done: No output.\nNot done: Read 项目周报.md.\nContinue: Reply "continue".';
+    const result = await run(reply, task, 'en');
+    expect(result.forcedPrompt).toContain('Do NOT make any tool calls');
+    expect(result.text).toBe(reply);
+  });
+
+  it('honors an explicit reply language on the live user turn', async () => {
+    const reply = 'Terminé : aucun résultat.\nÀ faire : lire 项目周报.md.\nComment continuer : dites « Continuer ».';
+    const prompt = task + ' 请全程用法语回复，包括收尾标题。';
+    const result = await run(reply, prompt);
+    expect(result.text).toBe(reply);
+    expect(result.forcedPrompt).toContain('français');
+    expect((await run('', prompt)).text).toContain('**À faire**');
+    expect((await run(stale, task + ' Reply in English.')).text).toBe(stale);
+  });
+});
