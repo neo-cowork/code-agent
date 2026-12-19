@@ -8,7 +8,8 @@ import { CONNECTOR_TOOL_NAMES } from '../../../../shared/contract/workbenchTools
 import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
-import { resolveScheduledTaskChatRoute } from '../../../app/scheduledTaskInventoryIntent';
+import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
+import { isScheduledTaskInventoryIntent } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
@@ -139,9 +140,8 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('change_setting');
   }
 
-  const scheduleRoute = resolveScheduledTaskChatRoute(userText);
-  if (scheduleRoute === 'inventory') tools.add('list_scheduled_tasks');
-  else if (scheduleRoute === 'draft') tools.add('schedule_task');
+  if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  if (isScheduledTaskInventoryIntent(userText)) tools.add('list_scheduled_tasks');
   if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {

@@ -11,8 +11,8 @@ import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
-import { isDirectScheduleTaskCreationIntent } from './scheduleTaskChatIntent';
-import { resolveScheduledTaskChatRoute } from './scheduledTaskInventoryIntent';
+import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
+import { isScheduledTaskInventoryIntent } from './scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { isSettingsChatIntent } from './settingsChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -151,16 +151,16 @@ export function getSessionCommandCenterTurnRulesForPrompt(
       ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
       : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
   }
-  const scheduleRoute = resolveScheduledTaskChatRoute(prompt);
-  if (scheduleRoute === 'inventory') rules.push(
-    'For scheduled task inventory (including asking what runs under a role), call list_scheduled_tasks now, even on repeat questions. Pass the exact role if specified, otherwise omit it. Never rely on memory, delegate, open drafts or change tasks. '
-    + 'In the user’s language show each name, role, enabled or paused state and local next run when present. No next run is normal. Only an empty result means none. On failure say the list is unavailable. For unknown or ambiguous roles ask for clarification without broadening. Never expose tool names.',
+  if (isScheduledTaskInventoryIntent(prompt)) rules.push(
+    'For questions about existing scheduled tasks (what is running, what a role has, what runs tomorrow or every morning), call list_scheduled_tasks on every request and answer only from its result, never from memory. Pass the exact role if specified, otherwise omit it. '
+    + "This tool is read-only. On failure say you couldn't look it up. Only an empty result means none. For unknown or ambiguous roles ask for clarification without broadening. "
+    + 'In the user’s language show each name, role, enabled or paused state and local next run when present. No next run is normal. Never expose tool names. For requests to create or set up a task, use schedule_task as usual.',
   );
-  else if (scheduleRoute === 'draft') rules.push([
+  if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时任务、周期提醒、自动执行、一次性预约任务，或带有指定时区（如北京时间、纽约时间）的定时需求时，直接调用 schedule_task 一次；description 原样传入用户请求（完整保留时间、时区和要做的事），不要翻译也不要自行换算时区。它会打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
     '周期提醒与自动执行任务直接走 schedule_task，不必先搜索文件、委派后台或使用提醒事项工具。调用后以用户原话的语言简短回复：英文请求只用英文，中文请求用中文；用日常时间说法说明草案卡已准备好、确认后才会创建，只用面向用户的日常措辞，不提及任何内部调度标识、环境变量或配置写法，也不能声称任务已存在。',
-    '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
+    '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；查询已有任务使用只读清单工具，启用或删除已有任务引导用户到自动化中心。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
   if (isSkillDraftChatIntent(prompt)) rules.push(
@@ -172,7 +172,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     isEnglishDeliverableRequest(prompt)
     && !isMorningBriefSaveDraftReply(prompt)
     && !(isOneTurnFileDeliverable && isWordFileDeliverable)
-    && scheduleRoute === 'none'
+    && !isScheduleTaskChatIntent(prompt)
     && !isSkillDraftChatIntent(prompt)
   ) {
     rules.push(
@@ -266,16 +266,14 @@ export function getTextForegroundToolNamesForPrompt(
   const roleProactivity = isRoleProactivityChatIntent(prompt);
   if (roleProactivity) extras.push('set_role_proactivity');
   if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
-  const scheduleRoute = resolveScheduledTaskChatRoute(prompt);
-  if (scheduleRoute === 'inventory') extras.push('list_scheduled_tasks');
-  else if (scheduleRoute === 'draft') extras.push('schedule_task');
+  if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
+  if (isScheduledTaskInventoryIntent(prompt)) extras.push('list_scheduled_tasks');
   const skillDraft = isSkillDraftChatIntent(prompt);
   if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
-  const withholdDelegateForSchedule = scheduleRoute === 'draft'
-    && isDirectScheduleTaskCreationIntent(prompt)
+  const withholdDelegateForSchedule = isDirectScheduleTaskCreationIntent(prompt)
     && !hasUserDeclinedBackground(prompt, priorMessages)
     && !roleProactivity
     && !skillDraft

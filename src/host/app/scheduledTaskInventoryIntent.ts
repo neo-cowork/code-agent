@@ -1,5 +1,3 @@
-import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
-
 // A cadence alone can be a creation request. Without a schedule noun, only
 // recognize ownership questions about what runs, not arbitrary possessions.
 const ROLE_RUN_QUERY = /名下(?:现在|目前)?(?:都|还)?(?:正在|在)?(?:跑|执行|运行)(?:着|了)?(?:什么|哪些|多少)(?:个?任务)?[呢吗呀？?！!。\s]*$/;
@@ -18,7 +16,7 @@ const SCHEDULE_CREATION_RE =
 const SCHEDULE_CADENCE_OR_TIME_RE =
   /(?:每天|每日|每晚|每早|每晨|每小时|每年|工作日|每周[一二三四五六日天末]|每周(?![一二三四五六日天末])|每个?(?:周末|月|工作日|星期[一二三四五六日天]|星期(?![一二三四五六日天])|礼拜[一二三四五六日天]|礼拜(?![一二三四五六日天])))(?!的)|每隔\s*(?:(?:[一二两三四五六七八九十半\d]+\s*(?:个)?)?(?:分钟|小时|天|日|周|星期|礼拜|月|年))|每\s*(?:\d+|[一二两三四五六七八九十半]+)\s*(?:个)?(?:分钟|小时|天|周|星期|礼拜|月)|(?:明天|明日|明早|明晚|后天|后日|大后天|今晚|今夜|今早|今晨|下个?(?:周|星期|礼拜|月))|(?<!每)(?:\d{4}\s*年\s*)?(?:\d{1,2}|[一二三四五六七八九十]+)\s*月\s*(?:\d{1,2}|[一二三四五六七八九十]+)\s*[日号]|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:个)?(?:分钟|小时|天)后|(?:早上|上午|中午|下午|晚上|晚间|凌晨)|(?:\d{1,2}\s*点|(?:[二三四五六七八九十两]|十[一二])\s*点)|\b\d{1,2}:\d{2}\b|\b(?:every\s+(?:day|week|month|weekday|night|morning|evening|hour|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|every\s+\d+\s*(?:minutes?|hours?|days?|weeks?|months?)|(?:daily|weekly|monthly|hourly)(?!\s+(?:(?:scheduled|recurring|automation)\s+)?(?:tasks?|jobs?|automations?|routines?)\b)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm)|tomorrow|tonight|next\s+(?:week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|in\s+\d+\s*(?:minutes?|hours?|days?))\b/i;
 
-function isScheduledTaskInventoryIntent(text: string): boolean {
+export function isScheduledTaskInventoryIntent(text: string): boolean {
   if (NON_INVENTORY.test(text) || SCHEDULE_CREATION_RE.test(text)) return false;
   if (ROLE_RUN_QUERY.test(text) || /\blist_scheduled_tasks\b/i.test(text)) return true;
 
@@ -41,9 +39,4 @@ function isScheduledTaskInventoryIntent(text: string): boolean {
   }
   return Boolean(lookup && lookup.index < subject.index
     && !SCHEDULE_CADENCE_OR_TIME_RE.test(text.slice(0, lookup.index)));
-}
-
-export function resolveScheduledTaskChatRoute(text: string): 'inventory' | 'draft' | 'none' {
-  if (isScheduledTaskInventoryIntent(text)) return 'inventory';
-  return isScheduleTaskChatIntent(text) ? 'draft' : 'none';
 }

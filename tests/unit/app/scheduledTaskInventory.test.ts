@@ -1,32 +1,42 @@
 import { describe, expect, it } from 'vitest';
 import { getTextForegroundToolNamesForPrompt, getSessionCommandCenterTurnRulesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
+import { isScheduleTaskChatIntent } from '../../../src/host/app/scheduleTaskChatIntent';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+
+function scheduleTurn(prompt: string) {
+  const face = getTextForegroundToolNamesForPrompt(prompt);
+  const preload = getDeferredToolsToPreloadForTurn({
+    enableToolDeferredLoading: true,
+    messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
+    turn: TurnState.forTest(),
+  });
+  const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+  return { face, preload, rules };
+}
 
 describe('scheduled inventory foreground routing', () => {
   it.each([
     '设计师名下在跑什么', '我有哪些定时任务', '查看分析师的定时任务', '列出已暂停的自动化任务',
     "Use list_scheduled_tasks to show the Designer's scheduled tasks, including paused ones and their next run when scheduled.",
-    'Which scheduled tasks do I have?', 'List my routines',
+    'Which scheduled tasks do I have?', 'List my routines', 'list all my scheduled tasks',
     '设计师明天有哪些定时任务', '列出设计师每天早上运行的定时任务',
     '设计师的定时任务明天有哪些？', 'List my scheduled tasks for tomorrow',
     '定时任务清单', '帮我查一下定时任务，详细一点', '查看每天的定时任务',
     '我有哪些每周一的定时任务', '我今天有哪些定时任务', '给我一个定时任务清单',
     'Show my daily scheduled tasks', 'List my weekly routines',
-  ])('queries live inventory without exposing a draft for %s', prompt => {
-    const face = getTextForegroundToolNamesForPrompt(prompt);
-    const preload = getDeferredToolsToPreloadForTurn({
-      enableToolDeferredLoading: true,
-      messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
-      turn: TurnState.forTest(),
-    });
+  ])('adds live inventory while preserving normal draft eligibility for %s', prompt => {
+    const { face, preload, rules } = scheduleTurn(prompt);
     for (const names of [face, preload]) {
       expect(names).toContain('list_scheduled_tasks');
-      expect(names).not.toContain('schedule_task');
+      expect.soft([...names].includes('schedule_task')).toBe(isScheduleTaskChatIntent(prompt));
     }
-    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ');
     expect(rules).toContain('call list_scheduled_tasks');
-    expect(rules).not.toContain('<schedule_task_draft>');
+    expect.soft(rules.includes('<schedule_task_draft>')).toBe(isScheduleTaskChatIntent(prompt));
+    expect.soft(rules).toContain('answer only from its result');
+    expect.soft(rules).toContain("couldn't look it up");
+    expect.soft(rules).toContain('use schedule_task');
+    expect.soft(rules).not.toContain('open drafts or change tasks');
   });
 
   it.each([
@@ -45,21 +55,33 @@ describe('scheduled inventory foreground routing', () => {
     'A scheduled task to show me the news daily',
     '帮我设一个定时任务：查一下天气',
     'Set up a scheduled task to show me the news',
-  ])('routes schedule creation with lookup/display verbs to schedule_task instead of inventory: %s', prompt => {
-    const face = getTextForegroundToolNamesForPrompt(prompt);
-    const preload = getDeferredToolsToPreloadForTurn({
-      enableToolDeferredLoading: true,
-      messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
-      turn: TurnState.forTest(),
-    });
-    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
-    for (const names of [face, preload]) {
-      expect(names).toContain('schedule_task');
-      expect(names).not.toContain('list_scheduled_tasks');
-    }
-    expect(rules).toContain('<schedule_task_draft>');
+  ])('keeps unambiguous creation out of inventory: %s', prompt => {
+    const { face, preload, rules } = expectDraftAvailable(prompt);
+    expect(face).not.toContain('list_scheduled_tasks');
+    expect(preload).not.toContain('list_scheduled_tasks');
     expect(rules).not.toContain('list_scheduled_tasks');
   });
+
+  it.each([
+    '定时任务：周末查看邮件', '来个定时任务，周末看看新闻',
+    'Scheduled task: show me the news on weekends',
+    '每周五下午总结这周做了哪些事，做成定时任务',
+    '每天早上告诉我有哪些新邮件，做成定时任务',
+    'Show unread emails every morning via a scheduled task',
+    'Which stocks moved every morning? Make that a scheduled task',
+  ])('preserves creation even when the inventory hint matches: %s', prompt => {
+    expectDraftAvailable(prompt);
+  });
+
+  function expectDraftAvailable(prompt: string) {
+    const { face, preload, rules } = scheduleTurn(prompt);
+    expect.soft(face).toContain('schedule_task');
+    expect.soft(preload).toContain('schedule_task');
+    expect.soft(rules).toContain('<schedule_task_draft>');
+    expect.soft(rules).not.toContain('open drafts or change tasks');
+    expect.soft(rules).not.toContain('列出已有任务也不调用');
+    return { face, preload, rules };
+  }
 
   it('keeps direct schedule creation withholding delegate_task when payload contains 查一下', () => {
     const face = getTextForegroundToolNamesForPrompt('帮我设一个定时任务，每天早上8点查一下天气');
