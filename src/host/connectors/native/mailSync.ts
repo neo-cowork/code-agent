@@ -8,14 +8,17 @@
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
 // the local copy without it.
 // The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
-// time. So after the wait the newest message received in each account's inbox on this Mac is read: an
-// account whose inbox holds nothing received within STALE_AFTER_MS is not counted as synced ('stale'),
-// and one whose inbox cannot be read is not confirmed either. Each account is judged on its own.
-// Known limit: an outage shorter than STALE_AFTER_MS, or an empty inbox, still reads as synced.
+// time. So after the wait each account must show two things before it counts as synced (and before its
+// success is reused): its inbox on this Mac received something within STALE_AFTER_MS ('stale' otherwise,
+// 'script_error' when the inbox cannot be read), and Mail heard from that account's mail server while the
+// read waited ('no_server_contact' otherwise; mailServerContact.ts). A recent message alone is not enough:
+// mail that arrived last night can still sit in the copy on this Mac after it was moved on the server.
+// Each account is judged on its own.
 // ============================================================================
 
 import { MAIL_APP_SYNC } from '../../../shared/constants';
 import { createLogger } from '../../services/infra/logger';
+import { accountsHeardFromServer, sampleMailConnections, type MailAccountServer } from './mailServerContact';
 import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
@@ -29,8 +32,12 @@ const logger = createLogger('NativeMailSync', { lane: 'mcp' });
 /** Runs one Mail script. The Mail connector passes its queue, so a sync never overlaps another Mail script. */
 type MailScriptRunner = (lines: string[], options: { timeoutMs: number }) => Promise<string>;
 
-/** 'stale': Mail took the commands, but the account's inbox on this Mac has nothing received within STALE_AFTER_MS. */
-type MailSyncFailureReason = 'disabled' | 'script_error' | 'timeout' | 'not_found' | 'stale';
+/**
+ * 'stale': Mail took the commands, but the account's inbox on this Mac has nothing received within STALE_AFTER_MS.
+ * 'no_server_contact': Mail took the commands, but none of its connections to the account's mail server
+ * received anything while the read waited, so the refresh is not confirmed.
+ */
+type MailSyncFailureReason = 'disabled' | 'script_error' | 'timeout' | 'not_found' | 'stale' | 'no_server_contact';
 
 interface MailSyncFailure {
   account: string;
@@ -92,7 +99,12 @@ function syncScript(account: string | undefined): string[] {
   return lines;
 }
 
-/** After the wait: when each enabled target account's inbox on this Mac last received a message ("" = empty, "error N" = not readable). */
+const SERVER_LINE = '#server';
+
+/**
+ * After the wait: when each enabled target account's inbox on this Mac last received a message ("" = empty,
+ * "error N" = not readable), then the incoming server and port of every enabled account (SERVER_LINE).
+ */
 function inboxNewestScript(account: string | undefined): string[] {
   return [
     ...sharedAppleScriptHandlers(),
@@ -116,6 +128,17 @@ function inboxNewestScript(account: string | undefined): string[] {
     'set newestText to "error " & (errorNumber as text)',
     'end try',
     'set end of outputLines to my sanitizeText(name of acc) & "|" & newestText',
+    'end if',
+    'end repeat',
+    'repeat with acc in every account',
+    'if enabled of acc then',
+    'set serverText to ""',
+    'set portText to ""',
+    'try',
+    'set serverText to my sanitizeText(server name of acc)',
+    'set portText to (port of acc) as text',
+    'end try',
+    `set end of outputLines to "${SERVER_LINE}|" & my sanitizeText(name of acc) & "|" & serverText & "|" & portText`,
     'end if',
     'end repeat',
     'return my joinLines(outputLines)',
@@ -195,14 +218,17 @@ function readInboxLine(text: string): InboxReading {
 
 /**
  * Each account Mail took the commands for counts as synced only if its own inbox received something
- * within STALE_AFTER_MS, or is confirmed empty. An inbox that could not be read (or a failed read
- * altogether) leaves that account unconfirmed; one fresh account never vouches for another.
+ * within STALE_AFTER_MS (or is confirmed empty) and Mail heard from its own server during the wait.
+ * An inbox that could not be read (or a failed read altogether) leaves that account unconfirmed; one
+ * fresh account never vouches for another.
  */
 async function confirmFreshness(
   account: string | undefined,
   outcome: ScriptOutcome,
   runScript: MailScriptRunner,
+  connectionsBefore: Awaited<ReturnType<typeof sampleMailConnections>>,
 ): Promise<{ outcome: ScriptOutcome; inboxNewestAt: InboxNewest }> {
+  const connectionsAfter = await sampleMailConnections();
   let output: string;
   try {
     output = await runScript(inboxNewestScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
@@ -215,12 +241,15 @@ async function confirmFreshness(
     };
   }
   const readings = new Map<string, InboxReading>();
+  const servers: MailAccountServer[] = [];
   for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
-    const [name, text = ''] = line.split('|');
-    readings.set(name, readInboxLine(text));
+    const [name, text = '', server = '', port = ''] = line.split('|');
+    if (name === SERVER_LINE) servers.push({ name: text, server, port: Number(port) || 0 });
+    else readings.set(name, readInboxLine(text));
   }
   const result: ScriptOutcome = { synced: [], failures: [...outcome.failures], errors: [...outcome.errors] };
   const inboxNewestAt: InboxNewest = {};
+  const current: string[] = [];
   for (const name of outcome.synced) {
     const reading = readings.get(name) ?? 'unreadable';
     inboxNewestAt[name] = typeof reading === 'object' ? new Date(reading.at).toISOString() : null;
@@ -230,8 +259,18 @@ async function confirmFreshness(
     } else if (reading !== 'empty' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
       result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
     } else {
-      result.synced.push(name);
+      current.push(name);
     }
+  }
+  const heard = await accountsHeardFromServer(connectionsBefore, connectionsAfter, current, servers);
+  for (const name of current) {
+    if (heard.has(name)) {
+      result.synced.push(name);
+      continue;
+    }
+    result.failures.push({ account: name, reason: 'no_server_contact' });
+    const sampled = connectionsBefore && connectionsAfter ? `${connectionsAfter.size} connection(s) after the wait` : 'connections could not be sampled';
+    result.errors.push(`${name}: no reply from its mail server during the wait (${sampled})`);
   }
   return { outcome: result, inboxNewestAt };
 }
@@ -246,6 +285,7 @@ function forgetSuperseded(failures: MailSyncResult['failures']): void {
 }
 
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
+  const connectionsBefore = await sampleMailConnections();
   let outcome: ScriptOutcome;
   try {
     const output = await runScript(syncScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
@@ -258,7 +298,7 @@ async function runSync(account: string | undefined, startedAt: number, runScript
   let inboxNewestAt: InboxNewest | undefined;
   if (settleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, settleMs));
-    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript));
+    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, connectionsBefore));
   }
   const confirmedAt = Date.now();
   forgetSuperseded(outcome.failures);
