@@ -228,9 +228,9 @@ interface ScriptedRun {
    */
   inboxSyncLog?: 'offline' | 'not_fetched' | 'fetched_before_start';
   /** Before the mail lists, the model reads Reminders (real reminders tool) and it holds these open reminders. */
-  reminderTitles?: string[];
+  reminderTitles?: readonly string[];
   /** Before the mail lists, the model reads the calendar (real calendar tool) and it holds these events. */
-  calendarEvents?: Array<{ title: string; startMs: number }>;
+  calendarEvents?: ReadonlyArray<{ readonly title: string; readonly startMs: number }>;
   answer: string;
 }
 
