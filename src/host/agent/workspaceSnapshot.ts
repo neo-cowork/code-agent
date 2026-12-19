@@ -112,8 +112,8 @@ export function captureRunStartFileEvidence(cwd: string, text: string): RunStart
     let state: RunStartPathProbeState = 'unknown';
     if (!workspaceGuarded && canonicalRoot) {
       try {
-        const canonical = canonicalizeWorkspacePath(resolved).normalize('NFC');
-        key = canonical;
+        const canonical = canonicalizeWorkspacePath(resolved);
+        key = canonical.normalize('NFC');
         const inside = pathContainsPath(canonical, canonicalRoot);
         if (inside) {
           try {

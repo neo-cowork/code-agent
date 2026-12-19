@@ -264,8 +264,8 @@ function exchangeMessages(target: string, options: { verified?: boolean; writeSu
   ];
 }
 
-function stageWorkspace(): void {
-  host.workspace = mkdtempSync(join(tmpdir(), 'bounded-baseline-'));
+function stageWorkspace(prefix = 'bounded-baseline-'): void {
+  host.workspace = mkdtempSync(join(tmpdir(), prefix));
   writeFileSync(join(host.workspace, '会议纪要.md'), '# 会议纪要\n- 张三 周五前发会议纪要\n- 李四 下周一更新预算\n- 王五 周三确认场地\n');
 }
 
@@ -359,6 +359,17 @@ describe('bounded run-start evidence for a delegated empty-final CSV receipt', (
     const target = join(host.workspace, 'out', 'meeting-actions.csv');
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(join(host.workspace, 'out', 'previous.txt'), 'Earlier export\n');
+    host.toolMessages = exchangeMessages(target);
+    host.duringRun = () => writeFileSync(target, 'owner,due_date,action\n张三,周五,发会议纪要\n李四,下周一,更新预算\n王五,周三,确认场地\n');
+
+    const projection = await project('completed');
+
+    expectCompletedReceipt(projection, target);
+  });
+
+  it('completes a root output in an NFD-named workspace instead of overriding a complete snapshot with unknown', async () => {
+    stageWorkspace('bounded-baseline-cafe\u0301-');
+    const target = join(host.workspace, 'meeting-actions.csv');
     host.toolMessages = exchangeMessages(target);
     host.duringRun = () => writeFileSync(target, 'owner,due_date,action\n张三,周五,发会议纪要\n李四,下周一,更新预算\n王五,周三,确认场地\n');
 

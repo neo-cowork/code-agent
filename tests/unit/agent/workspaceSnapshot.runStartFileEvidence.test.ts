@@ -67,6 +67,25 @@ describe('captureRunStartFileEvidence', () => {
     expect([...evidence.entries.values()]).toEqual(['unknown']);
   });
 
+  it('keeps direct evidence usable inside an NFD-named workspace', () => {
+    const parent = workspace();
+    const root = join(parent, 'cafe\u0301');
+    mkdirSync(root);
+
+    const evidence = captureRunStartFileEvidence(root, 'Write meeting-actions.csv');
+
+    expect([...evidence.entries.values()]).toEqual(['absent']);
+  });
+
+  it('probes an existing NFD-named file through its real canonical path', () => {
+    const root = workspace();
+    writeFileSync(join(root, 'cafe\u0301.csv'), 'old');
+
+    const evidence = captureRunStartFileEvidence(root, 'Write cafe\u0301.csv');
+
+    expect([...evidence.entries.values()]).toEqual(['present']);
+  });
+
   it('bounds direct probes to the explicit-path scanner budget', () => {
     const root = workspace();
     const text = Array.from({ length: 45 }, (_, index) => `file-${index}.csv`).join(' ');
