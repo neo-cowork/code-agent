@@ -98,3 +98,30 @@ describe('detectReplyEgressLeaks: engineering jargon fixtures (FB-740)', () => {
     ).toEqual([]);
   });
 });
+
+describe('English lane terminology', () => {
+  it.each([
+    "Both jobs are chained — the poster needs the Chinese text — so I'll queue them in one lane so the poster starts right after the translation lands.",
+    'Both tasks share one lane in the background queue.',
+    'Queued in the same lane.',
+    'A single lane will handle both jobs.',
+    'Each task has its own lane.',
+    'The background work uses a separate lane.',
+    'I reused the lane_key.',
+  ])('flags %s', (reply) => {
+    const result = detectReplyEgressLeaks(reply);
+    expect(result.categories).toContain('mechanism_talk');
+    expect(result.matchedTokens).toContain(reply.includes('lane_key') ? 'lane_key' : 'lane');
+  });
+
+  it.each([
+    'Stay in the left lane after the bridge.',
+    'Draw it as a swim lane diagram.',
+    'A trip down memory lane.',
+    'The bike lane on Main Street is closed.',
+    'The task is to draw a swim lane diagram.',
+    'The job is queued. Only one lane is open after the bridge.',
+  ])('allows %s', (reply) => {
+    expect(detectReplyEgressLeaks(reply).categories).not.toContain('mechanism_talk');
+  });
+});
