@@ -72,10 +72,11 @@ jobs:
         env:
           NEO_CHANNEL: dev
           NEO_SLOT: ${{ inputs.slot || '1' }}
+          APPLE_SIGNING_IDENTITY: '-'
           SIGNING_IDENTITY: '-'
         run: npm run tauri:package:dev
 
-      - name: Stamp build-info, security-scan, and pack artifact
+      - name: Stamp build-info, re-sign ad-hoc, security-scan, and pack artifact
         env:
           GH_RUN_ID: ${{ github.run_id }}
         run: |
@@ -98,6 +99,8 @@ jobs:
               commit: process.env.COMMIT_FULL,
               commitShort: process.env.COMMIT_SHORT,
               dirty: false,
+              worktree: null,
+              installedFrom: null,
               source: 'github-actions',
               runId: process.env.GH_RUN_ID,
               builtAt: process.env.BUILT_AT,
@@ -105,6 +108,8 @@ jobs:
             fs.writeFileSync(process.argv[1], JSON.stringify(info, null, 2) + '\n');
           " "${RESOURCES_DIR}/build-info.json"
           node scripts/release-security-scan.mjs "${RESOURCES_DIR}"
+          codesign --force --deep --options runtime --entitlements src-tauri/Entitlements.plist --sign - "${APP_PATH}"
+          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
           ARTIFACT_DIR="${RUNNER_TEMP}/dev-macos-artifact"
           mkdir -p "${ARTIFACT_DIR}"
           TAR_NAME="agent-neo-dev-macos-arm64.tar.gz"
