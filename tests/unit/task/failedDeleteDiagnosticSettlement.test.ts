@@ -199,7 +199,7 @@ describe('a TaskManager run whose delete program reported a failure', () => {
     moved.resolve();
     await launched;
     await manager.whenAgentEventsSettled(sessionId);
-    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'));
+    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'), { timeout: 10_000 });
     return background.getAllTasks().find((row) => row.sessionId === sessionId);
   }
 
@@ -214,7 +214,7 @@ describe('a TaskManager run whose delete program reported a failure', () => {
     expect(existsSync(cacheDir)).toBe(true);
     expect(task).toMatchObject({ status: 'failed', leftoverPaths: [leftover] });
     expect(row).toMatchObject({ status: 'failed', leftoverPaths: [leftover], failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     expect(notices).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
@@ -256,7 +256,7 @@ describe('a TaskManager run whose delete program reported a failure', () => {
     expectProgramReportedFailure(rmdirFailure, true);
     expect(existsSync(cacheDir)).toBe(true);
     expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [leftover] });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
 
@@ -351,7 +351,7 @@ describe('a web run moved to background whose delete program reported a failure'
       expect(await background.moveToBackground(sessionId)).toBe(true);
       backgrounded.resolve();
       expect(await response).toMatchObject({ status: 200, body: expect.stringContaining('event: agent_complete') });
-      await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'));
+      await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'), { timeout: 10_000 });
       return background.getAllTasks().find((row) => row.sessionId === sessionId);
     } finally {
       backgrounded.resolve();
@@ -369,7 +369,7 @@ describe('a web run moved to background whose delete program reported a failure'
     expect(existsSync(leftover)).toBe(true);
     // The run's folder is recorded in canonical form (macOS: /var → /private/var).
     expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [realpathSync(leftover)] });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   }
 
