@@ -118,6 +118,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
   it.each([
     ['done_verified', true, false, 'The form was submitted', 'error'],
     ['done_verified', true, false, 'The form was submitted', 'completed'],
+    ['done_verified', true, false, 'The form was submitted', 'content'],
     ['done_verified', true, false, '', 'mixed'],
     ['fallback', true, true, 'couldn’t verify', 'error'],
     ['done_verified', true, true, 'couldn’t verify', 'error'],
@@ -148,9 +149,10 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     if (terminal === 'error') {
       manager.emitTaskEvent({ type: 'task_error', sessionId: SESSION_ID, data: { taskId, error: 'HTTP 400 traceId' } });
     } else {
+      const action = terminal === 'mixed' ? 'click' : terminal === 'content' ? 'get_content' : 'get_dom_snapshot';
       manager.emitAgentEvent(SESSION_ID, {
         type: 'tool_call_start',
-        data: { id: 'check', name: 'Browser', arguments: { action: terminal === 'mixed' ? 'click' : 'get_dom_snapshot' } },
+        data: { id: 'check', name: 'Browser', arguments: { action } },
       }, taskId);
       manager.emitTaskEvent({
         type: 'task_completed', sessionId: SESSION_ID, data: { taskId, conclusion: 'Registration complete via execute_goal.' },
