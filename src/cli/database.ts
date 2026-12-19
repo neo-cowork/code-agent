@@ -96,6 +96,8 @@ function rowToMessage(row: SQLiteRow): Message {
     contentParts: parseStoredMessageJson<Message['contentParts']>(row.content_parts),
     thinking: (row.thinking as string) || undefined,
     metadata: parseMessageMetadata(row.metadata),
+    compaction: parseStoredMessageJson<Message['compaction']>(row.compaction),
+    ...(row.visibility === 'rewound' ? { visibility: 'rewound' } : {}),
     ...(row.is_meta ? { isMeta: true } : {}),
     ...(artifacts.length > 0 ? { artifacts } : {}),
   };

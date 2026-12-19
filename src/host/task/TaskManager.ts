@@ -14,6 +14,7 @@
 //   releaseSettledSession，只放运行时资源，不再把 sessions.status 写回 idle。
 // ============================================================================
 
+import { projectInferenceHistory, projectResumeHistory } from '../context/inferenceHistory';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
 import type { AgentEvent, Message, MessageMetadata, MessageSnapshotData, PermissionRequest } from '../../shared/contract';
@@ -56,7 +57,7 @@ import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './background
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import { cancelBackgroundRun, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
-import { canHydrateSessionContext, isInferenceHistoryMessage, reconcileSessionContextIfIdle } from './sessionContextReconciliation';
+import { canHydrateSessionContext, reconcileSessionContextIfIdle } from './sessionContextReconciliation';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -277,9 +278,7 @@ export class TaskManager extends EventEmitter {
     const existingHandle = this.runRegistry.get(runId);
     if (existingHandle && existingHandle.context.sessionId !== sessionId) throw new Error(`Durable run ${runId} belongs to session ${existingHandle.context.sessionId}`);
     if (!clientMessageId) throw new Error(`Durable run ${runId} resume requires source message id`);
-    const inferenceMessages = messages.filter(isInferenceHistoryMessage);
-    const sourceIndex = inferenceMessages.findIndex((message) => message.id === clientMessageId && message.role === 'user'); const source = sourceIndex >= 0 ? inferenceMessages[sourceIndex] : undefined; if (!source) throw new Error(`Durable run ${runId} source message ${clientMessageId} is unavailable`);
-    const laterUserMessage = inferenceMessages.slice(sourceIndex + 1).some((message) => message.role === 'user'); if (laterUserMessage) throw new Error(`Durable run ${runId} resume history cannot contain a later user message after ${clientMessageId}`);
+    const { source, inferenceMessages } = projectResumeHistory(messages, clientMessageId, runId);
     const currentStatus = this.sessionStates.get(sessionId)?.status ?? ''; if (['running', 'paused', 'queued', 'cancelling'].includes(currentStatus)) throw new Error(`Session ${sessionId} is already ${currentStatus}`);
     await this.semaphore.acquire(); this.updateSessionState(sessionId, { status: 'running', startTime: Date.now() });
     this.emitEvent('task_started', sessionId, { runId, resumed: true });
@@ -770,7 +769,7 @@ export class TaskManager extends EventEmitter {
     // 任务运行期间重新打开会话后，序列会变成：
     // assistant(delegate_task) -> meta user(child prompt) -> tool(spawn accepted)，
     // AI SDK 会把本来存在的 tool result 判成缺失，后续正常聊天直接失败。
-    const inferenceMessages = messages.filter(isInferenceHistoryMessage);
+    const inferenceMessages = projectInferenceHistory(messages);
     const wrapper = this.activeOrchestrators.get(sessionId);
     if (wrapper) {
       wrapper.orchestrator.setMessages(inferenceMessages);
