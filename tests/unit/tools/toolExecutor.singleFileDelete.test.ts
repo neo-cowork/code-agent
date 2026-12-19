@@ -100,6 +100,7 @@ describe('ToolExecutor rm approval requests', () => {
       expect(requestPermission.mock.calls[0][0]).toMatchObject({
         type,
         details: {
+          command: `rm ${options}"${target}"`,
           commandRiskLevel: risk,
           commandSecurityFlags: risk === 'medium' ? [flag] : expect.arrayContaining([flag]),
           affectedPath: target,
