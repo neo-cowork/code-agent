@@ -25,7 +25,12 @@ export function guardTaskMemoryWrite(sessionId: string | undefined, input: Resol
       const value = params[descriptor.pathParameter];
       return typeof value === 'string' && contains(root, resolveInputPath(value, workingDirectory));
     });
-  if (!inMemory || getDatabase().getSession(sessionId)?.memoryMode !== 'off') return;
+  if (!inMemory) return;
+
+  // Stateless executors can have a correlation ID without a session database.
+  // Their normal directive confirmation and sandbox checks still apply.
+  const db = getDatabase();
+  if (!db.isReady || db.getSession(sessionId, { includeDeleted: true })?.memoryMode !== 'off') return;
   return {
     success: false,
     error: 'Memory is off for this task. Do not save memory.',
