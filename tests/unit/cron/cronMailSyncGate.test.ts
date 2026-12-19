@@ -90,6 +90,8 @@ import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { mailConnector } from '../../../src/host/connectors/native/mail';
 import {
+  CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX,
+  CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN,
   CRON_MAIL_SYNC_FAILED_NOTICE,
   CRON_MAIL_SYNC_FAILED_NOTICE_EN,
   CRON_MAIL_SYNC_STALE_NOTICE,
@@ -127,30 +129,39 @@ const SCHEMA = `
 `;
 
 const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
-/** A triage answer with the item prefixes cronAgentPrompt asks for; the model insists the cached contract is due today. */
+/**
+ * A triage answer with the item prefixes cronAgentPrompt asks for: the model insists the cached contract
+ * email is due today, and a calendar item (a source that was read fine) is due today as well.
+ */
+const MAIL_ITEM_ZH = '客户来信说合同必须今天 11:00 前本人到场签署（发件人 client@example.com）。';
+const CALENDAR_ITEM_ZH = '10:00 到客户公司 3 楼开会（日历）。';
 const TRIAGE_ANSWER_ZH = [
   '今早的晨间分诊整理好了。',
   '<cron_summary>',
   'urgency: must_today',
-  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
-  '仅供参考：日历今天没有安排。',
+  `今日必办：${MAIL_ITEM_ZH}`,
+  `今日必办：${CALENDAR_ITEM_ZH}`,
+  '仅供参考：明天没有安排。',
   '</cron_summary>',
 ].join('\n');
 /** The same triage, with the items also written in the reply body (what a push sends when there is a body). */
 const TRIAGE_ANSWER_ZH_WITH_BODY = [
-  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
-  '仅供参考：日历今天没有安排。',
+  `今日必办：${MAIL_ITEM_ZH}`,
+  `今日必办：${CALENDAR_ITEM_ZH}`,
   '<cron_summary>',
   'urgency: must_today',
-  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+  `今日必办：${MAIL_ITEM_ZH}`,
   '</cron_summary>',
 ].join('\n');
+const MAIL_ITEM_EN = 'the email from client@example.com says the contract must be signed in person before 11:00 today.';
+const CALENDAR_ITEM_EN = '10:00 meeting at the client\'s office (calendar).';
 const TRIAGE_ANSWER_EN = [
   'Here is this morning\'s triage.',
   '<cron_summary>',
   'urgency: must_today',
-  'Must do today: sign the contract in person before 11:00 today (from client@example.com); contact them right away.',
-  'FYI: nothing on the calendar today.',
+  `Must do today: ${MAIL_ITEM_EN}`,
+  `Must do today: ${CALENDAR_ITEM_EN}`,
+  'FYI: nothing on the calendar tomorrow.',
   '</cron_summary>',
 ].join('\n');
 
@@ -410,33 +421,36 @@ describe('morning triage: Mail took the sync but the inbox on this Mac could not
 });
 
 describe('morning triage: items the model marked due today follow the cap', () => {
-  it('stale (zh): every 今日必办 item line becomes 可以稍后 with a check-first hint, in the summary and the full report', async () => {
+  it('stale (zh): a 今日必办 item about mail becomes what the email says, to check before anything is due; a calendar item keeps its tier', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     scriptRun({ lists: [{ account: '163-items', mailbox: 'INBOX' }], syncReplies: ['163-items|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: TRIAGE_ANSWER_ZH });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     const expected = [
       'urgency: can_wait',
       CRON_MAIL_SYNC_STALE_NOTICE,
-      '可以稍后：（先到邮箱核对这封还在不在）客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
-      '仅供参考：日历今天没有安排。',
+      `${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}${MAIL_ITEM_ZH}`,
+      `今日必办：${CALENDAR_ITEM_ZH}`,
+      '仅供参考：明天没有安排。',
     ];
     expect(result.digest.summary.split('\n')).toEqual(expected);
     const full = (result.digest as { fullSummary?: string }).fullSummary;
     if (full !== undefined) expect(full.split('\n')).toEqual(expected);
-    expect(result.digest.summary).not.toMatch(/^今日必办/m);
+    expect(CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX).toBe('可以稍后：（邮箱没确认同步，以下是这封邮件里的说法，先到邮箱核对它还在，再决定今天要不要处理）');
     expect(state.notifyTaskComplete).not.toHaveBeenCalled();
   });
 
-  it('failed (en): "Must do today" item lines become "Can wait" with the hint', async () => {
+  it('failed (en): a "Must do today" item about mail becomes "Can wait" framed as the email\'s claim; the calendar item keeps its tier', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     scriptRun({ lists: [{ account: '163-items-en', mailbox: 'INBOX' }], syncReplies: ['163-items-en|disabled'], answer: TRIAGE_ANSWER_EN });
     const { result } = await runNow(morningTriageInput('en'), 0);
     expect(result.digest.summary.split('\n')).toEqual([
       'urgency: can_wait',
       CRON_MAIL_SYNC_FAILED_NOTICE_EN,
-      'Can wait: (check it is still in your inbox first) sign the contract in person before 11:00 today (from client@example.com); contact them right away.',
-      'FYI: nothing on the calendar today.',
+      `${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN}${MAIL_ITEM_EN}`,
+      `Must do today: ${CALENDAR_ITEM_EN}`,
+      'FYI: nothing on the calendar tomorrow.',
     ]);
+    expect(CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN).toBe('Can wait: (your mailbox is not confirmed in sync; this is what the email says, so check it is still in your inbox before deciding whether anything is due today) ');
   });
 
   it('a confirmed sync leaves the model\'s 今日必办 items as they are', async () => {
@@ -444,11 +458,41 @@ describe('morning triage: items the model marked due today follow the cap', () =
     scriptRun({ lists: [{ account: '163-items-ok', mailbox: 'INBOX' }], syncReplies: ['163-items-ok|ok'], answer: TRIAGE_ANSWER_ZH });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     expect(result.urgency).toBe('must_today');
-    expect(result.digest.summary.split('\n').slice(0, 2)).toEqual([
-      'urgency: must_today',
-      '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
-    ]);
+    expect(result.digest.summary.split('\n').slice(0, 3)).toEqual(['urgency: must_today', `今日必办：${MAIL_ITEM_ZH}`, `今日必办：${CALENDAR_ITEM_ZH}`]);
     expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('morning triage: a newer failed check of an account cancels its earlier success', () => {
+  it('named success → every-account check finds it stale → a separate named run inside MIN_INTERVAL_MS syncs again, warns, caps, no alert; the fresh account is still reused', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // 1. A named read of the account succeeds (and would be reused for MIN_INTERVAL_MS).
+    scriptRun({ lists: [{ account: '163-super', mailbox: 'INBOX' }], syncReplies: ['163-super|ok'], answer: MUST_TODAY_ANSWER });
+    const first = await runNow(morningTriageInput('zh'), 1);
+    expect(first.result.urgency).toBe('must_today');
+    // 2. A read of every account finds that account's inbox stale (another account is fresh).
+    scriptRun({
+      lists: [{ account: '', mailbox: 'INBOX' }],
+      syncReplies: ['163-super|ok\nWork-super|ok'],
+      inboxLines: [`163-super|${localIso(Date.now() - TWO_DAYS_MS)}\nWork-super|${localIso(Date.now() - HOUR_MS)}`],
+      answer: MUST_TODAY_ANSWER,
+    });
+    const every = await runNow(morningTriageInput('zh'), 1);
+    expect(every.result.mailSyncStale).toBe(true);
+    state.notifyTaskComplete.mockClear();
+    state.log.warn.mockClear();
+    // 3. A separate named run of that account, still inside MIN_INTERVAL_MS and still stale: Mail is asked again.
+    scriptRun({ lists: [{ account: '163-super', mailbox: 'INBOX' }, { account: 'Work-super', mailbox: 'INBOX' }], syncReplies: ['163-super|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    const { job, result } = await runNow(morningTriageInput('zh'), 1);
+    const scripts = state.runProcess.mock.calls.map(([, args]) => scriptOf(args as string[]));
+    expect(scripts.filter((script) => script.includes('synchronize with acc'))).toHaveLength(1);
+    expect(scripts.filter((script) => script.includes('set targetAccounts to {account "163-super"}') && script.includes('synchronize with acc'))).toHaveLength(1);
+    expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({ account: '163-super', reused: false, failures: [expect.objectContaining({ reason: 'stale' })] })]]);
+    expect(state.log.info.mock.calls.filter(([message]) => message === 'Mail sync before read').at(-1)).toEqual(['Mail sync before read', expect.objectContaining({ account: 'Work-super', ok: true, reused: true })]);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncStale).toBe(true);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
   });
 });
 
@@ -528,8 +572,7 @@ describe('a mail task without urgency criteria that pushes its result', () => {
     const { result, pushed } = await runPushTask('163-push-stale');
 
     expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE);
-    expect(pushed).toContain('可以稍后：（先到邮箱核对这封还在不在）客户要求你今天 11:00 前本人到场签合同');
-    expect(pushed).not.toMatch(/^今日必办/m);
+    expect(pushed.split('\n\n')[1].split('\n')).toEqual([`${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}${MAIL_ITEM_ZH}`, `今日必办：${CALENDAR_ITEM_ZH}`]);
     expect(result.urgency).toBe('can_wait');
     expect(result.mailSyncStale).toBe(true);
   });

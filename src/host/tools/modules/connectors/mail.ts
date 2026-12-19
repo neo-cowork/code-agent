@@ -182,7 +182,7 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
 }
 
-const UNCONFIRMED_LIST_ADVICE = 'Do not present any of these messages as needing action today; say the list may be out of date and suggest checking the mailbox first.';
+const UNCONFIRMED_LIST_ADVICE = 'Treat everything in this list as unconfirmed: do not put any of these messages under must-do-today and do not tell the user to act on them today. Describe each one as what the email says (for example: "the email says the contract must be signed by 11:00 today") and ask the user to check that it is still in the mailbox before acting.';
 
 function staleListNotice(account: unknown, sync: MailSyncResult): string {
   const named = typeof account === 'string' && account.trim()
