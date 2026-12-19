@@ -1051,8 +1051,10 @@ describe('prereview 2 gaps (2026-12-19): counted labels, a place-only calendar t
     });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     expect(result.urgency).toBe('can_wait');
+    const lines = result.digest.summary.split('\n').slice(2);
+    expect(lines[2]).toBe(`- ${capped(R1_ITEM)}`);
     // The heading keeps its tier (the 10:00 meeting is confirmed); its count no longer holds and is dropped.
-    expect(result.digest.summary.split('\n').slice(2)).toEqual(['## 今日必办', `- ${CALENDAR_AT_10}`, `- ${capped(R1_ITEM)}`]);
+    expect(lines).toEqual(['## 今日必办', `- ${CALENDAR_AT_10}`, `- ${capped(R1_ITEM)}`]);
     expect(state.notifyTaskComplete).not.toHaveBeenCalled();
   });
 
