@@ -1,3 +1,4 @@
+import type { SessionMemoryMode } from '../../shared/contract/session';
 // ============================================================================
 // Prompt Builder - Assembles system prompts
 // ============================================================================
@@ -100,7 +101,7 @@ export const WEB_SOURCE_OUTPUT_RULE = `## Web 来源展示约定
 // Prompt Builder
 // ----------------------------------------------------------------------------
 
-export function buildPrompt(): string {
+export function buildPrompt(memoryMode: SessionMemoryMode = 'auto'): string {
   const basePrompt = TOOLS_PROMPT;
 
   if (!basePrompt) {
@@ -112,7 +113,7 @@ export function buildPrompt(): string {
 
   // Stable prefix (cacheable across turns)
   const stablePrefix = [
-    getSoul(),
+    getSoul(memoryMode),
     basePrompt,
     NON_PROGRAMMER_COMMUNICATION_CONTRACT,
     ...(replyDirective ? [replyDirective] : []),
@@ -189,8 +190,8 @@ You are a helpful AI coworker. Help the user with their request directly and con
 - Keep responses focused on the task
 `;
 
-export function getPromptForTask(): string {
-  return SYSTEM_PROMPT;
+export function getPromptForTask(memoryMode?: SessionMemoryMode): string {
+  return memoryMode === 'off' ? buildPrompt(memoryMode) : SYSTEM_PROMPT;
 }
 
 // ----------------------------------------------------------------------------
