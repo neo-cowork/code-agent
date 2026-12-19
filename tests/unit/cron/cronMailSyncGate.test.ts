@@ -1117,6 +1117,18 @@ describe('prereview 3 (2026-12-19): a calendar entry confirms an item only when 
     expect(state.notifyTaskComplete).not.toHaveBeenCalled();
   });
 
+  it('an item that gives only the end time of the 10:00-11:00 event (11:00) is not confirmed by it, even with nothing else to say', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const atEnd = '11:00 到客户公司3楼会议室。';
+    const answer = ['<cron_summary>', 'urgency: must_today', `今日必办：${CALENDAR_AT_10}`, `今日必办：${atEnd}`, '</cron_summary>'].join('\n');
+    scriptRun({
+      lists: [{ account: '163-end-only', mailbox: 'INBOX' }], syncReplies: ['163-end-only|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: PLACE_ONLY_EVENT, listOutput: CACHED_CONTRACT, answer,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.digest.summary.split('\n').slice(2)).toEqual([`今日必办：${CALENDAR_AT_10}`, capped(atEnd)]);
+  });
+
   it('an English item that only adds everyday words to a calendar title read this run keeps its tier, whatever the listed mail is called', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const item = 'Board meeting at 10:00 today (calendar), about 2 hours from now.';
