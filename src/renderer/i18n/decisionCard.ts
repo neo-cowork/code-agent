@@ -102,7 +102,7 @@ export const decisionCardZh = {
       roleSettingLevelDaily: '每日简报',
       roleSettingLevelRealtime: '实时介入',
       privateRead: {
-        mail: { title: '查看邮件', question: '要让 Neo 查看这个邮箱里的邮件吗？' },
+        mail: { title: '查看邮件', question: '要让 Neo 查看“{account}”邮箱里的邮件吗？' },
         calendar: { title: '查看日程', question: '要让 Neo 查看这台 Mac 上的日程吗？' },
         reminders: { title: '查看提醒事项', question: '要让 Neo 查看这台 Mac 上的提醒事项吗？' },
         meeting_records: { title: '查看会议记录', question: '要让 Neo 查看这台 Mac 上的会议记录吗？' },
@@ -539,7 +539,7 @@ export const decisionCardEn: typeof decisionCardZh = {
       roleSettingLevelDaily: 'Daily brief',
       roleSettingLevelRealtime: 'Real-time',
       privateRead: {
-        mail: { title: 'View mail', question: 'Let Neo view the mail in this account?' },
+        mail: { title: 'View mail', question: 'Let Neo view mail in the “{account}” account?' },
         calendar: { title: 'View calendar', question: 'Let Neo view the calendar on this Mac?' },
         reminders: { title: 'View reminders', question: 'Let Neo view the reminders on this Mac?' },
         meeting_records: { title: 'View meeting records', question: 'Let Neo view the meeting records on this Mac?' },

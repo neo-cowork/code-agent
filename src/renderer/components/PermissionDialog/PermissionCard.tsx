@@ -8,6 +8,7 @@
 // Shift+N=永不允许 作为隐藏直发保留；授权记忆命中仍 100ms 自动执行、不弹卡。
 // ============================================================================
 
+import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarPlus, ListTodo, Mail } from 'lucide-react';
@@ -46,6 +47,17 @@ import { useAgentTreeSnapshot } from '../../hooks/useAgentTreeSnapshot';
 import { agentNodeLabel } from '../../utils/agentRoleLabel';
 import { logPermissionClickExit } from '../../services/permissionClickLog';
 import { normalizePermissionRequest } from './normalizePermissionRequest';
+
+// Display only the scoped account, never the mail query or other arguments.
+function mailboxLabel(account: string): string {
+  const name = account.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  return redactCredentialText(name, { redacted: '•••' })
+    .replace(/(?<!\S)(?:~?\/|[A-Za-z]:\\)\S+/gu, '•••')
+    .replace(/(?<![^\s<>@])([^\s<>@]+)@/gu, (_, local: string) => {
+      const chars = Array.from(local);
+      return chars[0] + '•••' + (chars.length > 2 ? chars.at(-1) : '') + '@';
+    }) || '•••';
+}
 
 // 转换为权限记忆 store 使用的格式
 function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory {
@@ -424,7 +436,12 @@ export function PermissionCard({
   ];
   const scope = request.privateRead;
   const read = scope && p.privateRead[scope.category];
-  const readQuestion = scope?.category === 'mail' && !scope.account ? p.privateRead.allMail : read?.question;
+  const account = scope?.account;
+  const readQuestion = scope?.category === 'mail'
+    ? account
+      ? p.privateRead.mail.question.replace('{account}', () => mailboxLabel(account))
+      : p.privateRead.allMail
+    : read?.question;
   const allowOption: DecisionOption = { id: allowLevel, label: read ? p.privateRead.allow : allowLevel === 'always' ? p.alwaysAllow : p.allow };
   const denyOption: DecisionOption = { id: 'deny', label: read ? p.privateRead.deny : p.notNow, hint: read ? undefined : p.denyHint };
 
@@ -602,7 +619,7 @@ export function PermissionCard({
   return (
     <DecisionCard
       testId="permission-card"
-      className="w-full animate-slideUp"
+      className={scope?.category === 'mail' ? 'w-full animate-slideUp [overflow-wrap:anywhere]' : 'w-full animate-slideUp'}
       pinActions
       tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
       icon={icon}
