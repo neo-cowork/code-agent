@@ -9,6 +9,7 @@ import { releaseFailedChildWithoutWake, backgroundChildAdmitted, backgroundChild
 import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
+import { browserFormInterruption } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { extractDeletedTargetBasenames, formatDeleteCompleteReply, getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
@@ -128,6 +129,8 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   reapedAtSystemPrompt?: boolean;
   /** 宿主核验已删掉的受批删除目标文件名（仅 basename，无目录），用于单句完成回执。 */
   deletedTargetBasenames?: string[];
+  browserFormReceipt?: 'verified' | 'sent';
+  browserFormInterrupted?: boolean;
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -687,6 +690,12 @@ export class SessionCommandCenter {
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
       if (task.verdict === 'browser_capacity') return this.settle(task, 'failed', rawError);
+      if (task.browserFormReceipt && !task.reapedAtSystemPrompt && !stepCap) {
+        task.browserFormInterrupted = true;
+        const detail = browserFormInterruption[resolveSessionTaskResultLocale()][task.browserFormReceipt];
+        task.stopped = { content: detail, kind: 'error' };
+        return this.settle(task, 'failed', detail);
+      }
       const lastUrl = this.lastUrlByTask.get(task.id);
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
@@ -764,6 +773,13 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      const meta = result.metadata;
+      if ((tool === 'Browser' || tool === 'browser_action') && meta?.action === 'execute_goal'
+        && meta.sentFormData === true && meta.fromCache !== true) {
+        // A fallback may have success=true. Only the browser verdict certifies the receipt.
+        const verified = result.success && meta.status === 'done_verified' && meta.fallback === false;
+        task.browserFormReceipt = verified && task.browserFormReceipt !== 'sent' ? 'verified' : 'sent';
+      }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
       if (typeof processCwd === 'string' && processCwd) {
         const entry = this.shellCommandsByTask.get(taskId)?.find((item) => item.callId === result.toolCallId);

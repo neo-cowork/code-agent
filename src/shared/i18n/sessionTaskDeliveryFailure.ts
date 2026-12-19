@@ -48,3 +48,14 @@ export const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
     deliverable_incomplete: 'The deliverable file did not pass the final check (missing, empty, or still contains placeholder text).',
   },
 } as const;
+
+export const browserFormInterruption = {
+  en: {
+    verified: 'The form was submitted and the page confirmed the requested result. No further submission is needed.',
+    sent: 'Form data was sent, but I couldn’t verify the final result. Check the current page and don’t submit again.',
+  },
+  zh: {
+    verified: '表单已提交，页面已确认所请求的结果。无需重复提交。',
+    sent: '已发送表单数据，但未能核实最终结果。请查看当前页面，不要重复提交。',
+  },
+} as const;

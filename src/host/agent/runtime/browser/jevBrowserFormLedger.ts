@@ -166,6 +166,12 @@ export class JevFormLedger {
   /** Typed into a control with no unique form value (e.g. contenteditable): nothing to read back. */
   private unreadable = 0;
   private typedAny = false;
+  // Transport evidence survives even a failed readback. It cannot certify the value.
+  private carriedValue = false;
+
+  get sentFormData(): boolean {
+    return this.carriedValue;
+  }
   private readonly unmetAfterTyping = new Set<string>();
 
   /** After a type action. Typing the same field again before sending replaces the entry. */
@@ -188,6 +194,7 @@ export class JevFormLedger {
   committed(commit: JevCommitEvidence): void {
     for (const [key, field] of this.pending) {
       const carried = commit.sent.some((request) => requestCarries(request, field.value));
+      this.carriedValue ||= carried;
       if (!carried && !commit.leftDocument) continue;
       this.pending.delete(key);
       if (!field.readBack) this.problems.push(`${field.name}: did not read back the typed value`);
