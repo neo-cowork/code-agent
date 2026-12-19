@@ -113,6 +113,10 @@ describe('explicit handoff language across the goal limit', () => {
     it.each([
       ['回复请使用法语。', 'Répondez entièrement en français', french],
       ['请用日语回复', '日本語', japanese],
+      ['回复请使用“法语”。', 'Répondez entièrement en français', french],
+      ['请用「日语」回复。', '日本語', japanese],
+      ["请用'日语'回复。", '日本語', japanese],
+      ['Reply in "French".', 'Répondez entièrement en français', french],
     ])('%s overrides Chinese for ' + label, async (instruction, directive, expected) => {
       const { text, forcedPrompt } = await run(content, task + ' ' + instruction);
       expect(text).toBe(expected);
@@ -140,6 +144,17 @@ describe('explicit handoff language across the goal limit', () => {
   it('does not take language instructions from a quotation or filename', async () => {
     const { text } = await run(stale, '请阅读 `请用日语回复.md`，摘录“回复请使用法语。”');
     expect(text).toContain('**如何继续**');
+  });
+
+  it.each([
+    '请摘录「请用“法语”回复」。',
+    '请阅读“请用「日语」回复.md”。',
+    '回复请使用“法语”.md 中的样式。',
+    "Quote 'Reply in French.'",
+  ])('keeps quoted material opaque in %s', async prompt => {
+    const { text, forcedPrompt } = await run('', prompt);
+    expect(text).toContain('**如何继续**');
+    expect(forcedPrompt).not.toMatch(/français|日本語/);
   });
 
   it('uses the last affirmative language and ignores exclusions in either order', async () => {

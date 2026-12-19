@@ -227,7 +227,15 @@ const replyInstruction = new RegExp([
 ].join('|'), 'giu');
 
 function handoffLanguage(ctx: RuntimeContext): HandoffLanguage {
-  const request = (ctx.turn?.runUserPrompt ?? '').replace(/`[^`\n]*`|“[^”\n]*”|「[^」\n]*」|"[^"\n]*"/g, ' ');
+  // Only unwrap a language name. Keep quoted instructions and filenames
+  // opaque so words on either side cannot form a new instruction.
+  const request = (ctx.turn?.runUserPrompt ?? '').replace(
+    /`[^`\n]*`|“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|‘[^’\n]*’|『[^』\n]*』|(?<![a-zA-Z])'[^'\n]*'(?![a-zA-Z])/g,
+    (quoted) => {
+      const name = quoted.slice(1, -1).trim().toLowerCase();
+      return Object.hasOwn(languageNames, name) ? name : '…';
+    },
+  );
   let selected: HandoffLanguage = readPromptLanguage();
   for (const match of request.matchAll(replyInstruction)) {
     if (/^\.\w/.test(request.slice(match.index + match[0].length))) continue;
