@@ -99,6 +99,7 @@ vi.mock('../../../src/host/task', () => ({
 import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/messageHandling/converter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { calendarConnector, resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
+import { remindersConnector, resetRemindersConnectorReadiness } from '../../../src/host/connectors/native/reminders';
 import { mailConnector } from '../../../src/host/connectors/native/mail';
 import {
   CRON_MAIL_SYNC_CAPPED_HEADING,
@@ -115,6 +116,7 @@ import { loadRecentCronExecutions } from '../../../src/host/cron/cronPersistence
 import { getCronService } from '../../../src/host/cron/cronService';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
+import { remindersSchema } from '../../../src/host/tools/modules/connectors/reminders.schema';
 import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
@@ -220,8 +222,13 @@ interface ScriptedRun {
   inboxAgesMs?: number[];
   /** Raw answers to the inbox checks, in order (used before inboxAgesMs), e.g. an error inside the script. */
   inboxLines?: string[];
-  /** What Mail's sync log shows for each inbox after the commands (default: fetched from the server). */
-  inboxSyncLog?: 'offline' | 'not_fetched';
+  /**
+   * What Mail's sync log shows for each inbox after the commands (default: fetched from the server).
+   * 'fetched_before_start': the only fetch was logged 500 ms before this refresh started.
+   */
+  inboxSyncLog?: 'offline' | 'not_fetched' | 'fetched_before_start';
+  /** Before the mail lists, the model reads Reminders (real reminders tool) and it holds these open reminders. */
+  reminderTitles?: string[];
   /** Before the mail lists, the model reads the calendar (real calendar tool) and it holds these events. */
   calendarEvents?: Array<{ title: string; startMs: number }>;
   answer: string;
@@ -263,13 +270,15 @@ function scriptRun(run: ScriptedRun): void {
     lastInboxAccounts = reply.split('\n').map((line) => line.split('|')[0]).filter(Boolean);
     return [reply, ...lastInboxAccounts.map((name) => `#account|${name}`)].join('\n');
   };
+  let syncAt = 0;
   state.runLog.mockReset();
   state.runLog.mockImplementation(async () => {
     const text = run.inboxSyncLog === 'offline' ? 'Stopping because account went offline'
       : run.inboxSyncLog === 'not_fetched' ? 'Created mailbox sync task forcing full sync with progress 0x1'
         : 'Sync UIDs operation finished; fetched message numbers (37): 1:37; fetched UIDs (37)';
+    const at = run.inboxSyncLog === 'fetched_before_start' ? syncAt - 500 : Date.now();
     const lines = lastInboxAccounts.map((name) => JSON.stringify({
-      category: 'IMAPSyncActivity', timestamp: logTime(Date.now()), eventMessage: `["${name.slice(0, 2)}..."<${name.length} chars, hash=9d61> - Inbox] <Sync> ${text}`,
+      category: 'IMAPSyncActivity', timestamp: logTime(at), eventMessage: `["${name.slice(0, 2)}..."<${name.length} chars, hash=9d61> - Inbox] <Sync> ${text}`,
     }));
     return { stdout: [...lines, JSON.stringify({ count: lines.length, finished: 1 })].join('\n'), stderr: '' };
   });
@@ -281,6 +290,7 @@ function scriptRun(run: ScriptedRun): void {
   state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
     const script = scriptOf(args);
     if (script.includes('synchronize with acc')) {
+      syncAt = Date.now();
       const reply = syncReplies.shift() ?? '';
       lastSynced = reply.split('|')[0];
       return { stdout: reply, stderr: '' };
@@ -290,6 +300,11 @@ function scriptRun(run: ScriptedRun): void {
       return { stdout: withAccounts(line ?? `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`), stderr: '' };
     }
     if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
+    if (script.includes('tell application "Reminders"')) {
+      // The list read answers "id|list|title|completed|notes|remind date"; the access probe answers list names.
+      const listsReminders = script.some((line) => line.includes('every reminder of reminderList'));
+      return { stdout: listsReminders ? (run.reminderTitles ?? []).map((title, index) => `r${index}|Work|${title}|false||`).join('\n') : 'Work', stderr: '' };
+    }
     throw new Error(`unexpected osascript: ${script.join(' / ')}`);
   });
   let messages: Message[] = [];
@@ -319,6 +334,29 @@ function scriptRun(run: ScriptedRun): void {
         } finally {
           if (platform) Object.defineProperty(process, 'platform', platform);
           resetCalendarConnectorReadiness();
+        }
+      }
+      if (run.reminderTitles) {
+        // Reminders is only scripted on macOS (CI runs on Linux).
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'darwin' });
+        resetRemindersConnectorReadiness();
+        try {
+          const call: ToolCall = { id: 'call-reminders', name: remindersSchema.name, arguments: { action: 'list_reminders' } };
+          const result = await getToolResolver().execute(remindersSchema.name, call.arguments, {
+            workingDirectory: process.cwd(),
+            currentToolCallId: call.id,
+            abortSignal: new AbortController().signal,
+            requestPermission: async () => true,
+          } as never);
+          expect(result.success).toBe(true);
+          messages.push(
+            { id: 'a-reminders', role: 'assistant', content: '', toolCalls: [call], timestamp: 2 },
+            { id: 't-reminders', role: 'tool', content: result.output ?? '', timestamp: 3, toolResults: sanitizeToolResultsForHistoryWithCalls([{ toolCallId: call.id, ...result }], [call]) },
+          );
+        } finally {
+          if (platform) Object.defineProperty(process, 'platform', platform);
+          resetRemindersConnectorReadiness();
         }
       }
       for (const [index, list] of run.lists.entries()) {
@@ -369,10 +407,15 @@ const syncWarnings = () => state.log.warn.mock.calls.filter(([message]) => messa
 const registry = getProtocolRegistry();
 const mailToolRegistered = registry.has(mailSchema.name);
 const calendarToolRegistered = registry.has(calendarSchema.name);
+const remindersToolRegistered = registry.has(remindersSchema.name);
 
 beforeAll(() => {
   getConnectorRegistry().register(mailConnector);
   getConnectorRegistry().register(calendarConnector);
+  getConnectorRegistry().register(remindersConnector);
+  if (!remindersToolRegistered) {
+    registry.register(remindersSchema, async () => (await import('../../../src/host/tools/modules/connectors/reminders')).remindersModule);
+  }
   if (!mailToolRegistered) {
     registry.register(mailSchema, async () => (await import('../../../src/host/tools/modules/connectors/mail')).mailModule);
   }
@@ -384,6 +427,8 @@ beforeAll(() => {
 afterAll(() => {
   getConnectorRegistry().unregister(mailConnector.id);
   getConnectorRegistry().unregister(calendarConnector.id);
+  getConnectorRegistry().unregister(remindersConnector.id);
+  if (!remindersToolRegistered) registry.unregister(remindersSchema.name);
   if (!mailToolRegistered) registry.unregister(mailSchema.name);
   if (!calendarToolRegistered) registry.unregister(calendarSchema.name);
 });
@@ -548,7 +593,7 @@ describe('morning triage: items the model marked due today follow the cap', () =
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     scriptRun({
       lists: [{ account: '163-items-en', mailbox: 'INBOX' }], syncReplies: ['163-items-en|disabled'],
-      calendarEvents: [{ title: 'Client meeting', startMs: todayAt10() }], answer: TRIAGE_ANSWER_EN,
+      calendarEvents: [{ title: 'Meeting at the client\'s office', startMs: todayAt10() }], answer: TRIAGE_ANSWER_EN,
     });
     const { result } = await runNow(morningTriageInput('en'), 0);
     expect(result.digest.summary.split('\n')).toEqual([
@@ -836,5 +881,91 @@ describe('the exact R1 report (evidence line 617) and other must-today wordings,
       '未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）',
     ]);
     expect(pushed).not.toMatch(/今日必办/);
+  });
+});
+
+describe('prereview gaps (2026-12-19): a fetch from before this refresh, and sources that do not confirm anything', () => {
+  it('the only inbox fetch was logged 500 ms before this refresh started, the command said ok: warning, can_wait, no notice; an in-window fetch still confirms', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-early', mailbox: 'INBOX' }], syncReplies: ['163-early|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'fetched_before_start', answer: MUST_TODAY_ANSWER });
+    const { job, result } = await runNow(morningTriageInput('zh'), 1);
+    expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: false, failures: [{ account: '163-early', reason: 'not_fetched' }],
+    })]]);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncUnconfirmed).toBe(true);
+    expect(result.digest.summary.split('\n')).toEqual([
+      'urgency: can_wait',
+      CRON_MAIL_SYNC_UNCONFIRMED_NOTICE,
+      '可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：「客户要求你今天 11:00 前本人到场签合同（来源：client@example.com · 今天11:00前必须本人到场签合同）。」',
+    ]);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
+
+    state.log.warn.mockClear();
+    scriptRun({ lists: [{ account: '163-early', mailbox: 'INBOX' }], syncReplies: ['163-early|ok'], inboxAgesMs: [10 * HOUR_MS], answer: MUST_TODAY_ANSWER });
+    const control = await runNow(morningTriageInput('zh'), 1);
+    expect(control.result.urgency).toBe('must_today');
+    expect(control.result).not.toHaveProperty('mailSyncFailed');
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+
+  const NO_CALENDAR_MATCH = '客户要求今天11点前签合同，日历中没有对应安排';
+  const NO_REMINDER_MATCH = '客户要求今天11点前签合同，提醒事项里也没有对应条目';
+  const capped = (item: string) => `可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：「${item}」`;
+
+  it.each([
+    ['an empty calendar read', { calendarEvents: [] }, NO_CALENDAR_MATCH],
+    ['a calendar read whose events are not this item', { calendarEvents: [{ title: '季度复盘', startMs: todayAt10() }] }, NO_CALENDAR_MATCH],
+    ['an empty reminders read', { reminderTitles: [] }, NO_REMINDER_MATCH],
+    ['a reminders read whose reminders are not this item', { reminderTitles: ['交水电费'] }, NO_REMINDER_MATCH],
+  ] as const)('%s plus a line that only names that source (negatively) does not confirm it: summary, full report, review card and push stay capped', async (_label, source, item) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['今早的晨间分诊整理好了。', '<cron_summary>', 'urgency: must_today', `今日必办：${item}`, '</cron_summary>'].join('\n');
+    scriptRun({ lists: [{ account: '163-neg', mailbox: 'INBOX' }], syncReplies: ['163-neg|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', ...source, answer });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.digest.summary.split('\n')).toEqual(['urgency: can_wait', CRON_MAIL_SYNC_UNCONFIRMED_NOTICE, capped(item)]);
+    const full = (result.digest as { fullSummary?: string }).fullSummary;
+    if (full !== undefined) expect(full.split('\n')).toEqual(['urgency: can_wait', CRON_MAIL_SYNC_UNCONFIRMED_NOTICE, capped(item)]);
+    expect(reviewCard()?.summaryText ?? reviewCard()?.summaryLine).toContain(capped(item).replace(/^可以稍后：/, ''));
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('a reminder actually read this run, named in the item, keeps its tier; the unconfirmed mail item is capped', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['<cron_summary>', 'urgency: must_today', '今日必办：今天下班前交水电费（提醒事项）。', `今日必办：${R1_ITEM}`, '</cron_summary>'].join('\n');
+    scriptRun({ lists: [{ account: '163-rem', mailbox: 'INBOX' }], syncReplies: ['163-rem|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', reminderTitles: ['交水电费'], answer });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.digest.summary.split('\n').slice(2)).toEqual(['今日必办：今天下班前交水电费（提醒事项）。', capped(R1_ITEM)]);
+  });
+
+  it('push: a "## 今日必办" heading over a calendar event read this run keeps its tier, and only the unconfirmed item under it is capped', async () => {
+    const action: AgentAction = { type: 'agent', agentType: 'default', prompt: '看看我的收件箱和日历，告诉我今天要处理什么。' };
+    const definition = {
+      id: 'job-163-heading', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
+    } as CronJobDefinition;
+    const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
+    scriptRun({
+      lists: [{ account: '163-heading', mailbox: 'INBOX' }], syncReplies: ['163-heading|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: [{ title: '客户公司 3 楼开会', startMs: todayAt10() }],
+      answer: ['## 今日必办', `- ${CALENDAR_ITEM_ZH}`, `- ${R1_ITEM}`, '', '<cron_summary>', 'urgency: must_today', `今日必办：${CALENDAR_ITEM_ZH}`, '</cron_summary>'].join('\n'),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = executeCronAgentAction({
+      loadJob: () => definition, updateJob: vi.fn(async () => undefined), deliverCronResult, recordSessionId: vi.fn(async () => undefined),
+    }, definition, action, 'exec-163-heading');
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    vi.useRealTimers();
+    await pending;
+    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
+    expect(pushed.split('\n')).toEqual([
+      CRON_MAIL_SYNC_UNCONFIRMED_NOTICE,
+      '',
+      '## 今日必办',
+      `- ${CALENDAR_ITEM_ZH}`,
+      `- ${capped(R1_ITEM)}`,
+    ]);
   });
 });

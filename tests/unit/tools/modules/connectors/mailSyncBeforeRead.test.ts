@@ -497,6 +497,8 @@ describe('Mail took the refresh and the inbox has recent mail: did Mail actually
   it.each([
     ['the inbox sync started but never fetched from the server', () => logReply(logLine(redacted('163'), 'Created mailbox sync task forcing full sync with progress 0x1')), 'no inbox fetch from the server in Mail\'s sync log during the wait'],
     ['the only fetch was logged before the sync commands went out', () => logReply(logLine(redacted('163'), FETCHED, Date.now() - MAIL_APP_SYNC.SETTLE_MS - 5_000)), 'no inbox fetch from the server in Mail\'s sync log during the wait'],
+    // (the reply is built before the read starts, so Date.now() here is the moment the refresh starts)
+    ['the only fetch was logged 500 ms before this refresh started', () => logReply(logLine(redacted('163'), FETCHED, Date.now() - 500)), 'no inbox fetch from the server in Mail\'s sync log during the wait'],
     ['the fetch is another account\'s', () => logReply(logLine(redacted('Work'), FETCHED)), 'no inbox fetch from the server in Mail\'s sync log during the wait'],
     ['the log cannot be read', () => Object.assign(new Error('Command failed: log show'), { code: 1 }), 'Mail\'s sync log could not be read'],
   ])('%s: not confirmed', async (_label, reply, detail) => {
@@ -511,6 +513,12 @@ describe('Mail took the refresh and the inbox has recent mail: did Mail actually
     logReplies = [logReply(logLine(redacted('163'), FETCHED), logLine(redacted('163'), OFFLINE))];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     expect(result.ok && result.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason: 'offline' }], reused: false });
+  });
+
+  it('control: a fetch logged 100 ms after this refresh started counts', async () => {
+    logReplies = [logReply(logLine(redacted('163'), FETCHED, Date.now() + 100))];
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
   });
 
   it('a fetch logged with the account name shown in full (private data visible) counts', async () => {
