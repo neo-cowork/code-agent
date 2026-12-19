@@ -17,6 +17,7 @@ function pendingApprovalRowSessionId(row: PendingApprovalRecord): string | null 
       sessionId?: unknown;
       argsRef?: { sessionId?: unknown };
       request?: { sessionId?: unknown };
+      scope?: { sessionId?: unknown };
     } | null;
     if (typeof parsed?.argsRef?.sessionId === 'string' && parsed.argsRef.sessionId) {
       return parsed.argsRef.sessionId;
@@ -26,6 +27,10 @@ function pendingApprovalRowSessionId(row: PendingApprovalRecord): string | null 
     }
     if (typeof parsed?.request?.sessionId === 'string' && parsed.request.sessionId) {
       return parsed.request.sessionId;
+    }
+    // Team plan rows store the run scope; their coordinatorId is a scoped agent id, not a session.
+    if (typeof parsed?.scope?.sessionId === 'string' && parsed.scope.sessionId) {
+      return parsed.scope.sessionId;
     }
   } catch {
     // Malformed payload falls back to coordinatorId below.

@@ -69,6 +69,7 @@ import { installPermissionResponseHandler } from '../../../src/web/webPermission
 import { hydrateUserQuestionsAtBoot, promptUserInChat } from '../../../src/host/tools/utils/userQuestionPrompt';
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { getSwarmLaunchApprovalGate, type SwarmLaunchApprovalResult } from '../../../src/host/agent/swarmLaunchApproval';
+import { PlanApprovalGate } from '../../../src/host/agent/planApproval';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { assembleDurableRun } from '../../../src/host/app/initializeDurableRun';
 import type { DurableRunReadService } from '../../../src/host/app/durableRunReadService';
@@ -83,7 +84,7 @@ import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { Session, UserQuestion, UserQuestionResponse } from '../../../src/shared/contract';
-import type { SwarmRunScope } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, type SwarmRunScope } from '../../../src/shared/contract/swarm';
 
 type Frame = { channel: string; args?: Record<string, unknown> };
 
@@ -128,6 +129,7 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
   let sessions: SessionRepository;
   let approvals: PendingApprovalRepository;
   let seedRegistry: RunRegistry;
+  let planGate: PlanApprovalGate;
   let readService: DurableRunReadService;
   let detachBridge: (() => void) | undefined;
   const aborts: AbortController[] = [];
@@ -187,7 +189,10 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
       env: { CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' },
     }).readService;
 
+    planGate = new PlanApprovalGate({ approvalTimeoutMs: 120_000 });
+    planGate.attachPersistence(approvals);
     registerSwarmServices({
+      planApproval: planGate,
       launchApproval: getSwarmLaunchApprovalGate(),
       parallelCoordinators: {
         getByRun: (ref: { sessionId: string; runId: string }) => ({
@@ -202,6 +207,7 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
   afterEach(() => {
     for (const abort of aborts.splice(0)) abort.abort();
     getSwarmLaunchApprovalGate().cancelAll('test teardown');
+    planGate.cancelAll('test teardown');
     resetSwarmServices();
     vi.restoreAllMocks();
     seedRegistry.clear();
@@ -389,6 +395,44 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
     expect(reloadedB.status).toBe('running');
     expect(reloadedB.durableWaitingInput).toBeUndefined();
     expect((await runs.get(runId))?.status).toBe('running');
+  });
+
+  it('同会话提问加团队成员计划待批：答掉提问仍标等你确认（计划行按 scope 归会话），在计划卡上批准后才清掉', async () => {
+    const { session, runId } = await runningSession('sess-question-and-plan');
+    const scope = { sessionId: session.id, runId, treeId: `tree-${runId}` };
+    const windowA = openWindow();
+    const windowB = openWindow();
+    const question = await askQuestion(session.id, windowA);
+    const planDecision = planGate.submitForApproval({
+      agentId: 'writer',
+      agentName: 'Summary writer',
+      coordinatorId: 'coordinator',
+      plan: 'Write weekly-summary.md from the decisions and action items.',
+      risk: { level: 'high', reasons: ['writes files'] },
+      scope,
+    });
+    await vi.waitFor(() => {
+      expect(planGate.getPendingPlans(scope)).toHaveLength(1);
+    });
+    const planId = planGate.getPendingPlans(scope)[0]!.id;
+    expect((await loadRow(session)).durableWaitingInput).toBe(true);
+
+    const refreshesBefore = windowB.listRefreshCount();
+    await answerQuestion(question.requestId);
+    await expect(question.answer).resolves.toMatchObject({ status: 'answered' });
+    expect(windowB.listRefreshCount()).toBe(refreshesBefore + 1);
+    expect(await loadRow(session)).toMatchObject({ status: 'running', durableWaitingInput: true });
+
+    await expect(ipcHandlers.get('swarm:approve-plan')!(null, {
+      ...scope,
+      agentId: createScopedSwarmAgentId(scope, 'writer'),
+      planId,
+    })).resolves.toBe(true);
+    await expect(planDecision).resolves.toMatchObject({ approved: true });
+    expect(windowB.listRefreshCount()).toBe(refreshesBefore + 2);
+    const reloadedB = await loadRow(session);
+    expect(reloadedB.status).toBe('running');
+    expect(reloadedB.durableWaitingInput).toBeUndefined();
   });
 
   it('同会话两条提问：答掉一条仍标等你确认，答掉最后一条才清掉', async () => {
