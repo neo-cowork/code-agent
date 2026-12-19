@@ -50,6 +50,9 @@ export async function checkPrivateReadConsent(
   const manager = getPermissionModeManager();
   if (manager.isUnattendedSession(sessionId) || manager.isLiveVoiceSession(sessionId) || !hasInteractiveUi()) return;
   const native = isNativeReadOnlyConnectorTool(tool);
+  // A status probe can launch Mail or disclose a connected address. Leave the
+  // existing handler gate intact without issuing or consuming read consent.
+  if (native && params.action === 'get_status') return;
   const rule = resolveUserRuleOutcomeForTool(sessionId, tool, params, context.runId, native);
   // Explicit stricter rules keep their own approval and cannot be remembered here.
   if (rule.kind === 'ask' || rule.kind === 'handback' || rule.kind === 'denied' || context.forcePermissionHandler) return;
@@ -57,15 +60,14 @@ export async function checkPrivateReadConsent(
   // list_accounts ignores any supplied account. Only these actions filter by it.
   const filtered = tool === 'mail' && (params.action === 'list_mailboxes'
     || params.action === 'list_messages' || params.action === 'read_message');
-  const account = filtered && typeof params.account === 'string' && params.account.trim()
-    ? params.account : undefined;
+  const account = filtered && typeof params.account === 'string' ? params.account.trim() || undefined : undefined;
   const scope: Scope = { category: tool, account };
   const granted = () => matchToolGrant(sessionId, tool, target()) === 'session'
     || (account !== undefined && matchToolGrant(sessionId, tool, target(account)) === 'session');
   const start = Date.now();
   if (rule.kind === 'connector-allow') {
     recordDecision(tool, params, 'auto-approve', 'connector-allow:' + rule.rule, start, undefined, sessionId, origin);
-  } else if (!(native && params.action === 'get_status')) {
+  } else {
     // Concurrent reads wait for the same decision, then recheck the actual grant.
     // A one-shot answer from another surface never authorizes a second call.
     const key = JSON.stringify([sessionId, tool, account]);

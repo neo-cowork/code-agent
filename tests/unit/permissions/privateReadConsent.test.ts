@@ -53,7 +53,11 @@ it.each(matrix)('first read %s %s', async (tool, action) => {
   const { executor, ask, options } = setup();
   const result = await executor.execute(tool, { action }, options);
   if (action === 'get_status') {
-    expect(ask).not.toHaveBeenCalled();
+    // Exempt only from private-read consent. Preserve the existing connector probe gate.
+    expect(ask).toHaveBeenCalledOnce();
+    expect(ask.mock.calls[0][0].privateRead).toBeUndefined();
+    expect(ask.mock.calls[0][0].details.action).toBe('get_status');
+    expect(result.success).toBe(false);
     return;
   }
   expect(ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -83,7 +87,7 @@ it('allow covers only this category including normalized calendar windows', asyn
 it('allow covers only this account until all accounts are approved', async () => {
   const { executor, ask, options, allowSession } = setup();
   allowSession();
-  for (const account of ['A', 'A', 'B', undefined, 'C']) {
+  for (const account of ['A', 'A', ' A ', 'B', undefined, 'C']) {
     await executor.execute('mail', { action: 'list_mailboxes', account }, options);
   }
   expect(ask.mock.calls.map(([r]) => r.privateRead?.account)).toEqual(['A', 'B', undefined]);
