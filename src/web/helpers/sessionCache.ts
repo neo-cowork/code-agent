@@ -26,7 +26,8 @@ export type CachedContentPart =
 
 export interface CachedMessage {
   id: string;
-  role: 'user' | 'assistant' | 'tool';
+  role: Message['role'];
+  compaction?: Message['compaction'];
   content: string;
   timestamp: number;
   toolCalls?: CachedToolCall[];
@@ -179,13 +180,14 @@ export function getPersistenceHealth(): PersistenceHealth {
 export function toCachedSessionMessages(messages: Message[]): CachedMessage[] {
   return messages
     .map((message): CachedMessage | null => {
-      if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') {
+      if (message.role === 'system' && message.compaction?.type !== 'compaction') {
         return null;
       }
 
       return {
         id: message.id,
         role: message.role,
+        ...(message.role === 'system' ? { compaction: message.compaction } : {}),
         content: stripInlineAttachmentBlocks(message.content),
         timestamp: message.timestamp,
         toolCalls: message.toolCalls as CachedToolCall[] | undefined,

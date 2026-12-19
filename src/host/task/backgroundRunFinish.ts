@@ -5,7 +5,7 @@ import { screenshotDelivery } from './screenshotDelivery';
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
 import { basename, resolve } from 'node:path';
 import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
-import type { WorkspaceSnapshot } from '../agent/workspaceSnapshot';
+import type { RunStartFileEvidence, WorkspaceSnapshot } from '../agent/workspaceSnapshot';
 import { delegatedOriginalUserRequest, delegatedPlanText } from '../services/commandCenter/delegationGuidance';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
@@ -68,6 +68,8 @@ export function resolveBackgroundRunCompletion(
   workingDirectory: string | undefined,
   sessionId?: string,
   runBaseline?: WorkspaceSnapshot,
+  runStartEvidence?: RunStartFileEvidence,
+  taskId?: string,
 ): BackgroundRunCompletion {
   const view = messagesForBackgroundRun(orchestrator, inheritedMessageIds);
   const { messages } = view;
@@ -89,7 +91,7 @@ export function resolveBackgroundRunCompletion(
   const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
     && workingDirectory && prompt && plan
     ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
-      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline,
+      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline, runStartEvidence, taskId,
     }).requestedWrite
     : undefined;
   if (!requestedWrite || !workingDirectory) return completionFromTerminal(terminal, artifacts);

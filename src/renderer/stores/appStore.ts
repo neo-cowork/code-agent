@@ -42,6 +42,7 @@ import {
   writeActiveAgentSessionMap,
 } from './activeAgentSessionMap';
 import { noteSurfaceIntentNavigation } from '../services/surfaceIntentRuntime';
+import { isAbsoluteLocalPath } from '../utils/localFilePath';
 import {
   isPreviewWorkbenchView,
   type PreviewWorkbenchViewId,
@@ -512,7 +513,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (activate && options?.source !== 'auto') useWorkbenchFocusStore.getState().setWorkbenchFocused(true);
     // Resolve relative paths against workingDirectory
     let resolved = filePath;
-    if (filePath && !filePath.startsWith('/')) {
+    if (filePath && !isAbsoluteLocalPath(filePath)) {
       const wd = get().workingDirectory;
       if (wd) resolved = `${wd}/${filePath}`;
     }
