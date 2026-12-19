@@ -56,6 +56,7 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   it('keeps grouping IDs internal in progress, retry and timeout updates', () => {
     const [brain] = getSessionCommandCenterBrainContextForPrompt('Run both in the background.');
     expect(brain).toContain('Reuse lane_key for the same goal and submission_key for retries in the same turn');
+    expect(brain).toContain('describe dependencies in confirmations');
     expect(brain).toMatch(/internal IDs.*never mention .*lane.*field names.*progress.*retry.*timeout/);
   });
 
