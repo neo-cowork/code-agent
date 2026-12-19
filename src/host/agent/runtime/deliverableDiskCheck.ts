@@ -29,7 +29,7 @@ import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evid
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
-import type { WorkspaceSnapshot } from '../workspaceSnapshot';
+import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
@@ -960,14 +960,14 @@ export function appendRequestedNoneProduced(
     finalText?: string;
     delegatedRequest?: string;
     delegatedPlan?: string;
-    runBaseline?: WorkspaceSnapshot;
+    runBaseline?: WorkspaceSnapshot; runStartEvidence?: RunStartFileEvidence; taskId?: string;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
   const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
     ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
-    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline) : undefined);
+    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence) : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
@@ -996,7 +996,7 @@ export function appendRequestedNoneProduced(
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
-      lastUserTimestamp(input.messages), producerPaths, input.runBaseline);
+      lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
   if (!requestedFormat || outcome !== 'missing') return check;
