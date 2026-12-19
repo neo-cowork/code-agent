@@ -22,8 +22,14 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
     .map(id => document.getElementById(id)?.innerText).join(' ').trim();
   const names = [el.getAttribute('aria-label'), aria, label, el.getAttribute('placeholder'),
     el.title, el.getAttribute('name')];
-  if (input?.type === 'password' || input?.type === 'file' ||
-      /current-password|new-password|one-time-code/i.test(el.getAttribute('autocomplete') ?? '') ||
+  // Identifier-first sign-in can commit a username on Next before a
+  // password control exists. Treat the identifier itself as sensitive.
+  const identifier = field && (
+    input?.type === 'email' ||
+    /用户名|账号|帐号|登录名|邮箱|手机号|user[-_ ]?name|login|account|e-?mail/i.test([...names, el.id].join(' '))
+  );
+  if (identifier || input?.type === 'password' || input?.type === 'file' ||
+      /username|email|current-password|new-password|one-time-code|cc-number|cc-csc/i.test(el.getAttribute('autocomplete') ?? '') ||
       /密码|验证码|password|passcode|otp|2fa/i.test([...names, el.id].join(' ')) ||
       (field && (el.form ?? document).querySelector('input[type=password i],input[autocomplete~=one-time-code i]'))) return null;
   const role = el.getAttribute('role') || input?.type || el.localName;

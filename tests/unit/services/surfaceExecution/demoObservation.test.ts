@@ -58,6 +58,20 @@ describe('demo through dispatchUserInput', () => {
     expect(service.demo(id, 'finish').steps).toEqual([]);
   });
 
+  it('never commits an account on Next in username-first login', async () => {
+    const { service, send, dispatched, field } = await setup('<input autocomplete="username"><button>Next</button>');
+    const click = { kind: 'click', x: 4, y: 6 };
+    await send(click);
+    await send({ kind: 'insertText', text: 'sample-account' });
+    document.elementFromPoint = () => document.querySelector('button');
+    await send(click);
+    field.type = 'password';
+    document.elementFromPoint = () => field;
+    await send(click);
+    expect(service.demo(id, 'finish').steps).toEqual([]);
+    expect(dispatched).toEqual(['paused', 'paused', 'paused', 'paused']);
+  });
+
   it('drops pending typing on sensitive focus and refuses a changed origin', async () => {
     const { service, send, dispatched, field, changeOrigin } = await setup('<input name="note">');
     await send({ kind: 'insertText', text: 'sample' });
