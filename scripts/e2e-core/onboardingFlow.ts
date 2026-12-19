@@ -125,7 +125,10 @@ async function prepare(server: ServerInfo): Promise<void> {
   // kill9 而不是 stop：stop 等 SIGTERM 收尾，超时后进程可能还活着，restart 会拒绝启动
   await realrun(server, 'kill9');
   forcedAfter = Date.now();
-  await realrun(server, 'restart', { [FORCE_ENV]: String(forcedAfter) });
+  await realrun(server, 'restart', {
+    [FORCE_ENV]: String(forcedAfter),
+    ...(server.evalRealRoot ? { CODE_AGENT_EVAL_REAL_ROOT: server.evalRealRoot } : {}),
+  });
   await putSettings(server, { onboarding: { completedAt: 0 } });
   const completedAt = (await getSettings(server)).onboarding?.completedAt;
   if (completedAt) throw new Error(`F18 prepare 首启状态重置失败：onboarding.completedAt=${completedAt}`);

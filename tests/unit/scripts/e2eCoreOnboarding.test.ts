@@ -67,7 +67,9 @@ describe('nightly F18 onboarding', () => {
   it('retires the isolated service without restarting the custom route under the nightly pin', async () => {
     const flow = CORE_FLOWS.find(({ id }) => id === 'F18')!;
     expect(flow.freshServerPerAttempt).toBe(true);
+    server.evalRealRoot = join(server.dir, 'source');
     await flow.prepare!(server);
+    expect(spawn.mock.calls[1][2].env.CODE_AGENT_EVAL_REAL_ROOT).toBe(server.evalRealRoot);
     await flow.cleanup?.(server, {} as AttemptEnv);
     expect(spawn.mock.calls.map(([, args]) => args[1])).toEqual(['kill9', 'restart']);
   });
