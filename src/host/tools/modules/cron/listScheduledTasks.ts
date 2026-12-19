@@ -1,5 +1,6 @@
 import { isMaintenanceTag } from '../../../../shared/cronMaintenance';
 import { cronJobBoundRoleId, getRoleWakeJobLabel } from '../../../../shared/cronRoleBinding';
+import { getCronLoginWallPause } from '../../../../shared/utils/cronLoginWallPause';
 import { localizeBuiltinRole } from '../../../../shared/localizeBuiltinRole';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { listAllAgents } from '../../../agent/agentRegistry';
@@ -44,13 +45,19 @@ export const listScheduledTasksModule: ToolModule<Record<string, unknown>, strin
           .filter(job => !roleId || cronJobBoundRoleId(job) === roleId)
           .map(job => {
             const id = cronJobBoundRoleId(job);
+            // Same run states as the center row: a sign-in pause keeps enabled=true but
+            // will not run, and lost mail access replaces the plain enabled badge.
+            const loginWall = getCronLoginWallPause(job);
+            const nextRunAt = loginWall ? null : job.nextRunAt ?? null;
             return {
               name: getRoleWakeJobLabel(job.name, language, true, id) ?? job.name,
               role: id ? labels.get(id) ?? id : null,
-              enabled: job.enabled,
+              enabled: job.enabled && !loginWall,
+              ...(loginWall ? { pausedUntilSignIn: loginWall.siteOrigin } : {}),
+              ...(job.enabled && !loginWall && job.mailSourceIssue === 'not-authorized' ? { mailAccessLost: true } : {}),
               schedule: formatCronScheduleLabel(job.schedule, language),
-              nextRunAt: job.nextRunAt ?? null,
-              nextRunLocal: job.nextRunAt == null ? null : new Date(job.nextRunAt).toString(),
+              nextRunAt,
+              nextRunLocal: nextRunAt == null ? null : new Date(nextRunAt).toString(),
             };
           });
         return { ok: true, output: JSON.stringify(tasks) };

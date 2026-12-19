@@ -59,6 +59,20 @@ describe('scheduled inventory path', () => {
     expect(emit).not.toHaveBeenCalled();
   });
 
+  it('reports the center\'s sign-in pause and lost mail access instead of a plain enabled state', async () => {
+    listAllAgents.mockReturnValue([designer, analyst]);
+    const loginWallPause = { reason: 'login_wall', siteOrigin: 'https://news.example.com', pausedAt: 1 };
+    listJobs.mockReturnValue([
+      { ...design, metadata: { loginWallPause } },
+      { ...revenue, nextRunAt: 654321, mailSourceIssue: 'not-authorized' },
+    ]);
+    expect(await query({})).toEqual({ ok: true, output: JSON.stringify([
+      { name: design.name, role: '设计师', enabled: false, pausedUntilSignIn: 'https://news.example.com', schedule: 'Weekly on Tuesday at 10:00', nextRunAt: null, nextRunLocal: null },
+      { name: revenue.name, role: '分析师', enabled: true, mailAccessLost: true, schedule: 'Every 2 hours', nextRunAt: 654321, nextRunLocal: new Date(654321).toString() },
+    ]) });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
   it('distinguishes ambiguous, unknown, empty and unavailable without widening or writing', async () => {
     listAllAgents.mockReturnValue([designer, { ...analyst, displayName: '设计师' }]);
     listJobs.mockReturnValue([]);
