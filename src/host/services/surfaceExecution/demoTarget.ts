@@ -24,13 +24,18 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
     el.title, el.getAttribute('name')];
   // Identifier-first sign-in can commit a username on Next before a
   // password control exists. Treat the identifier itself as sensitive.
+  const login = /登[录錄入]|sign[ -]?in|log[ -]?in/i;
+  const evidence = [...names, el.id].join(' ');
   const identifier = field && (
-    input?.type === 'email' ||
-    /用户名|账号|帐号|登录名|邮箱|手机号|user[-_ ]?name|login|account|e-?mail/i.test([...names, el.id].join(' '))
+    input?.type === 'email' || login.test(evidence) ||
+    /用[户戶]名|[账帐帳][号號户戶]|郵箱|邮箱|手机|手機|user[-_ ]?(name|id)|account|e-?mail/i.test(evidence) ||
+    login.test(document.title) ||
+    Array.from(document.querySelectorAll('h1,h2,h3,[role=heading]')).some(heading =>
+      login.test(heading.textContent ?? ''))
   );
   if (identifier || input?.type === 'password' || input?.type === 'file' ||
       /username|email|current-password|new-password|one-time-code|cc-number|cc-csc/i.test(el.getAttribute('autocomplete') ?? '') ||
-      /密码|验证码|password|passcode|otp|2fa/i.test([...names, el.id].join(' ')) ||
+      /密[码碼]|验[证證]码|驗證碼|password|passcode|otp|2fa/i.test(evidence) ||
       (field && (el.form ?? document).querySelector('input[type=password i],input[autocomplete~=one-time-code i]'))) return null;
   const role = el.getAttribute('role') || input?.type || el.localName;
   const text = el.matches('button,a,[role=button],[role=link]') ? el.innerText : '';

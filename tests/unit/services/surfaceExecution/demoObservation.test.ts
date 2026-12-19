@@ -58,8 +58,18 @@ describe('demo through dispatchUserInput', () => {
     expect(service.demo(id, 'finish').steps).toEqual([]);
   });
 
-  it('never commits an account on Next in username-first login', async () => {
-    const { service, send, dispatched, field } = await setup('<input autocomplete="username"><button>Next</button>');
+  it.each([
+    ['autocomplete="username"', ''],
+    ['aria-label="账户"', '登录'],
+    ['aria-label="帳戶"', ''],
+    ['aria-label="Member ID"', 'Sign in'],
+  ])('never commits an account on Next in username-first login: %s', async (attrs, title) => {
+    const { service, send, dispatched, field } = await setup(`<input ${attrs}><button>下一步</button>`);
+    if (title) {
+      const heading = document.createElement('h2');
+      heading.textContent = title;
+      document.body.prepend(heading);
+    }
     const click = { kind: 'click', x: 4, y: 6 };
     await send(click);
     await send({ kind: 'insertText', text: 'sample-account' });
