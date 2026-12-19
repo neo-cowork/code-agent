@@ -77,3 +77,21 @@ describe('getNativeConnectorToolNamesForIntent keeps Reminders tools for reminde
     expect(getNativeConnectorToolNamesForIntent({ userText: '每天早上10点提醒我喝水' })).toEqual([]);
   });
 });
+
+describe('private read continuation after a declined lookup', () => {
+  beforeEach(enableReadyReminders);
+  const priorMessages = [{ role: 'user' as const, content: 'Show my reminders' }];
+
+  it.each(['OK, go ahead and read them.', '好的，继续查看吧'])('exposes only the read tool for %s', userText => {
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages })).toEqual(['reminders']);
+  });
+
+  it('keeps bare acknowledgements, unrelated topics and excluded connectors out', () => {
+    const userText = 'OK, go ahead and read them.';
+    expect(getNativeConnectorToolNamesForIntent({ userText: 'OK', priorMessages })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages, allowedConnectorIds: ['mail'] })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({
+      userText, priorMessages: [...priorMessages, { role: 'user', content: 'Show my files' }],
+    })).toEqual([]);
+  });
+});

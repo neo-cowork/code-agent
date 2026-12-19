@@ -503,6 +503,8 @@ export async function persistStreamedPartialBeforeResend(ctx: ContextAssemblyCtx
     role: 'assistant',
     content: streamed + marker,
     timestamp: Date.now(),
+    // 这段已发给界面的增量到哪个序号为止；半句还压在叙述缓冲里时 host 段号不变，只能靠它对齐。
+    metadata: { streamBreakDeltaSeq: ctx.runtime.turn.messageDeltaSeq },
   };
   ctx.runtime.turn.resetStreamedContent();
   logger.info('[AgentLoop] 断点 partial 已分段落库（ADR-068 刀 3）', { reason, charCount: streamed.length });
