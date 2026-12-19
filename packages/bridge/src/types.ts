@@ -1,6 +1,7 @@
 export type PermissionLevel = 'L1_READ' | 'L2_WRITE' | 'L3_EXECUTE';
 
 export interface BridgeToolRequest {
+  locale?: 'en' | 'zh';
   tool: string;
   params: Record<string, unknown>;
   requestId: string;
@@ -32,6 +33,7 @@ export interface BridgeToolResponse {
   success: boolean;
   output?: string;
   error?: string;
+  metadata?: { code: string; app: string };
   requiresConfirmation?: boolean;
   confirmationPrompt?: string;
 }
