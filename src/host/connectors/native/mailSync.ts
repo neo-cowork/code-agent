@@ -52,7 +52,8 @@ export interface MailSyncResult {
 /** Per account: when its inbox on this Mac last received a message (ISO), null when empty or unreadable. */
 type InboxNewest = Record<string, string | null>;
 
-// Only successful refreshes are reused: after a failure the next read tries again ("Sync again" must sync).
+// Only successful refreshes are reused, and a later failed check of an account drops its earlier success:
+// after a failure the next read tries again ("Sync again" must sync).
 const lastAccountSync = new Map<string, number>();
 let lastEveryAccountSync: { at: number; accounts: string[] } | undefined;
 const running = new Map<string, Promise<MailSyncResult>>();
@@ -235,6 +236,15 @@ async function confirmFreshness(
   return { outcome: result, inboxNewestAt };
 }
 
+/** A newer failed check of an account drops its earlier success, so a read within MIN_INTERVAL_MS asks Mail again. */
+function forgetSuperseded(failures: MailSyncResult['failures']): void {
+  for (const { account } of failures) {
+    if (account) lastAccountSync.delete(account);
+    else lastAccountSync.clear();
+    lastEveryAccountSync = undefined;
+  }
+}
+
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
   let outcome: ScriptOutcome;
   try {
@@ -251,6 +261,7 @@ async function runSync(account: string | undefined, startedAt: number, runScript
     ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript));
   }
   const confirmedAt = Date.now();
+  forgetSuperseded(outcome.failures);
   for (const name of outcome.synced) lastAccountSync.set(name, confirmedAt);
   const ok = outcome.failures.length === 0 && outcome.synced.length > 0;
   if (!account && ok) lastEveryAccountSync = { at: confirmedAt, accounts: [...outcome.synced] };

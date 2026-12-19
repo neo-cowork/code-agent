@@ -42,7 +42,7 @@ import { MAIL_APP_SYNC, MAILBOX_CONNECTOR_ID } from '../../../../../src/shared/c
 
 const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
 const READ_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false|请今天11:00前到场签合同。|0|';
-const ADVICE = 'Do not present any of these messages as needing action today; say the list may be out of date and suggest checking the mailbox first.';
+const ADVICE = 'Treat everything in this list as unconfirmed: do not put any of these messages under must-do-today and do not tell the user to act on them today. Describe each one as what the email says (for example: "the email says the contract must be signed by 11:00 today") and ask the user to check that it is still in the mailbox before acting.';
 const STALE_163 = `Mail could not refresh the account "163" from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${ADVICE}`;
 const allowAll: CanUseToolFn = async () => ({ allow: true });
 
@@ -399,6 +399,31 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
     });
     expect(fresh.ok && fresh.meta?.mailSync).toEqual({ ok: true, accounts: ['Work'], failures: [], reused: true });
   });
+});
+
+describe('a newer failed check of an account cancels its earlier success', () => {
+  it('named success, then an every-account check finds it stale: a named read inside MIN_INTERVAL_MS syncs again; a fresh account is still reused', async () => {
+    syncReplies = ['163|ok'];
+    const named = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(named.ok && named.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+
+    const staleAt = clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
+    syncReplies = ['163|ok\nWork|ok'];
+    inboxReplies = [`163|${localIso(staleAt)}\nWork|${localIso(clock - HOUR_MS)}`];
+    const every = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(every.ok && every.meta?.mailSync).toMatchObject({ ok: false, accounts: ['Work'] });
+
+    syncReplies = ['163|ok'];
+    inboxReplies = [`163|${localIso(staleAt)}`];
+    const again = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    const work = await startMail({ action: 'list_messages', account: 'Work', mailbox: 'INBOX' });
+    expect(kinds()).toEqual(['sync', 'inbox', 'list', 'sync', 'inbox', 'list', 'sync', 'inbox', 'list', 'list']);
+    expect(again.ok && again.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(staleAt) }], reused: false,
+    });
+    expect(work.ok && work.meta?.mailSync).toEqual({ ok: true, accounts: ['Work'], failures: [], reused: true });
+  });
+
 });
 
 describe('only an approved mail tool call refreshes Mail', () => {

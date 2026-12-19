@@ -5,8 +5,8 @@
 // When the last list of some mailbox in the run came after a refresh that was not confirmed (Mail
 // failed it: 'failed'; or Mail took it but the inbox on this Mac has nothing recent: 'stale'), the
 // host (not the model) treats what was read as possibly out of date: tasks with urgency criteria do
-// not interrupt, must_today drops to can_wait (the run and every must-do-today item line), and a
-// plain sentence opens the summary and the pushed text. The run itself still completes.
+// not interrupt, must_today drops to can_wait (the run, and every must-do-today item line about mail),
+// and a plain sentence opens the summary and the pushed text. The run itself still completes.
 // ============================================================================
 
 import type { Message } from '../../shared/contract/message';
@@ -30,13 +30,19 @@ const logger = createLogger('CronMailSyncGate');
 const URGENCY_HEADER_LINE = /^\s*urgency\s*:/i;
 const MUST_TODAY_HEADER_LINE = /^(\s*urgency\s*:\s*)must_today(\s*)$/gim;
 /** An item line the model marked must-do-today with the item prefixes cronAgentPrompt asks for. */
-const MUST_TODAY_ITEM_LINE = /^(\s*(?:[-*]\s+)?)(今日必办|must do today)\s*[:：]\s*/gim;
+const MUST_TODAY_ITEM_LINE = /^([^\S\r\n]*(?:[-*][^\S\r\n]+)?)(今日必办|must do today)[^\S\r\n]*[:：][^\S\r\n]*(.*)$/gim;
+/** The item is about mail (the unconfirmed source), not about a calendar event or another source that was read fine. */
+const MAIL_ITEM = /邮件|邮箱|来信|信件|收件箱|发件人|e-?mail|mail|inbox|@/i;
 
-/** The cap also covers each item: nothing read from an unconfirmed mailbox is presented as due today. */
+/**
+ * The cap also covers each item: a due-today item taken from the unconfirmed mailbox is shown as what
+ * the email says, to be checked before anything is treated as due. Items from other sources keep their tier.
+ */
 function capMustTodayItems(text: string): string {
-  return text.replace(MUST_TODAY_ITEM_LINE, (_line, lead: string, label: string) => (
-    `${lead}${/^must do today$/i.test(label) ? CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN : CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}`
-  ));
+  return text.replace(MUST_TODAY_ITEM_LINE, (line: string, lead: string, label: string, item: string) => {
+    if (!MAIL_ITEM.test(item)) return line;
+    return `${lead}${/^must do today$/i.test(label) ? CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN : CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}${item}`;
+  });
 }
 
 /** Why a run's mail read is not confirmed fresh: Mail failed the refresh, or took it but its inbox has nothing recent. */
