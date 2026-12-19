@@ -108,7 +108,8 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
       run_id TEXT NOT NULL REFERENCES cloud_runs(run_id),
       recorded_ms INTEGER NOT NULL,
       cost_usd REAL CHECK(cost_usd >= 0),
-      fault TEXT
+      fault TEXT,
+      in_flight INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_cloud_usage_run ON cloud_usage(run_id, recorded_ms);
 
@@ -130,4 +131,6 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
       SELECT RAISE(ABORT, 'cloud_runs.execution_run_id can only be set once');
     END;
   `);
+
+  safeAlter(db, 'ALTER TABLE cloud_usage ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0', logger);
 }

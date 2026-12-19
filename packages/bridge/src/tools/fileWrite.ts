@@ -1,3 +1,4 @@
+import { checkSpreadsheetWrite } from '../security/spreadsheetGuard';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPath } from '../security/sandbox';
@@ -13,6 +14,7 @@ export const fileWriteTool: ToolDefinition = {
       context.config.workingDirectories,
       String(params.cwd ?? context.config.workingDirectories[0])
     );
+    await checkSpreadsheetWrite(filePath);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     const encoding = String(params.encoding ?? 'utf8');
     if (encoding === 'base64') {

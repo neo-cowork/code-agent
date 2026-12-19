@@ -1,7 +1,7 @@
 // Same-turn handoff when the foreground face refuses an execution tool.
 // messageProcessor stays a caller: the denial block lives here so that file does not grow.
 import { inabilityGatePrompt } from './backgroundWakeMessage';
-import type { Message, ToolCall } from '../../../shared/contract';
+import type { ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
@@ -30,7 +30,7 @@ import {
   isToolDeniedForRun,
 } from './toolRunPolicy';
 import { resolveTurnToolFace } from './turnToolFace';
-import { attachTurnQualityMetadata } from './turnQuality';
+import { emitAssistantClose } from './emitAssistantClose';
 import { userRequestedExecution } from '../../../shared/inabilityReplyContract';
 
 const logger = createLogger('ForegroundDenialHandoff');
@@ -391,27 +391,6 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     });
     return undefined;
   }
-}
-
-async function emitAssistantClose(
-  ctx: RuntimeContext,
-  contextAssembly: ContextAssembly,
-  response: ModelResponse,
-  content: string,
-): Promise<void> {
-  const finalMessage: Message = {
-    id: contextAssembly.generateId(),
-    role: 'assistant',
-    content,
-    timestamp: Date.now(),
-    effortLevel: ctx.turn.effortLevel,
-    metadata: attachTurnQualityMetadata(ctx, undefined, response),
-    ...(ctx.historyVisibility === 'meta' ? { isMeta: true } : {}),
-  };
-  await contextAssembly.addAndPersistMessage(finalMessage);
-  ctx.onEvent({ type: 'message', data: finalMessage });
-  ctx.telemetryAdapter?.onTurnEnd(ctx.turn.currentTurnId, '', response.thinking, ctx.contextHealth.currentSystemPromptHash);
-  ctx.onEvent({ type: 'turn_end', data: { turnId: ctx.turn.currentTurnId } });
 }
 
 /**

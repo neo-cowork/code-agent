@@ -31,7 +31,7 @@ describe('foreground page host dispatch', () => {
   it.each([
     'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
     '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
-    'Could you please tell me the title of https://example.com?',
+    'Could you please tell me the title of https://example.com?', 'look at https://example.com and tell me the title',
   ])(
     'reads only the supplied page for %s', async (question) => {
       outbound.mockResolvedValue(new Response('<title>Example Domain</title>', { headers: { 'content-type': 'text/html' } }));
@@ -125,14 +125,28 @@ describe('foreground page host dispatch', () => {
     expect(result.output ?? '').not.toContain('Partial');
   });
 
-  it.each([[503, 'I could not read this page.'], [401, 'This page requires sign-in.']] as const)(
+  it.each([
+    [503, 'The site is having a temporary problem, so I could not read this page.'], [401, 'This page requires sign-in.'],
+    [404, 'This page does not exist at that address.'], [403, 'I could not read this page.'],
+  ] as const)(
     'offers background without guessing on HTTP %s', async (status, reason) => {
       outbound.mockImplementation(async () => new Response('<title>Invented</title>', { status }));
       const result = await dispatch(url);
       expect(result.success).toBe(false);
+      expect(result.metadata?.foregroundSignInRequired === true).toBe(status === 401);
       expect(result.error).toBe(reason + ' Would you like me to open it in the background?');
       expect(result.output ?? '').not.toContain('Invented');
       expect(outbound).toHaveBeenCalled();
     }, 15000,
   );
+
+  it('treats a sign-in-only page as sign-in without returning its text', async () => {
+    outbound.mockResolvedValue(new Response('<title>Members</title><form><input type="password" name="pw"></form>', {
+      headers: { 'content-type': 'text/html' },
+    }));
+    const result = await dispatch(url);
+    expect(result).toMatchObject({ success: false, error: 'This page requires sign-in. Would you like me to open it in the background?' });
+    expect(result.metadata?.foregroundSignInRequired).toBe(true);
+    expect(result.output ?? '').not.toContain('Members');
+  });
 });
