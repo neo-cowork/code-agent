@@ -238,6 +238,8 @@ export type TaskStrategyProfileId = 'fast' | 'main' | 'deep' | 'vision';
 export type TaskStrategyRuleIntent = 'simple_chat' | 'coding' | 'research' | 'vision' | 'artifact';
 
 export interface TaskStrategyModelSlot {
+  /** 视觉档由用户主动选定时保留来源，区分与出厂值相同的选择。 */
+  selectionSource?: 'user' | 'automatic';
   provider: ModelProvider;
   model: string;
   reasoningEffort?: ModelConfig['reasoningEffort'];

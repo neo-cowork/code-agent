@@ -7,7 +7,7 @@
 // 审改 + 命名后经现成 saveBrand 落盘（human-in-loop 防 slop），本模块**不落盘、不自动保存**。
 //
 // 视觉调用复用 imageAnalyze 完全相同的模型/Key 解析：ModelRouter +
-// getVisionPreflightCandidates（用户已配 Key 的识图模型，同 provider 优先）→ 兜底
+// getVisionPreflightCandidates（用户已配 Key 的识图模型，用户选择优先，再按发布日期倒序）→ 兜底
 // 智谱 GLM-V / OpenRouter Gemini。付费一次（vision），调用方须提示成本。
 //
 // 纯解析逻辑（parseBrandDraftJson / JSON 抽取 / 默认兜底）与 IO 分离，可单测；

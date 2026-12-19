@@ -466,9 +466,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           }
 
           // 视觉预处理：用一个识图模型把图片转成文字摘要后，继续用主模型回答（不切换主模型）。
-          // 候选按「同 provider 视觉模型 → 其它已配置 Key 的视觉模型」排序，依次尝试，直到某个
-          // 成功读图——所以 mimo 自家的 omni 万一不能吃图，会自动切到用户配过 Key 的下一个识图
-          // 模型，而不是写死回退到某个固定 provider。这一步不越过用户显式选的主模型，所以即使
+          // 先试用户指定的看图模型，再按发布日期倒序尝试已配置的候选。
+          // 保留用户显式选的主模型，所以即使
           // adaptive=false（显式选模型）也必须跑——否则截图会被直接 strip、主模型（如
           // mimo-v2.5-pro）完全看不到图（实证踩坑 2026-06-06）。
           if (capability === 'vision' && !needsToolForImage) {

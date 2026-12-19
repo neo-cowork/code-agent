@@ -208,6 +208,8 @@ export interface CompactionBlock {
   anchorMessageId?: string;
   preservedMessageIds?: string[];
   compactedMessageIds?: string[];
+  /** Rows of the compacted span kept verbatim right after this marker (pinned plain text, or the latest user instruction). */
+  survivorMessageIds?: string[];
   survivorManifest?: CompactionSurvivorManifest;
   provider?: string;
   model?: string;

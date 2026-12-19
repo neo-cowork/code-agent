@@ -1171,6 +1171,38 @@
                 "type": "string"
               }
             },
+            "calendarBatchReadScopes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "get_status",
+                      "list_calendars",
+                      "list_events"
+                    ]
+                  },
+                  "calendar": {
+                    "type": "string"
+                  },
+                  "from_ms": {
+                    "type": "number"
+                  },
+                  "to_ms": {
+                    "type": "number"
+                  },
+                  "limit": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              }
+            },
             "path": {
               "type": "string"
             },

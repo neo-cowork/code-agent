@@ -141,12 +141,12 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     expect(posted()).toHaveLength(1);
     const [notice, flags] = posted()[0];
     expect(notice).toEqual({
-      title: events[0].title,
+      title: '4 approvals needed',
       body: 'Needs your approval: Write file, Edit file, Run command and 1 more',
     });
     expect(flags).toMatchObject({ id: 'n1', urgent: true, failure: false, viewingSession: false });
     await waitFor(() => expect(nativePosts()).toEqual([
-      ['post_system_notification', { title: events[0].title, body: notice.body, id: 'n1', sessionId: 'S2' }],
+      ['post_system_notification', { title: '4 approvals needed', body: notice.body, id: 'n1', sessionId: 'S2' }],
     ]));
 
     await click('n1');
@@ -156,6 +156,19 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(['4 alerts need you']);
+  });
+
+  it('counts repeated actions in Chinese after a buffered withdrawal', async () => {
+    await mount();
+    useAppStore.setState({ language: 'zh' });
+    for (const id of ['a', 'b', 'c', 'd', 'e']) await emit(needsInput(id, 'S2', 'Write'));
+    await emit(retractEvent('approval-c'));
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    await waitFor(() => expect(nativePosts()).toEqual([
+      ['post_system_notification', {
+        title: '4 项操作等你确认', body: '等你确认：写入文件，还有 3 项', id: 'a', sessionId: 'S2',
+      }],
+    ]));
   });
 
   it('posts a single approval unchanged once the window ends', async () => {
@@ -178,7 +191,7 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     await emit(needsInput('a2', 'S2', 'Edit'));
     await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
     expect(posted().map(([notice, flags]) => [flags?.id, notice])).toEqual([
-      ['a1', { title: a1.title, body: 'Needs your approval: Write file, Edit file' }],
+      ['a1', { title: '2 approvals needed', body: 'Needs your approval: Write file, Edit file' }],
       ['b1', { title: b1.title, body: b1.body }],
     ]);
   });

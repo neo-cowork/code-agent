@@ -21,6 +21,7 @@ import { buildAgentPointerTimeline } from '../../../shared/utils/agentPointerEvi
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
 import { redactToolResultSecrets } from '../../security/secretRedaction';
 import * as fs from 'fs';
+import { hasFolderPdf } from './folderPdf';
 import * as path from 'path';
 
 const logger = createLogger('MessageConverter');
@@ -695,6 +696,9 @@ function processFolderAttachment(attachment: MessageAttachment): string {
       const kind = file.binary ? `; ${file.type || 'other'}; binary, open with a tool` : '';
       const access = readablePath ? `\`${readablePath}\`` : 'no readable path, cannot read; ask the user to re-attach';
       fileList += `- ${file.path} (${sizeKB} KB${kind}) → ${access}\n`;
+    }
+    if (hasFolderPdf([attachment])) {
+      fileList += '\nFor PDFs use ReadDocument (or read_pdf if available) directly with the exact supplied file_path. Never use text Read or shell commands for PDF extraction. If delegating, pass that same path and reading instruction. Keep internal paths and tool names out of replies.\n';
     }
     fileList += '\nThis is a file list, not file contents. Read files with appropriate tools using only the supplied absolute paths. If a file cannot be read or has no readable path, say it cannot be read and ask the user to re-attach; never guess its nature (for example, that it is scanned).';
   }

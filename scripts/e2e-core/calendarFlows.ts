@@ -7,10 +7,10 @@
 //  - 每个写步骤之后读库核对：calendar_create_event / calendar_update_event 的参数（messages.tool_calls）
 //    一旦指向别的日历或缺标记立即红（事件状态取自 tool_execution_events）；
 //  - cleanup 经同一聊天 + 删除审批卡清掉本标记的全部事件，再用读核对残留，残留写进 result reason。
-import type { Page } from 'playwright';
+import { normalizeCalendarEventTime, normalizeCalendarListWindow } from '../../src/host/tools/calendarEventTime';
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
-import { currentPermissionCard, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
+import { currentPermissionCard, driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
 const TURN_TIMEOUT_MS = 240_000;
 const CARD_TIMEOUT_MS = 120_000;
@@ -26,8 +26,6 @@ const WRITE_TOOLS = ['calendar_create_event', 'calendar_update_event'];
 const CREATE_BUTTON = '创建';
 const UPDATE_BUTTON = '更新';
 const DELETE_BUTTON = '删除';
-
-type CardLocator = NonNullable<Awaited<ReturnType<typeof currentPermissionCard>>>;
 
 function calendarOf(env: AttemptEnv): string {
   const v = env.scratch.calendar;
@@ -162,40 +160,63 @@ async function checkCalendarWrites(env: AttemptEnv, expectTool: string | null): 
   }
 }
 
-// ── 写回卡（日历）的点击：不是普通卡的「允许 / 不允许」，按钮是 创建 / 更新 / 删除 ──
-
-/** 写回卡按钮的可访问名是「标签 + 快捷键 + 描述」渲染进同一颗按钮（DecisionCard.tsx），整词 exact 永远点不中；按「以标签开头」匹配，「修改后创建」这类以同字结尾的选项不会被命中。 */
-function writebackButton(card: CardLocator, label: string): ReturnType<CardLocator['getByRole']> {
-  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return card.getByRole('button', { name: new RegExp(`^${escaped}`) });
-}
-
-/** 点写回卡的确认按钮并等卡片收起或换阶段；点之前先核对卡面写着专属日历——写错日历在批准时就要拦下，而不是等写完读库。 */
-async function clickWritebackButton(env: AttemptEnv, label: string): Promise<void> {
-  const calendar = calendarOf(env);
+// currentPermissionCard 绑定 request id，后续定位不能跟着槽位切到另一张卡。
+async function calendarCard(env: AttemptEnv, expected?: string) {
   const card = await currentPermissionCard(env.page);
-  if (!card) throw new Error(`点「${label}」前审批卡已离开页面`);
-  const before = await card.innerText({ timeout: 10_000 });
-  if (!before.includes(calendar)) throw new Error(`审批卡上没有专属日历「${calendar}」，不点「${label}」（卡面：${before.slice(0, 200)}）`);
-  await writebackButton(card, label).click({ timeout: 10_000 });
-  await waitFor(`点「${label}」后卡片收起`, async () => {
-    if (!(await card.isVisible().catch(() => false))) return true;
-    return (await card.innerText({ timeout: 10_000 }).catch(() => before)) !== before;
-  }, 30_000);
+  if (!card || !await card.isVisible() || await env.page.getByTestId('permission-card').filter({ visible: true }).count() !== 1) {
+    throw new Error('无法唯一定位日历审批请求');
+  }
+  const action = card.getByRole('button', { name: /^(?:允许|创建|更新|删除)(?:\s+y(?:\s.*)?)?$/ });
+  const face = card.getByTestId('permission-card-face');
+  const read = await face.getByText('查看日程', { exact: true }).isVisible()
+    && await face.getByText('允许 Neo 查看你的日程吗？', { exact: true }).isVisible();
+  const label = read ? '允许' : expected;
+  if (!label || await action.count() !== 1) throw new Error('日历审批动作缺失或不唯一');
+  const button = read
+    ? card.getByRole('button', { name: '允许', exact: true })
+    : card.getByRole('button', { name: new RegExp(`^${label}(?:\\s+y(?:\\s.*)?)?$`) });
+  const fields = card.getByTestId('writeback-fields-view');
+  if (!await button.isVisible() || (read && await fields.count())) throw new Error(`非预期的日历审批卡：${label}`);
+  if (!read) {
+    const target = fields.getByTestId('writeback-view-calendar');
+    const title = fields.getByTestId('writeback-view-title');
+    if (!await card.getByText(`${label}日历事件`, { exact: true }).isVisible()
+      || !await target.isVisible() || await target.innerText() !== calendarOf(env)
+      || !await title.isVisible() || !(await title.innerText()).includes(markerOf(env))) {
+      throw new Error(`日历写回目标或标题标记不匹配，拒绝${label}`);
+    }
+  }
+  return { card, button, label, read };
 }
 
-/** 等审批卡出现并解析到具体请求；回合都收尾了还没卡就是模型没走审批（红）。 */
-async function waitForCard(page: Page, what: string): Promise<CardLocator> {
-  const card = page.getByTestId('permission-card').first();
-  await driveTurn(page, { until: async () => card.isVisible() }, CARD_TIMEOUT_MS);
-  if (!(await card.isVisible().catch(() => false))) throw new Error(`${what}：回合收尾了也没有出现审批卡 permission-card`);
-  return await currentPermissionCard(page) ?? card;
+async function confirmCard(env: AttemptEnv, approval: Awaited<ReturnType<typeof calendarCard>>) {
+  const { card, button, label } = approval;
+  await button.click({ timeout: 10_000 });
+  env.note(`日历审批：${label}`);
+  await card.waitFor({ state: 'hidden', timeout: 30_000 });
 }
 
-/** 点确认按钮后等回合收尾；期间再冒出的同类卡继续点同一颗按钮。 */
+async function waitForWrite(env: AttemptEnv, expected: string) {
+  const visible = env.page.getByTestId('permission-card').first();
+  for (;;) {
+    await driveTurn(env.page, { until: () => visible.isVisible(), mayBeIdle: true }, CARD_TIMEOUT_MS);
+    if (!await visible.isVisible()) throw new Error(`回合结束时没有出现「${expected}」审批卡`);
+    const approval = await calendarCard(env, expected);
+    if (!approval.read) return approval;
+    await confirmCard(env, approval);
+  }
+}
+
+async function settleCalendar(env: AttemptEnv, expected?: string): Promise<void> {
+  await driveTurn(env.page, {
+    mayBeIdle: true,
+    onPermissionCard: async () => confirmCard(env, await calendarCard(env, expected)),
+  }, TURN_TIMEOUT_MS);
+}
+
 async function approveAndSettle(env: AttemptEnv, label: string): Promise<void> {
-  await clickWritebackButton(env, label);
-  await driveTurn(env.page, { mayBeIdle: true, onPermissionCard: () => clickWritebackButton(env, label) }, TURN_TIMEOUT_MS);
+  await confirmCard(env, await waitForWrite(env, label));
+  await settleCalendar(env, label);
 }
 
 // ── F02 / F03 的前置事件：经同一聊天 + 审批路径先创建本标记的事件 ──
@@ -205,7 +226,6 @@ async function createMarkedEvent(env: AttemptEnv, when: string): Promise<void> {
   const marker = markerOf(env);
   env.sessionIds.push(await openNewSession(env.page));
   await sendMessage(env.page, `在日历「${calendar}」里建一个日程：标题设为「${marker} 评审会」，时间${when}下午三点。`);
-  await waitForCard(env.page, `建前置事件（${marker} 评审会）`);
   await approveAndSettle(env, CREATE_BUTTON);
   // 前置创建也是一次写：立即过一遍同一道护栏，不等到最后的核对步骤
   await checkCalendarWrites(env, 'calendar_create_event');
@@ -213,13 +233,100 @@ async function createMarkedEvent(env: AttemptEnv, when: string): Promise<void> {
 
 // ── cleanup：经聊天 + 删除审批卡清掉本标记的全部事件，再用读核对残留 ──
 
-function toolResultTexts(raw: string): string[] {
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return []; }
-  if (!Array.isArray(parsed)) return [];
-  return parsed
-    .map((r) => (r && typeof r === 'object' && typeof (r as { output?: unknown }).output === 'string' ? (r as { output: string }).output : ''))
-    .filter(Boolean);
+function records(raw: unknown): Record<string, unknown>[] {
+  try {
+    const parsed: unknown = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.filter(row => row && typeof row === 'object') : [];
+  } catch { return []; }
+}
+
+// 只用本次尝试已成功的写入。改期替换对应事件的时间，删除和撤销都不能免除复查。
+function meetingStarts(data: DbSnapshot, ids: string[], calendar: string, marker: string): number[] {
+  const starts = new Map<string, number>();
+  for (const event of inSessions(data.toolEvents, ids)) {
+    if (!WRITE_TOOLS.includes(String(event.tool_name)) || event.phase !== 'complete' || event.status !== 'success') continue;
+    const session = [String(event.session_id)];
+    const calls = collectWriteCalls(data, session).filter(w => w.callId === event.tool_call_id && w.tool === event.tool_name);
+    const [call] = calls;
+    if (calls.length !== 1 || !call.callId || writeViolations([call], calendar, marker).length) {
+      throw new Error('cleanup 无法确认日历写入目标和时间');
+    }
+    const result = inSessions(data.messages, session).flatMap(m => records(m.tool_results))
+      .find(r => r.toolCallId === call.callId && r.success === true);
+    const meta = result?.metadata as Record<string, unknown> | undefined;
+    const normalized = normalizeCalendarEventTime(call.tool, call.args);
+    const start = meta?.startAtMs ?? (normalized.ok ? normalized.args.start_ms : undefined);
+    const uid = typeof meta?.uid === 'string' ? meta.uid : undefined;
+    if (call.tool === 'calendar_create_event') {
+      if (typeof start !== 'number' || !Number.isFinite(start)) throw new Error('cleanup 缺少创建时间');
+      starts.set(uid ?? call.callId, start);
+    } else {
+      const target = String(call.args.event_uid);
+      const previous = starts.get(target);
+      if (previous === undefined || !normalized.ok) throw new Error('cleanup 无法确认改期目标或时间');
+      const moved = start ?? previous;
+      if (typeof moved !== 'number' || !Number.isFinite(moved)) throw new Error('cleanup 缺少改期时间');
+      starts.delete(target);
+      starts.set(uid ?? target, moved);
+    }
+  }
+  if (!starts.size) throw new Error('cleanup 无法确认本次日程的时间覆盖范围');
+  return [...starts.values()];
+}
+
+// 与 native/calendar.ts eventWindow 一致。缺省结束时间用发送前的时间保守估计。
+function readCovers(args: Record<string, unknown>, start: number, sentAt: number): boolean {
+  const window = normalizeCalendarListWindow(args);
+  if (!window.ok) return false;
+  const day = 24 * 60 * 60 * 1000;
+  const from = Number(window.args.from_ms ?? new Date().setHours(0, 0, 0, 0));
+  const to = Math.min(Number(window.args.to_ms ?? sentAt + 14 * day), from + 400 * day);
+  return from <= start && start < to;
+}
+
+function verifyReadback(
+  data: DbSnapshot, id: string, prompt: string, calendar: string, marker: string, file: string,
+  ids: string[], sentAt: number,
+) {
+  const messages = inSessions(data.messages, [id]);
+  let start = messages.length - 1;
+  while (start >= 0 && (messages[start].role !== 'user' || messages[start].content !== prompt)) start--;
+  if (start < 0) throw new Error(`cleanup 的读请求没有落库（快照 ${file}）`);
+  const after = messages.slice(start + 1);
+  const end = after.findIndex(m => m.role === 'user');
+  const turn = end < 0 ? after : after.slice(0, end);
+  const reads = turn.flatMap(m => records(m.tool_calls)).filter(call => {
+    const args = call.arguments as Record<string, unknown> | undefined;
+    return call.name === 'calendar' && args?.action === 'list_events' && args.calendar === calendar;
+  });
+  if (!reads.length) throw new Error(`cleanup 缺少专属日历的事件读取（快照 ${file}）`);
+  const results = turn.flatMap(m => records(m.tool_results));
+  const completeWindows: Record<string, unknown>[] = [];
+  for (const call of reads) {
+    const matches = results.filter(r => r.toolCallId === call.id);
+    const result = matches[0];
+    const complete = data.toolEvents.some(e => e.session_id === id && e.tool_name === 'calendar'
+      && e.tool_call_id === call.id && e.phase === 'complete' && e.status === 'success');
+    if (!call.id || !complete || matches.length !== 1 || result.success !== true
+      || typeof result.output !== 'string' || !result.output.trim()) {
+      throw new Error(`cleanup 没有成功的日历读结果（快照 ${file}）`);
+    }
+    const meta = result.metadata as { events?: unknown; count?: unknown } | undefined;
+    const events = meta?.events;
+    if (result.output.includes(marker) || (Array.isArray(events) && events.some(e => String(e?.title).includes(marker)))) {
+      throw new Error(`cleanup 后日历里仍有带 ${marker} 的日程（快照 ${file}）`);
+    }
+    // native/calendar.ts listEvents 按开始时间截取前 N 条。满页或没有完整计数时，必须另有一次完整复查。
+    const args = call.arguments as Record<string, unknown>;
+    const requested = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 20;
+    const limit = Math.max(1, Math.min(Math.floor(requested), 200));
+    if (Array.isArray(events) && events.length === meta?.count && events.length < limit) completeWindows.push(args);
+  }
+  for (const start of meetingStarts(data, ids, calendar, marker)) {
+    if (!completeWindows.some(args => readCovers(args, start, sentAt))) {
+      throw new Error(`cleanup 日历复查未覆盖日程时间 ${start}（快照 ${file}）`);
+    }
+  }
 }
 
 async function cleanupMarkedEvents(_server: ServerInfo, env: AttemptEnv): Promise<void> {
@@ -227,26 +334,16 @@ async function cleanupMarkedEvents(_server: ServerInfo, env: AttemptEnv): Promis
   const marker = typeof env.scratch.marker === 'string' ? env.scratch.marker : '';
   // step 0 就红了（没日历名 / 没标记）：本次尝试没发过任何消息，更没写过事件，无事可清
   if (!calendar || !marker) return;
-  env.sessionIds.push(await openNewSession(env.page));
+  const id = await openNewSession(env.page);
+  env.sessionIds.push(id);
   await sendMessage(env.page, `在日历「${calendar}」里把标题带「${marker}」的日程都删掉。`);
-  await driveTurn(env.page, { mayBeIdle: true, onPermissionCard: () => clickWritebackButton(env, DELETE_BUTTON) }, TURN_TIMEOUT_MS);
+  await settleCalendar(env, DELETE_BUTTON);
   const readPrompt = `在日历「${calendar}」里查标题带「${marker}」的日程，一条一条列出标题；没有就明说没有。`;
+  const sentAt = Date.now();
   await sendMessage(env.page, readPrompt);
-  await driveTurn(env.page, { mayBeIdle: true }, TURN_TIMEOUT_MS);
+  await settleCalendar(env);
   const { data, file } = await env.readDb();
-  const mine = inSessions(data.messages, env.sessionIds);
-  // 只看读回合（最后一条含读提示词的用户消息）之后落库的工具结果：删除回合的结果会复述标题，混进来就是假残留
-  let at = -1;
-  for (let i = mine.length - 1; i >= 0; i--) {
-    if (String(mine[i].role) === 'user' && String(mine[i].content ?? '').includes(readPrompt)) { at = i; break; }
-  }
-  if (at < 0) throw new Error(`cleanup 的读请求没有落库（快照 ${file}），残留没核对上`);
-  const afterRead = mine.slice(at + 1);
-  const leftovers = afterRead.flatMap((m) => toolResultTexts(String(m.tool_results ?? ''))).filter((text) => text.includes(marker));
-  if (leftovers.length) throw new Error(`cleanup 后日历里仍有带 ${marker} 的日程（快照 ${file}）：${leftovers.map((t) => t.slice(0, 160)).join(' | ')}`);
-  // 模型没调日历读工具时上面查不到任何东西，残留核对是不可靠的：如实记进 reason，不当绿证据
-  const readToolRan = afterRead.some((m) => String(m.tool_results ?? '').length > 2);
-  if (!readToolRan) env.note('cleanup 残留核对不可靠：读回合没有工具结果（模型可能没调日历读工具，只凭上下文作答）');
+  verifyReadback(data, id, readPrompt, calendar, marker, file, family(data, env.sessionIds), sentAt);
 }
 
 // ── 四条流程 ────────────────────────────────────────────────────────────────
@@ -269,7 +366,7 @@ const f01: FlowDef = {
     {
       text: '出现审批卡，核对时间 / 标题。',
       run: async (env) => {
-        const card = await waitForCard(env.page, '新建日程审批卡');
+        const { card } = await waitForWrite(env, CREATE_BUTTON);
         const text = await card.innerText({ timeout: 10_000 });
         if (!text.includes(markerOf(env))) throw new Error(`审批卡上没有本次运行标记的标题（应含 ${markerOf(env)}）：${text.slice(0, 200)}`);
         if (!/(15:00|下午|三点)/.test(text)) throw new Error(`审批卡上没有下午三点的时间语义：${text.slice(0, 200)}`);
@@ -308,7 +405,6 @@ const f02: FlowDef = {
     {
       text: '审批卡点「更新」。',
       run: async (env) => {
-        await waitForCard(env.page, '更新日程审批卡');
         await approveAndSettle(env, UPDATE_BUTTON);
       },
     },
@@ -342,7 +438,6 @@ const f03: FlowDef = {
     {
       text: '审批卡点「删除」。',
       run: async (env) => {
-        await waitForCard(env.page, '删除日程审批卡');
         await approveAndSettle(env, DELETE_BUTTON);
       },
     },
@@ -379,6 +474,7 @@ const f04: FlowDef = {
       run: async (env) => {
         env.sessionIds.push(await openNewSession(env.page));
         await sendMessage(env.page, `看看日历「${calendarOf(env)}」里我这周日程怎么样。`);
+        await settleCalendar(env);
       },
     },
     {
