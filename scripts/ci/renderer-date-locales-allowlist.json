@@ -72,12 +72,6 @@
     "reason": "Library update column displays only the date."
   },
   {
-    "file": "components/features/expert/MemberConversationView.tsx",
-    "call": "new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })",
-    "count": 1,
-    "reason": "Member conversation header displays only the time, including seconds."
-  },
-  {
     "file": "components/features/lab/gpt1/RealModePanel.tsx",
     "call": "new Date(log.timestamp).toLocaleTimeString()",
     "count": 1,
