@@ -129,6 +129,14 @@ describe('explicit handoff language across the goal limit', () => {
     expect((await run('', task + ' Respond in Japanese.', 'en')).text).toBe(japanese);
   });
 
+  it.each([stale, ''])('distinguishes data modifiers from reply switches %#', async content => {
+    const prompt = '请用法语回复，读取项目周报.md，输出用英文命名的项目数量。';
+    const result = await run(content, prompt);
+    expect(result.text).toBe(french);
+    expect(result.forcedPrompt).toContain('Répondez entièrement en français');
+    expect((await run(content, '请用法语回复，读取项目周报.md，输出用英文。')).text).toContain('**Continue**');
+  });
+
   it('does not take language instructions from a quotation or filename', async () => {
     const { text } = await run(stale, '请阅读 `请用日语回复.md`，摘录“回复请使用法语。”');
     expect(text).toContain('**如何继续**');

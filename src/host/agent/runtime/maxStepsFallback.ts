@@ -220,9 +220,11 @@ const useLanguage = '(?:使用|采用|改用|换成|改为|用|以)';
 const names = Object.keys(languageNames).join('|');
 const replyInstruction = new RegExp([
   `${useLanguage}\\s*(${names})\\s*(?:来)?${replyVerb}`,
-  `${replyVerb}\\s*(?:请|时请|时)?(?:全程|统一|全部)?${useLanguage}\\s*(${names})`,
+  // In reply-first order the language must finish the instruction. In
+  // 输出用英文命名的项目数量, 英文 modifies the requested data.
+  `${replyVerb}\\s*(?:请|时请|时)?(?:全程|统一|全部)?${useLanguage}\\s*(${names})(?=\\s|\\p{P}|$)`,
   `\\b(?:reply|respond|answer)\\s+in\\s+(${names})\\b`,
-].join('|'), 'gi');
+].join('|'), 'giu');
 
 function handoffLanguage(ctx: RuntimeContext): HandoffLanguage {
   const request = (ctx.turn?.runUserPrompt ?? '').replace(/`[^`\n]*`|“[^”\n]*”|「[^」\n]*」|"[^"\n]*"/g, ' ');
