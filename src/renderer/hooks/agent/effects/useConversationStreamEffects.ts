@@ -8,13 +8,12 @@ import { createLogger } from '../../../utils/logger';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import {
-  recordTurnSegmentSplit,
+  acceptTurnDeltaSeq,
+  noteTurnCommitted,
+  noteTurnDraftStarted,
+  noteTurnSegmentSplit,
   recordTurnSequencedDelta,
-  recordTurnUnsequencedTail,
-  registerLiveTurnWatermarkMap,
-  resetTurnStreamSequence,
-  resolveTurnKeyForStreamTarget,
-  seedAndAcceptTurnDeltaSeq,
+  turnKeyForStreamEvent,
 } from '../../../stores/streamTurnWatermark';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
 import { useStatusStore } from '../../../stores/statusStore';
@@ -108,14 +107,13 @@ export function mergeCommittedAssistantContent(
   return committedContent;
 }
 
-/** 与 host 的 messageDeltaAccumulator.acceptDelta 同一口径：序号回头即重放，无序号放行。 */
+/** 与 host 的 messageDeltaAccumulator.acceptDelta 同一口径：序号回头即重放，无序号放行；按轮计（分段重定向后仍是同一轮）。 */
 function acceptDeltaSeq(
   state: ConversationStreamState,
   turnKey: string | null | undefined,
   deltaSeq: unknown,
-  messages: readonly Message[],
 ): boolean {
-  return seedAndAcceptTurnDeltaSeq(state.lastDeltaSeqByTurn, turnKey, deltaSeq, messages);
+  return acceptTurnDeltaSeq(state.lastDeltaSeqByTurn, turnKey, deltaSeq);
 }
 
 export interface ConversationStreamState {
@@ -249,7 +247,7 @@ export function applyConversationStreamEvent(
           toolCalls: [],
           metadata: { correlation: { turnId } },
         };
-        resetTurnStreamSequence(turnId, state.lastDeltaSeqByTurn);
+        noteTurnDraftStarted(turnId);
         actions.addMessage(newMessage);
         state.currentTurnMessageId = turnId;
         state.committedAssistantMessageIds.delete(turnId);
@@ -261,11 +259,13 @@ export function applyConversationStreamEvent(
         const chunkData = normalizeStreamTextPayload(event.data);
         if (!chunkData?.content) break;
         if (chunkData.isMeta) break;
-        const turnKey = resolveTurnKeyForStreamTarget(state, chunkData.turnId);
         const targetMessageId = resolveStreamTargetId(state, chunkData.turnId || state.currentTurnMessageId);
-        const freshMsgs = getFreshMessages();
+        const chunkTurnKey = turnKeyForStreamEvent(state, chunkData.turnId);
+        const chunkSeq = (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq;
         // 序号回头 = 重连重放，整条丢；有序号时不再看内容（内容判不了重放）。
-        if (!acceptDeltaSeq(state, turnKey, (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq, freshMsgs)) break;
+        if (!acceptDeltaSeq(state, chunkTurnKey, chunkSeq)) break;
+        recordTurnSequencedDelta(chunkTurnKey, chunkSeq, { content: chunkData.content });
+        const freshMsgs = getFreshMessages();
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
           : freshMsgs[freshMsgs.length - 1];
@@ -315,24 +315,23 @@ export function applyConversationStreamEvent(
         const deltaData = normalizeMessageDeltaPayload(event.data);
         if (!deltaData || (deltaData.op === 'append' && !deltaData.text)) break;
         if (deltaData.isMeta) break;
-        const turnKey = resolveTurnKeyForStreamTarget(state, deltaData.turnId, deltaData.messageId);
         const targetMessageId = resolveStreamTargetId(state, deltaData.messageId || deltaData.turnId || state.currentTurnMessageId);
-        const freshMsgs = getFreshMessages();
         // 生产里真正带 deltaSeq 的就是这条分支（eventBatcher 只在 message_delta 上透传），
         // 序号去重必须接在这里，接漏了等于没接（ai-review #1696 第三轮）。
         const deltaSeq = (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq;
-        if (!acceptDeltaSeq(state, turnKey, deltaSeq, freshMsgs)) break;
-        const field = deltaData.path === 'reasoning' ? 'reasoning' : 'content';
-        if (deltaData.op !== 'replace') {
-          const recordedDelta = field === 'reasoning' ? { reasoning: deltaData.text } : { content: deltaData.text };
-          if (deltaSeq === undefined) recordTurnUnsequencedTail(turnKey, turnKey ? state.lastDeltaSeqByTurn.get(turnKey) : undefined, recordedDelta);
-          else recordTurnSequencedDelta(turnKey, deltaSeq, recordedDelta);
-        }
+        const deltaTurnKey = turnKeyForStreamEvent(state, deltaData.turnId, deltaData.messageId);
+        if (!acceptDeltaSeq(state, deltaTurnKey, deltaSeq)) break;
+        // 记进本轮账本（目标草稿此刻不在也记）：重载按序号重建时补回。
+        recordTurnSequencedDelta(deltaTurnKey, deltaSeq, deltaData.path === 'reasoning'
+          ? { reasoning: deltaData.text }
+          : { content: deltaData.text }, deltaData.op === 'replace' ? 'replace' : 'append');
+        const freshMsgs = getFreshMessages();
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
           : freshMsgs[freshMsgs.length - 1];
 
         if (targetMessage?.role === 'assistant') {
+          const field = deltaData.path === 'reasoning' ? 'reasoning' : 'content';
           if (deltaData.op === 'replace') {
             actions.updateMessage(targetMessage.id, field === 'reasoning'
               ? { reasoning: deltaData.text }
@@ -419,7 +418,7 @@ export function applyConversationStreamEvent(
               streamResumeNote: { attempt: reconnectData.attempt, maxReconnects: reconnectData.maxReconnects },
             },
           };
-          recordTurnSegmentSplit(turnId, state.lastDeltaSeqByTurn.get(turnId) ?? 0, segmentMessage.id);
+          noteTurnSegmentSplit(turnId, segmentMessage.id);
           actions.addMessage(segmentMessage);
           state.segmentRedirectByTurn.set(turnId, {
             segmentId: segmentMessage.id,
@@ -593,6 +592,8 @@ export function applyConversationStreamEvent(
 
         const messageData = normalizeAssistantMessagePayload(event.data);
         if (!messageData) break;
+        // 这一轮提交了：之后读到的同轮非终态恢复快照都停在提交之前。
+        noteTurnCommitted(turnKeyForStreamEvent(state, messageData.turnId ?? messageData.metadata?.correlation?.turnId));
         if (messageData.isMeta) {
           // A hidden commit can retire only the draft it names. Auxiliary runs share the
           // session ID with foreground runs and send their own turn in message metadata.
@@ -667,8 +668,6 @@ export const useConversationStreamEffects = ({
   const lastDeltaSeqByTurnRef = useRef<Map<string, number>>(new Map());
   // ADR-068 刀 4：B2 分段重定向同因挂 ref（同 lastDeltaSeqByTurn 的寿命要求）
   const segmentRedirectByTurnRef = useRef<Map<string, { segmentId: string; splitAtAttempt: number }>>(new Map());
-
-  useEffect(() => registerLiveTurnWatermarkMap(lastDeltaSeqByTurnRef.current), []);
 
   useEffect(() => {
     const unsubscribe = ipcService.on('agent:event', (event: AgentEvent) => {
@@ -944,9 +943,7 @@ export const useConversationStreamEffects = ({
             if (!endedTurnId || signal?.turnId === endedTurnId) {
               useStreamResumeStore.getState().clear();
             }
-            if (endedTurnId) {
-              segmentRedirectByTurnRef.current.delete(endedTurnId);
-            }
+            if (endedTurnId) segmentRedirectByTurnRef.current.delete(endedTurnId);
           }
           logger.debug('turn_end', { turnId: normalizeTurnIdPayload(event.data).turnId });
           break;

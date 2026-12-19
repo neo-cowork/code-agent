@@ -1,23 +1,9 @@
-import type { ContentPart, Message, SessionStatus, StreamRecoverySnapshot } from '@shared/contract';
+import type { ContentPart, Message } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
-import { isPersistedStreamInterruptionMessage, streamInterruptionReasonFromContent } from '../utils/streamInterruptionPresentation';
-import {
-  isSessionActiveForStreamRecovery,
-  isStreamRecoveryMessage,
-  mergeStreamSnapshotIntoMessages,
-  stripStreamRecoveryMarker,
-} from '../utils/streamRecoveryMessage';
-import {
-  advanceTurnWatermarkOnMerge,
-  applyBufferedTurnDeltasToRecoveryMessages,
-  freezeDraftThroughSequence,
-  mergeSequencedSnapshotFields,
-  noteSnapshotSegmentBoundary,
-  resolveB2DraftSegment,
-  resolveLivePrimaryDraftSegment,
-  setPrimaryDraftSegment,
-} from './streamTurnWatermark';
+import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
+import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
+import { reconcileNumberedRecoveryDrafts } from './streamTurnRecovery';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
 const STREAMING_COUNTERPART_MIN_PREFIX = 32;
@@ -85,9 +71,7 @@ function findLiveCounterpart(
     && sharesToolCallId(snapshotMessage, liveMessage)
   ));
   if (sharedToolCallLive) return sharedToolCallLive;
-  const snapshotKey = correlationTurnId(snapshotMessage)
-    ?? snapshotMessage.metadata?.streamRecovery?.turnId?.trim()
-    ?? undefined;
+  const snapshotKey = correlationTurnId(snapshotMessage);
   if (snapshotKey) {
     for (const liveMessage of live) {
       if (!liveById.has(liveMessage.id)) continue;
@@ -194,52 +178,8 @@ function pickBody(snapshotBody: string | undefined, liveBody: string | undefined
   return liveBody.length > snapshotBody.length ? liveBody : snapshotBody;
 }
 
-function isNumberedStreamRecoveryMessage(message: Message): boolean {
-  const seq = message.metadata?.streamRecovery?.deltaSeq;
-  return isStreamRecoveryMessage(message) && typeof seq === 'number' && Number.isFinite(seq);
-}
-
-function resolveMergedTextFields(
-  snapshotMessage: Message,
-  liveMessage: Message,
-  segmentOverride?: number,
-): { content: string; reasoning: string | undefined } {
-  const recoveryMeta = snapshotMessage.metadata?.streamRecovery;
-  const snapshotSeq = recoveryMeta?.deltaSeq;
-  const recoveryTurnId = recoveryMeta?.turnId?.trim() || snapshotMessage.id;
-  if (typeof snapshotSeq === 'number' && Number.isFinite(snapshotSeq)) {
-    const sequenced = mergeSequencedSnapshotFields({
-      turnId: recoveryTurnId,
-      segment: segmentOverride ?? recoveryMeta?.streamSegment,
-      segmentBaseDeltaSeq: recoveryMeta?.segmentBaseDeltaSeq,
-      snapshotWatermark: snapshotSeq,
-      snapshotContent: snapshotMessage.content,
-      snapshotReasoning: snapshotMessage.reasoning,
-      preserveEmptyReasoning: snapshotMessage.reasoning !== undefined || liveMessage.reasoning !== undefined,
-    });
-    advanceTurnWatermarkOnMerge(
-      recoveryTurnId,
-      sequenced.watermark,
-      sequenced.content.length,
-      (sequenced.reasoning ?? '').length,
-    );
-    return {
-      content: sequenced.content,
-      reasoning: sequenced.reasoning,
-    };
-  }
-  return {
-    content: pickBody(snapshotMessage.content, liveMessage.content) ?? '',
-    reasoning: pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
-  };
-}
-
-function canPairUnnumberedRecoveryMessageWithLive(snapshotMessage: Message, liveMessage: Message): boolean {
-  const snapshotBody = snapshotMessage.content ?? '';
-  const liveBody = liveMessage.content ?? '';
-  if (!liveBody) return true;
-  if (!snapshotBody) return false;
-  return hasStreamingBodyPrefix(snapshotBody, liveBody);
+function mergedContentOf(snapshotMessage: Message, liveMessage: Message): string {
+  return pickBody(snapshotMessage.content, liveMessage.content) ?? '';
 }
 
 /**
@@ -263,11 +203,7 @@ function pickContentParts(
   return best;
 }
 
-function mergeArrayPayloads(
-  snapshotMessage: Message,
-  liveMessage: Message,
-  mergedContent: string,
-): Partial<Message> {
+function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message, mergedContent: string): Partial<Message> {
   const out: Record<string, unknown> = {};
   const keys = new Set([...Object.keys(snapshotMessage), ...Object.keys(liveMessage)]);
   for (const key of keys) {
@@ -287,28 +223,29 @@ function mergeArrayPayloads(
   return out as Partial<Message>;
 }
 
+/** sequencedText：带序号的恢复快照已按序号算好正文与思考（streamTurnRecovery），不再取较长的一份。 */
 function mergeAssistantPair(
   snapshotMessage: Message,
   liveMessage: Message,
-  segmentOverride?: number,
+  sequencedText?: { content: string; reasoning: string },
 ): Message {
   const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
     && isPersistedStreamInterruptionMessage(snapshotMessage);
-  const mergedText = resolveMergedTextFields(snapshotMessage, liveMessage, segmentOverride);
+  const content = sequencedText?.content ?? mergedContentOf(snapshotMessage, liveMessage);
   return {
     ...snapshotMessage,
     ...liveMessage,
     ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
-    content: mergedText.content,
+    content,
     // live 草稿的时间戳是开轮时刻，落库那条是写入时刻；取晚的，轮次用时才覆盖到最终回复。
     timestamp: Math.max(snapshotMessage.timestamp, liveMessage.timestamp),
-    reasoning: mergedText.reasoning,
+    reasoning: sequencedText ? sequencedText.reasoning : pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
     // live 草稿的 metadata 可能只有 correlation 一个键（turn_start 建的草稿就是），
     // 整体铺开会把 snapshot 落库的 agentError / turnQuality 等键抹掉——按键合并，
     // live 提供的键赢，snapshot 独有的键保留（ai-review #1706）。
     metadata: mergeMetadata(snapshotMessage, liveMessage),
     // 所有数组载荷统一处理，不逐个点名（见 mergeArrayPayloads 的注释）。
-    ...mergeArrayPayloads(snapshotMessage, liveMessage, mergedText.content),
+    ...mergeArrayPayloads(snapshotMessage, liveMessage, content),
   };
 }
 
@@ -328,10 +265,6 @@ function mergeMetadata(snapshotMessage: Message, liveMessage: Message): Message[
   if (!isStreamRecoveryMessage(snapshotMessage)) return merged;
   if (snapshotMessage.metadata?.streamInterruptionReason) {
     return { ...merged, streamInterruptionReason: snapshotMessage.metadata.streamInterruptionReason };
-  }
-  const recoveryTurnId = snapshotMessage.metadata?.streamRecovery?.turnId?.trim();
-  if (recoveryTurnId && !merged.correlation?.turnId) {
-    merged.correlation = { ...merged.correlation, turnId: recoveryTurnId };
   }
   return stripStreamRecoveryMarker({ metadata: merged }).metadata;
 }
@@ -389,7 +322,7 @@ function mergeLiveTailMessages(merged: Message[], tail: Message[], live: Message
  * has not flushed yet. Fold that buffer into the live drafts before the merge, so both
  * sides are compared whole and the buffer is not appended again after the longer body wins.
  */
-function withBufferedStreamDeltas(live: Message[]): Message[] {
+export function withBufferedStreamDeltas(live: Message[]): Message[] {
   const accumulator = useStreamingMessageAccumulatorStore.getState();
   return live.map((message) => {
     const entry = message.role === 'assistant' && accumulator.entries[message.id]
@@ -404,351 +337,45 @@ function withBufferedStreamDeltas(live: Message[]): Message[] {
   });
 }
 
-function buildFrozenPreRecoveryDraft(
-  draft: Message,
-  snapshotById: Map<string, Message>,
-  liveById: Map<string, Message>,
-): Message {
-  let frozenId = `${draft.id}:pre-recovery`;
-  let suffix = 2;
-  while (snapshotById.has(frozenId) || liveById.has(frozenId)) {
-    frozenId = `${draft.id}:pre-recovery:${String(suffix)}`;
-    suffix += 1;
-  }
-  return { ...draft, id: frozenId };
+/** 不与 live 合并的加载（打开会话）：带序号的恢复快照照样登记本轮水位与草稿归属。 */
+export function hydrateSequencedStreamRecovery(snapshot: Message[]): Message[] {
+  return reconcileNumberedRecoveryDrafts(snapshot, [], mergeAssistantPair).snapshot;
 }
 
-function finalizeStandaloneNumberedRecoveryMessage(
-  snapshotMessage: Message,
-  targetSegment: number,
-  segmentBaseDeltaSeq: number,
-): Message {
-  const recoveryMeta = snapshotMessage.metadata?.streamRecovery;
-  const snapshotSeq = recoveryMeta?.deltaSeq;
-  if (typeof snapshotSeq !== 'number' || !Number.isFinite(snapshotSeq)) {
-    return snapshotMessage;
-  }
-  const recoveryTurnId = recoveryMeta?.turnId?.trim() || snapshotMessage.id;
-  const sequenced = mergeSequencedSnapshotFields({
-    turnId: recoveryTurnId,
-    segment: targetSegment,
-    segmentBaseDeltaSeq,
-    snapshotWatermark: snapshotSeq,
-    snapshotContent: snapshotMessage.content,
-    snapshotReasoning: snapshotMessage.reasoning,
-    preserveEmptyReasoning: snapshotMessage.reasoning !== undefined,
-  });
-  advanceTurnWatermarkOnMerge(
-    recoveryTurnId,
-    sequenced.watermark,
-    sequenced.content.length,
-    (sequenced.reasoning ?? '').length,
-  );
-  return {
-    ...snapshotMessage,
-    content: sequenced.content,
-    ...(sequenced.reasoning !== undefined
-      ? (sequenced.reasoning.length > 0 ? { reasoning: sequenced.reasoning } : {})
-      : {}),
-    ...(recoveryMeta
-      ? {
-          metadata: {
-            ...snapshotMessage.metadata,
-            streamRecovery: {
-              ...recoveryMeta,
-              deltaSeq: sequenced.watermark,
-              streamSegment: targetSegment,
-              segmentBaseDeltaSeq,
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-/** The live draft that holds a host segment: the primary draft, or the B2 draft split into it. */
-function findLiveSegmentDraft(
-  live: Message[],
-  liveById: Map<string, Message>,
-  turnId: string,
-  segment: number,
-): Message | undefined {
-  const primary = liveById.get(turnId);
-  if (primary?.role === 'assistant' && resolveLivePrimaryDraftSegment(primary, turnId) === segment) return primary;
-  if (segment < 1) return undefined;
-  return live.find((item) => (
-    liveById.has(item.id)
-    && item.role === 'assistant'
-    && Boolean(item.metadata?.streamResumeNote)
-    && liveMatchesTurnId(item, turnId)
-    && resolveB2DraftSegment(item.id) === segment
-  ));
-}
-
-/** A plain reply of this turn already committed under its DB id (the commit path's own rule). */
-function findCommittedTurnReply(
-  live: Message[],
-  liveById: Map<string, Message>,
-  snapshotById: Map<string, Message>,
-  turnId: string,
-): Message | undefined {
-  return live.find((item) => (
-    liveById.has(item.id)
-    && !snapshotById.has(item.id)
-    && item.role === 'assistant'
-    && item.id !== turnId
-    && correlationTurnId(item) === turnId
-    && !item.toolCalls?.length
-    && Boolean(item.content?.trim())
-    && !item.metadata?.streamResumeNote
-    && !item.metadata?.envAssist
-    && !item.metadata?.agentError
-    && resolveB2DraftSegment(item.id) === undefined
-    && !isStreamRecoveryMessage(item)
-    && streamInterruptionReasonFromContent(item.content) === null
-  ));
-}
-
-function mergeNumberedRecoverySnapshotMessage(
-  message: Message,
-  context: {
-    live: Message[];
-    liveById: Map<string, Message>;
-    snapshotById: Map<string, Message>;
-    handedOffDraftId?: string;
-  },
-): Message[] {
-  const { live, liveById, snapshotById, handedOffDraftId } = context;
-  const recoveryMeta = message.metadata?.streamRecovery;
-  const recoveryTurnId = recoveryMeta?.turnId?.trim() || message.id;
-  // A forced reload that returns after the turn's reply was committed carries a stale
-  // snapshot of that same reply; the committed message already holds all of it.
-  if (findCommittedTurnReply(live, liveById, snapshotById, recoveryTurnId)) return [];
-  const explicitSegment = recoveryMeta?.streamSegment;
-  const segmentBaseDeltaSeq = typeof recoveryMeta?.segmentBaseDeltaSeq === 'number'
-    && Number.isFinite(recoveryMeta.segmentBaseDeltaSeq)
-    && recoveryMeta.segmentBaseDeltaSeq > 0
-    ? Math.trunc(recoveryMeta.segmentBaseDeltaSeq)
-    : 0;
-
-  const b2Drafts = live.filter((item) => (
-    liveById.has(item.id)
-    && !snapshotById.has(item.id)
-    && item.role === 'assistant'
-    && Boolean(item.metadata?.streamResumeNote)
-    && liveMatchesTurnId(item, recoveryTurnId)
-  ));
-  const targetSegment = typeof explicitSegment === 'number' && Number.isFinite(explicitSegment)
-    ? Math.max(0, Math.trunc(explicitSegment))
-    : (segmentBaseDeltaSeq > 0
-      ? Math.max(1, b2Drafts.length)
-      : (b2Drafts.length > 0 ? b2Drafts.length : 0));
-
-  if (targetSegment > 0 || segmentBaseDeltaSeq > 0) {
-    noteSnapshotSegmentBoundary(recoveryTurnId, targetSegment, segmentBaseDeltaSeq);
-  }
-
-  // Persisted earlier segments can already have consumed their drafts, so a draft's
-  // position in b2Drafts is not its segment; use the ordinal recorded at the split.
-  const draftSegment = (draft: Message, index: number): number => resolveB2DraftSegment(draft.id) ?? index + 1;
-  const earlierB2Drafts = (): Message[] => b2Drafts.filter((draft, index) => (
-    draftSegment(draft, index) < targetSegment && liveById.has(draft.id)
-  ));
-  const sameIdLive = liveById.get(message.id);
-  const matchingB2Live = targetSegment >= 1
-    ? b2Drafts.find((draft, index) => draftSegment(draft, index) === targetSegment)
-    : undefined;
-
-  if (matchingB2Live) {
-    liveById.delete(matchingB2Live.id);
-    const earlierSegments: Message[] = [];
-    if (
-      sameIdLive
-      && sameIdLive.id !== matchingB2Live.id
-      && resolveLivePrimaryDraftSegment(sameIdLive, recoveryTurnId) < targetSegment
-    ) {
-      liveById.delete(sameIdLive.id);
-      earlierSegments.push(sameIdLive);
-    }
-    for (const priorB2 of earlierB2Drafts()) {
-      liveById.delete(priorB2.id);
-      earlierSegments.push(priorB2);
-    }
-    return [...earlierSegments, mergeAssistantPair(message, matchingB2Live, targetSegment)];
-  }
-
-  if (sameIdLive) {
-    const liveSegment = resolveLivePrimaryDraftSegment(sameIdLive, recoveryTurnId);
-    if (liveSegment === targetSegment) {
-      liveById.delete(sameIdLive.id);
-      setPrimaryDraftSegment(recoveryTurnId, targetSegment);
-      return [mergeAssistantPair(message, sameIdLive, targetSegment)];
-    }
-    if (liveSegment < targetSegment) {
-      liveById.delete(sameIdLive.id);
-      const preBreak = freezeDraftThroughSequence(sameIdLive, recoveryTurnId, liveSegment, segmentBaseDeltaSeq);
-      const frozenPreBreak = buildFrozenPreRecoveryDraft(preBreak, snapshotById, liveById);
-      const earlierB2 = earlierB2Drafts();
-      for (const priorB2 of earlierB2) liveById.delete(priorB2.id);
-      setPrimaryDraftSegment(recoveryTurnId, targetSegment);
-      return [
-        frozenPreBreak,
-        ...earlierB2,
-        finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq),
-      ];
-    }
-    liveById.delete(sameIdLive.id);
-    return [sameIdLive];
-  }
-
-  const sharedToolCallLive = live.find((liveMessage) => (
-    liveById.has(liveMessage.id)
-    && !snapshotById.has(liveMessage.id)
-    && liveMessage.role === 'assistant'
-    && sharesToolCallId(message, liveMessage)
-  ));
-  if (sharedToolCallLive) {
-    liveById.delete(sharedToolCallLive.id);
-    setPrimaryDraftSegment(recoveryTurnId, targetSegment);
-    return [mergeAssistantPair(message, sharedToolCallLive, targetSegment)];
-  }
-
-  setPrimaryDraftSegment(recoveryTurnId, targetSegment);
-  const continuation = finalizeStandaloneNumberedRecoveryMessage(message, targetSegment, segmentBaseDeltaSeq);
-  // The stream still routes this turn to the B2 draft a saved break just absorbed;
-  // the continuation takes over that id so later deltas land in it.
-  return [handedOffDraftId && !liveById.has(handedOffDraftId) && !snapshotById.has(handedOffDraftId)
-    ? { ...continuation, id: handedOffDraftId }
-    : continuation];
-}
-
-export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) {
+export function mergeSnapshotWithLiveTail(loadedSnapshot: Message[], loadedLive: Message[]) {
+  const loadedById = new Map(loadedSnapshot.map((message) => [message.id, message]));
+  const hasLiveTail = loadedLive.some((message) => liveMessageExtendsSnapshot(loadedById.get(message.id), message));
+  // 活跃 run 的带序号快照按序号重建它那一轮，那一轮的草稿不再参与下面按正文的配对。
+  const { snapshot, live } = reconcileNumberedRecoveryDrafts(loadedSnapshot, loadedLive, mergeAssistantPair);
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
-  const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
-  const persistedBreaks = new Map<string, number>();
-  const handedOffDrafts = new Map<string, string>();
-  const merged = snapshot.flatMap((message): Message[] => {
-    // A saved B2 partial has its own DB id. Pair it with the old draft
-    // before processing the continuation, which owns the original turn id.
-    const turnId = correlationTurnId(message);
-    const continuation = turnId && snapshotById.get(turnId);
-    if (turnId && continuation && isNumberedStreamRecoveryMessage(continuation)
-      && message.role === 'assistant' && streamInterruptionReasonFromContent(message.content) === 'stream-break') {
-      const segment = persistedBreaks.get(turnId) ?? 0;
-      persistedBreaks.set(turnId, segment + 1);
-      const meta = continuation.metadata?.streamRecovery;
-      const draft = !liveById.has(message.id) && segment < (meta?.streamSegment ?? 0)
-        ? findLiveSegmentDraft(live, liveById, turnId, segment)
-        : undefined;
-      if (draft) {
-        liveById.delete(draft.id);
-        if (draft.id !== turnId) handedOffDrafts.set(turnId, draft.id);
-        const frozen = freezeDraftThroughSequence(draft, turnId, segment, meta?.segmentBaseDeltaSeq ?? 0);
-        return [mergeAssistantPair(message, {
-          ...frozen,
-          ...stripStreamRecoveryMarker(frozen),
-          content: message.content,
-        })];
-      }
-    }
-    if (isNumberedStreamRecoveryMessage(message)) {
-      const recoveryTurnId = message.metadata?.streamRecovery?.turnId?.trim() || message.id;
-      return mergeNumberedRecoverySnapshotMessage(message, {
-        live, liveById, snapshotById, handedOffDraftId: handedOffDrafts.get(recoveryTurnId),
-      });
-    }
-
-    const recoveryTurnId = isStreamRecoveryMessage(message)
-      ? (message.metadata?.streamRecovery?.turnId?.trim() || message.id)
-      : undefined;
-    const b2ResumeLive = recoveryTurnId
-      ? live.find((item) => (
-          liveById.has(item.id)
-          && !snapshotById.has(item.id)
-          && item.role === 'assistant'
-          && Boolean(item.metadata?.streamResumeNote)
-          && liveMatchesTurnId(item, recoveryTurnId)
-        ))
-      : undefined;
+  const merged = snapshot.map((message) => {
     const sameIdLive = liveById.get(message.id);
-
-    if (b2ResumeLive) {
-      if (!canPairUnnumberedRecoveryMessageWithLive(message, b2ResumeLive)) {
-        return [message];
-      }
-      liveById.delete(b2ResumeLive.id);
-      const mergedContinuation = mergeAssistantPair(message, b2ResumeLive);
-      if (sameIdLive && sameIdLive.id !== b2ResumeLive.id) {
-        liveById.delete(sameIdLive.id);
-        return [sameIdLive, mergedContinuation];
-      }
-      return [mergedContinuation];
-    }
-
     const liveMessage = sameIdLive
       ?? findLiveCounterpart(message, snapshot, live, liveById, snapshotById);
-    if (!liveMessage) return [message];
+    if (!liveMessage) return message;
     // 跨 id 键配对只接前缀相关的正文：同一 turn 可以落多条 assistant（工具回复 A
     // 在先、最终回复 B 在后，messageProcessor :783 vs :956），分叉正文就是「这两条
     // 不是同一条」的信号——合并会让较早落库者覆盖用户已看到的最终回复
     // （ai-review #1706 第三轮），不配对则两条都保留，宁可多一条草稿也不少一条终版。
-    if (
-      !sameIdLive
-      && (correlationTurnId(message) !== undefined || message.metadata?.streamRecovery?.turnId !== undefined)
-      && !sharesToolCallId(message, liveMessage)
-    ) {
-      if (isStreamRecoveryMessage(message)) {
-        if (!canPairUnnumberedRecoveryMessageWithLive(message, liveMessage)) {
-          return [message];
-        }
-      } else {
-        const snapshotBody = message.content ?? '';
-        const liveBody = liveMessage.content ?? '';
-        // 空正文快照（工具消息这类占位落库）不抢非空 live：'' 是任何正文的前缀，
-        // 不挡就会先把 live 终版合并进工具消息，让快照里真正的终版落单再显示一遍
-        // （ai-review #1706 第四轮）。live 为空草稿则照常合并（草稿占位找正文宿主）。
-        if (!snapshotBody && liveBody) {
-          return [message];
-        }
-        if (!hasStreamingBodyPrefix(snapshotBody, liveBody)) {
-          return [message];
-        }
+    if (!sameIdLive && correlationTurnId(message) !== undefined && !sharesToolCallId(message, liveMessage)) {
+      const snapshotBody = message.content ?? '';
+      const liveBody = liveMessage.content ?? '';
+      // 空正文快照（工具消息这类占位落库）不抢非空 live：'' 是任何正文的前缀，
+      // 不挡就会先把 live 终版合并进工具消息，让快照里真正的终版落单再显示一遍
+      // （ai-review #1706 第四轮）。live 为空草稿则照常合并（草稿占位找正文宿主）。
+      if (!snapshotBody && liveBody) {
+        return message;
+      }
+      if (!hasStreamingBodyPrefix(snapshotBody, liveBody)) {
+        return message;
       }
     }
     liveById.delete(liveMessage.id);
-    return [mergeAssistantPair(message, liveMessage)];
+    return mergeAssistantPair(message, liveMessage);
   });
   return {
     messages: hydrateToolCallResults(mergeLiveTailMessages(merged, [...liveById.values()], live)),
     hasLiveTail,
-  };
-}
-
-export function prepareLoadedSessionHydration(input: {
-  sessionMessages: Message[] | undefined;
-  streamSnapshot: StreamRecoverySnapshot | null;
-  session: { activeRun?: boolean; status?: SessionStatus };
-  liveMessages: Message[];
-}): {
-  rawSnapshotMessages: Message[];
-  liveMessagesWithDeltas: Message[];
-  bufferedRecoveryMessages: () => Message[];
-} {
-  const activeForRecovery = isSessionActiveForStreamRecovery(input.session);
-  const hydratedBase = hydrateToolCallResults(input.sessionMessages || []);
-  const rawSnapshotMessages = mergeStreamSnapshotIntoMessages(
-    hydratedBase,
-    input.streamSnapshot,
-    activeForRecovery,
-  );
-  return {
-    rawSnapshotMessages,
-    liveMessagesWithDeltas: withBufferedStreamDeltas(input.liveMessages),
-    bufferedRecoveryMessages: () => applyBufferedTurnDeltasToRecoveryMessages(
-      rawSnapshotMessages,
-      input.streamSnapshot,
-      (nextSnapshot) => mergeStreamSnapshotIntoMessages(hydratedBase, nextSnapshot, activeForRecovery),
-    ),
   };
 }

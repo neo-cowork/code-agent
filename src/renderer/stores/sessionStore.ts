@@ -11,7 +11,7 @@ import { IPC_CHANNELS, IPC_DOMAINS, type SessionStatusUpdateEvent, type SessionR
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
 import { createLogger } from '../utils/logger';
 import { hydrateToolCallResults } from '../utils/messageHydration';
-import { isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
+import { isSessionActiveForStreamRecovery, isTerminalRecoverySessionStatus, mergeStreamSnapshotIntoMessages } from '../utils/streamRecoveryMessage';
 import ipcService from '../services/ipcService';
 import { useSessionUIStore } from './sessionUIStore';
 import { preserveLatestCompressionSignal, useAppStore } from './appStore';
@@ -21,7 +21,7 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { mergeSnapshotWithLiveTail, prepareLoadedSessionHydration } from './sessionSnapshotMerge';
+import { hydrateSequencedStreamRecovery, mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
 import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
 import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
@@ -383,9 +383,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       const switchVersion = ++_switchCounter;
       const previewSession = get().sessions.find((session) => session.id === sessionId) ?? null;
       const isReload = !!options?.force && currentSessionId === sessionId; // 强刷当前会话不是「打开」，不清未读
-      if (!isReload && currentSessionId !== sessionId) {
-        clearAllTurnSequencedDeltaBuffers();
-      }
+      if (currentSessionId !== sessionId) clearAllTurnSequencedDeltaBuffers();
       const nextUnreadIds = new Set(unreadSessionIds);
       if (!isReload) nextUnreadIds.delete(sessionId);
 
@@ -430,14 +428,28 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             turnCount: session.turnCount || session.messages?.filter((message) => isVisibleHistoryMessage(message) && message.role === 'user').length || 0,
           });
           const streamSnapshot = session.streamSnapshot || null;
+          const activeForRecovery = isSessionActiveForStreamRecovery(session);
+          // F4：非 final 的 streamSnapshot 回填成一条 id=snapshot.turnId 的 streaming
+          // assistant 消息——切走期间的 partial 立即上屏，本轮剩余流式事件按 turnId
+          // 寻址也能命中同一条消息无缝续接。不走 addMessage（它会无条件清掉 snapshot）。
+          const snapshotMessages = mergeStreamSnapshotIntoMessages(
+            hydrateToolCallResults(session.messages || []),
+            streamSnapshot,
+            activeForRecovery,
+          );
           const liveMessages = get().messages;
-          const hydration = prepareLoadedSessionHydration({ sessionMessages: session.messages, streamSnapshot, session, liveMessages });
-          const snapshotMerge = options?.force || liveMessages !== messagesAtHydrationStart
-            ? mergeSnapshotWithLiveTail(hydration.rawSnapshotMessages, hydration.liveMessagesWithDeltas)
-            : { messages: hydration.bufferedRecoveryMessages(), hasLiveTail: false };
-          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge.messages, session.messages || []);
+          const hasLiveMessagesDuringHydration = liveMessages !== messagesAtHydrationStart;
+          // force 也要比较请求前已上屏但尚未落库的 live 消息。
+          const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
+            ? mergeSnapshotWithLiveTail(snapshotMessages, withBufferedStreamDeltas(liveMessages))
+            : null;
+          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? hydrateSequencedStreamRecovery(snapshotMessages), session.messages || []);
+          // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
+          // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
+          // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
+          // 已先到，两个 store 会先回 idle，这里仍允许 snapshot 正常收口。
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
-          const preserveLiveRunState = snapshotMerge.hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
+          const preserveLiveRunState = snapshotMerge?.hasLiveTail === true && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
             && (useAppStore.getState().isSessionProcessing(sessionId) || get().runningSessionIds.has(sessionId)
               || taskStatus === 'running' || taskStatus === 'queued' || taskStatus === 'cancelling');
           useAppStore.getState().syncActiveAgentForSession(sessionId, {
