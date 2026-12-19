@@ -26,6 +26,7 @@ import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../ut
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
+import { localeForLanguage } from '../../../utils/i18nTime';
 import type { SwarmAgentToolStep, ToolStepOutcome, ToolStepStatus } from '@shared/contract';
 import type { BashStep } from '@shared/contract/backgroundTask';
 import type { Translations } from '../../../i18n';
@@ -202,12 +203,12 @@ function resolvePlainElapsed(
 }
 
 function timeLabel(timestamp: number, language: Language): string {
-  return new Date(timestamp).toLocaleTimeString(language === 'zh' ? 'zh-CN' : 'en-US', {
+  return new Intl.DateTimeFormat(localeForLanguage(language), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hourCycle: language === 'zh' ? 'h23' : 'h12',
-  });
+  }).format(timestamp);
 }
 
 /** 顶部「← 返回主会话」（S3；testid 供 e2e/单测点回主会话）。 */
