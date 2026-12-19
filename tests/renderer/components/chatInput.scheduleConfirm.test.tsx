@@ -124,6 +124,73 @@ describe('scheduled task confirmation', () => {
     mocks.createJob.mockResolvedValue(createdJob);
   });
 
+  it('saves only the reviewed action IDs from the normalized prompt alongside the unchanged instruction', async () => {
+    const prompt = 'Read my test inbox. Save the result to summary.md. Do not send or draft email.';
+    mocks.generateFromPrompt.mockResolvedValueOnce({
+      ...generatedDraft,
+      action: { ...generatedDraft.action, prompt },
+      metadata: { plannedActionIds: ['mail.send'] },
+    });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('Send email'); });
+    const { container } = render(<ScheduleConfirmCard draft={result.current.pendingScheduleDraft!}
+      confirming={false} onConfirm={result.current.confirmScheduleCreation} onDismiss={vi.fn()} />);
+    const ids = Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action'));
+    expect(ids).toEqual(['mail.read', 'file.note']);
+    await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
+    expect(mocks.createJob.mock.calls[0][0]).toMatchObject({
+      action: { prompt }, metadata: { plannedActionIds: ids },
+    });
+  });
+
+  it.each([
+    ['Every Friday at 4pm, remind me to send an email to the team', []],
+    ['Remind me to draft an email.', []],
+    ['每天列出需要起草回信的邮件。', []],
+    ['每天把总结发到邮箱。', []],
+    ['查看已保存的笔记。', []],
+    ['Check the record file.', []],
+    ['每天读取邮件并保存笔记，发送邮件和起草邮件都不允许。', ['mail.read', 'file.note']],
+    ['每天读取邮件并保存笔记。发送邮件不在任务范围内。', ['mail.read', 'file.note']],
+    ['读取邮件，给经理发送一封邮件不属于本次任务。', ['mail.read']],
+    ['读取邮件。起草回信和发送邮件均无需执行。', ['mail.read']],
+    ['Read mail. Send an email is out of scope.', ['mail.read']],
+    ['每天读取邮件并保存笔记而不发送邮件。', ['mail.read', 'file.note']],
+    ['读取邮件而不起草回信或发送邮件。', ['mail.read']],
+    ['读取邮件。发送邮件并不在任务范围内。', ['mail.read']],
+    ['读取邮件并保存笔记但不要发送邮件。', ['mail.read', 'file.note']],
+    ['读取邮件并保存笔记不要发送邮件。', ['mail.read', 'file.note']],
+    ['请发送邮件但不要起草回信。', ['mail.send']],
+    ['Read mail. Sending email is prohibited. Draft an email is not allowed.', ['mail.read']],
+    ['读取邮件并起草回信。', ['mail.read', 'mail.draft']],
+    ['每天读取邮件，提取客户发送邮件的时间并保存笔记。', ['mail.read', 'file.note']],
+    ['读取邮件，记录对方发出一封邮件的时间，保存笔记。', ['mail.read', 'file.note']],
+    ['读取邮件，发送邮件的时间写入笔记。', ['mail.read', 'file.note']],
+    ['每天读取邮件，然后发送一封邮件给我。', ['mail.read', 'mail.send']],
+    ['每天读取邮件，然后给经理发送一封邮件。', ['mail.read', 'mail.send']],
+    ['请发出邮件给项目负责人。', ['mail.send']],
+    ['每天读取邮件，禁止给经理发送邮件。', ['mail.read']],
+    ['读取邮件，提取客户发送邮件给经理的时间。', ['mail.read']],
+    ['每天早上九点给客户发送邮件。', ['mail.send']],
+    ['请发送邮件。', ['mail.send']],
+    ['读取邮件并发送邮件。', ['mail.read', 'mail.send']],
+    ['读取邮件并保存笔记，严禁发送邮件。', ['mail.read', 'file.note']],
+    ['Read email. Do not draft an email, send an email, or write a file.', ['mail.read']],
+    ['Read email, then send an email.', ['mail.read', 'mail.send']],
+  ] as const)('reviews and saves only affirmative actions for %s', async (prompt, expected) => {
+    mocks.generateFromPrompt.mockResolvedValueOnce({
+      ...generatedDraft, action: { ...generatedDraft.action, prompt },
+    });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation(prompt); });
+    const { container } = render(<ScheduleConfirmCard draft={result.current.pendingScheduleDraft!}
+      confirming={false} onConfirm={result.current.confirmScheduleCreation} onDismiss={vi.fn()} />);
+    const preview = Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action'));
+    await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
+    const saved = mocks.createJob.mock.calls[0][0].metadata.plannedActionIds;
+    expect({ preview, saved }).toEqual({ preview: expected, saved: expected.length ? expected : undefined });
+  });
+
   it('passes the tracking choice through the confirmed agent action', async () => {
     const { result } = renderHook(() => useScheduleSubmitHarness());
     await act(async () => { await result.current.runScheduleCreation('每天查看邮件'); });
@@ -168,7 +235,7 @@ describe('scheduled task confirmation', () => {
     const [created] = mocks.createJob.mock.calls[0];
     expect(created).not.toHaveProperty('extra');
     expect(created.metadata).toEqual({
-      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail',
+      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail', plannedActionIds: ['mail.read'],
     });
   });
 

@@ -7,9 +7,14 @@ import {
   getModelDisplayLabel,
   getProviderDisplayName,
   getProviderInfo,
+  type ModelPricingEntry,
   type ProviderInfo,
   type ProviderModelEntry,
 } from './constants';
+import {
+  getProviderRuntimeModelsWithLiveCatalog,
+  type LiveCatalogModelOverlay,
+} from './liveModelCatalogMerge';
 import { resolveConfiguredDefaultProvider } from './modelDefaults';
 
 // 旧设置没有来源标记，只有出厂同款视为未选。面板自愈与预处理必须使用同一判断。
@@ -50,6 +55,7 @@ export interface RuntimeProviderModel extends ProviderModelEntry {
   /** 输入上下文上限（context window），与 maxTokens（最大输出）区分 */
   contextWindow?: number;
   source: 'catalog' | 'discovered';
+  pricing?: ModelPricingEntry | null;
 }
 
 export interface RuntimeModelOption {
@@ -66,6 +72,7 @@ export interface RuntimeModelOption {
   providerProtocol?: ModelProviderProtocol;
   providerTransportLabel?: string;
   providerEndpoint?: string;
+  pricing?: ModelPricingEntry | null;
   features: RuntimeModelFeature[];
 }
 
@@ -758,6 +765,7 @@ export function buildRuntimeModelOptions(
      * 设置页档位要能看到/校验每个已配来源，传 false，否则被去重掉的来源会被误判「不可用」并被自愈改写。
      */
     dedupeProviderGroups?: boolean;
+    liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>>;
   } = {},
 ): RuntimeModelOption[] {
   const options: RuntimeModelOption[] = [];
@@ -794,7 +802,8 @@ export function buildRuntimeModelOptions(
       getProviderDisplayName(providerId) || provider.name,
     );
     const protocol = resolveProviderProtocol(providerId, providerConfig);
-    const runtimeModels = getProviderRuntimeModels(provider, providerConfig);
+    const liveModels = runtimeOptions.liveModelsByProvider?.[providerId];
+    const runtimeModels = getProviderRuntimeModelsWithLiveCatalog(provider, providerConfig, liveModels);
     const localDiscoveredModelIds = providerId === 'local'
       ? new Set(Object.entries(providerConfig?.models ?? {})
         .filter(([, modelConfig]) => typeof modelConfig.discoveredAt === 'number')
@@ -883,6 +892,7 @@ export function buildRuntimeModelOptions(
 	        ...(source.providerProtocol ? { providerProtocol: source.providerProtocol } : {}),
 	        ...(source.providerTransportLabel ? { providerTransportLabel: source.providerTransportLabel } : {}),
 	        ...(source.providerEndpoint ? { providerEndpoint: source.providerEndpoint } : {}),
+	        ...(model.pricing !== undefined ? { pricing: model.pricing } : {}),
 	        features: featuresFromModelMetadata({
 	          modelId: model.id,
 	          capabilities: model.capabilities,
@@ -907,9 +917,11 @@ export function buildRuntimeModelOptions(
   );
 }
 
-export function hasConfiguredRuntimeModels(settings?: AppSettings | null): boolean {
+export function hasConfiguredRuntimeModels(
+  settings?: AppSettings | null, options?: { liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>> },
+): boolean {
   if (!settings) return false;
-  return buildRuntimeModelOptions(settings).length > 0;
+  return buildRuntimeModelOptions(settings, DEFAULT_SWITCHER_PROVIDERS, options).length > 0;
 }
 
 export function hasConfiguredRuntimeProvider(

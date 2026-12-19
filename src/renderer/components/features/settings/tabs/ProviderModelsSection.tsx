@@ -178,6 +178,8 @@ export interface ProviderModelsSectionProps {
   effectiveBaseUrl: string;
   isDiscovering: boolean;
   onDiscoverModels: () => void;
+  isLiveRefreshMode?: boolean;
+  liveRefreshStatus?: string | null;
   modelSearch: string;
   onModelSearchChange: (value: string) => void;
   manualModelId: string;
@@ -203,6 +205,8 @@ export function ProviderModelsSection({
   effectiveBaseUrl,
   isDiscovering,
   onDiscoverModels,
+  isLiveRefreshMode = false,
+  liveRefreshStatus,
   modelSearch,
   onModelSearchChange,
   defaultSelection,
@@ -248,13 +252,14 @@ export function ProviderModelsSection({
         <Button
           size="sm"
           variant="secondary"
+          data-testid={isLiveRefreshMode ? 'provider-models-refresh' : undefined}
           onClick={() => onDiscoverModels()}
-          disabled={isWebMode() || !effectiveBaseUrl}
-          title={webNote}
+          disabled={isLiveRefreshMode ? (isDiscovering || !effectiveBaseUrl) : (isWebMode() || !effectiveBaseUrl)}
+          title={isLiveRefreshMode ? undefined : webNote}
           loading={isDiscovering}
           leftIcon={<RefreshCw className="h-3 w-3" />}
         >
-          {modelText.discover}
+          {isLiveRefreshMode ? modelText.refreshModels : modelText.discover}
         </Button>
       )}
     >
@@ -271,6 +276,15 @@ export function ProviderModelsSection({
       <p className="mb-3 text-xs leading-relaxed text-zinc-500">
         {modelText.selectionHint}
       </p>
+      {liveRefreshStatus && (
+        <p
+          role="status"
+          data-testid="provider-models-refresh-status"
+          className="mb-3 text-xs text-zinc-400"
+        >
+          {liveRefreshStatus}
+        </p>
+      )}
 
       {/* 模型列表：已验证的直接列出，未验证的折进「高级」 */}
       <div className="max-h-[420px] overflow-y-auto rounded-lg border border-zinc-800">
