@@ -165,3 +165,7 @@ export async function deletePersistedSurfaceTerminalFrames(
 export async function cancelCuaGrace(payload: CuaGraceCancel): Promise<void> {
   await ipcService.invokeDomain(IPC_DOMAINS.SURFACE_EXECUTION, 'cancelCuaGrace', payload);
 }
+
+export async function settleScreenAnnotation(payload: { id: string; shown: boolean }): Promise<void> {
+  await ipcService.invokeDomain(IPC_DOMAINS.SURFACE_EXECUTION, 'settleScreenAnnotation', payload);
+}

@@ -570,11 +570,14 @@ implements ToolHandler<Record<string, unknown>, string> {
  */
 export function cuaStatefulComputerUseModuleFor(
   jevStepArmed: boolean,
+  adapter?: CuaStateAdapter,
 ): ToolModule<Record<string, unknown>, string> {
   return {
     schema: jevStepArmed ? withCuaJevStepOperation(schema) : schema,
     createHandler() {
-      return new CuaStatefulComputerUseHandler();
+      return adapter
+        ? new CuaStatefulComputerUseHandler(adapter)
+        : new CuaStatefulComputerUseHandler();
     },
   };
 }

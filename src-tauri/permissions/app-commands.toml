@@ -68,6 +68,8 @@ commands.allow = [
   "agent_halo_hide",
   "start_halo_countdown",
   "end_halo_countdown",
+  "start_screen_annotation",
+  "end_screen_annotation",
   "keybindings_set_global_hotkeys",
   "renderer_ready",
 ]
