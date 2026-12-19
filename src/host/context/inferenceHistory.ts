@@ -1,34 +1,48 @@
 import type { Message } from '../../shared/contract';
 
 type HistoryRow = Pick<Message, 'id' | 'role' | 'compaction' | 'visibility' | 'isMeta'>;
+type Compaction = NonNullable<Message['compaction']>;
 
 function isActive(message: HistoryRow): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
 }
 
 /** An active marker that names the rows it compacted; one without the list covers nothing. */
-function boundaryOf(message: HistoryRow) {
+function boundaryOf(message: HistoryRow): Compaction | null {
   if (!isActive(message) || message.role !== 'system' || message.compaction?.type !== 'compaction') return null;
   return Array.isArray(message.compaction.compactedMessageIds) ? message.compaction : null;
 }
 
+/** A manual commit rewrites storage: everything it compacted is gone except what it kept. */
+function namesSurvivorsByStorage(compaction: Compaction): boolean {
+  return compaction.source === 'manual_current' || compaction.source === 'manual_from_message';
+}
+
 /**
- * Drop what persisted boundaries cover, keeping order. A row is covered only in front of the
- * marker that names it: a commit that rewrites storage files its pinned survivors after the
- * marker, and an append-only marker lists the survivors it kept. Either way they follow their
- * marker, as they did at commit time. Rows a boundary does not name are returned untouched.
+ * Drop what persisted boundaries cover and put each marker back where the commit left it.
+ * Storage files a marker behind the rows it kept: an append-only commit writes it last, and
+ * a rewrite stamps it newest while survivors keep their old timestamps. So a marker goes in
+ * front of the survivors it names (an older manual marker is read back by what is still
+ * stored) and in front of the rows it preserved, in stored order. A row is covered only by a
+ * later marker, and the newest marker that keeps a row decides where it goes. Rows no
+ * boundary names are returned untouched.
  */
 export function applyInferenceBoundary<T extends HistoryRow>(messages: readonly T[]): T[] {
-  const boundaries: Array<{ marker: T; covered: Set<string>; survivors: Set<string>; following: T[] }> = [];
+  const byId = new Map<string, T>();
+  for (const message of messages) {
+    if (!byId.has(message.id)) byId.set(message.id, message);
+  }
+  const boundaries: Array<{ marker: T; covered: Set<string>; survivors: Set<string>; preserved: Set<string> }> = [];
   for (const marker of messages) {
     const compaction = boundaryOf(marker);
     if (!compaction) continue;
-    const survivors = new Set(compaction.survivorMessageIds);
+    const covered = new Set(compaction.compactedMessageIds);
     boundaries.push({
       marker,
-      covered: new Set(compaction.compactedMessageIds),
-      survivors,
-      following: [...survivors].flatMap(id => messages.filter(message => message.id === id)),
+      covered,
+      survivors: new Set(compaction.survivorMessageIds
+        ?? (namesSurvivorsByStorage(compaction) ? [...covered].filter(id => byId.has(id)) : [])),
+      preserved: new Set(compaction.preservedMessageIds),
     });
   }
   if (boundaries.length === 0) return [...messages];
@@ -40,6 +54,13 @@ export function applyInferenceBoundary<T extends HistoryRow>(messages: readonly 
     return markerIndex !== undefined && messageIndex !== undefined
       && markerIndex > messageIndex && covered.has(message.id) && !survivors.has(message.id);
   });
+  const kept = (marker: T) => !isCovered(marker);
+  const keeps = ({ survivors, preserved }: (typeof boundaries)[number], message: T) =>
+    survivors.has(message.id) || preserved.has(message.id);
+  // The newest kept marker that lists a row owns where the row goes.
+  const ownerOf = (message: T) => boundaries
+    .filter(boundary => keeps(boundary, message) && kept(boundary.marker))
+    .at(-1)?.marker;
   const projected: T[] = [];
   const emitted = new Set<string>();
   const emit = (message: T) => {
@@ -49,13 +70,12 @@ export function applyInferenceBoundary<T extends HistoryRow>(messages: readonly 
   };
   for (const message of messages) {
     if (isCovered(message)) continue;
-    // A named survivor follows a marker that lists it and stays, wherever it is stored.
-    if (boundaries.some(boundary => boundary.survivors.has(message.id) && !isCovered(boundary.marker))) continue;
+    const owner = ownerOf(message);
+    if (owner && owner !== message) continue;
     emit(message);
-    for (const { marker, following } of boundaries) {
-      if (marker === message) for (const survivor of following) {
-        if (!isCovered(survivor)) emit(survivor);
-      }
+    if (!boundaries.some(boundary => boundary.marker === message)) continue;
+    for (const row of messages) {
+      if (!isCovered(row) && ownerOf(row) === message) emit(row);
     }
   }
   return projected;
@@ -78,7 +98,8 @@ export function projectResumeHistory(messages: Message[], clientMessageId: strin
   }
   const inferenceMessages = projectInferenceHistory(messages);
   if (!inferenceMessages.includes(source)) {
-    // Match compactionSurvivors for a single instruction spanning many tool rounds.
+    // An older marker does not name the instruction a commit kept; put it back in front of
+    // the retained results, as compactionSurvivors did.
     const marker = inferenceMessages.findLastIndex(message => message.role === 'system' && message.compaction);
     inferenceMessages.splice(marker + 1, 0, source);
   }

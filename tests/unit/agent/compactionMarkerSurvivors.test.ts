@@ -199,6 +199,8 @@ describe('ContextAssembly auto compaction names its survivors on the persisted m
   });
 
   async function compress(history: Message[], pin?: string) {
+    // checkAndAutoCompress splices ctx.messages in place; the transcript keeps every row.
+    const stored = history.slice();
     const sessionId = survivorsSession();
     if (pin) getContextInterventionState().applyIntervention(sessionId, undefined, pin, 'pin', true);
     const persistMessage = vi.fn();
@@ -206,16 +208,20 @@ describe('ContextAssembly auto compaction names its survivors on the persisted m
     await new ContextAssembly(ctx as never).checkAndAutoCompress();
     const marker = persistMessage.mock.calls.at(-1)?.[0] as Message;
     const ids = (messages: Message[]) => messages.map(message => message.id === marker.id ? 'marker' : message.id);
-    // Append-only transcript after a reload: the originals are still there, then the marker.
-    return { marker, live: ids(ctx.messages), reloaded: ids(projectInferenceHistory([...history, marker])), history };
+    // Append-only transcript after a reload: every original row, then the marker written last.
+    const transcript = [...stored, marker];
+    return { marker, live: ids(ctx.messages), storedOrder: ids(transcript), reloaded: ids(projectInferenceHistory(transcript)), history: stored };
   }
 
   it('lists pinned plain text so a reload keeps it after the marker, as the live history has it', async () => {
-    const { marker, live, reloaded, history } = await compress(buildLongHistory(), '2');
+    const { marker, live, storedOrder, reloaded, history } = await compress(buildLongHistory(), '2');
 
     expect(marker.role).toBe('system');
-    expect(marker.compaction).toMatchObject({ source: 'auto_threshold', compactedMessageCount: 28, survivorMessageIds: ['2'] });
+    expect(marker.compaction).toMatchObject({
+      source: 'auto_threshold', compactedMessageCount: 28, survivorMessageIds: ['2'], preservedMessageIds: ['28', '29'],
+    });
     expect(marker.compaction?.compactedMessageIds).toContain('2');
+    expect(storedOrder.slice(-3)).toEqual(['28', '29', 'marker']);
     expect(live).toEqual(['marker', '2', '28', '29']);
     expect(reloaded).toEqual(live);
     expect(history.map(message => message.id)).toContain('2');

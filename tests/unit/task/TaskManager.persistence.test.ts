@@ -160,6 +160,7 @@ describe('TaskManager message event persistence', () => {
       } as never,
       onAgentEvent: vi.fn(),
     });
+    // Stored order: the marker was written after the result the run had already retained.
     const messages: Message[] = [
       { id: 'older', role: 'user', content: 'old request', timestamp: 1 },
       { id: 'source', role: 'user', content: 'continue this', timestamp: 2 },
@@ -168,14 +169,15 @@ describe('TaskManager message event persistence', () => {
         id: 'summary', role: 'system', content: 'handoff', timestamp: 4,
         compaction: {
           type: 'compaction', content: 'handoff', timestamp: 4, compactedMessageCount: 2,
-          compactedTokenCount: 100, compactedMessageIds: ['older', 'source'],
+          compactedTokenCount: 100, compactedMessageIds: ['older', 'source'], preservedMessageIds: ['tail'],
         },
       },
     ];
     const resume = (id: string) => manager.resumeExistingDurableRun('session', 'run', messages, undefined, undefined, id);
     await expect(resume('older')).rejects.toThrow('later user message');
     await resume('source');
-    expect(orchestratorMocks.setMessages).toHaveBeenCalledWith([messages[2], messages[3], messages[1]]);
+    // The resumed instruction leads the retained result, as the live history had it.
+    expect(orchestratorMocks.setMessages).toHaveBeenCalledWith([messages[3], messages[1], messages[2]]);
     expect(orchestratorMocks.resumeExistingDurableRun).toHaveBeenCalledTimes(1);
   });
 

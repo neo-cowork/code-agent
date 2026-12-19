@@ -100,13 +100,14 @@ function row(id: string, role: Message['role'], fields: Partial<Message> = {}): 
   return { id, role, content: id, timestamp: 1, ...fields };
 }
 
-function marker(compactedMessageIds: string[], survivorMessageIds?: string[]): Message {
+function marker(compactedMessageIds: string[], kept: { survivors?: string[]; preserved?: string[] } = {}): Message {
   return row('m', 'system', {
-    timestamp: 2,
+    timestamp: 9,
     compaction: {
-      type: 'compaction', content: '[Context Handoff]', timestamp: 2, source: 'auto_threshold',
+      type: 'compaction', content: '[Context Handoff]', timestamp: 9, source: 'auto_threshold',
       compactedMessageCount: compactedMessageIds.length, compactedTokenCount: 600, compactedMessageIds,
-      ...(survivorMessageIds ? { survivorMessageIds } : {}),
+      ...(kept.survivors ? { survivorMessageIds: kept.survivors } : {}),
+      ...(kept.preserved ? { preservedMessageIds: kept.preserved } : {}),
     },
   });
 }
@@ -143,7 +144,7 @@ describe('TaskManager.reconcileSessionContextIfIdle with a persisted compaction 
 
   it('keeps the survivors the boundary names, directly after the marker', () => {
     const b = row('b', 'user');
-    const m = marker(['a', 'b', 'c'], ['b']);
+    const m = marker(['a', 'b', 'c'], { survivors: ['b'] });
     manager.setSessionContext('session-resident', [row('a', 'user'), b]);
     orchestratorMocks.getMessages.mockReturnValue([row('a', 'user'), b]);
     orchestratorMocks.setMessages.mockClear();
@@ -165,6 +166,21 @@ describe('TaskManager.reconcileSessionContextIfIdle with a persisted compaction 
     expect(manager.reconcileSessionContextIfIdle('session-resident', [channelUser, channelAssistant, m, row('web-user', 'user')])).toBe(true);
 
     expect(historyForNextRun()).toEqual(['live-meta', 'm', 'web-user']);
+  });
+
+  it('puts a marker that loads behind its preserved tail back in front of it', () => {
+    const a = row('a', 'user');
+    const b = row('b', 'assistant');
+    const t = row('t', 'user');
+    const m = marker(['a', 'b'], { preserved: ['t'] });
+    manager.setSessionContext('session-resident', [a, b]);
+    orchestratorMocks.getMessages.mockReturnValue([a, b]);
+    orchestratorMocks.setMessages.mockClear();
+
+    // The marker was written after the tail it preserved, so it loads last.
+    expect(manager.reconcileSessionContextIfIdle('session-resident', [a, b, t, m])).toBe(true);
+
+    expect(historyForNextRun()).toEqual(['m', 't']);
   });
 
   it('still refuses while the resident orchestrator is processing', () => {
