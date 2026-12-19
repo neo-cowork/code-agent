@@ -74,7 +74,8 @@ export async function readInboxSyncLog(
     }
     const message = typeof event.eventMessage === 'string' ? event.eventMessage : '';
     const label = message.match(INBOX_LABEL)?.[1];
-    if (!label || !(eventTime(event.timestamp) >= sinceMs - 1_000)) continue;
+    // Only what Mail logged after this refresh started: an earlier fetch says nothing about this one.
+    if (!label || !(eventTime(event.timestamp) >= sinceMs)) continue;
     const owners = enabled.filter((name) => labelFits(label, name));
     if (owners.length !== 1 || !states.has(owners[0])) continue;
     if (message.includes(WENT_OFFLINE)) states.set(owners[0], 'offline');

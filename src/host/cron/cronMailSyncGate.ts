@@ -9,8 +9,8 @@
 // interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed text.
 // Item lines and headings the model labelled as due today are rewritten too (summary, full report,
 // pushed text; the review card reads the summary): the label becomes "can wait" with a check-first
-// note and the item is quoted as what was written, unless the item names a calendar or reminders
-// source this run read successfully and does not mention mail. The run itself still completes.
+// note and the item is quoted as what was written, unless the item contains the title of a calendar
+// event or reminder this run actually read and does not mention mail. The run itself still completes.
 // ============================================================================
 
 import type { Message } from '../../shared/contract/message';
@@ -43,19 +43,35 @@ const MUST_TODAY_HEADER_LINE = /^(\s*urgency\s*:\s*)must_today(\s*)$/gim;
 const LABELLED_LINE = /^([^\S\r\n]*(?:[-*•][^\S\r\n]+|\d{1,2}[.、)][^\S\r\n]*)?)(?:\*\*|__)?([^:：\r\n\d]{1,24}?)(?:\*\*|__)?[^\S\r\n]*[:：](?:\*\*|__)?[^\S\r\n]*(\S.*)$/gm;
 /** A line that is only a label: a markdown heading, a bold label, or a label with a colon and nothing after. */
 const LABEL_ONLY_LINES = [
-  /^([^\S\r\n]*#{1,6}[^\S\r\n]*)(?:\*\*|__)?([^:：\r\n\d*_#]{1,24}?)(?:\*\*|__)?[^\S\r\n]*[:：]?[^\S\r\n]*$/gm,
-  /^([^\S\r\n]*(?:[-*•][^\S\r\n]+)?)(?:\*\*|__)([^:：\r\n\d*_#]{1,24}?)(?:\*\*|__)[^\S\r\n]*[:：]?[^\S\r\n]*$/gm,
-  /^([^\S\r\n]*(?:[-*•][^\S\r\n]+)?)([^:：\r\n\d*_#]{1,24}?)[^\S\r\n]*[:：][^\S\r\n]*$/gm,
+  /^([^\S\r\n]*#{1,6}[^\S\r\n]*)(?:\*\*|__)?([^:：\r\n\d*_#]{1,24}?)(?:\*\*|__)?[^\S\r\n]*[:：]?[^\S\r\n]*$/,
+  /^([^\S\r\n]*(?:[-*•][^\S\r\n]+)?)(?:\*\*|__)([^:：\r\n\d*_#]{1,24}?)(?:\*\*|__)[^\S\r\n]*[:：]?[^\S\r\n]*$/,
+  /^([^\S\r\n]*(?:[-*•][^\S\r\n]+)?)([^:：\r\n\d*_#]{1,24}?)[^\S\r\n]*[:：][^\S\r\n]*$/,
 ];
+/** A list item under a heading: its marker, then the item. */
+const LIST_ITEM_LINE = /^([^\S\r\n]*(?:[-*•]|\d{1,2}[.、)])[^\S\r\n]+)(\S.*)$/;
 /** The item mentions mail, the source that is not confirmed. */
 const MAIL_MARKER = /邮件|邮箱|来信|信件|收件箱|发件人|e-?mail|mail|inbox|@/i;
 
-/** Sources other than mail whose items keep their tier when this run read them fine and the item names them. */
-type ConfirmedSource = 'calendar' | 'reminders';
-const SOURCE_READS: Record<ConfirmedSource, { tool: string; action: string; marker: RegExp }> = {
-  calendar: { tool: calendarSchema.name, action: 'list_events', marker: /日历|日程|calendar/i },
-  reminders: { tool: remindersSchema.name, action: 'list_reminders', marker: /提醒事项|reminders?\b/i },
-};
+/**
+ * Reads other than mail that confirm an item: the titles of the calendar events and reminders this run
+ * actually got back (tool result metadata). An empty read, or a mere mention of the calendar, confirms nothing.
+ */
+const SOURCE_READS = [
+  { tool: calendarSchema.name, action: 'list_events', key: 'events' },
+  { tool: remindersSchema.name, action: 'list_reminders', key: 'reminders' },
+] as const;
+/** Shorter titles would match too much unrelated text. */
+const MIN_CONFIRMING_TITLE_LENGTH = 3;
+
+const normalizeForMatch = (text: string) => text.toLowerCase().replace(/\s+/g, '');
+
+function readTitles(metadata: Record<string, unknown> | undefined, key: string): string[] {
+  const items = metadata?.[key];
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => normalizeForMatch(String((item as { title?: unknown } | null)?.title ?? '')))
+    .filter((title) => [...title].length >= MIN_CONFIRMING_TITLE_LENGTH);
+}
 
 /**
  * Labels that put an item at must-do-today: the prompt's own "今日必办" / "Must do today", and the same
@@ -70,29 +86,55 @@ function isMustTodayLabel(label: string): boolean {
 
 const isChineseLabel = (label: string) => /[\u4e00-\u9fff]/.test(label);
 
-/** The item names a calendar / reminders source this run read successfully, and says nothing of mail. */
-function confirmedElsewhere(item: string, readSources: ReadonlySet<ConfirmedSource>): boolean {
+/** The item contains the title of a calendar event or reminder this run read, and says nothing of mail. */
+function confirmedElsewhere(item: string, confirmedTitles: ReadonlySet<string>): boolean {
   if (MAIL_MARKER.test(item)) return false;
-  return [...readSources].some((source) => SOURCE_READS[source].marker.test(item));
+  const text = normalizeForMatch(item);
+  return [...confirmedTitles].some((title) => text.includes(title));
+}
+
+const cappedItem = (item: string, chinese: boolean) => (chinese
+  ? `${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}「${item.trim()}」`
+  : `${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN}"${item.trim()}"`);
+
+/**
+ * A due-today heading ("## 今日必办") and the list items under it: if any item is confirmed by a calendar
+ * event or reminder read this run, the heading stays and only the other items are capped one by one;
+ * otherwise the heading itself is relabelled and the items under it read as that note.
+ */
+function capMustTodaySections(lines: string[], confirmedTitles: ReadonlySet<string>): string[] {
+  const out = [...lines];
+  for (let index = 0; index < out.length; index += 1) {
+    const heading = LABEL_ONLY_LINES.map((pattern) => out[index].match(pattern)).find(Boolean);
+    if (!heading || !isMustTodayLabel(heading[2])) continue;
+    const chinese = isChineseLabel(heading[2]);
+    let end = index + 1;
+    while (end < out.length && LIST_ITEM_LINE.test(out[end])) end += 1;
+    const items = out.slice(index + 1, end).map((line) => line.match(LIST_ITEM_LINE) as RegExpMatchArray);
+    if (!items.some((item) => confirmedElsewhere(item[2], confirmedTitles))) {
+      out[index] = `${heading[1]}${chinese ? CRON_MAIL_SYNC_CAPPED_HEADING : CRON_MAIL_SYNC_CAPPED_HEADING_EN}`;
+    } else {
+      items.forEach((item, offset) => {
+        if (!confirmedElsewhere(item[2], confirmedTitles)) out[index + 1 + offset] = `${item[1]}${cappedItem(item[2], chinese)}`;
+      });
+    }
+    index = end - 1;
+  }
+  return out;
 }
 
 /**
  * The cap also covers each due-today item and heading: it is relabelled "can wait", with a note that it
  * may come from an email no longer in the inbox and should be checked first, and the item is quoted as
- * what was written, so it no longer reads as something to act on now. Confirmed calendar / reminders
- * items keep their tier.
+ * what was written, so it no longer reads as something to act on now. Items confirmed by a calendar
+ * event or reminder read this run keep their tier.
  */
-function capMustTodayItems(text: string, readSources: ReadonlySet<ConfirmedSource>): string {
+function capMustTodayItems(text: string, confirmedTitles: ReadonlySet<string>): string {
   const items = text.replace(LABELLED_LINE, (line: string, lead: string, label: string, item: string) => {
-    if (!isMustTodayLabel(label) || confirmedElsewhere(item, readSources)) return line;
-    return isChineseLabel(label)
-      ? `${lead}${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}「${item.trim()}」`
-      : `${lead}${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN}"${item.trim()}"`;
+    if (!isMustTodayLabel(label) || confirmedElsewhere(item, confirmedTitles)) return line;
+    return `${lead}${cappedItem(item, isChineseLabel(label))}`;
   });
-  return LABEL_ONLY_LINES.reduce((current, pattern) => current.replace(pattern, (line: string, lead: string, label: string) => {
-    if (!isMustTodayLabel(label)) return line;
-    return `${lead}${isChineseLabel(label) ? CRON_MAIL_SYNC_CAPPED_HEADING : CRON_MAIL_SYNC_CAPPED_HEADING_EN}`;
-  }), items);
+  return capMustTodaySections(items.split('\n'), confirmedTitles).join('\n');
 }
 
 /**
@@ -101,10 +143,10 @@ function capMustTodayItems(text: string, readSources: ReadonlySet<ConfirmedSourc
  */
 type CronMailSyncState = 'failed' | 'stale' | 'unconfirmed';
 
-/** A run whose mail read is not confirmed, and the other sources it read fine. */
+/** A run whose mail read is not confirmed, and the calendar event / reminder titles it read fine. */
 interface CronMailSyncRead {
   state: CronMailSyncState;
-  readSources: ReadonlySet<ConfirmedSource>;
+  confirmedTitles: ReadonlySet<string>;
 }
 
 function syncState(sync: object): CronMailSyncState | undefined {
@@ -117,7 +159,7 @@ function syncState(sync: object): CronMailSyncState | undefined {
 
 /**
  * For each mailbox (account + folder) the run listed, the latest successful list decides; 'failed'
- * outranks 'unconfirmed', which outranks 'stale'. Also notes which calendar / reminders reads succeeded.
+ * outranks 'unconfirmed', which outranks 'stale'. Also collects the calendar event / reminder titles read.
  */
 export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | 'toolCalls' | 'toolResults'>[]): CronMailSyncRead | undefined {
   const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
@@ -126,14 +168,15 @@ export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | '
     for (const call of message.toolCalls ?? []) calls.set(call.id, { name: call.name, args: call.arguments ?? {} });
   }
   const stateByMailbox = new Map<string, CronMailSyncState | undefined>();
-  const readSources = new Set<ConfirmedSource>();
+  const confirmedTitles = new Set<string>();
   for (const message of messages) {
     if (message.role !== 'tool') continue;
     for (const result of message.toolResults ?? []) {
       if (!result.success) continue;
       const call = calls.get(result.toolCallId);
-      for (const [source, read] of Object.entries(SOURCE_READS) as Array<[ConfirmedSource, (typeof SOURCE_READS)[ConfirmedSource]]>) {
-        if (call?.name === read.tool && call.args.action === read.action) readSources.add(source);
+      for (const read of SOURCE_READS) {
+        if (call?.name !== read.tool || call.args.action !== read.action) continue;
+        for (const title of readTitles(result.metadata, read.key)) confirmedTitles.add(title);
       }
       const sync = result.metadata?.mailSync;
       if (typeof sync !== 'object' || sync === null) continue;
@@ -145,7 +188,7 @@ export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | '
   }
   const states = [...stateByMailbox.values()];
   const state = (['failed', 'unconfirmed', 'stale'] as const).find((item) => states.includes(item));
-  return state ? { state, readSources } : undefined;
+  return state ? { state, confirmedTitles } : undefined;
 }
 
 function noticeFor(prompt: string, state: CronMailSyncState): string {
@@ -171,8 +214,8 @@ export function cronMailSyncHoldsAlert(
 }
 
 /** The notice goes first; a leading urgency header stays the first line so it is still read as the header. */
-function withNotice(summary: string | undefined, notice: string, readSources: ReadonlySet<ConfirmedSource>): string {
-  const text = capMustTodayItems(summary?.replace(MUST_TODAY_HEADER_LINE, '$1can_wait$2') ?? '', readSources).trim();
+function withNotice(summary: string | undefined, notice: string, confirmedTitles: ReadonlySet<string>): string {
+  const text = capMustTodayItems(summary?.replace(MUST_TODAY_HEADER_LINE, '$1can_wait$2') ?? '', confirmedTitles).trim();
   if (!text) return notice;
   const [first, ...rest] = text.split(/\r?\n/);
   return URGENCY_HEADER_LINE.test(first) ? [first, notice, ...rest].join('\n') : `${notice}\n${text}`;
@@ -188,7 +231,7 @@ export function withCronMailSyncPushNotice(
   const body = sanitizePushBody(finalAssistantText, personalSkillPush);
   if (body === null) return finalAssistantText;
   if (!body) return '';
-  const warnedBody = `${noticeFor(prompt, mailSync.state)}\n\n${capMustTodayItems(body, mailSync.readSources)}`;
+  const warnedBody = `${noticeFor(prompt, mailSync.state)}\n\n${capMustTodayItems(body, mailSync.confirmedTitles)}`;
   return personalSkillPush ? `<cron_summary>\n${warnedBody}\n</cron_summary>` : warnedBody;
 }
 
@@ -199,7 +242,7 @@ export function applyCronMailSyncGate<T extends CronAgentActionResult>(
   jobId: string,
 ): T {
   if (!mailSync) return result;
-  const { state, readSources } = mailSync;
+  const { state, confirmedTitles } = mailSync;
   const notice = noticeFor(prompt, state);
   const digest = result.digest ?? { artifacts: [] };
   logger.warn('Cron run read Mail without a confirmed sync; summary warned and must_today capped', {
@@ -212,8 +255,8 @@ export function applyCronMailSyncGate<T extends CronAgentActionResult>(
     urgency: result.urgency === 'must_today' ? 'can_wait' : result.urgency,
     digest: {
       ...digest,
-      summary: withNotice(digest.summary, notice, readSources),
-      ...(digest.fullSummary !== undefined ? { fullSummary: withNotice(digest.fullSummary, notice, readSources) } : {}),
+      summary: withNotice(digest.summary, notice, confirmedTitles),
+      ...(digest.fullSummary !== undefined ? { fullSummary: withNotice(digest.fullSummary, notice, confirmedTitles) } : {}),
     },
     mailSyncFailed: true,
     ...(state === 'stale' ? { mailSyncStale: true as const } : {}),
