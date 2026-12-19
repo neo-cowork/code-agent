@@ -507,6 +507,12 @@ describe('Mail took the refresh and the inbox has recent mail: did Mail actually
     expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({ detail: `163: ${detail}` })]]);
   });
 
+  it('a fetch followed by "went offline" in the same wait is not confirmed: offline wins', async () => {
+    logReplies = [logReply(logLine(redacted('163'), FETCHED), logLine(redacted('163'), OFFLINE))];
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason: 'offline' }], reused: false });
+  });
+
   it('a fetch logged with the account name shown in full (private data visible) counts', async () => {
     logReplies = [logReply(logLine('163', FETCHED))];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
