@@ -1,4 +1,4 @@
-import { createSnapshotHandler } from '../../../session/streamSnapshot';
+import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import { noteStreamProgress } from '../../stallObserver';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
@@ -133,16 +133,19 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     }
   };
 
+  let capture: ReturnType<typeof createTurnStreamSnapshotCapture> | undefined;
   return {
     streamCallback,
     streamReconnectMax,
-    onSnapshot: holdHandoff || hostReply || !ctx.runtime.runId ? undefined : createSnapshotHandler({
-      sessionId: ctx.runtime.sessionId,
-      runId: ctx.runtime.runId,
-      turnId: ctx.runtime.turn.currentTurnId,
-      workingDir: ctx.runtime.workingDirectory,
-    }),
+    // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
+    get onSnapshot() {
+      if (holdHandoff || hostReply || !ctx.runtime.runId) return undefined;
+      // Register only after request validation, inside inference's try/finally.
+      capture ??= createTurnStreamSnapshotCapture(ctx.runtime);
+      return capture.onSnapshot;
+    },
     settle(roundSucceeded: boolean) {
+      capture?.dispose();
       if (!roundSucceeded) narrationHold.settle(false);
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
