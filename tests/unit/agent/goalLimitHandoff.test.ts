@@ -63,6 +63,7 @@ describe('goal limit handoff', () => {
     const reply = 'Done: No output.\nNot done: Read 项目周报.md.\nContinue: Reply "continue".';
     const result = await run(reply, task, 'en');
     expect(result.forcedPrompt).toContain('Do NOT make any tool calls');
+    expect(result.forcedPrompt).toContain('Never claim a file is missing, empty or not created');
     expect(result.text).toBe(reply);
   });
 
@@ -161,5 +162,39 @@ describe('explicit handoff language across the goal limit', () => {
     expect((await run(stale, '请用日语回复，回复改用法语。')).text).toBe(french);
     expect((await run('', '回复请使用法语，不要用日语回复。')).text).toBe(french);
     expect((await run('', '请用日语回复，回复不要使用法语。')).text).toBe(japanese);
+  });
+});
+
+describe('file work without tool results', () => {
+  const prompt = '请读取项目周报.md，把下周要做的事整理成三条要点写入 例会清单.md。请用「日语」回复。';
+  const unsupported = '**未完了**\nどちらも実際のファイルはまだ作られていないため、中身は空・未作成のままです。';
+
+  it.each([
+    ['「項目周報.md」は存在しません。', '请用「日语」回复。', '「例会清单.md」への書き込み'],
+    ['文件不存在。', '', '本次还没有读取「项目周报.md」'],
+    ['The file is empty.', 'Reply in English.', "I haven't read “项目周报.md”"],
+    ['Le fichier est vide.', 'Reply in French.', 'Je n’ai pas encore lu « 项目周报.md »'],
+  ])('does not infer file state from inactivity: %s', async (claim, instruction, pending) => {
+    const { text } = await run(claim, prompt.replace('请用「日语」回复。', instruction));
+    expect(text).not.toContain(claim);
+    expect(text).toContain(pending);
+  });
+
+  it('keeps quoted examples and literal filenames intact', async () => {
+    const reply = '「ファイルは未作成です」は引用です。「未作成.md」はまだ読んでいません。';
+    expect((await run(reply, prompt)).text).toBe(reply);
+  });
+
+  it.each([unsupported, ''])('reports pending operations without inventing file state %#', async content => {
+    const { text, forcedPrompt } = await run(content, prompt);
+    expect(text).not.toMatch(/作られていない|未作成|存在しない|中身は空|見つかりません/);
+    expect(text).toContain('**完了したこと**');
+    expect(text).toContain('**残っていること**');
+    expect(text).toContain('「项目周报.md」の読み取り');
+    expect(text).toContain('「例会清单.md」への書き込み');
+    expect(text).toContain('まだ行っていません');
+    expect(text).toContain('「続けて」と返信してください。');
+    expect(forcedPrompt).toContain('本次运行的工具结果');
+    expect(forcedPrompt).toContain('文件不存在、为空或尚未创建');
   });
 });
