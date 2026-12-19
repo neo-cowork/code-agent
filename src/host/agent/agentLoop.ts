@@ -374,7 +374,7 @@ export class AgentLoop {
       });
     }
     await withTaskOutputDirectory({
-      sessionId: this.ctx.sessionId, userText, metadata: source?.metadata,
+      sessionId: this.ctx.sessionId, runId: this.ctx.runId, userText, metadata: source?.metadata,
       inherit: this.ctx.publishContextHealth === false && !this.ctx.delegationOrigin,
       unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
