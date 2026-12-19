@@ -183,8 +183,7 @@ async function callZhipuVision(
 
 /**
  * 用「用户已配置 Key 的识图模型」分析图片（无硬编码）。
- * 候选顺序由 ModelRouter.getVisionPreflightCandidates 决定：同 provider 视觉模型
- * 优先，其次其它配过 Key 的视觉模型（claude / gpt-4o 等）。
+ * 候选顺序由 ModelRouter.getVisionPreflightCandidates 决定：用户选择优先，再按发布日期倒序。
  * 依次尝试，第一个成功返回；全失败返回 null，由调用方退回 zhipu/openrouter 兜底。
  */
 async function analyzeViaConfiguredVisionModels(
@@ -420,7 +419,7 @@ export async function executeImageAnalyze(
 
   const startTime = Date.now();
 
-  // 视觉模型候选（用户已配置 Key 的识图模型，同 provider 优先），整次调用复用一份
+  // 视觉模型候选（用户已配置 Key 的识图模型，用户选择优先，再按发布日期倒序），整次调用复用一份
   const router = new ModelRouter();
   const ctxModelConfig = ctx.modelConfig as ModelConfig | undefined;
   const visionBaseConfig: ModelConfig = ctxModelConfig?.provider

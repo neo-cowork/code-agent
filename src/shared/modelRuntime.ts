@@ -1,4 +1,4 @@
-import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings } from './contract';
+import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskStrategyModelSlot } from './contract';
 import {
   DEFAULT_MODELS,
   MODEL_FEATURES,
@@ -16,6 +16,12 @@ import {
   type LiveCatalogModelOverlay,
 } from './liveModelCatalogMerge';
 import { resolveConfiguredDefaultProvider } from './modelDefaults';
+
+// 旧设置没有来源标记，只有出厂同款视为未选。面板自愈与预处理必须使用同一判断。
+export function isUserSelectedVisionSlot(slot: TaskStrategyModelSlot): boolean {
+  if (slot.selectionSource) return slot.selectionSource === 'user';
+  return slot.provider !== 'xiaomi' || slot.model !== DEFAULT_MODELS.vision;
+}
 
 export type RuntimeModelFeature = 'tool' | 'vision' | 'reasoning';
 

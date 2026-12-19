@@ -156,6 +156,49 @@ describe('ModelRouter', () => {
     router = new ModelRouter();
   });
 
+  it('orders all automatic vision candidates by date across providers, including non-defaults', () => {
+    const main = { provider: 'xiaomi', model: DEFAULT_MODELS.chat } as ModelConfig;
+    const list = router.getVisionPreflightCandidates(main);
+    expect(list.slice(0, 5).map((c) => c.model)).toEqual([
+      'gemini-helium', 'google/gemini-helium', 'doubao-seed-2-2-turbo-261215', 'deepseek-flash', 'MiniMax-M4-Highspeed',
+    ]);
+    const order = list.filter((c) => ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol',
+      'claude-fable-5-2', 'claude-haiku-5-5', 'mimo-v2.6-flash', 'mimo-v2.6-pro'].includes(c.model));
+    expect(order.map((c) => c.model)).toEqual([
+      'gpt-6.3-astra', 'gpt-6.2-sol', 'claude-fable-5-2', 'gpt-6.1-terra',
+      'claude-haiku-5-5', 'gpt-6.1-sol', 'mimo-v2.6-flash', 'mimo-v2.6-pro',
+    ]);
+    expect(list.every((c) => c.adaptive === false)).toBe(true);
+    expect(new Set(list.map((c) => [c.provider, c.model].join('/'))).size).toBe(list.length);
+  });
+
+  it('keeps vision overrides ahead of dates, filters disabled entries and sorts custom connections', () => {
+    const picked = { provider: 'openai', model: 'gpt-5.2' };
+    const route = { provider: 'claude', model: 'claude-sonnet-4-6' };
+    const settings = { models: {
+      taskStrategy: { profiles: { vision: picked } }, routing: { vision: route },
+      providers: {
+        openai: { models: { 'gpt-6.3-astra': { enabled: false } } },
+        gemini: { enabled: false },
+        'custom-api': { baseUrl: MODEL_API_ENDPOINTS.openai },
+        'custom-eye': { models: { z: { supportsVision: true }, a: { supportsVision: true } } },
+      },
+    } };
+    const before = structuredClone(settings);
+    mockGetSettings.mockReturnValue(settings);
+    try {
+      const list = router.getVisionPreflightCandidates({ provider: 'openai' } as ModelConfig);
+      expect(list.slice(0, 2)).toMatchObject([picked, route]);
+      expect(list.some((c) => c.provider === 'gemini')).toBe(false);
+      expect(list.filter((c) => c.model === 'gpt-6.3-astra')).toMatchObject([{ provider: 'custom-api' }]);
+      expect(list.findIndex((c) => c.provider === 'custom-api')).toBeLessThan(list.findIndex((c) => c.model === 'gpt-6.2-sol'));
+      expect(list.filter((c) => c.provider === 'custom-eye').map((c) => c.model)).toEqual(['a', 'z']);
+      expect(settings).toEqual(before);
+    } finally {
+      mockGetSettings.mockReturnValue({});
+    }
+  });
+
   it('routes the Responses matrix default to the Responses provider while an explicit override remains supported', async () => {
     const dynamicProvider = (router as any).getDynamicCustomProvider({
       provider: 'deepseek', model: 'deepseek-v4-flash', protocol: 'responses',
