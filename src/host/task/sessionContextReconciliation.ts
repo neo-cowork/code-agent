@@ -1,4 +1,5 @@
 import type { Message } from '../../shared/contract';
+import { applyInferenceBoundary } from '../context/inferenceHistory';
 
 function isInferenceHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
@@ -71,6 +72,8 @@ export function reconcileSessionContextIfIdle(
   if (!state.orchestrator) return false;
   const merged = mergePersistedInferenceSuffix(state.orchestrator.getMessages(), messages);
   if (!merged) return true;
-  state.orchestrator.setMessages(merged);
+  // Rows persisted elsewhere can carry a compaction boundary the resident history has not
+  // seen: honour it the way a cold load does, and leave everything else it keeps alone.
+  state.orchestrator.setMessages(applyInferenceBoundary(merged));
   return true;
 }
