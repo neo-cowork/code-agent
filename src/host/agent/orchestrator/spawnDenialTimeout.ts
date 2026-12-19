@@ -9,37 +9,38 @@ import { isFileMutationTool } from '../runtime/toolArtifactRepairPolicy';
 // One observer per parent turn. Child tool ids alone are not unique across helpers.
 export function observeSpawnDenial(deliver: (event: AgentEvent) => void) {
   const helpers = new Set<string>();
-  const calls = new Map<string, string>();
-  const parentCalls = new Map<string, string>();
-  const denied = new Set<string>();
+  const pending = new Set<string>();
+  let candidate: string | undefined;
+  let denied = false;
+  let otherExecution = false;
   const deferred: AgentEvent[] = [];
+
+  function callKey(id: string, scope: { parentToolUseId?: string; agentId?: string; runId?: string }) {
+    return JSON.stringify([scope.parentToolUseId, scope.agentId, scope.runId, id]);
+  }
 
   function onEvent(event: AgentEvent): void {
     if (event.type === 'tool_call_start') {
+      // Only the latest tool can explain the failure. Replay any held events
+      // before forwarding new work, even if it belongs to another helper.
+      deferred.splice(0).forEach(deliver);
+      denied = false;
       const call = event.data;
       if (!call.parentToolUseId && canonicalToolName(call.name) === 'spawn_agent') helpers.add(call.id);
-      if (!call.parentToolUseId && (isBashToolName(call.name) || isFileMutationTool(call.name))) {
-        parentCalls.set(call.id, call.name);
-      }
-      if (call.parentToolUseId && helpers.has(call.parentToolUseId)) {
-        calls.set(JSON.stringify([call.parentToolUseId, call.agentId, call.runId, call.id]), call.name);
-      }
+      const key = callKey(call.id, call);
+      const bash = isBashToolName(call.name);
+      candidate = bash && call.parentToolUseId && helpers.has(call.parentToolUseId) ? key : undefined;
+      if (bash || isFileMutationTool(call.name)) pending.add(key);
     } else if (event.type === 'tool_call_end') {
       const result = event.data;
-      if (!result.parentToolUseId) {
-        const parentTool = parentCalls.get(result.toolCallId);
-        parentCalls.delete(result.toolCallId);
-        if (parentTool && result.success) denied.clear();
-      }
-      const child = [result.parentToolUseId, result.agentId, result.runId];
-      const key = JSON.stringify([...child, result.toolCallId]);
-      const name = calls.get(key);
-      calls.delete(key);
-      if (name && result.success && (isBashToolName(name) || isFileMutationTool(name))) {
-        denied.delete(JSON.stringify(child));
-      } else if (name && isBashToolName(name) && !result.success
-        && result.metadata?.denialSource === 'user' && result.metadata.executionStarted === false) {
-        denied.add(JSON.stringify(child));
+      const key = callKey(result.toolCallId, result);
+      if (pending.delete(key)) {
+        // A parallel or earlier command may have created a file even on failure.
+        // Only a confirmed refusal before execution rules that out.
+        const refused = !result.success && result.metadata?.denialSource === 'user'
+          && result.metadata.executionStarted === false;
+        if (!refused) otherExecution = true;
+        if (key === candidate) denied = refused;
       }
     }
     // RUN_FAILED and the rethrown exception describe the same failure. Hold
@@ -47,7 +48,7 @@ export function observeSpawnDenial(deliver: (event: AgentEvent) => void) {
     const details = event.type === 'error' ? event.data.details as { httpStatus?: unknown } | undefined : undefined;
     const httpStatus = typeof details?.httpStatus === 'number' ? details.httpStatus : undefined;
     const hasFailureMarker = event.type === 'error' && Boolean((event.data as { failure?: unknown }).failure);
-    if ((event.type === 'error' && !event.data.parentToolUseId && denied.size
+    if ((event.type === 'error' && !event.data.parentToolUseId && denied && !otherExecution && pending.size === 0
       && (!event.data.code || event.data.code === 'RUN_FAILED')
       && ((!event.data.code && !hasFailureMarker && deferred.length > 0)
         || isPostDenialReceiptError({

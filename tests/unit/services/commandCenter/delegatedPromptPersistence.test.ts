@@ -26,6 +26,7 @@ import { backfillMissingTelemetryUserPrompts } from '../../../../src/host/servic
 import { buildTranscriptReplay } from '../../../../src/host/telemetry/replay/transcriptReplayBuilder';
 import { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
 import { DELEGATED_SCAFFOLDING_MARKERS } from '../../../utils/delegatedScaffoldingMarkers';
+import { observeSpawnDenial } from '../../../../src/host/agent/orchestrator/spawnDenialTimeout';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../src/host/permissions/modes';
 import { bindToolGrantDatabase } from '../../../../src/host/permissions/toolGrantStore';
 import { taskOutputDirectoryForShell } from '../../../../src/host/permissions/taskOutputDirectory';
@@ -221,12 +222,15 @@ describe('delegate_task persists only the drafted plan as the background run use
     ['default', false, 'timeout'],
     ['readOnly', false, 'timeout'],
     ['default', true, 'timeout'],
+    ['default', 'sibling listing', 'timeout'],
+    ['default', 'prior write', 'timeout'],
     ['default', false, 'provider parameter error'],
   ] as const)(
-    'spawn_agent denial in %s (later command: %s, parent failure: %s)', async (mode, laterCommand, failureKind) => {
+    'spawn_agent denial in %s (other work: %s, parent failure: %s)', async (mode, otherWork, failureKind) => {
       vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
       const registry = new ToolRegistry();
       registry.register(bashModule.schema, async () => bashModule);
+      registry.register(writeModule.schema, async () => writeModule);
       registry.register(spawnAgentModule.schema, async () => spawnAgentModule);
       setProtocolToolRegistryPort(registry);
       setBrowserWindowInteractionProbe(() => true);
@@ -248,14 +252,31 @@ describe('delegate_task persists only the drafted plan as the background run use
         ? Object.assign(new Error('厂商拒绝了请求参数，请提供 traceId 联系管理员核查'), { name: 'AI_APICallError', statusCode: 400 })
         : new Error('Provider API first-byte timeout (30000ms)');
       const inference = vi.mocked(ModelRouter.prototype.inference);
+      const report = path.join(root, 'report.txt');
+      if (otherWork === 'prior write') inference
+        .mockResolvedValueOnce(tool('writer', 'spawn_agent', { role: 'coder', task: 'Write report.txt', waitForCompletion: true }))
+        .mockResolvedValueOnce(tool('report', 'Write', { file_path: report, content: 'Report' }))
+        .mockResolvedValueOnce({ type: 'text', content: 'Report saved.', finishReason: 'stop' });
       inference.mockResolvedValueOnce(tool('helper', 'spawn_agent', { role: 'coder', task: 'Download the example page with curl', waitForCompletion: true }))
         .mockResolvedValueOnce(tool('download', 'Bash', { command: 'curl --output example-org.html https://example.org', description: 'Save page' }));
-      if (laterCommand) inference.mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }));
-      inference.mockResolvedValueOnce({ type: 'text', content: 'Declined.', finishReason: 'stop' })
-        .mockRejectedValue(parentError);
+      if (otherWork === true) inference.mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }));
+      inference.mockResolvedValueOnce({ type: 'text', content: 'Declined.', finishReason: 'stop' });
+      if (otherWork === 'sibling listing') inference
+        .mockResolvedValueOnce(tool('reader', 'spawn_agent', { role: 'coder', task: 'List files', waitForCompletion: true }))
+        .mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }))
+        .mockResolvedValueOnce({ type: 'text', content: 'Listed.', finishReason: 'stop' });
+      inference.mockRejectedValue(parentError);
+      const waitForReport = async () => {
+        await vi.waitFor(() => {
+          const [pending] = orchestrator.getPendingPermissionRequests();
+          if (pending?.tool === 'Write') orchestrator.handlePermissionResponse(pending.id, 'allow');
+          expect(existsSync(report)).toBe(true);
+        }, { timeout: 5000 });
+      };
       try {
         const run = orchestrator.sendMessage('Ask a helper to download the example page.', undefined, { mode: 'normal', disableAutoAgent: true });
         const outcome = run.catch((error: unknown) => error);
+        if (otherWork === 'prior write') await waitForReport();
         await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1), { timeout: 5000 });
         if (mode === 'readOnly') {
           const [spawn] = orchestrator.getPendingPermissionRequests();
@@ -268,11 +289,19 @@ describe('delegate_task persists only the drafted plan as the background run use
         expect(existsSync(path.join(root, 'example-org.html'))).toBe(false);
         orchestrator.handlePermissionResponse(request.id, 'deny');
         const result = await outcome;
-        if (laterCommand) {
+        if (otherWork === true || otherWork === 'sibling listing') {
           expect(events).toContainEqual(expect.objectContaining({ type: 'tool_call_end', data: expect.objectContaining({
-            toolCallId: 'listing', success: true,
+            toolCallId: 'listing', success: true, parentToolUseId: otherWork === true ? 'helper' : 'reader',
           }) }));
+        }
+        if (otherWork === 'prior write') {
+          expect(events).toContainEqual(expect.objectContaining({ type: 'tool_call_end', data: expect.objectContaining({
+            toolCallId: 'report', parentToolUseId: 'writer', success: true,
+          }) }));
+        }
+        if (otherWork) {
           expect(result).toMatchObject({ message: expect.stringContaining('first-byte timeout') });
+          expect(events.some(event => event.type === 'error')).toBe(true);
           expect(repo().getMessages('chat-session').map(m => m.content)).not.toContain(DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()]);
           return;
         }
@@ -635,3 +664,30 @@ describe('delegate_task persists only the drafted plan as the background run use
     if (expectGrant) expect(granted).toBeDefined(); else expect(granted).toBeUndefined();
   });
 });
+
+it.each(['after denial', 'already running', 'after error'] as const)(
+  'retains the original failure when a sibling writes (%s)', async timing => {
+    const events: AgentEvent[] = [];
+    const { onEvent, finish } = observeSpawnDenial(event => events.push(event));
+    const start = (id: string, name: string, parentToolUseId?: string) =>
+      onEvent({ type: 'tool_call_start', data: { id, name, arguments: {}, parentToolUseId } });
+    const failure = { type: 'error', data: { message: 'first-byte timeout' } } as const;
+    start('writer', 'spawn_agent');
+    start('helper', 'spawn_agent');
+    if (timing === 'already running') start('call', 'Write', 'writer');
+    start('call', 'Bash', 'helper');
+    onEvent({ type: 'tool_call_end', data: {
+      toolCallId: 'call', parentToolUseId: 'helper', success: false,
+      metadata: { denialSource: 'user', executionStarted: false },
+    } });
+    if (timing === 'after error') onEvent(failure);
+    if (timing !== 'already running') start('call', 'Write', 'writer');
+    onEvent({ type: 'tool_call_end', data: { toolCallId: 'call', parentToolUseId: 'writer', success: true } });
+    if (timing !== 'after error') onEvent(failure);
+    const save = vi.fn();
+    expect(await finish(save)).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(events).toContainEqual(failure);
+    expect(events.some(event => event.type === 'agent_complete')).toBe(false);
+  },
+);
