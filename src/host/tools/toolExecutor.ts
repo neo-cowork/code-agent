@@ -1521,11 +1521,11 @@ export class ToolExecutor {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
             context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0,
-              hit.traceRule === 'connector-allow' || hit.traceRule === 'parked_call_approval' ? hit : undefined);
+              hit.traceRule === 'connector-allow' || hit.traceRule === 'parked_call_approval' || hit.traceRule === 'env_batch_carryover' ? hit : undefined);
             return true;
           }
         }
-        attachEnvBlockedToolBatchOrigin(request, { runId: effectiveRunId, toolCallId: options.currentToolCallId });
+        attachEnvBlockedToolBatchOrigin(request, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
         beginApprovalWait(options.currentToolCallId, effectiveSessionId);
         try {
           const askStartedAt = Date.now();
@@ -2538,7 +2538,7 @@ export class ToolExecutor {
           },
         } : {}),
       };
-      attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId });
+      attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
 
       // E2: 确认门控 - 为高风险写操作附加预览并强制确认
       if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };

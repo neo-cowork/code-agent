@@ -87,6 +87,7 @@ export function normalizePermissionRequest(
       sandbox: request.details.sandbox,
       deniedPath: request.details.deniedPath,
       action: request.details.action,
+      calendarBatchReadScopes: request.details.calendarBatchReadScopes,
       from_ms: unknownField(request.details, 'from_ms'),
       to_ms: unknownField(request.details, 'to_ms'),
       calendar: unknownField(request.details, 'calendar'),

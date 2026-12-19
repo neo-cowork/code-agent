@@ -22,11 +22,12 @@ import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
-import { useI18n } from '../../../hooks/useI18n';
+import { useI18n, type Language } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
+import { localeForLanguage } from '../../../utils/i18nTime';
 import type { SwarmAgentToolStep, ToolStepOutcome, ToolStepStatus } from '@shared/contract';
 import type { BashStep } from '@shared/contract/backgroundTask';
 import type { Translations } from '../../../i18n';
@@ -202,8 +203,13 @@ function resolvePlainElapsed(
   return null;
 }
 
-function timeLabel(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function timeLabel(timestamp: number, language: Language): string {
+  return new Intl.DateTimeFormat(localeForLanguage(language), {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: language === 'zh' ? 'h23' : 'h12',
+  }).format(timestamp);
 }
 
 /** 顶部「← 返回主会话」（S3；testid 供 e2e/单测点回主会话）。 */
@@ -649,7 +655,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
                     data-testid="member-run-trail-event"
                     className="rounded-md bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-400"
                   >
-                    <span className="mr-2 font-mono text-[10px] text-zinc-500">{timeLabel(event.timestamp)}</span>
+                    <span className="mr-2 font-mono text-[10px] text-zinc-500">{timeLabel(event.timestamp, language)}</span>
                     <span className="text-zinc-300">{rowTitle}</span>
                     {rowDetail && (
                       <p className="mt-0.5 truncate text-[11px] text-zinc-500">{rowDetail}</p>

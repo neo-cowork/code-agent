@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // ============================================================================
 // Edit (multi-edit, P0-5 Migrated to ToolModule)
 //
@@ -333,6 +334,8 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
           return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
         }
       }
+      const blocked = await spreadsheetWriteFailure(filePath);
+      if (blocked) return blocked;
       await atomicWriteFile(filePath, content, 'utf-8');
 
       const stats = await fs.stat(filePath);
