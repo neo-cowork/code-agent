@@ -54,6 +54,7 @@ interface LiveCatalogCacheEntry {
   holdUntil: number;
   recheckAt: number;
   lastError?: TestConnectionResult['error'];
+  confirmedRemovedIds?: string[];
 }
 
 interface LiveCatalogDiskStore {
@@ -374,6 +375,7 @@ async function fetchAndUpdateLiveCatalog(
       models: latestEntry.models,
       latencyMs: liveResult.latencyMs,
       source: 'cache',
+      ...(latestEntry.recheckAt > 0 ? { pendingRecheck: true } : {}),
     };
   }
 
@@ -392,6 +394,9 @@ async function fetchAndUpdateLiveCatalog(
       failureCount: nextFailureCount,
       holdUntil,
       recheckAt: previousEntry ? previousEntry.recheckAt : 0,
+      ...(previousEntry?.confirmedRemovedIds?.length
+        ? { confirmedRemovedIds: previousEntry.confirmedRemovedIds }
+        : {}),
       ...(sanitizedError ? { lastError: sanitizedError } : {}),
     };
     writeDiskStore(latestStore);
@@ -435,6 +440,13 @@ async function fetchAndUpdateLiveCatalog(
       : afterFetchNow + LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS)
     : 0;
 
+  const finalIds = new Set(finalModels.map((model) => model.id));
+  const priorRemoved = (latestEntry?.confirmedRemovedIds ?? []).filter((id) => !finalIds.has(id));
+  const newlyConfirmedRemoved = !shouldHoldUnion && existingModels !== undefined
+    ? existingModels.filter((model) => !finalIds.has(model.id)).map((model) => model.id)
+    : [];
+  const confirmedRemovedIds = Array.from(new Set([...priorRemoved, ...newlyConfirmedRemoved]));
+
   latestStore.entries[cacheKey] = {
     stamp,
     models: finalModels,
@@ -442,6 +454,7 @@ async function fetchAndUpdateLiveCatalog(
     failureCount: 0,
     holdUntil: 0,
     recheckAt: nextRecheckAt,
+    ...(confirmedRemovedIds.length > 0 ? { confirmedRemovedIds } : {}),
   };
   writeDiskStore(latestStore);
   latestSuccessSeq.set(flightKey, requestSeq);
@@ -451,6 +464,35 @@ async function fetchAndUpdateLiveCatalog(
     models: finalModels,
     latencyMs: liveResult.latencyMs,
     source: 'live',
+    ...(nextRecheckAt > 0 ? { pendingRecheck: true } : {}),
+    ...(nextRecheckAt === 0 && confirmedRemovedIds.length > 0 ? { confirmedRemovedIds } : {}),
+  };
+}
+
+function readSnapshotOnlyResult(
+  entry: LiveCatalogCacheEntry | undefined,
+  now: number,
+): DiscoverModelsResult {
+  if (!entry || entry.fetchedAt <= 0) {
+    return {
+      success: false,
+      models: [],
+      latencyMs: 0,
+      source: 'cache',
+    };
+  }
+  const isExpired = now - entry.fetchedAt >= LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS;
+  const isHeld = entry.holdUntil > now;
+  const isConfirmed = !isExpired && !isHeld && entry.recheckAt === 0;
+  return {
+    success: true,
+    models: entry.models,
+    latencyMs: 0,
+    source: 'cache',
+    ...(isExpired || isHeld ? { stale: true } : {}),
+    ...(entry.recheckAt > 0 ? { pendingRecheck: true } : {}),
+    ...(isConfirmed && entry.confirmedRemovedIds?.length ? { confirmedRemovedIds: entry.confirmedRemovedIds } : {}),
+    ...(isHeld && entry.lastError ? { error: entry.lastError } : {}),
   };
 }
 
@@ -460,6 +502,14 @@ export async function discoverLiveModelCatalog(
   fetchOnce: () => Promise<DiscoverModelsResult>,
 ): Promise<DiscoverModelsResult> {
   if (!apiKey) {
+    if (payload.snapshotOnly) {
+      return {
+        success: false,
+        models: [],
+        latencyMs: 0,
+        source: 'cache',
+      };
+    }
     return {
       success: true,
       models: buildBuiltinCatalogModels(payload.provider),
@@ -474,6 +524,14 @@ export async function discoverLiveModelCatalog(
   const rawEndpoint =
     payload.baseUrl?.trim() || getProviderEndpointForProtocol(payload.provider, effectiveProtocol);
   if (!rawEndpoint) {
+    if (payload.snapshotOnly) {
+      return {
+        success: false,
+        models: [],
+        latencyMs: 0,
+        source: 'cache',
+      };
+    }
     return fetchOnce();
   }
 
@@ -493,6 +551,10 @@ export async function discoverLiveModelCatalog(
   const rawEntry = store.entries[cacheKey];
   const entry = rawEntry?.stamp === stamp ? rawEntry : undefined;
 
+  if (payload.snapshotOnly) {
+    return readSnapshotOnlyResult(entry, now);
+  }
+
   if (!payload.forceRefresh && entry) {
     if (entry.holdUntil > now) {
       if (entry.fetchedAt > 0 && entry.models.length > 0) {
@@ -502,6 +564,7 @@ export async function discoverLiveModelCatalog(
           latencyMs: 0,
           source: 'cache',
           stale: true,
+          ...(entry.recheckAt > 0 ? { pendingRecheck: true } : {}),
           ...(entry.lastError ? { error: entry.lastError } : {}),
         };
       }
@@ -522,6 +585,7 @@ export async function discoverLiveModelCatalog(
           models: entry.models,
           latencyMs: 0,
           source: 'cache',
+          pendingRecheck: true,
         };
       }
     } else if (
@@ -533,6 +597,7 @@ export async function discoverLiveModelCatalog(
         models: entry.models,
         latencyMs: 0,
         source: 'cache',
+        ...(entry.confirmedRemovedIds?.length ? { confirmedRemovedIds: entry.confirmedRemovedIds } : {}),
       };
     }
   }
