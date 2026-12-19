@@ -63,7 +63,6 @@ let sourceId: string;
 
 beforeEach(async () => {
   folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'schedule-write-enforcement-')));
-  vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(folder, 'slot'));
   state.db = new Database(folder);
   await state.db.initialize();
   state.sessions = new Sessions();
@@ -86,7 +85,6 @@ afterEach(async () => {
   await state.sessions!.dispose();
   state.db!.close();
   resetPermissionModeManager();
-  vi.unstubAllEnvs();
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -389,6 +387,11 @@ it('connector write tool with an in-folder path still parks under a folder grant
 });
 
 describe('task memory policy at the native writer', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(folder, 'slot'));
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it.each(['ordinary', 'cron'])('denies off creates and overwrites before grants, preserves auto and workspace writes (%s)', async route => {
     const memory = getMemoryDir();
     expect(memory).toBe(path.join(folder, 'slot', 'memory'));
