@@ -27,6 +27,12 @@ const host = vi.hoisted(() => ({
   toolMessages: [] as Message[],
   addMessage: vi.fn(),
   wake: vi.fn(),
+  logger: {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  },
 }));
 
 const ui = vi.hoisted(() => ({
@@ -36,8 +42,8 @@ const ui = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  logger: host.logger,
+  createLogger: () => host.logger,
 }));
 
 // Only the model boundary is scripted. File writes happen in duringRun, after TaskManager
@@ -274,6 +280,19 @@ function expectCompletedReceipt(projection: Projection, target: string): void {
   expect(projection.headline).toContain('已完成');
   expect(projection.parentChat).toContain(basename(target));
   expect(projection.parentChat).not.toMatch(/没有完成|重试|没有留下最终结果/);
+  expect(host.logger.info).toHaveBeenCalledWith(
+    expect.stringContaining('requested file this run'),
+    expect.objectContaining({ event: 'deliverable_none_produced_check', outcome: 'written_this_run' }),
+  );
+  expect(host.logger.info).toHaveBeenCalledWith(
+    expect.stringContaining('bounded run-start file evidence credited'),
+    expect.objectContaining({
+      event: 'deliverable_run_start_evidence_used',
+      taskId: projection.stored.id,
+      probeBudget: 40,
+      affirmativeAbsentFiles: expect.any(Number),
+    }),
+  );
 }
 
 function expectFailedReceipt(projection: Projection): void {
@@ -290,6 +309,10 @@ let db: Database.Database;
 beforeEach(() => {
   host.replies = [];
   host.addMessage.mockReset();
+  host.logger.info.mockClear();
+  host.logger.warn.mockClear();
+  host.logger.error.mockClear();
+  host.logger.debug.mockClear();
   host.toolMessages = [];
   ui.translations = zh;
   ui.invoke.mockReset();
