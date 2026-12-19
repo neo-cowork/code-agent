@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // ============================================================================
 // Write (P0-6.3 Batch 1 — file-core: native ToolModule rewrite)
 //
@@ -501,6 +502,8 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
           return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
         }
       }
+      const blocked = await spreadsheetWriteFailure(resolvedPath);
+      if (blocked) return blocked;
       if (existed && !existingIsRegular) {
         await fs.writeFile(resolvedPath, content, 'utf-8');
       } else {
