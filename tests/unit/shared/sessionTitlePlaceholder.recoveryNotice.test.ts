@@ -526,6 +526,20 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
   });
 
   it.each([
+    ['/Volumes/[Team Drive]/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/(Backup) Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Open /Users/[Demo Person]/(Final) report.pdf carefully', 'Open (Final) report.pdf carefully'],
+    ['核对 /home/(Demo Person)/[Final] report.pdf 的数据', '核对 [Final] report.pdf 的数据'],
+    ['~/[Team Drive]/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    [String.raw`C:\(Backup) Team Drive\Private Plans\meeting-agenda.txt`, 'meeting-agenda.txt'],
+    ['Compare /Volumes/[Team Drive]/a.txt and /Users/(Demo Person)/b.pdf', 'Compare 2 files'],
+  ])('recognizes punctuation immediately after a path root in %s', (input, expected) => {
+    const title = rewriteSessionTitlePaths(input);
+    expect(title).toBe(expected);
+    expect(title).not.toMatch(/Volumes|Backup|Team Drive|Private Plans|Demo Person/);
+  });
+
+  it.each([
     ['/Volumes/Backup v2.0/[Final] meeting-agenda.txt', '[Final] meeting-agenda.txt'],
     ['/Users/john.doe/(Final) report.pdf', '(Final) report.pdf'],
     [String.raw`Open C:\Users\john.doe\(Final) report.pdf carefully`, 'Open (Final) report.pdf carefully'],

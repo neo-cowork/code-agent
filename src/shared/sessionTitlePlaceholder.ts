@@ -76,8 +76,6 @@ type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
   /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
-const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
 const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
 const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
@@ -214,18 +212,8 @@ function measurePathRange(input: string, rootLength: number, scanEnd: number): n
 }
 
 /** `hidePrefixByRange: false` is the scan alone, the rule before 2026-12-18. */
-function trimBarePathMatch(raw: string, afterMatch: string, hidePrefixByRange: boolean): string {
-  const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
-  if (!prefixMatch) return raw;
-  const prefixLen = prefixMatch[0].length;
-  const rawBody = raw.slice(prefixLen);
-  // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
-  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/.exec(`${rawBody}${afterMatch.slice(0, 12)}`);
-  const scanSource = `${rawBody}${afterMatch}`;
-  const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
-    ? gluedNextPath.index
-    : scanSource.length;
-  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
+function trimBarePathMatch(root: string, afterRoot: string, hidePrefixByRange: boolean): string {
+  let body = consumeBarePathBody(afterRoot);
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
@@ -241,10 +229,10 @@ function trimBarePathMatch(raw: string, afterMatch: string, hidePrefixByRange: b
       body = body.slice(0, slashProse.index + 1);
     }
   }
-  const scanned = `${prefixMatch[0]}${body}`;
+  const scanned = root + body;
   if (!hidePrefixByRange) return scanned;
-  const input = `${raw}${afterMatch}`;
-  return input.slice(0, measurePathRange(input, prefixLen, scanned.length));
+  const input = root + afterRoot;
+  return input.slice(0, measurePathRange(input, root.length, scanned.length));
 }
 
 function extractTitlePathBasename(rawPath: string): string {
@@ -276,15 +264,16 @@ function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
     const start = match.index ?? 0;
     spans.push({ start, end: start + match[0].length, rawPath: inner });
   }
-  const bareRe = new RegExp(BARE_TITLE_PATH_START_RE.source, 'g');
+  // A name can start with punctuation. Let the range parser determine where it ends.
+  const bareRe = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = bareRe.exec(text)) !== null) {
     const start = match.index;
-    const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length), hidePrefixByRange);
+    const afterRoot = text.slice(bareRe.lastIndex);
+    if (!afterRoot || /^\s/.test(afterRoot)) continue;
+    const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
     const end = start + trimmedRaw.length;
-    if (trimmedRaw.length !== match[0].length && end > start) {
-      bareRe.lastIndex = end;
-    }
+    bareRe.lastIndex = end;
     if (spans.some((s) => start < s.end && end > s.start)) continue;
     spans.push({ start, end, rawPath: trimmedRaw });
   }
