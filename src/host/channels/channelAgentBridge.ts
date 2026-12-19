@@ -889,7 +889,13 @@ export class ChannelAgentBridge {
 
     const existing = taskManager.getOrchestrator(sessionId);
     if (existing) {
-      await this.rememberChannelWorkingDirectory(sessionId, existing, (await getSessionManager().getSession(sessionId, 1))?.workingDirectory);
+      const sessionManager = getSessionManager();
+      const [session, persistedMessages] = await Promise.all([
+        sessionManager.getSession(sessionId, 1),
+        sessionManager.getMessages(sessionId),
+      ]);
+      taskManager.reconcileSessionContextIfIdle(sessionId, persistedMessages);
+      await this.rememberChannelWorkingDirectory(sessionId, existing, session?.workingDirectory);
       return existing;
     }
 

@@ -11,6 +11,7 @@ vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { onRendererPush } from '../../../src/host/platform/windowBridge';
 import { broadcastToRenderer } from '../../../src/host/platform';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { getPermissionModeManager } from '../../../src/host/permissions/modes';
@@ -217,6 +218,38 @@ afterEach(async () => {
   state.db?.close();
   state.db = null;
   rmSync(dir, { recursive: true, force: true });
+});
+
+it('announces the persisted timed start before action dispatch even if the renderer throws', async () => {
+  vi.useFakeTimers();
+  const events: unknown[] = [];
+  const stop = onRendererPush((channel, payload) => {
+    if (channel !== IPC_CHANNELS.CRON_EXECUTION_STARTED) return;
+    events.push(payload, state.db!.prepare('SELECT id, job_id, status, session_id FROM cron_executions').get());
+    throw new Error('renderer disconnected');
+  });
+  try {
+    const service = await startService();
+    const job = await service.createJob({
+      name: 'Scheduled agenda preview', enabled: true, runsOn: 'local', maxRetries: 0,
+      scheduleType: 'at', schedule: { type: 'at', datetime: Date.now() + 5000 },
+      action: { type: 'agent', agentType: 'default', prompt: 'Preview the agenda' },
+    });
+    patchExecuteAction(service, async () => {
+      events.push('action');
+      return { sessionId: 'preview', response: 'Ready' };
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    const { id } = state.db!.prepare('SELECT id FROM cron_executions').get() as { id: string };
+    expect(events).toEqual([
+      { executionId: id, jobId: job.id },
+      { id, job_id: job.id, status: 'running', session_id: null },
+      'action',
+    ]);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });
 
 describe('N-CRON-LOGINWALL-PAUSE（real SQLite + real CronService + real browserLoginWallGate）', () => {
