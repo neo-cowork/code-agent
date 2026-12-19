@@ -1,0 +1,580 @@
+// A background delete whose delete program reported that it could not remove a path must not settle
+// "completed" while that path is still on disk, and a delete that never failed must stay "completed"
+// (N-FIX-BG-DELETE-SELF-REPORT-NOT-DELETED-MARKED-COMPLETED). No approved-rm record exists in any case.
+// TaskManager runs: only the model is scripted; the Bash call really runs a delete that fails for any
+// user, root included (rmdir/unlink on a non-empty directory), and both settle entries
+// (SessionCommandCenter.settle, closeBackgroundRunAtTerminal) are the real ones.
+// Web runs: the real /api/run route settles a scripted loop whose Bash result carries the GNU or BSD
+// diagnostic of a real permission failure; the files on disk are real.
+
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { ModelRouter } from '../../../src/host/model/modelRouter';
+import type { ModelResponse } from '../../../src/host/model/types';
+import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { getConfigService } from '../../../src/host/services/core/configService';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { TaskManager } from '../../../src/host/task/TaskManager';
+import { createAgentRouter } from '../../../src/web/routes/agent';
+import { createAgentLoop } from '../../../src/cli/bootstrap';
+
+vi.mock('../../../src/host/services/core/databaseService', async (original) => ({
+  ...(await original<typeof import('../../../src/host/services/core/databaseService')>()),
+  getDatabase: () => ({
+    isReady: false,
+    getSession: () => null,
+    appendUsageRecord: vi.fn(),
+    getPendingApprovalRepo: () => undefined,
+  }),
+}));
+vi.mock('../../../src/host/hooks/configParser', async (original) => ({
+  ...(await original<typeof import('../../../src/host/hooks/configParser')>()),
+  loadAllHooksConfig: async () => [],
+}));
+// A run starts language servers and npm-installs missing ones into the data folder in the background;
+// that install outlives the test and races the run-root cleanup. No case here needs a language server.
+vi.mock('../../../src/host/lsp/installer', async (original) => ({
+  ...(await original<typeof import('../../../src/host/lsp/installer')>()),
+  ensureInstalled: async () => {
+    throw new Error('Language servers are not installed in this test');
+  },
+}));
+// The run finalizer awaits follow-up suggestions from the quick model; with a key in the environment that
+// is a real network call that can stall the settle for 20 s. Answer as an unconfigured quick model does.
+vi.mock('../../../src/host/model/quickModel', async (original) => ({
+  ...(await original<typeof import('../../../src/host/model/quickModel')>()),
+  quickTask: async () => ({ success: false, error: 'Quick model not configured', failureReason: 'not_configured' }),
+}));
+vi.mock('../../../src/cli/adapter', () => ({
+  createCLIAgent: async () => ({
+    getConfig: () => ({ modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' }, systemPrompt: '' }),
+  }),
+}));
+vi.mock('../../../src/cli/bootstrap', async (original) => ({
+  ...(await original<typeof import('../../../src/cli/bootstrap')>()),
+  createAgentLoop: vi.fn(),
+  createRunToolExecutor: vi.fn(() => undefined),
+}));
+
+const CALL_ID = 'call-failed-delete';
+const PROMPT = '帮我清理一下旧报表缓存，删掉后告诉我结果。';
+const notDeleted: ModelResponse = { type: 'text', content: '没删掉，缓存还在原处。', finishReason: 'stop' };
+const deleted: ModelResponse = { type: 'text', content: '旧缓存已删除。', finishReason: 'stop' };
+
+function mockSession(sessionId: string, workspace: string): void {
+  const sessions = getSessionManager();
+  vi.spyOn(sessions, 'getSession').mockResolvedValue({
+    id: sessionId,
+    title: '清理旧报表缓存',
+    workingDirectory: workspace,
+    modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    messages: [],
+    todos: [],
+    messageCount: 0,
+  });
+  vi.spyOn(sessions, 'getMessages').mockResolvedValue([]);
+  vi.spyOn(sessions, 'addMessageToSession').mockResolvedValue(undefined);
+  vi.spyOn(sessions, 'updateMessage').mockResolvedValue(undefined);
+  vi.spyOn(sessions, 'updateSession').mockResolvedValue(undefined);
+}
+
+describe('a TaskManager run whose delete program reported a failure', () => {
+  const background = getBackgroundTaskManager();
+  let registry: RunRegistry;
+  let manager: TaskManager;
+  let center: SessionCommandCenter;
+  let sessionId: string;
+  let workspace: string;
+  let cacheDir: string;
+  let leftover: string;
+  let notices: MockInstance<typeof notificationService.notifyTaskComplete>;
+  let results: ToolResult[];
+  let unobserve: () => void;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'neo-failed-delete-ws-'));
+    // A non-empty directory: rmdir and unlink cannot remove it for any user, root included.
+    cacheDir = join(workspace, 'old-report-cache-dir');
+    await mkdir(cacheDir);
+    await writeFile(join(cacheDir, 'report-2026-11.csv'), 'old\n');
+    // The run's folder is recorded in canonical form (macOS: /var → /private/var).
+    leftover = realpathSync(cacheDir);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    resetBackgroundTaskLedgerForTest();
+    sessionId = randomUUID();
+    mockSession(sessionId, workspace);
+    notices = vi.spyOn(notificationService, 'notifyTaskComplete').mockImplementation(() => undefined);
+    registry = new RunRegistry();
+    manager = new TaskManager();
+    manager.initialize({ runRegistry: registry, configService: getConfigService(), onAgentEvent: vi.fn() });
+    center = new SessionCommandCenter(manager, {
+      projectTerminalResult: async () => undefined,
+      wakeForegroundBrain: async () => undefined,
+    });
+    results = [];
+    unobserve = manager.observeAgentEvents((eventSessionId, event: AgentEvent) => {
+      if (event.type === 'tool_call_end' && event.data.toolCallId === CALL_ID) results.push(event.data);
+      // An approval card for the delete is the user's "allow": what is checked is the program's own outcome.
+      if (event.type === 'permission_request' && event.data?.id) {
+        const requestId = event.data.id;
+        setTimeout(() => manager.handlePermissionResponse(eventSessionId, requestId, 'allow'), 0);
+      }
+    });
+  });
+
+  afterEach(async () => {
+    unobserve();
+    center.dispose();
+    registry.clear();
+    background.moveToForeground(sessionId);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  /**
+   * Answers by what the request holds, not by call order: helper requests without tools (the Bash
+   * tool's own one-line description, generated while the command runs) get a neutral line and never
+   * consume the scripted delete or the final reply.
+   */
+  function scriptModel(command: string, final: () => Promise<ModelResponse>, gate?: Promise<void>) {
+    return vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages, tools) => {
+      if (!tools?.length) return { type: 'text', content: 'Delete the cache folder', finishReason: 'stop' };
+      if (JSON.stringify(messages).includes(CALL_ID)) return final();
+      await gate;
+      return {
+        type: 'tool_use',
+        content: '',
+        finishReason: 'tool_calls',
+        toolCalls: [{ id: CALL_ID, name: 'Bash', arguments: { command, description: 'Delete the old cache folder' } }],
+      };
+    });
+  }
+
+  function expectProgramReportedFailure(diagnostic: RegExp, success: boolean): void {
+    expect(results).toHaveLength(1);
+    expect(results[0]?.success).toBe(success);
+    expect(`${results[0]?.output ?? ''}\n${results[0]?.error ?? ''}`).toMatch(diagnostic);
+  }
+
+  async function runDelegated(command: string, final: () => Promise<ModelResponse>) {
+    scriptModel(command, final);
+    const spawned = await center.spawn({
+      sessionId,
+      title: '帮我清理一下旧报表缓存',
+      shortName: '清理缓存',
+      laneKey: randomUUID(),
+      submissionKey: randomUUID(),
+      prompt: PROMPT,
+      workspaceScope: createWorkspaceScope('cache-project', [{
+        sourceId: 'cache-root', path: workspace, role: 'primary', access: 'read_write',
+      }]),
+    });
+    expect(spawned.outcome).toBe('started');
+    await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0), { timeout: 10_000 });
+    await manager.whenAgentEventsSettled(sessionId);
+    const [task] = center.list(sessionId);
+    return { task, row: getBackgroundTaskLedger().getTask(task.id) };
+  }
+
+  async function runDesktopInBackground(command: string, final: () => Promise<ModelResponse>) {
+    const moved = Promise.withResolvers<void>();
+    const inference = scriptModel(command, final, moved.promise);
+    // The desktop session's folder, as the workspace picker sets it (the run's shell starts there).
+    manager.getOrCreateCurrentOrchestrator(sessionId)?.setWorkingDirectory(workspace);
+    const launched = manager.startTask(sessionId, PROMPT, undefined, { mode: 'normal', disableAutoAgent: true });
+    await vi.waitFor(() => expect(inference).toHaveBeenCalled(), { timeout: 10_000 });
+    expect(await background.moveToBackground(sessionId)).toBe(true);
+    moved.resolve();
+    await launched;
+    await manager.whenAgentEventsSettled(sessionId);
+    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'), { timeout: 10_000 });
+    return background.getAllTasks().find((row) => row.sessionId === sessionId);
+  }
+
+  // macOS: `unlink: old-report-cache-dir: is a directory`; GNU: `unlink: cannot unlink 'old-report-cache-dir': Is a directory`.
+  const unlinkFailure = /unlink: (?:cannot unlink '?)?old-report-cache-dir'?: [Ii]s a directory/;
+  // macOS: `rmdir: old-report-cache-dir: Directory not empty`; GNU: `rmdir: failed to remove 'old-report-cache-dir': Directory not empty`.
+  const rmdirFailure = /rmdir: (?:failed to remove '?)?old-report-cache-dir'?: Directory not empty/;
+
+  it('delegated task: a conditional unlink that ran and failed settles DELETE_INCOMPLETE with that path', async () => {
+    const { task, row } = await runDelegated('test -d old-report-cache-dir && unlink old-report-cache-dir', async () => notDeleted);
+    expectProgramReportedFailure(unlinkFailure, false);
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [leftover] });
+    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [leftover], failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
+      { force: true },
+    );
+  });
+
+  it('delegated task: the same failure behind a trailing status echo (exit code masked) settles DELETE_INCOMPLETE', async () => {
+    const { task, row } = await runDelegated('test -d old-report-cache-dir && unlink old-report-cache-dir; echo "exit=$?"', async () => notDeleted);
+    expectProgramReportedFailure(unlinkFailure, true);
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [leftover] });
+    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [leftover], failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } });
+  });
+
+  it('delegated task: stays completed when a later step really removed the path', async () => {
+    const { task, row } = await runDelegated('test -d old-report-cache-dir && unlink old-report-cache-dir; echo "exit=$?"', async () => {
+      await rm(cacheDir, { recursive: true, force: true });
+      return deleted;
+    });
+    expectProgramReportedFailure(unlinkFailure, true);
+    expect(existsSync(cacheDir)).toBe(false);
+    expect(task.status).toBe('completed');
+    expect(task.leftoverPaths).toBeUndefined();
+    expect(row?.status).toBe('completed');
+  });
+
+  it('delegated task: a conditional delete whose branch did not run stays completed', async () => {
+    const { task, row } = await runDelegated('test -d old-report-cache-dir || rmdir old-report-cache-dir; echo "exit=$?"', async () => deleted);
+    expect(results).toHaveLength(1);
+    expect(`${results[0]?.output ?? ''}${results[0]?.error ?? ''}`).not.toMatch(/rmdir:/);
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(task.status).toBe('completed');
+    expect(task.leftoverPaths).toBeUndefined();
+    expect(row?.status).toBe('completed');
+  });
+
+  it('desktop run moved to background: an rmdir that failed settles DELETE_INCOMPLETE at the terminal entry', async () => {
+    const row = await runDesktopInBackground('rmdir old-report-cache-dir; echo "exit=$?"', async () => notDeleted);
+    expectProgramReportedFailure(rmdirFailure, true);
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [leftover] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it('desktop run moved to background: stays completed when a later step really removed the path', async () => {
+    const row = await runDesktopInBackground('rmdir old-report-cache-dir; echo "exit=$?"', async () => {
+      await rm(cacheDir, { recursive: true, force: true });
+      return deleted;
+    });
+    expectProgramReportedFailure(rmdirFailure, true);
+    expect(existsSync(cacheDir)).toBe(false);
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+});
+
+describe('a web run moved to background whose delete program reported a failure', () => {
+  const background = getBackgroundTaskManager();
+  let registry: RunRegistry;
+  let sessionId: string;
+  let workspace: string;
+  let cache: string;
+  let nested: string;
+  let unrelated: string;
+  let notices: MockInstance<typeof notificationService.notifyTaskComplete>;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'neo-failed-delete-web-'));
+    cache = join(workspace, 'cache.json');
+    nested = join(workspace, 'nested', 'deep', 'old-report-cache.tmp');
+    unrelated = join(workspace, 'nested', 'deep', 'keep-report.tmp');
+    await mkdir(join(workspace, 'nested', 'deep'), { recursive: true });
+    await writeFile(cache, '{"rows":1}\n');
+    await writeFile(nested, 'cache\n');
+    await writeFile(unrelated, 'keep\n');
+    vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    sessionId = randomUUID();
+    mockSession(sessionId, workspace);
+    notices = vi.spyOn(notificationService, 'notifyTaskComplete').mockImplementation(() => undefined);
+    registry = new RunRegistry();
+  });
+
+  afterEach(async () => {
+    registry.clear();
+    background.moveToForeground(sessionId);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  /** The loop records the Bash call, reports its result, then ends after the session went to background. */
+  async function runWeb(command: string, result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>) {
+    const backgrounded = Promise.withResolvers<void>();
+    const call: ToolCall = { id: CALL_ID, name: 'Bash', arguments: { command } };
+    vi.mocked(createAgentLoop).mockImplementation((_config, onEvent, messages) => ({
+      run: async () => {
+        const assistant: Message = { id: randomUUID(), role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [call] };
+        messages?.push(assistant);
+        onEvent({ type: 'message', data: assistant });
+        onEvent({ type: 'tool_call_end', data: { toolCallId: CALL_ID, ...result } });
+        await backgrounded.promise;
+        await beforeEnd?.();
+      },
+      cancel: vi.fn(),
+      steer: vi.fn(),
+    }) as unknown as ReturnType<typeof createAgentLoop>);
+    const sessions = getSessionManager();
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createAgentRouter({
+      runRegistry: registry,
+      pendingLocalToolCalls: new Map(),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      tryGetSessionManager: async () => sessions,
+      getSupabaseForSession: async () => null,
+      getDurableRunRollout: () => ({
+        policy: { mode: 'legacy', configuredValue: null, valid: true, durableActivation: false, durableReadPreference: false },
+        ready: false,
+      }),
+    }));
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Fixture did not open a TCP port');
+    const response = fetch(`http://127.0.0.1:${address.port}/api/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, prompt: PROMPT, project: workspace }),
+    }).then(async (res) => ({ status: res.status, body: await res.text() }));
+    try {
+      await vi.waitFor(() => expect(createAgentLoop).toHaveBeenCalled(), { timeout: 10_000 });
+      expect(await background.moveToBackground(sessionId)).toBe(true);
+      backgrounded.resolve();
+      expect(await response).toMatchObject({ status: 200, body: expect.stringContaining('event: agent_complete') });
+      await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running'), { timeout: 10_000 });
+      return background.getAllTasks().find((row) => row.sessionId === sessionId);
+    } finally {
+      backgrounded.resolve();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await response.catch(() => undefined);
+    }
+  }
+
+  const failedCommand = (stderr: string) => ({ success: false, error: `Command failed with exit code 1\n[stderr]: ${stderr}` });
+  const maskedCommand = (stdout: string, stderr: string) => ({ success: true, output: `[cwd: ${workspace}]\n${stdout}\n[stderr]: ${stderr}` });
+  const completedCommand = (stdout: string) => ({ success: true, output: `[cwd: ${workspace}]\n${stdout}` });
+
+  async function expectIncomplete(row: Awaited<ReturnType<typeof runWeb>>, leftover: string): Promise<void> {
+    expect(existsSync(leftover)).toBe(true);
+    // The run's folder is recorded in canonical form (macOS: /var → /private/var).
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [realpathSync(leftover)] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  }
+
+  function expectCompleted(row: Awaited<ReturnType<typeof runWeb>>): void {
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  }
+
+  it('BSD unlink refused with a nonzero exit settles DELETE_INCOMPLETE with the existing cache file', async () => {
+    const row = await runWeb('test -f cache.json && unlink cache.json',
+      failedCommand('unlink: cache.json: Permission denied'));
+    await expectIncomplete(row, cache);
+  });
+
+  it('GNU unlink refused behind a trailing status echo settles DELETE_INCOMPLETE with the existing cache file', async () => {
+    const row = await runWeb('test -f cache.json && unlink cache.json; echo "exit=$?"',
+      maskedCommand('exit=1', "unlink: cannot unlink 'cache.json': Permission denied"));
+    await expectIncomplete(row, cache);
+  });
+
+  it('GNU find -delete (UTF-8 quotes) settles DELETE_INCOMPLETE with only the file find failed on', async () => {
+    const row = await runWeb("find . -name 'old-report-cache.tmp' -delete",
+      failedCommand('find: cannot delete ‘./nested/deep/old-report-cache.tmp’: Permission denied'));
+    await expectIncomplete(row, nested);
+    expect(existsSync(unrelated)).toBe(true);
+  });
+
+  it('BSD find -delete with the exit code masked settles DELETE_INCOMPLETE with only the file find failed on', async () => {
+    const row = await runWeb(`find . -name 'old-report-cache.tmp' -delete; echo "exit=$?"`,
+      maskedCommand('exit=0', 'find: -delete: unlink(./nested/deep/old-report-cache.tmp): Permission denied'));
+    await expectIncomplete(row, nested);
+  });
+
+  it('rm with long options after a literal cd resolves the reported path inside that directory', async () => {
+    const row = await runWeb('cd nested/deep && rm --recursive --force old-report-cache.tmp; echo "exit=$?"',
+      maskedCommand('exit=1', 'rm: old-report-cache.tmp: Operation not permitted'));
+    await expectIncomplete(row, nested);
+  });
+
+  it('stays completed when a later step really removed the file the program reported', async () => {
+    const row = await runWeb('test -f cache.json && unlink cache.json; echo "exit=$?"',
+      maskedCommand('exit=1', "unlink: cannot unlink 'cache.json': Permission denied"),
+      async () => rm(cache, { force: true }));
+    expect(existsSync(cache)).toBe(false);
+    expectCompleted(row);
+  });
+
+  it('stays completed when the conditional delete was skipped (non-empty cache kept)', async () => {
+    const row = await runWeb('test -s cache.json || rm -f cache.json; echo "exit=$?"', completedCommand('exit=0'));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when an inline script only printed a delete call as text', async () => {
+    const row = await runWeb(`python3 -c "print('os.unlink(\\"cache.json\\")')"`, completedCommand('os.unlink("cache.json")'));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when a subshell cd deleted its own target and an unrelated same-named file exists', async () => {
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(join(workspace, 'sub', 'b'), 'unrelated\n');
+    const row = await runWeb("bash -c 'cd sub && unlink a'; unlink b", completedCommand(''));
+    expect(existsSync(join(workspace, 'sub', 'b'))).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when find -P kept a symlink it was not asked to follow', async () => {
+    const link = join(workspace, 'cache-link');
+    await symlink(cache, link);
+    const row = await runWeb('find -P cache-link -type f -delete', completedCommand(''));
+    expect(existsSync(link)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when the program only reported a missing path and a same-named file sits elsewhere', async () => {
+    await writeFile(join(workspace, 'old-report-cache.tmp'), 'unrelated\n');
+    const row = await runWeb('cd nested && rm old-report-cache.tmp; echo "exit=$?"',
+      maskedCommand('exit=1', 'rm: old-report-cache.tmp: No such file or directory'));
+    expectCompleted(row);
+  });
+
+  it('stays completed when a command that runs no delete program prints an old delete failure', async () => {
+    // `rm` appears in the command only as part of a file name; no rm runs.
+    const row = await runWeb('cat rm.log', completedCommand('rm: cache.json: Permission denied'));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('a cd before the failing delete names the file in that folder even when the same name sits in the workspace', async () => {
+    const reportsCache = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(reportsCache, '{"rows":2}\n');
+    const row = await runWeb('cd reports && unlink cache.json',
+      failedCommand('unlink: cache.json: Operation not permitted'));
+    await expectIncomplete(row, reportsCache);
+    expect(existsSync(cache)).toBe(true);
+  });
+
+  it('stays completed when only the file in the cd folder was later removed and the workspace one is untouched', async () => {
+    const reportsCache = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(reportsCache, '{"rows":2}\n');
+    const row = await runWeb('cd reports && unlink cache.json',
+      failedCommand('unlink: cache.json: Operation not permitted'),
+      async () => rm(reportsCache, { force: true }));
+    expect(existsSync(reportsCache)).toBe(false);
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('an inline Python delete refused behind a trailing status echo settles DELETE_INCOMPLETE with the file it names', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('cache.json')"; echo "exit=$?"`, maskedCommand('exit=1', [
+      'Traceback (most recent call last):',
+      '  File "<string>", line 1, in <module>',
+      "PermissionError: [Errno 1] Operation not permitted: 'cache.json'",
+    ].join('\n')));
+    await expectIncomplete(row, cache);
+  });
+
+  it('an inline Node delete refused behind a trailing status echo settles DELETE_INCOMPLETE with the file it names', async () => {
+    const row = await runWeb(`node -e "require('fs').unlinkSync('cache.json')"; echo "exit=$?"`, maskedCommand('exit=1', [
+      'node:fs:1218',
+      '  binding.unlink(getValidatedPath(path));',
+      '          ^',
+      '',
+      "Error: EPERM: operation not permitted, unlink 'cache.json'",
+      '    at Object.unlinkSync (node:fs:1218:11)',
+      "  syscall: 'unlink',",
+      "  path: 'cache.json'",
+    ].join('\n')));
+    await expectIncomplete(row, cache);
+  });
+
+  it.each([
+    ['open', 'python3', (name: string) => `python3 -c "import os; os.unlink('${name}')"; echo "exit=$?"`,
+      (name: string) => `PermissionError: [Errno 1] Operation not permitted: '${name}'`],
+    ['copy', 'node', (name: string) => `node -e "require('fs').rmSync('${name}')"; echo "exit=$?"`,
+      (name: string) => `Error: EPERM: operation not permitted, unlink '${name}'`],
+  ])('a masked inline delete of a file named like "%s" (%s) is recorded like any other', async (word, _runtime, command, line) => {
+    const name = `old-report-cache-${word}.tmp`;
+    const target = join(workspace, name);
+    await writeFile(target, 'cache\n');
+    const row = await runWeb(command(name), maskedCommand('exit=1', line(name)));
+    await expectIncomplete(row, target);
+  });
+
+  it('stays completed when a later step removed the file a masked inline Python delete could not', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('cache.json')"; echo "exit=$?"`,
+      maskedCommand('exit=1', "PermissionError: [Errno 1] Operation not permitted: 'cache.json'"),
+      async () => rm(cache, { force: true }));
+    expect(existsSync(cache)).toBe(false);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['a Python comment', `python3 -c 'print(1) # os.unlink("cache.json")'`, '1'],
+    ['a Node template string', 'node -e \'console.log(`fs.unlinkSync("cache.json")`)\'', 'fs.unlinkSync("cache.json")'],
+    ['Node comments', `node -e '/* fs.unlinkSync("cache.json") */ // fs.rmSync("cache.json")'`, ''],
+    ['a Python delete that then rebuilt the file', `python3 -c "import os; os.unlink('cache.json'); open('cache.json', 'w').write('{}')"`, ''],
+  ])('stays completed when an inline script only had %s', async (_shape, command, stdout) => {
+    const row = await runWeb(command, completedCommand(stdout));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when an inline Python delete worked and only an unrelated write was refused', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('obsolete.tmp'); open('cache.json', 'w').write('{}')"`,
+      failedCommand("PermissionError: [Errno 13] Permission denied: 'cache.json'"));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when a printed log names another file than the one the delete was given', async () => {
+    const keep = join(workspace, 'keep.tmp');
+    await writeFile(keep, 'keep\n');
+    const row = await runWeb('cat cleanup.log; unlink obsolete.tmp', completedCommand('unlink: keep.tmp: Permission denied'));
+    expect(existsSync(keep)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['behind a condition', 'test -f flag && cd sub; rmdir cache; rm -rf cache'],
+    ['in a pipeline', 'cd sub | true; rmdir cache; rm -rf cache'],
+  ])('stays completed when a cd %s may not have moved the delete and the other folder has that name', async (_shape, command) => {
+    // The cd did not take effect: rmdir failed on ./cache, rm -rf then removed it; sub/cache is unrelated.
+    await mkdir(join(workspace, 'sub', 'cache'), { recursive: true });
+    await writeFile(join(workspace, 'sub', 'cache', 'keep.csv'), 'keep\n');
+    const row = await runWeb(command, completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
+    expect(existsSync(join(workspace, 'sub', 'cache'))).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when the failed folder was removed later in the same command and the workspace has one of that name', async () => {
+    // `cd sub && rmdir cache; rm -rf cache`: rmdir reported sub/cache, then rm -rf removed it (still inside sub).
+    await mkdir(join(workspace, 'cache'));
+    await mkdir(join(workspace, 'sub'));
+    const row = await runWeb('cd sub && rmdir cache; rm -rf cache', completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
+    expect(existsSync(join(workspace, 'cache'))).toBe(true);
+    expectCompleted(row);
+  });
+});

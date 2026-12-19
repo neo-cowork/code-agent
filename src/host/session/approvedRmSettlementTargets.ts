@@ -18,7 +18,7 @@ export function recordApprovedRmSettlementTargets(
   sessionId: string | undefined,
   runId: string | undefined,
   paths: readonly string[],
-  source: 'approval' | 'unfinished_rm' = 'approval',
+  source: 'approval' | 'unfinished_rm' | 'delete_failure' = 'approval',
   options?: { includeDirectories?: boolean },
 ): void {
   if (!sessionId || paths.length === 0) return;

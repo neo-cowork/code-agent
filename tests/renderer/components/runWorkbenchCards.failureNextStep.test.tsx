@@ -277,6 +277,28 @@ describe('incomplete delete retry in the task panel', () => {
     );
   });
 
+  it.each(LANGUAGES)('in %s names a file inside the session folder by its path from that folder', (language) => {
+    const { sessions } = useSessionStore.getState();
+    type StoredSession = (typeof sessions)[number];
+    useSessionStore.setState({ sessions: [{ id: 'session-1', workingDirectory: '/work/cache-project' } as StoredSession] });
+    try {
+      const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+      const nested = failedTask('Files remain', language, {
+        failure: { message: 'Files remain', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+        leftoverPaths: ['/work/cache-project/reports/cache.json', '/tmp/b.csv'],
+        completedAt: 300,
+      });
+      const copy = languages[language].delegationFailedActions;
+      fireEvent.click(within(renderRow(nested, language)).getByRole('button', { name: copy.retry }));
+      expect(send).toHaveBeenCalledWith(
+        copy.deleteRetryDraft.replace('{files}', 'reports/cache.json, b.csv'),
+        { clientMessageId: expect.stringMatching(/^delete-incomplete-retry-agent:quotes-.+/) },
+      );
+    } finally {
+      useSessionStore.setState({ sessions });
+    }
+  });
+
   it('disables both buttons when the session contains a retry after completion', () => {
     useSessionStore.setState({ messages: [
       { role: 'user', id: prefix + 'previous', timestamp: 201, content: 'Retry' },
