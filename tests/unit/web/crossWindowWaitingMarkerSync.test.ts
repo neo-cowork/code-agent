@@ -31,7 +31,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
       return dbHolder.approvals;
     },
     getDurableRunRepository: () => dbHolder.runs,
-    getSession: () => null,
+    getSession: (id: string) => (dbHolder.sessions as SessionRepository | null)?.getSession(id) ?? null,
+    getMessageById: () => null,
     getMessages: () => [],
     addMessage: () => {},
   }),
@@ -39,6 +40,16 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 
 vi.mock('../../../src/host/task/TaskManager', () => ({
   getTaskManager: () => ({ listPendingPermissionRequests: () => [] }),
+}));
+
+vi.mock('../../../src/host/services/auth/authService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/services/auth/authService')>(),
+  getAuthService: () => ({ getCurrentUser: () => null }),
+}));
+
+// 恢复的后台提问被关掉后会给已停的助手补一条完成通知，那条链不在本测试范围内。
+vi.mock('../../../src/host/agent/backgroundSubagentIdleWake', () => ({
+  scheduleBackgroundSubagentIdleWake: vi.fn(),
 }));
 
 import '../../../src/host/ipc/swarm.ipc';
@@ -55,7 +66,8 @@ import {
 } from '../../../src/web/helpers/sse';
 import { withDurableSessionReplayPayload } from '../../../src/web/helpers/durableSessionPayload';
 import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
-import { promptUserInChat } from '../../../src/host/tools/utils/userQuestionPrompt';
+import { hydrateUserQuestionsAtBoot, promptUserInChat } from '../../../src/host/tools/utils/userQuestionPrompt';
+import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { getSwarmLaunchApprovalGate, type SwarmLaunchApprovalResult } from '../../../src/host/agent/swarmLaunchApproval';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { assembleDurableRun } from '../../../src/host/app/initializeDurableRun';
@@ -114,6 +126,7 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
   let db: BetterSqlite3.Database;
   let runs: DurableRunRepository;
   let sessions: SessionRepository;
+  let approvals: PendingApprovalRepository;
   let seedRegistry: RunRegistry;
   let readService: DurableRunReadService;
   let detachBridge: (() => void) | undefined;
@@ -151,7 +164,7 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
     applySessionsMigrations(db, logger);
     applyConversationBranchSchema(db, { backfillLegacy: false });
     sessions = new SessionRepository(db);
-    const approvals = new PendingApprovalRepository(db);
+    approvals = new PendingApprovalRepository(db);
     runs = new DurableRunRepository(db);
     runs.migrate();
     dbHolder.approvals = approvals;
@@ -332,6 +345,45 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
 
     expect(sseClients.has(windowA.res)).toBe(true);
     expect(sseClients.has(windowB.res)).toBe(true);
+    expect(windowB.listRefreshCount()).toBe(refreshesBefore + 1);
+    const reloadedB = await loadRow(session);
+    expect(reloadedB.status).toBe('running');
+    expect(reloadedB.durableWaitingInput).toBeUndefined();
+    expect((await runs.get(runId))?.status).toBe('running');
+  });
+
+  it('重启后恢复的后台提问：窗口 A 关掉后，窗口 B 收到列表刷新，重读时不再标等你确认', async () => {
+    const { session, runId } = await runningSession('sess-recovered-question');
+    const requestId = 'q-recovered-before-restart';
+    const askedAt = Date.now();
+    approvals.insert({
+      id: requestId,
+      kind: 'user_question',
+      agentId: 'task-notes',
+      agentName: 'Notes helper',
+      coordinatorId: session.id,
+      payload: {
+        sessionId: session.id,
+        requesterName: 'Notes helper',
+        askedAt,
+        request: { id: requestId, sessionId: session.id, timestamp: askedAt, requesterTaskId: 'task-notes', questions: QUESTION },
+      },
+      submittedAt: askedAt,
+    });
+    vi.spyOn(getBackgroundSubagentRegistry(), 'restoreCompletionNotifications').mockImplementation(() => {});
+    hydrateUserQuestionsAtBoot(approvals);
+    openWindow();
+    const windowB = openWindow();
+    expect(await loadRow(session)).toMatchObject({ status: 'running', durableWaitingInput: true });
+    const refreshesBefore = windowB.listRefreshCount();
+
+    await ipcHandlers.get(IPC_CHANNELS.USER_QUESTION_RESPONSE)!(null, {
+      requestId,
+      declined: true,
+    } satisfies UserQuestionResponse);
+
+    expect(windowB.frames().filter((frame) => frame.channel === IPC_CHANNELS.USER_QUESTION_CLOSED))
+      .toEqual([expect.objectContaining({ args: { id: requestId, sessionId: session.id } })]);
     expect(windowB.listRefreshCount()).toBe(refreshesBefore + 1);
     const reloadedB = await loadRow(session);
     expect(reloadedB.status).toBe('running');
