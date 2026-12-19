@@ -100,10 +100,10 @@ export const MAIL_APP_SYNC = {
    */
   STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
   /**
-   * Longest one look at Mail's network connections (nettop) or one lookup of an account's server
-   * address may take; past it the look counts as no evidence that Mail heard from the server.
+   * Longest the read of Mail's own sync log (`log show`, about 3 s) may take; past it there is no
+   * evidence that Mail compared the inbox with the server, and the refresh is not confirmed.
    */
-  CONNECTION_SAMPLE_TIMEOUT_MS: 5_000,
+  SYNC_LOG_TIMEOUT_MS: 10_000,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

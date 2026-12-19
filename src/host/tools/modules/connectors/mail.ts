@@ -197,8 +197,8 @@ function staleListNotice(account: unknown, sync: MailSyncResult): string {
   if (newest) {
     return `The newest message in the inbox of ${target} on this Mac arrived at ${newest}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
   }
-  if (sync.failures.every((failure) => failure.reason === 'stale' || failure.reason === 'no_server_contact')) {
-    return `Mail took the refresh request for ${target}, but nothing came back from the mail server while this read waited, so it is not confirmed that the list below matches the server: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
+  if (sync.failures.every((failure) => ['stale', 'offline', 'not_fetched'].includes(failure.reason))) {
+    return `Mail took the refresh request for ${target}, but did not confirm that it compared the inbox with the mail server while this read waited (Mail may have the account offline), so it is not confirmed that the list below matches the server: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
   }
   return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
 }

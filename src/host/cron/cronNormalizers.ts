@@ -73,7 +73,7 @@ export interface CronAgentActionResult {
   mailSyncFailed?: true;
   /** The refresh went through but the inbox on this Mac had nothing recent: the notice says "may not have synced". */
   mailSyncStale?: true;
-  /** The refresh went through but nothing came back from the mail server during the wait: "may not have synced". */
+  /** Mail took the refresh but did not confirm it fetched the inbox from the server: "may not have synced". */
   mailSyncUnconfirmed?: true;
 }
 

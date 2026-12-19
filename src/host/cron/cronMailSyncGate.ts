@@ -4,7 +4,7 @@
 // The mail tool refreshes Mail before list_messages and records the outcome as metadata.mailSync.
 // When the last list of some mailbox in the run came after a refresh that was not confirmed (Mail
 // failed it: 'failed'; Mail took it but the inbox on this Mac has nothing recent: 'stale'; or Mail
-// took it but nothing came back from the mail server while the read waited: 'unconfirmed'), the host
+// took it but its sync log shows no fetch of the inbox from the server, or the account offline: 'unconfirmed'), the host
 // (not the model) treats what was read as possibly out of date: tasks with urgency criteria do not
 // interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed text.
 // Item lines and headings the model labelled as due today are rewritten too (summary, full report,
@@ -97,7 +97,7 @@ function capMustTodayItems(text: string, readSources: ReadonlySet<ConfirmedSourc
 
 /**
  * Why a run's mail read is not confirmed fresh: Mail failed the refresh; or took it but its inbox has
- * nothing recent; or took it but nothing came back from the mail server while the read waited.
+ * nothing recent; or took it but did not fetch the inbox from the server (or has the account offline).
  */
 type CronMailSyncState = 'failed' | 'stale' | 'unconfirmed';
 
@@ -111,7 +111,7 @@ function syncState(sync: object): CronMailSyncState | undefined {
   const { ok, failures } = sync as { ok?: unknown; failures?: unknown };
   if (ok !== false) return undefined;
   const reasons = Array.isArray(failures) ? failures.map((failure) => (failure as { reason?: unknown })?.reason) : [];
-  if (reasons.length === 0 || !reasons.every((reason) => reason === 'stale' || reason === 'no_server_contact')) return 'failed';
+  if (reasons.length === 0 || !reasons.every((reason) => reason === 'stale' || reason === 'offline' || reason === 'not_fetched')) return 'failed';
   return reasons.every((reason) => reason === 'stale') ? 'stale' : 'unconfirmed';
 }
 

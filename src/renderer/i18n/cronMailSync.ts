@@ -3,7 +3,7 @@ interface CronMailSyncCopy {
   notice: string;
   /** When Mail took the refresh but the inbox had nothing recent (CRON_MAIL_SYNC_STALE_NOTICE). */
   staleNotice: string;
-  /** When Mail took the refresh but nothing came back from the mail server (CRON_MAIL_SYNC_UNCONFIRMED_NOTICE). */
+  /** When Mail took the refresh but did not confirm it fetched the inbox from the server (CRON_MAIL_SYNC_UNCONFIRMED_NOTICE). */
   unconfirmedNotice: string;
   syncAgain: string;
   openDirectMailbox: string;

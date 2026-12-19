@@ -104,8 +104,9 @@ export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电
 export const CRON_MAIL_SYNC_STALE_NOTICE_EN = 'Your mailbox may not have synced: the inbox on this Mac hasn\'t received anything new in over a day, so the emails below come from an older copy and may no longer be in your inbox.';
 
 /**
- * 同步命令「邮件」照收了，收件箱也有近期的信，但等待期间「邮件」和这个账号的邮件服务器之间没有任何往来
- * （mailServerContact）：没法确认这次真的同步过。运行详情里的同一句在 renderer i18n/cronMailSync 的 unconfirmedNotice。
+ * 同步命令「邮件」照收了，收件箱也有近期的信，但等待期间「邮件」自己的同步记录里没有这个账号收件箱向服务器
+ * 取信件清单的记录，或记着账号已离线（mailSyncLog）：没法确认这次真的同步过。运行详情里的同一句在
+ * renderer i18n/cronMailSync 的 unconfirmedNotice。
  */
 export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE = '邮箱可能没有同步：这次没能确认这台电脑上的“邮件”连上了邮件服务器，下面的邮件来自本机的副本，可能已经不在收件箱里了。';
 

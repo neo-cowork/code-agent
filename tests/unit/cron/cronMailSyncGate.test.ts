@@ -3,7 +3,7 @@
 // Real CronService.triggerJob → executeCronAgentAction → completion notice gate, real SQLite (:memory:),
 // real mail tool through the real tool resolver, real Mail connector and runAppleScript; where a run reads
 // the calendar, the real calendar tool and connector over a fake native bridge. Scripted: the model step
-// (it calls the tools, then answers), the osascript and nettop processes and the server-name lookup.
+// (it calls the tools, then answers), the osascript and `log show` processes.
 // ============================================================================
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,8 +17,7 @@ const state = vi.hoisted(() => ({
   db: null as BetterSqlite3.Database | null,
   orchestrator: null as unknown,
   runProcess: vi.fn(),
-  runNettop: vi.fn(),
-  lookup: vi.fn(),
+  runLog: vi.fn(),
   recordEvent: vi.fn(async () => undefined),
   notifyTaskComplete: vi.fn(),
   log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -35,14 +34,13 @@ vi.mock('child_process', async (importOriginal) => {
         args: string[],
         options: unknown,
       ) => {
-        if (file === 'nettop') return state.runNettop(file, args, options);
+        if (file === 'log') return state.runLog(file, args, options);
         if (file === 'osascript') return state.runProcess(file, args, options);
         return promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions);
       },
     }),
   };
 });
-vi.mock('dns/promises', async (importOriginal) => ({ ...(await importOriginal<typeof import('dns/promises')>()), lookup: state.lookup }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (original) => ({
   ...(await original<typeof import('../../../src/host/permissions/envAssist/shellBridge/client')>()),
   resolveShellBridgeClientFromEnv: () => fake.client,
@@ -222,8 +220,8 @@ interface ScriptedRun {
   inboxAgesMs?: number[];
   /** Raw answers to the inbox checks, in order (used before inboxAgesMs), e.g. an error inside the script. */
   inboxLines?: string[];
-  /** Nothing comes back on Mail's server connections while the read waits (default: the server answers). */
-  serverSilent?: boolean;
+  /** What Mail's sync log shows for each inbox after the commands (default: fetched from the server). */
+  inboxSyncLog?: 'offline' | 'not_fetched';
   /** Before the mail lists, the model reads the calendar (real calendar tool) and it holds these events. */
   calendarEvents?: Array<{ title: string; startMs: number }>;
   answer: string;
@@ -231,6 +229,14 @@ interface ScriptedRun {
 
 const HOUR_MS = 60 * 60 * 1000;
 const TWO_DAYS_MS = 48 * HOUR_MS;
+
+/** How `log show` stamps an event: local wall clock with microseconds and the UTC offset. */
+function logTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (value: number, size = 2) => String(value).padStart(size, '0');
+  const offset = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}200${offset >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(offset) / 60))}${pad(Math.abs(offset) % 60)}`;
+}
 
 /** The local wall-clock text Mail's isoDateText handler prints for an instant. */
 function localIso(ms: number): string {
@@ -251,24 +257,22 @@ function scriptRun(run: ScriptedRun): void {
   const inboxAges = [...(run.inboxAgesMs ?? [])];
   const inboxLines = [...(run.inboxLines ?? [])];
   let lastSynced = '';
-  // Every account the run names gets its own server port, so Mail's connection to it is told apart by port.
-  const names = [...new Set([
-    ...run.lists.map((list) => list.account),
-    ...[...run.syncReplies, ...(run.inboxLines ?? [])].flatMap((reply) => reply.split('\n').map((line) => line.split('|')[0])),
-  ].filter(Boolean))];
-  const portOf = (name: string) => 2000 + Math.max(0, names.indexOf(name));
-  const withServers = (reply: string) => [reply, ...reply.split('\n').map((line) => line.split('|')[0]).filter(Boolean)
-    .map((name) => `#server|${name}|imap.${portOf(name)}.example|${portOf(name)}`)].join('\n');
-  let looks = 0;
-  state.runNettop.mockReset();
-  state.runNettop.mockImplementation(async () => {
-    looks += 1;
-    const bytes = run.serverSilent ? 5000 : 5000 + looks * 1000;
-    const lines = names.map((name, index) => `tcp4 10.0.0.2:${50000 + index}<->203.0.113.7:${portOf(name)},${bytes},`);
-    return { stdout: [',bytes_in,', 'Mail.4242,,0,', ...lines].join('\n'), stderr: '' };
+  // Mail's answer to the inbox check also names every enabled account; its sync log then shows each inbox.
+  let lastInboxAccounts: string[] = [];
+  const withAccounts = (reply: string) => {
+    lastInboxAccounts = reply.split('\n').map((line) => line.split('|')[0]).filter(Boolean);
+    return [reply, ...lastInboxAccounts.map((name) => `#account|${name}`)].join('\n');
+  };
+  state.runLog.mockReset();
+  state.runLog.mockImplementation(async () => {
+    const text = run.inboxSyncLog === 'offline' ? 'Stopping because account went offline'
+      : run.inboxSyncLog === 'not_fetched' ? 'Created mailbox sync task forcing full sync with progress 0x1'
+        : 'Sync UIDs operation finished; fetched message numbers (37): 1:37; fetched UIDs (37)';
+    const lines = lastInboxAccounts.map((name) => JSON.stringify({
+      category: 'IMAPSyncActivity', timestamp: logTime(Date.now()), eventMessage: `["${name.slice(0, 2)}..."<${name.length} chars, hash=9d61> - Inbox] <Sync> ${text}`,
+    }));
+    return { stdout: [...lines, JSON.stringify({ count: lines.length, finished: 1 })].join('\n'), stderr: '' };
   });
-  state.lookup.mockReset();
-  state.lookup.mockResolvedValue([{ address: '203.0.113.7', family: 4 }]);
   fake.reset();
   for (const [index, event] of (run.calendarEvents ?? []).entries()) {
     fake.state.items.push({ id: `ev-${index}`, calendarId: 'c-work', calendar: 'Work', title: event.title, startMs: event.startMs, endMs: event.startMs + HOUR_MS });
@@ -283,7 +287,7 @@ function scriptRun(run: ScriptedRun): void {
     }
     if (script.includes('set inboxRef to mailbox "INBOX" of acc')) {
       const line = inboxLines.shift();
-      return { stdout: withServers(line ?? `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`), stderr: '' };
+      return { stdout: withAccounts(line ?? `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`), stderr: '' };
     }
     if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
     throw new Error(`unexpected osascript: ${script.join(' / ')}`);
@@ -700,17 +704,17 @@ function reviewCard(): { summaryText?: string; summaryLine?: string; triage?: { 
   return call?.[0].configPatch?.pendingReview?.digest as ReturnType<typeof reviewCard>;
 }
 
-describe('morning triage: Mail took the sync and the inbox has last night\'s mail, but nothing came back from the mail server', () => {
-  it('realrun149 run 3: the moved contract is still in the copy on this Mac → "may not have synced", can_wait, no notice; then a genuinely synced run alerts', async () => {
+describe('morning triage: Mail took the sync and the inbox has last night\'s mail, but Mail did not fetch the inbox from the server', () => {
+  it('realrun149 run 3: Mail has the account offline, the moved contract is still in the copy on this Mac → "may not have synced", can_wait, no notice; then a genuinely synced run alerts', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-cut', mailbox: 'INBOX' }], syncReplies: ['163-cut|ok'], inboxAgesMs: [10 * HOUR_MS], serverSilent: true, answer: MUST_TODAY_ANSWER });
+    scriptRun({ lists: [{ account: '163-cut', mailbox: 'INBOX' }], syncReplies: ['163-cut|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', answer: MUST_TODAY_ANSWER });
     const { job, execution, result } = await runNow(morningTriageInput('zh'), 1);
 
     expect(execution?.status).toBe('completed');
-    expect(toolOutputs[0].split('\n')[0]).toMatch(/^Mail took the refresh request for the account "163-cut", but nothing came back from the mail server while this read waited/);
+    expect(toolOutputs[0].split('\n')[0]).toMatch(/^Mail took the refresh request for the account "163-cut", but did not confirm that it compared the inbox with the mail server while this read waited/);
     expect(toolOutputs[0]).toContain('今天11:00前必须本人到场签合同');
     expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({
-      ok: false, accounts: [], failures: [{ account: '163-cut', reason: 'no_server_contact' }], settleMs: MAIL_APP_SYNC.SETTLE_MS,
+      ok: false, accounts: [], failures: [{ account: '163-cut', reason: 'offline' }], settleMs: MAIL_APP_SYNC.SETTLE_MS,
     })]]);
     expect(result.urgency).toBe('can_wait');
     expect(result.mailSyncFailed).toBe(true);
@@ -726,7 +730,7 @@ describe('morning triage: Mail took the sync and the inbox has last night\'s mai
     expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
     expect(gateWarnings()).toEqual([[expect.any(String), { jobId: job.id, mailSync: 'unconfirmed', urgency: 'must_today' }]]);
 
-    // The control: same account, Mail's server connection answers during the wait → unchanged, urgent notice.
+    // The control: same account, Mail's sync log shows the inbox fetched from the server → unchanged, urgent notice.
     state.log.warn.mockClear();
     scriptRun({ lists: [{ account: '163-cut', mailbox: 'INBOX' }], syncReplies: ['163-cut|ok'], inboxAgesMs: [10 * HOUR_MS], answer: MUST_TODAY_ANSWER });
     const control = await runNow(morningTriageInput('zh'), 1);
@@ -743,7 +747,7 @@ describe('morning triage: Mail took the sync and the inbox has last night\'s mai
 
   it('the English template gets the English "may not have synced" sentence', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-cut-en', mailbox: 'INBOX' }], syncReplies: ['163-cut-en|ok'], inboxAgesMs: [10 * HOUR_MS], serverSilent: true, answer: R1_ANSWER_EN });
+    scriptRun({ lists: [{ account: '163-cut-en', mailbox: 'INBOX' }], syncReplies: ['163-cut-en|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', answer: R1_ANSWER_EN });
     const { result } = await runNow(morningTriageInput('en'), 1);
     expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe('Your mailbox may not have synced: this run couldn\'t confirm that Mail on this Mac reached your mail server, so the emails below come from the copy on this Mac and may no longer be in your inbox.');
     expect(result.urgency).toBe('can_wait');
@@ -754,7 +758,7 @@ describe('morning triage: Mail took the sync and the inbox has last night\'s mai
 describe('the exact R1 report (evidence line 617) and other must-today wordings, replayed through the finish path', () => {
   it('zh: the R1 line no longer reads as something to act on now — summary, full report and review card', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-r1', mailbox: 'INBOX' }], syncReplies: ['163-r1|ok'], inboxAgesMs: [10 * HOUR_MS], serverSilent: true, answer: R1_ANSWER });
+    scriptRun({ lists: [{ account: '163-r1', mailbox: 'INBOX' }], syncReplies: ['163-r1|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline', answer: R1_ANSWER });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     const relabelled = '可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：「客户要求今天11:00前本人到客户公司3楼会议室签合同（编号 MS-1218-R1），现已下午，截止已过，需立即联系对方确认能否补救。」';
     const expected = [
@@ -792,7 +796,7 @@ describe('the exact R1 report (evidence line 617) and other must-today wordings,
 
   it('en: "Must do today" and "Due today" lines become "Can wait", quoted as what was written', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-r1-en', mailbox: 'INBOX' }], syncReplies: ['163-r1-en|ok'], inboxAgesMs: [10 * HOUR_MS], serverSilent: true, answer: R1_ANSWER_EN });
+    scriptRun({ lists: [{ account: '163-r1-en', mailbox: 'INBOX' }], syncReplies: ['163-r1-en|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'not_fetched', answer: R1_ANSWER_EN });
     const { result } = await runNow(morningTriageInput('en'), 1);
     expect(result.digest.summary.split('\n')).toEqual([
       'urgency: can_wait',
@@ -812,7 +816,7 @@ describe('the exact R1 report (evidence line 617) and other must-today wordings,
     } as CronJobDefinition;
     const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
     scriptRun({
-      lists: [{ account: '163-r1-push', mailbox: 'INBOX' }], syncReplies: ['163-r1-push|ok'], inboxAgesMs: [10 * HOUR_MS], serverSilent: true,
+      lists: [{ account: '163-r1-push', mailbox: 'INBOX' }], syncReplies: ['163-r1-push|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
       answer: ['## 今日必办', `- ${R1_ITEM}`, `今日必办：${R1_ITEM}`, R1_ANSWER.slice(R1_ANSWER.indexOf('<cron_summary>'))].join('\n'),
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
