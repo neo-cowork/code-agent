@@ -3,9 +3,22 @@ import type { ToolExecutionResult } from '../types';
 import { fetchNativeDocument } from './fetchDocument';
 import { extractHtmlTitle, smartHtmlToText, smartTruncate } from './htmlUtils';
 
-function unavailable(signIn = false): ToolExecutionResult {
-  const reason = signIn ? 'This page requires sign-in.' : 'I could not read this page.';
-  return { success: false, error: reason + ' Would you like me to open it in the background?' };
+const SIGN_IN = 'This page requires sign-in.';
+
+function unavailable(reason = 'I could not read this page.'): ToolExecutionResult {
+  return {
+    success: false, error: reason + ' Would you like me to open it in the background?',
+    ...(reason === SIGN_IN ? { metadata: { foregroundSignInRequired: true } } : {}),
+  };
+}
+
+// Name only the cause the response status proves, so the reply does not guess one.
+function failureReason(error: unknown): string | undefined {
+  const status = Number(error instanceof Error && /^HTTP (\d{3})\b/.exec(error.message)?.[1]);
+  if (status === 401) return SIGN_IN;
+  if (status === 404 || status === 410) return 'This page does not exist at that address.';
+  if (status >= 500) return 'The site is having a temporary problem, so I could not read this page.';
+  return undefined;
 }
 
 // Check the final response before decoding. The header may be absent or
@@ -47,12 +60,12 @@ export async function readForegroundPage(url?: string): Promise<ToolExecutionRes
   try {
     const page = await fetchNativeDocument(url, readPageText);
     const html = page.contentType.toLowerCase().includes('html');
-    if (html && /<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(page.content)) return unavailable(true);
+    if (html && /<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(page.content)) return unavailable(SIGN_IN);
     const title = html && extractHtmlTitle(page.content);
     const body = html ? smartHtmlToText(page.content, page.finalUrl) : page.content;
     if (!title && !body.trim()) return unavailable();
     return { success: true, output: smartTruncate((title ? 'Title: ' + title + '\n' : '') + body, 8000) };
   } catch (error) {
-    return unavailable(error instanceof Error && /^HTTP 401\b/.test(error.message));
+    return unavailable(failureReason(error));
   }
 }

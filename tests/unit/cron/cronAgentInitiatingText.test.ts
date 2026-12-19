@@ -72,6 +72,23 @@ afterEach(() => {
 });
 
 describe('executeCronAgentAction：发起话声明', () => {
+  it('keeps advisory action IDs out of the model prompt and permission inputs', async () => {
+    const action = { type: 'agent', agentType: 'default', prompt: 'Read my inbox.' } as AgentAction;
+    const definition = definitionFor(action);
+    await executeCronAgentAction(host, definition, action);
+    await executeCronAgentAction(host, {
+      ...definition, metadata: { plannedActionIds: ['mail.send', 'file.write'] },
+    }, action);
+    expect(state.calls).toHaveLength(2);
+    expect(state.calls[1].prompt).toContain(action.prompt);
+    expect(state.calls[1].prompt).not.toContain('mail.send');
+    expect(state.calls[1].options).toMatchObject({
+      initiatingUserText: action.prompt, cronPreapprovedRuleIds: [], cronReviewedRuleIds: [],
+    });
+    expect(state.calls[1].options).toEqual(state.calls[0].options);
+    expect(state.calls[1].metadata).toEqual(state.calls[0].metadata);
+  });
+
   it('普通定时任务 → initiatingUserText 就是用户写的提示词正文', async () => {
     const action = { type: 'agent', prompt: PROMPT } as AgentAction;
     await executeCronAgentAction(host, definitionFor(action), action);
