@@ -41,10 +41,11 @@ export const DEFAULT_MODELS = {
 } as const;
 
 /**
- * 每家看图用哪一款：在售能看图的里面最新的（输入价封顶，见 update-model-catalog.mjs pickVisionDefault），
+ * 每家看图用哪一款：在售能看图的里面最新的，
  * 随目录更新脚本重算，不要手写型号。
  */
 export const VISION_DEFAULT_MODELS: Partial<Record<string, string>> = catalogTables.visionDefaults;
+export const VISION_RELEASE_DATES: Record<string, Record<string, string>> = catalogTables.visionReleaseDates;
 
 /**
  * 智谱官方端点（open.bigmodel.cn + ZHIPU_OFFICIAL_API_KEY）上的免费快模型。
