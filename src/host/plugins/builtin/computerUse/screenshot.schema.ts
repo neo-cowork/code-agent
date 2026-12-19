@@ -6,6 +6,8 @@ export const screenshotSchema: ToolSchema = {
   name: 'screenshot',
   description: `Capture a screenshot of the screen or a specific window, with optional AI analysis.
 
+Built-in analysis (analyze=true) sends the image to a vision provider after one-time approval. Use the host approval and result for the actual recipient, never infer it from the chat model. Respect a decline and do not retry through other tools.
+
 IMPORTANT — visibility caveat: by default the assistant only gets back a file path. The image bytes are NOT injected into the conversation. To actually see what's on screen you must either:
   (a) call this tool with analyze=true (and optionally a prompt), or
   (b) chain the image_analyze tool on the returned path afterward.

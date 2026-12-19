@@ -41,6 +41,7 @@ export function normalizePermissionRequest(
     handback: request.handback,
     boundary: request.boundary,
     details: {
+      screenshotSend: request.details.screenshotSend,
       pluginId: request.details.pluginId,
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,

@@ -5,11 +5,12 @@
 // ============================================================================
 
 import type { Tool, ToolContext, ToolExecutionResult } from '../types';
+import { captureNamedWindow } from './windowCapture';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
 import * as fs from 'fs';
-import { analyzeImageWithVisionDetailed } from '../../services/desktop/visionAnalysisService';
+import { analyzeImageWithVisionDetailed, type VisionAnalysisResult } from '../../services/desktop/visionAnalysisService';
 import { getComputerSurface } from '../../services/desktop/computerSurface';
 import { persistBrowserComputerProofFromResult } from '../../session/browserComputerProofStore';
 import {
@@ -22,6 +23,9 @@ import { getToolScreenshotDir } from '../utils/toolScreenshotDir';
 
 import { getDatabase } from '../../services/core/databaseService';
 import { getBackgroundRunOriginalUserRequest } from '../../services/commandCenter/backgroundTaskReportCleanup';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('ScreenshotTool');
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 
 const execAsync = promisify(exec);
@@ -130,6 +134,8 @@ export const screenshotTool: Tool = {
   name: 'screenshot',
   description: `Capture a screenshot of the screen or a specific window, with optional AI analysis.
 
+Built-in analysis (analyze=true) sends the image to a vision provider after one-time approval. Use the host approval and result for the actual recipient, never infer it from the chat model. Respect a decline and do not retry through other tools.
+
 IMPORTANT — visibility caveat: by default the assistant only gets back a file path. The image bytes are NOT injected into the conversation. To actually see what's on screen you must either:
   (a) call this tool with analyze=true (and optionally a prompt), or
   (b) chain the image_analyze tool on the returned path afterward.
@@ -222,14 +228,41 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
+    let capture: Awaited<ReturnType<typeof captureNamedWindow>> | undefined;
     try {
+      if (target === 'window' || params.windowName !== undefined) {
+        if (process.platform === 'darwin' && typeof windowName === 'string' && windowName.trim() && !region) {
+          capture = await captureNamedWindow(windowName.trim()).catch((err: unknown) => {
+            const cause = detectScreenshotFailureCause({
+              platform: process.platform,
+              env: process.env,
+              message: err instanceof Error ? err.message : String(err),
+              stderr: getScreenshotFailureStderr(err),
+            });
+            logger.warn('Named window capture failed before send', { kind: cause.kind });
+            return undefined;
+          });
+        }
+        if (!capture) {
+          return {
+            success: false,
+            metadata: {
+              captureFailure: 'window_unverified',
+              target,
+              windowName,
+              scope: 'window',
+              analysisRequested: !!analyze,
+            },
+            error: 'Cannot verify the window. Specify a unique visible app or window title on macOS without a screen region.',
+          };
+        }
+        fs.copyFileSync(capture.file, outputPath);
+      }
       // macOS screenshot command
-      if (process.platform === 'darwin') {
+      else if (process.platform === 'darwin') {
         let command: string;
 
-        if (target === 'window' && windowName) {
-          command = `screencapture -l$(osascript -e 'tell app "${windowName}" to id of window 1') "${outputPath}"`;
-        } else if (region) {
+        if (region) {
           // Capture specific region
           command = `screencapture -R${region.x},${region.y},${region.width},${region.height} "${outputPath}"`;
         } else {
@@ -294,6 +327,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
 
       // 如果启用分析，进行视觉分析
       let analysis: string | null = null;
+      let approvedRecipient: Extract<VisionAnalysisResult, { ok: true }>['approvedRecipient'];
       // 分析图像的尺寸记账（供下游坐标变换把图像坐标换算回逻辑屏幕点）
       let visionDims: {
         originalWidth: number | null;
@@ -311,33 +345,44 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         const displayInfo = await getComputerSurface().getDisplayInfo().catch(() => null);
 
         const analysisResult = await analyzeImageWithVisionDetailed({
-          imagePath: outputPath,
+          imagePath: capture?.file ?? outputPath,
           prompt: analysisPrompt,
           source: 'screenshot',
+          screenshot: {
+            requestPermission: context.requestPermission,
+            signal: context.abortSignal,
+            scope: capture ? 'window' : region ? 'region' : 'screen',
+            toolCallId: context.currentToolCallId,
+          },
           scaleFactorHint: displayInfo?.backingScaleFactor,
         });
 
         if (!analysisResult.ok) {
           return withScreenshotProof({
             success: false,
-            error: buildAnalysisFailureMessage({
-              outputPath,
-              sizeBytes: stats.size,
-              target,
-              windowName,
-              timestampIso,
-              reason: analysisResult.error,
-            }),
+            error: ['not_approved', 'unverified_destination', 'approval_unavailable'].includes(analysisResult.reason)
+              ? analysisResult.error
+              : buildAnalysisFailureMessage({
+                outputPath,
+                sizeBytes: stats.size,
+                target,
+                windowName,
+                timestampIso,
+                reason: analysisResult.error,
+              }),
             outputPath,
             metadata: {
               path: outputPath,
               size: stats.size,
               target,
               windowName,
+              scope: capture ? 'window' : region ? 'region' : 'screen',
               analyzed: false,
               analysisRequested: true,
               analysis: null,
               visionAnalysis: analysisResult,
+              ...(analysisResult.reason === 'unverified_destination' ? { captureFailure: analysisResult.reason } : {}),
+              ...(analysisResult.attemptedRecipient ? { attemptedRecipient: analysisResult.attemptedRecipient } : {}),
               cannotObserveScreen: true,
               originalWidth: analysisResult.originalWidth,
               originalHeight: analysisResult.originalHeight,
@@ -353,6 +398,11 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         }
 
         analysis = analysisResult.analysis;
+        approvedRecipient = analysisResult.approvedRecipient;
+        const recipient = approvedRecipient;
+        if (recipient) {
+          output += `\nNeo showed the screenshot recipient and received one-time user approval before sending: ${recipient.provider} / ${recipient.model} at ${recipient.origin}.`;
+        }
         visionDims = {
           originalWidth: analysisResult.originalWidth,
           originalHeight: analysisResult.originalHeight,
@@ -383,6 +433,8 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
           size: stats.size,
           target,
           windowName,
+          scope: capture ? 'window' : region ? 'region' : 'screen',
+          ...(approvedRecipient ? { approvedRecipient } : {}),
           analyzed: !!analysis,
           analysisRequested: !!analyze,
           analysis,
@@ -410,6 +462,8 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
         error: `Failed to capture screenshot: ${message}\n${formatScreenshotFailureCause(cause)}`,
         metadata: { failureCause: cause.kind },
       };
+    } finally {
+      await capture?.cleanup();
     }
   },
 };

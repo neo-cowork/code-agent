@@ -424,7 +424,7 @@ export class ResponsesProvider implements Provider {
     config: ModelConfig,
     onStream?: StreamCallback,
     signal?: AbortSignal,
-    options?: InferenceOptions,
+    options?: InferenceOptions & { checkScreenshot?: (url: string, body: unknown) => void },
   ): Promise<ModelResponse> {
     const baseUrl = resolveProviderBaseUrl(config);
     const caps = resolveModelCapabilities(config.provider, config.model);
@@ -477,6 +477,7 @@ export class ResponsesProvider implements Provider {
       body: JSON.stringify(requestBody),
       signal,
       provider: config.provider,
+      ...(options?.checkScreenshot ? { checkScreenshot: options.checkScreenshot } : {}),
       ...(onStream ? { stream: true } : {}),
     });
     let response = await sendRequest(body);
@@ -486,7 +487,7 @@ export class ResponsesProvider implements Provider {
       errorText = await response.text();
       // 带档请求被拒（SERVICE_TIER_REJECTION 信号集）→ warn 留痕后摘档重试一次；
       // 其余错误走下面的原样抛，不做第二次请求。
-      const rejection = config.serviceTier ? matchServiceTierRejection(response.status, errorText) : undefined;
+      const rejection = !options?.checkScreenshot && config.serviceTier ? matchServiceTierRejection(response.status, errorText) : undefined;
       if (rejection) {
         logger.warn('[ResponsesProvider] service_tier rejected; retrying once at the standard tier', {
           provider: config.provider,
@@ -500,7 +501,7 @@ export class ResponsesProvider implements Provider {
         errorText = response.ok ? undefined : await response.text();
       }
     }
-    if (!response.ok && errorText !== undefined && Array.isArray(body.tools) && body.tools.some(isWebSearchTool)) {
+    if (!response.ok && !options?.checkScreenshot && errorText !== undefined && Array.isArray(body.tools) && body.tools.some(isWebSearchTool)) {
       const featureCode = matchResponsesFeatureRejection(response.status, errorText);
       if (featureCode) {
         logger.warn('[ResponsesProvider] web_search rejected by relay; retrying once without it', {

@@ -420,7 +420,7 @@ export class CodeAgentMCPServer {
           const { screenshotTool } = await import('../tools/vision/screenshot.js');
           const ctx = {
             workingDirectory: pathJoin(homedir(), CONFIG_DIR_NEW),
-            requestPermission: async () => true,
+            requestPermission: async () => false,
           };
           const result = await screenshotTool.execute((args ?? {}) as Record<string, unknown>, ctx as never);
           return {

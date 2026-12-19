@@ -65,6 +65,7 @@ import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../.
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
+import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
   closePlanningTasksForHandoff,
@@ -105,6 +106,9 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
   sensitiveStepReport?: string;
+  screenshotReport?: { success: boolean; content: string };
+  screenshotCallCount?: number;
+  nonScreenshotToolSeen?: true;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
@@ -735,6 +739,13 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        if (call.name === 'screenshot') {
+          task.screenshotCallCount = (task.screenshotCallCount ?? 0) + 1;
+          if (task.screenshotCallCount > 1) delete task.screenshotReport;
+        } else if (call.name !== 'tool_search' && call.name !== 'ToolSearch') {
+          task.nonScreenshotToolSeen = true;
+          delete task.screenshotReport;
+        }
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
@@ -764,6 +775,10 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
+        && isBuiltInScreenshotAnalysisResult(result)) {
+        task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
+      }
       const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
       if (typeof processCwd === 'string' && processCwd) {
         const entry = this.shellCommandsByTask.get(taskId)?.find((item) => item.callId === result.toolCallId);
@@ -891,6 +906,11 @@ export class SessionCommandCenter {
     modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
+      status = 'failed';
+      detail = task.screenshotReport.content;
+      modelNote = undefined;
+    }
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({
@@ -1037,6 +1057,8 @@ export class SessionCommandCenter {
     if (task.leftoverPaths) {
       // Terminal projection owns the parent reply, including retries. No second model turn.
       wakeSkipped = 'delete_incomplete_fixed_reply';
+    } else if (task.screenshotReport) {
+      wakeSkipped = 'screenshot_report';
     } else if (task.sensitiveStepReport) {
       wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });

@@ -62,7 +62,8 @@ export function isDelegatedTaskPrompt(text: string): boolean {
 }
 
 export function delegatedOriginalUserRequest(text: string): string | undefined {
-  return /<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/i.exec(text)?.[1]?.trim();
+  // The screen capture rule mentions the tag inline before the actual block.
+  return /^<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/im.exec(text)?.[1]?.trim();
 }
 
 /** The human-readable plan inside an already wrapped prompt; any other text is returned unchanged. */
