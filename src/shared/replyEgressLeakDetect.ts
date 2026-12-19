@@ -26,9 +26,9 @@ const MIN_ENGLISH_NARRATION_WORDS = 4;
 const MAX_TOKEN_SAMPLE_CHARS = 60;
 const ENGLISH_SAMPLE_WORD_LIMIT = 5;
 
-const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|chained)\b/i;
+const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|chained|step\s+\d+\b.{0,50}\brunning)\b/i;
 const REFERENCED_LANE_RE = /\b(?:this|that|the|a)\s+lane\b/i;
-const QUEUE_LANE_RE = /\b(?:one|same|single|its own|separate|shared|dedicated|task|job|background|queue)\s+lane\b/i;
+const QUEUE_LANE_RE = /\b(?:one|same|single|its own|separate|shared|dedicated|task|job|background|queue|project|work|processing|execution)\s+lane\b/i;
 
 const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
   /\blane_key\b/gi,
