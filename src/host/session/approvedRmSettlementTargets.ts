@@ -18,7 +18,7 @@ export function recordApprovedRmSettlementTargets(
   sessionId: string | undefined,
   runId: string | undefined,
   paths: readonly string[],
-  source: 'approval' | 'unfinished_rm' = 'approval',
+  source: 'approval' | 'unfinished_rm' | 'delete_failure' = 'approval',
   options?: { includeDirectories?: boolean },
 ): void {
   if (!sessionId || paths.length === 0) return;
@@ -35,7 +35,7 @@ export function recordApprovedRmSettlementTargets(
   for (const path of paths) {
     try {
       const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat?.isFile() || stat?.isSymbolicLink()) {
+      if (stat?.isFile()) {
         if (otherRunFileCount + targets.files.size < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) targets.files.add(path);
       } else if (stat?.isDirectory() && options?.includeDirectories === true
         && otherRunDirectoryCount + targets.directories.size < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
