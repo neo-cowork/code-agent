@@ -336,7 +336,11 @@ it('preserves a disabled legacy vision choice on mount and restores it when re-e
   const legacy = { ...strategy, profiles: { ...strategy.profiles, vision } };
   const onChange = vi.fn();
   const props = { settings, config: current, defaultModel: current, strategy: legacy, onChange, onMemoryRouteChange: vi.fn() };
-  const providers = { ...settings.models.providers, gemini: { enabled: true, apiKeyConfigured: true } };
+  const providers = {
+    ...settings.models.providers,
+    xiaomi: { enabled: true, apiKeyConfigured: true },
+    gemini: { enabled: true, apiKeyConfigured: true },
+  };
   const { rerender } = render(<TaskStrategySettingsPanel {...props} providerConfigs={{
     ...providers, xiaomi: { ...providers.xiaomi, models: { [vision.model]: { enabled: false } } },
   }} />);
