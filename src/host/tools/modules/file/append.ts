@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
@@ -120,6 +121,8 @@ class AppendHandler implements ToolHandler<Record<string, unknown>, string> {
           meta: { outputPath: resolvedPath },
         };
       }
+      const blocked = await spreadsheetWriteFailure(resolvedPath);
+      if (blocked) return blocked;
       await fs.appendFile(resolvedPath, content, 'utf-8');
       const stat = await fs.stat(resolvedPath);
       // Advance only this actor's known prefix, one verified chunk at a time.
