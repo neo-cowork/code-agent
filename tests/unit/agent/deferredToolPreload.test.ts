@@ -616,6 +616,28 @@ describe('deferred tool preload', () => {
     }
   });
 
+  it('nested PDF routing preloads the reader for foreground and delegated turns only within policy', () => {
+    const absolutePath = '/uploads/batch/合同/合同.PDF';
+    const attachments = [{
+      id: 'folder', type: 'file' as const, category: 'folder' as const, name: '合同',
+      mimeType: 'inode/directory', size: 42, data: '', files: [{ path: '合同/合同.PDF', size: 42, absolutePath }],
+    }];
+    const prompt = '这份合同讲什么';
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt, undefined, { attachments });
+    expect(allowedToolNames).toContain('ReadDocument');
+    expect(allowedToolNames).not.toContain('Bash');
+    expect(getDeferredToolsToPreloadForTurn({ ...runtime({ allowedToolNames }), foregroundToolFace: true }))
+      .toContain('ReadDocument');
+    for (const message of [{ content: prompt, attachments }, { content: `Read ${absolutePath}` }]) {
+      const child = runtime({ messages: [{ id: 'child', role: 'user', timestamp: 1, ...message }] });
+      expect(getDeferredToolsToPreloadForTurn(child)).toContain('ReadDocument');
+      expect(getDeferredToolsToPreloadForTurn({ ...child, deniedToolNames: ['ReadDocument'] }))
+        .not.toContain('ReadDocument');
+    }
+    attachments[0].files[0].absolutePath = '合同/合同.PDF';
+    expect(getTextForegroundToolNamesForPrompt(prompt, undefined, { attachments })).not.toContain('ReadDocument');
+  });
+
   it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {
     const englishReportTurn = "Summarize this week's sales numbers from the files in this folder into a short status report";
     expect(needsArtifactTaskBrief(englishReportTurn)).toBe(true);

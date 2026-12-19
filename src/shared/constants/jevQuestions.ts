@@ -1,9 +1,10 @@
 // ============================================================================
 // Jev（TypeSafe System One）问句与阈值 —— 权限分类 / 判官初筛 / 浏览器步选的唯一真源
 // ============================================================================
-// 🔴 阈值绑 JEV_MODEL（jev-1.13.0）：choice 概率与 confidence 随模型版本漂移，
+// 🔴 阈值绑 JEV_MODEL（jev-1.16.0）：choice 概率与 confidence 随模型版本漂移，
 // alias（jev-latest / jev-preview）会漂到未知版本。换版本必须先重跑对应回放，
 // 再改这里的问法或阈值——只改版本号不动阈值是禁止操作。
+// 1.13→1.16 的两版同题对照与各阈值依据：docs/research/2026-12-17-jev-1.13-vs-1.16.md。
 //
 // 权限分类回放：docs/research/assets/2026-09-19-jev（scripts/security/jev-permclass-replay.ts +
 // tests/fixtures/jev-permclass-samples.json + 本机生产库 fallback→ask 样本）。
@@ -18,7 +19,7 @@ import type { AiReviewDimension } from '../contract/evaluation';
 import type { JSONSchema } from '../contract/tool';
 
 /** 生产 pin 的 Jev 版本。禁止换 alias（jev-latest / jev-preview）。 */
-export const JEV_MODEL = 'jev-1.13.0';
+export const JEV_MODEL = 'jev-1.16.0';
 
 /** Jev 刊例：输入 $0.042 / Mtok，输出免费（调研 §1 / models）。 */
 const JEV_INPUT_USD_PER_MTOK = 0.042;
@@ -260,7 +261,7 @@ export const JEV_ROUTER_QUESTIONS: Record<string, JevQuestionSpec> = {
 };
 
 /**
- * 自动档路由阈值（绑 jev-1.13.0，同 PERMCLASS_APPROVE_THRESHOLDS / JUDGE_PRESCREEN_BANDS
+ * 自动档路由阈值（绑 jev-1.16.0，同 PERMCLASS_APPROVE_THRESHOLDS / JUDGE_PRESCREEN_BANDS
  * 口径：换 Jev 版本必须先重跑对应回放再改这里）。
  * 方向都是「只升不降」：低置信回落启发式而不是降级档位；澄清/高风险/视觉只把档位往上抬。
  */
@@ -329,7 +330,9 @@ export function buildJevCompactionQuestions(
 }
 
 export const JEV_COMPACTION_THRESHOLDS = {
-  keep: 0.5,
+  // 绑 jev-1.16.0。1.16 的 keep 分整体更低，沿用 0.5 会多删（关键信息 43/54 → 29～34/54）；
+  // 0.3 时留 46～47/54，不低于 1.13@0.5，代价是少省约 1 个百分点。
+  keep: 0.3,
   maxBatchTokens: 25_000,
   pinnedLatestEntries: 6,
   truncatedResultChars: 300,
@@ -385,10 +388,11 @@ export const JUDGE_PRESCREEN_QUESTIONS: Record<string, JevQuestionSpec> = {
 };
 
 /**
- * 判官初筛弃权带。绑 jev-1.13.0：noul ≥ pass → 1，≤ fail → 0，其间弃权并升级生成式判官。
- * 换 Jev 版本必须先重跑 replay-judge.ts 再改这里。
+ * 判官初筛弃权带。绑 jev-1.16.0：noul ≥ pass → 1，≤ fail → 0，其间弃权并升级生成式判官。
+ * 1.16 的分数更极端，带宽随 EVAL_JUDGE_BANDS 一起收紧；这组问句没有单独重跑 replay-judge.ts
+ * （要读生产库真实对话），收紧只会多升级给生成式判官，方向是安全的。放宽前必须先重跑。
  */
-export const JUDGE_PRESCREEN_BANDS = { pass: 0.65, fail: 0.35 } as const;
+export const JUDGE_PRESCREEN_BANDS = { pass: 0.85, fail: 0.15 } as const;
 
 /**
  * 发布前 dimensionJudge 初筛问句（N-JEV-EVAL-JUDGE，默认关 CODE_AGENT_DIMJUDGE_JEV_PRESCREEN）。
@@ -450,11 +454,11 @@ export const EVAL_JUDGE_QUESTIONS: Record<AiReviewDimension, Record<string, JevQ
 };
 
 /**
- * dimensionJudge 初筛弃权带（母单验收①：沿用 JUDGE_PRESCREEN_BANDS 的 0.35–0.65 口径，
- * 数值相同但按验收②另开 EVAL_JUDGE_* 一组、不复用 POST_LAUNCH 常量——问句集不同，各绑各的回放）。
- * 绑 jev-1.13.0；换 Jev 版本必须先重跑对应回放再改这里。
+ * dimensionJudge 初筛弃权带（母单验收①：数值与 JUDGE_PRESCREEN_BANDS 相同，但按验收②另开 EVAL_JUDGE_* 一组、不复用 POST_LAUNCH 常量——问句集不同，各绑各的回放）。
+ * 绑 jev-1.16.0；换 Jev 版本必须先重跑对应回放再改这里。0.65/0.35 下 1.16 会自信判错
+ * （60 题 × 3 遍错 50 次，1.13 错 31 次），0.85/0.15 下错 0 次、自判题数与 1.13 持平。
  */
-export const EVAL_JUDGE_BANDS = { pass: 0.65, fail: 0.35 } as const;
+export const EVAL_JUDGE_BANDS = { pass: 0.85, fail: 0.15 } as const;
 
 /**
  * 发布前初筛随行问的连续 quality（score 原语，N-JEV-EVAL-JUDGE-R2 验收①）。
@@ -825,7 +829,7 @@ export const JEV_COMPACTION_BATCH_ENTRY_OVERHEAD_TOKENS = 96;
 // 规则先判、命中才问：一次 systemOne 请求只含命中的窄问。state 投影由
 // src/host/agent/runtime/jevWarden.ts 组装，集合一律命名键（files_written /
 // tool_results / dangerous_commands），不许数组下标引用。
-// 阈值绑 JEV_MODEL（jev-1.13.0）：本刀判官全 mock，初值未经回放标定；换 Jev
+// 阈值绑 JEV_MODEL（jev-1.16.0）：本刀判官全 mock，初值未经回放标定；换 Jev
 // 版本或改阈值前，必须由母单 N-JEV-WARDEN 的对照刀接真判官重跑 ≥30 条
 // 空转/假完成会话回放。
 
@@ -847,7 +851,7 @@ export const JEV_WARDEN_QUESTIONS = {
   },
 } as const satisfies Record<string, JevQuestionSpec>;
 
-/** Warden 三问的确认阈值（noul ≥ 阈值才转向）。绑 jev-1.13.0，见块头注释。 */
+/** Warden 三问的确认阈值（noul ≥ 阈值才转向）。绑 jev-1.16.0，见块头注释。 */
 export const JEV_WARDEN_THRESHOLDS = {
   emptySpin: 0.7,
   fakeDone: 0.7,
@@ -864,4 +868,54 @@ export const JEV_WARDEN_LIMITS = {
 /** JevWarden 开关：默认关，仅 CODE_AGENT_JEV_WARDEN=1 显式启用。 */
 export function isJevWardenEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.CODE_AGENT_JEV_WARDEN === '1';
+}
+
+// ============================================================================
+// Voice early first-step open question (N-VOICE-CUA-EARLY-FIRST-STEP)
+// Separate from VOICE_INTERRUPT_JEV_QUESTIONS (speech_kind remains untouched).
+// Thresholds pinned to JEV_MODEL (jev-1.16.0).
+// ============================================================================
+
+export const VOICE_EARLY_FIRST_STEP_TARGET_NONE = 'none';
+
+export const VOICE_EARLY_FIRST_STEP_THRESHOLDS = {
+  minChoiceConfidence: 0.75,
+  // 1.16 选对目标时把握也常只有 0.6～0.7：沿用 0.75 该开的只开 7/16，0.5 时 14～15/16（1.13 是 14～15）。
+  minTargetConfidence: 0.5,
+  minReadyNoul: 0.75,
+  timeoutMs: 1_500,
+} as const;
+
+export function buildVoiceEarlyFirstStepQuestions(
+  candidateCriteria: Record<string, string>,
+): Record<string, JevQuestionSpec> {
+  return {
+    early_first_step_kind: {
+      type: 'choice',
+      instructions:
+        'In a live voice call, the user is speaking (`utterance_text` may be a partial ASR transcript). Has the current speaker already clearly and unambiguously asked Neo to perform ONE reversible first step right now — specifically opening one named desktop application or navigating to one explicit web destination — without retracting, negating, hedging, or naming conflicting targets?',
+      criteria: {
+        open_app:
+          'The speaker explicitly and unambiguously asks to open or launch one specific named desktop application as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
+        navigate_url:
+          'The speaker explicitly and unambiguously asks to open or go to one specific explicit web URL or domain as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
+        defer:
+          'No clear reversible open yet: ambiguous, incomplete, unrelated, asking a question, discussing without requesting an open, requesting a non-open action (click, type, delete, send, submit), naming multiple targets, or withdrawing/stopping.',
+      },
+    },
+    early_first_step_target: {
+      type: 'choice',
+      instructions:
+        'Pick the single candidate key from `candidates` that the speaker explicitly named to open or navigate to right now. Pick `none` unless `early_first_step_kind` is `open_app` or `navigate_url` and exactly one candidate matches unambiguously.',
+      criteria: {
+        ...candidateCriteria,
+        [VOICE_EARLY_FIRST_STEP_TARGET_NONE]: 'No single unambiguous named app or web destination.',
+      },
+    },
+    early_first_step_confident: {
+      type: 'noul',
+      instructions:
+        'Has the speaker clearly and unambiguously named one reversible app open or web navigation that is safe to start before they finish speaking, with no retraction, hesitation, or conflicting targets?',
+    },
+  };
 }

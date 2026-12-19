@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-15",
+  "updated": "2026-12-18",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -18,6 +18,120 @@
     "volcengine": "doubao-seed-2-1-pro-260915",
     "grok": "grok-4.7",
     "custom": "custom-model"
+  },
+  "visionDefaults": {
+    "openai": "gpt-6.3-astra",
+    "claude": "claude-fable-5-2",
+    "gemini": "gemini-helium",
+    "deepseek": "deepseek-flash",
+    "zhipu": "glm-5.4",
+    "qwen": "qwen4-35b-a3b",
+    "moonshot": "kimi-k3.1-pro",
+    "minimax": "MiniMax-M4-Highspeed",
+    "longcat": "LongCat-2.5",
+    "xiaomi": "mimo-v2.6-flash",
+    "openrouter": "google/gemini-helium",
+    "volcengine": "doubao-seed-2-2-turbo-261215",
+    "grok": "grok-4.7"
+  },
+  "visionReleaseDates": {
+    "openai": {
+      "gpt-6.2-sol": "2026-11-17",
+      "gpt-6.3-astra": "2026-12-11",
+      "gpt-6.1-sol": "2026-09-29",
+      "gpt-6-sol": "2026-09-22",
+      "gpt-6.1-terra": "2026-10-26",
+      "gpt-6-luna": "2026-09-22",
+      "gpt-5.5": "2026-04-23",
+      "gpt-5.5-pro": "2026-04-23",
+      "gpt-5.4": "2026-03-05",
+      "gpt-5.4-mini": "2026-03-17",
+      "gpt-5.2": "2025-12-11"
+    },
+    "claude": {
+      "claude-opus-5-5": "2026-09-22",
+      "claude-sonnet-5-5": "2026-09-28",
+      "claude-haiku-5-5": "2026-10-07",
+      "claude-fable-5-2": "2026-11-09",
+      "claude-opus-4-7": "2026-04-14",
+      "claude-sonnet-4-6": "2026-02-17",
+      "claude-haiku-4-5-20251001": "2025-10-15"
+    },
+    "gemini": {
+      "gemini-4-hydrogen": "2026-11-12",
+      "gemini-helium": "2026-12-18",
+      "gemini-4-neon": "2026-11-18",
+      "gemini-4-carbon": "2026-11-10",
+      "gemini-3.8-flash": "2026-09-02",
+      "gemini-3.5-flash-lite": "2026-07-21"
+    },
+    "deepseek": {
+      "deepseek-flash": "2026-12-14"
+    },
+    "zhipu": {
+      "glm-5.4": "2026-11-23",
+      "glm-5v-turbo": "2026-04-02",
+      "glm-5.3-flash": "2026-08-26",
+      "glm-4.6v": "2025-12-08",
+      "glm-4.6v-flash": "2025-12-08"
+    },
+    "qwen": {
+      "qwen4-max": "2026-11-16",
+      "qwen3.8-max": "2026-08-03",
+      "qwen3.7-plus": "2026-06-02",
+      "qwen3.6-plus": "2026-04-02",
+      "qwen3.8-flash": "2026-08-26",
+      "qwen3.8-omni-flash": "2026-09-17",
+      "qwen4-35b-a3b": "2026-12-04"
+    },
+    "moonshot": {
+      "kimi-k3.1-pro": "2026-10-23",
+      "kimi-k3.1-pro-highspeed": "2026-10-23",
+      "kimi-k3": "2026-07-16"
+    },
+    "minimax": {
+      "MiniMax-M4": "2026-12-03",
+      "MiniMax-M4-Highspeed": "2026-12-14",
+      "MiniMax-M3": "2026-06-01",
+      "MiniMax-M3.1-Flash": "2026-10-19"
+    },
+    "longcat": {
+      "LongCat-2.5": "2026-11-02"
+    },
+    "xiaomi": {
+      "mimo-v2.6-pro": "2026-09-22",
+      "mimo-v2.6-pro-ultraspeed": "2026-09-22",
+      "mimo-v2.6-flash": "2026-09-22"
+    },
+    "openrouter": {
+      "anthropic/claude-opus-5.5": "2026-09-22",
+      "anthropic/claude-sonnet-5.5": "2026-09-28",
+      "anthropic/claude-opus-4.7": "2026-04-16",
+      "anthropic/claude-sonnet-4.6": "2026-02-17",
+      "openai/gpt-6.2-sol": "2026-11-17",
+      "openai/gpt-5.5": "2026-04-23",
+      "openai/gpt-5.4": "2026-03-05",
+      "openai/gpt-5.4-mini": "2026-03-17",
+      "google/gemini-helium": "2026-12-18",
+      "google/gemini-4-hydrogen": "2026-11-12",
+      "google/gemini-3.1-pro-preview": "2026-02-19",
+      "google/gemini-3-flash-preview": "2025-12-17",
+      "deepseek/deepseek-v4.1-flash": "2026-09-10"
+    },
+    "volcengine": {
+      "doubao-seed-2-1-pro-260915": "2026-06-23",
+      "doubao-seed-2-2-turbo-261215": "2026-12-16",
+      "doubao-seed-2-1-turbo-260628": "2026-06-23",
+      "doubao-seed-2-1-lite-260915": "2026-09-15",
+      "doubao-seed-2-0-mini-260428": "2026-02-14"
+    },
+    "grok": {
+      "grok-4.7": "2026-09-21",
+      "grok-4.6": "2026-08-12",
+      "grok-4.3": "2026-04-17",
+      "grok-4.20-0309-reasoning": "2026-03-09",
+      "grok-4.20-0309-non-reasoning": "2026-03-09"
+    }
   },
   "contextWindows": {
     "gpt-6.2-sol": 1050000,
@@ -41,6 +155,7 @@
     "claude-sonnet-4-6": 1000000,
     "claude-haiku-4-5-20251001": 200000,
     "gemini-4-hydrogen": 1048576,
+    "gemini-helium": 1048576,
     "gemini-4-neon": 1048576,
     "gemini-4-carbon": 1048576,
     "gemini-3.8-flash": 1048576,
@@ -94,6 +209,7 @@
     "openai/gpt-5.5": 1050000,
     "openai/gpt-5.4": 1050000,
     "openai/gpt-5.4-mini": 400000,
+    "google/gemini-helium": 1048576,
     "google/gemini-4-hydrogen": 1048576,
     "google/gemini-3.1-pro-preview": 1048576,
     "google/gemini-3-flash-preview": 1048576,
@@ -104,6 +220,7 @@
     "sonar-reasoning-pro": 128000,
     "sonar-deep-research": 128000,
     "doubao-seed-2-1-pro-260915": 1048576,
+    "doubao-seed-2-2-turbo-261215": 1048576,
     "doubao-seed-2-1-turbo-260628": 262144,
     "doubao-seed-2-1-lite-260915": 1048576,
     "doubao-seed-2-0-mini-260428": 262144,
@@ -139,6 +256,7 @@
     "claude-sonnet-4-6": 128000,
     "claude-haiku-4-5-20251001": 64000,
     "gemini-4-hydrogen": 65536,
+    "gemini-helium": 65536,
     "gemini-4-neon": 65536,
     "gemini-4-carbon": 32768,
     "gemini-3.8-flash": 65536,
@@ -192,6 +310,7 @@
     "openai/gpt-5.5": 128000,
     "openai/gpt-5.4": 128000,
     "openai/gpt-5.4-mini": 128000,
+    "google/gemini-helium": 65536,
     "google/gemini-4-hydrogen": 65536,
     "google/gemini-3.1-pro-preview": 65536,
     "google/gemini-3-flash-preview": 65536,
@@ -202,6 +321,7 @@
     "sonar-reasoning-pro": 4096,
     "sonar-deep-research": 32768,
     "doubao-seed-2-1-pro-260915": 262144,
+    "doubao-seed-2-2-turbo-261215": 262144,
     "doubao-seed-2-1-turbo-260628": 262144,
     "doubao-seed-2-1-lite-260915": 262144,
     "doubao-seed-2-0-mini-260428": 131072,
@@ -388,6 +508,11 @@
       "cacheWrite": 1.25
     },
     "gemini-4-hydrogen": {
+      "input": 1.5,
+      "output": 7.5,
+      "cacheRead": 0.075
+    },
+    "gemini-helium": {
       "input": 1.5,
       "output": 7.5,
       "cacheRead": 0.075
@@ -702,11 +827,15 @@
       "output": 4.5,
       "cacheRead": 0.075
     },
+    "google/gemini-helium": {
+      "input": 1.5,
+      "output": 7.5,
+      "cacheRead": 0.075
+    },
     "google/gemini-4-hydrogen": {
       "input": 1.5,
       "output": 7.5,
-      "cacheRead": 0.075,
-      "cacheWrite": 0.083333
+      "cacheRead": 0.075
     },
     "google/gemini-3.1-pro-preview": {
       "input": 2,
@@ -732,9 +861,9 @@
       "cacheRead": 0.018
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.613616,
-      "output": 1.5075,
-      "cacheRead": 0.22
+      "input": 0.881228,
+      "output": 1.5082,
+      "cacheRead": 0.2
     },
     "sonar-pro": {
       "input": 3,
@@ -756,6 +885,11 @@
       "input": 0.8983,
       "output": 4.49149,
       "cacheRead": 0.17966
+    },
+    "doubao-seed-2-2-turbo-261215": {
+      "input": 0.44765,
+      "output": 2.23823,
+      "cacheRead": 0.02238
     },
     "doubao-seed-2-1-turbo-260628": {
       "input": 0.4453,
@@ -847,18 +981,22 @@
   "features": {
     "gpt-6.2-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.3-astra": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.1-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6-sol": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "gpt-6.1-terra": [
@@ -946,6 +1084,11 @@
       "vision",
       "reasoning"
     ],
+    "gemini-helium": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
     "gemini-4-neon": [
       "tool",
       "vision",
@@ -978,6 +1121,7 @@
     ],
     "deepseek-flash": [
       "tool",
+      "vision",
       "reasoning"
     ],
     "deepseek-v4-pro": [
@@ -1015,7 +1159,8 @@
       "reasoning"
     ],
     "glm-5.3-flash": [
-      "tool"
+      "tool",
+      "vision"
     ],
     "glm-4-flash": [
       "tool"
@@ -1187,6 +1332,11 @@
       "vision",
       "reasoning"
     ],
+    "google/gemini-helium": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
     "google/gemini-4-hydrogen": [
       "tool",
       "vision",
@@ -1223,6 +1373,11 @@
       "reasoning"
     ],
     "doubao-seed-2-1-pro-260915": [
+      "tool",
+      "vision",
+      "reasoning"
+    ],
+    "doubao-seed-2-2-turbo-261215": [
       "tool",
       "vision",
       "reasoning"
@@ -1284,6 +1439,8 @@
   "temperatureUnsupported": [
     "LongCat-2.0",
     "LongCat-2.5",
+    "MiniMax-M3",
+    "MiniMax-M3.1-Flash",
     "MiniMax-M4",
     "MiniMax-M4-Highspeed",
     "anthropic/claude-opus-4.7",
@@ -1442,6 +1599,9 @@
     "gemini-4-hydrogen": {
       "reasoning": true,
       "scaffoldTier": "strong"
+    },
+    "gemini-helium": {
+      "reasoning": true
     },
     "gemini-4-neon": {
       "reasoning": true
@@ -1623,6 +1783,9 @@
     "openai/gpt-5.4-mini": {
       "reasoning": true
     },
+    "google/gemini-helium": {
+      "reasoning": true
+    },
     "google/gemini-4-hydrogen": {
       "reasoning": true,
       "scaffoldTier": "strong"
@@ -1655,6 +1818,9 @@
     "doubao-seed-2-1-pro-260915": {
       "reasoning": true,
       "scaffoldTier": "strong"
+    },
+    "doubao-seed-2-2-turbo-261215": {
+      "reasoning": true
     },
     "doubao-seed-2-1-turbo-260628": {
       "reasoning": true

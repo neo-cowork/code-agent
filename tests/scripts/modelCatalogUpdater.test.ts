@@ -161,7 +161,9 @@ describe('model catalog updater (models.dev-first, fail-closed)', () => {
     const mutatedTables = JSON.parse(await readFile(tablesPath, 'utf8')) as {
       pricingPer1M: Record<string, { input: number; output: number }>;
       contextWindows: Record<string, number>;
+      visionReleaseDates: Record<string, Record<string, string>>;
     };
+    mutatedTables.visionReleaseDates = { openai: { stale: '2026-10-10' } };
     mutatedTables.pricingPer1M['gpt-6.2-sol'] = { input: 99, output: 199 };
     mutatedTables.contextWindows['glm-5.3-flash'] = 128_000;
     const mutatedBytes = Buffer.from(`${JSON.stringify(mutatedTables, null, 2)}\n`);
@@ -175,6 +177,7 @@ describe('model catalog updater (models.dev-first, fail-closed)', () => {
     });
 
     expect(report.ok).toBe(false);
+    expect(report.staleRows).toContain('openai/stale: visionReleaseDates stale');
     expect(report.staleRows.some((line) => line.includes('openai/gpt-6.2-sol') && line.includes('pricingPer1M'))).toBe(true);
     expect(report.staleRows.some((line) => line.includes('zhipu/glm-5.3-flash') && line.includes('contextWindows'))).toBe(true);
     expect(report.deprecatedKeptDefaults.some((line) => line.includes('perplexity/sonar-pro'))).toBe(true);
@@ -205,5 +208,85 @@ describe('model catalog updater (models.dev-first, fail-closed)', () => {
       })) as unknown as typeof fetch,
       logger: { log: () => undefined },
     })).rejects.toThrow(/\(pricing\)/);
+  });
+});
+
+describe('vision capability', () => {
+  it('selects the newest active image model even above $2, with stable ties and missing dates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'catalog-release-'));
+    const configPath = join(dir, 'config.json');
+    const catalogPath = join(dir, 'catalog.json');
+    const tablesPath = join(dir, 'tables.json');
+    const model = (release_date?: string, input = 1, status = 'active') => ({
+      release_date, status, modalities: { input: ['image'] },
+      limit: { context: 4096, output: 512 }, cost: { input, output: 10 },
+    });
+    const models = {
+      missing: model(), old: model('2026-01-01'), z: model('2026-06-01'),
+      newer: model('2026-06-01', 9), beta: model('2026-07-01', 1, 'beta'),
+      alpha: model('2026-07-02', 1, 'alpha'), retired: model('2026-08-01', 1, 'deprecated'),
+    };
+    const ids = Object.keys(models);
+    for (const order of [ids, [...ids].reverse(), ['missing']]) {
+      await writeFile(configPath, JSON.stringify({ providers: [{
+        id: 'sample', modelsDevProvider: 'sample', default: 'missing',
+        models: order.map((id) => ({ id, label: id, uncertainReason: id === 'retired' ? 'history' : undefined })),
+      }] }));
+      const { tables } = await runCatalogUpdate({
+        configPath, catalogPath, tablesPath, logger: { log: () => undefined },
+        fetchImpl: async () => Response.json({ sample: { models } }),
+      });
+      expect(tables.visionDefaults).toEqual({ sample: order.length === 1 ? 'missing' : 'newer' });
+      expect(tables.visionReleaseDates).toEqual({ sample: order.length === 1 ? { missing: '' } : {
+        missing: '', old: '2026-01-01', newer: '2026-06-01', z: '2026-06-01',
+      } });
+    }
+  });
+
+  type Spec = { id: string; uncertainReason?: string; noVisionReason?: string; featuresOverride?: string[] };
+  type Config = { providers: Array<{ id: string; modelsDevProvider: string | null; pricingModelsDevProvider?: string; models: Spec[] }> };
+
+  async function check(mutate: (config: Config) => void, stale = false) {
+    const dir = await mkdtemp(join(tmpdir(), 'code-agent-catalog-vision-'));
+    const config = JSON.parse(await readFile('scripts/catalog/catalog-config.json', 'utf8')) as Config;
+    mutate(config);
+    const configPath = join(dir, 'catalog-config.json');
+    await writeFile(configPath, JSON.stringify(config));
+    const upstream: Record<string, { models: Record<string, unknown> }> = {};
+    for (const provider of config.providers) {
+      for (const key of [provider.modelsDevProvider, provider.pricingModelsDevProvider]) {
+        if (!key) continue;
+        upstream[key] = { models: Object.fromEntries(provider.models.filter((m) => m.id !== 'glm-4-flash').map((m) => [m.id, {
+          id: m.id, tool_call: true, reasoning: true, temperature: true, release_date: '2026-01-01',
+          ...(m.uncertainReason ? { status: 'deprecated' } : {}),
+          modalities: { input: ['text', 'image'] }, limit: { context: 1_000_000, output: 131_072 }, cost: { input: 1, output: 3 },
+        }])) };
+      }
+    }
+    const tablesPath = join(dir, 'tables.json');
+    const options = {
+      configPath, tablesPath, catalogPath: join(dir, 'catalog.json'),
+      fetchImpl: async () => Response.json(upstream),
+      logger: { log: () => undefined },
+    };
+    const { tables } = await runCatalogUpdate(options);
+    if (stale) {
+      (tables.features as Record<string, string[]>)['glm-5.3-flash'] = ['tool'];
+      await writeFile(tablesPath, JSON.stringify(tables));
+    }
+    return runCatalogCheck(options);
+  }
+
+  it('reports a model that accepts images upstream but is marked text-only without a reason', async () => {
+    const flash = (config: Config) => config.providers.find((p) => p.id === 'zhipu')!.models.find((m) => m.id === 'glm-5.3-flash')!;
+    const stale = await check(() => undefined, true);
+    expect(stale.visionMismatches).toEqual([expect.stringContaining('zhipu/glm-5.3-flash')]);
+    const silent = await check((config) => { Object.assign(flash(config), { featuresOverride: ['tool'], noVisionReason: 'known' }); });
+    expect(silent.visionMismatches).toEqual([]);
+    const loud = await check((config) => { Object.assign(flash(config), { featuresOverride: ['tool'] }); delete flash(config).noVisionReason; });
+    const blank = await check((config) => { Object.assign(flash(config), { featuresOverride: ['tool'], noVisionReason: '  ' }); });
+    expect(blank.visionMismatches).toEqual([expect.stringContaining('zhipu/glm-5.3-flash')]);
+    expect(loud.ok).toBe(false);
+    expect(loud.visionMismatches).toEqual([expect.stringContaining('zhipu/glm-5.3-flash')]);
   });
 });

@@ -11,6 +11,7 @@ import {
   MCP,
   getModelMaxOutputTokens,
   DOCTOR_TIMEOUTS,
+  type ModelPricingEntry,
 } from '../../shared/constants';
 import type {
   ModelCapability,
@@ -40,6 +41,7 @@ import {
   type TestConnectionPayload,
   type TestConnectionResult,
 } from '../model/providerConnectionTest';
+import { discoverLiveModelCatalog } from '../model/liveModelCatalog';
 import { dispatchHostProviderAction } from '../services/capabilities/hostCapabilityContributions';
 
 // ----------------------------------------------------------------------------
@@ -53,6 +55,10 @@ export interface DiscoverModelsPayload {
   protocol?: ModelProviderProtocol;
   timeoutMs?: number;
   includeAllModels?: boolean;
+  liveCatalog?: boolean;
+  forceRefresh?: boolean;
+  /** Read-only disk snapshot lookup using the same stamp; never fetches or writes cache. */
+  snapshotOnly?: boolean;
 }
 
 export interface DiscoveredProviderModel {
@@ -66,6 +72,8 @@ export interface DiscoveredProviderModel {
   supportsTool: boolean;
   supportsVision: boolean;
   supportsStreaming: boolean;
+  /** 仅 liveCatalog 模式填充：策展单价或 null（未知价不编造） */
+  pricing?: ModelPricingEntry | null;
 }
 
 export interface DiscoverModelsResult {
@@ -73,6 +81,12 @@ export interface DiscoverModelsResult {
   models: DiscoveredProviderModel[];
   latencyMs: number;
   error?: TestConnectionResult['error'];
+  source?: 'live' | 'cache' | 'builtin';
+  stale?: boolean;
+  /** True when a shorter or empty listing is still inside the host recheck window. */
+  pendingRecheck?: boolean;
+  /** Model IDs previously cached for this connection and confirmed absent after recheck. */
+  confirmedRemovedIds?: string[];
 }
 
 export function getModelThinkingCapabilityCatalog(providerId: string): ModelThinkingCapabilityCatalog {
@@ -124,7 +138,7 @@ function getDiscoveryUrl(
 ): { url: string; headers: Record<string, string> } | null {
   const normalizedProvider = normalizeProviderId(provider) ?? provider;
   const providerProtocol = protocol ?? (normalizedProvider === 'claude' ? 'claude' : 'openai');
-  const endpoint = baseUrl || getProviderEndpointForProtocol(provider, providerProtocol);
+  const endpoint = baseUrl?.trim() || getProviderEndpointForProtocol(provider, providerProtocol);
   if (!endpoint) return null;
 
   if (providerProtocol === 'claude') {
@@ -376,8 +390,10 @@ export function filterDiscoveredModelsForProvider(
   });
 }
 
-export async function handleDiscoverModels(payload: DiscoverModelsPayload): Promise<DiscoverModelsResult> {
-  const apiKey = resolveConfiguredApiKey(payload.provider, payload.apiKey);
+async function fetchDiscoveredModelsOnce(
+  payload: DiscoverModelsPayload,
+  apiKey: string,
+): Promise<DiscoverModelsResult> {
   const discovery = getDiscoveryUrl(payload.provider, payload.baseUrl, apiKey, payload.protocol);
   if (!discovery) {
     return {
@@ -457,6 +473,14 @@ export async function handleDiscoverModels(payload: DiscoverModelsPayload): Prom
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
+}
+
+export async function handleDiscoverModels(payload: DiscoverModelsPayload): Promise<DiscoverModelsResult> {
+  const apiKey = resolveConfiguredApiKey(payload.provider, payload.apiKey);
+  if (payload.liveCatalog) {
+    return discoverLiveModelCatalog(payload, apiKey, () => fetchDiscoveredModelsOnce(payload, apiKey));
+  }
+  return fetchDiscoveredModelsOnce(payload, apiKey);
 }
 
 // ----------------------------------------------------------------------------

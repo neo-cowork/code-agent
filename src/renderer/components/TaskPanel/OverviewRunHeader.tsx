@@ -108,7 +108,7 @@ export const OverviewRunHeader: React.FC = () => {
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。
-  const now = useNow(backgroundChildren > 0 || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
+  const now = useNow(backgroundChildren > 0 || runWorkbench.run.delegatedPending === true || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
     primaryFailed: primaryFailed || sessionStatus === 'error',

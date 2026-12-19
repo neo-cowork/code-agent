@@ -33,6 +33,7 @@ export interface CatalogCheckReport {
   defaultMismatches: string[];
   retiredDefaults: string[];
   deprecatedKeptDefaults: string[];
+  visionMismatches: string[];
   uncertain: UncertainCatalogEntry[];
 }
 

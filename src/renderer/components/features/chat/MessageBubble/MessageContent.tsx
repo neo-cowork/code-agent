@@ -19,6 +19,7 @@ import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
 import { isWebMode, copyPathToClipboard, openExternalLink } from '../../../../utils/platform';
 import { isPreviewable } from '../../../../utils/previewable';
+import { isAbsoluteLocalPath } from '../../../../utils/localFilePath';
 import { LinkPreviewCard, isRawUrlLink } from './LinkPreviewCard';
 import { openHttpLinkInRail } from '../../../../services/userBrowserLink';
 import { ChartBlock, isChartSpecSource } from './ChartBlock';
@@ -50,6 +51,7 @@ import {
 } from './messageContentParts';
 import { CronRunMessageFrame, useIsCronRunSession } from './CronRunMessageFrame';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
+import { readableHtmlLocalityFeedback } from '@shared/livePreview/localityFeedback';
 
 /**
  * 把"本地 HTML 文件"的 href 解析成可预览的路径；非本地 HTML 返回 null。
@@ -61,6 +63,38 @@ export function localHtmlHrefToPath(href: string | undefined): string | null {
   if (/^https?:\/\//i.test(href)) return null;
   const path = href.replace(/^file:\/\//, '');
   return /\.html?(?:[?#].*)?$/i.test(path) ? path : null;
+}
+
+const URL_SCHEME_OR_HOST_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function resolveSessionRelativeFileHref(href: string | undefined, workingDirectory: string | null | undefined): string | null {
+  if (!href || !workingDirectory || !isAbsoluteLocalPath(workingDirectory)) return null;
+  if (href !== href.trim() || URL_SCHEME_OR_HOST_RE.test(href)) return null;
+  if (/^[\\/~#?]/.test(href) || /[?#\0]/.test(href)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(href);
+  } catch {
+    return null;
+  }
+  const trimmedDecoded = decoded.trim();
+  if (!trimmedDecoded || trimmedDecoded !== decoded || /[\\?#\0]/.test(decoded)) return null;
+  const relative = decoded.replace(/^(?:\.\/)+/, '');
+  const segments = relative.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || hasControlCharacter(segment))) {
+    return null;
+  }
+  const relativePath = segments.join('/');
+  if (!isPreviewable(relativePath)) return null;
+  return relativePath;
 }
 
 // ============================================================================
@@ -107,6 +141,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const openPreview = useAppStore((state) => state.openPreview);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const owningSessionWorkingDirectory = useSessionStore((state) => {
+    const sessionId = mediaContext?.sessionId;
+    return sessionId
+      ? (state.sessions ?? []).find((session) => session.id === sessionId)?.workingDirectory ?? null
+      : null;
+  });
   const isCronRunSession = useIsCronRunSession(mediaContext?.sessionId);
   const streamingNeedsMarkdown = !isUser && isStreaming && shouldRenderStreamingContentAsMarkdown(content);
   const markdownSource = useThrottledStreamingContent(content, streamingNeedsMarkdown);
@@ -130,21 +170,41 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   // 点击文件链接进 app 内预览（PreviewPanel），不再直接打开本地文件；
   // 裸文件名（模型很少写全路径）先按名字在工作目录里找回真实路径；
   // 类型不支持预览时才回退系统打开（桌面）/ 复制路径（web）。
-  const handleOpenFile = useCallback(async (filePath: string, lineNumber?: number) => {
+  const handleOpenFile = useCallback(async (
+    filePath: string,
+    lineNumber?: number,
+    baseWorkingDirectory: string | null = workingDirectory,
+    preferExactRelativeTarget = false,
+  ) => {
     try {
       // Resolve relative paths
       let fullPath = filePath;
-      if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
-        fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
+      // preferExactRelativeTarget 的输入来自 resolveSessionRelativeFileHref 校验过的
+      // 会话相对链接——一定是相对路径；`~` 开头（如 ./~notes.txt）是字面文件名，
+      // 不是 home 简写，仍按所属目录直拼。显式动作（非 prefer）保留原有 ~ 语义。
+      const isSessionRelative = Boolean(preferExactRelativeTarget && baseWorkingDirectory);
+      if (isSessionRelative || (!isAbsoluteLocalPath(filePath) && !filePath.startsWith('~'))) {
+        fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
-        if (workingDirectory && !filePath.includes('/')) {
-          try {
-            const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-              'workspace', 'findFile', { dirPath: workingDirectory, name: filePath },
-            );
-            const found = response?.success && response.data?.length ? response.data[0] : null;
-            if (found) fullPath = found.path;
-          } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+        if (baseWorkingDirectory && !filePath.includes('/')) {
+          let exactTargetExists = false;
+          if (preferExactRelativeTarget) {
+            try {
+              const metadata = await window.domainAPI?.invoke<{ path: string; size: number; modifiedAt: number }>(
+                'workspace', 'getFileMetadata', { filePath: fullPath },
+              );
+              exactTargetExists = Boolean(metadata?.success);
+            } catch { exactTargetExists = false; }
+          }
+          if (!exactTargetExists) {
+            try {
+              const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
+                'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
+              );
+              const found = response?.success && response.data?.length ? response.data[0] : null;
+              if (found) fullPath = found.path;
+            } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          }
         }
       }
       if (isPreviewable(fullPath)) {
@@ -533,6 +593,22 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
           );
         }
 
+        const sessionFilePath = resolveSessionRelativeFileHref(href, owningSessionWorkingDirectory);
+        if (sessionFilePath) {
+          return (
+            <a
+              href={href}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleOpenFile(sessionFilePath, undefined, owningSessionWorkingDirectory, true);
+              }}
+              className="text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
+            >
+              {children}
+            </a>
+          );
+        }
+
         // raw URL（链接文字就是 URL 本身）：favicon + 下划线链接，帮用户一眼认站点。
         // 轻呈现——只有 16px 图标，没有 chip 边框/底色。
         if (href && isRawUrlLink(href, children)) {
@@ -581,7 +657,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines]
+    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)
@@ -591,7 +667,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     // （模型必须收到完整 prompt，存储不动）；气泡只显示任务本身。老记录同样带尾段，
     // 在渲染层切割即可新旧同治，fork 出的续聊子会话复制的前缀也一并干净。
     // /create-role、/create-team 的确定性种子前缀只给 host 触发 skill，气泡只显示用户自己的那句话（存储不动）。
-    const displayContent = stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, '');
+    const displayContent = readableHtmlLocalityFeedback(
+      stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, ''),
+    );
     // 核心功能触发词（@neo / /goal / /workflow）上色，正文逐字符不变
     const trigger = parseLeadingTriggerToken(displayContent);
     return (

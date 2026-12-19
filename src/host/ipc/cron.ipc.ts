@@ -116,7 +116,8 @@ function getUpdateCronJobRequest(source: unknown): { jobId: string; updates: Upd
  * 已 ready（早前探测通过、授权后被撤销且不失效）或其它路径先到 list_accounts 时，
  * -1743 只会在这里出现，按错误内容分类才能覆盖（FB-541）。
  * readiness 非 ready 时先补一次 probe_access（重启后 readiness 回 unchecked，已授权
- * 用户不该被逼去设置再点一次）。每个非 ok 分支都带 reason 记日志（降级留痕）。
+ * 用户不该被逼去设置再点一次）。每个非 ok 分支都带 reason 记日志（降级留痕）；ok
+ * 分支记一条带 accountCount 的 info（零账号、单账户邮箱降级照样算成功）。
  */
 async function listMailSources(): Promise<CronMailSourcesResult> {
   const mailConnector = getConnectorRegistry().get('mail');
@@ -166,6 +167,10 @@ async function listMailSources(): Promise<CronMailSourcesResult> {
         mailboxesByAccount[account.name] = [];
       }
     }
+    // 成功分支也留痕（N-FIX-LISTMAILSOURCES-SUCCESS-LOG-AND-COPY）：包着它的 IPC 响应
+    // 对 ok:false 一样报 success:true，原生复验要靠紧随「重试」出现的这一条确认真的
+    // 读到了账号。只记过滤后的账号数，不带账号名/地址/邮箱名。
+    logger.info('listMailSources succeeded', { accountCount: accounts.length });
     return { ok: true, accounts, mailboxesByAccount };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -388,6 +393,13 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const siteOrigin = getStringField(payload, 'siteOrigin');
     if (!siteOrigin) throw new Error('Invalid cron login pass-through origin');
     const job = await cronService.grantLoginPassThrough(jobId, siteOrigin);
+    return { success: true, data: job } satisfies IPCResponse;
+  },
+  resumeJob: async (_ctx, payload) => {
+    const cronService = getCronService();
+    const jobId = getStringField(payload, 'jobId');
+    if (!jobId) throw new Error('Invalid cron job id');
+    const job = await cronService.resumeJob(jobId);
     return { success: true, data: job } satisfies IPCResponse;
   },
   // N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1：写授权是用户在任务详情面板的显式同意

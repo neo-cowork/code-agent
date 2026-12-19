@@ -19,10 +19,12 @@ import {
 } from '../runtime/workspaceAuthority';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { ToolDefinition, ToolReplaySafety, ToolResult } from '../../shared/contract';
-import { getRunInterruptCause } from '../../shared/contract/durableRun';
+import { getRunInterruptCause, isCalendarEnvBlock } from '../../shared/contract/durableRun';
+import { classifyCalendarReplayFailure } from './envBlockedContinuation';
 import type { ToolExecutionResult } from '../tools/types';
 import { getToolDefinitionWithCloudMeta } from '../tools/dispatch/toolDefinitions';
 import { classifyToolReplaySafety } from '../tools/toolReplaySafety';
+import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
 import { createLogger } from '../services/infra/logger';
 import { isPlannedSessionWorkDirectory } from '../config/sessionWorkDirectory';
 import { materializeRunWorkDirectoryOnce } from '../agent/runtime/workDirectoryMaterializer';
@@ -101,6 +103,7 @@ interface ApplicationNativeRecoveryDependencies {
     sourceMessageId: string;
     toolCallId: string;
     workingDirectory: string;
+    signal?: AbortSignal;
   }): Promise<ToolExecutionResult>;
   persistToolMessage(sessionId: string, message: Message): Promise<void>;
   toolExecutions(sessionId: string): ReturnType<ReturnType<typeof getDatabase>['getToolExecutionsBySession']>;
@@ -547,7 +550,9 @@ export function createApplicationNativeRecoveryPorts(
         if (classifyToolReplaySafety(deps.resolveToolDefinition(persisted.toolCall.name)) !== 'automatic') {
           throw new Error('native tool replay declaration changed before dispatch');
         }
+        input.assertAttemptActive?.();
         await checkpointToolReplayFence(registry, input, deps.now());
+        input.assertAttemptActive?.();
         const result = await deps.executeTool({
           name: persisted.toolCall.name,
           arguments: persisted.toolCall.arguments,
@@ -556,7 +561,14 @@ export function createApplicationNativeRecoveryPorts(
           sourceMessageId: input.descriptor.sourceMessageId,
           toolCallId: persisted.toolCall.id,
           workingDirectory: input.descriptor.workspace.cwd,
+          ...(input.attemptSignal ? { signal: input.attemptSignal } : {}),
         });
+        input.assertAttemptActive?.();
+        const envNote = input.plan.envelope.envBlocked;
+        if (input.calendarRecoveryFallback && isCalendarEnvBlock(envNote) && envNote.toolCallId === persisted.toolCall.id) {
+          const failure = classifyCalendarReplayFailure(result);
+          if (failure) throw failure;
+        }
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: result.success,
@@ -574,6 +586,15 @@ export function createApplicationNativeRecoveryPorts(
           kind: 'replayed',
         });
         await deps.persistToolMessage(input.plan.envelope.sessionId, message);
+        if (result.success && envNote?.class === 'perm_calendars' && envNote.target === 'calendar'
+          && envNote.toolCallId === persisted.toolCall.id) {
+          // Publish the committed receipt with its ledger id so a live turn hydrates just like reload.
+          try {
+            emitExternalAgentEvent(input.plan.envelope.sessionId, { type: 'message', data: message });
+          } catch (error) {
+            logger.warn('Could not broadcast persisted calendar replay', { messageId: message.id, error });
+          }
+        }
         deps.acknowledgeToolRecovery(
           input.plan.envelope.sessionId,
           input.operation.providerOperationId,

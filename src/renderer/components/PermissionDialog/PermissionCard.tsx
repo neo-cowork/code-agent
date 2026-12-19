@@ -78,6 +78,8 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   // Self-wake cancellation and memory draft confirmation consequences.
   'self_wake',
   'local_connector',
+  'calendar_read',
+  'image_read',
   'memory_draft',
 ]);
 
@@ -603,14 +605,14 @@ export function PermissionCard({
       headerEnd={headerEnd}
       headerLine={requesterLine}
       question={question}
-      quietFace={quietFace}
+      quietFace={quietFace && described.kind !== 'image_read'}
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
         {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
-        {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={

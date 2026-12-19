@@ -1,3 +1,4 @@
+import { hasFolderPdf } from '../../messageHandling/folderPdf';
 import { resolveAgent } from '../../agentRegistry';
 import { resolveTurnToolFace } from '../turnToolFace';
 import type { RuntimeContext } from '../runtimeContext';
@@ -23,7 +24,7 @@ function desktopIntentToolName(): string {
 
 type RuntimeForDeferredToolPreload = Pick<
   RuntimeContext,
-  'enableToolDeferredLoading' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
+  'enableToolDeferredLoading' | 'memoryMode' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
   | 'deniedToolNames' | 'allowedToolNames' | 'toolScope' | 'foregroundToolFace' | 'agentId' | 'unattendedTurn'
 > & { sessionId?: string };
 
@@ -64,14 +65,14 @@ const MEETING_RECORDS_INTENT_RE = /\bmeeting_records\b|meeting-(?:tmeet|feishu|\
 // 才拿得到，模型常直接绕 Bash osascript（FB-498）。命中意图才预载，避免每轮多挂
 // 3 个连接器的 schema 打掉前缀缓存。
 
-function getLatestUserText(runtime: RuntimeForDeferredToolPreload): string {
+function getLatestUserMessage(runtime: RuntimeForDeferredToolPreload) {
   for (let index = runtime.messages.length - 1; index >= 0; index -= 1) {
     const message = runtime.messages[index];
     if (message?.role === 'user' && message.visibility !== 'rewound') {
-      return message.content || '';
+      return message;
     }
   }
-  return '';
+  return undefined;
 }
 
 export function getDeferredToolsToPreloadForTurn(
@@ -83,11 +84,25 @@ export function getDeferredToolsToPreloadForTurn(
 
   const tools = new Set<string>();
   const intent = runtime.executionIntent;
-  const userText = getLatestUserText(runtime);
+  const userMessage = getLatestUserMessage(runtime);
+  const userText = userMessage?.content || '';
+
+  // delegate_task may relay just the file path in its instruction. Foreground
+  // already preloads its per-turn allowlist below.
+  if (!runtime.foregroundToolFace && (hasFolderPdf(userMessage?.attachments) || /\.pdf\b/i.test(userText))) {
+    tools.add('ReadDocument');
+  }
 
   // Goal 模式：预加载 attempt_completion，让模型每轮都能调它申请退出（触发闸1 验证）
   if (runtime.goalMode) {
     tools.add('attempt_completion');
+    // A restored handoff can require original-message lookup on the very first request.
+    // Preload its schema through the normal scope and policy filters, without invoking it.
+    if (runtime.memoryMode === 'auto' && runtime.messages.some(message =>
+      message.role === 'system' && !message.isMeta && message.visibility !== 'rewound'
+      && message.compaction?.source === 'auto_threshold')) {
+      tools.add('EpisodicRecall');
+    }
     // Swarm goal（P4）：allowSwarm 时同时预加载 workflow，让模型能扇出并行子 agent。
     // advance 发起的无人值守 goal run（allowSwarm=false）不预加载——无人监督不扇出。
     if (runtime.goalMode.allowsSwarm()) {
@@ -177,6 +192,7 @@ export function getDeferredToolsToPreloadForTurn(
   // "spawn_agent"，正好把这道门盖住了，排查时只看得见 allowlist 那一层。
   // 按名字枚举触发词是漏洞制造机；allowlist 是现成的、且永远同步的真源。
   for (const allowed of runtime.allowedToolNames ?? []) {
+    if (runtime.foregroundToolFace && allowed === 'web_fetch') continue; // injected by exact name before policy filtering
     const canonical = resolveToolAlias(allowed);
     if (!isCoreToolName(canonical)) tools.add(canonical);
   }

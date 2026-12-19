@@ -9,6 +9,8 @@
 // 2. LLM classifier — 规则无法判断时，调用轻量模型分类
 // 3. Result caching — 避免重复分类相同工具调用模式
 
+import { gitMutationCopy } from '../../shared/i18n/gitMutation';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { createLogger } from '../services/infra/logger';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -710,13 +712,13 @@ export class PermissionClassifier {
 
     const gitReason = gitMutationReason(command);
     if (gitReason) {
-      const reason = `${gitReason}，需要用户确认`;
+      const reason = gitMutationCopy[getHostUiLocale()][gitReason.reason];
       return {
         decision: 'ask',
         reason,
         confidence: 1,
         cached: false,
-        traceStep: createTraceStep('permission_classifier', 'B1: git_remote_or_credential_write', 'ask', reason, startTime),
+        traceStep: createTraceStep('permission_classifier', gitReason.rule, 'ask', reason, startTime),
         trustBoundary: true,
       };
     }

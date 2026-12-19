@@ -1,22 +1,13 @@
+import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
+import { withCaptureGuidance } from '../../tools/managedScreenshot';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { TraceEventDataMap } from './turnTrace';
 import { checkDocumentEvidenceClaims } from './documentEvidenceBoundary';
 import { hasUntrustedMemoryInput } from '../../memory/automaticMemoryPolicy';
 import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
-// ============================================================================
-// MessageProcessor — Message building, parsing, and telemetry recording
-// Extracted from ConversationRuntime
-// ============================================================================
-
-import type {
-  Message,
-  MessageAttachment,
-  MessageMetadata,
-  ToolCall,
-  ToolResult,
-} from '../../../shared/contract';
+import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
   sanitizeToolCallsForHistory,
@@ -28,6 +19,7 @@ import { logCollector } from '../../mcp/logCollector.js';
 import { DELIVERY_CRITIC, MODEL_MAX_TOKENS, STOP_HOOK, getModelMaxOutputTokens } from '../../../shared/constants';
 import { runDeliveryCritic } from '../deliveryCritic';
 import { applyDeliverableCloseGates } from './artifactRenderReview';
+import { resolveDeliverableContentExhaustion } from './deliverableContentExhaustion';
 import { collectReplyFileArtifacts } from './deliverableProducedFiles';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { RuntimeContext } from './runtimeContext';
@@ -56,6 +48,7 @@ import { maybeClearCompletedArtifactRepairGuardBeforeAdmission } from './artifac
 import { ANTI_SCRAPING_HINT_MARKER } from '../../tools/modules/network/antiScrapingDetector';
 import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
+import { messagesOfCurrentTask, NO_ACTION_REPAIR_PROMPT, shouldSendBackForAction } from '../../task/noActionClaim';
 import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
@@ -85,6 +78,8 @@ import { settleForegroundToolDenial } from './foregroundDenialHandoff';
 import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
 import { emitArtifactRepairStopError } from './artifactRepairStopError';
+import { networkReply } from './foregroundNetworkTurn';
+import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
@@ -104,6 +99,7 @@ export class MessageProcessor {
     deliveryCriticBlockCount: 0,
     deliverableRepairCount: 0,
     browserKeepClaimRetryCount: 0,
+    noActionRetryCount: 0,
     artifactRenderRepairCount: 0,
     _consecutiveTruncations: 0,
   };
@@ -462,7 +458,19 @@ export class MessageProcessor {
       // 子代理 `reading 'startsWith'` 失败的落点就是这里）。
       latestUserMessage?.attachments?.some((attachment) => getAttachmentId(attachment).startsWith('appshot-')) ||
       false;
-    const desktopClaimGate = applyDesktopActionClaimGate({
+    // 后台任务按执行记录核对，所有动作都管；按桌面词判的那道只留给其他 run：它加在最前面的提示会把
+    // 结局标记挤出第一行。退回一次后仍没动手的，由 backgroundRunOutcome 在交付时标明。
+    const taskMessages = this.ctx.auxiliaryRun ? messagesOfCurrentTask(this.ctx.messages) : undefined;
+    if (
+      taskMessages && !isForcedFinalTextPass && iterations < this.ctx.maxIterations && this.guardState.noActionRetryCount < 1
+      && shouldSendBackForAction(taskMessages, { id: '', role: 'assistant', content: strippedContent, timestamp: Date.now(), responsesOutput: response.responsesOutput, modelDecision: response.runtimeDiagnostics?.modelDecision })
+    ) {
+      this.guardState.noActionRetryCount += 1;
+      logger.warn('[NoActionClaimGate] sending back a background task that reported done without any successful action', { sessionId: this.ctx.sessionId });
+      this.contextAssembly.injectSystemMessage(NO_ACTION_REPAIR_PROMPT, 'no-action-guard');
+      return 'continue';
+    }
+    const desktopClaimGate = taskMessages ? { action: 'none' as const, content: strippedContent, reason: undefined } : applyDesktopActionClaimGate({
       recentUserMessages: collectRecentUserTexts(this.ctx.messages),
       assistantContent: strippedContent,
       toolCallCount: this.ctx.stats.totalToolCallCount,
@@ -526,6 +534,7 @@ export class MessageProcessor {
     // artifact 槽透传核对结果（PR#2079 Round 2 Nit）：闸在落定结论上写入，turnOutcomeStamp
     // 收尾复用同一份结论，不把 office 交付物重新解析一遍；repair/forced-final 不写。
     let deliverableCheckedContent = gated.content;
+    let deliverableExhaustion: ReturnType<typeof resolveDeliverableContentExhaustion>;
     let replyFileArtifacts: ToolArtifact[] | undefined;
     if (!isForcedFinalTextPass) {
       const gate = await applyDeliverableCloseGates({
@@ -537,19 +546,29 @@ export class MessageProcessor {
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
+        // The rejected text may already be visible. Retract only this turn's draft before retrying.
+        const turnId = this.ctx.turn.currentTurnId;
+        if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
+          type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
+        });
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
-      deliverableCheckedContent = gate.content;
-      // 最终回复链接到、本轮工具结果没报过的新文件（例如派出去的后台任务在别的记录里写的）挂到
-      // 这条消息上：宿主在盘上核对过（存在、非空、不早于本轮），聊天流和概览按同一条产物链列出。
       replyFileArtifacts = await collectReplyFileArtifacts({
-        messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory, finalText: deliverableCheckedContent,
+        messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory,
+        finalText: gate.exhaustedContentFindings ? gated.content : gate.content,
+        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved),
       });
+      deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
+        originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
+      });
+      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
     }
 
-    const assistantMessage = this.buildAssistantMessageFromResponse(response, deliverableCheckedContent);
-    if (replyFileArtifacts) assistantMessage.metadata = { ...assistantMessage.metadata, replyFileArtifacts };
+    const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
+      ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
+    const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
+    if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
     const finalContent = assistantMessage.content;
     // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
     // 回落静态收尾文案；contentParts 同步收口，防转录层优先读 parts 又拿到裸标记
@@ -562,7 +581,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((merged !== deliverableCheckedContent || deliverableCheckedContent !== gated.content || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
@@ -573,10 +592,8 @@ export class MessageProcessor {
     if (isForcedFinalTextPass && finalContent.trim().length === 0 && iterations >= this.ctx.maxIterations) {
       langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'text_response' });
       this.ctx.telemetryAdapter?.onTurnEnd(this.ctx.turn.currentTurnId, '', response.thinking, this.ctx.contextHealth.currentSystemPromptHash);
-      this.ctx.onEvent({
-        type: 'turn_end',
-        data: { turnId: this.ctx.turn.currentTurnId },
-      });
+      this.ctx.onEvent({ type: 'turn_end',
+        data: { turnId: this.ctx.turn.currentTurnId } });
       this.contextAssembly.updateContextHealth();
       if (typeof this.contextAssembly.checkAndAutoCompress === 'function') {
         await this.contextAssembly.checkAndAutoCompress();
@@ -586,9 +603,7 @@ export class MessageProcessor {
 
     // Artifact extraction
     const artifacts = extractArtifacts(finalContent);
-    if (artifacts.length > 0) {
-      assistantMessage.artifacts = artifacts;
-    }
+    if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 
     if (this.ctx.control.isCancelled) {
       logger.info('[AgentLoop] Skipping final text persistence after late cancellation', {
@@ -674,6 +689,7 @@ export class MessageProcessor {
     iterations: number,
     langfuse: LangfuseSpanFacade,
     keepWatching = false,
+    verification?: ToolCall,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -860,7 +876,9 @@ export class MessageProcessor {
       }
     });
 
-    const sanitizedResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+    const sanitizedResults = withCaptureGuidance(
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+    );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {
           if (!isArtifactRepairTargetFileRead(result)) {
@@ -903,18 +921,19 @@ export class MessageProcessor {
 
     if (isTerminalWakeNoop) return finishHiddenWakeNoop({ ctx: this.ctx, contextAssembly: this.contextAssembly, langfuse, toolResults, thinking: response.thinking });
 
-    // Some successful host actions own the next visible UI themselves. Direct
-    // role creation renders the created card + first wake, so another model
-    // inference would only add a duplicate "created" announcement. The
-    // tool-authored metadata is not a model argument and ends the run here.
+    const reply = networkReply(this.ctx, toolCalls, toolResults, verification);
+    if (reply) {
+      this.contextAssembly.flushHookMessageBuffer();
+      langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'tool_calls', toolCount: 1, successCount: Number(toolResults[0].success) });
+      await emitAssistantClose(this.ctx, this.contextAssembly, response, reply);
+      this.contextAssembly.updateContextHealth();
+      return 'break';
+    }
+
     const endsWithoutAssistant = toolResults.some((result) => (
       result.success && result.metadata?.endRunWithoutAssistant === true
     ));
 
-    // Desktop plan approval is also a hard run boundary. The plan tool has
-    // already left plan mode, so allowing another inference here would expose
-    // normal execution tools before the user approves. CLI/testing opts into
-    // the established auto-approval path and continues unchanged.
     const waitsForPlanApproval = shouldEndRunForPlanApproval(toolResults, this.ctx.autoApprovePlan);
     const endedAfterPreannouncedDelegate = shouldEndTurnAfterPreannouncedDelegate(this.ctx, toolCalls, toolResults);
     if (endsWithoutAssistant || waitsForPlanApproval || endedAfterPreannouncedDelegate) {

@@ -45,7 +45,9 @@ import type { EvidenceRef } from './evidence';
 import type { Message } from './message';
 import type {
   ModelDecisionEventData,
+  ModelFallbackEndpoint,
   ModelFallbackInfo,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -184,6 +186,13 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   tool: z.string(),
   details: z.object({
     calendarApprovalSnapshotFields: z.array(z.string()).optional(),
+    calendarBatchReadScopes: z.array(z.object({
+      action: z.enum(['get_status', 'list_calendars', 'list_events']),
+      calendar: z.string().optional(),
+      from_ms: z.number().optional(),
+      to_ms: z.number().optional(),
+      limit: z.number().optional(),
+    })).optional(),
     path: z.string().optional(),
     filePath: z.string().optional(),
     command: z.string().optional(),
@@ -350,9 +359,19 @@ const modelFallbackStrategySchema = typed<ModelFallbackStrategy>(z.enum([
   'adaptive-main-task-recovery',
 ]));
 
+const modelFallbackEndpointSchema = typed<ModelFallbackEndpoint>(z.object({
+  provider: z.string(),
+  model: z.string().optional(),
+}));
+
+const modelFallbackRouteSchema = typed<ModelFallbackRoute>(z.object({
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
+}));
+
 const modelFallbackInfoSchema = typed<ModelFallbackInfo>(z.object({
-  from: z.object({ provider: z.string(), model: z.string().optional() }),
-  to: z.object({ provider: z.string(), model: z.string().optional() }),
+  from: modelFallbackEndpointSchema,
+  to: modelFallbackEndpointSchema,
   fromIdentity: modelProviderIdentitySchema.optional(),
   toIdentity: modelProviderIdentitySchema.optional(),
   reason: z.string(),
@@ -382,6 +401,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
+  fallbackRoute: modelFallbackRouteSchema.optional(),
   turnId: z.string().optional(),
   timestamp: z.number().optional(),
 }).loose());
@@ -698,6 +718,7 @@ const ToolSchemaSnapshotEventSchema = event('tool_schema_snapshot', z.object({
 }));
 const ModelResponseEventSchema = event('model_response', z.object({
   model: z.string(), provider: z.string().optional(), responseType: z.string(), duration: z.number(), toolCalls: stringArraySchema, textLength: z.number(), inputTokens: z.number().optional(), outputTokens: z.number().optional(),
+  cacheReadTokens: z.number().optional(), cacheCreationTokens: z.number().optional(),
   requestedModel: z.string().optional(), requestedProvider: z.string().optional(), fallback: modelFallbackInfoSchema.optional(),
   runtimeDiagnostics: z.object({
     visibleToolNames: stringArraySchema.optional(), toolStrategy: modelToolStrategyDiagnosticsSchema.optional(), modelDecision: modelDecisionSchema.optional(),

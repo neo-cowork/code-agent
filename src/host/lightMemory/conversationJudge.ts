@@ -12,6 +12,7 @@
 import { truncateForOutbound } from '../security/outboundSecretMask';
 import * as path from 'path';
 import { memoryTask } from '../model/quickModel';
+import { runWithQuickModelSignal } from '../model/memoryModelOverrideScope';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { SESSION_JUDGE } from '../../shared/constants';
@@ -408,10 +409,11 @@ export async function judgeConversation(input: {
     if (performance.now() >= deadline) throw new Error(timeoutMessage);
   }
 
+  const controller = new AbortController();
   try {
     // Include the memory file scan and both model attempts in one timeout budget.
     const judgment = await withTimeout(
-      (async () => {
+      runWithQuickModelSignal(controller.signal, async () => {
         const existingFilenames = await listExistingMemoryFilenames();
         const prompt = `${JUDGE_PROMPT}${buildSupersedesFileListPrompt(existingFilenames)}\n\n会话内容：\n${buildConversationSnippet(userMessages, input.lastAssistant, timestamps)}`;
         const budgets = [SESSION_JUDGE.MAX_TOKENS, SESSION_JUDGE.RETRY_MAX_TOKENS];
@@ -444,7 +446,7 @@ export async function judgeConversation(input: {
           }
         }
         return undefined;
-      })(),
+      }),
       SESSION_JUDGE.TIMEOUT_MS,
       timeoutMessage,
     );
@@ -467,6 +469,8 @@ export async function judgeConversation(input: {
       attempt,
       error: String(error),
     });
+  } finally {
+    controller.abort();
   }
 
   return heuristicJudgment(userMessages);

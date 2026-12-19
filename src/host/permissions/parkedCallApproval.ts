@@ -7,6 +7,8 @@
 // 不是给 C1 connector_external_write 的信任边界开例外：其余所有硬门（blocked、目标已被拒）
 // 仍然优先，分类器 / 权限记忆 / autoApprove 对 trustBoundary 的既有拒绝不受影响。
 // ADR-075 修订六：login_expired 停靠同理——服务端回 401，什么都没执行，任何工具都可记。
+// N-FIX-FIX-RESUMED-TURN-HEADER-SAYS-INTERRUPTED-FU1-REST2：calendar 停靠在 perm_calendars 同理——
+// 用户已点允许一次，EventKit 拒读后停靠，授完系统权限续跑自动重放同一次调用，不再重弹应用内确认卡。
 //
 // 匹配：同 sessionId + 同 runId + 同工具名 + 参数规范化（键排序）后 sha256 一致（工具名在键里：
 // 同参的别的工具永不匹配）；10 分钟有效期（从停靠记录起算）；run 终态清理。只放进程内存：
@@ -21,11 +23,18 @@ import { PARKED_CALL_APPROVAL_TTL_MS } from '../../shared/constants/envResume';
 import { getDenialRegistry } from '../security/denialRegistry';
 import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
 import { createLogger } from '../services/infra/logger';
+import { isNativeReadOnlyConnectorTool } from './connectorToolAccess';
 
 const logger = createLogger('ParkedCallApproval');
 const PARKED_APPROVAL_TOOL = 'mail_draft';
+type CredentialProvenance = 'parked_call' | 'env_batch_carryover';
+interface ParkedCredential {
+  sessionId: string;
+  expiresAt: number;
+  provenance: CredentialProvenance;
+}
 /** runId → credentials (one per distinct tool name + argument hash). */
-const credentials = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
+const credentials = new Map<string, Map<string, ParkedCredential>>();
 // A consumed or expired credential still identifies a same-process resume.
 const recordedRuns = new Set<string>();
 const restartNotes = new Map<string, { sessionId: string; key: string }>();
@@ -43,16 +52,54 @@ function canonical(value: unknown): string {
 
 export const callKey = (tool: string, args: unknown) => createHash('sha256').update(canonical([tool, args])).digest('hex');
 
+export function canRecordParkedCallApproval(tool: string, blockerClass?: EnvBlockedError['class']): boolean {
+  return tool === PARKED_APPROVAL_TOOL
+    || blockerClass === 'login_expired'
+    || (tool === 'calendar' && blockerClass === 'perm_calendars');
+}
+
+function addCredential(input: {
+  sessionId: string; runId: string; tool: string; args: unknown; provenance: CredentialProvenance;
+}): void {
+  const perRun = credentials.get(input.runId) ?? new Map<string, ParkedCredential>();
+  perRun.set(callKey(input.tool, input.args), {
+    sessionId: input.sessionId,
+    expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS,
+    provenance: input.provenance,
+  });
+  credentials.set(input.runId, perRun);
+  recordedRuns.add(input.runId);
+  restartNotes.delete(input.runId);
+}
+
 export function recordParkedCallApproval(input: {
   sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
 }): void {
   if (!input.sessionId || !input.runId) return;
-  if (input.tool !== PARKED_APPROVAL_TOOL && input.blockerClass !== 'login_expired') return;
-  const perRun = credentials.get(input.runId) ?? new Map<string, { sessionId: string; expiresAt: number }>();
-  perRun.set(callKey(input.tool, input.args), { sessionId: input.sessionId, expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS });
-  credentials.set(input.runId, perRun);
-  recordedRuns.add(input.runId);
-  restartNotes.delete(input.runId);
+  if (!canRecordParkedCallApproval(input.tool, input.blockerClass)) return;
+  addCredential({ sessionId: input.sessionId, runId: input.runId, tool: input.tool, args: input.args, provenance: 'parked_call' });
+}
+
+/**
+ * One interrupted-batch carryover is not a fresh grant and not a user decision: it only
+ * restores a same-batch native read whose approval waiter was machine-withdrawn after the
+ * user-approved blocker call had itself been confirmed. The exact arguments still have to
+ * match, hard gates still win, and consumption is one-shot.
+ */
+export function recordEnvBlockedSiblingApproval(input: {
+  sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
+}): boolean {
+  if (!input.sessionId || !input.runId) return false;
+  const action = input.args && typeof input.args === 'object'
+    ? (input.args as Record<string, unknown>).action
+    : undefined;
+  const eligible = input.tool === 'calendar'
+    && input.blockerClass === 'perm_calendars'
+    && typeof action === 'string'
+    && isNativeReadOnlyConnectorTool(input.tool, action);
+  if (!eligible) return false;
+  addCredential({ sessionId: input.sessionId, runId: input.runId, tool: input.tool, args: input.args, provenance: 'env_batch_carryover' });
+  return true;
 }
 
 /** Card copy only. The durable hash never becomes an approval credential. */
@@ -99,8 +146,16 @@ export function resolveParkedCallApproval(input: {
     { sessionId: input.sessionId, sourceMessageId: input.sourceMessageId, runId: input.runId, turnOrigin: input.turnOrigin, tool: input.toolName, details: {} },
     { log: false },
   )) return null;
+  const provenance = credential.provenance;
   perRun.delete(key);
   if (perRun.size === 0) credentials.delete(input.runId);
+  if (provenance === 'env_batch_carryover') {
+    return {
+      ledgerReason: 'env_batch_carryover',
+      traceRule: 'env_batch_carryover',
+      traceDetail: `同批环境阻塞撤回的日历读取按原参数续跑：${input.toolName}`,
+    };
+  }
   return { ledgerReason: 'parked_call_approval', traceRule: 'parked_call_approval', traceDetail: `停靠前已确认、未执行的同一调用：${input.toolName}` };
 }
 

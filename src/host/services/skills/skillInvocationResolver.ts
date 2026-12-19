@@ -80,6 +80,7 @@ export interface ResolvedSkillInvocation {
 
 export interface SkillInvocationContext {
   block: string;
+  hostReply?: string;
   contextModifier: SkillContextModifier;
 }
 
@@ -227,7 +228,9 @@ function extractDirectSlashInvocation(message: string): { command: string; args?
 
 function includesInlineSlashSkill(message: string, skillName: string): boolean {
   if (URL_LIKE_SLASH_PATTERN.test(message)) return false;
-  return message.toLowerCase().includes(`/${skillName.toLowerCase()}`);
+  // 文件路径里的一段不是命令：「/Users/me/Neo-dev/…」曾被当成用户敲了 /neo，技能说明按「用户明确要求」灌进后台任务。
+  // ponytail: 中文目录后直接跟技能名（「/资料/neo」）和「收入/支出，用/neo」字面上分不开，仍按命令算，宁可多认不丢用户敲的命令。
+  return new RegExp(`(?<![\\w.~}-])/${escapeRegExp(skillName)}(?![\\w/-]|\\.\\w)`, 'i').test(message);
 }
 
 function aliasScore(source: AliasSource, exactWholeMessage: boolean, alias: string): number {
@@ -426,6 +429,7 @@ export async function buildSkillInvocationContext(
 
   // Executor 桥：注册了 service 层 executor 的 skill，先由代码执行（含全部硬门），
   // 报告回注上下文。运行结果永远是降级安全的（registry 承诺不抛异常）。
+  let hostReply: string | undefined;
   let executionReportBlock = '';
   if (hasSkillExecutor(skill.name)) {
     const outcome = await runRegisteredSkillExecutor({
@@ -435,6 +439,7 @@ export async function buildSkillInvocationContext(
       matchKind: invocation.matchKind,
     });
     if (outcome && outcome.status !== 'skipped-not-explicit') {
+      hostReply = outcome.hostReply;
       executionReportBlock = [
         `<skill-execution-report status="${outcome.status}">`,
         outcome.report,
@@ -459,5 +464,5 @@ export async function buildSkillInvocationContext(
     '</required-skill-invocation>',
   ].filter(Boolean).join('\n');
 
-  return { block, contextModifier };
+  return { block, contextModifier, hostReply };
 }

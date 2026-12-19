@@ -1,3 +1,4 @@
+import { oauthConsentEn } from './oauthConsentText';
 import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
@@ -156,6 +157,7 @@ export const enSettingsModels = {
         metaEnabledSuffix: ' enabled / ',
         metaTotalSuffix: ' total',
         discover: 'Discover models',
+        refreshModels: 'Refresh models',
         searchPlaceholder: 'Search models...',
         selectionHint: 'Models checked "In picker" appear in the chat model picker. "Set default" controls which model Neo uses by default.',
         noMatch: 'No matching models',
@@ -217,6 +219,9 @@ export const enSettingsModels = {
         discoveredModelsPrefix: 'Discovered ',
         discoveredModelsSuffix: ' models and merged them into the current Provider',
         modelDiscoveryFailedPrefix: 'Model discovery failed: ',
+        liveModelsRefreshed: 'Refreshed: {count} models available',
+        liveModelsRetainedCache: 'Refresh failed. Kept the previous model list',
+        liveModelsRetainedFallback: 'Refresh failed. Kept the current model list',
         providerNameRequired: 'Enter a Provider name first',
         providerAdded: 'Provider added. Click "Discover models" to fetch available models',
         modelIdRequired: 'Enter a model ID first',
@@ -700,21 +705,7 @@ export const enSettingsModels = {
         description: 'How external services connect automatically.',
         body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
-      oauthConsent: {
-        title: 'Authorize MCP server',
-        description: 'An authorization page will open in your system browser. Confirm the request source and callback address before continuing.',
-        authorize: 'Authorize',
-        decline: 'Decline',
-        emptyValue: '-',
-        fields: {
-          serverName: 'Server',
-          serverUrl: 'Canonical URL',
-          configSource: 'Config source',
-          scope: 'Scope',
-          authorizationServer: 'Authorization server',
-          redirectHost: 'Redirect address',
-        },
-      },
+      oauthConsent: { ...oauthConsentEn },
       discover: {
         chinaDirect: 'China direct',
         officialFeatured: 'Official featured',

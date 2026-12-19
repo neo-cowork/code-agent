@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // ============================================================================
 // Edit (multi-edit, P0-5 Migrated to ToolModule)
 //
@@ -333,6 +334,8 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
           return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
         }
       }
+      const blocked = await spreadsheetWriteFailure(filePath);
+      if (blocked) return blocked;
       await atomicWriteFile(filePath, content, 'utf-8');
 
       const stats = await fs.stat(filePath);
@@ -392,6 +395,11 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
           ...(forceAudit ? { audit: forceAudit } : {}),
         },
       }).catch(() => undefined);
+
+      // Artifact creation already hashes the file on disk. Only confirm matching bytes.
+      if (!force && readRecord && !completenessIssues && artifact?.sha256?.startsWith(newDigest)) {
+        output += `\nSaved version ${newDigest} verified on disk. Reuse the applied edits. No Read needed just to confirm this save.`;
+      }
 
       return {
         ok: true,

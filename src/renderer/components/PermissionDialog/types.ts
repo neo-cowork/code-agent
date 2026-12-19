@@ -45,6 +45,11 @@ export interface PermissionRequestDetails {
   outboundMasked?: boolean;
   approvedBeforeRestart?: boolean;
   filePath?: string;
+  imagePrompt?: string;
+  /** Batch image_analyze paths or patterns. String entries only. */
+  imagePaths?: string[];
+  /** Host classification per imagePaths entry (same index); set only for a well-formed match of that entry. */
+  imagePathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | undefined>;
   command?: string;
   url?: string;
   oldContent?: string;
@@ -85,6 +90,8 @@ export interface PermissionRequestDetails {
   path?: string; // 兼容旧版 API
   /** Browser 上传审批：host 只给「.../<文件名>」的展示串，卡面只取文件名。 */
   file?: string;
+  /** Host-owned exact calendar read scopes presented together on one batch confirmation card. */
+  calendarBatchReadScopes?: ContractPermissionRequest['details']['calendarBatchReadScopes'];
   /** calendar 读取卡的时间窗与日历名（host 原参数透传，缺省走默认窗口）。 */
   from_ms?: unknown;
   to_ms?: unknown;

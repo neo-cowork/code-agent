@@ -43,6 +43,7 @@ export function connectorApprovalDetails(request: Pick<PermissionRequest, 'type'
   delete details.connectorAccess;
   delete details.localConnector;
   delete details.purpose;
+  delete details.calendarBatchReadScopes;
   const localConnector = classifyLocalConnectorTool(request.tool);
   if (localConnector) {
     details.localConnector = localConnector;

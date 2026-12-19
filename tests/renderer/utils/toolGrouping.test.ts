@@ -106,4 +106,12 @@ describe('thinking display helpers', () => {
 
     expect(removePromotedAssistantProgressFromThinking(text, progress)).toBeUndefined();
   });
+
+  it('recognises Chinese progress sentences via regex matchers and normalizes leading phrases', () => {
+    const progress = extractAssistantProgressSummary(
+      '现在来让我先定位问题所在，正在修复加载失败并准备下一步验证通过。',
+    );
+
+    expect(progress).toBe('现在先定位问题所在，正在修复加载失败并准备下一步验证通过。');
+  });
 });

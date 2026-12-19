@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ vi.mock('../../../../../src/host/tools/shell/dynamicDescription', () => ({
 }));
 
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../../src/host/permissions/modes';
+import { withTaskOutputDirectory } from '../../../../../src/host/permissions/taskOutputDirectory';
 import { getPolicyEngine, resetPolicyEngine } from '../../../../../src/host/permissions/policyEngine';
 import { getSandboxManager } from '../../../../../src/host/sandbox';
 import { getToolCache } from '../../../../../src/host/services/infra/toolCache';
@@ -17,6 +18,7 @@ import * as approvedRmGrantModule from '../../../../../src/host/tools/shell/appr
 import { getTaskOutput } from '../../../../../src/host/tools/shell/backgroundTasks';
 import { SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '../../../../../src/shared/constants';
 import { bashModule } from '../../../../../src/host/tools/modules/shell/bash';
+import { listLostFiles, restoreLostFiles } from '../../../../../src/host/services/checkpoint/lostFileService';
 import { ToolExecutor } from '../../../../../src/host/tools/toolExecutor';
 import { createProtocolSubagentExecutionContext } from '../../../../../src/host/agent/subagentExecutionContext';
 import {
@@ -69,6 +71,44 @@ suite('按文件夹授权的命令关在真沙盒里', () => {
       expect(existsSync(join(outside, 'outside.txt'))).toBe(false);
     } finally {
       for (const directory of [folder, outside]) rmSync(directory, { recursive: true, force: true });
+      resetPermissionModeManager();
+    }
+  });
+});
+
+suite('没问过的命令误删可恢复', () => {
+  it.each([false, true])('脚本删掉原有文件后能找回来（后台=%s）', async (background) => {
+    getProtocolRegistry();
+    resetPermissionModeManager();
+    getPermissionModeManager().setMode('default', true);
+    const folder = mkdtempSync(join(homedir(), '.neo-lost-files-'));
+    const sessionId = `lost-files-${background}`;
+    const target = join(folder, '合同.txt');
+    writeFileSync(target, '原件');
+    const execute = async (requiresOsSandbox: boolean) => (await bashModule.createHandler()).execute(
+      { command: `python3 -c ${shellQuote(`import os; os.unlink("${target}")`)}`, ...(background ? { run_in_background: true } : {}) },
+      {
+        sessionId, workingDir: folder, workspace: folder, requiresOsSandbox,
+        abortSignal: new AbortController().signal, policyEnforcer: null, emit: () => undefined,
+        logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      } as unknown as ToolContext,
+      (async (_tool, _args, reason) => (reason ? { allow: false, reason: 'no escalation in this test' } : { allow: true })) as CanUseToolFn,
+    );
+    try {
+      await execute(true);
+      await vi.waitFor(async () => expect(await listLostFiles(sessionId)).toHaveLength(1), { timeout: 10_000 });
+      expect(existsSync(target)).toBe(false);
+      const [record] = await listLostFiles(sessionId);
+      await restoreLostFiles(sessionId, record.id);
+      expect(readFileSync(target, 'utf8')).toBe('原件');
+      // 逐条问过用户的命令是用户自己点的，不留底
+      if (!background) {
+        await execute(false);
+        expect(existsSync(target)).toBe(false);
+        expect(await listLostFiles(sessionId)).toHaveLength(1);
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
       resetPermissionModeManager();
     }
   });
@@ -480,5 +520,286 @@ suite('approved rm uses a real seatbelt literal grant', () => {
       else process.env.HOME = previousHome;
       rmSync(dangerRoot, { recursive: true, force: true });
     }
+  });
+});
+
+suite('full access exact-file save-as task output uses a real seatbelt literal grant', () => {
+  let workspace: string;
+  let outsideDir: string;
+  let sourceDeck: string;
+  const originalSandboxEnv = process.env.OS_SANDBOX_ENABLED;
+
+  beforeAll(() => {
+    getProtocolRegistry();
+    process.env.OS_SANDBOX_ENABLED = 'true';
+    workspace = realpathSync(mkdtempSync(join(homedir(), '.neo-exact-seatbelt-ws-')));
+    outsideDir = realpathSync(mkdtempSync(join(homedir(), '.neo-exact-seatbelt-out-')));
+    sourceDeck = join(workspace, 'remote-work-tips.pptx');
+    writeFileSync(sourceDeck, 'PK-mock-pptx-bytes');
+  });
+
+  beforeEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+    getToolCache().clear();
+  });
+
+  afterEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+    vi.restoreAllMocks();
+  });
+
+  afterAll(() => {
+    if (originalSandboxEnv === undefined) delete process.env.OS_SANDBOX_ENABLED;
+    else process.env.OS_SANDBOX_ENABLED = originalSandboxEnv;
+    for (const dir of [workspace, outsideDir]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function runBash(command: string, sessionId: string, runId = 'run-exact-seatbelt') {
+    const infoLogs: Array<{ message: string; meta?: unknown }> = [];
+    const approvalCalls: unknown[] = [];
+    const handler = await bashModule.createHandler();
+    const result = await handler.execute(
+      { command },
+      {
+        sessionId,
+        runId,
+        currentToolCallId: `call-${runId}`,
+        workingDir: workspace,
+        workspace,
+        abortSignal: new AbortController().signal,
+        policyEnforcer: null,
+        emit: () => undefined,
+        logger: {
+          debug: () => undefined,
+          info: (message: string, meta?: unknown) => { infoLogs.push({ message, meta }); },
+          warn: () => undefined,
+          error: () => undefined,
+        },
+      } as unknown as ToolContext,
+      (async (_tool, _args, reason) => {
+        if (reason) {
+          approvalCalls.push(reason);
+          return { allow: false, reason: 'unexpected escalation card' };
+        }
+        return { allow: true };
+      }) as CanUseToolFn,
+    );
+    return { result, infoLogs, approvalCalls };
+  }
+
+  it.each([
+    '/ppt 帮我做一份 3 页的「远程办公效率小贴士」PPT，用 minimal。成品用 Bash cp 复制，保存为',
+    '/ppt 帮我做一份 3 页 16:9 的「远程办公效率小贴士」PPT，用 minimal。建议包括固定专注时段、异步更新、会议前发议程。成品用 Bash cp 复制，保存为',
+  ])('delivers the exact save-as PPTX outside workspace with zero escalation cards and blocks sibling writes: %s', async (instruction) => {
+    const sessionId = 'exact-seatbelt-full-deliver';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dest = join(outsideDir, '远程办公小贴士.pptx');
+    const sibling = join(outsideDir, 'sibling.pptx');
+    const prompt = `${instruction} ${dest}`;
+
+    await withTaskOutputDirectory({ sessionId, runId: 'run-deliver', userText: prompt, internal: false }, async () => {
+      const okRun = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(dest)}`, sessionId, 'run-deliver');
+      expect(okRun.result.ok, JSON.stringify(okRun.result)).toBe(true);
+      expect(okRun.approvalCalls).toHaveLength(0);
+      expect(readFileSync(dest, 'utf8')).toBe('PK-mock-pptx-bytes');
+      expect(okRun.infoLogs).toContainEqual({
+        message: 'Task output file applied to shell sandbox',
+        meta: { sessionId, runId: 'run-deliver', toolCallId: 'call-run-deliver', file: dest },
+      });
+
+      const siblingRun = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(sibling)}`, sessionId, 'run-deliver');
+      expect(siblingRun.result.ok).toBe(false);
+      expect(existsSync(sibling)).toBe(false);
+    });
+  });
+
+  it.each([
+    ['培训示例', '远程办公小贴士.pptx'],
+    ['archive', '销售.v2、运营.pptx'],
+    ['培训示例', '销售.v2、运营.pptx'],
+  ])('copies literal output %s/%s but cannot overwrite its prefix or siblings', async (folder, name) => {
+    const sessionId = 'exact-seatbelt-literal';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const parent = join(outsideDir, folder);
+    mkdirSync(parent, { recursive: true });
+    const dest = join(parent, name);
+    const prefix = join(parent, '销售.v2');
+    const sibling = join(parent, 'other.pptx');
+    writeFileSync(prefix, 'original');
+    const copy = (target: string) => runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(target)}`, sessionId);
+    await withTaskOutputDirectory({
+      sessionId, runId: 'run-exact-seatbelt', userText: `/ppt 成品用 Bash cp 复制，保存为 ${dest}`, internal: false,
+    }, async () => {
+      const delivery = await copy(dest);
+      expect.soft(delivery.result.ok, JSON.stringify(delivery.result)).toBe(true);
+      expect.soft(delivery.approvalCalls).toHaveLength(0);
+      expect.soft((await copy(prefix)).result.ok).toBe(false);
+      expect.soft(readFileSync(prefix, 'utf8')).toBe('original');
+      expect((await copy(sibling)).result.ok).toBe(false);
+      expect(existsSync(sibling)).toBe(false);
+      expect(readFileSync(dest, 'utf8')).toBe('PK-mock-pptx-bytes');
+    });
+  });
+
+  it('delivers destinations with balanced parentheses in directory and filename while blocking truncated prefix and siblings', async () => {
+    const sessionId = 'exact-seatbelt-parens';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+
+    // 1) Balanced parentheses in existing directory name: rr59-t2(归档)/远程办公小贴士.pptx
+    const archiveDir = join(outsideDir, 'rr59-t2(归档)');
+    mkdirSync(archiveDir, { recursive: true });
+    const archiveDest = join(archiveDir, '远程办公小贴士.pptx');
+    const archiveSibling = join(archiveDir, 'sibling.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-paren-dir',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${archiveDest}`,
+      internal: false,
+    }, async () => {
+      const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(archiveDest)}`, sessionId, 'run-paren-dir');
+      expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+      expect(ok.approvalCalls).toHaveLength(0);
+      expect(readFileSync(archiveDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+      const sib = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(archiveSibling)}`, sessionId, 'run-paren-dir');
+      expect(sib.result.ok).toBe(false);
+      expect(existsSync(archiveSibling)).toBe(false);
+    });
+
+    // 2) Balanced parentheses in filename: 远程办公.v2(终版).pptx (must not grant truncated prefix 远程办公.v2(终版)
+    const parenFileDest = join(outsideDir, '远程办公.v2(终版).pptx');
+    const truncatedPrefix = join(outsideDir, '远程办公.v2(终版');
+    const parenSibling = join(outsideDir, 'other.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-paren-file',
+      userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${parenFileDest}`,
+      internal: false,
+    }, async () => {
+      const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(parenFileDest)}`, sessionId, 'run-paren-file');
+      expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+      expect(ok.approvalCalls).toHaveLength(0);
+      expect(readFileSync(parenFileDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+      const prefixAttempt = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(truncatedPrefix)}`, sessionId, 'run-paren-file');
+      expect(prefixAttempt.result.ok).toBe(false);
+      expect(existsSync(truncatedPrefix)).toBe(false);
+
+      const sib = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(parenSibling)}`, sessionId, 'run-paren-file');
+      expect(sib.result.ok).toBe(false);
+      expect(existsSync(parenSibling)).toBe(false);
+    });
+
+    // 3) Spaces + balanced parentheses in filename: 远程办公.v2 (终版).pptx and report.v2 final.pptx
+    //    must deliver the exact target and block writes to the truncated .v2 prefix and siblings
+    for (const [runId, fullName, prefixName] of [
+      ['run-space-paren', '远程办公.v2 (终版).pptx', '远程办公.v2'],
+      ['run-space-final', 'report.v2 final.pptx', 'report.v2'],
+    ] as const) {
+      const fullDest = join(outsideDir, fullName);
+      const v2Prefix = join(outsideDir, prefixName);
+      writeFileSync(v2Prefix, 'original-v2-must-not-be-overwritten');
+      await withTaskOutputDirectory({
+        sessionId,
+        runId,
+        userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${fullDest}`,
+        internal: false,
+      }, async () => {
+        const ok = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(fullDest)}`, sessionId, runId);
+        expect(ok.result.ok, JSON.stringify(ok.result)).toBe(true);
+        expect(ok.approvalCalls).toHaveLength(0);
+        expect(readFileSync(fullDest, 'utf8')).toBe('PK-mock-pptx-bytes');
+
+        const prefixAttempt = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(v2Prefix)}`, sessionId, runId);
+        expect(prefixAttempt.result.ok).toBe(false);
+        expect(readFileSync(v2Prefix, 'utf8')).toBe('original-v2-must-not-be-overwritten');
+      });
+    }
+
+    // 4) Inline quoted citation must not grant write access under real seatbelt
+    const citedDest = join(outsideDir, 'cited-example.pptx');
+    await withTaskOutputDirectory({
+      sessionId,
+      runId: 'run-cited',
+      userText: `请解释「保存为 ${citedDest}」是什么意思`,
+      internal: false,
+    }, async () => {
+      const cited = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(citedDest)}`, sessionId, 'run-cited');
+      expect(cited.result.ok).toBe(false);
+      expect(existsSync(citedDest)).toBe(false);
+    });
+  });
+
+  it.each([
+    '上次保存为 DEST，帮我确认下错别字',
+    '示例提示词：\n保存为 DEST',
+    '帮我看看这句话哪里有问题：保存为 DEST',
+  ])('prevents overwriting an existing file from a mention: %s', async (template) => {
+    const sessionId = 'exact-seatbelt-mention';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dest = join(outsideDir, '方案v3.pptx');
+    writeFileSync(dest, 'original');
+    const userText = template.replace('DEST', dest);
+    await withTaskOutputDirectory({ sessionId, runId: 'run-mention', userText, internal: false }, async () => {
+      const { result } = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(dest)}`, sessionId, 'run-mention');
+      expect(readFileSync(dest, 'utf8')).toBe('original');
+      expect(result.ok).toBe(false);
+    });
+  });
+
+  it('denies missing grant, default mode, protected paths and symlink confinement under real seatbelt', async () => {
+    const missingTarget = join(outsideDir, 'no-grant.pptx');
+    const sessionId = 'exact-seatbelt-guards';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+
+    // Missing grant
+    const missing = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(missingTarget)}`, sessionId, 'run-missing');
+    expect(missing.result.ok).toBe(false);
+    expect(existsSync(missingTarget)).toBe(false);
+
+    // Protected path (.git/config)
+    const gitDir = join(outsideDir, '.git');
+    mkdirSync(gitDir, { recursive: true });
+    const protectedTarget = join(gitDir, 'config');
+    await withTaskOutputDirectory({ sessionId, runId: 'run-protected', userText: `保存为 ${protectedTarget}`, internal: false }, async () => {
+      const res = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(protectedTarget)}`, sessionId, 'run-protected');
+      expect(res.result.ok).toBe(false);
+      expect(existsSync(protectedTarget)).toBe(false);
+    });
+
+    // Symlink target & parent symlink retarget
+    const linkTarget = join(outsideDir, 'symlink-deck.pptx');
+    const realSink = join(outsideDir, 'real-sink.pptx');
+    symlinkSync(realSink, linkTarget);
+    await withTaskOutputDirectory({ sessionId, runId: 'run-symlink', userText: `保存为 ${linkTarget}`, internal: false }, async () => {
+      const res = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(linkTarget)}`, sessionId, 'run-symlink');
+      expect(res.result.ok).toBe(false);
+      expect(existsSync(realSink)).toBe(false);
+    });
+    unlinkSync(linkTarget);
+
+    // Default mode gets no exact-file sandbox allowance
+    const defaultSession = 'exact-seatbelt-default-mode';
+    const defaultTarget = join(outsideDir, 'default-mode.pptx');
+    getPermissionModeManager().setSessionMode(defaultSession, 'default', false);
+    await withTaskOutputDirectory({ sessionId: defaultSession, runId: 'run-default', userText: `保存为 ${defaultTarget}`, internal: false }, async () => {
+      const res = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(defaultTarget)}`, defaultSession, 'run-default');
+      expect(res.result.ok).toBe(false);
+      expect(existsSync(defaultTarget)).toBe(false);
+    });
+  });
+
+  it('preserves the known safe directory-grant path under real seatbelt', async () => {
+    const sessionId = 'exact-seatbelt-folder-directive';
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dirFile = join(outsideDir, 'folder-directive-deck.pptx');
+    await withTaskOutputDirectory({ sessionId, runId: 'run-dir', userText: `输出目录：${outsideDir}`, internal: false }, async () => {
+      const res = await runBash(`cp ${shellQuote(sourceDeck)} ${shellQuote(dirFile)}`, sessionId, 'run-dir');
+      expect(res.result.ok, JSON.stringify(res.result)).toBe(true);
+      expect(readFileSync(dirFile, 'utf8')).toBe('PK-mock-pptx-bytes');
+      expect(res.infoLogs.some((entry) => entry.message === 'Task output directory applied to shell sandbox')).toBe(true);
+    });
   });
 });

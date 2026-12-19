@@ -8,11 +8,86 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
 import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
 import { outcomeWordsZh } from '../../../src/renderer/i18n/outcomeWords';
+import { BACKGROUND_TASK_PREANNOUNCE } from '../../../src/shared/constants/backgroundTaskPreannounce';
+import { turnDiffZh } from '../../../src/renderer/i18n/turnDiff';
 
 const user: Message = { id: 'u', role: 'user', content: '抓四个页面做汇总', timestamp: 1 };
 const sentence = '我先把四个页面依次抓下来，再逐页总结。';
 const cancelled = outcomeWordsZh.outcomeWords['cancelled-by-user'].timeline.label;
+const preannounce = BACKGROUND_TASK_PREANNOUNCE.zh.generic;
+const cancelledPlaceholder = '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
+const editedOneFile = turnDiffZh.filesEdited.one.replace('{count}', '1');
 afterEach(cleanup);
+
+function writeStatusNoteMessage(): Message {
+  return {
+    id: 'write',
+    role: 'assistant',
+    content: '',
+    timestamp: 2,
+    metadata: { correlation: { turnId: 't' } },
+    toolCalls: [{
+      id: 'w',
+      name: 'Write',
+      arguments: { file_path: '/work/status-note.md', content: '18 of 24 workflows passed.\n' },
+      result: { toolCallId: 'w', success: true, output: 'Created file: /work/status-note.md' },
+    }],
+  };
+}
+
+function listDirectoryMessage(): Message {
+  return {
+    id: 'listing',
+    role: 'assistant',
+    timestamp: 2,
+    content: '',
+    metadata: { correlation: { turnId: 't' } },
+    toolCalls: [{
+      id: 'list',
+      name: 'ListDirectory',
+      arguments: { path: '.' },
+      result: { toolCallId: 'list', success: true, output: '项目周报.md\n\nnextOffset: null' },
+    }],
+  };
+}
+
+function sealedDispatchMessages(prefix: Message[], stopProse?: string): Message[] {
+  const correlation = { turnId: 't' };
+  const stopBody = stopProse ? `${stopProse}\n\n[cancelled]` : `${preannounce}\n\n[cancelled]`;
+  return [
+    ...prefix,
+    {
+      id: 'sealed',
+      role: 'assistant',
+      content: preannounce,
+      timestamp: 3,
+      metadata: { correlation, backgroundTaskPreannounce: { text: preannounce, toolCallId: 'call' } },
+      toolCalls: [{
+        id: 'call',
+        name: 'delegate_task',
+        arguments: { title: '周报摘要' },
+        result: { toolCallId: 'call', success: false, error: cancelledPlaceholder },
+      }],
+    },
+    {
+      id: 'stop',
+      role: 'assistant',
+      content: stopBody,
+      timestamp: 4,
+      metadata: { correlation },
+    },
+  ];
+}
+
+function assertSingleCancelledDispatchNoActiveHandoff() {
+  const rows = screen.getAllByTestId('tool-call-row-delegate_task');
+  expect(rows).toHaveLength(1);
+  expect(rows[0].textContent).toContain(cancelled);
+  expect(document.body.textContent).not.toContain('正在派出后台任务');
+  expect(document.body.textContent).not.toContain('Starting a background task');
+  expect(document.body.textContent).not.toContain(preannounce);
+  expect(document.body.textContent).not.toContain('[cancelled]');
+}
 
 function snapshot(name: string, content: string): StreamRecoverySnapshot {
   return {
@@ -128,4 +203,114 @@ it.each([true, false])('keeps the second call when Stop interrupts a parallel li
   await act(async () => stopped([user], recovery, live));
   expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
   expect(screen.getByTestId('tool-call-row-ListDirectory').textContent).toContain(cancelled);
+});
+
+it.each([true, false])('direct delegate recovery keeps one cancelled row and no active handoff copy (live=%s)', async (live) => {
+  await act(async () => stopped([user], snapshot('delegate_task', ''), live));
+  assertSingleCancelledDispatchNoActiveHandoff();
+});
+
+it('direct delegate sealed keeps one cancelled row and retracts the delivery promise', async () => {
+  const turn = projectTurns(sealedDispatchMessages([user]), 's', false).turns[0];
+  await act(async () => { render(<TurnCard turn={turn} sessionId="s" isLastTurn />); });
+  assertSingleCancelledDispatchNoActiveHandoff();
+});
+
+it.each([true, false])('inspect-then-delegate recovery keeps Stop prose and one cancelled row (live=%s)', async (live) => {
+  const prose = '已确认项目周报存在，接下来转入后台总结。';
+  await act(async () => stopped([user, listDirectoryMessage()], snapshot('delegate_task', prose), live));
+  assertSingleCancelledDispatchNoActiveHandoff();
+  expect(document.body.textContent?.split(prose)).toHaveLength(2);
+});
+
+it('inspect-then-delegate sealed keeps Stop prose, retracts preannounce, and shows one cancelled row', async () => {
+  const prose = '已确认项目周报存在，接下来转入后台总结。';
+  const turn = projectTurns(sealedDispatchMessages([user, listDirectoryMessage()], prose), 's', false).turns[0];
+  await act(async () => { render(<TurnCard turn={turn} sessionId="s" isLastTurn />); });
+  assertSingleCancelledDispatchNoActiveHandoff();
+  expect(document.body.textContent?.split(prose)).toHaveLength(2);
+});
+
+it.each([true, false])('write-then-delegate recovery keeps status-note.md file change card and one cancelled row (live=%s)', async (live) => {
+  await act(async () => stopped([user, writeStatusNoteMessage()], snapshot('delegate_task', ''), live));
+  assertSingleCancelledDispatchNoActiveHandoff();
+  expect(document.body.textContent).toContain(editedOneFile);
+  expect(document.body.textContent).toContain('status-note.md');
+  expect(document.body.textContent).toContain('+1');
+  expect(document.body.textContent).toContain(turnDiffZh.undo);
+});
+
+it('write-then-delegate sealed keeps status-note.md file change card and one cancelled row', async () => {
+  const turn = projectTurns(sealedDispatchMessages([user, writeStatusNoteMessage()]), 's', false).turns[0];
+  await act(async () => { render(<TurnCard turn={turn} sessionId="s" isLastTurn />); });
+  assertSingleCancelledDispatchNoActiveHandoff();
+  expect(document.body.textContent).toContain(editedOneFile);
+  expect(document.body.textContent).toContain('status-note.md');
+  expect(document.body.textContent).toContain('+1');
+  expect(document.body.textContent).toContain(turnDiffZh.undo);
+});
+
+it.each(['app-restart', 'stream-break'] as const)(
+  'keeps file change card hidden on non-user stream interruption (%s)',
+  async (reason) => {
+    const recovery: StreamRecoverySnapshot = {
+      ...snapshot('delegate_task', ''),
+      interruptionReason: reason,
+    };
+    const loaded = mergeStreamSnapshotIntoMessages([user, writeStatusNoteMessage()], recovery);
+    const turn = projectTurns(loaded, 's', false).turns[0];
+    await act(async () => { render(<TurnCard turn={turn} sessionId="s" isLastTurn />); });
+    expect(document.body.textContent).not.toContain(editedOneFile);
+    expect(document.body.textContent).not.toContain('status-note.md');
+  },
+);
+
+it.each([true, false])('keeps the completed change card beside a stopped streaming dispatch (live=%s)', async (live) => {
+  await act(async () => stopped([user, {
+    id: 'write', role: 'assistant', content: '', timestamp: 2, metadata: { correlation: { turnId: 'previous' } },
+    toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: 'status-note.md', content: '18 of 24 workflows passed.' },
+      result: { toolCallId: 'w', success: true, output: 'Created file: status-note.md' } }],
+  }], snapshot('delegate_task', ''), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(screen.getByText('status-note.md')).toBeTruthy();
+  expect(screen.getByText('撤销')).toBeTruthy();
+});
+
+it.each([true, false])('keeps inspection facts without an active handoff after Stop (live=%s)', async (live) => {
+  const fact = 'Report is here (659B).';
+  const preview = 'Handing the summary to a background task now.';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + ' ' + preview), live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(preview);
+});
+
+it('only retracts the trailing handoff for a matching cancelled dispatch', async () => {
+  const fact = '周报在这里。';
+  const handoff = '我正在把摘要交给后台处理。';
+  await act(async () => stopped([user], snapshot('delegate_task', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact);
+  expect(document.body.textContent).not.toContain(handoff);
+  cleanup();
+  await act(async () => stopped([user], snapshot('Bash', fact + handoff), false));
+  expect(document.body.textContent).toContain(fact + handoff);
+});
+
+it('shows the live direct dispatch cancelled before snapshot reload and retracts only its promise', async () => {
+  const promise = 'I’ll work on this task in the background and bring the result back here when it’s done.';
+  const correlation = { turnId: 'draft' };
+  const messages: Message[] = [user, {
+    id: 'draft', role: 'assistant', content: promise + '\n\n', timestamp: 2, metadata: { correlation },
+    toolCalls: [{ id: 'live', name: 'delegate_task', arguments: {}, _streaming: true }],
+  }, {
+    id: 'stop', role: 'assistant', content: '[cancelled]', timestamp: 3, metadata: { correlation },
+  }];
+  await act(async () => { render(<TurnCard turn={projectTurns(messages, 's', false).turns[0]} isLastTurn />); });
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(document.body.textContent).not.toContain(promise);
+  const unrelated = projectTurns([...messages.slice(0, 2), {
+    ...messages[2], metadata: { correlation: { turnId: 'other' } },
+  }], 's', false).turns[0];
+  expect(unrelated.nodes.some(n => n.content.trim() === promise)).toBe(true);
+  expect(unrelated.nodes.find(n => n.toolCall?.id === 'live')?.metadata?.streamInterruptionReason).toBeUndefined();
 });

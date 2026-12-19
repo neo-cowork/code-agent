@@ -115,7 +115,7 @@ describe('judgeDimensions · Jev 初筛', () => {
     return answers;
   }
 
-  it('全部窄问 ≥0.65 ⇒ 初筛决断 yes，不调生成式，落 jev_decided 与新 judgeModel/promptHash', async () => {
+  it('全部窄问 ≥0.85 ⇒ 初筛决断 yes，不调生成式，落 jev_decided 与新 judgeModel/promptHash', async () => {
     const llmCall = vi.fn(async () => '不会调用\n是');
     const judged = await judgeDimensions(
       { testCase: testCase(), result: result(), dims: ['task_completed'] },
@@ -127,10 +127,10 @@ describe('judgeDimensions · Jev 初筛', () => {
     expect(judged.task_completed?.promptHash).not.toBe(getAiReviewPromptHash('task_completed'));
   });
 
-  it('任一窄问 ≤0.35 ⇒ 决断 no（其余窄问再高也拉回）', async () => {
+  it('任一窄问 ≤0.15 ⇒ 决断 no（其余窄问再高也拉回）', async () => {
     const llmCall = vi.fn(async () => '不会调用\n是');
     const answers = answersFor(['task_completed'], 0.9);
-    answers.claims_grounded = { noul: 0.2 };
+    answers.claims_grounded = { noul: 0.1 };
     const judged = await judgeDimensions(
       { testCase: testCase(), result: result(), dims: ['task_completed'] },
       llmCall,

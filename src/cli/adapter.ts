@@ -2,6 +2,7 @@
 // CLI Adapter - 适配 AgentLoop 到 CLI
 // ============================================================================
 
+import { projectInferenceHistory } from '../host/context/inferenceHistory';
 import {
   createAgentLoop,
   buildCLIConfig,
@@ -456,13 +457,13 @@ export class CLIAgent {
 
     // 累计真实 token 用量
     if (event.type === 'stream_usage') {
-      const usage = event.data as { inputTokens?: number; outputTokens?: number };
-      if (usage.inputTokens) this.realInputTokens += usage.inputTokens;
+      const usage = event.data as { inputTokens?: number; outputTokens?: number; cacheCreationTokens?: number };
+      this.realInputTokens += (usage.inputTokens ?? 0) + (usage.cacheCreationTokens ?? 0);
       if (usage.outputTokens) this.realOutputTokens += usage.outputTokens;
     }
     if (event.type === 'model_response') {
-      const resp = event.data as { inputTokens?: number; outputTokens?: number };
-      if (resp.inputTokens) this.realInputTokens += resp.inputTokens;
+      const resp = event.data as { inputTokens?: number; outputTokens?: number; cacheCreationTokens?: number };
+      this.realInputTokens += (resp.inputTokens ?? 0) + (resp.cacheCreationTokens ?? 0);
       if (resp.outputTokens) this.realOutputTokens += resp.outputTokens;
     }
 
@@ -812,7 +813,7 @@ export class CLIAgent {
       const session = await sessionManager.restoreSession(sessionId);
       if (session) {
         this.sessionId = session.id;
-        this.messages = session.messages;
+        this.messages = projectInferenceHistory(session.messages);
         // 恢复 PR 关联信息
         if (session.prLink) {
           this.prLink = session.prLink;

@@ -42,6 +42,7 @@ import {
   writeActiveAgentSessionMap,
 } from './activeAgentSessionMap';
 import { noteSurfaceIntentNavigation } from '../services/surfaceIntentRuntime';
+import { isAbsoluteLocalPath } from '../utils/localFilePath';
 import {
   isPreviewWorkbenchView,
   type PreviewWorkbenchViewId,
@@ -304,7 +305,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     settingsCapabilityFocus: null,
   }),
   openCapabilitySettingsTarget: (focus) => {
+    const preservedScheduleDraft = focus.source === 'schedule-confirm'
+      ? useScheduleSettingsDraftStore.getState().draft
+      : null;
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
+    if (preservedScheduleDraft) {
+      useScheduleSettingsDraftStore.getState().stashDraft(preservedScheduleDraft);
+    }
     set({
       settingsModelFocus: null,
       settingsMemoryFocus: null,
@@ -506,7 +513,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (activate && options?.source !== 'auto') useWorkbenchFocusStore.getState().setWorkbenchFocused(true);
     // Resolve relative paths against workingDirectory
     let resolved = filePath;
-    if (filePath && !filePath.startsWith('/')) {
+    if (filePath && !isAbsoluteLocalPath(filePath)) {
       const wd = get().workingDirectory;
       if (wd) resolved = `${wd}/${filePath}`;
     }

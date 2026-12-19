@@ -1,3 +1,4 @@
+import { oauthConsentZh } from './oauthConsentText';
 import { mcpTrustSummaryZh } from './capabilitySheet';
 import { modelSwitcherCopyZh } from './modelSwitcherCopy'; import { getSettingsVocabulary } from './settingsVocabulary';
 import { zhSkillCaution } from './zhSkillCaution';
@@ -156,6 +157,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         metaEnabledSuffix: ' 已启用 / ',
         metaTotalSuffix: ' 个',
         discover: '发现模型',
+        refreshModels: '刷新模型',
         searchPlaceholder: '搜索模型…',
         selectionHint: '打开「显示在模型选择里」的模型会出现在对话的模型选择里；「设为默认」决定 Neo 默认用哪个。',
         noMatch: '没有匹配模型',
@@ -217,6 +219,9 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         discoveredModelsPrefix: '发现 ',
         discoveredModelsSuffix: ` 个模型，已合入当前${v.provider}`,
         modelDiscoveryFailedPrefix: '模型发现失败: ',
+        liveModelsRefreshed: '已刷新，当前可用 {count} 个模型',
+        liveModelsRetainedCache: '刷新失败，已保留上次模型列表',
+        liveModelsRetainedFallback: '刷新失败，已保留当前模型列表',
         providerNameRequired: `请先填写${v.provider}名称`,
         providerAdded: `${v.provider}已添加，点击「发现模型」拉取可用模型`,
         modelIdRequired: '请先填写模型 ID',
@@ -702,21 +707,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         description: '了解外部工具服务何时会自动连接。',
         body: 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。',
       },
-      oauthConsent: {
-        title: '授权 MCP 服务器',
-        description: '即将在系统浏览器打开授权页。请确认请求来源和回调地址后再继续。',
-        authorize: '授权',
-        decline: '拒绝',
-        emptyValue: '-',
-        fields: {
-          serverName: '服务器',
-          serverUrl: '服务器地址',
-          configSource: '配置来源',
-          scope: '授权范围',
-          authorizationServer: '授权服务器',
-          redirectHost: '回调地址',
-        },
-      },
+      oauthConsent: { ...oauthConsentZh },
       discover: {
         chinaDirect: '国内直连',
         officialFeatured: '官方精选',

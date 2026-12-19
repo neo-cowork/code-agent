@@ -159,6 +159,16 @@ export interface PermissionRequestOrigin {
     strict?: boolean;
     source?: import('./agentSkill').SkillSource;
   };
+  /**
+   * Host-only parallel tool-batch correlation used when an environment blocker
+   * withdraws sibling approval waiters. Consumed before the request is emitted
+   * or persisted; never part of the renderer/ledger contract.
+   */
+  toolBatch?: {
+    runId: string;
+    batchId: string;
+    toolCallId: string;
+  };
 }
 
 // 权限请求
@@ -209,6 +219,17 @@ export interface PermissionRequest {
     pluginName?: string;
     /** Host-only snapshot field names: prefilled context, not proposed update arguments. */
     calendarApprovalSnapshotFields?: string[];
+    /**
+     * Host-owned exact native calendar read scopes presented together on one batch confirmation card.
+     * Renderer displays this list; it must never be trusted from tool/model arguments.
+     */
+    calendarBatchReadScopes?: Array<{
+      action: 'get_status' | 'list_calendars' | 'list_events';
+      calendar?: string;
+      from_ms?: number;
+      to_ms?: number;
+      limit?: number;
+    }>;
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
     /** Host-resolved card annotation for the same draft after a restart. */
@@ -248,6 +269,8 @@ export interface PermissionRequest {
     affectedFileCount?: number;
     /** Host-owned：details.path 按真实上传 / 临时根分类的结论；渲染层只据此用位置词显示。 */
     pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
+    /** Host-owned: one pathDisplay per params.paths entry (same index); unclassified entries are empty (null after JSON). */
+    pathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | null | undefined>;
     /**
      * Host 对 file_path 做 path.resolve + stat 后的目标种类。
      * 渲染层只消费：device 出设备文案；regular / unknown / 缺省一律覆盖警告。
