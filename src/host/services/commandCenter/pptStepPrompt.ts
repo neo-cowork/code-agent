@@ -2,6 +2,7 @@
 // 同一件样张活，前台模型会写成「自绘三张 PPT 封面作为样张」「手绘封面供用户选择」或一段 Python 画图计划；
 // 给 PPT 清洗数据、起预览服务、找封面素材又会带上同样的词。说法列不完，所以交快模型读用户原话和任务判断。
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
+import { truncateForOutbound } from '../../security/outboundSecretMask';
 
 interface PptStepInput {
   request: string;
@@ -12,7 +13,8 @@ interface PptStepInput {
 }
 
 export function buildPptStepPrompt({ request, title, plan, earlier }: PptStepInput): string {
-  const clip = (text: string) => text.slice(0, PPT_STEP_JUDGE.MAX_FIELD_CHARS);
+  // Mask before cutting, so a cut never leaves half a secret unmasked.
+  const clip = (text: string) => truncateForOutbound(text, PPT_STEP_JUDGE.MAX_FIELD_CHARS);
   return [
     'Decide which step of a slide deck (PPT) workflow one background task belongs to.',
     '',

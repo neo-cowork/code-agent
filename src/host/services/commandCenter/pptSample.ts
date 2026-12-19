@@ -77,7 +77,7 @@ async function judgeStep(prompt: string, composeOffered: boolean, signal: AbortS
       AbortSignal.any([signal, AbortSignal.timeout(PPT_STEP_JUDGE.TIMEOUT_MS)]), { literalText: true });
     const step = answer.success ? parsePptStep(answer.content, composeOffered) : undefined;
     if (step) return { step, provider: answer.provider, model: answer.model };
-    return { reason: answer.success ? `unrecognized_answer: ${answer.content?.slice(0, 40)}` : String(answer.failureReason) };
+    return { reason: answer.success ? 'unrecognized_answer: ' + (answer.content ?? '') : String(answer.failureReason) };
   } catch (error) {
     return { reason: `judge_error: ${String(error)}` };
   }
