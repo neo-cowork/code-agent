@@ -212,8 +212,8 @@ async function project(expectedStatus: 'completed' | 'failed', args?: Record<str
         submission_key: TOOL_CALL_ID, prompt: host.toolMessages[0].content, ...args,
       }, {
         sessionId: SESSION_ID, currentToolCallId: TOOL_CALL_ID, sourceMessageId: 'request',
-        workspaceScope, workingDir: host.workspace, logger: host.logger, abortSignal: new AbortController().signal,
-      } as Parameters<typeof executeDelegateTask>[1], async () => ({ allow: true }));
+        workspaceScope, workingDir: host.workspace, logger: host.logger, emit: vi.fn(), abortSignal: new AbortController().signal,
+      }, async () => ({ allow: true }));
       expect(result.ok).toBe(true);
       taskId = center.list(SESSION_ID)[0].id;
     } finally {
