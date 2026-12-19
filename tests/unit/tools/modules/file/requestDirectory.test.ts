@@ -6,8 +6,8 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import type {
   ToolContext,
@@ -436,6 +436,61 @@ describe('request_directory inside the task output directory lease', () => {
       expect(asked).toHaveBeenCalledTimes(3);
     } finally {
       rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('exact-file save-as authority never widens request_directory on its parent folder and hides legacy-background-authority from the model', async () => {
+    const homeOut = realpathSync(mkdtempSync(path.join(homedir(), '.neo-reqdir-fileonly-')));
+    const dest = path.join(homeOut, '远程办公小贴士.pptx');
+    const legacyScope: WorkspaceScope = {
+      projectId: 'legacy-background-authority',
+      primaryRoot: primaryDir,
+      roots: [{ sourceId: 'src_primary', path: primaryDir, role: 'primary', access: 'read_write' }],
+      version: 'v1',
+    };
+    const logger = makeLogger();
+    try {
+      await withTaskOutputDirectory({
+        sessionId: SESSION,
+        runId: 'run-file-only',
+        internal: false,
+        userText: `/ppt 帮我做一份 PPT，保存为 ${dest}`,
+      }, async () => {
+        // Synthetic legacy-background-authority scope -> NO_PROJECT without leaking internal ID
+        const legacyResult = await run(
+          { path: homeOut, reason: '检查交付目录', access: 'read_write' },
+          makeCtx({ sessionId: SESSION, workspaceScope: legacyScope, logger }),
+          asked,
+        );
+        expect(legacyResult.ok).toBe(false);
+        expect(asked).not.toHaveBeenCalled();
+        expect(setFolderTrustMock).not.toHaveBeenCalled();
+        expect(updateProjectMock).not.toHaveBeenCalled();
+        if (!legacyResult.ok) {
+          expect(legacyResult.code).toBe('NO_PROJECT');
+          expectRefusalGuidance(legacyResult.error, homeOut);
+          expect(legacyResult.error).not.toContain('legacy-background-authority');
+          expect(legacyResult.error).not.toContain('legacy_scope');
+        }
+        expect(logger.warn).toHaveBeenCalledWith('request_directory refused before asking', {
+          reason: 'legacy_scope',
+          projectId: 'legacy-background-authority',
+          path: homeOut,
+        });
+
+        // Project-backed scope -> still asks; file-only grant does not auto-authorize folder
+        getProjectDetailMock.mockReturnValue({ project: { id: 'proj_test', name: 'p', sourceRevision: 0 }, sources: [] });
+        const deniedResult = await run(
+          { path: homeOut, reason: '检查交付目录', access: 'read_write' },
+          makeCtx({ sessionId: SESSION, workspaceScope: scope }),
+          denyAll,
+        );
+        expect(deniedResult.ok).toBe(false);
+        expect(setFolderTrustMock).not.toHaveBeenCalled();
+        expect(updateProjectMock).not.toHaveBeenCalled();
+      });
+    } finally {
+      rmSync(homeOut, { recursive: true, force: true });
     }
   });
 });

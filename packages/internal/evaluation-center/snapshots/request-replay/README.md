@@ -59,6 +59,7 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- 2026-12-17 / N-CLOUD-CONCURRENCY-COSTGATE2（分支 mq/cloud-concurrency-costgate2）/ 敏感变更：src/host/agent/runtime/contextAssembly/inference.ts（仅更新第 154 行一条注释说明实时云端流式计量语义，未改动任何请求组装、系统提示或工具 schema）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 条会话 17 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
 - 2026-12-17 / PR #4970（fix/openai-cache-write-cost）/ 敏感变更：src/host/agent/runtime/contextAssembly/inference.ts（只改响应回来之后的记账：普通输入为 0 但有缓存读写时，仍按服务商回传的用量记账，不退回本地估算；不进请求字节）。mini 上 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，与已提交文件零差异。
 - 2026-12-15 / N-MODELCAT-REFRESH-ALL-202612（分支 mq/modelcat-refresh-all-202612）/ 敏感变更：src/host/agent/runtime/contextAssembly/requestManifestBuilder.ts（仅向 `resolveModelRequestTemperature` 增传可选参数 `config.provider`，供 OpenRouter 精确前缀 ID 区分直连厂商温度约束；确定性假模型录制语料 8 会话 17 轮不走 OpenRouter，请求字节无变化）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，与已提交 42 个文件的差异仅为跨日锚点（2026-12-14→2026-12-15）及随之轮换的内容哈希；已丢弃日期锚点重录字节，`npm run acceptance:snapshot-replay` 8 会话 17 轮逐字节一致，以本行作为同 PR 快照目录更新。
 - 2026-12-12 / N-FIX-STATUSBAR-PROVIDER-LABEL-CUSTOM-RAW-ID-REST1-RW1201（PR #4730，分支 mq/fix-statusbar-provider-label-custom-raw-id-rest1-rw1201）/ 敏感变更：src/host/agent/runtime/contextAssembly/inferenceToolStrategy.ts（回落后的路由决策记录多带两个可选字段 `fallbackKind`、`fallbackCapability`，只进 model_decision 事件和消息元数据，供界面按语言组句；不进请求字节）。本机 `npm run acceptance:snapshot-replay:record` 在加 `fallbackCapability` 和加 `fallbackKind` 后各重录一次 8 会话 17 轮并自验通过，快照目录 `git status` 均零 diff。以本行作为同 PR 快照目录更新。
