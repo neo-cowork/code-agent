@@ -91,7 +91,8 @@ import { loadStreamSnapshot, markStreamSnapshotInterruptionReason, saveStreamSna
 import { deriveStreamInterruptionDecision } from '../../../src/renderer/utils/streamInterruptionDecision';
 import { deriveCronRunStatusLine } from '../../../src/renderer/components/features/chat/cronRunSessionStatus';
 
-const PARTIAL_TEXT = '社区花园志愿者清单：第一步先确认接待人';
+// A finished sentence: only complete sentences reach the renderer, and recovery snapshots hold what was shown.
+const PARTIAL_TEXT = '社区花园志愿者清单：第一步先确认接待人。';
 const LATE_FLUSH_TEXT = '，第二步准备签到表';
 const CRON_TIMEOUT_MS = 250;
 

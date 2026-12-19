@@ -1,3 +1,4 @@
+import { checkPrivateReadConsent } from '../permissions/privateReadConsent';
 import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
@@ -152,6 +153,7 @@ import {
   directiveMemoryConfirmationFailureError,
 } from '../memory/directiveMemoryMessages';
 import { hasInteractiveUi } from '../platform/windowBridge';
+import { guardTaskMemoryWrite } from './taskMemoryWriteGuard';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import {
   assessDirectiveMemoryWrite,
@@ -1020,12 +1022,9 @@ export class ToolExecutor {
     // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
       ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
-      : evaluateToolSlotDataDirAccess(
-        executionToolName,
-        params,
-        this.executionCwd,
-        { writing: toolDef.permissionLevel === 'write' },
-      );
+      : evaluateToolSlotDataDirAccess(executionToolName, params, this.executionCwd, {
+        writing: toolDef.permissionLevel === 'write',
+      });
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
         toolName: executionToolName,
@@ -1056,6 +1055,8 @@ export class ToolExecutor {
       };
     }
 
+    const memoryDenial = guardTaskMemoryWrite(effectiveSessionId, { definition: toolDef, params, workingDirectory: this.executionCwd });
+    if (memoryDenial) return memoryDenial;
     // Hard command denials precede every approval request, including uncertain memory writes.
     const permStartTime = Date.now();
     // Security: Pre-execution validation for bash commands
@@ -2799,6 +2800,8 @@ export class ToolExecutor {
       } // end needsUserApproval
     }
 
+    const refusal = !pluginOrigin && await checkPrivateReadConsent(context, sessionPermissionMode, executionToolName, params, this.ledgerOrigin);
+    if (refusal) return refusal;
     const toolCache = getToolCache();
     const toolCacheScope = {
       sessionId: effectiveSessionId,
@@ -2806,7 +2809,6 @@ export class ToolExecutor {
     };
     const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
 
-    // Check cache for cacheable tools
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
       if (cached) {
@@ -2905,7 +2907,6 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Preserve terminal approvals already recorded; connector reads retain their own gate.
       if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
