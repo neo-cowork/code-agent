@@ -17,8 +17,9 @@ function filename(value: unknown): string | undefined {
 export function bindRequestedOutputs(args: Record<string, unknown>): RequestedOutputs | undefined {
   if (!Array.isArray(args.outputs)) return;
   const outputs: Slot[] = [];
-  for (const item of args.outputs) {
-    if (!item || typeof item !== 'object') continue;
+  for (const raw of args.outputs as unknown[]) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
     const format = filename(item.format)?.replace(/^\./, '').toLowerCase();
     const file = filename(item.file);
     if (!format || !/^[a-z0-9]+$/.test(format) || (item.file !== undefined && !file)
