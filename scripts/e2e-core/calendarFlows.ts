@@ -301,6 +301,7 @@ function verifyReadback(
   });
   if (!reads.length) throw new Error(`cleanup 缺少专属日历的事件读取（快照 ${file}）`);
   const results = turn.flatMap(m => records(m.tool_results));
+  const completeWindows: Record<string, unknown>[] = [];
   for (const call of reads) {
     const matches = results.filter(r => r.toolCallId === call.id);
     const result = matches[0];
@@ -310,10 +311,19 @@ function verifyReadback(
       || typeof result.output !== 'string' || !result.output.trim()) {
       throw new Error(`cleanup 没有成功的日历读结果（快照 ${file}）`);
     }
-    if (result.output.includes(marker)) throw new Error(`cleanup 后日历里仍有带 ${marker} 的日程（快照 ${file}）`);
+    const meta = result.metadata as { events?: unknown; count?: unknown } | undefined;
+    const events = meta?.events;
+    if (result.output.includes(marker) || (Array.isArray(events) && events.some(e => String(e?.title).includes(marker)))) {
+      throw new Error(`cleanup 后日历里仍有带 ${marker} 的日程（快照 ${file}）`);
+    }
+    // native/calendar.ts listEvents 按开始时间截取前 N 条。满页或没有完整计数时，必须另有一次完整复查。
+    const args = call.arguments as Record<string, unknown>;
+    const requested = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 20;
+    const limit = Math.max(1, Math.min(Math.floor(requested), 200));
+    if (Array.isArray(events) && events.length === meta?.count && events.length < limit) completeWindows.push(args);
   }
   for (const start of meetingStarts(data, ids, calendar, marker)) {
-    if (!reads.some(call => readCovers(call.arguments as Record<string, unknown>, start, sentAt))) {
+    if (!completeWindows.some(args => readCovers(args, start, sentAt))) {
       throw new Error(`cleanup 日历复查未覆盖日程时间 ${start}（快照 ${file}）`);
     }
   }

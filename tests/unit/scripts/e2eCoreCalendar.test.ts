@@ -125,7 +125,7 @@ it.each(['clean', 'missing', 'foreign', 'failed', 'no completion', 'leftover', '
       ...row, session_id: mode === 'foreign' ? 'other' : 's',
       tool_calls: mode === 'wrong calendar' ? row.tool_calls.replace(calendar, '其他') : row.tool_calls,
       tool_results: JSON.stringify([{ toolCallId: mode === 'wrong id' ? 'other' : 'lookup',
-        success: mode !== 'failed', output: mode === 'leftover' ? marker : '没有日程' }]),
+        success: mode !== 'failed', metadata: { count: 0, events: [] }, output: mode === 'leftover' ? marker : '没有日程' }]),
     });
     if (mode === 'no completion') data.toolEvents = [];
     const result = flow('F01').cleanup!(env.server, env);
@@ -166,10 +166,41 @@ it.each([
     { session_id: 's', role: 'assistant', tool_calls: JSON.stringify([{
       id: 'lookup', name: 'calendar', arguments: { action: 'list_events', calendar, from_local: from, to_local: to },
     }]) },
-    { session_id: 's', role: 'tool', tool_results: JSON.stringify([{ toolCallId: 'lookup', success: true, output: '没有日程' }]) },
+    { session_id: 's', role: 'tool', tool_results: JSON.stringify([{ toolCallId: 'lookup', success: true, metadata: { count: 0, events: [] }, output: '没有日程' }]) },
   );
   const result = flow(moved ? 'F02' : 'F01').cleanup!(env.server, env);
   if (ok) await expect(result).resolves.toBeUndefined();
   else await expect(result).rejects.toThrow(name === 'missing meeting time' ? /cleanup 缺少创建时间/ : /cleanup.*覆盖/);
   expect(await actions()).toBe('允许 允许');
 }, 15_000);
+
+it.each([
+  { name: 'limit=1 hides missed deletion', limit: 1, count: 1, retry: false },
+  { name: 'default limit hides missed deletion', limit: undefined, count: 20, retry: false },
+  { name: 'another complete read proves cleanup', limit: 1, count: 1, retry: true },
+])('cleanup result cap: $name', async ({ limit, count, retry }) => {
+  const { env, data } = await fixture([[read], retry ? [read, read] : [read]]);
+  data.toolEvents = data.toolEvents.filter(event => event.tool_name === 'calendar');
+  addMeeting(data, { start_local: '2026-12-20 15:00' });
+  data.messages.push({ session_id: 's', role: 'user', content: `在日历「${calendar}」里查标题带「${marker}」的日程，一条一条列出标题；没有就明说没有。` });
+  for (const id of retry ? ['lookup', 'retry'] : ['lookup']) {
+    const events = Array.from({ length: id === 'lookup' ? count : 0 }, (_, index) => ({
+      calendar, title: `其他会议 ${index}`, startAtMs: new Date(2026, 11, 20, 14, index).getTime(),
+    }));
+    data.messages.push({
+      session_id: 's', role: 'assistant', tool_calls: JSON.stringify([{ id, name: 'calendar', arguments: {
+        action: 'list_events', calendar, limit, from_local: '2026-12-20 14:00', to_local: '2026-12-20 17:00',
+      } }]),
+    }, {
+      session_id: 's', role: 'tool', tool_results: JSON.stringify([{
+        toolCallId: id, success: true, output: events.length ? events.map(e => e.title).join('\n') : '没有日程',
+        metadata: { count: events.length, events },
+      }]),
+    });
+    if (id === 'retry') data.toolEvents.push({ session_id: 's', tool_call_id: id, tool_name: 'calendar', phase: 'complete', status: 'success' });
+  }
+  const result = flow('F01').cleanup!(env.server, env);
+  if (retry) await expect(result).resolves.toBeUndefined();
+  else await expect(result).rejects.toThrow(/cleanup.*覆盖/);
+  expect(await actions()).toBe(retry ? '允许 允许 允许' : '允许 允许');
+}, 20_000);
