@@ -185,11 +185,16 @@ function buildMaxStepsPartialResultContent(ctx: RuntimeContext): string {
 // the original turn for all other languages. Never infer intent from filenames.
 function handoffLanguage(ctx: RuntimeContext): PromptLanguage | 'fr' {
   const request = ctx.turn?.runUserPrompt ?? '';
-  const instruction = /(?:用|以)\s*(英语|英文|中文|汉语|法语|法文)\s*(?:来)?(?:回复|回答|作答|答复|输出)|\b(?:reply|respond|answer)\s+in\s+(english|chinese|mandarin|french)\b/i.exec(request);
-  const language = (instruction?.[1] ?? instruction?.[2])?.toLowerCase();
-  if (!language) return readPromptLanguage();
-  if (/^(?:法|french)/.test(language)) return 'fr';
-  return /^(?:英|english)/.test(language) ? 'en' : 'zh';
+  const instruction = /(?:用|以)\s*(英语|英文|中文|汉语|法语|法文)\s*(?:来)?(?:回复|回答|作答|答复|输出)|\b(?:reply|respond|answer)\s+in\s+(english|chinese|mandarin|french)\b/gi;
+  let selected: PromptLanguage | 'fr' = readPromptLanguage();
+  for (const match of request.matchAll(instruction)) {
+    const prefix = request.slice(0, match.index).trimEnd();
+    if (/(?:不|不要|不用|请勿|别|禁止|避免|不得|不能|无需|不可)(?:再|使|采)?$|\b(?:not|never|don['’]t|avoid)$/i.test(prefix)) continue;
+    const language = match[1] ?? match[2];
+    if (/^(?:法|french)/i.test(language)) selected = 'fr';
+    else selected = /^(?:英|english)/i.test(language) ? 'en' : 'zh';
+  }
+  return selected;
 }
 
 export function isLimitHandoff(reason: string | undefined): boolean {
@@ -225,7 +230,7 @@ function hasLegacyExamples(content: string): boolean {
 
 export function limitHandoffReplacement(ctx: RuntimeContext, content: string): string | undefined {
   if (!isLimitHandoff(ctx.control.forceFinalResponseReason)) return;
-  if (content.trim() && (handoffLanguage(ctx) !== 'zh' || !hasLegacyExamples(content))) return;
+  if (content.trim() && !hasLegacyExamples(content)) return;
   return buildMaxStepsPartialResultContent(ctx);
 }
 

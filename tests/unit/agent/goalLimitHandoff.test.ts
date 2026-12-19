@@ -73,6 +73,26 @@ describe('goal limit handoff', () => {
     expect(result.text).toBe(reply);
     expect(result.forcedPrompt).toContain('français');
     expect((await run('', prompt)).text).toContain('**À faire**');
-    expect((await run(stale, task + ' Reply in English.')).text).toBe(stale);
+  });
+
+  it('rebuilds stale claims in explicitly requested English', async () => {
+    const prompt = task + ' Reply in English.';
+    const { text, forcedPrompt } = await run(stale, prompt);
+    expect(forcedPrompt).toContain('Do NOT make any tool calls');
+    expect(text).not.toMatch(/Read 项目周报\.md|Wrote summary\.md|\p{Script=Han}/u);
+    expect(text).toContain('This run left no visible output');
+    expect(text).toMatch(/\*\*Done\*\*[\s\S]*\*\*Not done\*\*[\s\S]*\*\*Continue\*\*/);
+    const valid = 'Done: Nothing yet.\nNot done: Read 项目周报.md.\nContinue: Reply "continue".';
+    expect((await run(valid, prompt)).text).toBe(valid);
+  });
+
+  it.each(['不要用英文回复，请用法语回复', '请用法语回复，不要用英文回复', "Reply in French. Don't reply in English."])('ignores negated language in %s', async instruction => {
+    const { text, forcedPrompt } = await run('', task + ' ' + instruction);
+    expect(forcedPrompt).toContain('Répondez entièrement en français');
+    expect(text).toContain('**Terminé**');
+    expect(text).toContain('Aucun résultat visible');
+    expect(text).toContain('**À faire**');
+    expect(text).toContain('**Comment continuer**');
+    expect(text).not.toMatch(/Done|Not done|\p{Script=Han}/u);
   });
 });
