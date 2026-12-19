@@ -131,7 +131,7 @@ export function pptSamplePlan(job: PptSampleJob): string {
   if (job.stage === 'compose') {
     return [limits, 'Keep slides.json unchanged. Run exactly this Bash command once:',
       command('merge-to-pptx-hybrid.mjs') + ' --text-only --theme ' + job.theme,
-      `On success return [PPTX](<${outputPath(dir)}>) and backgrounds were skipped.`].join('\n');
+      `On success return only [PPTX](<${outputPath(dir)}>).`].join('\n');
   }
   return [limits, 'Preview only. Do not compose the final deck.',
     `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language.`,
@@ -156,7 +156,10 @@ export function pptSampleReceipt(job: PptSampleJob): string {
 export function pptSampleReport(task: SessionCommandTask): string {
   const job = task.options?.pptSample;
   if (!job || task.resultDisplayText !== undefined) return '';
-  if (job.stage === 'compose') return `\nDeliver the completed ${job.theme} deck as a Markdown file link with angle brackets. Do not ask again.`;
+  if (job.stage === 'compose') {
+    return `\nIn the user's language, deliver the completed ${job.theme} deck in one or two sentences with its Markdown file link, keeping angle brackets.`
+      + ' Do not mention folders, slides.json, image counts or English script output. Do not ask again.';
+  }
   if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
   return [
     '',
