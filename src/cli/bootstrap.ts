@@ -36,7 +36,7 @@ import type { SkillDiscoveryService } from '../host/services/skills/skillDiscove
 import type { ModelConfig, Message, AgentEvent } from '../shared/contract';
 import type { TelemetryAdapter } from '../shared/contract/telemetry';
 import type { PlanningService } from '../host/planning';
-import { SYSTEM_PROMPT } from '../host/prompts/builder';
+import { getPromptForTask } from '../host/prompts/builder';
 import { MEMORY_OFF_DENYLIST } from '../host/agent/routingToolPolicy';
 import { applyProviderVariant } from '../host/prompts/providerVariants';
 import { DEFAULT_PROVIDER, getModelMaxOutputTokens } from '../shared/constants';
@@ -683,7 +683,7 @@ export function createAgentLoop(
   // provider 变体（roadmap 2.4）：按 provider 家族追加纪律段落，与桌面侧
   // agentOrchestrator 行为对齐
   const variantBase = applyProviderVariant(
-    SYSTEM_PROMPT,
+    getPromptForTask(config.memoryMode),
     config.modelConfig.provider,
     config.modelConfig.model,
   );
