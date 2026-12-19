@@ -115,6 +115,48 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it.each([
+    ['done_verified', true, false, 'The form was submitted'],
+    ['fallback', true, true, 'couldn’t verify'],
+    ['done_verified', true, true, 'couldn’t verify'],
+    ['fallback', false, true, ''],
+    ['done_verified', false, false, ''],
+  ] as const)('handles HTTP 400 after browser %s (sent=%s fallback=%s)', async (status, sentFormData, fallback, expected) => {
+    const manager = new TestTaskManager();
+    const prompt = 'Submit the registration form and verify the result.';
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(async () => undefined),
+      wakeForegroundBrain: createWake(manager, prompt),
+    });
+    const spawned = await center.spawn({
+      sessionId: SESSION_ID, title: 'Registration', shortName: 'Register', laneKey: 'form',
+      submissionKey: 'form', prompt, workspaceScope: SCOPE, parentTurnId: 'turn-form',
+    });
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    manager.emitAgentEvent(SESSION_ID, {
+      type: 'tool_call_start', data: { id: 'goal', name: 'Browser', arguments: { action: 'execute_goal' } },
+    }, taskId);
+    manager.emitAgentEvent(SESSION_ID, {
+      type: 'tool_call_end', data: {
+        toolCallId: 'goal', success: true, output: 'Registration complete for private@example.test',
+        metadata: { action: 'execute_goal', status, fallback, sentFormData },
+      },
+    }, taskId);
+    manager.emitTaskEvent({ type: 'task_error', sessionId: SESSION_ID, data: { taskId, error: 'HTTP 400 traceId' } });
+    await vi.waitFor(() => expect(manager.sendMessage.mock.calls.length + manager.deliverForegroundReply.mock.calls.length).toBe(1));
+    if (!expected) {
+      expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(JSON.stringify(manager.sendMessage.mock.calls)).toContain('已失败');
+      return;
+    }
+    expect(manager.sendMessage).not.toHaveBeenCalled();
+    const reply = manager.deliverForegroundReply.mock.calls[0][1].content;
+    expect(reply).toContain(expected);
+    expect(reply).toMatch(/don’t submit again|No further submission/);
+    expect(reply).not.toMatch(/private@|traceId|400|fallback|done_verified|execute_goal/);
+  });
+
   async function runTrackedDelete(input: {
     userText: string;
     fileNames: string[];

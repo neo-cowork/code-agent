@@ -396,7 +396,7 @@ async function runJevBrowserStepLoop(
       jevChars,
       steps,
       output: formResultOutput(status, reason, ledger, extra.unconfirmed, plain) ?? plain,
-      metadata: extra,
+      metadata: ledger.sentFormData ? { ...extra, sentFormData: true } : extra,
     };
     // Keep fallback entries so sticky_visual / consecutiveJevFailures survive a later execute_goal in this turn.
     if (status !== 'fallback') turnStates.delete(key);

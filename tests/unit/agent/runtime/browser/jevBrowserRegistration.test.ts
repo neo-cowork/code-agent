@@ -162,6 +162,7 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
       expect(site.host.types.map((typed) => typed.text)).toEqual(FIELDS.map(([, value]) => value));
       expect(site.host.clicks).toEqual(['Next', 'Next', 'Complete registration']);
       expectOneRegistration(site.registers);
+      expect(result.metadata?.sentFormData).toBe(true);
       expect(result.metadata?.steps).toBe(6);
       expect(result.output).toContain('Attendee name = Alex Chen; Email address = alex.chen@example.test; Workshop preference = Design Systems');
       expect(result.output).toContain('do not submit it again');
@@ -255,6 +256,7 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     ])('rejects a conflicting echo %s', async (receipt) => {
       const site = registrationSite({ receipt });
       const { result } = await site.run(checks);
+      expect(result.metadata?.sentFormData).toBe(true);
       expectOneRegistration(site.registers);
       expect(result.status).not.toBe('done_verified');
     });
@@ -387,6 +389,7 @@ describe('Browser goal registration through resolveBrowserJevStep', () => {
     expect(result.status).toBe('done_verified');
     expect(site.host.clicks).toEqual([]);
     expect(site.registers).toEqual([]);
+    expect(result.metadata?.sentFormData).toBeUndefined();
   });
 
   it('finishes a fill-only goal whose other check is static page copy', async () => {
