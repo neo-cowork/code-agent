@@ -66,6 +66,13 @@ import {
 } from '../../../src/web/helpers/sse';
 import { withDurableSessionReplayPayload } from '../../../src/web/helpers/durableSessionPayload';
 import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
+import {
+  listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
+  unregisterForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
+import { AgentRunController } from '../../../src/web/routes/agentRunController';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { hydrateUserQuestionsAtBoot, promptUserInChat } from '../../../src/host/tools/utils/userQuestionPrompt';
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { getSwarmLaunchApprovalGate, type SwarmLaunchApprovalResult } from '../../../src/host/agent/swarmLaunchApproval';
@@ -83,7 +90,7 @@ import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
-import type { Session, UserQuestion, UserQuestionResponse } from '../../../src/shared/contract';
+import type { AgentEvent, Session, UserQuestion, UserQuestionResponse } from '../../../src/shared/contract';
 import { createScopedSwarmAgentId, type SwarmRunScope } from '../../../src/shared/contract/swarm';
 
 type Frame = { channel: string; args?: Record<string, unknown> };
@@ -433,6 +440,106 @@ describe('两个窗口等待期间读过会话列表，一边答完后另一边�
     const reloadedB = await loadRow(session);
     expect(reloadedB.status).toBe('running');
     expect(reloadedB.durableWaitingInput).toBeUndefined();
+  });
+
+  /** 与 web 路由同接线：前台岛的事件经 emitIslandEvent → AgentRunController（直连轮，发起窗口另有响应流）。 */
+  function foregroundRun(sessionId: string, runId: string) {
+    const direct = {
+      writableEnded: false,
+      destroyed: false,
+      write: () => true,
+      end: () => undefined,
+    } as unknown as Response;
+    const controller = new AgentRunController({
+      res: direct,
+      runId,
+      sessionId,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never,
+      tryGetSessionManager: async () => null,
+      mirrorToBroadcast: false,
+    });
+    const island = new OrchestratorPermissionIsland({
+      getSettings: (() => ({
+        permissions: { autoApprove: { read: true, write: false, execute: false, network: false }, devModeAutoApprove: false },
+        models: { default: 'openai', providers: {}, routing: {} },
+      })) as never,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event: AgentEvent) => {
+        controller.emitAgentEvent(event);
+        controller.flush();
+      },
+    });
+    registerForegroundPermissionIsland(sessionId, island);
+    return { island, dispose: () => unregisterForegroundPermissionIsland(sessionId, island) };
+  }
+
+  it('前台审批：窗口 A 在审批卡上允许后，窗口 B 收到列表刷新，重读时不再标等你确认', async () => {
+    const { session, runId } = await runningSession('sess-foreground-permission');
+    const { island, dispose } = foregroundRun(session.id, runId);
+    try {
+      openWindow();
+      const windowB = openWindow();
+      const approval = island.requestPermission({
+        type: 'file_write', tool: 'Write', sessionId: session.id, reason: 'gate', details: {}, runId,
+      });
+      await Promise.resolve();
+      const requestId = island.listPendingRequests()[0]!.id;
+      expect(await loadRow(session)).toMatchObject({ status: 'running', durableWaitingInput: true });
+      const refreshesBefore = windowB.listRefreshCount();
+
+      const deliver = installPermissionResponseHandler({
+        handlers: new Map(),
+        pendingDevPermissions: new Map(),
+        getCurrentSessionId: () => null,
+        listPendingPermissionRequests: () => listForegroundPermissionRequests(),
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      await expect(deliver(requestId, 'allow', session.id)).resolves.toMatchObject({
+        success: true,
+        data: { source: 'foreground-permission-island' },
+      });
+      await expect(approval).resolves.toMatchObject({ approved: true });
+
+      expect(windowB.listRefreshCount()).toBe(refreshesBefore + 1);
+      const reloadedB = await loadRow(session);
+      expect(reloadedB.status).toBe('running');
+      expect(reloadedB.durableWaitingInput).toBeUndefined();
+    } finally {
+      island.drainPendingPermissions();
+      dispose();
+    }
+  });
+
+  it('前台审批被改向撤销（superseded）：窗口 B 收到列表刷新，重读时不再标等你确认', async () => {
+    const { session, runId } = await runningSession('sess-foreground-superseded');
+    const { island, dispose } = foregroundRun(session.id, runId);
+    try {
+      openWindow();
+      const windowB = openWindow();
+      const approval = island.requestPermission({
+        type: 'file_write', tool: 'Write', sessionId: session.id, reason: 'gate', details: {}, runId,
+      });
+      await Promise.resolve();
+      expect(island.listPendingRequests()).toHaveLength(1);
+      expect(await loadRow(session)).toMatchObject({ status: 'running', durableWaitingInput: true });
+      const refreshesBefore = windowB.listRefreshCount();
+
+      island.supersedeInteractivePendingApprovals();
+      await expect(approval).resolves.toMatchObject({ approved: false });
+
+      const superseded = windowB.frames().filter((frame) => frame.channel === IPC_CHANNELS.PERMISSION_SYNC
+        && (frame.args?.request as { decision?: unknown } | undefined)?.decision === 'superseded');
+      expect(superseded).toHaveLength(1);
+      expect(windowB.listRefreshCount()).toBe(refreshesBefore + 1);
+      const reloadedB = await loadRow(session);
+      expect(reloadedB.status).toBe('running');
+      expect(reloadedB.durableWaitingInput).toBeUndefined();
+    } finally {
+      island.drainPendingPermissions();
+      dispose();
+    }
   });
 
   it('同会话两条提问：答掉一条仍标等你确认，答掉最后一条才清掉', async () => {

@@ -191,6 +191,10 @@ export class AgentRunController {
         request: data,
       });
     }
+    // 审批收口（含超时、改向撤销）后，行上的「等你确认」由宿主重算，让每个窗口重读会话列表。
+    if (event === 'permission_request' && isRecord(data) && data.resolved === true) {
+      broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
+    }
     this.broadcastAgentEventEnvelope(event, data, broadcastsEverything);
     if (!this.canWriteSSE()) return;
     try {

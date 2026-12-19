@@ -328,9 +328,8 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
       });
       if (broadcast) {
         broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, broadcast);
-        if (kind === 'parked-resumed' || kind === 'parked-closed') {
-          broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
-        }
+        // 行上的「等你确认」由宿主按剩余待答重算，让每个窗口重读会话列表。
+        broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
       }
     }
     return result;
