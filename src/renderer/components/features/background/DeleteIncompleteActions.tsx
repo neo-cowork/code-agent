@@ -22,7 +22,7 @@ export function DeleteIncompleteActions({
 }: DeleteIncompleteActionsProps) {
   const { t } = useI18n();
   const copy = t.delegationFailedActions;
-  const folder = useSessionStore((state) => state.sessions.find((session) => session.id === sessionId)?.workingDirectory);
+  const folder = useSessionStore((state) => state.sessions?.find((session) => session.id === sessionId)?.workingDirectory);
   const files = deleteIncompleteRetryTargets(leftoverPaths, folder) || copy.remainingFiles;
   const retry = useDelegationRetry(sessionId, `delete-incomplete-retry-${attemptId}-`, endedAt, openSession);
   const actions = [
