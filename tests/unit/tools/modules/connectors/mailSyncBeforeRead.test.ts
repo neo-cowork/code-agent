@@ -42,7 +42,8 @@ import { MAIL_APP_SYNC, MAILBOX_CONNECTOR_ID } from '../../../../../src/shared/c
 
 const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
 const READ_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false|请今天11:00前到场签合同。|0|';
-const STALE_163 = 'Mail could not refresh the account "163" from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.';
+const ADVICE = 'Do not present any of these messages as needing action today; say the list may be out of date and suggest checking the mailbox first.';
+const STALE_163 = `Mail could not refresh the account "163" from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${ADVICE}`;
 const allowAll: CanUseToolFn = async () => ({ allow: true });
 
 let syncReplies: Array<string | Error> = [];
@@ -271,7 +272,7 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
       reused: false,
     });
     expect(none.ok && none.output.split('\n')[0]).toBe(
-      'Mail could not refresh the mail accounts from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.',
+      `Mail could not refresh the accounts "163", "Archive" from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${ADVICE}`,
     );
   });
 
@@ -317,7 +318,7 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const [first, ...rest] = result.output.split('\n');
-    expect(first).toBe(`The newest message in the inbox of the account "163" on this Mac arrived at ${isoOf(newest)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`);
+    expect(first).toBe(`The newest message in the inbox of the account "163" on this Mac arrived at ${isoOf(newest)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here. ${ADVICE}`);
     expect(rest.join('\n')).toMatch(/^邮件列表 \(1\)：\n- #642 今天11:00前必须本人到场签合同/);
     expect(result.meta?.mailSync).toEqual({
       ok: false, accounts: [], failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(newest) }], reused: false,
@@ -340,12 +341,30 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
   it.each([
     ['received just inside STALE_AFTER_MS', () => `163|${localIso(clock - MAIL_APP_SYNC.STALE_AFTER_MS + HOUR_MS)}`],
     ['an empty inbox (nothing old to read)', () => '163|'],
-    ['an inbox Mail cannot name (no INBOX folder)', () => '163|error -1728'],
   ])('%s: the refresh counts as confirmed', async (_label, reply) => {
     inboxReplies = [reply()];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
     expect(result.ok && result.output).not.toMatch(/may not have synced|could not refresh/);
+  });
+
+  it.each([
+    ['Mail cannot read the inbox (error inside the script)', '163|error -1728'],
+    ['the received time cannot be read', '163|sometime last week'],
+    ['the account is missing from the answer', 'Work|2026-12-05T08:00:00'],
+  ])('%s: not confirmed (unlike a confirmed empty inbox), the list is marked, and the next read syncs again', async (_label, reply) => {
+    inboxReplies = [reply];
+    const first = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(first.ok && first.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason: 'script_error' }], reused: false });
+    expect(first.ok && first.output.split('\n')[0]).toBe(STALE_163);
+    expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: false, failures: [{ account: '163', reason: 'script_error' }], inboxNewestAt: { 163: null }, detail: '163: inbox not readable',
+    })]]);
+
+    // Inside MIN_INTERVAL_MS: nothing is reused, Mail is asked again and this time the inbox is current.
+    const retried = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(kinds()).toEqual(['sync', 'inbox', 'list', 'sync', 'inbox', 'list']);
+    expect(retried.ok && retried.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
   });
 
   it('the inbox check itself timing out leaves the refresh unconfirmed', async () => {
@@ -355,28 +374,30 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
     expect(result.ok && result.output.split('\n')[0]).toBe(STALE_163);
   });
 
-  it('without an account, the newest inbox of the synced accounts decides', async () => {
+  it('without an account, each account is judged by its own inbox: a fresh one never vouches for a stale one', async () => {
+    const staleAt = STALE_AT();
     syncReplies = ['163|ok\nWork|ok'];
-    inboxReplies = [`163|${localIso(STALE_AT())}\nWork|${localIso(clock - HOUR_MS)}`];
-    const fresh = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
-    expect(fresh.ok && fresh.meta?.mailSync).toEqual({ ok: true, accounts: ['163', 'Work'], failures: [], reused: false });
+    inboxReplies = [`163|${localIso(staleAt)}\nWork|${localIso(clock - HOUR_MS)}`];
+    const all = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
     expect(inboxCalls()[0].script).toContain('set targetAccounts to every account');
-
-    vi.setSystemTime(clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS);
-    const newest = clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
-    syncReplies = ['163|ok\nWork|ok'];
-    inboxReplies = [`163|${localIso(newest - HOUR_MS)}\nWork|${localIso(newest)}`];
-    const stale = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
-    expect(stale.ok && stale.meta?.mailSync).toEqual({
+    expect(all.ok && all.meta?.mailSync).toEqual({
       ok: false,
-      accounts: [],
-      failures: [
-        { account: '163', reason: 'stale', inboxNewestAt: isoOf(newest - HOUR_MS) },
-        { account: 'Work', reason: 'stale', inboxNewestAt: isoOf(newest) },
-      ],
+      accounts: ['Work'],
+      failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(staleAt) }],
       reused: false,
     });
-    expect(stale.ok && stale.output.split('\n')[0]).toBe(`The newest message in the inbox of the mail accounts on this Mac arrived at ${isoOf(newest)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`);
+    expect(all.ok && all.output.split('\n')[0]).toBe(`The newest message in the inbox of the account "163" on this Mac arrived at ${isoOf(staleAt)}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here. ${ADVICE}`);
+
+    // Still inside MIN_INTERVAL_MS: the stale account is synced and checked again, the fresh one is reused.
+    syncReplies = ['163|ok'];
+    inboxReplies = [`163|${localIso(staleAt)}`];
+    const stale = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    const fresh = await startMail({ action: 'list_messages', account: 'Work', mailbox: 'INBOX' });
+    expect(kinds()).toEqual(['sync', 'inbox', 'list', 'sync', 'inbox', 'list', 'list']);
+    expect(stale.ok && stale.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(staleAt) }], reused: false,
+    });
+    expect(fresh.ok && fresh.meta?.mailSync).toEqual({ ok: true, accounts: ['Work'], failures: [], reused: true });
   });
 });
 

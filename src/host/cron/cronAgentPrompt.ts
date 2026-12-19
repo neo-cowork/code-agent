@@ -103,6 +103,14 @@ export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电
 
 export const CRON_MAIL_SYNC_STALE_NOTICE_EN = 'Your mailbox may not have synced: the inbox on this Mac hasn\'t received anything new in over a day, so the emails below come from an older copy and may no longer be in your inbox.';
 
+/**
+ * 同步没确认时（cronMailSyncGate），模型按事项行首规则标成「今日必办：」/“Must do today: ”的行改标成「可以稍后」，
+ * 并在事项前加这句：那封信可能已经不在收件箱，不能当成今天必须做的事。
+ */
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX = '可以稍后：（先到邮箱核对这封还在不在）';
+
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN = 'Can wait: (check it is still in your inbox first) ';
+
 /** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
 const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   zh: '摘要和没有完成的原因都用中文写。',
