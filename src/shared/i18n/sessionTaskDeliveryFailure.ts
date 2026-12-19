@@ -49,7 +49,7 @@ export const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
   },
 } as const;
 
-export const browserFormInterruption = {
+export const browserFormReply = {
   en: {
     verified: 'The form was submitted and the page confirmed the requested result. No further submission is needed.',
     sent: 'Form data was sent, but I couldn’t verify the final result. Check the current page and don’t submit again.',
