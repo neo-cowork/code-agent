@@ -63,9 +63,9 @@ describe('plain-language run handoff', () => {
 
   it('builds a plain three-part prompt while retaining the hard no-call rule', () => {
     expectPlain(buildMaxStepsPrompt());
-    expect(buildMaxStepsPrompt()).toContain('Do NOT make any tool calls');
-    expect(buildMaxStepsPrompt()).toContain('workspace-relative links and friendly filenames');
-    expect(buildMaxStepsPrompt()).toContain('never expose internal directories or raw commands');
+    expect(buildMaxStepsPrompt('en')).toContain('Do NOT make any tool calls');
+    expect(buildMaxStepsPrompt('en')).toContain('workspace-relative links and friendly filenames');
+    expect(buildMaxStepsPrompt('en')).toContain('never expose internal directories or raw commands');
     expect(buildMaxStepsPrompt()).toContain('已完成');
     expect(buildMaxStepsPrompt()).toContain('未完成');
     expect(buildMaxStepsPrompt()).toContain('回复「继续」');
