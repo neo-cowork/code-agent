@@ -56,6 +56,9 @@ import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/
 import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
+// Model-facing: the drafted plan may be the drawing the packaged PPT workflow replaces, so it is not run either.
+const PPT_STEP_UNRESOLVED_MESSAGE = 'Nothing was started: the host could not confirm which PPT step this task is. '
+  + 'Tell the user in their language that the style preview could not start safely this time and can be retried. Do not run the drafted plan another way.';
 
 function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? args[key].trim() : '';
@@ -226,6 +229,7 @@ export async function executeDelegateTask(
 
   let pptSample: PptSampleJob | undefined;
   let pptRunning: SessionCommandTask | undefined;
+  let pptUnresolved: string | undefined;
   let originalRequest: string | undefined;
   let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
@@ -240,10 +244,10 @@ export async function executeDelegateTask(
         if (cleanedSource.trim()) originalRequest = cleanedSource;
         if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
           route = pptSampleRoute(originalRequest, source.id, messages, workspaceScope,
-            () => getSessionCommandCenter().list(session), { title, plan: rawPrompt, submissionKey }, { signal: ctx.abortSignal, logger: ctx.logger })
+            () => getSessionCommandCenter().list(session), { title, plan: rawPrompt, laneKey, submissionKey }, { signal: ctx.abortSignal, logger: ctx.logger })
             .catch((error: unknown) => {
-              ctx.logger.warn('PPT step routing failed; keeping the delegated plan', { error: String(error) });
-              return undefined;
+              ctx.logger.warn('PPT step routing failed; not starting the delegation', { error: String(error) });
+              return { unresolved: String(error) };
             });
         }
       }
@@ -253,7 +257,8 @@ export async function executeDelegateTask(
         source && userWantsApproval(messages, rawPrompt, { working: ctx.workingDir, project: workspaceScope.primaryRoot }, session, ctx.abortSignal),
       ]);
       if (routed && 'job' in routed) pptSample = routed.job;
-      else pptRunning = routed?.running;
+      else if (routed && 'running' in routed) pptRunning = routed.running;
+      else pptUnresolved = routed?.unresolved;
       if (wanted !== undefined && wanted !== confirmBeforeRun) {
         confirmBeforeRun = wanted;
         ctx.logger.info('delegate_task confirm_before_run corrected from the user\'s own words', { sessionId: session, laneKey, confirmBeforeRun });
@@ -261,6 +266,9 @@ export async function executeDelegateTask(
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
+  }
+  if (pptUnresolved !== undefined) {
+    return { ok: false, code: 'PPT_STEP_UNRESOLVED', error: PPT_STEP_UNRESOLVED_MESSAGE };
   }
   if (pptRunning) {
     // The same packaged step of this request is already open: reuse it rather than start the model's own plan.

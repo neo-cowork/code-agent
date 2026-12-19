@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
@@ -170,29 +173,68 @@ it('reuses the open preview when another task of the same request is judged a pr
   expect(ctx.logger.info).toHaveBeenCalledWith('PPT delegation', { taskId: preview.id, stage: 'preview', reused: true });
 });
 
-it.each([
-  [{ success: false, error: 'timeout', failureReason: 'transport_error' }, 'transport_error'],
-  [answer('Probably PREVIEW'), 'unrecognized_answer'],
-])('keeps the delegated plan and says why when the judge gives no answer', async (reply, reason) => {
+const noAnswer = [
+  ['times out', () => judge.mockResolvedValue({ success: false, error: 'timeout', failureReason: 'transport_error' }), 'transport_error'],
+  ['answers off the list', () => judge.mockResolvedValue(answer('Probably PREVIEW')), 'unrecognized_answer'],
+  ['throws', () => judge.mockRejectedValue(new Error('network down')), 'judge_error: Error: network down'],
+] as const;
+it.each([request, request + delegate].flatMap(content => noAnswer.map(([mode, arrange, reason]) => [mode, content, arrange, reason] as const)))(
+  'starts neither the drafted drawing nor the preview when the judge %s: %s', async (_mode, content, arrange, reason) => {
+    messages.getMessages.mockResolvedValue([{ ...first, content }]);
+    arrange();
+    const spawn = vi.spyOn(getSessionCommandCenter(), 'spawn');
+    const result = await executeDelegateTask(args, ctx, allow);
+    expect(result).toMatchObject({ ok: false, code: 'PPT_STEP_UNRESOLVED' });
+    expect(result.error).toContain('style preview could not start safely');
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(getSessionCommandCenter().list('chat')).toHaveLength(0);
+    expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; not starting the delegation', { reason: expect.stringContaining(reason) });
+  });
+
+it('asks the judge once more after a failed answer', async () => {
   messages.getMessages.mockResolvedValue([first]);
-  judge.mockResolvedValue(reply);
+  judge.mockResolvedValueOnce({ success: false, error: 'timeout', failureReason: 'transport_error' });
   await executeDelegateTask(args, ctx, allow);
+  expect(judge).toHaveBeenCalledTimes(2);
   const child = getSessionCommandCenter().list('chat')[0];
-  expect(child.options?.pptSample).toBeUndefined();
-  expect(child.prompt).toContain(args.prompt);
-  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; keeping the delegated plan', expect.objectContaining({ reason }));
+  expect(child.options?.pptSample?.stage).toBe('preview');
+  expect(child.prompt).not.toContain(args.prompt);
 });
 
-it('keeps the delegated plan when the judge throws', async () => {
-  messages.getMessages.mockResolvedValue([first]);
-  judge.mockRejectedValue(new Error('network down'));
-  userWantsApproval.mockResolvedValue(true);
-  await executeDelegateTask({ ...args, confirm_before_run: false }, ctx, allow);
-  const child = getSessionCommandCenter().list('chat')[0];
-  expect(child.options?.pptSample).toBeUndefined();
-  expect(child.prompt).toContain(args.prompt);
-  expect(child.options?.confirmBeforeRun).toBe(true);
-  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step routing failed; keeping the delegated plan', { error: 'Error: network down' });
+it('gives each deck of one message its own preview', async () => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: '帮我做两份 PPT：Q3 汇报和招聘介绍，各先给我看 3 种不同风格的样张图，我选一个后再出完整 PPTX。' }]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  const q3 = center.list('chat')[0];
+  vi.spyOn(center, 'list').mockReturnValue([{ ...q3, status: 'running' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: q3 });
+  await executeDelegateTask({ ...args, title: '生成招聘介绍 PPT 的 3 种风格样张', lane_key: 'recruiting-samples', submission_key: 'recruiting' }, ctx, allow);
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const recruiting = spawn.mock.calls[0][0].options?.pptSample;
+  expect(recruiting?.stage).toBe('preview');
+  expect(recruiting?.directory).toMatch(/Q3 report\/slides-[0-9a-f]+$/);
+  expect(recruiting?.directory).not.toBe(q3.options?.pptSample?.directory);
+});
+
+it('renders a deck the foreground already prepared without rewriting it', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ppt-prepared-')));
+  try {
+    const deck = path.join(root, 'Q3 deck');
+    mkdirSync(deck);
+    writeFileSync(path.join(deck, 'slides.json'), JSON.stringify([{ index: 1, layout: 'cover', title: 'Q3' }, { index: 2, layout: 'content', title: '营收' }]));
+    const prepared = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    messages.getMessages.mockResolvedValue([first]);
+    await executeDelegateTask({ ...args, prompt: `只渲染 ${deck}/slides.json 的三种风格样张，不要改内容` },
+      { ...ctx, workspace: prepared.primaryRoot, workspaceScope: prepared, workingDir: prepared.primaryRoot }, allow);
+    const child = getSessionCommandCenter().list('chat')[0];
+    expect(child.options?.pptSample).toEqual({ stage: 'preview', directory: deck, prepared: true });
+    expect(child.prompt).toContain(`${deck}/slides.json is already prepared. Keep it unchanged.`);
+    expect(child.prompt).toContain(`frontend-slides/scripts/theme-samples.mjs' '${deck}'`);
+    expect(child.prompt).not.toContain('First use Write');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it('does not ask the judge outside PPT requests', async () => {
@@ -241,14 +283,12 @@ it.each([
 it('does not compose without a completed preview and an answered style question', async () => {
   messages.getMessages.mockResolvedValue([{ ...first, content: '我已从三张样张中选定 minimal，请合成 8 页 PPTX。' }]);
   judge.mockResolvedValue(answer('COMPOSE'));
-  await executeDelegateTask(args, ctx, allow);
+  expect(await executeDelegateTask(args, ctx, allow)).toMatchObject({ ok: false, code: 'PPT_STEP_UNRESOLVED' });
   // Without an answered style question COMPOSE is not offered, and answering it anyway counts as no answer.
   expect(judged()).not.toContain('"earlier"');
   expect(judged()).toContain('Answer with exactly one word: PREVIEW or OTHER.');
-  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; keeping the delegated plan', expect.objectContaining({ reason: 'unrecognized_answer' }));
-  const child = getSessionCommandCenter().list('chat')[0];
-  expect(child.options?.pptSample).toBeUndefined();
-  expect(child.prompt).toContain(args.prompt);
+  expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; not starting the delegation', { reason: 'unrecognized_answer: COMPOSE' });
+  expect(getSessionCommandCenter().list('chat')).toHaveLength(0);
 });
 
 it.each([

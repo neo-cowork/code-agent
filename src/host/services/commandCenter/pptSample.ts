@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
 import type { WorkspaceScope } from '../../../shared/contract/project';
@@ -14,12 +15,13 @@ import type { SessionCommandTask } from './sessionCommandCenter';
 const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
 type Theme = typeof themes[number];
 export type PptSampleJob =
-  | { stage: 'preview'; directory: string }
+  | { stage: 'preview'; directory: string; prepared?: true }
   | { stage: 'compose'; directory: string; theme: Theme };
 
 interface PptSampleTarget {
   title: string;
   plan: string;
+  laneKey: string;
   submissionKey: string;
 }
 
@@ -46,9 +48,45 @@ function answeredPreview(list: SessionCommandTask[], messages: Message[], source
   return theme && { directory: preview.directory, theme, request: messages[start].content };
 }
 
+/** A slides.json the delegated plan names that already holds slides in the workspace. */
+function preparedDeck(plan: string, scope: WorkspaceScope): string | undefined {
+  for (const match of plan.matchAll(/slides\.json/g)) {
+    const before = plan.slice(0, (match.index ?? 0) + match[0].length);
+    // Paths may contain spaces: try each place an absolute path can start, longest first, then a bare relative token.
+    const starts = [...before.matchAll(/(?:^|[\s"'`<(（「『：:])(?=\/)/g)].map(m => (m.index ?? 0) + m[0].length);
+    const relative = /[^\s"'`<>()（）「」『』，。；：,;/][^\s"'`<>()（）「」『』，。；：,;]*$/.exec(before)?.[0];
+    for (const raw of [...starts.map(start => before.slice(start)), ...(relative ? [relative] : [])]) {
+      const file = resolveWorkspacePath(scope, path.isAbsolute(raw) ? raw : path.join(scope.primaryRoot, raw), 'read_write')?.canonicalPath;
+      if (!file || path.basename(file) !== 'slides.json') continue;
+      try {
+        const slides: unknown = JSON.parse(readFileSync(file, 'utf8'));
+        if (Array.isArray(slides) && slides.length > 0) return path.dirname(file);
+      } catch {
+        continue;
+      }
+    }
+  }
+  return undefined;
+}
+
+type Judged = { step: 'PREVIEW' | 'COMPOSE' | 'OTHER'; provider?: string; model?: string } | { reason: string };
+
+async function judgeStep(prompt: string, composeOffered: boolean, signal: AbortSignal): Promise<Judged> {
+  try {
+    const answer = await quickTask(prompt, PPT_STEP_JUDGE.MAX_TOKENS,
+      AbortSignal.any([signal, AbortSignal.timeout(PPT_STEP_JUDGE.TIMEOUT_MS)]), { literalText: true });
+    const step = answer.success ? parsePptStep(answer.content, composeOffered) : undefined;
+    if (step) return { step, provider: answer.provider, model: answer.model };
+    return { reason: answer.success ? `unrecognized_answer: ${answer.content?.slice(0, 40)}` : String(answer.failureReason) };
+  } catch (error) {
+    return { reason: `judge_error: ${String(error)}` };
+  }
+}
+
 /**
  * Which packaged step, if any, replaces this delegated plan. `running` means the same step of this request is
- * already open in another task, so the caller reuses it instead of starting the model's own plan.
+ * already open in another task, so the caller reuses it instead of starting the model's own plan. `unresolved`
+ * means the judge gave no usable answer, so neither the packaged step nor the drafted plan may run.
  * What a task is for cannot be read off its wording, so the quick model reads the user's message and the task.
  * The host only checks facts it owns: the answered style question, the earlier preview and the workspace paths.
  */
@@ -60,31 +98,33 @@ export async function pptSampleRoute(
   tasks: () => SessionCommandTask[],
   target: PptSampleTarget,
   { signal, logger }: { signal: AbortSignal; logger: Pick<Logger, 'info' | 'warn'> },
-): Promise<{ job: PptSampleJob } | { running: SessionCommandTask } | undefined> {
+): Promise<{ job: PptSampleJob } | { running: SessionCommandTask } | { unresolved: string } | undefined> {
   const list = tasks();
   const earlier = answeredPreview(list, messages, sourceId);
   // Same PPT signal as the reminder that tells the foreground to delegate the samples.
   if (!earlier && !detectTaskFeatures(request).isPPTTask) return;
-  const answer = await quickTask(
-    buildPptStepPrompt({
-      request, title: target.title, plan: target.plan, earlier: earlier && { request: earlier.request, choice: earlier.theme },
-    }),
-    PPT_STEP_JUDGE.MAX_TOKENS,
-    AbortSignal.any([signal, AbortSignal.timeout(PPT_STEP_JUDGE.TIMEOUT_MS)]),
-    { literalText: true },
-  );
-  const step = answer.success ? parsePptStep(answer.content, Boolean(earlier)) : undefined;
-  if (!step) {
-    logger.warn('PPT step judge gave no answer; keeping the delegated plan', {
-      reason: answer.success ? 'unrecognized_answer' : answer.failureReason, answer: answer.content?.slice(0, 40),
-    });
-    return;
+  const prompt = buildPptStepPrompt({
+    request, title: target.title, plan: target.plan, earlier: earlier && { request: earlier.request, choice: earlier.theme },
+  });
+  // No answer is not OTHER: the drafted plan may be the very drawing this workflow replaces. Ask once more, then stop.
+  let judged = await judgeStep(prompt, Boolean(earlier), signal);
+  if ('reason' in judged) {
+    logger.warn('PPT step judge gave no answer; asking once more', { reason: judged.reason });
+    judged = await judgeStep(prompt, Boolean(earlier), signal);
   }
-  logger.info('PPT step judged', { step, provider: answer.provider, model: answer.model, composeChoice: earlier?.theme });
+  if ('reason' in judged) {
+    logger.warn('PPT step judge gave no answer; not starting the delegation', { reason: judged.reason });
+    return { unresolved: judged.reason };
+  }
+  const { step } = judged;
+  logger.info('PPT step judged', { step, provider: judged.provider, model: judged.model, composeChoice: earlier?.theme });
   let job: PptSampleJob;
   if (step === 'PREVIEW') {
-    const suffix = createHash('sha256').update(sourceId).digest('hex').slice(0, 12);
-    job = { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
+    // A deck the foreground already wrote is rendered as is. Otherwise each lane of this request gets its own deck.
+    const prepared = preparedDeck(target.plan, scope);
+    const suffix = createHash('sha256').update(sourceId + '\n' + target.laneKey).digest('hex').slice(0, 12);
+    job = prepared ? { stage: 'preview', directory: prepared, prepared: true }
+      : { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
   } else if (step === 'COMPOSE' && earlier) {
     // Naming another theme now overrides the answered question; leave that to the model's own plan.
     if (themes.some(t => t !== earlier.theme && request.toLowerCase().includes(t))) return;
@@ -98,7 +138,7 @@ export async function pptSampleRoute(
     && t.submissionKey !== target.submissionKey
     && (t.status === 'running' || t.status === 'queued'));
   if (running) return { running };
-  if (path.dirname(dir) !== scope.primaryRoot || /[<>\r\n]/.test(dir)) return;
+  if (/[<>\r\n]/.test(dir) || (job.stage === 'preview' && !job.prepared && path.dirname(dir) !== scope.primaryRoot)) return;
   for (const candidate of [dir, path.join(dir, 'slides.json'), path.join(dir, 'theme-samples'),
     ...themes.map(t => samplePath(dir, t)), outputPath(dir)]) {
     if (resolveWorkspacePath(scope, candidate, 'read_write')?.canonicalPath !== candidate) return;
@@ -133,6 +173,11 @@ export function pptSamplePlan(job: PptSampleJob): string {
       command('merge-to-pptx-hybrid.mjs') + ' --text-only --theme ' + job.theme,
       `On success return only [PPTX](<${outputPath(dir)}>).`].join('\n');
   }
+  const render = ['Run exactly this Bash command once:', command('theme-samples.mjs'),
+    'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)];
+  if (job.prepared) {
+    return [limits, 'Preview only. Do not compose the final deck.', `${path.join(dir, 'slides.json')} is already prepared. Keep it unchanged.`, ...render].join('\n');
+  }
   return [limits, 'Preview only. Do not compose the final deck.',
     `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language.`,
     'When facts or figures are missing, write a qualitative review using concrete evaluation criteria and proposed actions.',
@@ -141,16 +186,14 @@ export function pptSamplePlan(job: PptSampleJob): string {
     'JSON array, sequential index from 1, layout "cover" first, then "content". Each slide has index, layout, title, subtitle, bullets (string array), footnote.',
     'Keep titles short and on one line. Put metrics in bullets. For content slides set subtitle and footnote to empty strings.',
     'Slide 2 must cover the first topic the user listed, not an overview or usage note, with a real content title and three short substantive bullets.',
-    'After Write succeeds run exactly this Bash command once:',
-    command('theme-samples.mjs'),
-    'If available:false report preview unavailable with the three text style descriptions and stop. If available:true return only these three Markdown images, keeping angle brackets:', images(dir)].join('\n');
+    'After Write succeeds:', ...render].join('\n');
 }
 
 /** The foreground still holds its own drafted plan; tell it what the host dispatched instead. */
 export function pptSampleReceipt(job: PptSampleJob): string {
   return job.stage === 'compose'
     ? `The host replaced the drafted plan with the packaged merge of this deck in the ${job.theme} theme.`
-    : 'The host replaced the drafted plan with the packaged preview: slide 2 of this deck rendered once in each of the corporate, minimal and bold-editorial themes. Refer to the samples only by these theme names.';
+    : 'The host replaced the drafted plan with the packaged preview: the first content slide of this deck rendered once in each of the corporate, minimal and bold-editorial themes. Refer to the samples only by these theme names.';
 }
 
 export function pptSampleReport(task: SessionCommandTask): string {
