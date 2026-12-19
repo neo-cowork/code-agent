@@ -3,7 +3,7 @@
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
 import { basename, resolve } from 'node:path';
-import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
+import { checkBackgroundWrites, type RequestedOutputs } from './requestedOutputSlots';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../agent/workspaceSnapshot';
 import { delegatedOriginalUserRequest, delegatedPlanText } from '../services/commandCenter/delegationGuidance';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
@@ -69,6 +69,8 @@ export function resolveBackgroundRunCompletion(
   runBaseline?: WorkspaceSnapshot,
   runStartEvidence?: RunStartFileEvidence,
   taskId?: string,
+  requestedOutputs?: RequestedOutputs,
+  startedAt?: number,
 ): BackgroundRunCompletion {
   const view = messagesForBackgroundRun(orchestrator, inheritedMessageIds);
   const { messages, artifacts } = view;
@@ -84,9 +86,9 @@ export function resolveBackgroundRunCompletion(
   const plan = prompt && delegatedPlanText(prompt);
   const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
     && workingDirectory && prompt && plan
-    ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
+    ? checkBackgroundWrites({
       messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline, runStartEvidence, taskId,
-    }).requestedWrite
+    }, requestedOutputs, startedAt)
     : undefined;
   if (!requestedWrite || !workingDirectory) return completionFromTerminal(terminal, artifacts);
   const outputs = requestedWrite.files.map(({ path, sizeBytes }) => {

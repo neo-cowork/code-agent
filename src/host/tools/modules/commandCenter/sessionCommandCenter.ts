@@ -14,6 +14,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
+import { bindRequestedOutputs } from '../../../task/requestedOutputSlots';
 import { approvalReceipt } from '../../../task/backgroundApproval';
 import { userWantsApproval } from '../../../task/userApprovalRequest';
 import {
@@ -298,6 +299,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
+      requestedOutputs: bindRequestedOutputs(args),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
