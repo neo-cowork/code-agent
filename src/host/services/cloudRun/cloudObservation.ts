@@ -7,9 +7,16 @@ import { estimateTokens } from '../../context/tokenEstimator';
 
 type Route = { model: string; provider: string };
 type Observed = Pick<ModelResponse, 'actualModel' | 'actualProvider' | 'fallback' | 'usage' | 'content' | 'toolCalls'>;
+type Usage = NonNullable<ModelResponse['usage']>;
 type RequestMessages = Parameters<typeof estimateModelMessageTokens>[0];
-/** What a request sent and what has streamed back so far. */
-interface CloudRequest { messages: RequestMessages; streamed: () => string }
+/** What a request sent, what has streamed back so far, and live update hooks. */
+interface CloudRequest {
+  messages: RequestMessages;
+  streamed: () => string;
+  liveOutputTokens?: () => number;
+  streamUsage?: () => Partial<Usage> | undefined;
+  subscribe?: (listener: () => void) => () => void;
+}
 
 function streamedText(chunk: string | StreamChunk): string {
   if (typeof chunk === 'string') return chunk;
@@ -19,76 +26,177 @@ function streamedText(chunk: string | StreamChunk): string {
   return '';
 }
 
-/** Keeps what a request streamed, so a stop or a response without usage can still be priced. */
+function completeUsage(usage?: Partial<Usage>): usage is Usage {
+  return usage?.inputTokens !== undefined && usage.outputTokens !== undefined && !usage.usageIncomplete;
+}
+
+function resolvedRoute(requested: Route, response: Observed): Route {
+  return {
+    provider: response.actualProvider ?? response.fallback?.to.provider ?? requested.provider,
+    model: response.actualModel ?? response.fallback?.to.model ?? requested.model,
+  };
+}
+
+function providerTokenUsage(
+  requested: Route,
+  response: Observed,
+  usage: NonNullable<ModelResponse['usage']>,
+): TokenUsage {
+  const { provider, model } = resolvedRoute(requested, response);
+  return {
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheCreationTokens: usage.cacheCreationTokens,
+    serviceTier: usage.serviceTier,
+    provider, model, source: 'provider', timestamp: Date.now(),
+  };
+}
+
+/** Tracks streamed output and provider usage chunks so in-flight cloud spend updates the ledger live. */
 export function trackCloudRequest(messages: RequestMessages, onStream: StreamCallback | undefined) {
   let streamed = '';
+  let outputTokens = 0;
+  let charsSinceExact = 0;
+  let reportedUsage: Partial<Usage> | undefined;
+  // A count received before further output cannot settle that output.
+  let reportedOutput = 0;
+  const outputAdvanced = () => {
+    if (reportedUsage) reportedUsage.outputTokens = undefined;
+    notify();
+  };
+  let listener: (() => void) | undefined;
+  const notify = () => { listener?.(); };
   return {
     messages,
     streamed: () => streamed,
+    liveOutputTokens: () => Math.max(reportedOutput, outputTokens || estimateTokens(streamed)),
+    streamUsage: () => reportedUsage,
+    subscribe: (fn: () => void) => {
+      listener = fn;
+      return () => { if (listener === fn) listener = undefined; };
+    },
     // A non-streaming request stays non-streaming.
     onStream: onStream && ((chunk: string | StreamChunk) => {
-      streamed += streamedText(chunk);
+      if (typeof chunk !== 'string' && chunk.type === 'usage') {
+        // Normalizers may have filled either side with a display default.
+        // A further partial chunk cannot prove which side was missing.
+        const incomplete = chunk.usageIncomplete || (reportedUsage?.usageIncomplete
+          && (chunk.inputTokens === undefined || chunk.outputTokens === undefined));
+        reportedUsage = {
+          ...(incomplete ? { usageIncomplete: true } : {}),
+          inputTokens: chunk.inputTokens ?? reportedUsage?.inputTokens,
+          outputTokens: chunk.outputTokens ?? reportedUsage?.outputTokens,
+          cacheReadTokens: chunk.cacheReadTokens ?? reportedUsage?.cacheReadTokens,
+          cacheCreationTokens: chunk.cacheCreationTokens ?? reportedUsage?.cacheCreationTokens,
+        };
+        reportedOutput = Math.max(reportedOutput, chunk.outputTokens ?? 0);
+        notify();
+      } else if (typeof chunk !== 'string' && chunk.type === 'token_estimate') {
+        if (typeof chunk.outputTokens === 'number' && Number.isFinite(chunk.outputTokens) && chunk.outputTokens > outputTokens) {
+          outputTokens = Math.ceil(chunk.outputTokens);
+          outputAdvanced();
+        }
+      } else {
+        const delta = streamedText(chunk);
+        if (delta) {
+          streamed += delta;
+          charsSinceExact += delta.length;
+          if (streamed.length <= 2048 || charsSinceExact >= 4096) {
+            outputTokens = Math.max(outputTokens, estimateTokens(streamed));
+            charsSinceExact = 0;
+          } else {
+            outputTokens += estimateTokens(delta);
+          }
+          outputAdvanced();
+        }
+      }
       return onStream(chunk);
     }),
   };
 }
 
-function tokenUsage(requested: Route, response: Observed, request: CloudRequest): TokenUsage {
-  const usage = response.usage;
-  const provider = response.actualProvider ?? response.fallback?.to.provider ?? requested.provider;
-  const model = response.actualModel ?? response.fallback?.to.model ?? requested.model;
-  if (usage && (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheCreationTokens)) {
-    return {
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      cacheReadTokens: usage.cacheReadTokens,
-      cacheCreationTokens: usage.cacheCreationTokens,
-      serviceTier: usage.serviceTier,
-      provider, model, source: 'provider', timestamp: Date.now(),
-    };
+function finalTokenUsage(
+  requested: Route,
+  response: Observed,
+  request: CloudRequest,
+  inputTokens: number,
+): TokenUsage {
+  const usage = completeUsage(response.usage) ? response.usage : request.streamUsage?.();
+  if (completeUsage(usage)) {
+    return providerTokenUsage(requested, response, usage);
   }
-  // A stop or a response without a usage block still sent the request and received what streamed back.
+  const { provider, model } = resolvedRoute(requested, response);
   const returned = (response.content ?? '') + (response.toolCalls ?? []).map(call => JSON.stringify(call.arguments)).join('');
   const streamed = request.streamed();
   return {
-    inputTokens: estimateModelMessageTokens(request.messages, provider, model),
+    inputTokens,
     outputTokens: estimateTokens(streamed.length > returned.length ? streamed : returned),
     provider, model, source: 'estimated', timestamp: Date.now(),
   };
 }
 
-function recordResponse(executionId: string | undefined, requested: Route, response: Observed, request: CloudRequest) {
-  if (!executionId) return;
-  // Local-only hosts may expose the session port without a SQLite handle.
-  const db = getDatabase().getDb?.();
-  const meter = db && cloudMeters.get(db);
-  return meter?.record(executionId, tokenUsage(requested, response, request));
-}
-
-export function observeCloudResponse(
-  executionId: string | undefined, requested: Route, response: Observed, messages: RequestMessages,
-): void {
-  recordResponse(executionId, requested, response, { messages, streamed: () => '' });
-}
-
-// The outer turn can stop before dispatch or after the response. Fence only an outstanding
-// engine request: its stop is priced from what was sent and streamed, and its own late
-// response may replace that estimate.
+// Persists live in-flight cloud spend as the request starts and streams, then finalizes with
+// authoritative provider usage (or marks incomplete on paid routes when provider usage is absent).
+// If cancelled mid-flight, only that same invocation's late provider usage may reconcile the row.
 export async function observeCloudRequest<T extends Observed>(
   executionId: string | undefined, requested: Route, signal: AbortSignal | undefined, pending: Promise<T>,
   request: CloudRequest,
 ): Promise<T> {
   if (!executionId) return pending;
-  let complete: ReturnType<typeof recordResponse>;
-  const interrupted = () => { complete = recordResponse(executionId, requested, {}, request); };
+  // Local-only hosts may expose the session port without a SQLite handle.
+  const db = getDatabase().getDb?.();
+  const meter = db && cloudMeters.get(db);
+  if (!meter) return pending;
+
+  const inputTokens = estimateModelMessageTokens(request.messages, requested.provider, requested.model);
+  const liveUsage = (): TokenUsage => {
+    const streamed = request.streamed();
+    const outputTokens = request.liveOutputTokens ? request.liveOutputTokens() : estimateTokens(streamed);
+    const streamUsage = request.streamUsage?.();
+    if (streamUsage) {
+      return providerTokenUsage(requested, {}, {
+        ...streamUsage,
+        inputTokens: streamUsage.usageIncomplete
+          ? Math.max(inputTokens, streamUsage.inputTokens ?? 0)
+          : streamUsage.inputTokens ?? inputTokens,
+        outputTokens: Math.max(streamUsage.outputTokens ?? 0, outputTokens),
+      });
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      provider: requested.provider,
+      model: requested.model,
+      source: 'estimated',
+      timestamp: Date.now(),
+    };
+  };
+
+  const live = meter.beginLive(executionId, liveUsage());
+  if (!live) return pending;
+
+  const unsubscribe = request.subscribe?.(() => live.update(liveUsage()));
+  const interrupted = () => {
+    unsubscribe?.();
+    live.finish(finalTokenUsage(requested, {}, request, inputTokens));
+  };
   if (signal?.aborted) interrupted();
   else signal?.addEventListener('abort', interrupted, { once: true });
+
   try {
     const response = await pending;
-    if (complete) complete(tokenUsage(requested, response, request));
-    else recordResponse(executionId, requested, response, request);
+    unsubscribe?.();
+    const finalUsage = finalTokenUsage(requested, response, request, inputTokens);
+    if (signal?.aborted) live.reconcile(finalUsage);
+    else live.finish(finalUsage);
     return response;
+  } catch (err) {
+    unsubscribe?.();
+    live.finish(finalTokenUsage(requested, {}, request, inputTokens));
+    throw err;
   } finally {
+    unsubscribe?.();
     signal?.removeEventListener('abort', interrupted);
   }
 }

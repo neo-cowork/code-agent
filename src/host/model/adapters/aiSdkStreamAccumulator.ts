@@ -34,6 +34,7 @@ export interface StreamAccumulator {
   finishReason: string | undefined;
   usage:
     | {
+        usageIncomplete?: boolean;
         inputTokens: number;
         outputTokens: number;
         cacheReadTokens?: number;
@@ -179,6 +180,7 @@ export function mergeAttemptUsage(a: StreamUsageTotal | undefined, b: StreamUsag
   const sumOptional = (x: number | undefined, y: number | undefined): number | undefined =>
     (x === undefined && y === undefined) ? undefined : (x ?? 0) + (y ?? 0);
   return {
+    ...(a.usageIncomplete || b.usageIncomplete ? { usageIncomplete: true } : {}),
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
     cacheReadTokens: sumOptional(a.cacheReadTokens, b.cacheReadTokens),
@@ -290,7 +292,7 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
       ? { responsesOutput: acc.compactionBlocks.map((c) => ({ type: 'compaction', content: c })) }
       : {}),
     thinking: reasoning || undefined,
-    usage: acc.usage || { inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) },
+    usage: acc.usage || { usageIncomplete: true, inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) },
     finishReason: acc.finishReason,
     truncated: acc.finishReason === 'length',
   };

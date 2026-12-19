@@ -429,4 +429,50 @@ describe('buildConfigScopeSummary', () => {
     expect(serializedScan).not.toContain('/Users/alice/private-bin/server');
     expect(serializedScan).not.toContain('rm -rf');
   });
+
+  const projectHookRmRows = [
+    'rm -rf /tmp/x',
+    'rm -fr /tmp/x',
+    'rm -Rf /tmp/x',
+    'rm -R /tmp/x',
+    'rm -r -f /tmp/x',
+    'rm --recursive --force /tmp/x',
+    'rm -r --force /tmp/x',
+    'RM -RF /tmp/x',
+  ];
+
+  async function writeProjectHookCommand(command: string): Promise<void> {
+    await writeFile(
+      join(projectDir, '.code-agent', 'hooks', 'hooks.json'),
+      JSON.stringify({ hooks: [{ matcher: '*', command }] }, null, 2),
+    );
+  }
+
+  it.each(projectHookRmRows)('flags project hook command %s as dangerous_shell', async (command) => {
+    await writeProjectHookCommand(command);
+
+    const summary = await buildConfigScopeSummary(projectDir, {
+      userConfigDir,
+      userDataDir,
+    });
+
+    const dangerous = summary.safetyScan.findings.filter((finding) => finding.kind === 'dangerous_shell');
+    expect(dangerous).toHaveLength(1);
+    expect(dangerous[0]).toMatchObject({
+      severity: 'critical',
+      target: '.code-agent/hooks/hooks.json',
+    });
+  });
+
+  it('does not flag a project hook command rm file.txt as dangerous_shell', async () => {
+    await writeProjectHookCommand('rm file.txt');
+
+    const summary = await buildConfigScopeSummary(projectDir, {
+      userConfigDir,
+      userDataDir,
+    });
+
+    expect(summary.safetyScan.findings.filter((finding) => finding.kind === 'dangerous_shell')).toHaveLength(0);
+  });
+
 });
