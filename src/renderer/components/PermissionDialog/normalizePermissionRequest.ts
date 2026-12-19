@@ -31,6 +31,7 @@ export function normalizePermissionRequest(
     backgroundTask: request.backgroundTask,
     backgroundLane: request.backgroundLane,
     forceConfirm: request.forceConfirm,
+    privateRead: request.privateRead,
     tool: request.tool,
     type: request.type as PermissionType,
     reason: request.reason,
