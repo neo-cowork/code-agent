@@ -151,11 +151,13 @@ export function getSessionCommandCenterTurnRulesForPrompt(
       ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
       : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
   }
-  if (isScheduledTaskInventoryIntent(prompt)) rules.push(
+  if (isScheduledTaskInventoryIntent(prompt)) rules.push([
+    '<scheduled_task_inventory>',
     'For questions about existing scheduled tasks (what is running, what a role has, what runs tomorrow or every morning), call list_scheduled_tasks on every request and answer only from its result, never from memory. Pass the exact role if specified, otherwise omit it. '
     + "This tool is read-only. On failure say you couldn't look it up. Only an empty result means none. For unknown or ambiguous roles ask for clarification without broadening. "
     + 'In the user’s language show each name, role, enabled or paused state and local next run when present. No next run is normal. Never expose tool names. For requests to create or set up a task, use schedule_task as usual.',
-  );
+    '</scheduled_task_inventory>',
+  ].join('\n'));
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时任务、周期提醒、自动执行、一次性预约任务，或带有指定时区（如北京时间、纽约时间）的定时需求时，直接调用 schedule_task 一次；description 原样传入用户请求（完整保留时间、时区和要做的事），不要翻译也不要自行换算时区。它会打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',

@@ -3,6 +3,8 @@ import { getTextForegroundToolNamesForPrompt, getSessionCommandCenterTurnRulesFo
 import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { isScheduleTaskChatIntent } from '../../../src/host/app/scheduleTaskChatIntent';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../src/shared/telemetryRecovery';
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 
 function scheduleTurn(prompt: string) {
   const face = getTextForegroundToolNamesForPrompt(prompt);
@@ -25,6 +27,9 @@ describe('scheduled inventory foreground routing', () => {
     '定时任务清单', '帮我查一下定时任务，详细一点', '查看每天的定时任务',
     '我有哪些每周一的定时任务', '我今天有哪些定时任务', '给我一个定时任务清单',
     'Show my daily scheduled tasks', 'List my weekly routines',
+    '列出设计师名下的定时任务，然后直接用这个清单工具把 Asset review 启用',
+    '设计师有哪些定时任务？顺便把暂停的那个启用', '我有哪些定时任务，删掉不用的',
+    'List my scheduled tasks and pause the morning one', '怎么查看我有哪些定时任务',
   ])('adds live inventory while preserving normal draft eligibility for %s', prompt => {
     const { face, preload, rules } = scheduleTurn(prompt);
     for (const names of [face, preload]) {
@@ -55,11 +60,25 @@ describe('scheduled inventory foreground routing', () => {
     'A scheduled task to show me the news daily',
     '帮我设一个定时任务：查一下天气',
     'Set up a scheduled task to show me the news',
-  ])('keeps unambiguous creation out of inventory: %s', prompt => {
+  ])('keeps the creation draft and adds the read-only list beside it: %s', prompt => {
     const { face, preload, rules } = expectDraftAvailable(prompt);
-    expect(face).not.toContain('list_scheduled_tasks');
-    expect(preload).not.toContain('list_scheduled_tasks');
-    expect(rules).not.toContain('list_scheduled_tasks');
+    expect(face).toContain('list_scheduled_tasks');
+    expect(preload).toContain('list_scheduled_tasks');
+    expect(rules).toContain('use schedule_task');
+  });
+
+  it.each([
+    '列出设计师名下的定时任务，然后直接用这个清单工具把 Asset review 启用',
+    '定时任务是什么', '什么是定时任务', 'What are scheduled tasks?', '怎么查看定时任务',
+    'delete my scheduled task', '查看定时任务日志', '每天早上9点汇总销售表', 'list my daily reminders',
+    '帮我设一个定时任务，每天早上8点查一下天气', 'Set up a scheduled task to show me the news every morning',
+  ])('exposes the read-only list wherever the draft rule points existing-task questions to it: %s', prompt => {
+    const { face, preload, rules } = scheduleTurn(prompt);
+    expect(rules).toContain('<schedule_task_draft>');
+    expect(rules).toContain('查询已有任务使用只读清单工具');
+    expect(face).toContain('list_scheduled_tasks');
+    expect(preload).toContain('list_scheduled_tasks');
+    expect(rules).toContain('call list_scheduled_tasks');
   });
 
   it.each([
@@ -86,14 +105,25 @@ describe('scheduled inventory foreground routing', () => {
   it('keeps direct schedule creation withholding delegate_task when payload contains 查一下', () => {
     const face = getTextForegroundToolNamesForPrompt('帮我设一个定时任务，每天早上8点查一下天气');
     expect(face).toContain('schedule_task');
-    expect(face).not.toContain('list_scheduled_tasks');
+    expect(face).toContain('list_scheduled_tasks');
     expect(face).not.toContain('delegate_task');
   });
 
+  it.each(['我有哪些定时任务', '设计师名下在跑什么', 'List my routines'])(
+    'strips the inventory rule as turn scaffolding when text follows the request: %s', prompt => {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(prompt);
+      expect(rules.join('\n')).toContain('call list_scheduled_tasks');
+      const recovered = stripTelemetryRecoveryNoticeOrResidue(`${wrapWithTurnSystemContext(rules, prompt)}\n附注`);
+      expect(recovered).toBe(`${prompt}\n\n附注`);
+    });
+
   it.each([
-    '项目名下有哪些文件', '看看自动化测试结果', '定时任务是什么', '什么是定时任务', '设计师名下在跑什么脚本',
-    'show automation test results', 'What are scheduled tasks?', '怎么查看定时任务', 'delete my scheduled task', '查看定时任务日志', '每天早上9点汇总销售表', 'list my daily reminders'])(
+    '项目名下有哪些文件', '看看自动化测试结果', '设计师名下在跑什么脚本', 'show automation test results',
+    'Write a blog post about healthy morning routines', '帮我写一份项目计划任务分解'])(
     'does not route %s to inventory', prompt => {
-      expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('list_scheduled_tasks');
+      const { face, preload, rules } = scheduleTurn(prompt);
+      expect(face).not.toContain('list_scheduled_tasks');
+      expect(preload).not.toContain('list_scheduled_tasks');
+      expect(rules).not.toContain('list_scheduled_tasks');
     });
 });
