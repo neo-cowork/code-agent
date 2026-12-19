@@ -99,6 +99,11 @@ export const MAIL_APP_SYNC = {
    * notice copy says "over a day" (CRON_MAIL_SYNC_STALE_NOTICE, renderer cronMailSync.staleNotice).
    */
   STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
+  /**
+   * Longest one look at Mail's network connections (nettop) or one lookup of an account's server
+   * address may take; past it the look counts as no evidence that Mail heard from the server.
+   */
+  CONNECTION_SAMPLE_TIMEOUT_MS: 5_000,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

@@ -73,6 +73,8 @@ export interface CronAgentActionResult {
   mailSyncFailed?: true;
   /** The refresh went through but the inbox on this Mac had nothing recent: the notice says "may not have synced". */
   mailSyncStale?: true;
+  /** The refresh went through but nothing came back from the mail server during the wait: "may not have synced". */
+  mailSyncUnconfirmed?: true;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */
