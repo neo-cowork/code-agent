@@ -713,7 +713,10 @@ describe('mail schedule confirm card', () => {
     mocks.listMailSources.mockResolvedValue({ ok: false, reason: 'not-authorized', detail: 'authorization denied' });
     render(<DraftHost initial={makeMailPending()} />);
 
-    expect(await screen.findByText(zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replace('{name}', zh.settings.nativeConnectors.grid.labels.mail))).toBeTruthy();
+    // 卡内与编辑器共用 CronMailEventFields：没授权的提示钉死下游口径（明说点「重试」），不是设置页那份「再检查一次」。
+    expect(await screen.findByText(zh.connectorRecovery.mailTriggerDenied)).toBeTruthy();
+    expect(zh.connectorRecovery.mailTriggerDenied).toContain(cronCenterZh.cronCenter.eventMailRetry);
+    expect(zh.connectorRecovery.mailTriggerDenied).not.toMatch(/检查/);
     // 卡内与编辑器共用 CronMailEventFields：没授权给「打开系统设置」+「重试」，不再是去 Neo 设置页。
     expect(screen.getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();
     expect(screen.getByRole('button', { name: cronCenterZh.cronCenter.eventMailRetry })).toBeTruthy();

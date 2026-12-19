@@ -13,6 +13,7 @@
 import { expect, test, type Page } from './fixtures/axeTest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { connectorRecoveryEn, connectorRecoveryZh } from '../../src/renderer/i18n/connectorRecovery';
 import { cronCenterEn, cronCenterZh } from '../../src/renderer/i18n/cronCenter';
 import { cronEditorChromeEn, cronEditorChromeZh } from '../../src/renderer/i18n/cronEditorChrome';
 import { enSettingsSystem } from '../../src/renderer/i18n/enSettingsSystem';
@@ -29,14 +30,14 @@ const COPY = {
   zh: {
     cc: cronCenterZh.cronCenter,
     chrome: cronEditorChromeZh.editorChrome,
-    native: zhSettingsSystem.nativeConnectors,
+    mailTriggerDenied: connectorRecoveryZh.connectorRecovery.mailTriggerDenied,
     openSystemSettings: zhSettingsSystem.nativeConnectors.openAutomationSettings,
     newTask: '新任务',
   },
   en: {
     cc: cronCenterEn.cronCenter,
     chrome: cronEditorChromeEn.editorChrome,
-    native: enSettingsSystem.nativeConnectors,
+    mailTriggerDenied: connectorRecoveryEn.connectorRecovery.mailTriggerDenied,
     openSystemSettings: enSettingsSystem.nativeConnectors.openAutomationSettings,
     newTask: 'New task',
   },
@@ -284,16 +285,17 @@ for (const lang of ['zh', 'en'] as const) {
 for (const lang of ['zh', 'en'] as const) {
   test(`编辑器：连接器不可用态的可区分提示与按钮 · ${lang}`, async ({ page }) => {
     // denied-after-ready（FB-541：缓存 ready 后 -1743）走 not-authorized 同款验收：
-    // 专用「未授权」提示 +「打开系统设置」+「重试」，而不是只有重试的通用 read-error 提示。
+    // 专用「没授权」提示（connectorRecovery.mailTriggerDenied：明说点「重试」）+「打开系统设置」+「重试」，
+    // 而不是只有重试的通用 read-error 提示。
     test.skip(!['not-authorized', 'denied-after-ready', 'unsupported', 'not-enabled'].includes(STATE), '仅不可用态跑');
-    const { cc, native, openSystemSettings } = COPY[lang];
+    const { cc, mailTriggerDenied, openSystemSettings } = COPY[lang];
     await useLanguage(page, lang);
     await waitForAppReady(page);
     await openEditorOnMailSchedule(page, lang);
 
     const notAuthorized = STATE === 'not-authorized' || STATE === 'denied-after-ready';
     const expected = notAuthorized
-      ? native.grid.detailCode.automation_not_authorized.replace('{name}', native.grid.labels.mail)
+      ? mailTriggerDenied
       : STATE === 'unsupported' ? cc.eventMailUnavailablePlatform : cc.eventMailUnavailableNotEnabled;
     // 没授权：系统设置（macOS 记住了拒绝，不会再弹窗）+ 重试；没启用：Neo 的连接器设置；平台不支持：无可修复动作。
     const buttons = notAuthorized
