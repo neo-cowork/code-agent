@@ -7,6 +7,7 @@
 import type { Language } from '../i18n';
 
 const TOOL_SCREENSHOT_FILE = /^(?:computer_use|browser_action)-(.+)\.(?:png|jpe?g|webp|gif)$/i;
+const SESSION_SCREENSHOT_FILE = /^screenshot_(\d{13})\.png$/i;
 const FILE_TIMESTAMP = /^\d{13}$/;
 
 interface ToolScreenshotCopy {
@@ -21,7 +22,7 @@ export function toolScreenshotDisplayName(
   language: Language,
 ): string | null {
   const fileName = fileRef?.split(/[?#]/, 1)[0]?.split(/[\\/]/).filter(Boolean).pop();
-  const match = fileName ? TOOL_SCREENSHOT_FILE.exec(fileName) : null;
+  const match = fileName ? TOOL_SCREENSHOT_FILE.exec(fileName) ?? SESSION_SCREENSHOT_FILE.exec(fileName) : null;
   if (!match) return null;
   // 时间取文件名里的落盘时间戳（与截图同一时刻）；读不出时间就只叫「截图」。
   if (!FILE_TIMESTAMP.test(match[1])) return copy.toolScreenshot;
