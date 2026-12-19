@@ -178,8 +178,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v220: route folder PDFs through the document reader in chat and delegated work.
 // sys-v221: describe managed screenshot availability after capture and a declined copy.
 // sys-v222: localize limit handoffs and distinguish pending work from confirmed file state.
-// sys-v223: bind source files and requested outputs when delegating background work.
-export const PROMPT_VERSION = 'sys-v223' as const;
+// sys-v223: omit memory instructions for tasks with memory disabled.
+// sys-v224: bind source files and requested outputs when delegating background work.
+export const PROMPT_VERSION = 'sys-v224' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
