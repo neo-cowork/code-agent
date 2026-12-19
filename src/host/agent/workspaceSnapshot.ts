@@ -11,6 +11,8 @@
 import { lstatSync, readdirSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, relative, resolve } from 'path';
+import { canonicalizeWorkspacePath, isNonexistentPathCode } from '../runtime/workspaceScope';
+import { extractExplicitProducedFilePathTokens, MAX_EXPLICIT_FILE_PATH_PROBES } from '../tools/artifacts/commandProducedFiles';
 
 /** 跳过的重目录/生成目录：变更噪声大且不属于"用户可感知的工作区污染" */
 const SKIP_DIRS = new Set([
@@ -39,8 +41,96 @@ export function isUnlistedInSnapshot(snapshot: WorkspaceSnapshot, path: string):
   });
 }
 
+export type RunStartPathProbeState = 'absent' | 'present' | 'unknown';
+
+/**
+ * Bounded run-start evidence for file paths explicitly named by a delegated prompt.
+ * `present` means a regular file existed at the canonical target; `absent` means no
+ * regular deliverable file was there (a directory or other non-file cannot satisfy an old
+ * output file, matching the recursive snapshot's file-only entries). `unknown` covers
+ * unreadable paths, rejected escapes and safety guards, and is fail-closed.
+ */
+export interface RunStartFileEvidence {
+  /** Canonical absolute path (NFC) → state when the run started. */
+  entries: ReadonlyMap<string, RunStartPathProbeState>;
+  probeBudget: number;
+  probed: number;
+  /** The workspace itself is the home directory or one of its ancestors. */
+  workspaceGuarded: boolean;
+}
+
 export interface CaptureOptions {
   maxEntries?: number;
+}
+
+function pathContainsPath(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function workspaceIsHomeOrAncestor(cwd: string): boolean {
+  return pathContainsPath(resolve(homedir()), resolve(cwd));
+}
+
+function resolveExplicitRunStartPath(raw: string, cwd: string): string | undefined {
+  if (raw.includes('\0')) return undefined;
+  const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded);
+}
+
+function filesystemErrorCode(error: unknown): string | undefined {
+  return error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined;
+}
+
+/**
+ * Probe only the deliverable paths explicitly named in a delegated prompt. Unlike a recursive
+ * workspace listing this costs at most MAX_EXPLICIT_FILE_PATH_PROBES direct lstat probes, so a
+ * crowded workspace or a skipped `out/` directory cannot erase the run-start fact for the target.
+ * Escapes are not errors to the caller: they are recorded as unknown and close-out must fail closed.
+ */
+export function captureRunStartFileEvidence(cwd: string, text: string): RunStartFileEvidence {
+  const root = resolve(cwd);
+  const entries = new Map<string, RunStartPathProbeState>();
+  let workspaceGuarded = workspaceIsHomeOrAncestor(root);
+  let canonicalRoot: string | undefined;
+  try {
+    canonicalRoot = canonicalizeWorkspacePath(root);
+    // A symlinked workspace that is really the home directory (or its ancestor) gets the same guard.
+    workspaceGuarded ||= pathContainsPath(canonicalizeWorkspacePath(homedir()), canonicalRoot);
+  } catch {
+    // An unreadable or malformed workspace makes every probe unknown below.
+  }
+  const seen = new Set<string>();
+  let probed = 0;
+  for (const raw of extractExplicitProducedFilePathTokens(text)) {
+    const resolved = resolveExplicitRunStartPath(raw, root);
+    if (!resolved) continue;
+    const lexicalKey = resolved.normalize('NFC');
+    if (seen.has(lexicalKey)) continue;
+    seen.add(lexicalKey);
+    if (probed >= MAX_EXPLICIT_FILE_PATH_PROBES) break;
+    probed += 1;
+    let key = lexicalKey;
+    let state: RunStartPathProbeState = 'unknown';
+    if (!workspaceGuarded && canonicalRoot) {
+      try {
+        const canonical = canonicalizeWorkspacePath(resolved);
+        key = canonical.normalize('NFC');
+        const inside = pathContainsPath(canonical, canonicalRoot);
+        if (inside) {
+          try {
+            state = lstatSync(canonical).isFile() ? 'present' : 'absent';
+          } catch (error) {
+            state = isNonexistentPathCode(filesystemErrorCode(error)) ? 'absent' : 'unknown';
+          }
+        }
+      } catch {
+        // Canonicalization failed (for example a symlink loop): unknown stays fail-closed.
+      }
+    }
+    if (!entries.has(key)) entries.set(key, state);
+  }
+  return { entries, probeBudget: MAX_EXPLICIT_FILE_PATH_PROBES, probed, workspaceGuarded };
 }
 
 export function captureWorkspaceSnapshot(
@@ -50,8 +140,7 @@ export function captureWorkspaceSnapshot(
   // 家目录护栏（同 agentsDiscovery 的 TCC 教训）：工作目录=home 或它的祖先时绝不递归
   // 下钻——扫 ~/Desktop、~/Documents、~/Downloads 会逐个触发 macOS TCC 授权
   // 弹窗。标 truncated 让调用方跳过 diff，宁可不查也不弹窗。
-  const home = relative(resolve(cwd), resolve(homedir()));
-  if (!home.startsWith('..') && !isAbsolute(home)) {
+  if (workspaceIsHomeOrAncestor(cwd)) {
     return { entries: new Map(), truncated: true, unlisted: [] };
   }
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
