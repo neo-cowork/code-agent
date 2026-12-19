@@ -53,3 +53,18 @@ export const DECLINED_COMMAND_RECEIPT = {
   zh: '你拒绝了这条命令。它未执行，也未创建文件。',
   en: 'You declined this command. It did not run, so no file was created by this step.',
 } as const;
+
+export const SCREENSHOT_DELIVERY = {
+  en: {
+    saved: 'Your screenshot is saved in this conversation. Open it in the sidebar.',
+    declined: 'You declined the workspace copy.',
+    unavailable: 'The original screenshot is unavailable.',
+    analysis: 'I couldn’t analyze the screenshot.',
+  },
+  zh: {
+    saved: '截图已保存在本次对话中，可在侧栏打开。',
+    declined: '你拒绝了另存到工作目录。',
+    unavailable: '原截图已无法打开。',
+    analysis: '我没能分析截图内容。',
+  },
+} as const;

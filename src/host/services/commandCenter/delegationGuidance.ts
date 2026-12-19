@@ -112,7 +112,8 @@ export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknow
 
 const SCREEN_CAPTURE_INTENT = /截图|截屏|截[^\n，。]{0,16}屏幕|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|capture (?:the |my |this )?screen)\b/iu;
 const SCREEN_CAPTURE_RULE = 'For any screen capture in this task, call the screenshot tool instead of Bash or screencapture. '
-  + 'Omit outputPath unless <original_user_request> explicitly asks for a save path or filename.';
+  + 'Omit outputPath unless the original user explicitly asks for a save path or filename. '
+  + 'A session capture is already delivered in the sidebar. Do not copy it to the workspace just because the plan says to.';
 
 // Keep conversion intermediates out of the workspace. The plan may cover only
 // one part of the request, so the original message alone cannot select the output.
