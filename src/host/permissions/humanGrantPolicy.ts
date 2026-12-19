@@ -15,6 +15,7 @@ import { createLogger } from '../services/infra/logger';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 import { isBashToolName } from '../tools/toolNames';
 import { mintAppGrantSession, mintAppGrantStanding } from './appGrantStore';
+import { recordPrivateReadGrant } from './privateReadConsent';
 import { recordBrowserSessionGrant } from './browserSessionGrant';
 import { commandGrantKey, usesCommand24hGrant } from './commandGrantTarget';
 import { connectorToolGrantIdentity, isNativeReadOnlyConnectorTool } from './connectorToolAccess';
@@ -86,6 +87,7 @@ export function recordHumanGrant(
     return;
   }
   if (updatedArgs && response !== 'allow') return;
+  if (request.privateRead) return recordPrivateReadGrant(response, request);
   // ADR-093: allow_run ("Allow for this task") must never persist an exec-policy prefix rule across sentences/sessions.
   if (response === 'allow_run') noteRunScopedApproval(request);
   // 与聊天卡 hideStandingGrants 等价的收口：可编辑写回工具 / forceConfirm / 无 target 的 external
