@@ -47,11 +47,15 @@ const OTHER_TARGET_RE = /\b(?:file|folder|report|spreadsheet|document|code|funct
 // ponytail: 收尾标点只收 , ， . ! ！ 。 ~ ～ ? ？ …；顿号、括号、emoji 不再往里加，是这条白名单的天花板。
 const FOLLOWUP_ACK_RE = /^(?:ok|okay|sure|fine|please|yes|yeah|got it|好|好的|好嘞|行|可以|嗯|嗯嗯|哦|噢|明白|收到|了解|对|是的)(?:吧|呀|啦|哦|噢|诶)?[\s,，.!！。~～?？…]*$/iu;
 
+// Resuming a read exposes only the previous connector's read tool. The executor
+// still needs consent. A bare acknowledgement never supplies a read intent.
+const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead and )?(?:read|view|show) (?:it|them|those)[.!?]*$|^(?:好(?:的)?[，, ]*)?(?:继续|可以)(?:查看|读取|看)(?:吧|一下)?[。！]*$/iu;
+
 function isConnectorFollowup(text: string): boolean {
   const trimmed = text.trim();
   return trimmed.length > 0 && trimmed.length <= FOLLOWUP_MAX_CHARS
     && !OTHER_TARGET_RE.test(trimmed) && !isScheduleTaskChatIntent(trimmed)
-    && (FOLLOWUP_CUE_RE.test(trimmed) || FOLLOWUP_TIME_RE.test(trimmed));
+    && (READ_CONTINUATION.test(trimmed) || FOLLOWUP_CUE_RE.test(trimmed) || FOLLOWUP_TIME_RE.test(trimmed));
 }
 
 function explicitConnectorIntent(userText: string): string[] {
@@ -125,6 +129,10 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     }
     if (readiness === 'failed' || readiness === 'unavailable') {
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
+      continue;
+    }
+    if (READ_CONTINUATION.test(input.userText.trim())) {
+      exposeReadToolOnly(connectorId);
       continue;
     }
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {
