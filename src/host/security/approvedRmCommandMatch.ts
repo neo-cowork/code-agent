@@ -169,6 +169,7 @@ export function matchesApprovedPathsCommand(
     || parsed.writeTargets.length > 0 || parsed.segments.length === 0) {
     return { matched: false, pathOperands: 0, segments: 0 };
   }
+  let matched = false;
   let pathOperands = 0;
   const markerPrefix = `${homeMarker}/`;
   // Only plain paths or raw-validated leading ~/, "$HOME/", "${HOME}/" spellings are compared with the approved files;
@@ -232,6 +233,7 @@ export function matchesApprovedPathsCommand(
         if (!dashDash && word === '--') { dashDash = true; continue; }
         if (!dashDash && RM_ALLOWED_FLAGS.has(word)) continue;
         if (!isLoopVar(word) && !approved(word)) return { matched: false, pathOperands: 0, segments: 0 };
+        matched = true;
         pathOperands += 1;
       }
       continue;
@@ -241,13 +243,17 @@ export function matchesApprovedPathsCommand(
     if ((program === 'test' || program === '[') && !args.some((word) => FILE_TEST_OPERATORS.has(word))) {
       return { matched: false, pathOperands: 0, segments: 0 };
     }
+    let segmentOperands = 0;
     for (const word of args) {
       if (program === 'test' || program === '[' ? TEST_OPERATORS.has(word) : /^-[A-Za-z]+$/.test(word)) continue;
       if (!isLoopVar(word) && !approved(word)) return { matched: false, pathOperands: 0, segments: 0 };
-      pathOperands += 1;
+      segmentOperands += 1;
     }
+    if (segmentOperands === 0) return { matched: false, pathOperands: 0, segments: 0 };
+    matched = true;
+    pathOperands += segmentOperands;
   }
-  return { matched: pathOperands > 0, pathOperands, segments: parsed.segments.length };
+  return { matched, pathOperands, segments: parsed.segments.length };
 }
 
 /**

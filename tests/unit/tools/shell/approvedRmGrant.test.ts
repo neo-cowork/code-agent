@@ -571,6 +571,14 @@ describe('approved rm production approval boundary', () => {
         expect(isApprovedRmVerifyProbe(`for p in "~/${name}"; do ls -l "$p"; done`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`[ -e /tmp/../${homeFile.slice(1)} ]`, cwd, SESSION)).toBe(false);
 
+        // Every path-reading segment needs its own approved operand.
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; ls`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`test -e ~/${name} && ls -la`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`for f in ~/${name}; do ls "$f"; done; ls`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`stat; ls ~/${name}`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; test -e`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; [ -e ]`, cwd, SESSION)).toBe(false);
+
         // Rejected: single-quoted/escaped/non-leading ~, unquoted/single-quoted $HOME, bare home, unapproved home path,
         // other $ vars, command substitution, globs, redirects, non-read-only, .. segments, and HOME/env loop shadowing
         expect(isApprovedRmVerifyProbe(`ls '~/${name}'`, cwd, SESSION)).toBe(false);
