@@ -15,7 +15,7 @@ const selector = steps.find(step => step.env?.SCENARIO === '${{ inputs.scenario 
 const unsigned = steps.find(step => step.run?.includes('cargo tauri build') && step.run.includes('realrun-unsigned'));
 const feature = 'windows-realrun-attach';
 
-it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle'])(
+it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'stop-and-quit-resume'])(
   'pairs packaged web and Rust compile inputs for "%s"', scenario => {
     const enabled = scenario === 'resident-host-attach-lifecycle';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-build-'));
