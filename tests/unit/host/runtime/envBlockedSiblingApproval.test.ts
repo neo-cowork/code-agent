@@ -130,14 +130,22 @@ import { getConnectorRegistry } from '../../../../src/host/connectors';
 import type { Connector } from '../../../../src/host/connectors/base';
 import { createLogger } from '../../../../src/host/services/infra/logger';
 import { applyPermissionQueueEvent } from '../../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+import { normalizePermissionRequest } from '../../../../src/renderer/components/PermissionDialog/normalizePermissionRequest';
+import { describeApproval } from '../../../../src/renderer/components/PermissionDialog/describeApproval';
+import { zh } from '../../../../src/renderer/i18n/zh';
+import { en } from '../../../../src/renderer/i18n/en';
+import { AgentEventSchema } from '../../../../src/shared/contract/agentEventSchemas';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
 import { getSessionWaitingDetail } from '../../../../src/renderer/utils/sessionNeedsInput';
 import { getSessionStatusPresentation } from '../../../../src/renderer/utils/sessionPresentation';
 import { OrchestratorPermissionIsland } from '../../../../src/host/agent/orchestratorPermissions';
+import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../src/host/permissions/modes';
 import { executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { attachEnvBlockedToolBatchOrigin } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
 import { withdrawEnvBlockedToolBatch } from '../../../../src/host/agent/runtime/envBlockedToolBatch';
+import { resolveParkedCallApproval } from '../../../../src/host/permissions/parkedCallApproval';
+import { bindToolGrantDatabase } from '../../../../src/host/permissions/toolGrantStore';
 import { shutdownLSPManager, stopLSPWorkspaceIdleReaper } from '../../../../src/host/lsp';
 
 const USER_TEXT = "Check today's schedule in Neo E2E 专属日历 and list events in start-time order.";
@@ -265,6 +273,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     decisions = new PermissionDecisionRepository(db);
     store.permissionDecisions = decisions;
     store.toolExecutionEvents = new ToolExecutionEventRepository(db);
+    bindToolGrantDatabase(db, true);
     store.externalEvents.length = 0;
     repo().createSession({
       id: SESSION_ID,
@@ -376,6 +385,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    bindToolGrantDatabase(null, true);
     db.close();
     rmSync(root, { recursive: true, force: true });
     store.db = undefined;
@@ -394,11 +404,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
   it('production chain parks env_blocked, withdraws the pending sibling without a user denial, and continuation completes both read intents once', async () => {
     const registry = getApplicationRunRegistry();
     let runFailure: unknown;
-    const runPromise = orchestrator.sendMessage(USER_TEXT, undefined, {
-      mode: 'normal',
-      disableAutoAgent: true,
-      runId: RUN_ID,
-    }, undefined, SOURCE_ID).catch((error: unknown) => { runFailure = error; });
+    const runPromise = orchestrator.sendMessage(USER_TEXT, undefined, { mode: 'normal', disableAutoAgent: true, runId: RUN_ID }, undefined, SOURCE_ID).catch((error: unknown) => { runFailure = error; });
     let runSettled = false;
     void runPromise.finally(() => { runSettled = true; });
 
@@ -428,16 +434,28 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(siblingRequest?.id).toBeTruthy();
     expect(firstRequest?.details.action).toBe('list_calendars');
     expect(siblingRequest?.details.action).toBe('list_events');
+    const confirmedScopes = firstRequest?.details.calendarBatchReadScopes;
+    expect(confirmedScopes).toHaveLength(2);
+    expect(confirmedScopes?.[0]).toEqual({ action: 'list_calendars' });
+    expect(confirmedScopes?.[1]).toMatchObject({ action: 'list_events', calendar: CALENDAR_NAME, from_ms: expect.any(Number), to_ms: expect.any(Number) });
+    expect(siblingRequest?.details.calendarBatchReadScopes).toEqual(confirmedScopes);
+    const wirePermission = AgentEventSchema.parse({ type: 'permission_request', data: firstRequest });
+    if (wirePermission.type !== 'permission_request') throw new Error(`unexpected event type: ${wirePermission.type}`);
+    expect(wirePermission.data.details.calendarBatchReadScopes).toEqual(confirmedScopes);
+    const firstCardConsequence = {
+      zh: describeApproval(normalizePermissionRequest(firstRequest!), zh, 'zh').consequence ?? '',
+      en: describeApproval(normalizePermissionRequest(firstRequest!), en, 'en').consequence ?? '',
+    };
+    expect(firstCardConsequence.zh).toContain('这次允许覆盖这些读取：');
+    expect(firstCardConsequence.zh).toContain('你的日历列表');
+    expect(firstCardConsequence.zh).toContain(CALENDAR_NAME);
+    expect(firstCardConsequence.en).toContain('This approval covers these reads:');
+    expect(firstCardConsequence.en).toContain('your list of calendars');
+    expect(firstCardConsequence.en).toContain(CALENDAR_NAME);
     expect(getSessionWaitingDetail(SESSION_ID, { permissionState: rendererPermissionState() })).toEqual({ kind: 'permission' });
     expect(getSessionStatusPresentation({ hasNeedsInput: true, language: 'zh' }).kind).toBe('approval');
 
-    const unrelatedPromise = orchestrator.requestInteractiveToolPermission({
-      type: 'file_write',
-      tool: 'Write',
-      sessionId: 'env-sibling-unrelated-session',
-      parentToolUseId: 'unrelated-call',
-      details: { path: 'unrelated.txt' },
-    });
+    const unrelatedPromise = orchestrator.requestInteractiveToolPermission({ type: 'file_write', tool: 'Write', sessionId: 'env-sibling-unrelated-session', parentToolUseId: 'unrelated-call', details: { path: 'unrelated.txt' } });
 
     expect(orchestrator.handlePermissionResponse(firstRequest!.id, 'allow')).toBe('delivered');
     // A real card click removes the answered card locally; the sibling must disappear only through the host resolved event.
@@ -454,19 +472,11 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(siblingResolvedEvent?.parentToolUseId).toBe(LIST_EVENTS_CALL);
 
     const parked = await runs.get(RUN_ID);
-    expect(parked).toMatchObject({
-      status: 'waiting',
-      interruptCause: 'env_blocked',
-      envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: LIST_CALENDARS_CALL },
-    });
+    expect(parked).toMatchObject({ status: 'waiting', interruptCause: 'env_blocked', envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: LIST_CALENDARS_CALL } });
     const envCard = events.find((event) => event.type === 'env_assist_notice')?.data as {
       class?: string; phase?: string; parkedToolCallId?: string; action?: { kind?: string };
     } | undefined;
-    expect(envCard).toMatchObject({
-      class: 'perm_calendars',
-      phase: 'needs_user',
-      parkedToolCallId: LIST_CALENDARS_CALL,
-    });
+    expect(envCard).toMatchObject({ class: 'perm_calendars', phase: 'needs_user', parkedToolCallId: LIST_CALENDARS_CALL });
     expect(envCard?.action?.kind).toBe('request_grant');
 
     expect(orchestrator.getPendingPermissionRequests().some((request) => request.id === siblingRequest!.id)).toBe(false);
@@ -493,25 +503,14 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     process.stdout.write(`ENV_SIBLING_PARK ${JSON.stringify({
       firstRequestId: firstRequest!.id,
       siblingRequestId: siblingRequest!.id,
-      siblingResolved: {
-        resolved: siblingResolvedEvent?.resolved,
-        decision: siblingResolvedEvent?.decision ?? null,
-        resolvedBy: siblingResolvedEvent?.resolvedBy ?? null,
-        parentToolUseId: siblingResolvedEvent?.parentToolUseId,
-      },
-      durable: {
-        status: parked?.status,
-        interruptCause: parked?.interruptCause,
-        envBlocked: parked?.envBlocked,
-      },
+      siblingResolved: { resolved: siblingResolvedEvent?.resolved, decision: siblingResolvedEvent?.decision ?? null, resolvedBy: siblingResolvedEvent?.resolvedBy ?? null, parentToolUseId: siblingResolvedEvent?.parentToolUseId },
+      durable: { status: parked?.status, interruptCause: parked?.interruptCause, envBlocked: parked?.envBlocked },
       envCard: { class: envCard?.class, phase: envCard?.phase, actionKind: envCard?.action?.kind ?? null },
       sidebarPermissionWaitAfterWithdrawal: getSessionWaitingDetail(SESSION_ID, { permissionState: rendererPermissionState() }) ?? null,
       unrelatedStillLiveBeforeCleanup: Boolean(unrelatedId),
-      firstApprovalReceipt: firstApprovalReceipt && {
-        historyOutcome: firstApprovalReceipt.historyOutcome,
-        finalOutcome: firstApprovalReceipt.finalOutcome,
-        reason: firstApprovalReceipt.reason,
-      },
+      firstApprovalReceipt: firstApprovalReceipt && { historyOutcome: firstApprovalReceipt.historyOutcome, finalOutcome: firstApprovalReceipt.finalOutcome, reason: firstApprovalReceipt.reason },
+      confirmedScopes,
+      firstCardConsequence,
       withdrawalDecisionRows: initialDecisionRows.filter((row) => row.historyOutcome === 'ask-denied').length,
       withdrawnMirror: withdrawnMirror ?? null,
     })}\n`);
@@ -536,37 +535,39 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     } as unknown as TaskManager;
 
     let continuationFailure: unknown;
+    let continuationSettled = false;
     const continuation = continueEnvBlockedRun({
       runId: RUN_ID,
       registry,
       tasks,
       getMessages: async () => repo().getMessages(SESSION_ID),
-    }).catch((error: unknown) => { continuationFailure = error; });
-    await vi.waitFor(() => {
-      if (continuationFailure) throw continuationFailure;
-      expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toBe(true);
-    }, { timeout: 10_000 });
-    const reissuedRequest = orchestrator.getPendingPermissionRequests().find((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL);
-    expect(reissuedRequest).toBeTruthy();
-    expect(reissuedRequest!.id).not.toBe(siblingRequest!.id);
-    expect(reissuedRequest!.details.action).toBe('list_events');
-    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_CALENDARS_CALL)).toBe(false);
-    expect(orchestrator.handlePermissionResponse(reissuedRequest!.id, 'allow')).toBe('delivered');
+    }).then(
+      () => { continuationSettled = true; },
+      (error: unknown) => { continuationFailure = error; continuationSettled = true; },
+    );
+    const continuationProbeStartedAt = Date.now();
+    let reissuedRequestDuringContinuation: PermissionRequest | undefined;
+    while (!continuationSettled && !reissuedRequestDuringContinuation && Date.now() - continuationProbeStartedAt < 10_000) {
+      reissuedRequestDuringContinuation = events.map(permissionData).find((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL && request.resolved !== true);
+      if (!continuationSettled && !reissuedRequestDuringContinuation) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    if (continuationFailure) throw continuationFailure;
+    expect(reissuedRequestDuringContinuation).toBeUndefined();
+    expect(continuationSettled).toBe(true);
     await continuation;
+    expect(events.map(permissionData).filter((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toHaveLength(0);
+    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_EVENTS_REISSUED_CALL)).toBe(false);
+    expect(orchestrator.getPendingPermissionRequests().some((request) => request.parentToolUseId === LIST_CALENDARS_CALL)).toBe(false);
 
     expect(resumeCount).toBe(1);
     expect(inferenceInputs).toHaveLength(3);
     const resumedInferenceInput = inferenceInputs[1];
     const recoveredSiblingIntent = modelToolIntent(resumedInferenceInput, LIST_EVENTS_CALL);
     const recoveredFirstIntent = modelToolIntent(resumedInferenceInput, LIST_CALENDARS_CALL);
-    expect(recoveredSiblingIntent).toMatchObject({
-      name: 'calendar',
-      arguments: LIST_EVENTS_ARGS,
-    });
-    expect(recoveredFirstIntent).toMatchObject({
-      name: 'calendar',
-      arguments: LIST_CALENDARS_ARGS,
-    });
+    expect(recoveredSiblingIntent).toMatchObject({ name: 'calendar', arguments: LIST_EVENTS_ARGS });
+    expect(recoveredFirstIntent).toMatchObject({ name: 'calendar', arguments: LIST_CALENDARS_ARGS });
     const withdrawnClosure = modelToolClosure(resumedInferenceInput, LIST_EVENTS_CALL);
     expect(String(withdrawnClosure?.content ?? '')).toContain('cancelled before a result was recorded');
     const replayedFirstResult = modelToolClosure(resumedInferenceInput, LIST_CALENDARS_CALL);
@@ -576,10 +577,7 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(connectorAttempts.filter((attempt) => attempt.action === 'list_calendars')).toHaveLength(2);
     expect(connectorAttempts.filter((attempt) => attempt.action === 'list_events')).toHaveLength(1);
     const listEventsReissuedAttempt = connectorAttempts.find((attempt) => attempt.action === 'list_events');
-    expect(listEventsReissuedAttempt?.payload).toMatchObject({
-      action: 'list_events',
-      calendar: CALENDAR_NAME,
-    });
+    expect(listEventsReissuedAttempt?.payload).toMatchObject({ action: 'list_events', calendar: CALENDAR_NAME });
     expect(listEventsReissuedAttempt?.payload.from_ms).toBeTypeOf('number');
     expect(listEventsReissuedAttempt?.payload.to_ms).toBeTypeOf('number');
 
@@ -592,45 +590,34 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(reissuedSibling?.output).toContain(EVENT.title);
 
     const finalRows = decisions.getBySession(SESSION_ID);
-    expect(finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user')).toHaveLength(2);
+    expect(finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user')).toHaveLength(1);
     expect(finalRows.some((row) => row.reason === 'parked_call_approval')).toBe(true);
+    expect(finalRows.some((row) => row.reason === 'env_batch_carryover')).toBe(true);
     expect(finalRows.filter((row) => row.historyOutcome === 'ask-denied')).toHaveLength(0);
     expect(events.map(permissionData).filter((request) => request?.id === siblingRequest!.id && request.resolved !== true)).toHaveLength(1);
     expect(events.map(permissionData).filter((request) => request?.id === firstRequest!.id && request.resolved !== true)).toHaveLength(1);
 
     const completed = await runs.get(RUN_ID);
     expect(completed?.status).toBe('completed');
+    const carryoverDecisionRow = finalRows.find((row) => row.reason === 'env_batch_carryover');
 
     process.stdout.write(`ENV_SIBLING_RESUME ${JSON.stringify({
-      originalCalls: {
-        listCalendars: LIST_CALENDARS_CALL,
-        listEvents: LIST_EVENTS_CALL,
-      },
+      originalCalls: { listCalendars: LIST_CALENDARS_CALL, listEvents: LIST_EVENTS_CALL },
       reissuedCall: LIST_EVENTS_REISSUED_CALL,
-      originalArgs: {
-        listCalendars: LIST_CALENDARS_ARGS,
-        listEvents: LIST_EVENTS_ARGS,
-      },
+      originalArgs: { listCalendars: LIST_CALENDARS_ARGS, listEvents: LIST_EVENTS_ARGS },
       reissuedArgs: listEventsReissuedAttempt?.payload,
       recoveredInferenceInput: {
         siblingSourceCall: LIST_EVENTS_CALL,
         siblingIntent: recoveredSiblingIntent,
-        siblingClosure: {
-          toolCallId: withdrawnClosure?.toolCallId ?? null,
-          content: typeof withdrawnClosure?.content === 'string' ? withdrawnClosure.content : JSON.stringify(withdrawnClosure?.content ?? null),
-        },
+        siblingClosure: { toolCallId: withdrawnClosure?.toolCallId ?? null, content: typeof withdrawnClosure?.content === 'string' ? withdrawnClosure.content : JSON.stringify(withdrawnClosure?.content ?? null) },
         firstSourceCall: LIST_CALENDARS_CALL,
         firstIntent: recoveredFirstIntent,
-        firstReplayedResult: {
-          toolCallId: replayedFirstResult?.toolCallId ?? null,
-          content: typeof replayedFirstResult?.content === 'string' ? replayedFirstResult.content : JSON.stringify(replayedFirstResult?.content ?? null),
-        },
+        firstReplayedResult: { toolCallId: replayedFirstResult?.toolCallId ?? null, content: typeof replayedFirstResult?.content === 'string' ? replayedFirstResult.content : JSON.stringify(replayedFirstResult?.content ?? null) },
       },
-      requestIds: {
-        first: firstRequest!.id,
-        withdrawnSibling: siblingRequest!.id,
-        freshReissuedApproval: reissuedRequest!.id,
-      },
+      requestIds: { first: firstRequest!.id, withdrawnSibling: siblingRequest!.id },
+      reissuedApprovalRequestCount: events.map(permissionData).filter((request) => request?.parentToolUseId === LIST_EVENTS_REISSUED_CALL).length,
+      userApprovalCount: finalRows.filter((row) => row.historyOutcome === 'ask-approved' && row.reason === 'user').length,
+      carryoverDecision: carryoverDecisionRow && { historyOutcome: carryoverDecisionRow.historyOutcome, finalOutcome: carryoverDecisionRow.finalOutcome, reason: carryoverDecisionRow.reason },
       connectorAttempts,
       results: {
         replayedFirst: replayedFirst && { toolCallId: replayedFirst.toolCallId, success: replayedFirst.success, output: replayedFirst.output },
@@ -833,17 +820,26 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     const siblingCallId = 'race-sibling-call';
     const outcome = await executeEnvBlockedToolBatch({
       runId: raceRunId,
-      toolCalls: [{ id: blockerCallId }, { id: siblingCallId }],
+      toolCalls: [
+        { id: blockerCallId, name: 'calendar', arguments: { ...LIST_CALENDARS_ARGS } },
+        { id: siblingCallId, name: 'calendar', arguments: { ...LIST_EVENTS_ARGS } },
+      ],
       execute: async () => {
-        withdrawEnvBlockedToolBatch({ runId: raceRunId, toolCallId: blockerCallId });
+        withdrawEnvBlockedToolBatch({
+          runId: raceRunId,
+          toolCallId: blockerCallId,
+          carryover: { approved: true, toolName: 'calendar', blockerClass: 'perm_calendars', blockerArgs: LIST_CALENDARS_ARGS },
+        });
         const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
           type: 'mcp',
           tool: 'calendar',
           sessionId: SESSION_ID,
           parentToolUseId: siblingCallId,
-          details: {},
+          details: { grantEligible: true },
         };
-        attachEnvBlockedToolBatchOrigin(request, { runId: raceRunId, toolCallId: siblingCallId });
+        attachEnvBlockedToolBatchOrigin(request, {
+          runId: raceRunId, toolCallId: siblingCallId, approvalArgs: LIST_EVENTS_ARGS,
+        });
         const ask = island.requestPermission(request);
         const requestId = raceEvents.map(permissionData).find((candidate) => candidate?.parentToolUseId === siblingCallId)?.id;
         expect(requestId).toBeTruthy();
@@ -857,11 +853,135 @@ describe('env-blocked parallel calendar batch withdraws the sibling approval', (
     expect(raceRequests.at(-1)).toMatchObject({ resolved: true });
     expect(raceRequests.at(-1)?.decision).toBeUndefined();
     expect(db.prepare('SELECT id FROM pending_approvals WHERE id = ?').get(outcome.requestId)).toBeUndefined();
+    const raceCarryover = resolveParkedCallApproval({
+      toolName: 'calendar', params: LIST_EVENTS_ARGS, sessionId: SESSION_ID, runId: raceRunId, blockedByOtherGate: false,
+    });
+    expect(raceCarryover).toMatchObject({ ledgerReason: 'env_batch_carryover', traceRule: 'env_batch_carryover' });
     process.stdout.write(`ENV_SIBLING_RACE ${JSON.stringify({
       requestId: outcome.requestId,
       eventSequence: raceRequests.map((request) => ({ resolved: request?.resolved === true, decision: request?.decision ?? null })),
       denialSource: outcome.ask.denialSource,
+      carryoverRule: raceCarryover?.traceRule ?? null,
       mirrorRows: db.prepare('SELECT COUNT(*) AS count FROM pending_approvals WHERE id = ?').get(outcome.requestId),
+    })}\n`);
+  });
+
+  it('refuses carryover when the pending read is outside the confirmed calendar scope', async () => {
+    const scopeEvents: AgentEvent[] = [];
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => {
+        const scopeSettings = structuredClone(DEFAULT_SETTINGS);
+        scopeSettings.permissions.autoApprove = { read: false, write: false, execute: false, network: false };
+        return scopeSettings;
+      },
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => { scopeEvents.push(event); },
+      injectedPendingApprovalRepo: store.pendingApprovals as PendingApprovalRepository,
+    });
+    const negativeSessionId = 'env-sibling-scope-negative-session';
+    const scopeRunId = 'env-sibling-scope-negative-run';
+    const blockerCallId = 'scope-blocker-call';
+    const siblingCallId = 'scope-sibling-call';
+    const outsideScopeArgs = {
+      ...LIST_EVENTS_ARGS,
+      calendar: 'Neo E2E 其他日历',
+      from_local: '2026-12-16 00:00',
+      to_local: '2026-12-16 23:59',
+    };
+    const outcome = await executeEnvBlockedToolBatch({
+      runId: scopeRunId,
+      toolCalls: [
+        { id: blockerCallId, name: 'calendar', arguments: { ...LIST_CALENDARS_ARGS } },
+        { id: siblingCallId, name: 'calendar', arguments: { ...LIST_EVENTS_ARGS } },
+      ],
+      execute: async () => {
+        const request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0] = {
+          type: 'mcp',
+          tool: 'calendar',
+          sessionId: negativeSessionId,
+          parentToolUseId: siblingCallId,
+          details: { ...outsideScopeArgs, grantEligible: true },
+        };
+        attachEnvBlockedToolBatchOrigin(request, {
+          runId: scopeRunId, toolCallId: siblingCallId, approvalArgs: outsideScopeArgs,
+        });
+        const ask = island.requestPermission(request);
+        const requestId = scopeEvents.map(permissionData).find((candidate) => candidate?.parentToolUseId === siblingCallId)?.id;
+        expect(requestId).toBeTruthy();
+        withdrawEnvBlockedToolBatch({
+          runId: scopeRunId,
+          toolCallId: blockerCallId,
+          carryover: { approved: true, toolName: 'calendar', blockerClass: 'perm_calendars', blockerArgs: LIST_CALENDARS_ARGS },
+        });
+        return { ask: await ask, requestId };
+      },
+    });
+    expect(outcome.ask).toMatchObject({ approved: false, denialSource: 'cancelled' });
+    const outsideResolution = resolveParkedCallApproval({
+      toolName: 'calendar', params: outsideScopeArgs, sessionId: negativeSessionId, runId: scopeRunId, blockedByOtherGate: false,
+    });
+    const confirmedScopeResolution = resolveParkedCallApproval({
+      toolName: 'calendar', params: LIST_EVENTS_ARGS, sessionId: negativeSessionId, runId: scopeRunId, blockedByOtherGate: false,
+    });
+    expect(outsideResolution).toBeNull();
+    expect(confirmedScopeResolution).toBeNull();
+
+    // Resume the same out-of-scope read through the real ToolExecutor/calendar module after
+    // the native permission has been fixed. It must ask again before any connector call;
+    // only the explicit second Allow may execute the read.
+    granted = true;
+    const executor = new ToolExecutor({
+      workingDirectory: workspace,
+      requestPermission: (request) => island.requestPermission(request),
+    });
+    executor.setAuditEnabled(false);
+    const reissuedCallId = 'scope-sibling-reissued';
+    const connectorCallsBeforeResume = connectorAttempts.length;
+    const resumedExecution = executor.execute('calendar', { ...outsideScopeArgs }, {
+      sessionId: negativeSessionId,
+      runId: scopeRunId,
+      currentToolCallId: reissuedCallId,
+    });
+    let reapprovalRequest: PermissionRequest | undefined;
+    await vi.waitFor(() => {
+      reapprovalRequest = scopeEvents.map(permissionData).find((candidate) => candidate?.parentToolUseId === reissuedCallId && candidate?.resolved !== true);
+      expect(reapprovalRequest?.id).toBeTruthy();
+    }, { timeout: 10_000, interval: 25 });
+    const connectorCallsBeforeExplicitReapproval = connectorAttempts.length - connectorCallsBeforeResume;
+    expect(connectorCallsBeforeExplicitReapproval).toBe(0);
+
+    expect(island.handlePermissionResponse(reapprovalRequest!.id, 'allow')).toBe('delivered');
+    const resumedResult = await resumedExecution;
+    expect(resumedResult).toMatchObject({ success: true });
+    const outsideConnectorCalls = connectorAttempts.filter((attempt) => attempt.action === 'list_events' && attempt.payload.calendar === outsideScopeArgs.calendar);
+    expect(outsideConnectorCalls).toHaveLength(1);
+    expect(outsideConnectorCalls[0]?.payload).toMatchObject({
+      action: 'list_events',
+      calendar: outsideScopeArgs.calendar,
+      from_ms: expect.any(Number),
+      to_ms: expect.any(Number),
+    });
+
+    const scopeRequest = scopeEvents.map(permissionData).find((candidate) => candidate?.id === outcome.requestId);
+    const decisionRows = decisions.getBySession(negativeSessionId).map((row) => ({
+      historyOutcome: row.historyOutcome,
+      finalOutcome: row.finalOutcome,
+      reason: row.reason,
+    }));
+    process.stdout.write(`ENV_SIBLING_SCOPE_NEGATIVE ${JSON.stringify({
+      confirmedScopes: scopeRequest?.details.calendarBatchReadScopes ?? null,
+      pendingReadArgs: outsideScopeArgs,
+      outsideResolution: outsideResolution ?? null,
+      confirmedScopeResolution: confirmedScopeResolution ?? null,
+      denialSource: outcome.ask.denialSource,
+      reissuedCallId,
+      reapprovalRequestId: reapprovalRequest!.id,
+      connectorCallsBeforeExplicitReapproval,
+      connectorAttempts,
+      decisionRows,
+      resumedResult: { success: resumedResult.success, output: resumedResult.output },
     })}\n`);
   });
 });

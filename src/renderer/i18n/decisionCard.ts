@@ -110,6 +110,7 @@ export const decisionCardZh = {
       calendarReadSeparator: '；',
       calendarReadCalendar: '日历：{name}',
       calendarReadAllCalendars: '日历：所有日历',
+      calendarReadLimit: '最多 {count} 条',
       // sleep_until / wake_on / wake_on_event 的审批卡：{when} 是本地时间或时长，{automation}/{event} 是自动化名
       selfWake: {
         titleTime: '到时间回到这个对话继续',
@@ -126,7 +127,9 @@ export const decisionCardZh = {
         reasonLabel: '回来后要做的事',
         automationLabel: '等的自动化',
       },
+      calendarReadScopeStatus: '范围：日历连接状态',
       calendarReadScopeCalendars: '范围：你的日历列表',
+      calendarReadBatchPrefix: '这次允许覆盖这些读取：',
       titleSubtask: '启动子任务',
       questionSubtask: '允许启动这个子任务？',
       workspaceOutsideQualifier: '（工作区外）',
@@ -534,6 +537,7 @@ export const decisionCardEn: typeof decisionCardZh = {
       calendarReadSeparator: '; ',
       calendarReadCalendar: 'Calendar: {name}',
       calendarReadAllCalendars: 'Calendar: all calendars',
+      calendarReadLimit: 'up to {count} events',
       selfWake: {
         titleTime: 'Come back to this chat later',
         titleJob: 'Continue after an automation finishes',
@@ -549,7 +553,9 @@ export const decisionCardEn: typeof decisionCardZh = {
         reasonLabel: 'What Neo will do then',
         automationLabel: 'Automation',
       },
+      calendarReadScopeStatus: 'Scope: calendar connection status',
       calendarReadScopeCalendars: 'Scope: your list of calendars',
+      calendarReadBatchPrefix: 'This approval covers these reads:',
       titleSubtask: 'Start a sub-task',
       questionSubtask: 'Allow starting this sub-task?',
       workspaceOutsideQualifier: ' (outside workspace)',
