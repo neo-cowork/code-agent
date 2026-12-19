@@ -5,8 +5,8 @@
 // When the last list of some mailbox in the run came after a refresh that was not confirmed (Mail
 // failed it: 'failed'; or Mail took it but the inbox on this Mac has nothing recent: 'stale'), the
 // host (not the model) treats what was read as possibly out of date: tasks with urgency criteria do
-// not interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed
-// text. The run itself still completes.
+// not interrupt, must_today drops to can_wait (the run and every must-do-today item line), and a
+// plain sentence opens the summary and the pushed text. The run itself still completes.
 // ============================================================================
 
 import type { Message } from '../../shared/contract/message';
@@ -14,6 +14,8 @@ import type { AgentAction } from '../../shared/contract/cron';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { createLogger } from '../services/infra/logger';
 import {
+  CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX,
+  CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN,
   CRON_MAIL_SYNC_FAILED_NOTICE,
   CRON_MAIL_SYNC_FAILED_NOTICE_EN,
   CRON_MAIL_SYNC_STALE_NOTICE,
@@ -27,6 +29,15 @@ const logger = createLogger('CronMailSyncGate');
 
 const URGENCY_HEADER_LINE = /^\s*urgency\s*:/i;
 const MUST_TODAY_HEADER_LINE = /^(\s*urgency\s*:\s*)must_today(\s*)$/gim;
+/** An item line the model marked must-do-today with the item prefixes cronAgentPrompt asks for. */
+const MUST_TODAY_ITEM_LINE = /^(\s*(?:[-*]\s+)?)(今日必办|must do today)\s*[:：]\s*/gim;
+
+/** The cap also covers each item: nothing read from an unconfirmed mailbox is presented as due today. */
+function capMustTodayItems(text: string): string {
+  return text.replace(MUST_TODAY_ITEM_LINE, (_line, lead: string, label: string) => (
+    `${lead}${/^must do today$/i.test(label) ? CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN : CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}`
+  ));
+}
 
 /** Why a run's mail read is not confirmed fresh: Mail failed the refresh, or took it but its inbox has nothing recent. */
 type CronMailSyncState = 'failed' | 'stale';
@@ -85,7 +96,7 @@ export function cronMailSyncHoldsAlert(
 
 /** The notice goes first; a leading urgency header stays the first line so it is still read as the header. */
 function withNotice(summary: string | undefined, notice: string): string {
-  const text = summary?.replace(MUST_TODAY_HEADER_LINE, '$1can_wait$2').trim() ?? '';
+  const text = capMustTodayItems(summary?.replace(MUST_TODAY_HEADER_LINE, '$1can_wait$2') ?? '').trim();
   if (!text) return notice;
   const [first, ...rest] = text.split(/\r?\n/);
   return URGENCY_HEADER_LINE.test(first) ? [first, notice, ...rest].join('\n') : `${notice}\n${text}`;
@@ -101,7 +112,7 @@ export function withCronMailSyncPushNotice(
   const body = sanitizePushBody(finalAssistantText, personalSkillPush);
   if (body === null) return finalAssistantText;
   if (!body) return '';
-  const warnedBody = `${noticeFor(prompt, mailSync)}\n\n${body}`;
+  const warnedBody = `${noticeFor(prompt, mailSync)}\n\n${capMustTodayItems(body)}`;
   return personalSkillPush ? `<cron_summary>\n${warnedBody}\n</cron_summary>` : warnedBody;
 }
 

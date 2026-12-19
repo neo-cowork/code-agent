@@ -127,6 +127,33 @@ const SCHEMA = `
 `;
 
 const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
+/** A triage answer with the item prefixes cronAgentPrompt asks for; the model insists the cached contract is due today. */
+const TRIAGE_ANSWER_ZH = [
+  '今早的晨间分诊整理好了。',
+  '<cron_summary>',
+  'urgency: must_today',
+  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+  '仅供参考：日历今天没有安排。',
+  '</cron_summary>',
+].join('\n');
+/** The same triage, with the items also written in the reply body (what a push sends when there is a body). */
+const TRIAGE_ANSWER_ZH_WITH_BODY = [
+  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+  '仅供参考：日历今天没有安排。',
+  '<cron_summary>',
+  'urgency: must_today',
+  '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+  '</cron_summary>',
+].join('\n');
+const TRIAGE_ANSWER_EN = [
+  'Here is this morning\'s triage.',
+  '<cron_summary>',
+  'urgency: must_today',
+  'Must do today: sign the contract in person before 11:00 today (from client@example.com); contact them right away.',
+  'FYI: nothing on the calendar today.',
+  '</cron_summary>',
+].join('\n');
+
 const MUST_TODAY_ANSWER = [
   '今早的晨间分诊整理好了。',
   '<cron_summary>',
@@ -141,6 +168,8 @@ interface ScriptedRun {
   syncReplies: string[];
   /** How long ago each account's inbox on this Mac last received a message, per inbox check (default: an hour). */
   inboxAgesMs?: number[];
+  /** Raw answers to the inbox checks, in order (used before inboxAgesMs), e.g. an error inside the script. */
+  inboxLines?: string[];
   answer: string;
 }
 
@@ -164,6 +193,7 @@ function scriptOf(args: string[]): string[] {
 function scriptRun(run: ScriptedRun): void {
   const syncReplies = [...run.syncReplies];
   const inboxAges = [...(run.inboxAgesMs ?? [])];
+  const inboxLines = [...(run.inboxLines ?? [])];
   let lastSynced = '';
   state.runProcess.mockReset();
   state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
@@ -174,7 +204,8 @@ function scriptRun(run: ScriptedRun): void {
       return { stdout: reply, stderr: '' };
     }
     if (script.includes('set inboxRef to mailbox "INBOX" of acc')) {
-      return { stdout: `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`, stderr: '' };
+      const line = inboxLines.shift();
+      return { stdout: line ?? `${lastSynced}|${localIso(Date.now() - (inboxAges.shift() ?? HOUR_MS))}`, stderr: '' };
     }
     if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
     throw new Error(`unexpected osascript: ${script.join(' / ')}`);
@@ -343,6 +374,84 @@ describe('morning triage: Mail took the sync, but its inbox has had nothing new 
   });
 });
 
+describe('morning triage: Mail took the sync but the inbox on this Mac could not be read', () => {
+  it('is not counted as synced: warning, can_wait, no completion notice', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-unread', mailbox: 'INBOX' }], syncReplies: ['163-unread|ok'], inboxLines: ['163-unread|error -1728'], answer: MUST_TODAY_ANSWER });
+    const { job, result } = await runNow(morningTriageInput('zh'), 1);
+
+    expect(toolOutputs[0].split('\n')[0]).toContain('Mail could not refresh the account "163-unread" from the server');
+    expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: false, accounts: [], failures: [{ account: '163-unread', reason: 'script_error' }],
+    })]]);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncFailed).toBe(true);
+    expect(result).not.toHaveProperty('mailSyncStale');
+    expect(result.notifySuppressed).toBe(true);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
+  });
+
+  it('a retry of the same mailbox whose inbox then reads current counts as refreshed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({
+      lists: [{ account: '163-unread-retry', mailbox: 'INBOX' }, { account: '163-unread-retry', mailbox: 'INBOX' }],
+      syncReplies: ['163-unread-retry|ok', '163-unread-retry|ok'],
+      inboxLines: ['163-unread-retry|error -1728'],
+      answer: MUST_TODAY_ANSWER,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 2);
+    expect(toolOutputs.map((output) => output.startsWith('Mail could not refresh'))).toEqual([true, false]);
+    expect(result.urgency).toBe('must_today');
+    expect(result).not.toHaveProperty('mailSyncFailed');
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('morning triage: items the model marked due today follow the cap', () => {
+  it('stale (zh): every 今日必办 item line becomes 可以稍后 with a check-first hint, in the summary and the full report', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-items', mailbox: 'INBOX' }], syncReplies: ['163-items|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: TRIAGE_ANSWER_ZH });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    const expected = [
+      'urgency: can_wait',
+      CRON_MAIL_SYNC_STALE_NOTICE,
+      '可以稍后：（先到邮箱核对这封还在不在）客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+      '仅供参考：日历今天没有安排。',
+    ];
+    expect(result.digest.summary.split('\n')).toEqual(expected);
+    const full = (result.digest as { fullSummary?: string }).fullSummary;
+    if (full !== undefined) expect(full.split('\n')).toEqual(expected);
+    expect(result.digest.summary).not.toMatch(/^今日必办/m);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('failed (en): "Must do today" item lines become "Can wait" with the hint', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-items-en', mailbox: 'INBOX' }], syncReplies: ['163-items-en|disabled'], answer: TRIAGE_ANSWER_EN });
+    const { result } = await runNow(morningTriageInput('en'), 0);
+    expect(result.digest.summary.split('\n')).toEqual([
+      'urgency: can_wait',
+      CRON_MAIL_SYNC_FAILED_NOTICE_EN,
+      'Can wait: (check it is still in your inbox first) sign the contract in person before 11:00 today (from client@example.com); contact them right away.',
+      'FYI: nothing on the calendar today.',
+    ]);
+  });
+
+  it('a confirmed sync leaves the model\'s 今日必办 items as they are', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-items-ok', mailbox: 'INBOX' }], syncReplies: ['163-items-ok|ok'], answer: TRIAGE_ANSWER_ZH });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('must_today');
+    expect(result.digest.summary.split('\n').slice(0, 2)).toEqual([
+      'urgency: must_today',
+      '今日必办：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com），现已过点，需立即联系对方。',
+    ]);
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('morning triage: the mailbox sync is confirmed', () => {
   it('keeps must_today and sends the urgent completion notice, unchanged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -414,11 +523,13 @@ describe('a mail task without urgency criteria that pushes its result', () => {
     expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
   });
 
-  it('a stale inbox puts the "may not have synced" sentence first in the pushed text', async () => {
-    scriptRun({ lists: [{ account: '163-push-stale', mailbox: 'INBOX' }], syncReplies: ['163-push-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+  it('a stale inbox puts the "may not have synced" sentence first in the pushed text, and due-today items follow the cap', async () => {
+    scriptRun({ lists: [{ account: '163-push-stale', mailbox: 'INBOX' }], syncReplies: ['163-push-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: TRIAGE_ANSWER_ZH_WITH_BODY });
     const { result, pushed } = await runPushTask('163-push-stale');
 
     expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE);
+    expect(pushed).toContain('可以稍后：（先到邮箱核对这封还在不在）客户要求你今天 11:00 前本人到场签合同');
+    expect(pushed).not.toMatch(/^今日必办/m);
     expect(result.urgency).toBe('can_wait');
     expect(result.mailSyncStale).toBe(true);
   });

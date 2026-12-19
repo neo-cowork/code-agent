@@ -182,15 +182,22 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
 }
 
+const UNCONFIRMED_LIST_ADVICE = 'Do not present any of these messages as needing action today; say the list may be out of date and suggest checking the mailbox first.';
+
 function staleListNotice(account: unknown, sync: MailSyncResult): string {
-  const target = typeof account === 'string' && account.trim() ? `the account "${account.trim()}"` : 'the mail accounts';
+  const named = typeof account === 'string' && account.trim()
+    ? [account.trim()]
+    : [...new Set(sync.failures.map((failure) => failure.account).filter(Boolean))];
+  const target = named.length === 0
+    ? 'the mail accounts'
+    : `the account${named.length > 1 ? 's' : ''} ${named.map((name) => `"${name}"`).join(', ')}`;
   const newest = sync.failures.every((failure) => failure.reason === 'stale')
     ? sync.failures.map((failure) => failure.inboxNewestAt).filter(Boolean).sort().at(-1)
     : undefined;
   if (newest) {
-    return `The newest message in the inbox of ${target} on this Mac arrived at ${newest}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here.`;
+    return `The newest message in the inbox of ${target} on this Mac arrived at ${newest}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
   }
-  return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.`;
+  return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
 }
 
 async function executeDirectMailbox(

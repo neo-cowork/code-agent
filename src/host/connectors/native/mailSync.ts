@@ -9,7 +9,8 @@
 // the local copy without it.
 // The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
 // time. So after the wait the newest message received in each account's inbox on this Mac is read: an
-// account whose inbox holds nothing received within STALE_AFTER_MS is not counted as synced ('stale').
+// account whose inbox holds nothing received within STALE_AFTER_MS is not counted as synced ('stale'),
+// and one whose inbox cannot be read is not confirmed either. Each account is judged on its own.
 // Known limit: an outage shorter than STALE_AFTER_MS, or an empty inbox, still reads as synced.
 // ============================================================================
 
@@ -90,7 +91,7 @@ function syncScript(account: string | undefined): string[] {
   return lines;
 }
 
-/** After the wait: when each enabled target account's inbox on this Mac last received a message ("" = empty or unreadable). */
+/** After the wait: when each enabled target account's inbox on this Mac last received a message ("" = empty, "error N" = not readable). */
 function inboxNewestScript(account: string | undefined): string[] {
   return [
     ...sharedAppleScriptHandlers(),
@@ -182,10 +183,19 @@ function logSync(
   else logger.warn('Mail sync before read', fields);
 }
 
+/** One account's inbox on this Mac: when it last received a message, empty, or not readable. */
+type InboxReading = { at: number } | 'empty' | 'unreadable';
+
+function readInboxLine(text: string): InboxReading {
+  if (text === '') return 'empty';
+  const at = text.startsWith('error') ? null : parseAppleScriptDate(text);
+  return at === null ? 'unreadable' : { at };
+}
+
 /**
- * Accounts Mail took the commands for count as synced only if their inbox received something within
- * STALE_AFTER_MS. Without an account named, the newest inbox of all of them decides. A failed read
- * leaves the refresh unconfirmed.
+ * Each account Mail took the commands for counts as synced only if its own inbox received something
+ * within STALE_AFTER_MS, or is confirmed empty. An inbox that could not be read (or a failed read
+ * altogether) leaves that account unconfirmed; one fresh account never vouches for another.
  */
 async function confirmFreshness(
   account: string | undefined,
@@ -203,34 +213,26 @@ async function confirmFreshness(
       inboxNewestAt: {},
     };
   }
-  const newestMs = new Map<string, number | null>();
-  const errors = [...outcome.errors];
+  const readings = new Map<string, InboxReading>();
   for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
     const [name, text = ''] = line.split('|');
-    if (text.startsWith('error')) errors.push(`${name}: inbox ${text}`);
-    newestMs.set(name, text.startsWith('error') ? null : parseAppleScriptDate(text));
+    readings.set(name, readInboxLine(text));
   }
+  const result: ScriptOutcome = { synced: [], failures: [...outcome.failures], errors: [...outcome.errors] };
   const inboxNewestAt: InboxNewest = {};
   for (const name of outcome.synced) {
-    const at = newestMs.get(name) ?? null;
-    inboxNewestAt[name] = at === null ? null : new Date(at).toISOString();
+    const reading = readings.get(name) ?? 'unreadable';
+    inboxNewestAt[name] = typeof reading === 'object' ? new Date(reading.at).toISOString() : null;
+    if (reading === 'unreadable') {
+      result.failures.push({ account: name, reason: 'script_error' });
+      result.errors.push(`${name}: inbox not readable`);
+    } else if (reading !== 'empty' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
+      result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
+    } else {
+      result.synced.push(name);
+    }
   }
-  const known = outcome.synced.map((name) => newestMs.get(name) ?? null).filter((at): at is number => at !== null);
-  const isStale = (at: number | null) => at !== null && Date.now() - at > MAIL_APP_SYNC.STALE_AFTER_MS;
-  const stale = account
-    ? outcome.synced.filter((name) => isStale(newestMs.get(name) ?? null))
-    : known.length > 0 && isStale(Math.max(...known)) ? [...outcome.synced] : [];
-  return {
-    outcome: {
-      synced: outcome.synced.filter((name) => !stale.includes(name)),
-      failures: [
-        ...outcome.failures,
-        ...stale.map((name) => ({ account: name, reason: 'stale' as const, inboxNewestAt: inboxNewestAt[name] ?? undefined })),
-      ],
-      errors,
-    },
-    inboxNewestAt,
-  };
+  return { outcome: result, inboxNewestAt };
 }
 
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
