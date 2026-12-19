@@ -26,7 +26,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWritesWithRunStartEvidence } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -966,7 +966,7 @@ export function appendRequestedNoneProduced(
     });
   }
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
-    const files = verifyRequestedWritesWithRunStartEvidence(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
+    const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
       lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }

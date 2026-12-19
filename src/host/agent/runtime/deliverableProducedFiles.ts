@@ -283,20 +283,29 @@ export function namedCreatedFormat(
  * The files of the requested format this run delivered, or [] when the disk cannot show it.
  * `baseline` lists the workspace as the run found it. A file in it is an input or the target of
  * an in-place save; only a file the run created is a new output. Every file of the format that
- * the request or plan names must be written this run or have existed before it.
+ * the request or plan names must be written this run or have existed before it. When bounded
+ * evidence supplies that run-start fact, a successful closeout leaves a path-free usage record.
  */
 export function verifyRequestedWrites(
   request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
   baseline: WorkspaceSnapshot | undefined,
   runStartEvidence?: RunStartFileEvidence,
-  evidenceUse?: { boundedAbsentFiles: number },
+  taskId?: string,
 ): { path: string; sizeBytes: number }[] {
   // Without a complete listing from the run's start a rewritten input looks like a new file.
   const startStates = new Map<string, RunStartState>();
   const startSources = new Map<string, 'bounded' | 'snapshot' | 'none'>();
   const finish = (files: { path: string; sizeBytes: number }[]) => {
-    if (evidenceUse) {
-      evidenceUse.boundedAbsentFiles = files.filter(({ path }) => startStates.get(path) === 'absent' && startSources.get(path) === 'bounded').length;
+    const affirmativeAbsentFiles = files.filter(({ path }) => startStates.get(path) === 'absent' && startSources.get(path) === 'bounded').length;
+    if (files.length && runStartEvidence && affirmativeAbsentFiles > 0) {
+      logger.info('close-out: bounded run-start file evidence credited', {
+        event: 'deliverable_run_start_evidence_used',
+        taskId: taskId ?? null,
+        probeBudget: runStartEvidence.probeBudget,
+        probed: runStartEvidence.probed,
+        affirmativeAbsentFiles,
+        unknownEntries: [...runStartEvidence.entries.values()].filter((state) => state === 'unknown').length,
+      });
     }
     return files;
   };
@@ -368,26 +377,4 @@ export function verifyRequestedWrites(
   } catch {
     return finish([]);
   }
-}
-
-/** 收尾核对专用入口：核验后留下不含路径的有界起点证据使用记录。 */
-export function verifyRequestedWritesWithRunStartEvidence(
-  request: string, plan: string | undefined, format: string, root: string, since: number, paths: string[],
-  baseline: WorkspaceSnapshot | undefined,
-  runStartEvidence: RunStartFileEvidence | undefined,
-  taskId: string | undefined,
-): { path: string; sizeBytes: number }[] {
-  const evidenceUse = { boundedAbsentFiles: 0 };
-  const files = verifyRequestedWrites(request, plan, format, root, since, paths, baseline, runStartEvidence, evidenceUse);
-  if (files.length && runStartEvidence && evidenceUse.boundedAbsentFiles > 0) {
-    logger.info('close-out: bounded run-start file evidence credited', {
-      event: 'deliverable_run_start_evidence_used',
-      taskId: taskId ?? null,
-      probeBudget: runStartEvidence.probeBudget,
-      probed: runStartEvidence.probed,
-      affirmativeAbsentFiles: evidenceUse.boundedAbsentFiles,
-      unknownEntries: [...runStartEvidence.entries.values()].filter((state) => state === 'unknown').length,
-    });
-  }
-  return files;
 }
