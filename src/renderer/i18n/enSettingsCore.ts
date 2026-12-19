@@ -250,7 +250,7 @@ export const enSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyEn.askOutsideFolder,
-            description: 'Edits files and runs commands in the work folder without asking; commands are isolated and cannot change anything elsewhere. Asks before writing elsewhere, deleting files, downloading, or sending data out. Best for everyday work.',
+            description: 'Edits files and runs commands in the work folder without asking; commands are isolated and cannot change anything elsewhere. Asks before writing elsewhere, deleting files, downloading, or sending data out. Best for everyday work. In each conversation, Neo also asks before first viewing mail from each account, your calendar, reminders, or meeting records.',
             operationScope: 'Work-folder edits and commands run without asking; writing elsewhere / deleting / network ask first',
             riskLabel: 'Low risk',
           },
