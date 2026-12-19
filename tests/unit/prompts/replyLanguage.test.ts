@@ -5,9 +5,9 @@ import { formatTodayAnchor } from '../../../src/shared/todayAnchor';
 
 vi.mock('../../../src/host/services', () => ({ getBudgetService: vi.fn() }));
 
-// 改动前在 zh 下抓取的 max-steps 提示词 sha256（纯静态文本，与环境无关）。完整 buildPrompt 的整段 hash 受环境/main 漂移影响（CI 实测不稳），改为 en/zh 结构对比
+// 本地化后在 zh 下抓取的 max-steps 提示词 sha256（纯静态文本，与环境无关）。完整 buildPrompt 的整段 hash 受环境/main 漂移影响（CI 实测不稳），改为 en/zh 结构对比
 const ZH_GOLDEN = {
-  maxSteps: '5305d6e2dd6cb2d16083978f08b9e93a9e4dc103a5413bfcba36a2e4adf8c327',
+  maxSteps: '1165ccbb3bedf67b9ced621d22b3d0ef2aa8654532ceb8a01132a1903f5085bc',
 };
 const sha = (s: string) => createHash('sha256')
   .update(s.replace(/code-agent-vitest-run-[A-Za-z0-9]+/g, 'code-agent-vitest-run-X'))
@@ -69,9 +69,14 @@ describe('reply language follows ui.language', () => {
     expect(normalize(en.buildProfilePrompt('subagent'), 'en')).toBe(normalize(zhSubagent, 'zh'));
   });
 
-  it('zh: max-steps prompt is byte-identical to the pre-change output', async () => {
+  it('zh: localized max-steps prompt matches the Chinese golden', async () => {
     const { buildMaxStepsPrompt } = await load('zh');
-    expect(sha(buildMaxStepsPrompt())).toBe(ZH_GOLDEN.maxSteps);
+    const prompt = buildMaxStepsPrompt();
+    expect(prompt).not.toMatch(/Done|Continue|English|CURRENT WORK HANDOFF/i);
+    expect(prompt).toContain('不要调用任何工具');
+    expect(prompt).toContain('相对工作区的链接');
+    expect(prompt).toContain('如何继续');
+    expect(sha(prompt)).toBe(ZH_GOLDEN.maxSteps);
   });
 
   it('en: max-steps prompt has no Chinese and gives English wrap-up examples', async () => {

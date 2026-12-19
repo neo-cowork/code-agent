@@ -2,6 +2,7 @@ import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnap
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import { noteStreamProgress } from '../../stallObserver';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
+import { isLimitHandoff } from '../maxStepsFallback';
 import { createNarrationHold } from '../narrationSuppression';
 import {
   finishCommandCenterPreannounce,
@@ -18,6 +19,9 @@ import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from 
 export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: ModelMessage[], inferenceAbortController: AbortController) {
   // Reset partial content accumulator for this inference call
   ctx.runtime.turn.resetStreamedContent();
+  // Validate the whole handoff before publishing it via the final message.
+  // A draft delta or a reconnect snapshot could replay the rejected examples.
+  const holdHandoff = isLimitHandoff(ctx.runtime.control.forceFinalResponseReason);
   const hostReply = ctx.runtime.turn.activeSkillInvocation?.hostReply;
   let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
   // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
@@ -36,6 +40,10 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
     // Never buffer model prose, reasoning or tool previews for a host-owned reply.
     if (hostReply && (typeof chunk === 'string' || ['text', 'reasoning', 'tool_call_start', 'tool_call_delta'].includes(chunk.type))) return;
+    if (holdHandoff && (typeof chunk === 'string' || chunk.type === 'text')) {
+      noteStreamProgress(ctx.runtime.sessionId);
+      return;
+    }
     if (typeof chunk === 'string') {
       pushContent(chunk);
     } else if (chunk.type === 'text') {
@@ -129,7 +137,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     streamCallback,
     streamReconnectMax,
     // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
-    openSnapshotCapture: () => (hostReply || !ctx.runtime.runId ? undefined : createTurnStreamSnapshotCapture(ctx.runtime)),
+    openSnapshotCapture: () => (holdHandoff || hostReply || !ctx.runtime.runId ? undefined : createTurnStreamSnapshotCapture(ctx.runtime)),
     settle(roundSucceeded: boolean) {
       if (!roundSucceeded) narrationHold.settle(false);
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
@@ -146,7 +154,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         const { usage, actualModel, actualProvider, fallback, runtimeDiagnostics } = response;
         return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
       }
-      if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
+      if (!holdHandoff && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
       return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
     },
   };
