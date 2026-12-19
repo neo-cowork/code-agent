@@ -188,19 +188,37 @@ it('static-contract: the pre-read Mail refresh runs only inside an approved mail
   const condition = ts.isConditionalExpression(guard) ? guard.condition : ts.isIfStatement(guard) ? guard.expression : undefined;
   expect(condition?.getText(tool), 'only list_messages asks for the refresh').toBe("action === 'list_messages'");
 
-  // The refresh module imports no runner: only the shared constants, the logger and the pure AppleScript helpers.
-  const syncPath = 'src/host/connectors/native/mailSync.ts';
-  const syncModule = ts.createSourceFile(syncPath, readFileSync(syncPath, 'utf8'), ts.ScriptTarget.Latest, true);
-  const imports = syncModule.statements.filter(ts.isImportDeclaration).map((node) => {
-    const names = node.importClause?.namedBindings;
-    const list = names && ts.isNamedImports(names) ? names.elements.map((item) => item.getText(syncModule)).join(', ') : names?.getText(syncModule);
-    return `${(node.moduleSpecifier as ts.StringLiteral).text}: ${node.importClause?.name?.text ?? ''}${list ?? ''}`;
-  });
-  expect(imports, 'what the refresh module imports').toEqual([
+  // The refresh module imports no AppleScript runner: only the shared constants, the logger, the reader of
+  // Mail's sync log and the pure AppleScript helpers.
+  const importsOf = (path: string) => {
+    const module = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+    return module.statements.filter(ts.isImportDeclaration).map((node) => {
+      const names = node.importClause?.namedBindings;
+      const list = names && ts.isNamedImports(names) ? names.elements.map((item) => item.getText(module)).join(', ') : names?.getText(module);
+      return `${(node.moduleSpecifier as ts.StringLiteral).text}: ${node.importClause?.name?.text ?? ''}${list ?? ''}`;
+    });
+  };
+  expect(importsOf('src/host/connectors/native/mailSync.ts'), 'what the refresh module imports').toEqual([
     '../../../shared/constants: MAIL_APP_SYNC',
     '../../services/infra/logger: createLogger',
+    './mailSyncLog: readInboxSyncLog',
     './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, parseAppleScriptDate, sharedAppleScriptHandlers',
   ]);
+  // The sync-log reader sends nothing to Mail: it only starts the system `log` tool, which reads the log.
+  const logPath = 'src/host/connectors/native/mailSyncLog.ts';
+  expect(importsOf(logPath), 'what the sync-log reader imports').toEqual([
+    'child_process: execFile',
+    'util: promisify',
+    '../../../shared/constants: MAIL_APP_SYNC',
+  ]);
+  const logModule = ts.createSourceFile(logPath, readFileSync(logPath, 'utf8'), ts.ScriptTarget.Latest, true);
+  const started: string[] = [];
+  const findRuns = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(logModule) === 'execFileAsync') started.push(node.arguments[0]?.getText(logModule) ?? '');
+    ts.forEachChild(node, findRuns);
+  };
+  findRuns(logModule);
+  expect(started, 'the only process the sync-log reader starts').toEqual(["'log'"]);
 });
 
 it('static-contract: probes never contain /grant strings and grants never contain /passive strings', () => {
