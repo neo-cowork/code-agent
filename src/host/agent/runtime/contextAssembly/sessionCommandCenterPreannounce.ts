@@ -29,8 +29,6 @@ const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|apple
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
 const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
-// A single target closes the clause. Multi-word objects like "make test data" stay prose.
-const MAKE_TARGET_PATTERN = /\bmake[ \t]+[a-z0-9][a-z0-9._-]*(?=\s*(?:$|[.,;:!?])|\s+then\b)/;
 const POLITE_PREFIX_PATTERN = /^\s*(?:please|pls|kindly|(?:can|could|would|will)\s+you(?:\s+please)?)\s+/i;
 const PROSE_TASK_VERBS = new Set([
   'add', 'analyze', 'check', 'compare', 'create', 'delete', 'draft', 'edit', 'explain',
@@ -42,9 +40,15 @@ const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
 // mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
 const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
-// English prose also has lowercase pairs ("delete the test file"). Restrict the shape
-// check to clause starts and run verbs. Known lowercase commands can occur anywhere.
-const LEADING_COMMAND_WORD_PAIR_PATTERN = /(?:^|[,:;])[ \t]*[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/m;
+// Quote only a complete noun phrase after a task verb. A plausible opening or a
+// trailing instruction cannot establish that the intervening words are prose.
+const DETERMINER = /^(?:a|an|the|my|our|this|these|all) /;
+const PROSE_OBJECT = /^(?:(?:daily|weekly|monthly|meeting|project|test|new|old|short|final) )?(?:notes?|files?|reports?|lists?|titles?|digits?|documents?|drafts?|emails?|plans?|data|summary|results?)$/;
+const PROSE_TOPIC = /^[A-Z][a-zA-Z]* (?:notes|syntax|branching|basics|concepts)(?: to me)?$/;
+// Bare make targets are ambiguous. Require a determiner, a descriptive
+// mass noun phrase, or an object with its requested property.
+const MAKE_MASS_OBJECT = /^(?:test|sample|mock|training) data$/;
+const MAKE_PROPERTY = /^(?:all|the|these|my) (?:titles?|headings?|labels?|text) (?:bold|italic|larger|smaller|clearer)$/;
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
 const RUN_VERB_COMMAND_PATTERN = /(?:(?:执行|运行|跑|调用)\p{Script=Han}{0,2}|\b(?:[Rr]un|[Ee]xecute|[Ii]nvoke)[ \t])[ \t]*[a-z][a-z0-9_-]*(?![\w-])/u;
@@ -62,25 +66,31 @@ const SHELL_OPERATOR_PATTERN = /[|>~=]|&&/;
 // A dotted file or host name with a letter-led extension (`main.py`, `notes.md`, `example.com`).
 const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
 
+function isEnglishProseRequest(request: string): boolean {
+  const phrase = request.trim().replace(POLITE_PREFIX_PATTERN, '').replace(/[.!?]$/, '');
+  const match = /^([A-Z]?[a-z]+) (.+)$/.exec(phrase);
+  if (!match) return false;
+  const verb = match[1].toLowerCase();
+  const object = match[2];
+  if (!PROSE_TASK_VERBS.has(verb)) return false;
+  const nounPhrase = object.replace(DETERMINER, '');
+  if (verb === 'make') {
+    return MAKE_PROPERTY.test(object) || MAKE_MASS_OBJECT.test(object)
+      || (nounPhrase !== object && PROSE_OBJECT.test(nounPhrase));
+  }
+  return PROSE_OBJECT.test(nounPhrase) || PROSE_TOPIC.test(object);
+}
+
 function looksLikeCommandInvocation(request: string): boolean {
   if (RUN_VERB_COMMAND_PATTERN.test(request) || SINGLE_ASCII_TOKEN_PATTERN.test(request)) return true;
   if (CJK_TEXT_PATTERN.test(request)) return COMMAND_WORD_PAIR_PATTERN.test(request);
-
-  // Classify the first word after a polite opener, even when the opener itself is lowercase.
-  const prefix = request.match(POLITE_PREFIX_PATTERN);
-  if (!prefix) return LEADING_COMMAND_WORD_PAIR_PATTERN.test(request);
-  const rest = request.slice(prefix[0].length);
-  const word = rest.match(/^[a-z][\w.-]*/)?.[0];
-  if (word && !PROSE_TASK_VERBS.has(word)) return true;
-  // Keep checking later clauses without treating the opening prose as a command pair.
-  const clause = rest.search(/[,:;\n]/);
-  return clause >= 0 && LEADING_COMMAND_WORD_PAIR_PATTERN.test(rest.slice(clause));
+  return !isEnglishProseRequest(request);
 }
 
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
     || BARE_COMMAND_WORD_PATTERN.test(request)
-    || (!CJK_TEXT_PATTERN.test(request) && (ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request) || MAKE_TARGET_PATTERN.test(request)))
+    || (!CJK_TEXT_PATTERN.test(request) && ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request))
     || EXPLICIT_COMMAND_PATTERN.test(request)
     || looksLikeCommandInvocation(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)
