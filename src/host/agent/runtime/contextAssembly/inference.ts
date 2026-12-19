@@ -676,13 +676,12 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       artifactRepairWritePriority,
     });
     let response: ModelResponse;
-    const snapshotCapture = stream.openSnapshotCapture();
     try {
       const engineOptions: InferenceOptions = {
         ...ctx.runtime.inferenceOptions,
         searchEnabled: ctx.runtime.turn.searchEnabled,
         retryFingerprint: ctx.inferenceRecovery.retryFingerprint,
-        onSnapshot: snapshotCapture?.onSnapshot,
+        onSnapshot: stream.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
@@ -705,7 +704,6 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       ));
       roundSucceeded = true;
     } finally {
-      snapshotCapture?.dispose();
       stopArtifactProgress();
       stream.settle(roundSucceeded);
     }
