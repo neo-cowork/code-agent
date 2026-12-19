@@ -532,18 +532,16 @@ export async function executeTaskStatus(
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
     },
   };
-  // 同 turn 重复轮询去重（N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1）：签名未变时回短提示，
-  // meta 原样保留——用户卡片由 metadata 构建，foldSessionTaskStatus 也只键在 meta 上，
-  // 所以卡片与折叠行为和全量回答完全一致；缺 turnId 记一条 debug（不允许静默跳过）。
-  if (!ctx.turnId) {
-    ctx.logger?.debug('task_status dedupe skipped: no turnId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
+  // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。
+  if (!ctx.sourceMessageId) {
+    ctx.logger?.debug('task_status dedupe skipped: no sourceMessageId in tool context', { sessionId: session });
+    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, modelTasks, backgroundSubagents)) {
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents)) {
     return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
   return result;
 }
 
