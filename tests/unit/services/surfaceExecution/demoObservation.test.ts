@@ -43,7 +43,7 @@ async function setup(markup: string) {
   return { service, send, dispatched, field, context, changeOrigin: () => { url = 'https://other.example'; } };
 }
 
-afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
+afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); document.title = ''; });
 
 describe('demo through dispatchUserInput', () => {
   it.each([
@@ -63,9 +63,20 @@ describe('demo through dispatchUserInput', () => {
     ['aria-label="账户"', '登录'],
     ['aria-label="帳戶"', ''],
     ['aria-label="Member ID"', 'Sign in'],
-  ])('never commits an account on Next in username-first login: %s', async (attrs, title) => {
+    ['aria-label="Member ID"', '<div>Sign in</div>'],
+    ['aria-label="Reference"', '<p>Sign <span>in</span></p>'],
+  ])('never commits an account on Next in username-first login: %s %s', async (attrs, title) => {
     const { service, send, dispatched, field } = await setup(`<input ${attrs}><button>下一步</button>`);
-    if (title) {
+    document.title = 'Acme';
+    if (title.startsWith('<')) {
+      const form = document.createElement('form');
+      form.innerHTML = title;
+      const next = document.querySelector('button')!;
+      next.textContent = 'Next';
+      form.append(field, next);
+      document.body.append(form);
+      field.focus();
+    } else if (title) {
       const heading = document.createElement('h2');
       heading.textContent = title;
       document.body.prepend(heading);
@@ -78,8 +89,20 @@ describe('demo through dispatchUserInput', () => {
     field.type = 'password';
     document.elementFromPoint = () => field;
     await send(click);
-    expect(service.demo(id, 'finish').steps).toEqual([]);
+    const finish = service.demo(id, 'finish');
+    const state = service.demo(id, 'state');
+    expect(finish.steps).toEqual([]);
+    expect(state.steps).toEqual([]);
     expect(dispatched).toEqual(['paused', 'paused', 'paused', 'paused']);
+  });
+
+  it('keeps a report filter outside the sign-in form', async () => {
+    const { service, send, field } = await setup('<input name="filter" form="report"><form id="report">Filter</form><form><div>Sign in</div></form>');
+    await send({ kind: 'insertText', text: 'refunded' });
+    expect(field.value).toBe('refunded');
+    expect(service.demo(id, 'finish').steps).toEqual([
+      expect.objectContaining({ kind: 'field', name: 'filter', value: 'refunded' }),
+    ]);
   });
 
   it('drops pending typing on sensitive focus and refuses a changed origin', async () => {

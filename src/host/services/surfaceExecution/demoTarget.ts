@@ -24,12 +24,27 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
     el.title, el.getAttribute('name')];
   // Identifier-first sign-in can commit a username on Next before a
   // password control exists. Treat the identifier itself as sensitive.
-  const login = /登[录錄入]|sign[ -]?in|log[ -]?in/i;
+  const login = /登[录錄入]|(?:sign|log)[\s-]*in/i;
+  // A prompt need not be a heading. Inspect only this form's static text,
+  // never the values, editable contents or options of its controls.
+  function hasLoginPrompt(scope: Element | null) {
+    if (!scope) return false;
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let prefix = '';
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest('script,style,textarea,select,option,[contenteditable]')) continue;
+      const text = prefix + (node.textContent ?? '').replace(/\s+/g, ' ');
+      if (login.test(text)) return true;
+      prefix = text.slice(-8);
+    }
+    return false;
+  }
   const evidence = [...names, el.id].join(' ');
   const identifier = field && (
     input?.type === 'email' || login.test(evidence) ||
     /用[户戶]名|[账帐帳][号號户戶]|郵箱|邮箱|手机|手機|user[-_ ]?(name|id)|account|e-?mail/i.test(evidence) ||
     login.test(document.title) ||
+    hasLoginPrompt(el.form ?? el.closest('[role=form],dialog,[role=dialog]')) ||
     Array.from(document.querySelectorAll('h1,h2,h3,[role=heading]')).some(heading =>
       login.test(heading.textContent ?? ''))
   );
