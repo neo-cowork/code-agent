@@ -49,11 +49,11 @@ export class ObservationStallGuard {
   }
 
   blocks(ctx: ReadContext, calls: GuardToolCall[]): boolean {
+    if (!this.chains.size) return false;
     const now = this.now();
     return calls.some(call => {
-      if (!observes(ctx, call)) return false;
       const chain = this.chains.get(observationKey(call));
-      return !!chain && chain.count >= 3 && now - chain.first <= POLL_STALL_WINDOW_MS;
+      return !!chain && chain.count >= 3 && now - chain.first <= POLL_STALL_WINDOW_MS && observes(ctx, call);
     });
   }
 
