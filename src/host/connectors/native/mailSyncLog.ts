@@ -1,0 +1,84 @@
+// ============================================================================
+// Did Mac Mail actually compare an account's inbox with the mail server after the sync commands?
+// ----------------------------------------------------------------------------
+// Mail answers `synchronize` / `check for new mail` with "ok" even when it cannot reach the server or
+// has taken the account offline, and its scripting has no last-sync time, so neither the command's
+// answer nor a recent message in the inbox shows that a refresh happened. Mail does record each mailbox
+// sync in the system log (subsystem com.apple.mail, category IMAPSyncActivity): a refresh that reached
+// the server logs "Sync UIDs operation finished" for the inbox (Mail fetched the server's message list
+// and reconciled the copy on this Mac against it); an account Mail has taken offline logs "Stopping
+// because account went offline". After the wait those lines are read back with `log show`, for the
+// inbox of each account, from the moment the sync commands went out.
+// The log names an account as "<first two characters>..."<length chars> unless private data is shown;
+// a label that fits more than one enabled account is not attributed. Anything that cannot be read or
+// attributed is no evidence: the read stays unconfirmed (the caller says so and reuses nothing).
+// ============================================================================
+
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { MAIL_APP_SYNC } from '../../../shared/constants';
+
+const execFileAsync = promisify(execFile);
+
+/** What Mail's sync log says about one account's inbox since the sync commands went out. */
+export type InboxSyncLogState = 'fetched' | 'offline' | 'none';
+
+const INBOX_LABEL = /^\[(.+?) - Inbox\] /;
+const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b/;
+const FETCHED = 'Sync UIDs operation finished';
+const WENT_OFFLINE = 'went offline';
+
+function labelFits(label: string, name: string): boolean {
+  if (label === name) return true;
+  const redacted = label.match(REDACTED_LABEL);
+  if (!redacted) return false;
+  const length = Number(redacted[2]);
+  return name.startsWith(redacted[1]) && (name.length === length || [...name].length === length);
+}
+
+/** "2026-12-19 02:51:19.863200-0800" → epoch ms (to the millisecond). */
+function eventTime(timestamp: unknown): number {
+  const match = typeof timestamp === 'string'
+    ? timestamp.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(\.\d{1,3})?\d*([+-]\d{2})(\d{2})$/)
+    : null;
+  return match ? Date.parse(`${match[1]}T${match[2]}${match[3] ?? ''}${match[4]}:${match[5]}`) : Number.NaN;
+}
+
+/**
+ * For each target account, what Mail's sync log says about its inbox since `sinceMs`; undefined when
+ * the log could not be read. `enabled` is every enabled account, so an ambiguous label is left out.
+ */
+export async function readInboxSyncLog(
+  targets: readonly string[],
+  enabled: readonly string[],
+  sinceMs: number,
+): Promise<Map<string, InboxSyncLogState> | undefined> {
+  let stdout: string;
+  try {
+    const seconds = Math.max(1, Math.ceil((Date.now() - sinceMs) / 1000) + 1);
+    ({ stdout } = await execFileAsync('log', [
+      'show', '--last', `${seconds}s`, '--style', 'ndjson',
+      '--predicate', 'process == "Mail" AND category == "IMAPSyncActivity" AND composedMessage CONTAINS " - Inbox]"',
+    ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }));
+  } catch {
+    return undefined;
+  }
+  const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
+  for (const line of String(stdout).split('\n')) {
+    if (!line.startsWith('{"')) continue;
+    let event: { eventMessage?: unknown; timestamp?: unknown };
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      continue;
+    }
+    const message = typeof event.eventMessage === 'string' ? event.eventMessage : '';
+    const label = message.match(INBOX_LABEL)?.[1];
+    if (!label || !(eventTime(event.timestamp) >= sinceMs - 1_000)) continue;
+    const owners = enabled.filter((name) => labelFits(label, name));
+    if (owners.length !== 1 || !states.has(owners[0])) continue;
+    if (message.includes(WENT_OFFLINE)) states.set(owners[0], 'offline');
+    else if (message.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
+  }
+  return states;
+}

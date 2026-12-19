@@ -1,6 +1,6 @@
 // 运行详情顶部的「邮箱没能同步」提示：host 在读信前同步「邮件」没得到确认时给运行结果打 mailSyncFailed
-// （cronMailSyncGate；同步照收但收件箱一天多没进新信时另打 mailSyncStale，同步照收但等待期间没听到邮件服务器
-// 回应时另打 mailSyncUnconfirmed），这里说同一句话，
+// （cronMailSyncGate；同步照收但收件箱一天多没进新信时另打 mailSyncStale，同步照收但「邮件」没确认向服务器
+// 取过收件箱时另打 mailSyncUnconfirmed），这里说同一句话，
 // 并给两个出口：重跑这个任务（重跑会再同步一次）、去连接器页设直连邮箱。
 import React from 'react';
 import { useI18n } from '../../../hooks/useI18n';
