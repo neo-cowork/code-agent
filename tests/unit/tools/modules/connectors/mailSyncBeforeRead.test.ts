@@ -539,7 +539,8 @@ describe('Mail took the refresh and the inbox has recent mail: did Mail hear fro
     const single = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     expect(single.ok && single.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
 
-    vi.setSystemTime(clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS);
+    // Past the reuse window, and short of where the next test starts (beforeEach moves 10 windows on).
+    vi.setSystemTime(clock + 5 * MAIL_APP_SYNC.MIN_INTERVAL_MS);
     inboxReplies = [[`163|${localIso(LAST_NIGHT())}`, `#server|163|${serverOf('163')}|993`, `#server|Work|${serverOf('Work')}|993`].join('\n')];
     nettopReplies = [proxied(3000), proxied(5000)];
     const shared = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
