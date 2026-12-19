@@ -1,6 +1,7 @@
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
+import { withCaptureGuidance } from '../../tools/managedScreenshot';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { TraceEventDataMap } from './turnTrace';
 import { checkDocumentEvidenceClaims } from './documentEvidenceBoundary';
@@ -873,7 +874,9 @@ export class MessageProcessor {
       }
     });
 
-    const sanitizedResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+    const sanitizedResults = withCaptureGuidance(
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+    );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {
           if (!isArtifactRepairTargetFileRead(result)) {
