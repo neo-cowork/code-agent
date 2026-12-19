@@ -107,6 +107,7 @@ describe('English lane terminology', () => {
     'A single lane will handle both jobs.',
     'Each task has its own lane.',
     'The background work uses a separate lane.',
+    "That lane isn't accepting the job right now.",
     'I reused the lane_key.',
   ])('flags %s', (reply) => {
     const result = detectReplyEgressLeaks(reply);
@@ -118,6 +119,7 @@ describe('English lane terminology', () => {
     'Stay in the left lane after the bridge.',
     'Draw it as a swim lane diagram.',
     'A trip down memory lane.',
+    'Paint the lane in the background of the picture.',
     'The bike lane on Main Street is closed.',
     'The task is to draw a swim lane diagram.',
     'The job is queued. Only one lane is open after the bridge.',

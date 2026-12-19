@@ -26,7 +26,8 @@ const MIN_ENGLISH_NARRATION_WORDS = 4;
 const MAX_TOKEN_SAMPLE_CHARS = 60;
 const ENGLISH_SAMPLE_WORD_LIMIT = 5;
 
-const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|background|chained)\b/i;
+const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|chained)\b/i;
+const REFERENCED_LANE_RE = /\b(?:this|that|the|a)\s+lane\b/i;
 const QUEUE_LANE_RE = /\b(?:one|same|single|its own|separate|shared|dedicated|task|job|background|queue)\s+lane\b/i;
 
 const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
@@ -189,7 +190,10 @@ export function detectReplyEgressLeaks(
 
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.
   for (const sentence of outsideFences.split(/[。！？\n]|(?<=[.!?])\s+/)) {
-    if (QUEUE_LANE_RE.test(sentence) && TASK_CONTEXT_RE.test(sentence)) {
+    // A generic reference can also describe a road in the background of a picture.
+    const queueLane = QUEUE_LANE_RE.test(sentence);
+    if ((queueLane && /\bbackground\b/i.test(sentence))
+      || ((queueLane || REFERENCED_LANE_RE.test(sentence)) && TASK_CONTEXT_RE.test(sentence))) {
       addCategory('mechanism_talk');
       addToken('lane');
     }
