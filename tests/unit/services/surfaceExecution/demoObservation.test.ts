@@ -97,6 +97,9 @@ describe('demo through dispatchUserInput', () => {
   });
 
   it.each([
+    ['main', 'main'],
+    ['div', 'div'],
+    ['section', 'section'],
     ['dialog open', 'dialog'],
     ['div role="dialog"', 'div'],
     ['section role="form"', 'section'],
@@ -118,6 +121,19 @@ describe('demo through dispatchUserInput', () => {
     expect.soft(dispatched).toEqual(['paused', 'paused', 'paused', 'paused']);
     expect.soft(service.demo(id, 'finish').steps).toEqual([]);
     expect(service.demo(id, 'state').steps).toEqual([]);
+  });
+
+  it('keeps filters in a sibling report panel independent of a plain login prompt', async () => {
+    const { service, send } = await setup(
+      '<main><section><form><input name="status"></form></section>' +
+      '<section><div>Sign in</div><form><input aria-label="Member ID"></form></section></main>',
+    );
+    const filter = document.querySelector<HTMLInputElement>('[name=status]')!;
+    filter.focus();
+    await send({ kind: 'insertText', text: 'refunded' });
+    expect(service.demo(id, 'finish').steps).toEqual([
+      expect.objectContaining({ kind: 'field', name: 'status', value: 'refunded' }),
+    ]);
   });
 
   it('keeps a report filter outside the sign-in form', async () => {

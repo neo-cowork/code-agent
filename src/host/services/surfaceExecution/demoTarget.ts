@@ -49,6 +49,22 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
       if (hasLoginPrompt(scope)) return true;
       scope = scope.parentElement?.closest(containers) ?? null;
     }
+    // A plain page may put the prompt beside the form or one of its
+    // wrappers. Follow the control's branch, excluding other input groups.
+    const separate = 'form,[role=form],dialog,[role=dialog],[role=alertdialog],input,textarea,select,nav,[role=navigation]';
+    let branch: Element = control;
+    while (branch.parentElement && branch !== document.body) {
+      const parent = branch.parentElement;
+      for (const sibling of Array.from(parent.childNodes)) {
+        if (sibling === branch) continue;
+        if (sibling.nodeType === Node.TEXT_NODE && login.test(sibling.textContent ?? '')) return true;
+        if (!(sibling instanceof HTMLElement) || sibling.matches(separate) ||
+            sibling.querySelector(separate) || sibling.matches('a,button,script,style,[contenteditable]')) continue;
+        if (hasLoginPrompt(sibling)) return true;
+      }
+      if (parent.matches('dialog,[role=dialog],[role=alertdialog]')) break;
+      branch = parent;
+    }
     return false;
   }
   const evidence = [...names, el.id].join(' ');
