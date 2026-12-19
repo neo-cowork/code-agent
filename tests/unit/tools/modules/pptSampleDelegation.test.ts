@@ -184,8 +184,7 @@ it.each([request, request + delegate].flatMap(content => noAnswer.map(([mode, ar
     arrange();
     const spawn = vi.spyOn(getSessionCommandCenter(), 'spawn');
     const result = await executeDelegateTask(args, ctx, allow);
-    expect(result).toMatchObject({ ok: false, code: 'PPT_STEP_UNRESOLVED' });
-    expect(result.error).toContain('style preview could not start safely');
+    expect(result).toMatchObject({ ok: false, code: 'PPT_STEP_UNRESOLVED', error: expect.stringContaining('style preview could not start safely') });
     expect(judge).toHaveBeenCalledTimes(2);
     expect(spawn).not.toHaveBeenCalled();
     expect(getSessionCommandCenter().list('chat')).toHaveLength(0);
