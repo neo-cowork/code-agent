@@ -88,9 +88,12 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
     region: el.closest('header,main,nav,aside,footer,form,dialog')?.localName ?? '',
   };
   const index = field ? Array.from(document.querySelectorAll('input,textarea,select')).indexOf(el) : -1;
-  if (!query.point && !field && !el.matches('button,a,[role=button]')) return null;
-  if (query.readIndex !== undefined && (!field || index !== query.readIndex)) return null;
-  if (query.readIndex === undefined || !field) return { control, index };
+  // After blur the browser reports body as active. Only accept this on
+  // readback, never as the target of a new keyboard input.
+  const blurred = query.readIndex !== undefined && el === document.body;
+  if (!query.point && !field && !blurred && !el.matches('button,a,[role=button]')) return null;
+  // A different, classified control is a focus change. Never read its value.
+  if (!field || query.readIndex !== index) return { control, index };
   const value = el instanceof HTMLSelectElement ? el.selectedOptions[0]?.text ?? '' : el.value;
   return { control, index, value };
 }

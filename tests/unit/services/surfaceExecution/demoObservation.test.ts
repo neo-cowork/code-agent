@@ -6,7 +6,7 @@ import { UserBrowserLinkService } from '../../../../src/host/services/surfaceExe
 import type { ManagedBrowserProviderAdapter } from '../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
 
 const id = 'report';
-async function setup(markup: string) {
+async function setup(markup: string, onPress?: () => void) {
   document.body.innerHTML = markup;
   const field = (document.querySelector('input') ?? document.body.firstElementChild) as HTMLInputElement;
   field.focus();
@@ -16,13 +16,15 @@ async function setup(markup: string) {
   const dispatched: string[] = [];
   function delivered(text = '') {
     dispatched.push(service.demo(id, 'state').state);
-    field.value += text;
+    if (text) (document.activeElement as HTMLInputElement).value += text;
   }
+  const frame = { url: () => url };
   const page = Object.assign(new EventEmitter(), {
+    mainFrame: () => frame, title: async () => 'Results',
     context: () => context, url: () => url, isClosed: () => false,
     evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
     mouse: { click: () => delivered(), wheel: () => undefined },
-    keyboard: { insertText: delivered, press: () => delivered() },
+    keyboard: { insertText: delivered, press: () => { delivered(); onPress?.(); } },
   });
   const browser = {
     noteUserActivity: vi.fn(),
@@ -40,7 +42,9 @@ async function setup(markup: string) {
   const send = (input: unknown) => service.dispatchUserInput({ conversationId: id, workspace: process.cwd(), input });
   await send({ kind: 'wheel', deltaX: 0, deltaY: 1 });
   service.demo(id, 'start');
-  return { service, send, dispatched, field, context, changeOrigin: () => { url = 'https://other.example'; } };
+  return { service, send, dispatched, field, context,
+    navigate: () => page.emit('framenavigated', frame),
+    changeOrigin: () => { url = 'https://other.example'; } };
 }
 
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); document.title = ''; });
@@ -143,6 +147,58 @@ describe('demo through dispatchUserInput', () => {
     expect(service.demo(id, 'finish').steps).toEqual([
       expect.objectContaining({ kind: 'field', name: 'filter', value: 'refunded' }),
     ]);
+  });
+
+  it.each(['Tab', 'Enter'])('keeps the previous filter when %s moves focus', async key => {
+    const { service, send } = await setup('<input name="status"><input name="note">', () => {
+      document.querySelector<HTMLInputElement>('[name=note]')!.focus();
+    });
+    await send({ kind: 'insertText', text: 'refunded' });
+    await send({ kind: 'key', key });
+    expect.soft(service.demo(id, 'state').state).toBe('recording');
+    await send({ kind: 'insertText', text: 'checked' });
+    expect(service.demo(id, 'finish').steps).toEqual([
+      expect.objectContaining({ name: 'status', value: 'refunded' }),
+      expect.objectContaining({ name: 'note', value: 'checked' }),
+    ]);
+  });
+
+  it('keeps the filter when Enter submits and blurs the search box', async () => {
+    const { service, send } = await setup('<input type="search" name="status">', () => {
+      (document.activeElement as HTMLElement).blur();
+    });
+    await send({ kind: 'insertText', text: 'refunded' });
+    await send({ kind: 'key', key: 'Enter' });
+    expect.soft(service.demo(id, 'state').state).toBe('recording');
+    expect(service.demo(id, 'finish').steps).toEqual([
+      expect.objectContaining({ name: 'status', value: 'refunded' }),
+    ]);
+  });
+
+  it('does not read the destination field when Enter navigates on the same origin', async () => {
+    const { service, send, navigate } = await setup('<input name="status">', () => {
+      document.body.innerHTML = '<input name="status" value="default">';
+      document.querySelector('input')!.focus();
+      navigate();
+    });
+    await send({ kind: 'insertText', text: 'refunded' });
+    await send({ kind: 'key', key: 'Enter' });
+    expect(service.demo(id, 'finish').steps).toEqual([
+      expect.objectContaining({ name: 'status', value: 'refunded' }),
+      expect.objectContaining({ kind: 'navigation' }),
+    ]);
+  });
+
+  it('drops pending typing when Tab lands on a password in another form', async () => {
+    const { service, send } = await setup(
+      '<form><input name="status"></form><form><input type="password"></form>',
+      () => document.querySelector<HTMLInputElement>('[type=password]')!.focus(),
+    );
+    await send({ kind: 'insertText', text: 'refunded' });
+    expect(service.demo(id, 'state').state).toBe('recording');
+    await send({ kind: 'key', key: 'Tab' });
+    expect(service.demo(id, 'state').reason).toBe('sensitive-input');
+    expect(service.demo(id, 'finish').steps).toEqual([]);
   });
 
   it('drops pending typing on sensitive focus and refuses a changed origin', async () => {

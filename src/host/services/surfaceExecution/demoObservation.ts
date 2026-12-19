@@ -16,6 +16,7 @@ type Entry = {
   index?: number;
   deadline: number;
   revision: number;
+  navigation: number;
   page?: Page;
   valid?: () => boolean;
   detach?: () => void;
@@ -105,7 +106,7 @@ export class DemoObservations {
   private watch(browser: BrowserService, page: Page, tabId: string) {
     const origin = siteOriginFromUrl(page.url());
     const entry: Entry = {
-      status: { state: 'recording' }, steps: [], revision: 0, page,
+      status: { state: 'recording' }, steps: [], revision: 0, navigation: 0, page,
       deadline: Date.now() + DEMO_OBSERVATION.limitMs,
       valid: () => {
         const tab = browser.getActiveTab();
@@ -129,6 +130,7 @@ export class DemoObservations {
       if (siteOriginFromUrl(frame.url()) !== origin) return left();
       if (!recording(entry)) return;
       commit(entry);
+      entry.navigation++;
       const revision = entry.revision;
       const step = { kind: 'navigation' as const, path: new URL(frame.url()).pathname, title: '' };
       entry.steps.push(step);
@@ -161,8 +163,9 @@ export class DemoObservations {
     if (page !== entry.page) return stop(entry, 'interrupted');
     if (input.kind === 'wheel') return;
     if (input.kind === 'drag') return pause(entry, 'sensitive-input');
-    const revision = entry.revision;
-    const current = () => revision === entry.revision && recording(entry);
+    // Navigation commits the pending field. Never read back from the destination.
+    const { revision, navigation } = entry;
+    const current = () => revision === entry.revision && navigation === entry.navigation && recording(entry);
     const target = await page.evaluate(probeDemoTarget, input.kind === 'click'
       ? { point: [input.x, input.y] as [number, number] } : {}).catch(() => null);
     if (!current()) return;
@@ -178,6 +181,7 @@ export class DemoObservations {
       if (!current()) return;
       const result = await page.evaluate(probeDemoTarget, { readIndex: index }).catch(() => null);
       if (!current()) return;
+      if (input.kind === 'key' && result && result.index !== index) return commit(entry);
       if (!result || !('value' in result) || result.value === undefined || result.control.name !== control.name ||
           result.control.role !== control.role) return pause(entry, 'sensitive-input');
       entry.index = index;
