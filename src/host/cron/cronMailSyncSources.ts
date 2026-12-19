@@ -6,8 +6,8 @@
 //   - it says nothing of mail;
 //   - it contains the title of a calendar event or reminder this run actually got back (tool result
 //     metadata), so an empty read or a sentence like "nothing on the calendar" confirms nothing;
-//   - any clock time it gives is the time of that event / reminder (a 10:00 event titled with a place
-//     does not confirm an 11:00 contract signing at that place);
+//   - when it gives clock times, one of them is the start of that event (or the reminder's time): a
+//     10:00-11:00 event titled with a place does not confirm an 11:00 contract signing at that place;
 //   - the rest of its words (outside the title) share no three-character run with the subject of a
 //     message listed from the unconfirmed mailbox (the cached contract mail cannot vouch for itself).
 // ============================================================================
@@ -18,7 +18,7 @@ import { remindersSchema } from '../tools/modules/connectors/reminders.schema';
 interface ConfirmingEntry {
   /** Normalized title. */
   title: string;
-  /** Minutes after local midnight of the event's start and end, or of the reminder's due time. */
+  /** Minutes after local midnight of the event's start, or of the reminder's due time (an end time confirms nothing). */
   minutes: number[];
 }
 
@@ -29,7 +29,7 @@ export interface CronMailSyncSources {
 }
 
 const SOURCE_READS = [
-  { tool: calendarSchema.name, action: 'list_events', key: 'events', times: ['startAtMs', 'endAtMs'] },
+  { tool: calendarSchema.name, action: 'list_events', key: 'events', times: ['startAtMs'] },
   { tool: remindersSchema.name, action: 'list_reminders', key: 'reminders', times: ['remindAtMs'] },
 ] as const;
 /** Shorter titles would match too much unrelated text. */
