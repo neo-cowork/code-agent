@@ -131,19 +131,14 @@ async function prepare(server: ServerInfo): Promise<void> {
   if (completedAt) throw new Error(`F18 prepare 首启状态重置失败：onboarding.completedAt=${completedAt}`);
 }
 
-async function cleanup(server: ServerInfo): Promise<void> {
-  // 摘掉钩子再重启一次：后面的流程/下一轮跑批不能看到首启引导
-  delete process.env[FORCE_ENV];
-  await realrun(server, 'kill9');
-  await realrun(server, 'restart');
-}
-
 export const f18: FlowDef = {
   id: 'F18',
   title: '第一次打开，配好模型开始聊',
   requiresFirstRun: true,
+  // 引导会把默认路由从 dogfood 改为 custom。复用或重启这份配置会触发夜跑核价保护。
+  // 由 runner 在 finally 停掉独立服务，强制首启标记只传给 prepare 的子进程。
+  freshServerPerAttempt: true,
   prepare,
-  cleanup,
   steps: [
     {
       text: '首次打开，出现「初始化 Neo」引导。',
@@ -188,6 +183,11 @@ export const f18: FlowDef = {
         env.sessionIds.push(await openNewSession(page));
         await sendMessage(page, FIRST_MESSAGE);
         await driveTurn(page, {}, 240_000);
+        // 保留 reload 前的首回合现场，包括终态错误。重开后的截图由 runner 保存。
+        if (await page.getByText(FIRST_MESSAGE, { exact: true }).first().isVisible()) {
+          await page.screenshot({ path: path.join(path.dirname(env.sseFile), 'shots', path.basename(env.sseFile, '.sse') + '-first.png') });
+          env.note('重开前首条用户消息可见');
+        }
       },
     },
     {

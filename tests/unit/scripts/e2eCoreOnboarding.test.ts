@@ -64,6 +64,14 @@ describe('nightly F18 onboarding', () => {
     expect(completedAt).toBe(0);
   });
 
+  it('retires the isolated service without restarting the custom route under the nightly pin', async () => {
+    const flow = CORE_FLOWS.find(({ id }) => id === 'F18')!;
+    expect(flow.freshServerPerAttempt).toBe(true);
+    await flow.prepare!(server);
+    await flow.cleanup?.(server, {} as AttemptEnv);
+    expect(spawn.mock.calls.map(([, args]) => args[1])).toEqual(['kill9', 'restart']);
+  });
+
   it('fails in prepare when settings retain the restart seed', async () => {
     vi.mocked(putSettings).mockResolvedValueOnce(undefined);
     await expect(f18.prepare!(server)).rejects.toThrow(/F18 prepare.*completedAt=1001/);
