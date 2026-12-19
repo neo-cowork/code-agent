@@ -584,6 +584,10 @@ describe('approved rm production approval boundary', () => {
         expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; stat -f ~/${name}`, cwd, SESSION)).toBe(false);
         expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; ls -la ~/${name}`, cwd, SESSION)).toBe(true);
 
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}; ls -lu`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls -lu ~/${name}`, cwd, SESSION)).toBe(true);
+        expect(logs.info).toHaveBeenLastCalledWith('APPROVED_RM_VERIFY_EXEMPTION {"pathOperands":1,"segments":1}');
+
         // Rejected: single-quoted/escaped/non-leading ~, unquoted/single-quoted $HOME, bare home, unapproved home path,
         // other $ vars, command substitution, globs, redirects, non-read-only, .. segments, and HOME/env loop shadowing
         expect(isApprovedRmVerifyProbe(`ls '~/${name}'`, cwd, SESSION)).toBe(false);

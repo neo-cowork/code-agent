@@ -4,6 +4,10 @@ import { sanitizeEnvValue } from '../utils/sanitizeEnv';
 
 const READ_ONLY_PROGRAMS = new Set(['test', '[', 'ls', 'stat', 'echo', 'printf', 'true', ':']);
 const PATH_PROGRAMS = new Set(['test', '[', 'ls', 'stat']);
+// GNU and macOS short flags that take no value. Exclude ls -I/-T/-w (GNU), -D (macOS),
+// and stat -c (GNU), -f/-t (macOS), even when grouped with other flags.
+const LS_NO_VALUE_FLAGS = /^-[ABCFGHLNOPQRSUWXZabcdefghiklmnopqrstuvxy]+$/;
+const STAT_NO_VALUE_FLAGS = /^-[FLlnqrsx]+$/;
 const FILE_TEST_OPERATORS = new Set(['-e', '-f', '-d', '-s', '-L', '-h', '-r']);
 const TEST_OPERATORS = new Set(['!', ']', ...FILE_TEST_OPERATORS]);
 const RM_PROGRAMS = new Set(['rm', '/bin/rm', '/usr/bin/rm']);
@@ -250,10 +254,9 @@ export function matchesApprovedPathsCommand(
       if (program === 'test' || program === '[') {
         if (TEST_OPERATORS.has(word)) continue;
       } else {
-        // Reject options that could consume the next path as a value, including ls -I and BSD stat -f.
         if (optionLikeVars.has(word)) return { matched: false, pathOperands: 0, segments: 0 };
         if (word.startsWith('-')) {
-          if (program === 'ls' ? /^-[laAhFdtrSpins]+$/.test(word) : /^-L+$/.test(word)) continue;
+          if (program === 'ls' ? LS_NO_VALUE_FLAGS.test(word) : STAT_NO_VALUE_FLAGS.test(word)) continue;
           return { matched: false, pathOperands: 0, segments: 0 };
         }
       }
