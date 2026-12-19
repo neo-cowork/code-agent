@@ -594,7 +594,12 @@ export interface MessageMetadata {
    * 流式 partial（非 DB 落库消息），消息 id 即 snapshot.turnId。仅 renderer 写入，
    * 用于重试锚点推导等需要识别"未落库草稿"的场景。
    */
-  streamRecovery?: { turnId: string };
+  streamRecovery?: {
+    turnId: string;
+    deltaSeq?: number;
+    streamSegment?: number;
+    segmentBaseDeltaSeq?: number;
+  };
   /**
    * Renderer 从 host 落库的终止标记或 recovery snapshot 派生的中断原因。
    * 原始标记继续只存在正文协议里；展示层只消费这个稳定枚举，不把协议串上屏。
@@ -606,6 +611,11 @@ export interface MessageMetadata {
    * n/N 与断流信号同源（stream_reconnecting 事件）。
    */
   streamResumeNote?: { attempt: number; maxReconnects: number };
+  /**
+   * B2 断点落库行覆盖到的 message_delta 序号（落库时本轮已发出的最大 deltaSeq）。
+   * 重载时 renderer 据此判断哪段序号已在库里，不靠数断点行。
+   */
+  streamBreakDeltaSeq?: number;
 }
 
 export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped' | 'approval-withdrawn';

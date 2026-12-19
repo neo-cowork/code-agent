@@ -153,6 +153,7 @@ import {
   directiveMemoryConfirmationFailureError,
 } from '../memory/directiveMemoryMessages';
 import { hasInteractiveUi } from '../platform/windowBridge';
+import { guardTaskMemoryWrite } from './taskMemoryWriteGuard';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import {
   assessDirectiveMemoryWrite,
@@ -1021,12 +1022,9 @@ export class ToolExecutor {
     // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
       ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
-      : evaluateToolSlotDataDirAccess(
-        executionToolName,
-        params,
-        this.executionCwd,
-        { writing: toolDef.permissionLevel === 'write' },
-      );
+      : evaluateToolSlotDataDirAccess(executionToolName, params, this.executionCwd, {
+        writing: toolDef.permissionLevel === 'write',
+      });
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
         toolName: executionToolName,
@@ -1057,6 +1055,8 @@ export class ToolExecutor {
       };
     }
 
+    const memoryDenial = guardTaskMemoryWrite(effectiveSessionId, { definition: toolDef, params, workingDirectory: this.executionCwd });
+    if (memoryDenial) return memoryDenial;
     // Hard command denials precede every approval request, including uncertain memory writes.
     const permStartTime = Date.now();
     // Security: Pre-execution validation for bash commands

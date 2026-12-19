@@ -7,6 +7,15 @@ import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
+import {
+  acceptTurnDeltaSeq,
+  noteTurnCommitted,
+  noteTurnDraftStarted,
+  noteTurnSegmentSplit,
+  recordTurnSequencedDelta,
+  turnKeyForStreamEvent,
+  useTurnWatermarks,
+} from '../../../stores/streamTurnWatermark';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
 import { useStatusStore } from '../../../stores/statusStore';
 import { useEnvAssistStore } from '../../../stores/envAssistStore';
@@ -99,18 +108,13 @@ export function mergeCommittedAssistantContent(
   return committedContent;
 }
 
-/** 与 host 的 messageDeltaAccumulator.acceptDelta 同一口径：序号回头即重放，无序号放行。 */
+/** 与 host 的 messageDeltaAccumulator.acceptDelta 同一口径：序号回头即重放，无序号放行；按轮计（分段重定向后仍是同一轮）。 */
 function acceptDeltaSeq(
   state: ConversationStreamState,
   turnKey: string | null | undefined,
   deltaSeq: unknown,
 ): boolean {
-  if (typeof deltaSeq !== 'number' || !turnKey) return true;
-  const seen = state.lastDeltaSeqByTurn;
-  const last = seen.get(turnKey);
-  if (last !== undefined && deltaSeq <= last) return false;
-  seen.set(turnKey, deltaSeq);
-  return true;
+  return acceptTurnDeltaSeq(state.lastDeltaSeqByTurn, turnKey, deltaSeq);
 }
 
 export interface ConversationStreamState {
@@ -244,6 +248,7 @@ export function applyConversationStreamEvent(
           toolCalls: [],
           metadata: { correlation: { turnId } },
         };
+        noteTurnDraftStarted(turnId);
         actions.addMessage(newMessage);
         state.currentTurnMessageId = turnId;
         state.committedAssistantMessageIds.delete(turnId);
@@ -256,8 +261,11 @@ export function applyConversationStreamEvent(
         if (!chunkData?.content) break;
         if (chunkData.isMeta) break;
         const targetMessageId = resolveStreamTargetId(state, chunkData.turnId || state.currentTurnMessageId);
+        const chunkTurnKey = turnKeyForStreamEvent(state, chunkData.turnId);
+        const chunkSeq = (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq;
         // 序号回头 = 重连重放，整条丢；有序号时不再看内容（内容判不了重放）。
-        if (!acceptDeltaSeq(state, targetMessageId, (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq)) break;
+        if (!acceptDeltaSeq(state, chunkTurnKey, chunkSeq)) break;
+        recordTurnSequencedDelta(chunkTurnKey, chunkSeq, { content: chunkData.content });
         const freshMsgs = getFreshMessages();
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
@@ -312,7 +320,12 @@ export function applyConversationStreamEvent(
         // 生产里真正带 deltaSeq 的就是这条分支（eventBatcher 只在 message_delta 上透传），
         // 序号去重必须接在这里，接漏了等于没接（ai-review #1696 第三轮）。
         const deltaSeq = (event.data as { deltaSeq?: unknown } | undefined)?.deltaSeq;
-        if (!acceptDeltaSeq(state, targetMessageId, deltaSeq)) break;
+        const deltaTurnKey = turnKeyForStreamEvent(state, deltaData.turnId, deltaData.messageId);
+        if (!acceptDeltaSeq(state, deltaTurnKey, deltaSeq)) break;
+        // 记进本轮账本（目标草稿此刻不在也记）：重载按序号重建时补回。
+        recordTurnSequencedDelta(deltaTurnKey, deltaSeq, deltaData.path === 'reasoning'
+          ? { reasoning: deltaData.text }
+          : { content: deltaData.text }, deltaData.op === 'replace' ? 'replace' : 'append');
         const freshMsgs = getFreshMessages();
         const targetMessage = targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
@@ -406,6 +419,7 @@ export function applyConversationStreamEvent(
               streamResumeNote: { attempt: reconnectData.attempt, maxReconnects: reconnectData.maxReconnects },
             },
           };
+          noteTurnSegmentSplit(turnId, segmentMessage.id);
           actions.addMessage(segmentMessage);
           state.segmentRedirectByTurn.set(turnId, {
             segmentId: segmentMessage.id,
@@ -579,6 +593,8 @@ export function applyConversationStreamEvent(
 
         const messageData = normalizeAssistantMessagePayload(event.data);
         if (!messageData) break;
+        // 这一轮提交了：之后读到的同轮非终态恢复快照都停在提交之前。
+        noteTurnCommitted(turnKeyForStreamEvent(state, messageData.turnId ?? messageData.metadata?.correlation?.turnId));
         if (messageData.isMeta) {
           // A hidden commit can retire only the draft it names. Auxiliary runs share the
           // session ID with foreground runs and send their own turn in message metadata.
@@ -647,10 +663,10 @@ export const useConversationStreamEffects = ({
   setSessionTaskComplete,
 }: AgentEffectsProps) => {
   const committedAssistantMessageIdsRef = useRef<Set<string>>(new Set());
-  // 🔴 必须挂 ref：下面四个调用点的 state 是**每次现造的对象字面量**，把 Map 挂在它身上
+  // 🔴 必须挂 ref：下面各调用点的 state 是**每次现造的对象字面量**，把 Map 挂在它身上
   // 等于每次调用都丢一次（ai-review #1696 第三轮抓到；我的单测复用了同一个 state 对象，
   // 夹具寿命与生产不一致所以照样绿——这类断言必须让夹具跟生产同寿命）。
-  const lastDeltaSeqByTurnRef = useRef<Map<string, number>>(new Map());
+  const lastDeltaSeqByTurnRef = useTurnWatermarks();
   // ADR-068 刀 4：B2 分段重定向同因挂 ref（同 lastDeltaSeqByTurn 的寿命要求）
   const segmentRedirectByTurnRef = useRef<Map<string, { segmentId: string; splitAtAttempt: number }>>(new Map());
 
