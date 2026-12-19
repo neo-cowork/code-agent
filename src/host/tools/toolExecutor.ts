@@ -134,6 +134,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { decorateApprovalRequest } from './approvalRequestDetails';
+import { matchUserAskRule } from './userAskRuleGate';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
@@ -2397,7 +2398,20 @@ export class ToolExecutor {
       const blockedExceptBoundary = resolvePermissionShortcut('parked', askInputs).blocked;
       const preAskBlocked = resolvePermissionShortcut('preAsk', askInputs).blocked;
       // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
-      const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
+      const sandboxOnlyCommand = isBashToolName(policyToolName) && typeof params.command === 'string'
+        && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command });
+      // Topology takes precedence over a simultaneous user ask in GuardFabric. Recheck both Bash spellings.
+      const helperSandbox = topologyAsk && guardFabricTraceStep?.rule === 'topology: bash/async_agent'
+        && sandboxOnlyCommand && sessionPermissionMode === 'default'
+        && !getPermissionModeManager().isUnattendedSession(effectiveSessionId)
+        && !BASH_RULE_TOOL_SPELLINGS.some(tool => matchUserAskRule({
+          tool, level: 'execute', description: `tool: ${tool}`, command: params.command as string,
+          filePath: (params.filePath || params.file_path) as string, sessionId: effectiveSessionId,
+        }, effectiveSessionId, executionToolName));
+      // Only the sandboxed_command candidate may cross this gate. Keep all other grants and the card blocked.
+      const folderGrant = resolvePermissionShortcut('parked', {
+        ...askInputs, shouldForceConfirm: false, guardFabricForcesApproval: askInputs.guardFabricForcesApproval && !helperSandbox,
+      }).blocked ? undefined
         : isBashToolName(policyToolName)
           // 用户自己写的「先问我」（执行规则或文件规则）优先于任何免问。
           ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation
@@ -2419,8 +2433,7 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp, folderGrant,
-        sandboxOnlyCommand: isBashToolName(policyToolName) && typeof params.command === 'string'
-          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command }),
+        sandboxOnlyCommand,
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
@@ -2469,7 +2482,7 @@ export class ToolExecutor {
         options,
         cuaSensitiveStep,
         exactCommandTarget,
-        folderGrant,
+        folderGrant: helperSandbox ? undefined : folderGrant,
         standingGrantTarget,
         preAskBlocked,
         computerApp,
