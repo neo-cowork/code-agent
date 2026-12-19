@@ -19,7 +19,7 @@ describe('bound file receipts', () => {
   });
 
   function start(names: string[], success = true) {
-    const since = Date.now();
+    const since = 2_000; // fixed epoch boundary, after the stale fixture at 1 second
     const runBaseline = captureWorkspaceSnapshot(root);
     const runStartEvidence = captureRunStartFileEvidence(root, names.join(' '));
     return (outputs: unknown[], inputs: string[] = []) => checkBackgroundWrites({

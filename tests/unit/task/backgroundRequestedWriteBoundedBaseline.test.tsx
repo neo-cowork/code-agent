@@ -509,6 +509,10 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
       writeFileSync(pathOf(writes[0]), photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
         : request === both ? originalCsv : changedCsv);
       if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
+      // Linux can stamp a synchronous write with the previous clock tick.
+      // Stamp only the simulated producer writes, never the pre-staged source or stale target.
+      const writtenAt = new Date();
+      for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
     };
     const files = bound ? expected : leg === 'stale' ? [] : writes.slice(0, 1);
     const status = files.length ? 'completed' : 'failed';
