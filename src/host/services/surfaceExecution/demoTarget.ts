@@ -25,7 +25,7 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
   // Identifier-first sign-in can commit a username on Next before a
   // password control exists. Treat the identifier itself as sensitive.
   const login = /登[录錄入]|(?:sign|log)[\s-]*in/i;
-  // A prompt need not be a heading. Inspect only this form's static text,
+  // A prompt need not be a heading. Inspect only the container's static text,
   // never the values, editable contents or options of its controls.
   function hasLoginPrompt(scope: Element | null) {
     if (!scope) return false;
@@ -39,12 +39,24 @@ export function probeDemoTarget(query: { point?: [number, number]; readIndex?: n
     }
     return false;
   }
+  // A form can own the input while a surrounding dialog supplies the prompt.
+  // Check both, including ARIA containers, without scanning unrelated panels.
+  function hasLoginContext(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
+    if (hasLoginPrompt(control.form)) return true;
+    const containers = '[role=form],dialog,[role=dialog],[role=alertdialog]';
+    let scope = control.closest(containers);
+    while (scope) {
+      if (hasLoginPrompt(scope)) return true;
+      scope = scope.parentElement?.closest(containers) ?? null;
+    }
+    return false;
+  }
   const evidence = [...names, el.id].join(' ');
   const identifier = field && (
     input?.type === 'email' || login.test(evidence) ||
     /用[户戶]名|[账帐帳][号號户戶]|郵箱|邮箱|手机|手機|user[-_ ]?(name|id)|account|e-?mail/i.test(evidence) ||
     login.test(document.title) ||
-    hasLoginPrompt(el.form ?? el.closest('[role=form],dialog,[role=dialog]')) ||
+    hasLoginContext(el) ||
     Array.from(document.querySelectorAll('h1,h2,h3,[role=heading]')).some(heading =>
       login.test(heading.textContent ?? ''))
   );

@@ -8,7 +8,7 @@ import type { ManagedBrowserProviderAdapter } from '../../../../src/host/service
 const id = 'report';
 async function setup(markup: string) {
   document.body.innerHTML = markup;
-  const field = document.body.firstElementChild as HTMLInputElement;
+  const field = (document.querySelector('input') ?? document.body.firstElementChild) as HTMLInputElement;
   field.focus();
   document.elementFromPoint = () => field;
   const context = new EventEmitter();
@@ -96,8 +96,32 @@ describe('demo through dispatchUserInput', () => {
     expect(dispatched).toEqual(['paused', 'paused', 'paused', 'paused']);
   });
 
+  it.each([
+    ['dialog open', 'dialog'],
+    ['div role="dialog"', 'div'],
+    ['section role="form"', 'section'],
+  ])('checks plain prompts outside the inner form in %s', async (open, close) => {
+    document.title = 'Acme';
+    const { service, send, dispatched } = await setup(
+      `<${open}><div>Sign in</div><form><input aria-label="Member ID"><button type="button">Next</button></form></${close}>`,
+    );
+    const click = { kind: 'click', x: 4, y: 6 };
+    await send(click);
+    await send({ kind: 'insertText', text: 'sample-member' });
+    document.elementFromPoint = () => document.querySelector('button');
+    await send(click);
+    document.querySelector('form')!.innerHTML = '<input type="password">';
+    const password = document.querySelector('input')!;
+    password.focus();
+    document.elementFromPoint = () => password;
+    await send(click);
+    expect.soft(dispatched).toEqual(['paused', 'paused', 'paused', 'paused']);
+    expect.soft(service.demo(id, 'finish').steps).toEqual([]);
+    expect(service.demo(id, 'state').steps).toEqual([]);
+  });
+
   it('keeps a report filter outside the sign-in form', async () => {
-    const { service, send, field } = await setup('<input name="filter" form="report"><form id="report">Filter</form><form><div>Sign in</div></form>');
+    const { service, send, field } = await setup('<input name="filter" form="report"><form id="report">Filter</form><form><div>Sign in</div></form><dialog open><div>Sign in</div><form></form></dialog>');
     await send({ kind: 'insertText', text: 'refunded' });
     expect(field.value).toBe('refunded');
     expect(service.demo(id, 'finish').steps).toEqual([
