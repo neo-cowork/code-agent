@@ -24,6 +24,7 @@ import { classifyCalendarReplayFailure } from './envBlockedContinuation';
 import type { ToolExecutionResult } from '../tools/types';
 import { getToolDefinitionWithCloudMeta } from '../tools/dispatch/toolDefinitions';
 import { classifyToolReplaySafety } from '../tools/toolReplaySafety';
+import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
 import { createLogger } from '../services/infra/logger';
 import { isPlannedSessionWorkDirectory } from '../config/sessionWorkDirectory';
 import { materializeRunWorkDirectoryOnce } from '../agent/runtime/workDirectoryMaterializer';
@@ -585,6 +586,15 @@ export function createApplicationNativeRecoveryPorts(
           kind: 'replayed',
         });
         await deps.persistToolMessage(input.plan.envelope.sessionId, message);
+        if (result.success && envNote?.class === 'perm_calendars' && envNote.target === 'calendar'
+          && envNote.toolCallId === persisted.toolCall.id) {
+          // Publish the committed receipt with its ledger id so a live turn hydrates just like reload.
+          try {
+            emitExternalAgentEvent(input.plan.envelope.sessionId, { type: 'message', data: message });
+          } catch (error) {
+            logger.warn('Could not broadcast persisted calendar replay', { messageId: message.id, error });
+          }
+        }
         deps.acknowledgeToolRecovery(
           input.plan.envelope.sessionId,
           input.operation.providerOperationId,

@@ -5,7 +5,8 @@
 // 不给自由文本（账号名手滑打错 = 任务静默永不触发）。邮箱缺省 INBOX；换账号时
 // 旧邮箱绑定不再有意义，回落默认。连接器不可用按 reason 给三态可区分提示
 //（没启用 / 没授权 / 非 macOS）：没启用带「去设置」直达连接器设置；没授权时
-// macOS 记住了拒绝、不会再弹窗，改给「打开系统设置」（隐私与安全性 > 自动化）+「重试」。
+// macOS 记住了拒绝、不会再弹窗，改给「打开系统设置」（隐私与安全性 > 自动化）+「重试」，
+// 提示文案走 connectorRecovery.mailTriggerDenied（钉死下游口径，见下方注释）。
 // 预算字段与护栏提示与通道事件字段（CronEventScheduleFields）同款：event 任务
 // 必填单次预算，判据来自 shared 校验器，呈现走 reason → 本地化文案。
 // ============================================================================
@@ -120,7 +121,9 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
         >
           <p>
             {state.reason === 'connector-not-enabled' && cc.eventMailUnavailableNotEnabled}
-            {recovery?.guidance}
+            {/* 没授权的提示钉死下游口径：还没允许 Agent Neo 读「邮件」→ 系统设置里打开 → 点「重试」。
+                这块紧挨着重试按钮，设置页/工作台那份通用的「再检查一次」不适用。 */}
+            {state.reason === 'not-authorized' && t.connectorRecovery.mailTriggerDenied}
             {state.reason === 'unsupported-platform' && cc.eventMailUnavailablePlatform}
             {state.reason === 'read-error' && cc.eventMailReadError}
           </p>

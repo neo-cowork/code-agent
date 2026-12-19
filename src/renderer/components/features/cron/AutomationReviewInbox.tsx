@@ -45,6 +45,7 @@ import { CronReviewDigest } from './CronReviewDigest';
 import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { OutboundDraftCard } from './OutboundDraftCard';
 import { AutomationRoleChip } from './AutomationRoleChip';
+import { voidedToolKey } from '@shared/utils/voidedFileTools';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
 
 const logger = createLogger('AutomationReviewInbox');
@@ -80,7 +81,7 @@ function voidedToolTitle(title: string, copy: ReturnType<typeof useI18n>['t']['c
   const storedPrefix = '重启前发起 · ';
   const restarted = title.startsWith(storedPrefix);
   const name = restarted ? title.slice(storedPrefix.length) : title;
-  const key = name.toLowerCase();
+  const key = voidedToolKey(name);
   const known = Object.hasOwn(copy.tools, key) ? copy.tools[key as keyof typeof copy.tools] : undefined;
   const humanName = known ?? (/\s|[\u3400-\u9fff:：]/u.test(name) && !name.startsWith('mcp__') ? name : copy.action);
   return `${restarted ? copy.restartPrefix : ''}${humanName}`;
@@ -374,11 +375,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     });
   }
 
-  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[] }) => (
+  const parkedArgs = (item: { tool: string; argsPreview?: string; groupPaths?: string[]; voidedFileLocation?: string }) => (
     <ParkedArgsDisclosure
       tool={item.tool}
       argsPreview={item.argsPreview}
       groupPaths={item.groupPaths}
+      voidedFileLocation={item.voidedFileLocation}
+      workingFolder={cc.parkedVoided.workingFolder}
       previewLabel={cc.parkedArgsPreviewLabel}
       groupSeparator={cc.parkedGroupFileSep}
       showCommand={t.automationPresentation.showCommand}

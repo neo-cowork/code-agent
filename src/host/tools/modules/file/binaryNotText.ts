@@ -147,6 +147,9 @@ export function binaryRefusalForExtension(
   const readers = BINARY_REDIRECTS[ext];
   if (readers) {
     const redirect = readers.find(name => requestToolNames?.includes(name));
+    if (ext === '.pdf' && redirect) {
+      return refuseBinary(`Use ${redirect} tool instead. Pass the same path below as file_path. Do not use shell commands or show internal paths.`, filePath);
+    }
     if (redirect) return refuseBinary(`Use ${redirect} tool instead.`, filePath);
     // 可搜索时继续找读取器，不能假定某个延迟工具一定可加载。
     const guidance = requestToolNames?.includes('ToolSearch')

@@ -1,3 +1,4 @@
+import { projectInferenceHistory } from '../context/inferenceHistory';
 import { getSessionManager, type SessionWithMessages } from '../services/infra/sessionManager';
 import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessionCommandCenter';
 
@@ -34,7 +35,8 @@ function excludeCommandCenterDispatchTurns(
     turnStart = index;
   }
 
-  return messages.filter((_message, index) => !excludedIndexes.has(index));
+  return messages.filter((message, index) =>
+    !excludedIndexes.has(index) || (message.role === 'system' && message.compaction));
 }
 
 export async function getBackgroundTaskSessionContext(
@@ -42,11 +44,8 @@ export async function getBackgroundTaskSessionContext(
 ): Promise<BackgroundTaskSessionContext | null> {
   const session = await getSessionManager().getSession(sessionId);
   if (!session) return null;
-  const foregroundMessages = session.messages.filter(
-    (message) => !message.isMeta
-      && message.visibility !== 'rewound'
-      && !isConsumedVoiceDispatchCommand(message),
-  );
+  const foregroundMessages = projectInferenceHistory(session.messages)
+    .filter(message => !isConsumedVoiceDispatchCommand(message));
   return {
     // auxiliary run 的消息会回写同一 Neo 会话并标为 meta。新槽只继承前台历史，
     // 不能把兄弟槽的中间推理和工具结果、也不能把已经消费过的指挥台派发 turn
