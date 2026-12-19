@@ -8,6 +8,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { Message, PermissionRequest, StreamRecoverySnapshot, UserQuestionRequest } from '@shared/contract';
 import { isEditableTool } from '@shared/contract';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename';
 import { AlertTriangle } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
 import { useAppStore } from '../../../stores/appStore';
@@ -258,7 +260,7 @@ function LiveDecisionSlot({
   planApproval,
   onUserQuestionSkipped,
 }: DecisionSlotProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const isCronRunRecordSession = useSessionStore((state) => {
     if (!state.currentSessionId) return false;
@@ -284,7 +286,14 @@ function LiveDecisionSlot({
       queuedPermissionRequests,
       currentSessionId,
     );
-  const current = candidates[0];
+  const [selection, setSelection] = useState<{ chatId: string | null; requestId: string } | null>(null);
+  const selected = selection?.chatId === currentSessionId
+    ? candidates.find(({ request }) => request.id === selection.requestId)
+    : undefined;
+  const current = selected ?? candidates[0];
+  useEffect(() => {
+    if (selection && !selected) setSelection(null);
+  }, [selection, selected]);
   const [collapsed, setCollapsed] = useState(false);
   const interruptionVisible = streamInterruption
     && resolvedTurnId !== streamInterruption.snapshot.turnId
@@ -363,6 +372,34 @@ function LiveDecisionSlot({
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>{t.jevAdvisory.remoteContentFlagged}</span>
             </div>
+          )}
+          {candidates.length > 1 && (
+            <ol
+              aria-label={t.decisionCard.pendingLabel}
+              className="mx-auto mb-1 flex max-h-20 max-w-3xl flex-wrap gap-1 overflow-y-auto p-1"
+            >
+              {candidates.map(({ request }, index) => {
+                const active = request.id === current.request.id;
+                const target = approvalPreviewBasename(request.details.path);
+                const action = toolUserLabel(request.tool, language);
+                const label = `${index + 1}. ${action}${target ? ` · ${target}` : ''}`;
+                return (
+                  <li key={request.id} className="min-w-0 max-w-full">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={active ? 'secondary' : 'ghost'}
+                      aria-pressed={active}
+                      className="max-w-full"
+                      title={label}
+                      onClick={() => setSelection({ chatId: currentSessionId, requestId: request.id })}
+                    >
+                      <span className="truncate">{label}</span>
+                    </Button>
+                  </li>
+                );
+              })}
+            </ol>
           )}
           <PermissionCard
             key={current.request.id}
