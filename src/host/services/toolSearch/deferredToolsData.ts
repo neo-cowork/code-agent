@@ -889,6 +889,14 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'list_scheduled_tasks',
+    omitFromPromptSummary: true,
+    shortDescription: 'Read scheduled tasks across roles, including paused tasks and next runs',
+    tags: ['planning'],
+    aliases: ['list scheduled tasks', 'scheduled task inventory', '定时任务列表', '名下在跑什么'],
+    source: 'builtin',
+  },
+  {
     name: 'schedule_task',
     shortDescription: 'Open a scheduled-task draft card; creates nothing until the user confirms',
     tags: ['planning'],

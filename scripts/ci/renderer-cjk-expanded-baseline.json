@@ -4029,12 +4029,6 @@
     },
     {
       "file": "src/renderer/components/features/cron/builtinJobDisplay.ts",
-      "symbol": "label",
-      "literal": "'定时唤醒'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/cron/builtinJobDisplay.ts",
       "symbol": "name",
       "literal": "'回顾沉淀'",
       "status": "todo"
