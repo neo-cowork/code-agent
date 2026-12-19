@@ -110,6 +110,53 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
     useScheduleSettingsDraftStore.getState().clearDraft();
   });
 
+  it.each([
+    ['en', 'Planned actions', 'Email', 'Read messages', 'Files', 'Save a note',
+      'The actions may vary when this task runs. Existing permissions still apply.'],
+    ['zh', '计划执行的操作', '邮件', '读取邮件', '文件', '保存笔记',
+      '任务运行时，实际操作可能有所不同。仍需遵守现有权限设置。'],
+  ] as const)('keeps the reviewed plan through connection settings in %s', async (lang, title, mail, read, files, save, hint) => {
+    mocks.language = lang;
+    stubConnectorIpc();
+    const draft = makeDraft(lang === 'en'
+      ? 'Use mail to read only the message titled ‘Send email’ in my inbox. Use Write to save it to contract-summary.md. Do not send or draft any email.'
+      : '读取测试邮箱的邮件，将日期保存到合同.md。不要发送邮件或起草邮件。');
+    const card = (value: PendingScheduleDraft) => (
+      <ScheduleConfirmCard draft={value} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />
+    );
+    const { container, rerender } = render(card(draft));
+    const check = () => {
+      const plan = screen.getByRole('region', { name: title });
+      for (const label of [title, mail, read, files, save, hint]) expect(plan.textContent).toContain(label);
+      expect(Array.from(plan.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action')))
+        .toEqual(['mail.read', 'file.note']);
+    };
+    check();
+    expect(container.querySelector('[data-connector-readiness="disconnected"]')).toBeTruthy();
+    fireEvent.click(container.querySelector('[data-schedule-connector-connect="mail"]')!);
+    rerender(<></>);
+    rerender(card(useScheduleSettingsDraftStore.getState().draft!));
+    check();
+  });
+
+  it.each([
+    ['Draft an email. Never send email.', ['mail.draft']],
+    ['发送一封邮件。不要保存笔记。', ['mail.send']],
+    ['Read email and draft an email. Send the email.', ['mail.read', 'mail.draft', 'mail.send']],
+    ['Write a file.', ['file.write']],
+    ['Review the project draft. Save a draft in the project folder.', []],
+    ['Check whether to send email. Do not read mail or write a file.', []],
+    ['Read the file and draft a report about email.', []],
+    ['不读取邮件，也不发送邮件。', []],
+  ] as const)('limits the plan to explicit operations in %s', (prompt, expected) => {
+    stubConnectorIpc();
+    const { container } = render(<ScheduleConfirmCard draft={makeDraft(prompt)}
+      confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
+    expect(Array.from(container.querySelectorAll('[data-schedule-action]'), el => el.getAttribute('data-schedule-action')))
+      .toEqual(expected);
+    if (!expected.length) expect(screen.queryByText('Planned actions')).toBeNull();
+  });
+
   it('shows amber Mail row with Connect when mail is disconnected, then turns green on live CONNECTOR_EVENT while keeping confirm enabled', async () => {
     stubConnectorIpc({ statuses: [] });
     const draft = makeDraft('Every morning at 9, summarize the new contract emails in my mailbox.');

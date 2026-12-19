@@ -6,11 +6,6 @@ import type { TraceEventDataMap } from './turnTrace';
 import { checkDocumentEvidenceClaims } from './documentEvidenceBoundary';
 import { hasUntrustedMemoryInput } from '../../memory/automaticMemoryPolicy';
 import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
-// ============================================================================
-// MessageProcessor — Message building, parsing, and telemetry recording
-// Extracted from ConversationRuntime
-// ============================================================================
-
 import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
@@ -83,6 +78,8 @@ import { settleForegroundToolDenial } from './foregroundDenialHandoff';
 import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
 import { emitArtifactRepairStopError } from './artifactRepairStopError';
+import { networkReply } from './foregroundNetworkTurn';
+import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
@@ -689,6 +686,7 @@ export class MessageProcessor {
     iterations: number,
     langfuse: LangfuseSpanFacade,
     keepWatching = false,
+    verification?: ToolCall,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -918,18 +916,19 @@ export class MessageProcessor {
 
     if (isTerminalWakeNoop) return finishHiddenWakeNoop({ ctx: this.ctx, contextAssembly: this.contextAssembly, langfuse, toolResults, thinking: response.thinking });
 
-    // Some successful host actions own the next visible UI themselves. Direct
-    // role creation renders the created card + first wake, so another model
-    // inference would only add a duplicate "created" announcement. The
-    // tool-authored metadata is not a model argument and ends the run here.
+    const reply = networkReply(this.ctx, toolCalls, toolResults, verification);
+    if (reply) {
+      this.contextAssembly.flushHookMessageBuffer();
+      langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'tool_calls', toolCount: 1, successCount: Number(toolResults[0].success) });
+      await emitAssistantClose(this.ctx, this.contextAssembly, response, reply);
+      this.contextAssembly.updateContextHealth();
+      return 'break';
+    }
+
     const endsWithoutAssistant = toolResults.some((result) => (
       result.success && result.metadata?.endRunWithoutAssistant === true
     ));
 
-    // Desktop plan approval is also a hard run boundary. The plan tool has
-    // already left plan mode, so allowing another inference here would expose
-    // normal execution tools before the user approves. CLI/testing opts into
-    // the established auto-approval path and continues unchanged.
     const waitsForPlanApproval = shouldEndRunForPlanApproval(toolResults, this.ctx.autoApprovePlan);
     const endedAfterPreannouncedDelegate = shouldEndTurnAfterPreannouncedDelegate(this.ctx, toolCalls, toolResults);
     if (endsWithoutAssistant || waitsForPlanApproval || endedAfterPreannouncedDelegate) {

@@ -43,7 +43,8 @@ import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
-import { trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
+import { envBlockedBatchCalendarReadScopesForDisplay, trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
+import { recordEnvBlockedSiblingCarryover } from './runtime/envBlockedApprovalCarryover';
 import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
@@ -583,6 +584,8 @@ export class OrchestratorPermissionIsland {
     // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
     const origin = fullRequest.origin;
     const toolBatch = origin?.toolBatch;
+    const batchCalendarReadScopes = envBlockedBatchCalendarReadScopesForDisplay(toolBatch);
+    if (batchCalendarReadScopes) fullRequest.details.calendarBatchReadScopes = batchCalendarReadScopes;
     delete fullRequest.origin;
     const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
@@ -857,11 +860,16 @@ export class OrchestratorPermissionIsland {
       });
       const foreignBackgroundIdentity = Boolean(fullRequest.agentId
         || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
+      const cancelEnvBlockedSibling = () => {
+        const cancelled = this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' });
+        if (cancelled) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
+        return cancelled;
+      };
       const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
         ? trackEnvBlockedApprovalCancellation({
           toolBatch,
           requestId: fullRequest.id,
-          cancel: () => this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' }),
+          cancel: cancelEnvBlockedSibling,
         })
         : 'untracked';
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
@@ -891,7 +899,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-      if (toolBatchTrack === 'already-withdrawn') this.cancelPendingRequest(requestId, { withdrawal: 'env-blocked-sibling' });
+      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling();
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
