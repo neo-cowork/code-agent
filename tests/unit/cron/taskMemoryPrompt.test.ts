@@ -1,7 +1,7 @@
 import { writeFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentAction } from '../../../src/shared/contract/cron';
 import type { DatabaseService } from '../../../src/host/services/core/databaseService';
 import type { SessionManager } from '../../../src/host/services/infra/sessionManager';
@@ -25,6 +25,14 @@ vi.mock('../../../src/host/services/core/databaseService', async (importOriginal
 vi.mock('../../../src/host/services/infra/sessionManager', async (importOriginal) => ({
   ...await importOriginal<object>(), getSessionManager: () => state.sessions,
 }));
+// Keep background language-server installs and OS notifications out of the isolated run.
+vi.mock('../../../src/host/agent/orchestrator/workspaceServices', () => ({
+  initializeLSP: async () => undefined,
+  updateSkillWatcher: async () => undefined,
+}));
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyTaskComplete: vi.fn(), notifyNeedsInput: vi.fn(), retractNeedsInput: vi.fn() },
+}));
 vi.unmock('better-sqlite3');
 import { DatabaseService as Database } from '../../../src/host/services/core/databaseService';
 import { SessionManager as Sessions } from '../../../src/host/services/infra/sessionManager';
@@ -36,7 +44,7 @@ import { loadSoul } from '../../../src/host/prompts/soulLoader';
 import { setPromptOverride, resetPromptOverride } from '../../../src/host/prompts/registry';
 
 let folder: string;
-beforeEach(async () => {
+beforeAll(async () => {
   folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'memory-request-')));
   vi.stubEnv('CODE_AGENT_DATA_DIR', folder);
   vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
@@ -60,12 +68,15 @@ beforeEach(async () => {
   });
 });
 
-afterEach(async () => {
-  resetTaskManager();
+afterEach(() => {
   resetPromptOverride('identity.memorySystem');
+  vi.restoreAllMocks();
+});
+
+afterAll(async () => {
+  resetTaskManager();
   await state.sessions?.dispose();
   state.db?.close();
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(folder, { recursive: true, force: true });
 });
@@ -73,7 +84,9 @@ afterEach(async () => {
 describe('provider system messages for persisted task memory', () => {
   it.each(['default', 'custom'])('interleaves off and auto in chat and cron with %s soul', async soul => {
     const custom = soul === 'custom';
-    if (custom) writeFileSync(path.join(folder, 'SOUL.md'), 'Custom pilot assistant');
+    const soulFile = path.join(folder, 'SOUL.md');
+    if (custom) writeFileSync(soulFile, 'Custom pilot assistant');
+    else rmSync(soulFile, { force: true });
     loadSoul();
     const model = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({
       type: 'text', content: 'Launch review complete.', finishReason: 'end_turn',
