@@ -69,14 +69,14 @@ describe('cron result delivery with personal skills', () => {
     ['no usable tag', `${plainBody}\n${internalBlocks}`, 'The task has finished. Open Agent Neo to view the item summary.'],
   ])('handles a mail sync failure with %s', async (_case, result, expected) => {
     const prompt = 'Summarize my WeChat messages.';
-    const pushText = withCronMailSyncPushNotice(result, { prompt, allowedPersonalSkillIds: ['wechat-local-query'] }, 'failed');
+    const pushText = withCronMailSyncPushNotice(result, { prompt, allowedPersonalSkillIds: ['wechat-local-query'] }, { state: 'failed', readSources: new Set() });
     await expect(deliver(pushText, prompt)).resolves.toMatchObject({ delivered: true, pushedBody: expected });
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test', expected);
   });
 
   it('preserves both warnings and only the digest when the source chat is unavailable', async () => {
     const action = { prompt: 'Summarize my WeChat messages.', allowedPersonalSkillIds: ['wechat-local-query'] };
-    const mailText = withCronMailSyncPushNotice(`${plainBody}\n${summary}`, action, 'failed');
+    const mailText = withCronMailSyncPushNotice(`${plainBody}\n${summary}`, action, { state: 'failed', readSources: new Set() });
     await deliver(withCronSourceChatUnavailablePushNotice(mailText, action));
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test',
       `${sourceChatUnavailableNoticeFor(action.prompt)}\n\n${CRON_MAIL_SYNC_FAILED_NOTICE_EN}\n\n${digest}`);
