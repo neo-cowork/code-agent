@@ -2401,7 +2401,7 @@ export class ToolExecutor {
       const sandboxOnlyCommand = isBashToolName(policyToolName) && typeof params.command === 'string'
         && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command });
       // Topology takes precedence over a simultaneous user ask in GuardFabric. Recheck both Bash spellings.
-      const helperSandbox = topologyAsk && guardFabricTraceStep?.rule === 'topology: bash/async_agent'
+      const helperSandbox = options.subagentPolicy !== undefined && topologyAsk && guardFabricTraceStep?.rule === 'topology: bash/async_agent'
         && sandboxOnlyCommand && sessionPermissionMode === 'default'
         && !getPermissionModeManager().isUnattendedSession(effectiveSessionId)
         && !BASH_RULE_TOOL_SPELLINGS.some(tool => matchUserAskRule({
