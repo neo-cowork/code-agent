@@ -29,8 +29,14 @@ const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|apple
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
 const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
-// Keep "make" as prose unless a standard target ends the command ("make all", "make clean then report").
-const MAKE_TARGET_PATTERN = /\bmake[ \t]+(?:all|clean|build|test|check|install|uninstall|dist|distclean)(?=\s*(?:$|[.,;:!?])|\s+then\b)/;
+// A single target closes the clause. Multi-word objects like "make test data" stay prose.
+const MAKE_TARGET_PATTERN = /\bmake[ \t]+[a-z0-9][a-z0-9._-]*(?=\s*(?:$|[.,;:!?])|\s+then\b)/;
+const POLITE_PREFIX_PATTERN = /^\s*(?:please|pls|kindly|(?:can|could|would|will)\s+you(?:\s+please)?)\s+/i;
+const PROSE_TASK_VERBS = new Set([
+  'add', 'analyze', 'check', 'compare', 'create', 'delete', 'draft', 'edit', 'explain',
+  'find', 'fix', 'list', 'make', 'organize', 'plan', 'prepare', 'read', 'research',
+  'review', 'rewrite', 'sort', 'summarize', 'translate', 'update', 'write',
+]);
 const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
 // Any command, by shape rather than by name: a lowercase ASCII word followed by another
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
@@ -58,9 +64,17 @@ const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
 
 function looksLikeCommandInvocation(request: string): boolean {
   if (RUN_VERB_COMMAND_PATTERN.test(request) || SINGLE_ASCII_TOKEN_PATTERN.test(request)) return true;
-  return CJK_TEXT_PATTERN.test(request)
-    ? COMMAND_WORD_PAIR_PATTERN.test(request)
-    : LEADING_COMMAND_WORD_PAIR_PATTERN.test(request);
+  if (CJK_TEXT_PATTERN.test(request)) return COMMAND_WORD_PAIR_PATTERN.test(request);
+
+  // Classify the first word after a polite opener, even when the opener itself is lowercase.
+  const prefix = request.match(POLITE_PREFIX_PATTERN);
+  if (!prefix) return LEADING_COMMAND_WORD_PAIR_PATTERN.test(request);
+  const rest = request.slice(prefix[0].length);
+  const word = rest.match(/^[a-z][\w.-]*/)?.[0];
+  if (word && !PROSE_TASK_VERBS.has(word)) return true;
+  // Keep checking later clauses without treating the opening prose as a command pair.
+  const clause = rest.search(/[,:;\n]/);
+  return clause >= 0 && LEADING_COMMAND_WORD_PAIR_PATTERN.test(rest.slice(clause));
 }
 
 function looksLikeToolOrCommandText(request: string): boolean {
