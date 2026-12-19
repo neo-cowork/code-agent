@@ -179,13 +179,12 @@ function consumeBarePathBody(input: string): string {
   return input.slice(0, end);
 }
 
-/** Last separator that starts a name: one followed by a path character (`q3/` before a space does not). */
+/** Find the leaf before parsing its contents. Punctuation can start a filename. */
 function lastNamingSeparator(range: string): number {
   let found = -1;
   for (let i = 0; i < range.length; i += 1) {
-    const next = range[i + 1] ?? '';
-    const separator = range[i] === '/' || (range[i] === '\\' && next !== ' ');
-    if (!separator || !next || next === '/' || next === '\\' || !isBarePathTokenChar(next)) continue;
+    if (range[i] !== '/' && range[i] !== '\\') continue;
+    if (range[i] === '\\' && range[i + 1] === ' ') continue; // Escaped space.
     // A standalone date in trailing prose (e.g. "在 12/18 前完成") does not start another name.
     if (range[i] === '/' && /\s\d{1,2}$/.test(range.slice(Math.max(0, i - 3), i))
       && /^\d{1,2}(?:\s|$)/.test(range.slice(i + 1))) continue;

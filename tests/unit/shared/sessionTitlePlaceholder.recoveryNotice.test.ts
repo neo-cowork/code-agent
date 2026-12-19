@@ -526,6 +526,17 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
   });
 
   it.each([
+    ['/Volumes/Backup v2.0/[Final] meeting-agenda.txt', '[Final] meeting-agenda.txt'],
+    ['/Users/john.doe/(Final) report.pdf', '(Final) report.pdf'],
+    [String.raw`Open C:\Users\john.doe\(Final) report.pdf carefully`, 'Open (Final) report.pdf carefully'],
+    ['Compare /Volumes/Backup v2.0/[Final] a.txt and /Users/john.doe/(Final) b.pdf', 'Compare 2 files'],
+  ])('keeps punctuation at the start of the filename in %s', (input, expected) => {
+    const title = rewriteSessionTitlePaths(input);
+    expect(title).toBe(expected);
+    expect(title).not.toMatch(/Backup|Volumes|john\.doe/);
+  });
+
+  it.each([
     ['/Volumes/Budget v2.0/Private Plans/README', 'README'],
     ['/Volumes/Backup 2024.01/photos/img_1234', 'img_1234'],
     ['整理 /Users/john.doe/Projects 里的仓库', '整理 Projects 里的仓库'],
