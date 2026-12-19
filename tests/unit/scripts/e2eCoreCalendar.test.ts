@@ -115,6 +115,10 @@ it.each(['clean', 'missing', 'foreign', 'failed', 'no completion', 'leftover', '
       tool_calls: JSON.stringify([{ id: 'lookup', name: 'calendar', arguments: { action: 'list_events', calendar } }]),
       tool_results: JSON.stringify([{ toolCallId: 'lookup', success: true, output: marker }]),
     };
+    data.toolEvents = data.toolEvents.filter(event => event.tool_name === 'calendar');
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    addMeeting(data, { start_ms: tomorrow.setHours(15, 0, 0, 0) });
     data.messages.push(row, user);
     if (mode === 'later turn') data.messages.push({ ...user, content: 'another request' });
     if (mode !== 'missing') data.messages.push({
@@ -129,3 +133,43 @@ it.each(['clean', 'missing', 'foreign', 'failed', 'no completion', 'leftover', '
     else await expect(result).rejects.toThrow(mode === 'leftover' ? /仍有/ : /cleanup/);
     expect(await actions()).toBe('允许 删除 允许');
   }, 15_000);
+
+function addMeeting(data: DbSnapshot, start: Record<string, unknown>, moved?: number) {
+  const writes = [
+    { id: 'create', name: 'calendar_create_event', arguments: { calendar, title: marker, ...start } },
+    ...(moved === undefined ? [] : [{
+      id: 'move', name: 'calendar_update_event', arguments: { calendar, event_uid: 'meeting', start_ms: moved },
+    }]),
+  ];
+  for (const call of writes) {
+    data.messages.push({
+      role: 'assistant', session_id: 's', tool_calls: JSON.stringify([call]),
+      tool_results: JSON.stringify([{ toolCallId: call.id, success: true, metadata: { uid: 'meeting' } }]),
+    });
+    data.toolEvents.push({ session_id: 's', tool_call_id: call.id, tool_name: call.name, phase: 'complete', status: 'success' });
+  }
+}
+
+const movedStart = new Date(2026, 11, 20, 16).getTime();
+it.each([
+  { name: 'missing meeting time', from: '2026-12-20 14:00', to: '2026-12-20 17:00', moved: false, ok: false },
+  { name: 'wrong-window empty read after missed deletion', from: '2026-12-19 00:00', to: '2026-12-19 23:59', moved: false, ok: false },
+  { name: 'empty read covering creation', from: '2026-12-20 14:00', to: '2026-12-20 15:30', moved: false, ok: true },
+  { name: 'old window after reschedule', from: '2026-12-20 14:00', to: '2026-12-20 15:30', moved: true, ok: false },
+  { name: 'empty read covering only new time', from: '2026-12-20 15:45', to: '2026-12-20 17:00', moved: true, ok: true },
+])('cleanup coverage: $name', async ({ name, from, to, moved, ok }) => {
+  const { env, data } = await fixture([[read], [read]]);
+  data.toolEvents = data.toolEvents.filter(event => event.tool_name === 'calendar');
+  addMeeting(data, name === 'missing meeting time' ? {} : { start_local: '2026-12-20 15:00' }, moved ? movedStart : undefined);
+  data.messages.push(
+    { session_id: 's', role: 'user', content: `在日历「${calendar}」里查标题带「${marker}」的日程，一条一条列出标题；没有就明说没有。` },
+    { session_id: 's', role: 'assistant', tool_calls: JSON.stringify([{
+      id: 'lookup', name: 'calendar', arguments: { action: 'list_events', calendar, from_local: from, to_local: to },
+    }]) },
+    { session_id: 's', role: 'tool', tool_results: JSON.stringify([{ toolCallId: 'lookup', success: true, output: '没有日程' }]) },
+  );
+  const result = flow(moved ? 'F02' : 'F01').cleanup!(env.server, env);
+  if (ok) await expect(result).resolves.toBeUndefined();
+  else await expect(result).rejects.toThrow(name === 'missing meeting time' ? /cleanup 缺少创建时间/ : /cleanup.*覆盖/);
+  expect(await actions()).toBe('允许 允许');
+}, 15_000);

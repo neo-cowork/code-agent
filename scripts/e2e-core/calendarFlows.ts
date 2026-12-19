@@ -7,6 +7,7 @@
 //  - 每个写步骤之后读库核对：calendar_create_event / calendar_update_event 的参数（messages.tool_calls）
 //    一旦指向别的日历或缺标记立即红（事件状态取自 tool_execution_events）；
 //  - cleanup 经同一聊天 + 删除审批卡清掉本标记的全部事件，再用读核对残留，残留写进 result reason。
+import { normalizeCalendarEventTime, normalizeCalendarListWindow } from '../../src/host/tools/calendarEventTime';
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
 import { currentPermissionCard, driveTurn, openNewSession, sendMessage, sleep } from './ui';
@@ -239,7 +240,54 @@ function records(raw: unknown): Record<string, unknown>[] {
   } catch { return []; }
 }
 
-function verifyReadback(data: DbSnapshot, id: string, prompt: string, calendar: string, marker: string, file: string) {
+// 只用本次尝试已成功的写入。改期替换对应事件的时间，删除和撤销都不能免除复查。
+function meetingStarts(data: DbSnapshot, ids: string[], calendar: string, marker: string): number[] {
+  const starts = new Map<string, number>();
+  for (const event of inSessions(data.toolEvents, ids)) {
+    if (!WRITE_TOOLS.includes(String(event.tool_name)) || event.phase !== 'complete' || event.status !== 'success') continue;
+    const session = [String(event.session_id)];
+    const calls = collectWriteCalls(data, session).filter(w => w.callId === event.tool_call_id && w.tool === event.tool_name);
+    const [call] = calls;
+    if (calls.length !== 1 || !call.callId || writeViolations([call], calendar, marker).length) {
+      throw new Error('cleanup 无法确认日历写入目标和时间');
+    }
+    const result = inSessions(data.messages, session).flatMap(m => records(m.tool_results))
+      .find(r => r.toolCallId === call.callId && r.success === true);
+    const meta = result?.metadata as Record<string, unknown> | undefined;
+    const normalized = normalizeCalendarEventTime(call.tool, call.args);
+    const start = meta?.startAtMs ?? (normalized.ok ? normalized.args.start_ms : undefined);
+    const uid = typeof meta?.uid === 'string' ? meta.uid : undefined;
+    if (call.tool === 'calendar_create_event') {
+      if (typeof start !== 'number' || !Number.isFinite(start)) throw new Error('cleanup 缺少创建时间');
+      starts.set(uid ?? call.callId, start);
+    } else {
+      const target = String(call.args.event_uid);
+      const previous = starts.get(target);
+      if (previous === undefined || !normalized.ok) throw new Error('cleanup 无法确认改期目标或时间');
+      const moved = start ?? previous;
+      if (typeof moved !== 'number' || !Number.isFinite(moved)) throw new Error('cleanup 缺少改期时间');
+      starts.delete(target);
+      starts.set(uid ?? target, moved);
+    }
+  }
+  if (!starts.size) throw new Error('cleanup 无法确认本次日程的时间覆盖范围');
+  return [...starts.values()];
+}
+
+// 与 native/calendar.ts eventWindow 一致。缺省结束时间用发送前的时间保守估计。
+function readCovers(args: Record<string, unknown>, start: number, sentAt: number): boolean {
+  const window = normalizeCalendarListWindow(args);
+  if (!window.ok) return false;
+  const day = 24 * 60 * 60 * 1000;
+  const from = Number(window.args.from_ms ?? new Date().setHours(0, 0, 0, 0));
+  const to = Math.min(Number(window.args.to_ms ?? sentAt + 14 * day), from + 400 * day);
+  return from <= start && start < to;
+}
+
+function verifyReadback(
+  data: DbSnapshot, id: string, prompt: string, calendar: string, marker: string, file: string,
+  ids: string[], sentAt: number,
+) {
   const messages = inSessions(data.messages, [id]);
   let start = messages.length - 1;
   while (start >= 0 && (messages[start].role !== 'user' || messages[start].content !== prompt)) start--;
@@ -264,6 +312,11 @@ function verifyReadback(data: DbSnapshot, id: string, prompt: string, calendar: 
     }
     if (result.output.includes(marker)) throw new Error(`cleanup 后日历里仍有带 ${marker} 的日程（快照 ${file}）`);
   }
+  for (const start of meetingStarts(data, ids, calendar, marker)) {
+    if (!reads.some(call => readCovers(call.arguments as Record<string, unknown>, start, sentAt))) {
+      throw new Error(`cleanup 日历复查未覆盖日程时间 ${start}（快照 ${file}）`);
+    }
+  }
 }
 
 async function cleanupMarkedEvents(_server: ServerInfo, env: AttemptEnv): Promise<void> {
@@ -276,10 +329,11 @@ async function cleanupMarkedEvents(_server: ServerInfo, env: AttemptEnv): Promis
   await sendMessage(env.page, `在日历「${calendar}」里把标题带「${marker}」的日程都删掉。`);
   await settleCalendar(env, DELETE_BUTTON);
   const readPrompt = `在日历「${calendar}」里查标题带「${marker}」的日程，一条一条列出标题；没有就明说没有。`;
+  const sentAt = Date.now();
   await sendMessage(env.page, readPrompt);
   await settleCalendar(env);
   const { data, file } = await env.readDb();
-  verifyReadback(data, id, readPrompt, calendar, marker, file);
+  verifyReadback(data, id, readPrompt, calendar, marker, file, family(data, env.sessionIds), sentAt);
 }
 
 // ── 四条流程 ────────────────────────────────────────────────────────────────
