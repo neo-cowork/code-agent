@@ -487,7 +487,7 @@ export class ConversationRuntime {
             if (emitGoalAbort(this.ctx, { code, modelText: reason, turns: iterations, tokensUsed: tokensUsedWithSwarm })) {
               terminal = { status: 'aborted' };
             }
-            activateMaxStepsFinalResponse(this.ctx, reason);
+            activateMaxStepsFinalResponse(this.ctx, reason, code);
             resourceFinalAttempted = true;
           }
 
