@@ -86,6 +86,15 @@ describe('captureRunStartFileEvidence', () => {
     expect([...evidence.entries.values()]).toEqual(['present']);
   });
 
+  it('treats a directory at a named output path as no pre-existing regular file', () => {
+    const root = workspace();
+    mkdirSync(join(root, 'dir-output.csv'));
+
+    const evidence = captureRunStartFileEvidence(root, 'Write dir-output.csv');
+
+    expect([...evidence.entries.values()]).toEqual(['absent']);
+  });
+
   it('bounds direct probes to the explicit-path scanner budget', () => {
     const root = workspace();
     const text = Array.from({ length: 45 }, (_, index) => `file-${index}.csv`).join(' ');

@@ -45,8 +45,10 @@ export type RunStartPathProbeState = 'absent' | 'present' | 'unknown';
 
 /**
  * Bounded run-start evidence for file paths explicitly named by a delegated prompt.
- * `absent` and `present` are direct lstat results at the canonical target; `unknown`
- * covers unreadable paths, rejected escapes and safety guards, and is fail-closed.
+ * `present` means a regular file existed at the canonical target; `absent` means no
+ * regular deliverable file was there (a directory or other non-file cannot satisfy an old
+ * output file, matching the recursive snapshot's file-only entries). `unknown` covers
+ * unreadable paths, rejected escapes and safety guards, and is fail-closed.
  */
 export interface RunStartFileEvidence {
   /** Canonical absolute path (NFC) → state when the run started. */
@@ -117,8 +119,7 @@ export function captureRunStartFileEvidence(cwd: string, text: string): RunStart
         const inside = pathContainsPath(canonical, canonicalRoot);
         if (inside) {
           try {
-            lstatSync(canonical);
-            state = 'present';
+            state = lstatSync(canonical).isFile() ? 'present' : 'absent';
           } catch (error) {
             state = isNonexistentPathCode(filesystemErrorCode(error)) ? 'absent' : 'unknown';
           }

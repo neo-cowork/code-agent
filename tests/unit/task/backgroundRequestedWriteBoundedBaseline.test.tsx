@@ -238,6 +238,16 @@ function csvPrompt(target: string): string {
   return buildDelegatedTaskPrompt(plan, original);
 }
 
+function multiCsvPrompt(first: string, second: string): string {
+  const original = `Use delegate_task to turn 会议纪要.md into the CSV files ${first} and ${second} in the background. Include the three action items with owners and due dates. Use Read and Write. Let the task card present the finished files and leave the final background reply empty.`;
+  const plan = [
+    `在工作区下，把源文件 会议纪要.md 的行动项整理成两个新的 CSV 文件 ${first} 和 ${second}（写在同一工作区目录）。`,
+    'CSV 要求：表头三列，顺序为 owner, due_date, action。',
+    `交付方式：把完成的文件本身作为产物展示出来（任务卡片上呈现 ${first} 和 ${second}），最终的文字回复留空。`,
+  ].join('\n');
+  return buildDelegatedTaskPrompt(plan, original);
+}
+
 function exchangeMessages(target: string, options: { verified?: boolean; writeSucceeds?: boolean } = {}): Message[] {
   const timestamp = Date.now() - 100;
   const verified = options.verified ?? true;
@@ -376,6 +386,20 @@ describe('bounded run-start evidence for a delegated empty-final CSV receipt', (
     const projection = await project('completed');
 
     expectCompletedReceipt(projection, target);
+  });
+
+  it('keeps the receipt failed when a named output path was only a directory at run start', async () => {
+    stageWorkspace();
+    const writtenTarget = join(host.workspace, 'a.csv');
+    const directoryTarget = join(host.workspace, 'b.csv');
+    mkdirSync(directoryTarget);
+    host.toolMessages = exchangeMessages(writtenTarget);
+    host.toolMessages[0] = { ...host.toolMessages[0], content: multiCsvPrompt(writtenTarget, directoryTarget) };
+    host.duringRun = () => writeFileSync(writtenTarget, 'owner,due_date,action\n张三,周五,发会议纪要\n李四,下周一,更新预算\n王五,周三,确认场地\n');
+
+    const projection = await project('failed');
+
+    expectFailedReceipt(projection);
   });
 
   it('keeps an untouched pre-existing target failed with Retry', async () => {
