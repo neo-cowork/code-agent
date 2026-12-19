@@ -39,7 +39,7 @@ import { CronService } from '../../../src/host/cron/cronService';
 import { createCronAgentSession } from '../../../src/host/cron/cronAgentSession';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
-import { mintToolRunGrant } from '../../../src/host/permissions/toolGrantStore';
+import { bindToolGrantDatabase, mintToolRunGrant } from '../../../src/host/permissions/toolGrantStore';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { resolveSessionDefaultModelConfig } from '../../../src/host/services/core/sessionDefaults';
 import { calendarCreateEventSchema } from '../../../src/host/tools/modules/connectors/calendarCreateEvent.schema';
@@ -65,6 +65,8 @@ beforeEach(async () => {
   folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'schedule-write-enforcement-')));
   state.db = new Database(folder);
   await state.db.initialize();
+  // Each case owns a new SQLite connection, including the grant store's prepared statements.
+  bindToolGrantDatabase(state.db.getDb());
   state.sessions = new Sessions();
   sourceId = (await state.sessions.createSession({ title: 'Daily notes', workingDirectory: folder, modelConfig: resolveSessionDefaultModelConfig() })).id;
   cron = new CronService();
@@ -83,6 +85,7 @@ afterEach(async () => {
   for (const row of state.db!.getPendingApprovalRepo().listByKindAndStatus('tool_approval', 'pending')) island.resolveParkedApproval(row.id, 'deny');
   await cron.dispose();
   await state.sessions!.dispose();
+  bindToolGrantDatabase(null);
   state.db!.close();
   resetPermissionModeManager();
   rmSync(folder, { recursive: true, force: true });
