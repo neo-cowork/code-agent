@@ -135,12 +135,21 @@ describe('cloud account daily admission', () => {
 
   it('keeps free usage known and explicit unlimited skips metering reads', () => {
     start('free');
-    ledger.recordUsage('free', { provider: 'local', model: 'offline', inputTokens: 100, outputTokens: 100, timestamp: now });
-    expect(db.prepare('SELECT cost_usd FROM cloud_usage').get()).toEqual({ cost_usd: 0 });
+    ledger.recordUsage('free', { provider: 'local', model: 'offline', inputTokens: 100, outputTokens: 100, source: 'estimated', timestamp: now });
+    expect(db.prepare('SELECT cost_usd, fault FROM cloud_usage').get()).toEqual({ cost_usd: 0, fault: null });
     const second = start('other');
     ledger.transition(second, 'succeeded');
     ledger.saveBudget(owner, 0);
     db.exec('DROP TABLE cloud_usage');
     start('unlimited');
+  });
+
+  it('rejects non-zero estimated finalized usage on paid routes as incomplete', () => {
+    const first = start('est-paid');
+    ledger.recordUsage('est-paid', {
+      provider: 'openai', model: 'gpt-4o', inputTokens: 8000, outputTokens: 2000, source: 'estimated', timestamp: now,
+    });
+    ledger.transition(first, 'succeeded');
+    expect(() => admit('next')).toThrow(expect.objectContaining({ message: 'CLOUD_USAGE_UNAVAILABLE', reason: 'incomplete' }));
   });
 });
