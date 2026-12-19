@@ -120,6 +120,8 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     ['done_verified', true, false, 'The form was submitted', 'completed'],
     ['done_verified', true, false, 'The form was submitted', 'content'],
     ['done_verified', true, false, '', 'mixed'],
+    ['fallback', true, true, '不能报告成功', 'content'],
+    ['done_verified', true, false, 'A later step failed', 'mixed-error'],
     ['fallback', true, true, 'couldn’t verify', 'error'],
     ['done_verified', true, true, 'couldn’t verify', 'error'],
     ['fallback', false, true, '', 'error'],
@@ -146,7 +148,12 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
         metadata: { action: 'execute_goal', status, fallback, sentFormData },
       },
     }, taskId);
-    if (terminal === 'error') {
+    if (terminal === 'mixed-error') {
+      manager.emitAgentEvent(SESSION_ID, {
+        type: 'tool_call_start', data: { id: 'next', name: 'Read', arguments: {} },
+      }, taskId);
+    }
+    if (terminal === 'error' || terminal === 'mixed-error') {
       manager.emitTaskEvent({ type: 'task_error', sessionId: SESSION_ID, data: { taskId, error: 'HTTP 400 traceId' } });
     } else {
       const action = terminal === 'mixed' ? 'click' : terminal === 'content' ? 'get_content' : 'get_dom_snapshot';
@@ -155,10 +162,19 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
         data: { id: 'check', name: 'Browser', arguments: { action } },
       }, taskId);
       manager.emitTaskEvent({
-        type: 'task_completed', sessionId: SESSION_ID, data: { taskId, conclusion: 'Registration complete via execute_goal.' },
+        type: 'task_completed', sessionId: SESSION_ID, data: { taskId, conclusion: 'Membership number M-421.' },
       });
     }
     await vi.waitFor(() => expect(manager.sendMessage.mock.calls.length + manager.deliverForegroundReply.mock.calls.length).toBe(1));
+    if (terminal === 'completed' || terminal === 'content' || terminal === 'mixed') {
+      expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
+      const handoff = JSON.stringify(manager.sendMessage.mock.calls);
+      expect(handoff).toContain('Membership number M-421');
+      expect(handoff).toContain(status === 'done_verified' ? '页面已确认该表单目标' : '不能报告成功');
+      expect(handoff).toContain('不要再次提交');
+      expect(handoff).not.toContain('private@example.test');
+      return;
+    }
     if (!expected) {
       expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
       if (terminal === 'error') expect(JSON.stringify(manager.sendMessage.mock.calls)).toContain('已失败');

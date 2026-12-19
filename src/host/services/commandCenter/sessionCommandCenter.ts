@@ -130,7 +130,7 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** 宿主核验已删掉的受批删除目标文件名（仅 basename，无目录），用于单句完成回执。 */
   deletedTargetBasenames?: string[];
   browserFormReceipt?: 'verified' | 'sent';
-  useBrowserFormReceipt?: boolean;
+  browserFormInterrupted?: boolean;
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -209,8 +209,6 @@ export class SessionCommandCenter {
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
   private readonly toolNamesByCallId = new Map<string, string>();
   /** 每个任务最近一次工具调用带的网址：任务没做完就停时，结论里说「最后停留在哪」。 */
-  // A fixed form reply must not replace a report about another action in the same task.
-  private readonly mixedFormTasks = new WeakSet<SessionCommandTask>();
   private readonly lastUrlByTask = new Map<string, string>();
   /** 主循环报过「撞步数上限」的任务（agent error 事件 code）。 */
   private readonly stepCapHitTasks = new Set<string>();
@@ -685,11 +683,6 @@ export class SessionCommandCenter {
         stepCap,
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      if (stopped.status === 'completed' && task.browserFormReceipt === 'verified' && !this.mixedFormTasks.has(task)
-        && !task.userInputCount && !artifacts?.length && !task.deliverableArtifacts?.length && !task.verdict && !task.stopped) {
-        task.useBrowserFormReceipt = true;
-        return this.settle(task, 'completed', browserFormReply[resolveSessionTaskResultLocale()].verified);
-      }
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
         stopped.kind !== 'step_cap');
       return;
@@ -697,8 +690,8 @@ export class SessionCommandCenter {
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
       if (task.verdict === 'browser_capacity') return this.settle(task, 'failed', rawError);
-      if (task.browserFormReceipt && !task.reapedAtSystemPrompt && !stepCap) {
-        task.useBrowserFormReceipt = true;
+      if (task.browserFormReceipt && !task.verdict && !task.reapedAtSystemPrompt && !stepCap) {
+        task.browserFormInterrupted = true;
         const detail = browserFormReply[resolveSessionTaskResultLocale()][task.browserFormReceipt];
         task.stopped = { content: detail, kind: 'error' };
         return this.settle(task, 'failed', detail);
@@ -751,14 +744,6 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
-        const browser = call.name === 'Browser' || call.name === 'browser_action';
-        const action = call.arguments?.action;
-        if (!browser || (action !== 'execute_goal' && action !== 'get_dom_snapshot'
-          && action !== 'get_workbench_state' && action !== 'get_content'
-          && action !== 'get_a11y_snapshot' && action !== 'list_tabs')
-          || (action === 'execute_goal' && task.browserFormReceipt)) {
-          this.mixedFormTasks.add(task);
-        }
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {

@@ -51,11 +51,11 @@ export const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
 
 export const browserFormReply = {
   en: {
-    verified: 'The form was submitted and the page confirmed the requested result. No further submission is needed.',
+    verified: 'The form was submitted and the page confirmed the requested result. No further submission is needed. A later step failed.',
     sent: 'Form data was sent, but I couldn’t verify the final result. Check the current page and don’t submit again.',
   },
   zh: {
-    verified: '表单已提交，页面已确认所请求的结果。无需重复提交。',
+    verified: '表单已提交，页面已确认所请求的结果。无需重复提交。后续步骤未能完成。',
     sent: '已发送表单数据，但未能核实最终结果。请查看当前页面，不要重复提交。',
   },
 } as const;
