@@ -57,7 +57,7 @@ import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './background
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import { cancelBackgroundRun, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
-import { canHydrateSessionContext, isInferenceHistoryMessage, reconcileSessionContextIfIdle } from './sessionContextReconciliation';
+import { canHydrateSessionContext, reconcileSessionContextIfIdle } from './sessionContextReconciliation';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,

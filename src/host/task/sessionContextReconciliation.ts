@@ -1,6 +1,6 @@
 import type { Message } from '../../shared/contract';
 
-export function isInferenceHistoryMessage(message: Message): boolean {
+function isInferenceHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
 }
 
