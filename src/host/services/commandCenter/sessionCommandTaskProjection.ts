@@ -34,6 +34,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
         ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
         : {}),
       metadata: {
+        ...(task.options?.requestedOutputs && { requestedOutputs: task.options.requestedOutputs }),
         shortName: task.shortName,
         laneKey: task.laneKey,
         submissionKey: task.submissionKey,
