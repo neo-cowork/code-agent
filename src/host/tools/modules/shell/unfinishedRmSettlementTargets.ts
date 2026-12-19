@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
-import { parseShellCommand } from '../../../security/commandParse';
+import { parseShellCommand, type ParsedShellCommand } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
@@ -10,81 +10,173 @@ import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSe
 const RM_OPTION_WORDS = /(^|[\s;&|(])((?:\/usr)?(?:\/bin\/)?rm)((?:[ \t]+(?:-[A-Za-z]+|--[a-z]+(?:-[a-z]+)*(?:=[^\s;&|()]+)?))+)(?=[ \t])/g;
 
 /**
- * The line a delete program prints for each path it tried and failed to remove, and only for those.
- * GNU coreutils/findutils quote the path ('…', or ‘…’ under a UTF-8 locale); BSD/macOS print it bare.
- * Ordered: the bare BSD form would also match a GNU line.
+ * The line a program prints for each path it tried and failed to delete, and only for those. Shell
+ * utilities: GNU quotes the path ('…', or ‘…’ under a UTF-8 locale), BSD/macOS prints it bare, so the
+ * bare form goes last. Node names the system call. Python names only the path, so its line counts only
+ * for a path its own script passes to a delete call (see `scriptAnchors`).
  */
-const DELETE_FAILURE_LINES = [
-  /^(?:\S*\/)?(rm|unlink|rmdir|find): (?:cannot remove|cannot unlink|failed to remove|cannot delete) ['‘](.+)['’]: ([^:]+)$/,
-  /^(?:\S*\/)?(find): -delete: (?:unlink|rmdir)\((.+)\): ([^:]+)$/,
-  /^(?:\S*\/)?(rm|unlink|rmdir): (.+): ([^:]+)$/,
+const FAILURE_LINES: ReadonlyArray<{ pattern: RegExp; read: (match: RegExpExecArray) => Failure }> = [
+  {
+    pattern: /^(?:\S*\/)?(rm|unlink|rmdir|find): (?:cannot remove|cannot unlink|failed to remove|cannot delete) ['‘](.+)['’]: ([^:]+)$/,
+    read: ([, program, reported, reason]) => ({ program, reported, reason }),
+  },
+  {
+    pattern: /^(?:\S*\/)?(find): -delete: (?:unlink|rmdir)\((.+)\): ([^:]+)$/,
+    read: ([, program, reported, reason]) => ({ program, reported, reason }),
+  },
+  { pattern: /^(?:\S*\/)?(rm|unlink|rmdir): (.+): ([^:]+)$/, read: ([, program, reported, reason]) => ({ program, reported, reason }) },
+  { pattern: /\bE[A-Z]+: ([^,]+), (?:unlink|rmdir|rm) '([^']+)'/, read: ([, reason, reported]) => ({ program: 'node', reported, reason }) },
+  { pattern: /^\w+Error: \[Errno \d+\] ([^:]+): '(.+)'$/, read: ([, reason, reported]) => ({ program: 'python', reported, reason }) },
 ];
-const DELETE_PROGRAMS = new Set(['rm', 'unlink', 'rmdir', 'find']);
-const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!']);
-const NESTED_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time']);
+const EXEC_FLAGS = new Set(['-exec', '-ok', '-execdir', '-okdir']);
+const SCRIPT_FLAGS = new Set(['-c', '-e', '--eval', '-p', '--print']);
+const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtree)\s*\(\s*r?(['"])([^'"\n]+)\1|\bPath\s*\(\s*r?(['"])([^'"\n]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/g;
+const NODE_DELETES = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(\s*(['"`])([^'"`\n]+)\1/g;
 
-/** Where each delete program of the command runs; `undefined` when the walk cannot know the directory. */
+interface Failure {
+  program: string;
+  reported: string;
+  reason: string;
+}
+
+/** A path the program was given; a reported path is accepted when it is that path or inside it. */
+type Anchor = (candidate: string) => boolean;
+
+/** One run of a delete program: where it ran and which paths it was handed (`any`: not knowable). */
 interface DeleteInvocation {
   program: string;
   directory: string | undefined;
+  anchors: Anchor[] | 'any';
 }
 
-/** A literal `cd`/`pushd` target from the running directory; anything that expands is unknown. */
-function changeDirectory(from: string | undefined, target: string | undefined): string | undefined {
-  if (!from || !target) return undefined;
-  const home = /^(?:~|\$\{HOME\})(?=\/|$)/;
-  const literal = target.replace(home, () => homedir());
+function anchorFor(operand: string, directory: string | undefined): Anchor | undefined {
+  const literal = operand.replace(/^~(?=\/|$)/, () => homedir());
+  if (/[$`]/.test(literal) || (!path.isAbsolute(literal) && !directory)) return undefined;
+  const resolved = path.resolve(directory ?? path.sep, literal);
+  if (/[*?[]/.test(literal)) {
+    const glob = resolved.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\[!/g, '[^');
+    const pattern = new RegExp(`^${glob}(?:/.*)?$`);
+    return (candidate) => pattern.test(candidate);
+  }
+  return (candidate) => candidate === resolved || candidate.startsWith(`${resolved}${path.sep}`);
+}
+
+/** Operands of rm/unlink/rmdir; a variable operand (a loop's `"$f"`) can name anything. */
+function operandAnchors(args: readonly string[], directory: string | undefined): Anchor[] | 'any' {
+  const anchors: Anchor[] = [];
+  let options = true;
+  for (const arg of args) {
+    if (options && arg === '--') { options = false; continue; }
+    if (options && arg.startsWith('-') && arg !== '-') continue;
+    if (/[$`]/.test(arg)) return 'any';
+    const anchor = anchorFor(arg, directory);
+    if (anchor) anchors.push(anchor);
+  }
+  return anchors;
+}
+
+/** find's search roots (`.` when none is given); everything it reports lies under one of them. */
+function findRootAnchors(args: readonly string[], directory: string | undefined): Anchor[] {
+  const start = args.findIndex((arg) => !/^-[HLPEXdsx]+$/.test(arg));
+  const rest = start < 0 ? [] : args.slice(start);
+  const end = rest.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!');
+  const roots = end < 0 ? rest : rest.slice(0, end);
+  return (roots.length ? roots : ['.']).map((root) => anchorFor(root, directory)).filter((anchor) => anchor !== undefined);
+}
+
+/** Literal paths an inline script passes to a delete call; a printed example never fails, so only a real failure line can match one. */
+function scriptAnchors(script: string, pattern: RegExp, directory: string | undefined): Anchor[] {
+  return [...script.matchAll(pattern)]
+    .map((match) => match[2] ?? match[4])
+    .filter((literal): literal is string => literal !== undefined)
+    .map((literal) => anchorFor(literal, directory))
+    .filter((anchor) => anchor !== undefined);
+}
+
+/** A literal `cd` target from the running directory; anything that expands is unknown. */
+function changeDirectory(from: string, target: string): string | undefined {
+  const literal = target.replace(/^(?:~|\$\{HOME\})(?=\/|$)/, () => homedir());
   return /[$`*?{}[\]~]/.test(literal) ? undefined : path.resolve(from, literal);
 }
 
 /**
- * Walks the command's executions in order (the same parse the approval rules read), following the
- * top-level literal cd/pushd. A command inside `bash -c '…'` runs in a shell whose directory this walk
- * does not follow, so its invocations get no directory and its cd never moves the outer shell.
+ * The directory every program of the command runs in, or `undefined` when that is not certain. Certain
+ * only without any cd/pushd/popd, or when the command opens with one literal `cd <dir>` joined by `&&`
+ * or `;` and changes directory nowhere else. A cd behind a condition, in a pipeline, a loop, a subshell
+ * or `bash -c '…'` could leave a program in either directory, and a path is never guessed between them.
  */
+function commandDirectory(command: string, parsed: ParsedShellCommand, cwd: string): string | undefined {
+  const changes = command.match(/\b(?:cd|pushd|popd)\b/g)?.length ?? 0;
+  if (changes === 0) return cwd;
+  const [first] = parsed.segments;
+  const opens = changes === 1 && !parsed.parsingFailed && first?.words.length === 2 && first.words[0] === 'cd'
+    && (first.terminator === '&&' || first.terminator === ';' || first.terminator === '\n');
+  return opens ? changeDirectory(cwd, first.words[1]) : undefined;
+}
+
+/** Every run of a delete program in the command, read from the same parse the approval rules use. */
 function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
   const parsed = parseShellCommand(command);
-  // A structure the parser cannot follow (a subshell) leaves the order of cd and delete unknown.
-  let directory: string | undefined = parsed.parsingFailed && /\b(?:cd|pushd|popd)\b/.test(command) ? undefined : cwd;
+  const directory = commandDirectory(command, parsed, cwd);
   const invocations: DeleteInvocation[] = [];
   for (const execution of parsed.executions) {
     let words = [execution.program, ...execution.args];
     while (words.length > 1 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
-    const [program = '', ...args] = words.map((word, index) => (index === 0 ? path.posix.basename(word) : word));
-    const nested = execution.wrappers.some((wrapper) => NESTED_SHELLS.has(path.posix.basename(wrapper)));
-    if (program === 'cd' || program === 'pushd' || program === 'popd') {
-      if (!nested) directory = program === 'popd' ? undefined : changeDirectory(directory, args.find((arg) => !arg.startsWith('-')));
-      continue;
-    }
-    const runs = program === 'find'
-      ? [...(args.includes('-delete') ? ['find'] : []), ...args.filter((_, index) => ['-exec', '-ok'].includes(args[index - 1] ?? ''))]
-      : [program];
-    for (const run of runs.map((word) => path.posix.basename(word))) {
-      if (DELETE_PROGRAMS.has(run)) invocations.push({ program: run, directory: nested ? undefined : directory });
+    const program = path.posix.basename(words[0]);
+    const args = words.slice(1);
+    if (program === 'rm' || program === 'unlink' || program === 'rmdir') {
+      // xargs hands over paths read from stdin: they are not in the command.
+      const stdin = execution.wrappers.some((wrapper) => path.posix.basename(wrapper) === 'xargs');
+      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory) });
+    } else if (program === 'find') {
+      const roots = findRootAnchors(args, directory);
+      if (args.includes('-delete')) invocations.push({ program, directory, anchors: roots });
+      args.forEach((arg, index) => {
+        const flag = args[index - 1] ?? '';
+        if (!EXEC_FLAGS.has(flag) || !['rm', 'unlink', 'rmdir'].includes(path.posix.basename(arg))) return;
+        // -execdir runs in each match's own directory and passes `./name`.
+        invocations.push({ program: path.posix.basename(arg), directory: flag.endsWith('dir') ? undefined : directory, anchors: roots });
+      });
+    } else if (/^(?:python[\d.]*|node)$/.test(program)) {
+      const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
+      const node = program === 'node';
+      if (script && args.some((arg) => SCRIPT_FLAGS.has(arg))) {
+        invocations.push({ program: node ? 'node' : 'python', directory, anchors: scriptAnchors(script, node ? NODE_DELETES : PYTHON_DELETES, directory) });
+      }
     }
   }
   return invocations;
 }
 
 /**
- * Paths the delete programs of this command reported they could not remove (not the ones they found
- * missing). A line counts only when the command really runs that program (`cat rm.log` does not), and a
- * relative path only when every run of that program shares one known directory; otherwise the line does
- * not say which file it means and nothing is guessed.
+ * Paths the delete programs of this command reported they tried and could not remove (not the ones
+ * they found missing). A line counts only for a program the command really runs (`cat rm.log` runs
+ * none), only for a path that program was handed (a log line naming another file is not its failure),
+ * and a relative path only where the program's directory is certain.
  */
 function reportedDeleteFailures(command: string, result: ToolResult, cwd: string): string[] {
   const invocations = deleteInvocations(command, cwd);
+  if (invocations.length === 0) return [];
   const text = [result.output, result.error].filter((part): part is string => typeof part === 'string').join('\n');
   const reported: string[] = [];
   for (const raw of text.split('\n')) {
     const line = raw.replace(/^\[stderr\]:? /, '').trimEnd();
-    const match = DELETE_FAILURE_LINES.map((pattern) => pattern.exec(line)).find(Boolean);
-    if (!match || /^No such file or directory$/i.test(match[3])) continue;
-    const directories = new Set(invocations.filter(({ program }) => program === match[1]).map(({ directory }) => directory));
-    if (directories.size === 0) continue;
-    const [directory] = directories;
-    if (path.isAbsolute(match[2])) reported.push(path.resolve(match[2]));
-    else if (directories.size === 1 && directory) reported.push(path.resolve(directory, match[2]));
+    const failure = FAILURE_LINES.map(({ pattern, read }) => {
+      const match = pattern.exec(line);
+      return match ? read(match) : undefined;
+    }).find((candidate) => candidate !== undefined);
+    if (!failure || /no such file or directory/i.test(failure.reason)) continue;
+    for (const invocation of invocations) {
+      if (invocation.program !== failure.program) continue;
+      const resolved = path.isAbsolute(failure.reported)
+        ? path.resolve(failure.reported)
+        : invocation.directory && path.resolve(invocation.directory, failure.reported);
+      if (resolved && (invocation.anchors === 'any' || invocation.anchors.some((anchor) => anchor(resolved)))) {
+        reported.push(resolved);
+        break;
+      }
+    }
   }
   return reported;
 }
@@ -93,9 +185,10 @@ function reportedDeleteFailures(command: string, result: ToolResult, cwd: string
  * Called when a tool call of the run ends; the settle-time check then judges the task by what is
  * still on disk. A path joins the run's settlement record only on evidence from this call:
  * - The delete program said it tried that path and failed (`rm: x: Permission denied`, GNU
- *   `unlink: cannot unlink 'x': …`, `find: -delete: unlink(./x): …`), whatever the exit code and
- *   whatever the model reports later. A delete that never ran (a skipped `||` branch), a path only
- *   printed as text, or a link find did not follow prints no such line and is never recorded.
+ *   `unlink: cannot unlink 'x': …`, `find: -delete: unlink(./x): …`, Node `EPERM: …, unlink 'x'`, Python
+ *   `PermissionError: … 'x'` for a path its script deletes), whatever the exit code and whatever the
+ *   model reports later. A delete that never ran (a skipped `||` branch), a path only printed as text,
+ *   or a link find did not follow prints no such line and is never recorded.
  * - A plain rm that never started (refused before approval, denied, blocked) prints nothing; its
  *   literal operands are the ones the approval parser reads from the command. Directories join only
  *   when the call failed: a successful call may recreate one (`rm -rf dist && npm run build`).
@@ -112,7 +205,7 @@ export function recordUnfinishedRmSettlementTargets(
   const call = history.findLast((message) => message.toolCalls?.some(isCall))?.toolCalls?.find(isCall);
   const command = call?.arguments.command;
   if (!call || !isBashToolName(call.name) || typeof command !== 'string') return;
-  if (!/\b(?:rm|unlink|rmdir|find)\b/.test(command)) return;
+  if (!/\b(?:rm|unlink|rmdir|find|python[\d.]*|node)\b/.test(command)) return;
   const workdir = call.arguments.working_directory;
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
   if (/\brm\b/.test(command)) {

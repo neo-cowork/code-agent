@@ -487,6 +487,56 @@ describe('a web run moved to background whose delete program reported a failure'
     expectCompleted(row);
   });
 
+  it('an inline Python delete refused behind a trailing status echo settles DELETE_INCOMPLETE with the file it names', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('cache.json')"; echo "exit=$?"`, maskedCommand('exit=1', [
+      'Traceback (most recent call last):',
+      '  File "<string>", line 1, in <module>',
+      "PermissionError: [Errno 1] Operation not permitted: 'cache.json'",
+    ].join('\n')));
+    await expectIncomplete(row, cache);
+  });
+
+  it('an inline Node delete refused behind a trailing status echo settles DELETE_INCOMPLETE with the file it names', async () => {
+    const row = await runWeb(`node -e "require('fs').unlinkSync('cache.json')"; echo "exit=$?"`, maskedCommand('exit=1', [
+      'node:fs:1218',
+      '  binding.unlink(getValidatedPath(path));',
+      '          ^',
+      '',
+      "Error: EPERM: operation not permitted, unlink 'cache.json'",
+      '    at Object.unlinkSync (node:fs:1218:11)',
+      "  syscall: 'unlink',",
+      "  path: 'cache.json'",
+    ].join('\n')));
+    await expectIncomplete(row, cache);
+  });
+
+  it('stays completed when an inline Python delete worked and only an unrelated write was refused', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('obsolete.tmp'); open('cache.json', 'w').write('{}')"`,
+      failedCommand("PermissionError: [Errno 13] Permission denied: 'cache.json'"));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when a printed log names another file than the one the delete was given', async () => {
+    const keep = join(workspace, 'keep.tmp');
+    await writeFile(keep, 'keep\n');
+    const row = await runWeb('cat cleanup.log; unlink obsolete.tmp', completedCommand('unlink: keep.tmp: Permission denied'));
+    expect(existsSync(keep)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['behind a condition', 'test -f flag && cd sub; rmdir cache; rm -rf cache'],
+    ['in a pipeline', 'cd sub | true; rmdir cache; rm -rf cache'],
+  ])('stays completed when a cd %s may not have moved the delete and the other folder has that name', async (_shape, command) => {
+    // The cd did not take effect: rmdir failed on ./cache, rm -rf then removed it; sub/cache is unrelated.
+    await mkdir(join(workspace, 'sub', 'cache'), { recursive: true });
+    await writeFile(join(workspace, 'sub', 'cache', 'keep.csv'), 'keep\n');
+    const row = await runWeb(command, completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
+    expect(existsSync(join(workspace, 'sub', 'cache'))).toBe(true);
+    expectCompleted(row);
+  });
+
   it('stays completed when the failed folder was removed later in the same command and the workspace has one of that name', async () => {
     // `cd sub && rmdir cache; rm -rf cache`: rmdir reported sub/cache, then rm -rf removed it (still inside sub).
     await mkdir(join(workspace, 'cache'));
