@@ -233,6 +233,7 @@ export interface PermissionRequestData {
    */
   sourceMessageId?: string;
   forceConfirm?: boolean;
+  privateRead?: import('../../shared/contract').PermissionRequest['privateRead'];
   /**
    * forceConfirm 的成因标记（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2）：
    * true 仅当 W3 写边界 ask 是唯一成因且无 peer 触发；定时任务写授权只放行这一种形态。
