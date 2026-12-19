@@ -94,6 +94,8 @@ describe('guardFabricGate 内置不可覆盖 deny', () => {
     'rm -Rf /',
     'rm -R /',
     'rm -r -f /',
+    'rm --recursive /',
+    'rm --force /',
     'rm --recursive --force /',
     'rm -r --force /',
     'RM -RF /',
