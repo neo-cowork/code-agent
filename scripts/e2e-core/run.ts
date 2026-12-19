@@ -55,6 +55,7 @@ async function runAttempt(flow: FlowDef, n: number, ctx: { browser: Browser; ser
   await flow.prepare?.(server);
   let failedStep: AttemptResult['failedStep'] = null;
   let reason = '';
+  let cleanupOnly = false;
   try {
     await page.goto(`${origin}/`);
     await page.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
@@ -81,11 +82,13 @@ async function runAttempt(flow: FlowDef, n: number, ctx: { browser: Browser; ser
     if (!failedStep) failedStep = { n: 0, text: '打开页面并进入聊天界面' };
     reason = (e as Error).message;
   } finally {
-    // 收尾护栏（F17 恢复界面语言 / 日历流程清本标记的事件）：步骤红不红都要跑，失败只记 note 不掩盖原失败
+    // 收尾护栏（F17 恢复界面语言 / 日历流程清本标记的事件）：步骤红不红都要跑，失败保留首个失败步骤
     try {
       await flow.cleanup?.(server, env);
     } catch (e) {
-      notes.push(`cleanup 失败：${(e as Error).message}`);
+      cleanupOnly = !failedStep;
+      failedStep ??= { n: flow.steps.length + 1, text: 'cleanup' };
+      notes.push(`cleanup 失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
   let screenshot: string | null = path.join(shots, `${tag}-${failedStep ? 'fail' : 'pass'}.png`);
@@ -95,7 +98,7 @@ async function runAttempt(flow: FlowDef, n: number, ctx: { browser: Browser; ser
   if (failedStep) {
     try {
       const { data } = await env.readDb();
-      refusal = providerRefusal(data, family(data, env.sessionIds));
+      if (!cleanupOnly) refusal = providerRefusal(data, family(data, env.sessionIds));
     } catch { /* 快照失败不掩盖原失败 */ }
   } else if (!lastDb) {
     try { await env.readDb(); } catch { /* 快照失败不掩盖原失败 */ }
