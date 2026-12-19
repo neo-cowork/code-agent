@@ -7,7 +7,7 @@ vi.mock('../../../src/host/services', () => ({ getBudgetService: vi.fn() }));
 
 // 本地化后在 zh 下抓取的 max-steps 提示词 sha256（纯静态文本，与环境无关）。完整 buildPrompt 的整段 hash 受环境/main 漂移影响（CI 实测不稳），改为 en/zh 结构对比
 const ZH_GOLDEN = {
-  maxSteps: 'ca68b75cf8d7e36e0eeba676ef515fa7e184db7e5708f50a7784e02ff80e8d7c',
+  maxSteps: '1165ccbb3bedf67b9ced621d22b3d0ef2aa8654532ceb8a01132a1903f5085bc',
 };
 const sha = (s: string) => createHash('sha256')
   .update(s.replace(/code-agent-vitest-run-[A-Za-z0-9]+/g, 'code-agent-vitest-run-X'))
