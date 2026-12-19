@@ -754,7 +754,8 @@ export class SessionCommandCenter {
         const browser = call.name === 'Browser' || call.name === 'browser_action';
         const action = call.arguments?.action;
         if (!browser || (action !== 'execute_goal' && action !== 'get_dom_snapshot'
-          && action !== 'get_workbench_state' && action !== 'get_a11y_snapshot' && action !== 'list_tabs')
+          && action !== 'get_workbench_state' && action !== 'get_content'
+          && action !== 'get_a11y_snapshot' && action !== 'list_tabs')
           || (action === 'execute_goal' && task.browserFormReceipt)) {
           this.mixedFormTasks.add(task);
         }
