@@ -6,16 +6,21 @@ import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../src/shared/telemetryRecovery';
 import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 
-function scheduleTurn(prompt: string) {
-  const face = getTextForegroundToolNamesForPrompt(prompt);
+type Prior = { id: string; role: 'user' | 'assistant'; content: string; timestamp: number; visibility?: 'rewound' };
+
+function scheduleTurn(prompt: string, prior: Prior[] = []) {
+  const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, prior);
   const preload = getDeferredToolsToPreloadForTurn({
     enableToolDeferredLoading: true,
-    messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
+    messages: [...prior, { id: 'u', role: 'user', content: prompt, timestamp: 1 }],
     turn: TurnState.forTest(),
   });
-  const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+  const rules = getSessionCommandCenterTurnRulesForPrompt(prompt, prior).join('\n');
   return { face, preload, rules };
 }
+
+const said = (content: string, role: Prior['role'] = 'user', visibility?: Prior['visibility']): Prior =>
+  ({ id: `${role}-${content}`, role, content, timestamp: 0, ...(visibility ? { visibility } : {}) });
 
 describe('scheduled inventory foreground routing', () => {
   it.each([
@@ -116,6 +121,28 @@ describe('scheduled inventory foreground routing', () => {
       const recovered = stripTelemetryRecoveryNoticeOrResidue(`${wrapWithTurnSystemContext(rules, prompt)}\n附注`);
       expect(recovered).toBe(`${prompt}\n\n附注`);
     });
+
+  it.each([
+    [[said('设计师名下在跑什么'), said('设计师名下有两个定时任务', 'assistant')], '再查一次'],
+    [[said('我有哪些定时任务'), said('三个', 'assistant')], '那分析师呢？'],
+    [[said('设计师名下在跑什么'), said('两个', 'assistant'), said('再查一次'), said('一个', 'assistant')], 'And the analyst?'],
+  ])('keeps the live list on follow-up turns after an inventory question: %#', (prior, prompt) => {
+    const { face, preload, rules } = scheduleTurn(prompt, prior);
+    expect(face).toContain('list_scheduled_tasks');
+    expect(preload).toContain('list_scheduled_tasks');
+    expect(rules).toContain('call list_scheduled_tasks');
+  });
+
+  it.each([
+    [[said('帮我总结这份会议纪要'), said('好的', 'assistant')], '再查一次'],
+    [[said('我有哪些定时任务', 'user', 'rewound'), said('帮我写封邮件')], '再查一次'],
+    [[said('我有哪些定时任务'), said('三个', 'assistant'), said('帮我写封邮件'), said('写好了', 'assistant'), said('改短一点')], '再短一点'],
+  ])('does not carry the list past unrelated or rewound turns: %#', (prior, prompt) => {
+    const { face, preload, rules } = scheduleTurn(prompt, prior);
+    expect(face).not.toContain('list_scheduled_tasks');
+    expect(preload).not.toContain('list_scheduled_tasks');
+    expect(rules).not.toContain('list_scheduled_tasks');
+  });
 
   it.each([
     '项目名下有哪些文件', '看看自动化测试结果', '设计师名下在跑什么脚本', 'show automation test results',

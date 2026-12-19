@@ -12,7 +12,7 @@ import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
-import { isScheduledTaskInventoryIntent } from './scheduledTaskInventoryIntent';
+import { isScheduledTaskInventoryTurn } from './scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { isSettingsChatIntent } from './settingsChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -151,7 +151,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(
       ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
       : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
   }
-  if (isScheduledTaskInventoryIntent(prompt)) rules.push([
+  if (isScheduledTaskInventoryTurn(prompt, priorMessages)) rules.push([
     '<scheduled_task_inventory>',
     'For questions about existing scheduled tasks (what is running, what a role has, what runs tomorrow or every morning), call list_scheduled_tasks on every request and answer only from its result, never from memory. Pass the exact role if specified, otherwise omit it. '
     + "This tool is read-only. On failure say you couldn't look it up. Only an empty result means none. For unknown or ambiguous roles ask for clarification without broadening. "
@@ -269,7 +269,7 @@ export function getTextForegroundToolNamesForPrompt(
   if (roleProactivity) extras.push('set_role_proactivity');
   if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
-  if (isScheduledTaskInventoryIntent(prompt)) extras.push('list_scheduled_tasks');
+  if (isScheduledTaskInventoryTurn(prompt, priorMessages)) extras.push('list_scheduled_tasks');
   const skillDraft = isSkillDraftChatIntent(prompt);
   if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。

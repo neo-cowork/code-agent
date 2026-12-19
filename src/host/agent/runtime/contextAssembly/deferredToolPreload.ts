@@ -9,7 +9,7 @@ import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
-import { isScheduledTaskInventoryIntent } from '../../../app/scheduledTaskInventoryIntent';
+import { isScheduledTaskInventoryTurn } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
@@ -148,7 +148,8 @@ export function getDeferredToolsToPreloadForTurn(
   }
 
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
-  if (isScheduledTaskInventoryIntent(userText)) tools.add('list_scheduled_tasks');
+  const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
+  if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
   if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {

@@ -24,27 +24,38 @@ async function query(args: Record<string, unknown>) {
 describe('scheduled inventory path', () => {
   const designer = { id: 'art', name: 'Designer', displayName: '设计师' };
   const analyst = { id: 'finance', name: '分析师' };
-  const design = { name: 'Design review', enabled: true, nextRunAt: 123456, action: { type: 'agent', roleId: ' art ', prompt: 'private' } };
-  const asset = { name: 'Asset review', enabled: false, action: { type: 'role-wake', roleId: 'art' } };
-  const revenue = { name: 'Revenue check', enabled: true, action: { type: 'agent', roleId: 'finance' } };
+  const weekly = (expression: string) => ({ type: 'cron', expression });
+  const design = { name: 'Design review', enabled: true, nextRunAt: 123456, schedule: weekly('0 10 * * 2'), action: { type: 'agent', roleId: ' art ', prompt: 'private' } };
+  const asset = { name: 'Asset review', enabled: false, schedule: weekly('0 11 * * 5'), action: { type: 'role-wake', roleId: 'art' } };
+  const revenue = { name: 'Revenue check', enabled: true, schedule: { type: 'every', interval: 2, unit: 'hours' }, action: { type: 'agent', roleId: 'finance' } };
   const jobs = [design, asset, revenue, ...Object.values(BUILTIN_MAINTENANCE_JOB_TAGS).map(tag => ({ ...design, tags: [tag] }))];
 
   it('filters both binding types, strips definitions and refreshes after deletion', async () => {
     listAllAgents.mockReturnValue([designer, analyst]);
     listJobs.mockReturnValue(jobs);
-    const paused = { name: asset.name, role: '设计师', enabled: false, nextRunAt: null, nextRunLocal: null };
-    const active = { name: design.name, role: '设计师', enabled: true, nextRunAt: 123456, nextRunLocal: new Date(123456).toString() };
+    const paused = { name: asset.name, role: '设计师', enabled: false, schedule: 'Weekly on Friday at 11:00', nextRunAt: null, nextRunLocal: null };
+    const active = { name: design.name, role: '设计师', enabled: true, schedule: 'Weekly on Tuesday at 10:00', nextRunAt: 123456, nextRunLocal: new Date(123456).toString() };
     for (const role of ['设计师', 'designer', 'art']) {
       expect(await query({ role })).toEqual({ ok: true, output: JSON.stringify([active, paused]) });
     }
     expect(await query({})).toEqual({ ok: true, output: JSON.stringify([active, paused,
-      { name: revenue.name, role: '分析师', enabled: true, nextRunAt: null, nextRunLocal: null }]) });
+      { name: revenue.name, role: '分析师', enabled: true, schedule: 'Every 2 hours', nextRunAt: null, nextRunLocal: null }]) });
     listJobs.mockReturnValue([{ ...asset, name: '[Cadence] Designer' }]);
     expect(await query({ role: 'art' })).toEqual({ ok: true, output: JSON.stringify([
       { ...paused, name: 'Scheduled wake-up · Designer' },
     ]) });
     listJobs.mockReturnValue([asset, revenue]);
     expect(await query({ role: '设计师' })).toEqual({ ok: true, output: JSON.stringify([paused]) });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('matches a built-in expert by the English name shown in the English UI and labels it that way', async () => {
+    listAllAgents.mockReturnValue([{ id: '牧之', name: '牧之' }, designer]);
+    listJobs.mockReturnValue([{ ...revenue, action: { type: 'agent', roleId: '牧之' } }, design]);
+    const muzhi = { name: revenue.name, role: 'Muzhi', enabled: true, schedule: 'Every 2 hours', nextRunAt: null, nextRunLocal: null };
+    for (const role of ['Muzhi', 'muzhi', '牧之']) {
+      expect(await query({ role })).toEqual({ ok: true, output: JSON.stringify([muzhi]) });
+    }
     expect(emit).not.toHaveBeenCalled();
   });
 
