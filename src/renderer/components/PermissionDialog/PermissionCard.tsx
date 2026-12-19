@@ -55,7 +55,10 @@ function mailboxLabel(account: string): string {
     .replace(/(?<!\S)(?:~?\/|[A-Za-z]:\\)\S+/gu, '•••')
     .replace(/(?<![^\s<>@])([^\s<>@]+)@/gu, (_, local: string) => {
       const chars = Array.from(local);
-      return chars[0] + '•••' + (chars.length > 2 ? chars.at(-1) : '') + '@';
+      // Keep recognizable prefixes and suffixes even when addresses share initials.
+      const prefix = Math.max(1, Math.floor(chars.length / 2));
+      const hidden = Math.min(3, Math.ceil(chars.length / 3));
+      return chars.slice(0, prefix).join('') + '•••' + chars.slice(prefix + hidden).join('') + '@';
     }) || '•••';
 }
 
