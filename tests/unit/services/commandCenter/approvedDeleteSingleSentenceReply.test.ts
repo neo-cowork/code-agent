@@ -116,12 +116,14 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
   });
 
   it.each([
-    ['done_verified', true, false, 'The form was submitted'],
-    ['fallback', true, true, 'couldn’t verify'],
-    ['done_verified', true, true, 'couldn’t verify'],
-    ['fallback', false, true, ''],
-    ['done_verified', false, false, ''],
-  ] as const)('handles HTTP 400 after browser %s (sent=%s fallback=%s)', async (status, sentFormData, fallback, expected) => {
+    ['done_verified', true, false, 'The form was submitted', 'error'],
+    ['done_verified', true, false, 'The form was submitted', 'completed'],
+    ['done_verified', true, false, '', 'mixed'],
+    ['fallback', true, true, 'couldn’t verify', 'error'],
+    ['done_verified', true, true, 'couldn’t verify', 'error'],
+    ['fallback', false, true, '', 'error'],
+    ['done_verified', false, false, '', 'error'],
+  ] as const)('reports browser %s (sent=%s fallback=%s) with %s on %s', async (status, sentFormData, fallback, expected, terminal) => {
     const manager = new TestTaskManager();
     const prompt = 'Submit the registration form and verify the result.';
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -143,11 +145,21 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
         metadata: { action: 'execute_goal', status, fallback, sentFormData },
       },
     }, taskId);
-    manager.emitTaskEvent({ type: 'task_error', sessionId: SESSION_ID, data: { taskId, error: 'HTTP 400 traceId' } });
+    if (terminal === 'error') {
+      manager.emitTaskEvent({ type: 'task_error', sessionId: SESSION_ID, data: { taskId, error: 'HTTP 400 traceId' } });
+    } else {
+      manager.emitAgentEvent(SESSION_ID, {
+        type: 'tool_call_start',
+        data: { id: 'check', name: 'Browser', arguments: { action: terminal === 'mixed' ? 'click' : 'get_dom_snapshot' } },
+      }, taskId);
+      manager.emitTaskEvent({
+        type: 'task_completed', sessionId: SESSION_ID, data: { taskId, conclusion: 'Registration complete via execute_goal.' },
+      });
+    }
     await vi.waitFor(() => expect(manager.sendMessage.mock.calls.length + manager.deliverForegroundReply.mock.calls.length).toBe(1));
     if (!expected) {
       expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
-      expect(JSON.stringify(manager.sendMessage.mock.calls)).toContain('已失败');
+      if (terminal === 'error') expect(JSON.stringify(manager.sendMessage.mock.calls)).toContain('已失败');
       return;
     }
     expect(manager.sendMessage).not.toHaveBeenCalled();

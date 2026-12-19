@@ -43,7 +43,7 @@ import { formatPptComposedReply } from '../../../shared/i18n/pptComposedReply';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
-import { browserFormInterruption } from '../../../shared/i18n/sessionTaskDeliveryFailure';
+import { browserFormReply } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -697,8 +697,8 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
-      if (status === 'failed' && task.browserFormInterrupted && task.browserFormReceipt && !task.leftoverPaths) {
-        const content = browserFormInterruption[resolveFixedReplyLocale()][task.browserFormReceipt];
+      if (task.useBrowserFormReceipt && task.browserFormReceipt && !task.leftoverPaths) {
+        const content = browserFormReply[resolveFixedReplyLocale()][task.browserFormReceipt];
         await manager.deliverForegroundReply(sessionId, {
           id: `session-form-receipt-${task.id}`,
           role: 'assistant',
