@@ -52,6 +52,12 @@ vi.mock('../../../src/host/lsp/installer', async (original) => ({
     throw new Error('Language servers are not installed in this test');
   },
 }));
+// The run finalizer awaits follow-up suggestions from the quick model; with a key in the environment that
+// is a real network call that can stall the settle for 20 s. Answer as an unconfigured quick model does.
+vi.mock('../../../src/host/model/quickModel', async (original) => ({
+  ...(await original<typeof import('../../../src/host/model/quickModel')>()),
+  quickTask: async () => ({ success: false, error: 'Quick model not configured', failureReason: 'not_configured' }),
+}));
 vi.mock('../../../src/cli/adapter', () => ({
   createCLIAgent: async () => ({
     getConfig: () => ({ modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' }, systemPrompt: '' }),
@@ -453,8 +459,40 @@ describe('a web run moved to background whose delete program reported a failure'
   });
 
   it('stays completed when a command that runs no delete program prints an old delete failure', async () => {
-    const row = await runWeb('cat cleanup.log', completedCommand('rm: cache.json: Permission denied'));
+    // `rm` appears in the command only as part of a file name; no rm runs.
+    const row = await runWeb('cat rm.log', completedCommand('rm: cache.json: Permission denied'));
     expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('a cd before the failing delete names the file in that folder even when the same name sits in the workspace', async () => {
+    const reportsCache = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(reportsCache, '{"rows":2}\n');
+    const row = await runWeb('cd reports && unlink cache.json',
+      failedCommand('unlink: cache.json: Operation not permitted'));
+    await expectIncomplete(row, reportsCache);
+    expect(existsSync(cache)).toBe(true);
+  });
+
+  it('stays completed when only the file in the cd folder was later removed and the workspace one is untouched', async () => {
+    const reportsCache = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(reportsCache, '{"rows":2}\n');
+    const row = await runWeb('cd reports && unlink cache.json',
+      failedCommand('unlink: cache.json: Operation not permitted'),
+      async () => rm(reportsCache, { force: true }));
+    expect(existsSync(reportsCache)).toBe(false);
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when the failed folder was removed later in the same command and the workspace has one of that name', async () => {
+    // `cd sub && rmdir cache; rm -rf cache`: rmdir reported sub/cache, then rm -rf removed it (still inside sub).
+    await mkdir(join(workspace, 'cache'));
+    await mkdir(join(workspace, 'sub'));
+    const row = await runWeb('cd sub && rmdir cache; rm -rf cache', completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
+    expect(existsSync(join(workspace, 'cache'))).toBe(true);
     expectCompleted(row);
   });
 });
