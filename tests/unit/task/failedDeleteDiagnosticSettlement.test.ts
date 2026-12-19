@@ -510,6 +510,38 @@ describe('a web run moved to background whose delete program reported a failure'
     await expectIncomplete(row, cache);
   });
 
+  it.each([
+    ['open', 'python3', (name: string) => `python3 -c "import os; os.unlink('${name}')"; echo "exit=$?"`,
+      (name: string) => `PermissionError: [Errno 1] Operation not permitted: '${name}'`],
+    ['copy', 'node', (name: string) => `node -e "require('fs').rmSync('${name}')"; echo "exit=$?"`,
+      (name: string) => `Error: EPERM: operation not permitted, unlink '${name}'`],
+  ])('a masked inline delete of a file named like "%s" (%s) is recorded like any other', async (word, _runtime, command, line) => {
+    const name = `old-report-cache-${word}.tmp`;
+    const target = join(workspace, name);
+    await writeFile(target, 'cache\n');
+    const row = await runWeb(command(name), maskedCommand('exit=1', line(name)));
+    await expectIncomplete(row, target);
+  });
+
+  it('stays completed when a later step removed the file a masked inline Python delete could not', async () => {
+    const row = await runWeb(`python3 -c "import os; os.unlink('cache.json')"; echo "exit=$?"`,
+      maskedCommand('exit=1', "PermissionError: [Errno 1] Operation not permitted: 'cache.json'"),
+      async () => rm(cache, { force: true }));
+    expect(existsSync(cache)).toBe(false);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['a Python comment', `python3 -c 'print(1) # os.unlink("cache.json")'`, '1'],
+    ['a Node template string', 'node -e \'console.log(`fs.unlinkSync("cache.json")`)\'', 'fs.unlinkSync("cache.json")'],
+    ['Node comments', `node -e '/* fs.unlinkSync("cache.json") */ // fs.rmSync("cache.json")'`, ''],
+    ['a Python delete that then rebuilt the file', `python3 -c "import os; os.unlink('cache.json'); open('cache.json', 'w').write('{}')"`, ''],
+  ])('stays completed when an inline script only had %s', async (_shape, command, stdout) => {
+    const row = await runWeb(command, completedCommand(stdout));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
   it('stays completed when an inline Python delete worked and only an unrelated write was refused', async () => {
     const row = await runWeb(`python3 -c "import os; os.unlink('obsolete.tmp'); open('cache.json', 'w').write('{}')"`,
       failedCommand("PermissionError: [Errno 13] Permission denied: 'cache.json'"));
