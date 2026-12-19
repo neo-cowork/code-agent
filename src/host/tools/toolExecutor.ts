@@ -1,3 +1,4 @@
+import { checkPrivateReadConsent } from '../permissions/privateReadConsent';
 import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
@@ -2799,6 +2800,8 @@ export class ToolExecutor {
       } // end needsUserApproval
     }
 
+    const refusal = !pluginOrigin && await checkPrivateReadConsent(context, sessionPermissionMode, executionToolName, params, this.ledgerOrigin);
+    if (refusal) return refusal;
     const toolCache = getToolCache();
     const toolCacheScope = {
       sessionId: effectiveSessionId,
@@ -2806,7 +2809,6 @@ export class ToolExecutor {
     };
     const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
 
-    // Check cache for cacheable tools
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
       if (cached) {
@@ -2905,7 +2907,6 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Preserve terminal approvals already recorded; connector reads retain their own gate.
       if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
