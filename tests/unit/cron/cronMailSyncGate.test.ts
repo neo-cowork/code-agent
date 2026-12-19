@@ -1090,3 +1090,44 @@ describe('prereview 2 gaps (2026-12-19): counted labels, a place-only calendar t
     ]);
   });
 });
+
+describe('prereview 3 (2026-12-19): a calendar entry confirms an item only when it supports the action itself', () => {
+  const capped = (item: string) => `可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：「${item}」`;
+  const PLACE_ONLY_EVENT = [{ title: '客户公司3楼会议室', startMs: todayAt10() }];
+  /** The cached mail is listed under another wording, so it shares no three characters with the item. */
+  const CACHED_CONTRACT = '701|合同签署安排|client@example.com|2026-12-05T07:40:00|false';
+  const CONTRACT_NO_TIME = '客户要求今天到客户公司3楼会议室签合同';
+  const CALENDAR_AT_10 = '10:00 客户公司3楼会议室开会（日历）。';
+
+  it('inline and list forms: the place-only title does not confirm signing the contract there, even with no time and no shared words; the 10:00 meeting keeps its tier', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = ['<cron_summary>', 'urgency: must_today', `今日必办：${CONTRACT_NO_TIME}`, '## 今日必办', `- ${CALENDAR_AT_10}`, `- ${CONTRACT_NO_TIME}`, '</cron_summary>'].join('\n');
+    scriptRun({
+      lists: [{ account: '163-action', mailbox: 'INBOX' }], syncReplies: ['163-action|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: PLACE_ONLY_EVENT, listOutput: CACHED_CONTRACT, answer,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('can_wait');
+    const lines = result.digest.summary.split('\n').slice(2);
+    expect(lines[0]).toBe(capped(CONTRACT_NO_TIME));
+    expect(lines.slice(1)).toEqual(['## 今日必办', `- ${CALENDAR_AT_10}`, `- ${capped(CONTRACT_NO_TIME)}`]);
+    // The review card files both contract lines under can wait; nothing about the contract is left at must-do-today.
+    const checkFirst = { urgency: 'can_wait', text: capped(CONTRACT_NO_TIME).replace(/^可以稍后：/, '') };
+    expect(reviewCard()?.triage?.items).toEqual([checkFirst, checkFirst]);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+
+  it('an English item that only adds everyday words to a calendar title read this run keeps its tier, whatever the listed mail is called', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const item = 'Board meeting at 10:00 today (calendar), about 2 hours from now.';
+    const answer = ['<cron_summary>', 'urgency: must_today', `Must do today: ${item}`, 'FYI: nothing on the calendar tomorrow.', '</cron_summary>'].join('\n');
+    scriptRun({
+      lists: [{ account: '163-board', mailbox: 'INBOX' }], syncReplies: ['163-board|ok'], inboxAgesMs: [10 * HOUR_MS], inboxSyncLog: 'offline',
+      calendarEvents: [{ title: 'Board meeting', startMs: todayAt10() }], listOutput: '702|Today\'s newsletter|news@example.com|2026-12-05T07:40:00|false', answer,
+    });
+    const { result } = await runNow(morningTriageInput('en'), 1);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.digest.summary.split('\n').slice(2)).toEqual([`Must do today: ${item}`, 'FYI: nothing on the calendar tomorrow.']);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+});

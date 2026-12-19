@@ -30,7 +30,7 @@ import {
   CRON_MAIL_SYNC_UNCONFIRMED_NOTICE_EN,
   resolveCronReplyLanguage,
 } from './cronAgentPrompt';
-import { confirmedElsewhere, readConfirmingEntries, readListedSubjects, type CronMailSyncSources } from './cronMailSyncSources';
+import { confirmedElsewhere, readConfirmingEntries, type CronMailSyncSources } from './cronMailSyncSources';
 import type { CronAgentActionResult } from './cronNormalizers';
 import { sanitizePushBody } from './cronResultDelivery';
 
@@ -120,7 +120,7 @@ function capMustTodayItems(text: string, sources: CronMailSyncSources): string {
  */
 type CronMailSyncState = 'failed' | 'stale' | 'unconfirmed';
 
-/** A run whose mail read is not confirmed, what else it read fine, and what the unconfirmed mailbox listed. */
+/** A run whose mail read is not confirmed, and the calendar events / reminders it read fine. */
 interface CronMailSyncRead extends CronMailSyncSources {
   state: CronMailSyncState;
 }
@@ -135,8 +135,7 @@ function syncState(sync: object): CronMailSyncState | undefined {
 
 /**
  * For each mailbox (account + folder) the run listed, the latest successful list decides; 'failed'
- * outranks 'unconfirmed', which outranks 'stale'. Also collects the calendar events / reminders read and
- * the subjects the unconfirmed lists returned.
+ * outranks 'unconfirmed', which outranks 'stale'. Also collects the calendar events / reminders read.
  */
 export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | 'toolCalls' | 'toolResults'>[]): CronMailSyncRead | undefined {
   const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
@@ -145,7 +144,7 @@ export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | '
     for (const call of message.toolCalls ?? []) calls.set(call.id, { name: call.name, args: call.arguments ?? {} });
   }
   const stateByMailbox = new Map<string, CronMailSyncState | undefined>();
-  const sources: CronMailSyncSources = { entries: [], unconfirmedSubjects: [] };
+  const sources: CronMailSyncSources = { entries: [] };
   for (const message of messages) {
     if (message.role !== 'tool') continue;
     for (const result of message.toolResults ?? []) {
@@ -157,9 +156,7 @@ export function cronRunReadStaleMail(messages: readonly Pick<Message, 'role' | '
       const key = call
         ? JSON.stringify([String(call.args.account ?? '').trim(), String(call.args.mailbox ?? '').trim()])
         : result.toolCallId;
-      const state = syncState(sync);
-      stateByMailbox.set(key, state);
-      if (state) sources.unconfirmedSubjects.push(...readListedSubjects(result.metadata));
+      stateByMailbox.set(key, syncState(sync));
     }
   }
   const states = [...stateByMailbox.values()];
