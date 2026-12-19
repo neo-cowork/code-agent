@@ -54,7 +54,10 @@ export async function checkPrivateReadConsent(
   // Explicit stricter rules keep their own approval and cannot be remembered here.
   if (rule.kind === 'ask' || rule.kind === 'handback' || rule.kind === 'denied' || context.forcePermissionHandler) return;
 
-  const account = tool === 'mail' && typeof params.account === 'string' && params.account.trim()
+  // list_accounts ignores any supplied account. Only these actions filter by it.
+  const filtered = tool === 'mail' && (params.action === 'list_mailboxes'
+    || params.action === 'list_messages' || params.action === 'read_message');
+  const account = filtered && typeof params.account === 'string' && params.account.trim()
     ? params.account : undefined;
   const scope: Scope = { category: tool, account };
   const granted = () => matchToolGrant(sessionId, tool, target()) === 'session'

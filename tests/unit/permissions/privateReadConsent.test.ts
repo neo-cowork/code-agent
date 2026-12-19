@@ -137,3 +137,28 @@ it('coalesces simultaneous first reads', async () => {
   await Promise.all(['list_lists', 'list_reminders'].map(action => executor.execute('reminders', { action }, options)));
   expect(ask).toHaveBeenCalledOnce();
 });
+
+it('list_accounts with account A still needs all accounts and denial prevents enumeration', async () => {
+  const { executor, ask, options, allowSession } = setup();
+  allowSession();
+  const scoped = await executor.execute('mail', { action: 'list_mailboxes', account: 'A' }, options);
+  expect(scoped.success).toBe(true);
+  expect(ask.mock.calls[0][0].privateRead?.account).toBe('A');
+
+  const args = { action: 'list_accounts', account: 'A' };
+  connector.execute.mockClear();
+  ask.mockResolvedValue({ approved: false, denialSource: 'user' });
+  const refused = await executor.execute('mail', args, { ...options, sourceMessageId: randomUUID() });
+  expect(connector.execute).not.toHaveBeenCalled();
+  expect(refused.success).toBe(false);
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(ask.mock.calls[1][0].privateRead).toEqual({ category: 'mail', account: undefined });
+
+  allowSession();
+  const approved = await executor.execute('mail', args, { ...options, sourceMessageId: randomUUID() });
+  expect(approved.success).toBe(true);
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(connector.execute).toHaveBeenCalledExactlyOnceWith('list_accounts', expect.anything());
+  await executor.execute('mail', { action: 'list_mailboxes', account: 'B' }, options);
+  expect(ask).toHaveBeenCalledTimes(3);
+});
