@@ -14,12 +14,12 @@ import type {
 } from '../../../src/shared/contract/swarmTrace';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
-const lang = vi.hoisted(() => ({ t: undefined as unknown }));
+const lang = vi.hoisted(() => ({ t: undefined as unknown, language: 'zh' as 'zh' | 'en' }));
 const swarmState: { agents: SwarmAgentState[]; activeSessionId: string | undefined; messages: never[] } = {
   agents: [], activeSessionId: 'session-1', messages: [],
 };
 
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({ t: lang.t }) }));
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({ t: lang.t, language: lang.language }) }));
 vi.mock('../../../src/renderer/stores/swarmStore', () => ({
   useSwarmStore: (selector: (state: typeof swarmState) => unknown) => selector(swarmState),
 }));
@@ -64,15 +64,37 @@ const FORBIDDEN_SUBSTRINGS = [
 const CASES = [
   {
     name: 'zh',
+    language: 'zh',
     t: zh,
     expectedCounts: '完成 2 项、失败 0 项',
+    expectedTimeLabels: ['17:30:02', '09:00:01', '00:00:00'],
   },
   {
     name: 'en',
+    language: 'en',
     t: en,
     expectedCounts: 'Done: 2 · Failed: 0',
+    expectedTimeLabels: ['05:30:02 PM', '09:00:01 AM', '12:00:00 AM'],
   },
 ] as const;
+
+function normalizeTimeText(value: string | null | undefined): string {
+  return (value ?? '').replace(/[\u00a0\u202f]/g, ' ');
+}
+
+/**
+ * 替身「浏览器默认区域是 en-US」，不依赖跑测试的机器自己的区域：
+ * 时间格式化若把区域交给浏览器（不传或传空数组），一律按 en-US 出 12 小时制；显式区域原样走真 Intl。
+ */
+function stubEnUsBrowserDefaultLocale(): () => void {
+  const toLocaleTimeString = Date.prototype.toLocaleTimeString;
+  const leavesLocaleToTheBrowser = (locales: Parameters<typeof toLocaleTimeString>[0]): boolean =>
+    locales === undefined || (Array.isArray(locales) && locales.length === 0);
+  const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(function (this: Date, locales, options) {
+    return toLocaleTimeString.call(this, leavesLocaleToTheBrowser(locales) ? 'en-US' : locales, options);
+  });
+  return () => spy.mockRestore();
+}
 
 function detailWithEvents(events: SwarmRunEventRecord[]): SwarmRunDetail {
   return {
@@ -82,11 +104,12 @@ function detailWithEvents(events: SwarmRunEventRecord[]): SwarmRunDetail {
   };
 }
 
-describe.each(CASES)('成员页运行轨迹事件名映射 ($name)', ({ t, expectedCounts }) => {
+describe.each(CASES)('成员页运行轨迹事件名映射 ($name)', ({ language, t, expectedCounts, expectedTimeLabels }) => {
   const copy = t.expert.memberBar.runTrailEvents;
 
   beforeEach(() => {
     lang.t = t;
+    lang.language = language;
     invokeMock.mockReset();
     swarmState.agents = [];
     useBackgroundTaskStore.setState({ tasks: [] });
@@ -184,6 +207,59 @@ describe.each(CASES)('成员页运行轨迹事件名映射 ($name)', ({ t, expec
 
     expect(rows[6].textContent).toContain(copy.agentUpdated);
     expect(rows[6].querySelector('p')).toBeNull();
+  });
+
+  it('formats durable-event timestamps with the UI language instead of the en-US browser default, including morning, afternoon, and midnight', async () => {
+    const restoreBrowserDefaultLocale = stubEnUsBrowserDefaultLocale();
+    try {
+      const localTime = (hour: number, minute: number, second: number) => new Date(2026, 11, 2, hour, minute, second).getTime();
+      // 本用例的浏览器默认区域是替身出来的 en-US，不是跑测试的机器的区域：
+      // 把区域交给浏览器的格式化会出 AM/PM，所以下面的中文断言在任何机器上都不是空过。
+      expect(normalizeTimeText(new Date(localTime(17, 30, 2)).toLocaleTimeString())).toBe('5:30:02 PM');
+      const events: SwarmRunEventRecord[] = [
+        {
+          id: 101, runId: 'run-1', seq: 1, timestamp: localTime(0, 0, 0),
+          eventType: 'swarm:started', agentId: null, level: 'info',
+          title: 'started', summary: 'started total=2',
+          payload: null,
+        },
+        {
+          id: 102, runId: 'run-1', seq: 2, timestamp: localTime(9, 0, 1),
+          eventType: 'swarm:agent:added', agentId: RAW_AGENT_ID, level: 'info',
+          title: 'agent:added', summary: 'agent added',
+          payload: null,
+        },
+        {
+          id: 103, runId: 'run-1', seq: 3, timestamp: localTime(17, 30, 2),
+          eventType: 'swarm:completed', agentId: null, level: 'info',
+          title: 'completed', summary: 'completed',
+          payload: null,
+        },
+      ];
+
+      invokeMock.mockImplementation((channel: unknown) => {
+        if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([ledgerRun]);
+        if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detailWithEvents(events));
+        return Promise.resolve(null);
+      });
+
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => expect(screen.getAllByTestId('member-run-trail-event')).toHaveLength(3));
+
+      expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL, {
+        sessionId: 'session-1',
+        runId: 'run-1',
+      });
+      const rows = screen.getAllByTestId('member-run-trail-event');
+      expect(rows.map((row) => normalizeTimeText(row.firstElementChild?.textContent))).toEqual(expectedTimeLabels);
+      if (language === 'zh') {
+        for (const row of rows) {
+          expect(normalizeTimeText(row.firstElementChild?.textContent)).not.toMatch(/AM|PM/);
+        }
+      }
+    } finally {
+      restoreBrowserDefaultLocale();
+    }
   });
 
   it('consumes persisted lifecycle events for this member + run-level only, in reverse chronological order, and maps remaining event types', async () => {
