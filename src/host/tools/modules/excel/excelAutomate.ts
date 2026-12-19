@@ -202,6 +202,9 @@ export async function executeExcelAutomate(
         onProgress?.({ stage: 'completing', percent: 100 });
         ctx.logger.debug('ExcelAutomate done', { action, ok: legacyResult.success });
         const result = adaptLegacyResult(legacyResult);
+        if (!result.ok && legacyResult.userMessage) {
+          return { ...result, code: legacyResult.code, userMessage: legacyResult.userMessage };
+        }
         if (!result.ok) return result;
         const artifact = args.dry_run
           ? undefined

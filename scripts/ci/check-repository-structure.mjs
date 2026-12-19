@@ -113,7 +113,10 @@ const limits = {
   // 和完整构建，或让泄漏扫描漏掉 paths 之外的文件。不能折进 repository-structure.yml：
   // 那个门是 3 分钟导航棘轮，浅克隆、不装依赖。不设 paths：密钥可以出现在任意路径
   // 和提交说明里，按目录收窄会漏检。
-  workflows: 22,
+  // 23: build-dev-macos.yml — P0.4 免费 macos-15 免签名 Dev .app 预打包工作流
+  //（每 2 小时 schedule + workflow_dispatch，ad-hoc 签名、无证书/公证/发布权限，
+  // 不与 release.yml 混用，供 mini realrun-launch.sh 优先下载 Artifact）。
+  workflows: 23,
 };
 
 const navigationFiles = [
