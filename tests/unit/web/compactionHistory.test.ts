@@ -7,7 +7,7 @@ function row(id: string, role: Message['role'], fields?: Partial<Message>): Mess
   return { id, role, timestamp: 1, content: id, ...fields };
 }
 
-function marker(id: string, compactedMessageIds: string[] | undefined, fields: Partial<CompactionBlock> = {}): Message {
+function marker(id: string, compactedMessageIds?: string[], fields: Partial<CompactionBlock> = {}): Message {
   return row(id, 'system', {
     compaction: {
       type: 'compaction', content: id, timestamp: 2, source: 'auto_threshold',
@@ -22,7 +22,7 @@ const exchange = [
   row('result', 'tool', { toolResults: [{ toolCallId: 'lookup', success: true, output: 'value' }] }),
 ];
 
-const ids = (messages: Message[]) => messages.map(message => message.id);
+const ids = (messages: Array<{ id: string }>) => messages.map(message => message.id);
 
 it('unions overlapping and superseded boundaries without splitting the surviving exchange', () => {
   const latest = marker('latest', ['first', 'b', 'c']);
