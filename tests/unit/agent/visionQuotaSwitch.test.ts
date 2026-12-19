@@ -202,7 +202,11 @@ describe('看图候选顺序', () => {
     [MODEL_API_ENDPOINTS.zhipuOfficial.replace('/api/', '/api/coding/'), VISION_DEFAULT_MODELS.zhipu],
   ])('智谱地址是 %s 时先用 %s：0ki 中转拒绝 glm-5.4', (baseUrl, expected) => {
     state.providers.zhipu = { baseUrl };
-    expect(candidates()[0]).toMatchObject({ provider: 'zhipu', model: expected });
+    const list = candidates();
+    expect(list.find((c) => c.provider === 'zhipu')).toMatchObject({ provider: 'zhipu', model: expected });
+    expect(list[0]).toMatchObject(expected === ZHIPU_VISION_MODEL
+      ? { provider: 'xiaomi', model: DEFAULT_MODELS.vision }
+      : { provider: 'zhipu', model: expected });
     // 主模型是别家、智谱只当备用时也一样
     expect(candidates({ ...MAIN, provider: 'deepseek', model: 'deepseek-v4-pro' } as ModelConfig)
       .find((c) => c.provider === 'zhipu')?.model).toBe(expected);
@@ -216,9 +220,11 @@ describe('看图候选顺序', () => {
     expect(list.findIndex((c) => c.model === 'glm-4.6v')).toBeGreaterThan(0);
   });
 
-  it('主模型那家没有看图型号时，套餐和免费的排在按量付费前面', () => {
+  it('主模型那家没有在售看图型号时，新型号仍排在旧套餐前面', () => {
     state.keys = { claude: 'k', openai: 'k', xiaomi: 'k' };
-    expect(candidates({ ...MAIN, provider: 'perplexity', model: 'sonar' } as ModelConfig).map((c) => c.provider)[0]).toBe('xiaomi');
+    const list = candidates({ ...MAIN, provider: 'perplexity', model: 'sonar' } as ModelConfig);
+    expect(list.slice(0, 3).map((c) => c.model)).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'claude-fable-5-2']);
+    expect(list.findIndex((c) => c.provider === 'xiaomi')).toBeGreaterThan(2);
   });
 
   it('智谱套餐接成自定义连接时，同样先用智谱最新的看图型号，其次才是别家', () => {

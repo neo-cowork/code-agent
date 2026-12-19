@@ -173,6 +173,12 @@
           "scaffoldTier": "strong"
         },
         {
+          "id": "gemini-helium",
+          "label": "Google Gemini Helium",
+          "desc": "1M · 多模态推理",
+          "evalEligible": false
+        },
+        {
           "id": "gemini-4-neon",
           "label": "Gemini 4 Neon",
           "desc": "1M · Gemini 4 高性能推理"
@@ -618,6 +624,13 @@
           "evalEligible": false
         },
         {
+          "id": "google/gemini-helium",
+          "label": "Google Gemini Helium",
+          "group": "Google Gemini",
+          "desc": "1M · 多模态推理",
+          "evalEligible": false
+        },
+        {
           "id": "google/gemini-4-hydrogen",
           "label": "Gemini 4 Hydrogen",
           "group": "Google Gemini",
@@ -740,6 +753,12 @@
           "label": "Doubao Seed 2.1 Pro",
           "desc": "1M · 最新多模态推理旗舰",
           "scaffoldTier": "strong"
+        },
+        {
+          "id": "doubao-seed-2-2-turbo-261215",
+          "label": "Doubao Seed 2.2 Turbo",
+          "desc": "1M · 多模态推理",
+          "evalEligible": false
         },
         {
           "id": "doubao-seed-2-1-turbo-260628",

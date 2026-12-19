@@ -42,7 +42,7 @@ import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
 const logger = createLogger('ModelDecision');
 
 export type { BillingMode, ModelDecision, ModelDecisionReason } from '../../shared/contract/modelDecision';
-export type ModelDecisionProviderSettings = Pick<ModelProviderSettings, 'enabled' | 'billingMode' | 'displayName' | 'baseUrl' | 'protocol'>;
+export type ModelDecisionProviderSettings = Pick<ModelProviderSettings, 'enabled' | 'models' | 'apiKeyConfigured' | 'billingMode' | 'displayName' | 'baseUrl' | 'protocol'>;
 
 export interface ModelDecisionInput {
   /** 请求的模型配置（会话默认或 override） */
@@ -533,6 +533,22 @@ export function resolveModelDecision(input: ModelDecisionInput): ModelDecisionRe
     const { profile, rule } = taskStrategy.mode === 'manual'
       ? { profile: (taskStrategy.defaultProfile || 'main') as TaskStrategyProfileId, rule: undefined }
       : resolveStrategyProfile(taskStrategy, intent);
+    // 视觉档的选择跨停用保留。不可用时只在本轮沿用当前配置，不改写设置。
+    const vision = taskStrategy.profiles?.vision;
+    if (profile === 'vision' && vision && taskStrategy.mode === 'auto') {
+      const connection = input.providerSettings?.[vision.provider];
+      const missingKey = connection?.apiKeyConfigured === false && vision.provider !== 'local'
+        && !(requestedConfig.provider === vision.provider && requestedConfig.apiKey);
+      if (connection?.enabled === false || connection?.models?.[vision.model]?.enabled === false || missingKey) {
+        return {
+          config: requestedConfig,
+          decision: {
+            ...buildDecision('fallback-availability', requestedConfig.provider, requestedConfig.model, complexity),
+            fallbackFrom: `${vision.provider}/${vision.model}`,
+          },
+        };
+      }
+    }
     const decidedConfig = applyStrategySlot(requestedConfig, taskStrategy, profile);
     const reason = STRATEGY_REASON_BY_PROFILE[profile] || 'strategy-main';
     return {

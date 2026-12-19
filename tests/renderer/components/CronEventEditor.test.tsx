@@ -694,7 +694,7 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     const openSystemSettings = zh.settings.nativeConnectors.openAutomationSettings;
     for (const [reason, expected, buttons] of [
       ['connector-not-enabled', cc.eventMailUnavailableNotEnabled, [cc.eventMailGoSettings]],
-      ['not-authorized', zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replace('{name}', zh.settings.nativeConnectors.grid.labels.mail), [openSystemSettings, cc.eventMailRetry]],
+      ['not-authorized', zh.connectorRecovery.mailTriggerDenied, [openSystemSettings, cc.eventMailRetry]],
       ['unsupported-platform', cc.eventMailUnavailablePlatform, []],
     ] as const) {
       stubMailSources({ ok: false, reason });
@@ -712,7 +712,7 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
   it.each([
     ['zh', '系统设置 > 隐私与安全性 > 自动化', zh],
     ['en', 'System Settings under Privacy & Security > Automation', en],
-  ] as const)('没授权时，%s 界面显示可照做的系统设置路径及两个操作', async (language, settingsPath, t) => {
+  ] as const)('没授权时，%s 界面的提示钉死下游口径（还没允许 Agent Neo 读邮件 → 系统设置路径 → 点重试）并给两个操作', async (language, settingsPath, t) => {
     const originalLanguage = useAppStore.getState().language;
     useAppStore.setState({ language });
     try {
@@ -722,8 +722,13 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
       fireEvent.change(controlForLabel(t.cronCenter.editorChrome.scheduleTypeLabel), { target: { value: 'event-mail' } });
 
       const banner = await screen.findByTestId('cron-event-mail-unavailable');
-      expect(banner.querySelector('p')?.textContent).toContain(settingsPath);
-      expect(banner.querySelector('p')?.textContent).not.toMatch(/检查\/授权|Check \/ Authorize/);
+      const guidance = banner.querySelector('p')?.textContent ?? '';
+      // 逐字 = connectorRecovery.mailTriggerDenied（下游口径），不是设置页那份通用的「再检查一次」。
+      expect(guidance).toBe(t.connectorRecovery.mailTriggerDenied);
+      for (const fragment of ['Agent Neo', settingsPath, language === 'zh' ? '邮件' : 'Mail', t.cronCenter.eventMailRetry]) {
+        expect(guidance).toContain(fragment);
+      }
+      expect(guidance).not.toMatch(/检查|heck/);
       expect(within(banner).getByRole('button', { name: t.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();
       expect(within(banner).getByRole('button', { name: t.cronCenter.eventMailRetry })).toBeTruthy();
     } finally {
