@@ -1551,6 +1551,40 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
       expect(await renderTurnBodies(sessionId)).toEqual(['首句还没说完', '续答第一句。续答第二句。']);
     });
 
+    it('keeps the tool calls of a snapshot that has no body delta yet', async () => {
+      const sessionId = 'session-tool-only-snapshot';
+      const turnId = 'turn-tool-only-snapshot';
+      const user: Message = { id: 'u-tool-only-snapshot', role: 'user', content: '读周报', timestamp: 1 };
+      const hostTurn = new TurnState();
+      hostTurn.beginRun('读周报');
+      hostTurn.beginTurn(turnId, 'span-tool-only-snapshot');
+      const capture = createTurnStreamSnapshotCapture({ sessionId, runId: 'run-tool-only-snapshot', workingDirectory: workspaceDir, turn: hostTurn });
+      cleanups.push(() => capture.dispose());
+      // Only the tool call's arguments have streamed: no message_delta was sent yet.
+      capture.onSnapshot({
+        content: '', reasoning: '', estimatedTokens: 4, timestamp: 40, isFinal: false,
+        toolCalls: [{ id: 'call-read-1', name: 'Read', arguments: '{"file_path":"项目周报.md"' }],
+      });
+      expect(loadStreamSnapshot({ workingDir: workspaceDir, sessionId })).toMatchObject({
+        turnId, deltaSeq: 0, segmentBaseDeltaSeq: 0, toolCalls: [{ id: 'call-read-1', name: 'Read' }],
+      });
+
+      const { emit, store } = setUpRenderer(sessionId, user, async () => (
+        makeSessionPayload(sessionId, user, loadStreamSnapshot({ workingDir: workspaceDir, sessionId }))
+      ));
+      const toolRows = () => store().messages.filter((m) => m.role === 'assistant')
+        .map((m) => [m.id, (m.toolCalls ?? []).map((call) => [call.id, call.name, call.arguments])]);
+
+      emit('turn_start', { turnId });
+      await store().switchSession(sessionId, { force: true });
+      expect(toolRows()).toEqual([[turnId, [['call-read-1', 'Read', { file_path: '项目周报.md' }]]]]);
+
+      // A page opened fresh on the running session gets the same tool row.
+      useSessionStore.setState({ currentSessionId: null, messages: [] });
+      await store().switchSession(sessionId);
+      expect(toolRows()).toEqual([[turnId, [['call-read-1', 'Read', { file_path: '项目周报.md' }]]]]);
+    });
+
     it('drops a stale numbered snapshot when the same turn reply is committed during the forced reload', async () => {
       const sessionId = 'session-commit-during-reload';
       const turnId = 'turn-commit-during-reload';

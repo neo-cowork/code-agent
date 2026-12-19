@@ -130,8 +130,9 @@ function reconcileTurn(
   const breakEnds = breakRows.map((row) => finiteSeq(row.metadata?.streamBreakDeltaSeq));
   const endsKnown = breakEnds.every((end) => end !== undefined);
   const savedThrough = endsKnown ? Math.max(0, ...(breakEnds as number[])) : info.base;
-  // 快照覆盖到的序号都已在库里：它停在已落库的那段，当前段从落库边界之后开始。
-  const fresh = deltaSeq > savedThrough;
+  // 快照的段从落库边界之前开始：它描述的是已落库的那段，当前段从落库边界之后开始。
+  // 段基线不早于边界就是当前段（还没出正文、只有工具调用时 deltaSeq 也可能就等于边界）。
+  const fresh = info.base >= savedThrough;
   const currentStart = fresh ? info.base : savedThrough;
   ledger.hydrate(fresh
     ? { from: info.base, to: deltaSeq, content: recovery.content ?? '', reasoning: recovery.reasoning ?? '' }
