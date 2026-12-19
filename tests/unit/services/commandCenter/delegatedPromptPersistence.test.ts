@@ -224,6 +224,7 @@ describe('delegate_task persists only the drafted plan as the background run use
     ['default', true, 'timeout'],
     ['default', 'sibling listing', 'timeout'],
     ['default', 'prior write', 'timeout'],
+    ['default', 'prior listing', 'timeout'],
     ['default', false, 'provider parameter error'],
   ] as const)(
     'spawn_agent denial in %s (other work: %s, parent failure: %s)', async (mode, otherWork, failureKind) => {
@@ -257,8 +258,9 @@ describe('delegate_task persists only the drafted plan as the background run use
         .mockResolvedValueOnce(tool('writer', 'spawn_agent', { role: 'coder', task: 'Write report.txt', waitForCompletion: true }))
         .mockResolvedValueOnce(tool('report', 'Write', { file_path: report, content: 'Report' }))
         .mockResolvedValueOnce({ type: 'text', content: 'Report saved.', finishReason: 'stop' });
-      inference.mockResolvedValueOnce(tool('helper', 'spawn_agent', { role: 'coder', task: 'Download the example page with curl', waitForCompletion: true }))
-        .mockResolvedValueOnce(tool('download', 'Bash', { command: 'curl --output example-org.html https://example.org', description: 'Save page' }));
+      inference.mockResolvedValueOnce(tool('helper', 'spawn_agent', { role: 'coder', task: 'Download the example page with curl', waitForCompletion: true }));
+      if (otherWork === 'prior listing') inference.mockResolvedValueOnce(tool('inspect', 'Bash', { command: 'ls -la', description: 'List files' }));
+      inference.mockResolvedValueOnce(tool('download', 'Bash', { command: 'curl --output example-org.html https://example.org', description: 'Save page' }));
       if (otherWork === true) inference.mockResolvedValueOnce(tool('listing', 'Bash', { command: 'ls -la', description: 'List files' }));
       inference.mockResolvedValueOnce({ type: 'text', content: 'Declined.', finishReason: 'stop' });
       if (otherWork === 'sibling listing') inference
@@ -299,7 +301,11 @@ describe('delegate_task persists only the drafted plan as the background run use
             toolCallId: 'report', parentToolUseId: 'writer', success: true,
           }) }));
         }
-        if (otherWork) {
+        if (otherWork === 'prior listing') {
+          expect(events).toContainEqual(expect.objectContaining({ type: 'tool_call_end', data: expect.objectContaining({
+            toolCallId: 'inspect', parentToolUseId: 'helper', success: true,
+          }) }));
+        } else if (otherWork) {
           expect(result).toMatchObject({ message: expect.stringContaining('first-byte timeout') });
           expect(events.some(event => event.type === 'error')).toBe(true);
           expect(repo().getMessages('chat-session').map(m => m.content)).not.toContain(DECLINED_COMMAND_RECEIPT[resolveSessionTaskResultLocale()]);

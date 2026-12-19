@@ -9,7 +9,7 @@ import { isFileMutationTool } from '../runtime/toolArtifactRepairPolicy';
 // One observer per parent turn. Child tool ids alone are not unique across helpers.
 export function observeSpawnDenial(deliver: (event: AgentEvent) => void) {
   const helpers = new Set<string>();
-  const pending = new Set<string>();
+  const pending = new Map<string, boolean>();
   let candidate: string | undefined;
   let denied = false;
   let otherExecution = false;
@@ -30,16 +30,24 @@ export function observeSpawnDenial(deliver: (event: AgentEvent) => void) {
       const key = callKey(call.id, call);
       const bash = isBashToolName(call.name);
       candidate = bash && call.parentToolUseId && helpers.has(call.parentToolUseId) ? key : undefined;
-      if (bash || isFileMutationTool(call.name)) pending.add(key);
+      if (bash || isFileMutationTool(call.name)) {
+        // Only literal directory queries can be discounted. Approval shortcuts
+        // also cover tools with optional output files, so are insufficient here.
+        const command = call.arguments?.command;
+        const listing = bash && typeof command === 'string'
+          && /^(?:ls|pwd)(?:[ \t]+[a-zA-Z0-9_./-]+)*$/.test(command.trim());
+        pending.set(key, listing);
+      }
     } else if (event.type === 'tool_call_end') {
       const result = event.data;
       const key = callKey(result.toolCallId, result);
+      const listing = pending.get(key);
       if (pending.delete(key)) {
         // A parallel or earlier command may have created a file even on failure.
-        // Only a confirmed refusal before execution rules that out.
+        // A listing must have finished before the denial to be unrelated.
         const refused = !result.success && result.metadata?.denialSource === 'user'
           && result.metadata.executionStarted === false;
-        if (!refused) otherExecution = true;
+        if (!refused && !(listing && result.success && !denied)) otherExecution = true;
         if (key === candidate) denied = refused;
       }
     }
