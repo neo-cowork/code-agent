@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,9 +36,11 @@ const allow: CanUseToolFn = async () => ({ allow: true });
 const first = { id: 'first', role: 'user', content: request };
 const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
 const judged = (call = 0): string => judge.mock.calls[call][0];
-const styleAnswer: Message[] = [
+/** The wake's message: the samples of `directory`, then the one style question, then its answer. */
+const styleAnswer = (directory = ''): Message[] => [
   {
-    id: 'ask', role: 'assistant', content: '', timestamp: 2,
+    id: 'ask', role: 'assistant', timestamp: 2,
+    content: ['corporate', 'minimal', 'bold-editorial'].map(t => `![${t}](<${directory}/theme-samples/${t}.png>)`).join('\n\n'),
     toolCalls: [{
       id: 'style',
       name: 'AskUserQuestion',
@@ -71,7 +73,7 @@ async function afterChoice(content: string) {
   const preview = center.list('chat')[0];
   vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
   const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
-  messages.getMessages.mockResolvedValue([first, ...styleAnswer, { role: 'user', content, id: 'next' }]);
+  messages.getMessages.mockResolvedValue([first, ...styleAnswer(preview.options?.pptSample?.directory), { role: 'user', content, id: 'next' }]);
   judge.mockClear();
   return { preview, spawn, directory: preview.options?.pptSample?.directory };
 }
@@ -258,7 +260,7 @@ it.each([
   for (const text of [content, target.title, target.prompt]) expect(judged()).toContain(inJson(text));
   const input = spawn.mock.calls[0][0];
   expect(input.options?.pptSample).toEqual({ stage: 'compose', directory, theme: 'minimal' });
-  expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${directory}' --text-only --theme minimal`);
+  expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${directory}' --text-only --theme minimal --output '${directory}/${path.basename(directory ?? '')}.pptx'`);
   expect(input.prompt).not.toContain('theme-samples.mjs');
   expect(input.prompt).not.toContain(target.prompt);
   expect(input.prompt).not.toContain('backgrounds were skipped');
@@ -288,6 +290,75 @@ it('does not compose without a completed preview and an answered style question'
   expect(judged()).toContain('Answer with exactly one word: PREVIEW or OTHER.');
   expect(ctx.logger.warn).toHaveBeenCalledWith('PPT step judge gave no answer; not starting the delegation', { reason: 'unrecognized_answer: COMPOSE' });
   expect(getSessionCommandCenter().list('chat')).toHaveLength(0);
+});
+
+it('composes the preview whose samples the answered question showed, not the newest one', async () => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: '帮我做两份 PPT：Q3 汇报和招聘介绍，各先给我看 3 种不同风格的样张图，我选一个后再出完整 PPTX。' }]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, ctx, allow);
+  await executeDelegateTask({ ...args, title: '生成招聘介绍 PPT 的 3 种风格样张', lane_key: 'recruiting-samples', submission_key: 'recruiting' }, ctx, allow);
+  const [q3, recruiting] = center.list('chat');
+  const q3Dir = q3.options?.pptSample?.directory;
+  expect(recruiting.options?.pptSample?.directory).not.toBe(q3Dir);
+  vi.spyOn(center, 'list').mockReturnValue([{ ...q3, status: 'completed' }, { ...recruiting, status: 'completed' }]);
+  const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: q3 });
+  messages.getMessages.mockResolvedValue([first, ...styleAnswer(q3Dir), { role: 'user', content: '继续', id: 'next' }]);
+  judge.mockResolvedValue(answer('COMPOSE'));
+  await executeDelegateTask({ ...args, title: '用 minimal 合成 Q3 汇报', submission_key: 'compose' }, { ...ctx, sourceMessageId: 'next' }, allow);
+  expect(spawn.mock.calls[0][0].options?.pptSample).toEqual({ stage: 'compose', directory: q3Dir, theme: 'minimal' });
+});
+
+it.each([request, request + delegate])('prepares a proper deck instead of sampling a cover-only slides.json: %s', async content => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ppt-cover-only-')));
+  try {
+    const deck = path.join(root, 'Q3 deck');
+    mkdirSync(deck);
+    const cover = JSON.stringify([{ index: 1, layout: 'cover', title: 'Q3 业务回顾' }]);
+    writeFileSync(path.join(deck, 'slides.json'), cover);
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    messages.getMessages.mockResolvedValue([{ ...first, content }]);
+    await executeDelegateTask({ ...args, prompt: `只渲染 ${deck}/slides.json 的三种风格样张，用 Python 手绘三张封面` },
+      { ...ctx, workspace: scoped.primaryRoot, workspaceScope: scoped, workingDir: scoped.primaryRoot }, allow);
+    const child = getSessionCommandCenter().list('chat')[0];
+    const job = child.options?.pptSample;
+    expect(job).toMatchObject({ stage: 'preview', source: `${deck}/slides.json` });
+    expect(job?.directory).toMatch(new RegExp(`^${root}/slides-[0-9a-f]+$`));
+    expect(child.prompt).toContain(`First use Write to prepare ${job?.directory}/slides.json`);
+    expect(child.prompt).toContain(`Start from the slides in ${deck}/slides.json and keep that file unchanged.`);
+    expect(child.prompt).toContain(`theme-samples.mjs' '${job?.directory}'`);
+    expect(child.prompt).not.toContain('is already prepared');
+    expect(child.prompt).not.toContain('用 Python 手绘三张封面');
+    expect(readFileSync(path.join(deck, 'slides.json'), 'utf8')).toBe(cover);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('delivers a prepared slide-deck folder under the name the merge script writes', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ppt-slide-deck-')));
+  try {
+    const deck = path.join(root, 'Q3', 'slide-deck');
+    mkdirSync(deck, { recursive: true });
+    writeFileSync(path.join(deck, 'slides.json'), JSON.stringify([{ index: 1, layout: 'cover', title: 'Q3' }, { index: 2, layout: 'content', title: '营收' }]));
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    const scopedCtx = { ...ctx, workspace: scoped.primaryRoot, workspaceScope: scoped, workingDir: scoped.primaryRoot };
+    messages.getMessages.mockResolvedValue([first]);
+    const center = getSessionCommandCenter();
+    await executeDelegateTask({ ...args, prompt: `只渲染 ${deck}/slides.json 的三种风格样张` }, scopedCtx, allow);
+    const preview = center.list('chat')[0];
+    expect(preview.options?.pptSample).toEqual({ stage: 'preview', directory: deck, prepared: true });
+    vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
+    const spawn = vi.spyOn(center, 'spawn').mockResolvedValue({ outcome: 'started', task: preview });
+    messages.getMessages.mockResolvedValue([first, ...styleAnswer(deck), { role: 'user', content: '继续', id: 'next' }]);
+    judge.mockResolvedValue(answer('COMPOSE'));
+    await executeDelegateTask({ ...args, submission_key: 'compose' }, { ...scopedCtx, sourceMessageId: 'next' }, allow);
+    const plan = spawn.mock.calls[0][0].prompt;
+    expect(plan).toContain(`--text-only --theme minimal --output '${deck}/Q3.pptx'`);
+    expect(plan).toContain(`[PPTX](<${deck}/Q3.pptx>)`);
+    expect(plan).not.toContain('slide-deck.pptx');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it.each([

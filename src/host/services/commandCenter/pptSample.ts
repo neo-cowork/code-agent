@@ -15,7 +15,7 @@ import type { SessionCommandTask } from './sessionCommandCenter';
 const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
 type Theme = typeof themes[number];
 export type PptSampleJob =
-  | { stage: 'preview'; directory: string; prepared?: true }
+  | { stage: 'preview'; directory: string; prepared?: true; source?: string }
   | { stage: 'compose'; directory: string; theme: Theme };
 
 interface PptSampleTarget {
@@ -34,22 +34,39 @@ function selectedTheme(history: Message[]): Theme | undefined {
   return themes.find(t => label === t || (label?.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))));
 }
 
-/** The latest PPT step of this chat was a completed preview, and the only user turn since it answered the style question. */
+const isStyleQuestion = (call: { name: string; arguments: unknown }) =>
+  /^(ask_user_question|AskUserQuestion)$/.test(call.name) && themes.every(t => JSON.stringify(call.arguments).includes(t));
+
+/**
+ * The style question answered since the last user turn, bound to the completed preview whose samples were shown
+ * with it: one message can hold previews of several decks, and the newest of them need not be the one chosen.
+ */
 function answeredPreview(list: SessionCommandTask[], messages: Message[], sourceId: string) {
-  const previous = list.findLast(t => t.options?.pptSample !== undefined);
-  const preview = previous?.options?.pptSample;
-  if (previous?.status !== 'completed' || preview?.stage !== 'preview') return;
-  const start = messages.findIndex(m => m.id === previous.approvalQuoteMessageId);
-  const end = messages.findIndex(m => m.id === sourceId);
-  if (start < 0 || end <= start) return;
-  const history = messages.slice(start + 1, end).filter(m => m.visibility !== 'rewound');
-  if (history.some(m => m.role === 'user' && !m.isMeta)) return;
-  const theme = selectedTheme(history);
-  return theme && { directory: preview.directory, theme, request: messages[start].content };
+  const live = messages.filter(m => m.visibility !== 'rewound');
+  const end = live.findIndex(m => m.id === sourceId);
+  let ask = end - 1;
+  for (; ask >= 0; ask -= 1) {
+    const m = live[ask];
+    if (m.role === 'user' && !m.isMeta) return;
+    if (m.role === 'assistant' && m.toolCalls?.some(isStyleQuestion)) break;
+  }
+  if (end < 0 || ask < 0) return;
+  const theme = selectedTheme(live.slice(ask, end));
+  if (!theme) return;
+  const turnStart = live.findLastIndex((m, i) => i < ask && m.role === 'user' && !m.isMeta);
+  const shown = live.slice(turnStart + 1, ask + 1).map(m => m.content).join('\n');
+  for (const task of [...list].reverse()) {
+    const job = task.options?.pptSample;
+    if (task.status !== 'completed' || job?.stage !== 'preview') continue;
+    if (!themes.every(th => shown.includes(samplePath(job.directory, th)))) continue;
+    const request = messages.find(m => m.id === task.approvalQuoteMessageId)?.content;
+    return request === undefined ? undefined : { directory: job.directory, theme, request };
+  }
+  return undefined;
 }
 
-/** A slides.json the delegated plan names that already holds slides in the workspace. */
-function preparedDeck(plan: string, scope: WorkspaceScope): string | undefined {
+/** A slides.json the delegated plan names that already holds slides in the workspace, and whether one is a content slide. */
+function preparedDeck(plan: string, scope: WorkspaceScope): { file: string; content: boolean } | undefined {
   for (const match of plan.matchAll(/slides\.json/g)) {
     const before = plan.slice(0, (match.index ?? 0) + match[0].length);
     // Paths may contain spaces: try each place an absolute path can start, longest first, then a bare relative token.
@@ -60,7 +77,10 @@ function preparedDeck(plan: string, scope: WorkspaceScope): string | undefined {
       if (!file || path.basename(file) !== 'slides.json') continue;
       try {
         const slides: unknown = JSON.parse(readFileSync(file, 'utf8'));
-        if (Array.isArray(slides) && slides.length > 0) return path.dirname(file);
+        if (Array.isArray(slides) && slides.length > 0) {
+          // theme-samples.mjs renders the first non-cover slide and falls back to the cover.
+          return { file, content: slides.some(s => typeof s === 'object' && s !== null && (s as { layout?: unknown }).layout !== 'cover') };
+        }
       } catch {
         continue;
       }
@@ -120,11 +140,12 @@ export async function pptSampleRoute(
   logger.info('PPT step judged', { step, provider: judged.provider, model: judged.model, composeChoice: earlier?.theme });
   let job: PptSampleJob;
   if (step === 'PREVIEW') {
-    // A deck the foreground already wrote is rendered as is. Otherwise each lane of this request gets its own deck.
+    // A deck the foreground already wrote is rendered as is when it has a content slide to sample. A cover-only
+    // deck stays untouched and seeds a new deck. Otherwise each lane of this request gets its own deck.
     const prepared = preparedDeck(target.plan, scope);
     const suffix = createHash('sha256').update(sourceId + '\n' + target.laneKey).digest('hex').slice(0, 12);
-    job = prepared ? { stage: 'preview', directory: prepared, prepared: true }
-      : { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix) };
+    job = prepared?.content ? { stage: 'preview', directory: path.dirname(prepared.file), prepared: true }
+      : { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix), ...(prepared ? { source: prepared.file } : {}) };
   } else if (step === 'COMPOSE' && earlier) {
     // Naming another theme now overrides the answered question; leave that to the model's own plan.
     if (themes.some(t => t !== earlier.theme && request.toLowerCase().includes(t))) return;
@@ -150,8 +171,10 @@ function samplePath(dir: string, theme: Theme): string {
   return path.join(dir, 'theme-samples', theme + '.png');
 }
 
+/** Same name the merge script would pick; passed to it explicitly so the delivered link always matches. */
 function outputPath(dir: string): string {
-  return path.join(dir, path.basename(dir) + '.pptx');
+  const name = path.basename(dir) === 'slide-deck' ? path.basename(path.dirname(dir)) : path.basename(dir);
+  return path.join(dir, name + '.pptx');
 }
 
 function images(dir: string): string {
@@ -170,7 +193,7 @@ export function pptSamplePlan(job: PptSampleJob): string {
   const limits = 'Use only the packaged frontend-slides workflow below. No environment probes, custom scripts, image generation, questions or retries. Report errors honestly.';
   if (job.stage === 'compose') {
     return [limits, 'Keep slides.json unchanged. Run exactly this Bash command once:',
-      command('merge-to-pptx-hybrid.mjs') + ' --text-only --theme ' + job.theme,
+      command('merge-to-pptx-hybrid.mjs') + ' --text-only --theme ' + job.theme + ' --output ' + quote(outputPath(dir)),
       `On success return only [PPTX](<${outputPath(dir)}>).`].join('\n');
   }
   const render = ['Run exactly this Bash command once:', command('theme-samples.mjs'),
@@ -180,6 +203,7 @@ export function pptSamplePlan(job: PptSampleJob): string {
   }
   return [limits, 'Preview only. Do not compose the final deck.',
     `First use Write to prepare ${path.join(dir, 'slides.json')} for the full requested deck in the user language.`,
+    ...(job.source ? [`Start from the slides in ${job.source} and keep that file unchanged. It has no content slide yet.`] : []),
     'When facts or figures are missing, write a qualitative review using concrete evaluation criteria and proposed actions.',
     'Do not invent results, numbers, sources, examples or placeholders. State the limits of the supplied information once, in the cover footnote only.',
     'Content slides give criteria and actions only. They never mention missing data or later replacement, and no slide uses 待补, 待填写, 占位, 示例数据, TBD or placeholder.',
