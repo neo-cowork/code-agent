@@ -194,6 +194,7 @@ export function matchesApprovedPathsCommand(
   const approved = (word: string) => resolveApprovedPath(word) !== undefined;
   // `for f in <approved files>; do if [ -e "$f" ]; ...; fi; done`: the list is only approved files, so "$f" is too.
   const loopVars = new Set<string>();
+  const optionLikeVars = new Set<string>();
   for (const segment of parsed.segments) {
     let words = segment.words;
     if (segment.redirects.length > 0 || segment.reads.length > 0) return { matched: false, pathOperands: 0, segments: 0 };
@@ -205,6 +206,7 @@ export function matchesApprovedPathsCommand(
         || words[2] !== 'in' || words.length < 4) return { matched: false, pathOperands: 0, segments: 0 };
       for (const word of words.slice(3)) {
         const expanded = resolveApprovedPath(word);
+        if (expanded?.startsWith('-')) optionLikeVars.add('${' + loopVar + '}');
         if (!expanded || /[\s*?[\]{}\\$`]/.test(expanded) || /[\s*?[\]{}\\$`]/.test(word)) {
           return { matched: false, pathOperands: 0, segments: 0 };
         }
@@ -245,7 +247,16 @@ export function matchesApprovedPathsCommand(
     }
     let segmentOperands = 0;
     for (const word of args) {
-      if (program === 'test' || program === '[' ? TEST_OPERATORS.has(word) : /^-[A-Za-z]+$/.test(word)) continue;
+      if (program === 'test' || program === '[') {
+        if (TEST_OPERATORS.has(word)) continue;
+      } else {
+        // Reject options that could consume the next path as a value, including ls -I and BSD stat -f.
+        if (optionLikeVars.has(word)) return { matched: false, pathOperands: 0, segments: 0 };
+        if (word.startsWith('-')) {
+          if (program === 'ls' ? /^-[laAhFdtrSpins]+$/.test(word) : /^-L+$/.test(word)) continue;
+          return { matched: false, pathOperands: 0, segments: 0 };
+        }
+      }
       if (!isLoopVar(word) && !approved(word)) return { matched: false, pathOperands: 0, segments: 0 };
       segmentOperands += 1;
     }

@@ -579,6 +579,11 @@ describe('approved rm production approval boundary', () => {
         expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; test -e`, cwd, SESSION)).toBe(false);
         expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; [ -e ]`, cwd, SESSION)).toBe(false);
 
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; ls -I ~/${name}`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; ls -laI ~/${name}`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; stat -f ~/${name}`, cwd, SESSION)).toBe(false);
+        expect.soft(isApprovedRmVerifyProbe(`ls ~/${name}; ls -la ~/${name}`, cwd, SESSION)).toBe(true);
+
         // Rejected: single-quoted/escaped/non-leading ~, unquoted/single-quoted $HOME, bare home, unapproved home path,
         // other $ vars, command substitution, globs, redirects, non-read-only, .. segments, and HOME/env loop shadowing
         expect(isApprovedRmVerifyProbe(`ls '~/${name}'`, cwd, SESSION)).toBe(false);
