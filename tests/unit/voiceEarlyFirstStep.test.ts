@@ -40,6 +40,7 @@ const harness = vi.hoisted(() => ({
   customTracker: null as null | import('../../src/host/services/voice/speakerIdentity').SpeakerIdentityTracker,
   pendingVoiceprintActivation: false,
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
+  cancelIds: [] as string[],
   backgroundRuns: new Map<string, { taskId: string; sessionId: string; status: 'running' | 'cancelling'; orchestrator: { cancel: () => Promise<void>; requestInteractiveToolPermission: (req: { tool: string; details?: Record<string, unknown> }) => Promise<PermissionAskResult>; getWorkingDirectory: () => string } }>(),
   lastOnEvent: null as null | ((event: VoiceEvent) => void),
   lastOnToolCall: null as null | Parameters<VoiceTransport['connect']>[0]['onToolCall'],
@@ -357,7 +358,10 @@ vi.mock('../../src/host/task', () => ({
     },
     getSessionState: () => ({ status: 'idle' }),
     startBackgroundTask: harness.startBackgroundTask,
-    cancelBackgroundTask: (taskId: string) => cancelBackgroundRun(harness.backgroundRuns as never, taskId),
+    cancelBackgroundTask: (taskId: string) => {
+      harness.cancelIds.push(taskId);
+      return cancelBackgroundRun(harness.backgroundRuns as never, taskId);
+    },
     executeBoundedBackgroundTool: (input: BoundedBackgroundToolInput) =>
       runBoundedBackgroundTool({
         backgroundRuns: harness.backgroundRuns as never,
@@ -475,6 +479,7 @@ describe('Voice early first-step open (production path)', () => {
     harness.speakerTrackerEnabled = true;
     harness.customTracker = null;
     harness.pendingVoiceprintActivation = false;
+    harness.cancelIds.length = 0;
     harness.backgroundRuns.clear();
     harness.startBackgroundTask.mockClear();
     harness.upstreamRespond.mockClear();
