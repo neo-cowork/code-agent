@@ -220,6 +220,7 @@ it.each([
   expect(input.prompt).toContain(`merge-to-pptx-hybrid.mjs' '${directory}' --text-only --theme minimal`);
   expect(input.prompt).not.toContain('theme-samples.mjs');
   expect(input.prompt).not.toContain(target.prompt);
+  expect(input.prompt).not.toContain('backgrounds were skipped');
 });
 
 it.each([

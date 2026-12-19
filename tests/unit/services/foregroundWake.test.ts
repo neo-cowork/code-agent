@@ -179,6 +179,16 @@ describe('foreground task-result wake', () => {
     expect(options.allowedToolNames).not.toContain('delegate_task');
   });
 
+  it('delivers the composed PPT in the user language without script output', async () => {
+    const directory = '/tmp/Q3 report';
+    await createForegroundWake(dependencies())({
+      ...task(), resultText: `[PPTX](<${directory}/deck.pptx>)`, options: { mode: 'normal', pptSample: { stage: 'compose', directory, theme: 'minimal' } },
+    }, 'completed');
+    const [prompt] = sendMessage.mock.calls[0];
+    expect(prompt).toContain("In the user's language, deliver the completed minimal deck");
+    expect(prompt).toContain('Do not mention folders, slides.json, image counts or English script output.');
+  });
+
   it.each(['completed', 'failed'] as const)('wakes for %s with hidden input, a read-only tool face and no foreground brain block', async (status) => {
     const wake = createForegroundWake(dependencies());
 
