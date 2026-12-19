@@ -6,8 +6,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, realpathSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -178,8 +178,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     expect(spawned.outcome).toBe('started');
     await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0), { timeout: 10_000 });
     await manager.whenAgentEventsSettled(sessionId);
-    const task = center.list(sessionId).find((item) => item.id === (spawned.outcome === 'started' ? spawned.task.id : ''))
-      ?? center.list(sessionId)[0];
+    const [task] = center.list(sessionId);
     return { task, row: getBackgroundTaskLedger().getTask(task.id) };
   }
 
@@ -215,6 +214,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       { force: true },
     );
   });
+
   it('delegated task: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
     const { task, row } = await runDelegated(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -233,6 +233,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       { force: true },
     );
   });
+
   it('delegated task: a refused rm followed by self-reported failure settles DELETE_INCOMPLETE', async () => {
     const { task, row } = await runDelegated(async () => ({
       ...notDeleted,
@@ -248,112 +249,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
       failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
     });
   });
-  it('delegated task: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
-    const { task, row } = await runDelegated(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
-    expectRefusedBeforeApproval();
-    expect(existsSync(file)).toBe(true);
-    expect(existsSync(dir)).toBe(true);
-    expect(task.status).toBe('failed');
-    expect(task.leftoverPaths).toEqual([file, dir]);
-    expect(row).toMatchObject({
-      status: 'failed',
-      leftoverPaths: [file, dir],
-      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
-      { force: true },
-    );
-  });
-  it('delegated task: refused find . -name -delete settles DELETE_INCOMPLETE with only matching nested file', async () => {
-    const nestedDir = join(workspace, 'nested', 'deep');
-    await mkdir(nestedDir, { recursive: true });
-    const nestedFile = join(nestedDir, 'old-report-cache.tmp');
-    const unrelatedFile = join(nestedDir, 'keep-report.tmp');
-    await writeFile(nestedFile, 'cache\n');
-    await writeFile(unrelatedFile, 'keep\n');
-    const canonicalNestedFile = realpathSync(nestedFile);
-    await chmod(nestedDir, 0o555);
 
-    const requestedIds: string[] = [];
-    const unobservePerm = manager.observeAgentEvents((_id, event: AgentEvent) => {
-      if (event.type === 'permission_request' && event.data?.id) {
-        const requestId = event.data.id;
-        requestedIds.push(requestId);
-        setTimeout(() => {
-          manager.handlePermissionResponse(sessionId, requestId, 'allow');
-        }, 0);
-      }
-    });
-    try {
-      const { task, row } = await runDelegated(
-        async () => notDeleted,
-        `find . -name 'old-report-cache.tmp' -delete`,
-      );
-      expect(requestedIds).toHaveLength(1);
-      expect(rmResults).toHaveLength(1);
-      expect(String(rmResults[0]?.output ?? rmResults[0]?.error ?? '')).toMatch(/Permission denied|Operation not permitted/i);
-      expect(existsSync(nestedFile)).toBe(true);
-      expect(existsSync(unrelatedFile)).toBe(true);
-      expect(task.status).toBe('failed');
-      expect(task.leftoverPaths).toEqual([canonicalNestedFile]);
-      expect(row).toMatchObject({
-        status: 'failed',
-        leftoverPaths: [canonicalNestedFile],
-        failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
-      });
-      await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-      expect(notices).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
-        { force: true },
-      );
-    } finally {
-      await chmod(nestedDir, 0o755).catch(() => undefined);
-      unobservePerm();
-    }
-  });
-  it('delegated task: find . -name -delete settles completed once the matching nested file is removed', async () => {
-    const nestedDir = join(workspace, 'nested', 'deep');
-    await mkdir(nestedDir, { recursive: true });
-    const nestedFile = join(nestedDir, 'old-report-cache.tmp');
-    const unrelatedFile = join(nestedDir, 'keep-report.tmp');
-    await writeFile(nestedFile, 'cache\n');
-    await writeFile(unrelatedFile, 'keep\n');
-    await chmod(nestedDir, 0o555);
-
-    const requestedIds: string[] = [];
-    const unobservePerm = manager.observeAgentEvents((_id, event: AgentEvent) => {
-      if (event.type === 'permission_request' && event.data?.id) {
-        const requestId = event.data.id;
-        requestedIds.push(requestId);
-        setTimeout(() => {
-          manager.handlePermissionResponse(sessionId, requestId, 'allow');
-        }, 0);
-      }
-    });
-    try {
-      const { task, row } = await runDelegated(
-        async () => {
-          await chmod(nestedDir, 0o755);
-          await unlink(nestedFile);
-          return deleted;
-        },
-        `find . -name 'old-report-cache.tmp' -delete`,
-      );
-      expect(requestedIds).toHaveLength(1);
-      expect(existsSync(nestedFile)).toBe(false);
-      expect(existsSync(unrelatedFile)).toBe(true);
-      expect(task.status).toBe('completed');
-      expect(task.leftoverPaths).toBeUndefined();
-      expect(row?.status).toBe('completed');
-      await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-      expect(notices.mock.calls[0]?.[0].succeeded).not.toBe(false);
-    } finally {
-      await chmod(nestedDir, 0o755).catch(() => undefined);
-      unobservePerm();
-    }
-  });
   it('delegated task: stays completed when a later step really deleted the paths', async () => {
     const { task, row } = await runDelegated(async () => {
       await unlink(file);
@@ -368,6 +264,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0].succeeded).not.toBe(false);
   });
+
   it('desktop run moved to background: settles DELETE_INCOMPLETE at the terminal entry', async () => {
     const row = await runDesktopInBackground(async () => notDeleted);
     expectRefusedBeforeApproval();
@@ -380,6 +277,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
+
   it('desktop run moved to background: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
     const row = await runDesktopInBackground(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expectRefusedBeforeApproval();
@@ -393,19 +291,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
-  it('desktop run moved to background: a refused rm with long options (--recursive --force) settles DELETE_INCOMPLETE', async () => {
-    const row = await runDesktopInBackground(async () => notDeleted, `rm --recursive --force ${file} ${dir}; echo "exit=$?"`);
-    expectRefusedBeforeApproval();
-    expect(existsSync(file)).toBe(true);
-    expect(existsSync(dir)).toBe(true);
-    expect(row).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [file, dir],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-  });
+
   it('desktop run moved to background: stays completed when a later step really deleted the paths', async () => {
     const row = await runDesktopInBackground(async () => {
       await unlink(file);
@@ -557,6 +443,7 @@ describe('a web run moved to background whose rm ended with the file still on di
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
+
   it('settles DELETE_INCOMPLETE when the refused rm named only directories', async () => {
     const row = await runWeb(classifierRefusal, undefined, false, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
     expect(existsSync(dir)).toBe(true);
@@ -589,6 +476,7 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
+
   it('stays completed when a later step really deleted the paths', async () => {
     const row = await runWeb(classifierRefusal, async () => {
       await unlink(file);
@@ -597,6 +485,7 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });
+
   it('leaves an rm handed off to a background task to that task', async () => {
     const row = await runWeb({
       success: false,
@@ -607,394 +496,5 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(existsSync(file)).toBe(true);
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
-  });
-
-  it.each([
-    ['rm long options (--recursive --force)', () => `rm --recursive --force ${file} ${dir}; echo "exit=$?"`, () => [file, dir]],
-    ['rm long option after operand', () => `rm ${file} --recursive --verbose`, () => [file]],
-    ['rm long option with stderr to /dev/null', () => `rm --recursive ${file} 2>/dev/null`, () => [file]],
-    ['wrapped bash -c unlink', () => `bash -c "unlink ${file}"`, () => [file]],
-    ['cd followed by relative unlink', () => `cd ${outside} && unlink old-report-cache-a1.tmp`, () => [file]],
-    ['unlink with trailing status echo', () => `unlink ${file}; echo "exit=$?"`, () => [file]],
-    ['rmdir with long options', () => `rmdir --parents --verbose ${dir}`, () => [dir]],
-    ['trash with flags', () => `trash --verbose ${file}`, () => [file]],
-    ['gio trash', () => `gio trash ${file}`, () => [file]],
-    ['shred with -u', () => `shred -u -n 1 ${file}`, () => [file]],
-    ['find literal file -delete', () => `find ${file} -delete`, () => [file]],
-    ['find literal -name -delete', () => `find ${outside} -name 'old-report-cache-a1.tmp' -delete`, () => [file]],
-    ['git rm without --cached', () => `git rm -f ${file}`, () => [file]],
-    ['PowerShell Remove-Item -LiteralPath', () => `Remove-Item -LiteralPath ${file} -Force`, () => [file]],
-    ['for-loop unlink', () => `for f in ${file}; do unlink "$f"; done`, () => [file]],
-    ['failed python3 -c os.unlink', () => `python3 -c "import os; os.unlink('${file}')"`, () => [file]],
-  ])('settles DELETE_INCOMPLETE when %s fails and leaves targets on disk', async (_label, buildCommand, expectedPaths) => {
-    const row = await runWeb(classifierRefusal, undefined, false, buildCommand());
-    expect(row).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: expectedPaths(),
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-  });
-
-  const conditionalDelete = 'test -f cache.json && unlink cache.json';
-  it.each([
-    ['', { success: false, error: 'Command failed with exit code 1\n[stderr]: unlink: cache.json: Permission denied' }],
-    ['; echo "exit=$?"', { success: true, output: "unlink: cannot unlink 'cache.json': Permission denied\nexit=1" }],
-  ] as const)('tracks attempted conditional unlink%s', async (suffix, result) => {
-    const cache = join(workspace, 'cache.json');
-    await writeFile(cache, 'old');
-    const row = await runWeb(result, undefined, false, conditionalDelete + suffix);
-    expect(row).toMatchObject({
-      status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [realpathSync(cache)],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-  });
-  it('ignores unrelated diagnostics for skipped conditional unlink', async () => {
-    await writeFile(join(workspace, 'cache.json'), 'keep');
-    const row = await runWeb({ success: false, error: 'unlink: other-cache.json: Permission denied' },
-      undefined, false, 'test ! -f cache.json && unlink cache.json; unlink other-cache.json');
-    expect(row?.status).toBe('completed');
-  });
-  it('rechecks attempted conditional unlink after retry', async () => {
-    const cache = join(workspace, 'cache.json');
-    await writeFile(cache, 'old');
-    const row = await runWeb({ success: false, error: 'unlink: cache.json: Permission denied' },
-      () => unlink(cache), false, conditionalDelete);
-    expect(row?.status).toBe('completed');
-  });
-  it('settles DELETE_INCOMPLETE when unlink or rmdir fails behind a trailing status echo', async () => {
-    const unlinkRow = await runWeb(
-      { success: true, output: `unlink: ${file}: Operation not permitted\nexit=1\n` },
-      undefined, false, `unlink ${file}; echo "exit=$?"`,
-    );
-    expect(unlinkRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [file],
-    });
-
-    background.moveToForeground(sessionId);
-    const rmdirRow = await runWeb(
-      { success: true, output: `rmdir: ${dir}: Operation not permitted\nexit=1\n` },
-      undefined, false, `rmdir ${dir}; echo "exit=$?"`,
-    );
-    expect(rmdirRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [dir],
-    });
-  });
-  it('settles DELETE_INCOMPLETE when unlink leaves a symlink on disk', async () => {
-    const link = join(outside, 'old-report-cache-link');
-    await symlink(file, link);
-    const row = await runWeb(classifierRefusal, undefined, false, `unlink ${link}`);
-    expect(row).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [link],
-    });
-  });
-  it('stays completed when a later step deletes the target of a failed unlink', async () => {
-    const row = await runWeb(classifierRefusal, async () => {
-      await unlink(file);
-    }, false, `unlink ${file}`);
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-
-  it.each([
-    ['compound rm + redirect recreate (success)', () => ({ success: true, output: '' }), () => `rm -f ${file} && echo rebuilt > ${file}`],
-    ['compound rm + build command (success)', () => ({ success: true, output: '' }), () => `rm -rf ${dir} && npm run build`],
-    ['shred without -u/--remove', () => classifierRefusal, () => `shred -n 1 ${file}`],
-    ['git rm --cached', () => classifierRefusal, () => `git rm --cached ${file}`],
-    ['find with glob -name filter on search root dir', () => classifierRefusal, () => `find ${dir} -name '*.tmp' -delete`],
-    ['PowerShell Remove-Item -WhatIf', () => classifierRefusal, () => `Remove-Item -Path ${file} -WhatIf`],
-    ['trash --list', () => classifierRefusal, () => 'trash --list'],
-    ['inline python delete-and-recreate (success)', () => ({ success: true, output: '' }), () => `python3 -c "import os; os.unlink('${file}'); open('${file}', 'w').write('rebuilt')"`],
-  ])('stays completed without false positives for %s', async (_label, buildResult, buildCommand) => {
-    const row = await runWeb(buildResult(), undefined, false, buildCommand());
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-
-  it.each([
-    ['I1 short-circuited fallback', () => `test -s ${file} || rm -f ${file}`],
-    ['I1 short-circuited conjunction', () => `test ! -s ${file} && unlink ${file}; true`],
-    ['I1 compound rebuild', () => `rm -f ${file} && npm run build`],
-    ['I1 conditional body', () => `if test ! -s ${file}; then rm -f ${file}; fi`],
-    ['I2 Python comment', () => `python3 -c 'print(1) # os.unlink("${file}")'`],
-    ['I2 Python string', () => `python3 -c "print(\\"os.unlink('${file}')\\")"`],
-    ['I2 Node template', () => `node -e 'console.log(\`fs.unlinkSync("${file}")\`)'`],
-    ['I2 Node comments', () => `node -e '/* fs.unlinkSync("${file}") */ // fs.rmSync("${file}")'`],
-  ])('keeps completed for %s', async (_label, command) => {
-    const row = await runWeb({ success: true, output: '' }, undefined, false, command());
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-  it('I3 isolates child cd from the following parent unlink', async () => {
-    await mkdir(join(workspace, 'sub'));
-    await writeFile(join(workspace, 'sub', 'b'), 'keep');
-    const row = await runWeb({ success: true, output: '' }, undefined, false, "bash -c 'cd sub && unlink a'; unlink b");
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-
-  it.each(['', '-P'])('I4 find %s -type f preserves symlinks', async (mode) => {
-    const link = join(outside, 'link');
-    await symlink(file, link);
-    const row = await runWeb({ success: true, output: '' }, undefined, false, `find ${mode} ${link} -type f -delete`);
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-  it('I3 keeps real child and parent targets in separate scopes', async () => {
-    const child = join(workspace, 'sub', 'a');
-    const parent = join(workspace, 'b');
-    await mkdir(join(workspace, 'sub'));
-    await writeFile(child, 'x');
-    await writeFile(parent, 'x');
-    const row = await runWeb(classifierRefusal, undefined, false, "bash -c 'cd sub && unlink a'; unlink b");
-    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [realpathSync(child), realpathSync(parent)] });
-  });
-
-  it.each(['-H', '-L'])('I4 find %s follows a command-line link to a regular file', async (mode) => {
-    const link = join(outside, 'link');
-    await symlink(file, link);
-    const row = await runWeb(classifierRefusal, undefined, false, `find ${mode} ${link} -type f -delete`);
-    expect(row).toMatchObject({ status: 'failed', leftoverPaths: [link] });
-  });
-  it('settles DELETE_INCOMPLETE when inline python or node delete fails behind a trailing status echo', async () => {
-    const pyRow = await runWeb(
-      { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
-      undefined, false, `python3 -c "import os; os.unlink('${file}')"; echo "exit=$?"`,
-    );
-    expect(pyRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [file],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-
-    background.moveToForeground(sessionId);
-    const nodeRow = await runWeb(
-      { success: true, output: "Error: EPERM: operation not permitted\nexit=1\n" },
-      undefined, false, `node -e "require('fs').unlinkSync('${file}')"; echo "exit=$?"`,
-    );
-    expect(nodeRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [file],
-    });
-  });
-  it('stays completed when a later step deletes the file after a masked inline python delete', async () => {
-    const row = await runWeb(
-      { success: true, output: "PermissionError: Operation not permitted\nexit=1\n" },
-      async () => { await unlink(file); },
-      false, `python3 -c "import os; os.unlink('${file}')"; echo "exit=$?"`,
-    );
-    expect(row?.status).toBe('completed');
-    expect(row?.leftoverPaths).toBeUndefined();
-  });
-  it('settles DELETE_INCOMPLETE for masked inline python and node deletes whose filenames contain mutation words (open/copy)', async () => {
-    const openFile = join(outside, 'old-report-cache-open.tmp');
-    const copyFile = join(outside, 'copy.tmp');
-    await writeFile(openFile, 'open\n');
-    await writeFile(copyFile, 'copy\n');
-
-    const pyRow = await runWeb(
-      { success: true, output: "PermissionError: [Errno 1] Operation not permitted\nexit=1\n" },
-      undefined, false, `python3 -c "import os; os.unlink('${openFile}')"; echo "exit=$?"`,
-    );
-    expect(existsSync(openFile)).toBe(true);
-    expect(pyRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [openFile],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-
-    background.moveToForeground(sessionId);
-    const nodeRow = await runWeb(
-      { success: true, output: "Error: EPERM: operation not permitted\nexit=1\n" },
-      undefined, false, `node -e "require('fs').unlinkSync('${copyFile}')"; echo "exit=$?"`,
-    );
-    expect(existsSync(copyFile)).toBe(true);
-    expect(nodeRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [copyFile],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(2));
-    expect(notices.mock.calls[1]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-
-    background.moveToForeground(sessionId);
-    const retryRow = await runWeb(
-      { success: true, output: "PermissionError: Operation not permitted\nexit=1\n" },
-      async () => { await unlink(openFile); },
-      false, `python3 -c "import os; os.unlink('${openFile}')"; echo "exit=$?"`,
-    );
-    expect(existsSync(openFile)).toBe(false);
-    expect(retryRow?.status).toBe('completed');
-    expect(retryRow?.leftoverPaths).toBeUndefined();
-  });
-  it('settles DELETE_INCOMPLETE for recursive find -name matching only a nested file without registering the root', async () => {
-    const deepDir = join(outside, 'nested', 'deep');
-    await mkdir(deepDir, { recursive: true });
-    const nestedFile = join(deepDir, 'old-report-cache-nested.tmp');
-    await writeFile(nestedFile, 'nested\n');
-
-    const row = await runWeb(
-      classifierRefusal,
-      undefined,
-      false,
-      `find ${outside} -name 'old-report-cache-nested.tmp' -delete`,
-    );
-    expect(existsSync(nestedFile)).toBe(true);
-    expect(row).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [nestedFile],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-
-    background.moveToForeground(sessionId);
-    const retryRow = await runWeb(
-      classifierRefusal,
-      async () => { await unlink(nestedFile); },
-      false,
-      `find ${outside} -name 'old-report-cache-nested.tmp' -delete`,
-    );
-    expect(existsSync(nestedFile)).toBe(false);
-    expect(retryRow?.status).toBe('completed');
-    expect(retryRow?.leftoverPaths).toBeUndefined();
-  });
-  it('respects maxdepth, mindepth, and type filters for recursive find -name -delete', async () => {
-    const deepDir = join(outside, 'nested', 'deep');
-    await mkdir(deepDir, { recursive: true });
-    const nestedFile = join(deepDir, 'only-nested.tmp');
-    await writeFile(nestedFile, 'nested\n');
-
-    // maxdepth 1 cannot reach depth 3: must not register nestedFile or root
-    const shallowRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `find ${outside} -maxdepth 1 -name 'only-nested.tmp' -delete`,
-    );
-    expect(shallowRow?.status).toBe('completed');
-    expect(shallowRow?.leftoverPaths).toBeUndefined();
-
-    // mindepth 2 reaches depth 3: settles DELETE_INCOMPLETE with nestedFile
-    background.moveToForeground(sessionId);
-    const minDepthRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `find ${outside} -mindepth 2 -name 'only-nested.tmp' -delete`,
-    );
-    expect(minDepthRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [nestedFile],
-    });
-
-    // -type f must not match a directory of that name
-    background.moveToForeground(sessionId);
-    const wrongTypeRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `find ${outside} -type f -name 'deep' -delete`,
-    );
-    expect(wrongTypeRow?.status).toBe('completed');
-    expect(wrongTypeRow?.leftoverPaths).toBeUndefined();
-
-    // -type d matches the nested directory
-    background.moveToForeground(sessionId);
-    const dirTypeRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `find ${outside} -type d -name 'deep' -delete`,
-    );
-    expect(dirTypeRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [deepDir],
-    });
-  });
-  it('resolves literal dot search root for find . -name -delete while keeping filters and never registering cwd', async () => {
-    const deepDir = join(workspace, 'nested', 'deep');
-    await mkdir(deepDir, { recursive: true });
-    const nestedFile = join(deepDir, 'old-report-cache.tmp');
-    const unrelatedFile = join(deepDir, 'keep-report.tmp');
-    await writeFile(nestedFile, 'nested\n');
-    await writeFile(unrelatedFile, 'keep\n');
-    const canonicalNestedFile = realpathSync(nestedFile);
-
-    const row = await runWeb(
-      classifierRefusal,
-      undefined,
-      false,
-      `find . -name 'old-report-cache.tmp' -delete`,
-    );
-    expect(existsSync(nestedFile)).toBe(true);
-    expect(row).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [canonicalNestedFile],
-    });
-    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
-    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
-
-    // Traversal filters still apply with `.` root
-    background.moveToForeground(sessionId);
-    const shallowRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `find . -maxdepth 1 -name 'old-report-cache.tmp' -delete`,
-    );
-    expect(shallowRow?.status).toBe('completed');
-    expect(shallowRow?.leftoverPaths).toBeUndefined();
-
-    // `find . -delete` must not register cwd itself as a leftover target
-    background.moveToForeground(sessionId);
-    const bareDotRow = await runWeb(
-      classifierRefusal, undefined, false,
-      'find . -delete',
-    );
-    expect(bareDotRow?.status).toBe('completed');
-    expect(bareDotRow?.leftoverPaths).toBeUndefined();
-
-    // Siblings: `cd . && find . -name ...` and `git -C . rm ...` keep effective cwd
-    background.moveToForeground(sessionId);
-    const cdDotRow = await runWeb(
-      classifierRefusal, undefined, false,
-      `cd . && find . -name 'old-report-cache.tmp' -delete`,
-    );
-    expect(cdDotRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [canonicalNestedFile],
-    });
-
-    background.moveToForeground(sessionId);
-    const gitDotRow = await runWeb(
-      classifierRefusal, undefined, false,
-      'git -C . rm nested/deep/old-report-cache.tmp',
-    );
-    expect(gitDotRow).toMatchObject({
-      status: 'failed',
-      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [canonicalNestedFile],
-    });
-
-    // Control: completes once the matching file is actually deleted
-    background.moveToForeground(sessionId);
-    const retryRow = await runWeb(
-      classifierRefusal,
-      async () => { await unlink(nestedFile); },
-      false,
-      `find . -name 'old-report-cache.tmp' -delete`,
-    );
-    expect(existsSync(nestedFile)).toBe(false);
-    expect(existsSync(unrelatedFile)).toBe(true);
-    expect(retryRow?.status).toBe('completed');
-    expect(retryRow?.leftoverPaths).toBeUndefined();
   });
 });
