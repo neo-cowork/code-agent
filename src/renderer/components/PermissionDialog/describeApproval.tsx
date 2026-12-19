@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -22,6 +22,7 @@ import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
+import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 
@@ -43,6 +44,7 @@ type ApprovalKind =
   | 'calendar_read'
   | 'excel_workbook'
   | 'self_wake'
+  | 'image_read'
   | 'local_connector'
   | 'read_generic'
   | 'generic';
@@ -110,6 +112,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   const tool = request.tool.trim();
   if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
+  if (lower === 'image_analyze' && request.type === 'network' && hasImageReadSubject(request.details)) return 'image_read';
   if (lower === 'set_role_proactivity') return 'role_setting';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   // 自唤醒按权限档推断成 file_write，但没有文件目标：用专卡说清何时回来，不借通用卡的逐参数预览。
@@ -220,6 +223,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(FileSpreadsheet, { size: 20 });
     case 'self_wake':
       return React.createElement(AlarmClock, { size: 20 });
+    case 'image_read':
+      return React.createElement(Image, { size: 20 });
     case 'local_connector':
       return React.createElement(HardDrive, { size: 20 });
     case 'read_generic':
@@ -367,6 +372,15 @@ function describeKind(
       return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'self_wake':
       return { kind, ...describeSelfWakeApproval(request, t), icon };
+    case 'image_read': {
+      const file = fileTarget(request);
+      const single = typeof file === 'string' && file.trim() ? file : undefined;
+      return {
+        kind,
+        ...describeImageReadApproval(single, language, single ? 0 : imageReadBatchEntries(request.details).length),
+        icon,
+      };
+    }
     case 'local_connector':
       return { kind, ...describeLocalConnectorApproval(request, language), icon };
     case 'read_generic': {

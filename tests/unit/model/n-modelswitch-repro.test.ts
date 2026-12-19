@@ -102,7 +102,7 @@ describe('N-MODELSWITCH-REPLAY as-built reproduction', () => {
   it('legacy router path sends a sanitized body to a text-only non-reasoning target', async () => {
 
     await new ModelRouter().inference(HISTORY, [], {
-      provider: 'zhipu', model: 'glm-5.3-flash', apiKey: 'test-key', baseUrl: 'https://test.local/v1',
+      provider: 'zhipu', model: 'glm-4-flash', apiKey: 'test-key', baseUrl: 'https://test.local/v1',
     } as any, undefined, undefined, { forceNonStreaming: true, disableProviderTransientRetry: true });
 
     const body = JSON.parse(electronFetch.mock.calls[0][1].body as string);
@@ -112,6 +112,25 @@ describe('N-MODELSWITCH-REPLAY as-built reproduction', () => {
         content: [
           { type: 'text', text: 'What is in the image?' },
           { type: 'text', text: '[Image omitted: the current model cannot view images.]' },
+        ],
+      },
+      { role: 'assistant', content: 'It is a diagram.' },
+      { role: 'user', content: 'Continue.' },
+    ]);
+  });
+
+  it('legacy router preserves Base64 images for GLM-5.3 Flash without replaying reasoning', async () => {
+    await new ModelRouter().inference(HISTORY, [], {
+      provider: 'zhipu', model: 'glm-5.3-flash', apiKey: 'test-key', baseUrl: 'https://test.local/v1',
+    } as any, undefined, undefined, { forceNonStreaming: true, disableProviderTransientRetry: true });
+
+    const body = JSON.parse(electronFetch.mock.calls[0][1].body as string);
+    expect(body.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'What is in the image?' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
         ],
       },
       { role: 'assistant', content: 'It is a diagram.' },

@@ -275,7 +275,7 @@ export async function handleToolResultBookkeeping({
     }
   }
 
-  if (isExternalData && normalizedResult.success) {
+  if (isExternalData && normalizedResult.success && !ctx.nudgeManager?.isExplicitBoundedPollingActive?.()) {
     const externalDataCallCount = ctx.control.incrementExternalDataCalls();
     if (externalDataCallCount % 2 === 0) {
       contextAssembly.injectSystemMessage(

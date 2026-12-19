@@ -55,6 +55,8 @@ import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
+import { cancelBackgroundRun, runBoundedBackgroundTool, type BoundedBackgroundToolInput } from './boundedBackgroundTool';
+import { canHydrateSessionContext, isInferenceHistoryMessage, reconcileSessionContextIfIdle } from './sessionContextReconciliation';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -76,10 +78,6 @@ export type {
 } from './taskManagerTypes';
 
 const logger = createLogger('TaskManager');
-
-function isInferenceHistoryMessage(message: Message): boolean {
-  return !message.isMeta && message.visibility !== 'rewound';
-}
 
 function isBackgroundApprovalDetached(sessionId: string): boolean {
   if (hasInteractiveUi()) return false;
@@ -423,12 +421,14 @@ export class TaskManager extends EventEmitter {
     }
   }
 
-  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
-    const run = this.backgroundRuns.get(taskId);
-    if (!run) return false;
-    Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
-    await run.orchestrator.cancel(reason);
-    return true;
+  executeBoundedBackgroundTool(input: BoundedBackgroundToolInput) {
+    return runBoundedBackgroundTool({ initialized: Boolean(this.configService && this.onAgentEvent), backgroundRuns: this.backgroundRuns,
+      createOrchestrator: (s, k, t) => this.createOrchestrator(s, k, t), emitEvent: (t, s, d) => this.emitEvent(t, s, d),
+      emitAgentEvent: (s, e, k) => this.handleAgentEvent(s, e, k), release: (id) => releaseBackgroundRun(id, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners) }, input);
+  }
+
+  cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
+    return cancelBackgroundRun(this.backgroundRuns, taskId, reason);
   }
 
   /** A new message withdraws only background tasks currently waiting for approval. */
@@ -789,20 +789,21 @@ export class TaskManager extends EventEmitter {
    * having its live orchestrator history replaced after it has begun.
    */
   setSessionContextIfIdle(sessionId: string, messages: Message[], options?: { treatQueuedAsIdle?: boolean }): boolean {
-    const status = this.sessionStates.get(sessionId)?.status;
-    // treatQueuedAsIdle（loadSession 视角）：排队中的 run 还没开跑、没有活历史可毁，
-    // 打开会话照旧灌历史，排队任务随后照常用到它；预启动预约方（neoTag）不带此选项，维持拒绝。
-    if (status === 'running' || status === 'paused' || status === 'cancelling'
-      || (status === 'queued' && !options?.treatQueuedAsIdle)
-      || this.hasActivePrimaryRun(sessionId)) {
-      return false;
-    }
-    // cron/automation 会话不在 sessionStates：resident orchestrator 正在跑同样算活跑（与 foregroundWake 的 isProcessing 门同信号）。
-    if (this.activeOrchestrators.get(sessionId)?.orchestrator.isProcessing()) return false;
-    if (messages.length > 0) {
-      this.setSessionContext(sessionId, messages);
-    }
+    if (!canHydrateSessionContext({
+      status: this.sessionStates.get(sessionId)?.status, hasActivePrimaryRun: this.hasActivePrimaryRun(sessionId),
+      orchestrator: this.activeOrchestrators.get(sessionId)?.orchestrator,
+    }, options)) return false;
+    if (messages.length > 0) this.setSessionContext(sessionId, messages);
     return true;
+  }
+
+  /** Reconcile rows persisted by another entry point into a resident orchestrator. */
+  reconcileSessionContextIfIdle(sessionId: string, messages: Message[]): boolean {
+    const reconciled = reconcileSessionContextIfIdle({
+      status: this.sessionStates.get(sessionId)?.status, hasActivePrimaryRun: this.hasActivePrimaryRun(sessionId),
+      orchestrator: this.activeOrchestrators.get(sessionId)?.orchestrator,
+    }, messages);
+    return reconciled;
   }
 
   /**

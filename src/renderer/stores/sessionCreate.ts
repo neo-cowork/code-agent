@@ -197,7 +197,10 @@ export async function executeCreateSession(
   // 普通新建会话回到会话区；工作流创建目标会话时保留宿主页面，
   // 这样后续失败仍能在提交入口显示错误。
   if (!options?.preserveSecondaryPages) {
-    useAppStore.getState().closeSecondaryPages();
+    const app = useAppStore.getState();
+    // Settings is an overlay. Exit directly to chat even when it has a return target.
+    if (app.showSettings) app.setShowSettings(false);
+    else app.closeSecondaryPages();
   }
   try {
     // appStore.workingDirectory mirrors the active session. Reusing it implicitly would bind a

@@ -1,4 +1,4 @@
-import { observeCloudResponse } from '../services/cloudRun/cloudObservation';
+import { observeCloudRequest, trackCloudRequest } from '../services/cloudRun/cloudObservation';
 // ============================================================================
 // Subagent Executor - Executes subtasks with limited tool access
 // Enhanced with unified pipeline (T4)
@@ -630,17 +630,22 @@ export class SubagentExecutor {
         // 请求在途期间不判 idle：子代理非流式，一次大上下文调用可以远超 idle 阈值
         // （实测 GLM-5 >120s），在途请求另有 per-request 超时 + 总预算兜底。
         markRequestStart();
-        const response = await (useAiSdk
-          ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0], toolDefinitions, context.modelConfig, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs })
-          : this.modelRouter.inference(
-              providerMessages,
-              toolDefinitions,
-              context.modelConfig,
-              () => {}, // No streaming for subagents
-              effectiveSignal,
-            )
-        ).finally(markRequestEnd);
-        observeCloudResponse(executionRunId, context.modelConfig, response, providerMessages);
+        const response = await observeCloudRequest(
+          executionRunId,
+          context.modelConfig,
+          effectiveSignal,
+          (useAiSdk
+            ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0], toolDefinitions, context.modelConfig, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs })
+            : this.modelRouter.inference(
+                providerMessages,
+                toolDefinitions,
+                context.modelConfig,
+                () => {}, // No streaming for subagents
+                effectiveSignal,
+              )
+          ).finally(markRequestEnd),
+          trackCloudRequest(providerMessages, undefined),
+        );
         const inferenceDuration = Date.now() - inferenceStartedAt;
         markProgress();
 
@@ -664,6 +669,8 @@ export class SubagentExecutor {
         pipeline.recordTokenUsage(pipelineContext, {
           inputTokens: modelCall.inputTokens,
           outputTokens: modelCall.outputTokens,
+          ...(modelCall.cacheReadTokens ? { cacheReadTokens: modelCall.cacheReadTokens } : {}),
+          ...(modelCall.cacheCreationTokens ? { cacheCreationTokens: modelCall.cacheCreationTokens } : {}),
           // 响应实报档位随记账透传（缺席 = standard 计价）：子代理继承根会话的 flex 档时
           // 折价不能在这一重建点丢失，否则子代理开销按标准价记账、预算虚高一倍（r2）
           ...(response.usage?.serviceTier ? { serviceTier: response.usage.serviceTier } : {}),

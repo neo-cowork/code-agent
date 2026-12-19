@@ -149,6 +149,7 @@ export function QueuedInputTray({
       {!collapsed && (
         <div className="border-t border-zinc-800/80">
           {items.map((item) => {
+            const source = item.envelope.context?.mcpAppSource;
             const content = stripAppshotBlocks(item.envelope.content);
             const preview = item.origin === 'delegation' && workspace && workspace.length > 1
               ? content.replaceAll(workspace + '/', './').replaceAll(workspace + '\\', '.\\')
@@ -177,6 +178,11 @@ export function QueuedInputTray({
                   </span>
                 )}
                 <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                  {source && (
+                    <span className="block truncate text-[11px] text-text-secondary">
+                      {t.mcpAppView.messageSource.replace('{name}', () => source)}
+                    </span>
+                  )}
                   {denial && <span className="mr-2 text-badge-warning">{denial}</span>}
                   {preview}
                 </span>

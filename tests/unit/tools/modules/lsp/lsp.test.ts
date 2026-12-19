@@ -28,6 +28,7 @@ const fsReadFileMock = vi.fn();
 
 vi.mock('../../../../../src/host/lsp', () => ({
   getLSPManager: () => getLSPManagerMock(),
+  getLSPManagerForFile: () => null,
 }));
 
 vi.mock('fs/promises', () => ({

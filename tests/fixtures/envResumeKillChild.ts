@@ -41,14 +41,14 @@ const EARLY_LEASE_MS = 8_000;
 if (!workspace || !file) throw new Error('mode, workspace and database are required');
 const sideEffect = mode.endsWith('-write');
 const mail = mode.startsWith('park-mail') || mode.startsWith('recover-mail');
+const calendar = mode === 'park-calendar' || mode.startsWith('recover-calendar');
 const continuingCrash = crashPoint === 'park-mail-continuing';
 
-/** Fixture-only time warp for recover-timeout: delays >= 100s scale by 1/100 so the
- * 120s ENV_RESUME_TIMEOUT_MS deadline fires in ~1.2s real time (no production override). */
-function warpLongTimeouts(): void {
+/** Fixture-only time warp for timeout modes so production timeout constants fire quickly. */
+function warpLongTimeouts(minMs = 100_000, divisor = 100): void {
   const realSetTimeout: typeof globalThis.setTimeout = globalThis.setTimeout.bind(globalThis);
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) =>
-    realSetTimeout(handler, typeof timeout === 'number' && timeout >= 100_000 ? timeout / 100 : timeout, ...args)) as typeof globalThis.setTimeout;
+    realSetTimeout(handler, typeof timeout === 'number' && timeout >= minMs ? timeout / divisor : timeout, ...args)) as typeof globalThis.setTimeout;
 }
 
 const waiterLines: string[] = [];
@@ -236,7 +236,7 @@ if (mode.startsWith('park')) {
     await new Promise<never>(() => {});
   };
   const fixture: Awaited<ReturnType<typeof harness>> = await harness(
-    workspace, file, sideEffect, false, mail, holdLive ? holdBeforeResumedTurn : undefined, undefined,
+    workspace, file, sideEffect, calendar, mail, holdLive ? holdBeforeResumedTurn : undefined, undefined,
     early || offsetMs !== undefined || toolKill ? {
       ...(early ? { leaseDurationMs: EARLY_LEASE_MS } : {}),
       ...(offsetMs !== undefined || toolKill ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : {}),
@@ -264,7 +264,32 @@ if (mode.startsWith('park')) {
   const modelRecover = mode === 'recover-mail-model' || mode === 'recover-mail-model-domain';
   const toolRecover = mode === 'recover-mail-tool';
   if (mode === 'recover-timeout') warpLongTimeouts();
-  const fixture = await harness(workspace, file, sideEffect, false, mail, undefined, undefined, modelRecover || toolRecover ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : undefined);
+  if (mode === 'recover-calendar-timeout') warpLongTimeouts(10_000, 20);
+  let calendarPostRestartCalls = 0;
+  let releaseCalendarDelayed: ((value: { ok: true; output: string }) => void) | undefined;
+  let releaseCalendarRetry: ((value: { ok: true; output: string }) => void) | undefined;
+  const calendarExecute = calendar
+    ? async () => {
+        calendarPostRestartCalls += 1;
+        if (mode === 'recover-calendar-fail' && calendarPostRestartCalls === 1) {
+          return { ok: false as const, error: 'Calendar read failed', code: 'read_failed' };
+        }
+        if (mode === 'recover-calendar-timeout' && calendarPostRestartCalls === 1) {
+          return await new Promise<{ ok: true; output: string }>((resolve) => { releaseCalendarDelayed = resolve; });
+        }
+        if (mode === 'recover-calendar-timeout' && calendarPostRestartCalls === 2) {
+          return await new Promise<{ ok: true; output: string }>((resolve) => { releaseCalendarRetry = resolve; });
+        }
+        return { ok: true as const, output: '- [Project] Project handover' };
+      }
+    : undefined;
+  const fixture = await harness(
+    workspace, file, sideEffect, calendar, mail, undefined, undefined,
+    modelRecover || toolRecover || calendarExecute ? {
+      ...(modelRecover || toolRecover ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : {}),
+      ...(calendarExecute ? { calendarExecute } : {}),
+    } : undefined,
+  );
   const changedArgs: Record<string, Partial<typeof MAIL_DRAFT_ARGS>> = {
     'recover-mail-recipient': { to: ['b@acme.com'] },
     'recover-mail-subject': { subject: 'Updated rollback plan' },
@@ -272,14 +297,49 @@ if (mode.startsWith('park')) {
   };
   if (changedArgs[mode]) fixture.reissue.args = { ...MAIL_DRAFT_ARGS, ...changedArgs[mode] };
   if (mode === 'recover-mail-other-run') fixture.reissue.runId = 'other-run';
-  if (mode === 'recover-mail-granted' || modelRecover || toolRecover) fixture.green();
+  if (mode === 'recover-mail-granted' || modelRecover || toolRecover || calendar) fixture.green();
   let probeCalls = 0;
-  let probeState: 'red' | 'green' = mode === 'recover-noentry' || mode === 'recover-mail-granted' || modelRecover || toolRecover ? 'green' : 'red';
-  // Continuer keeps the fixture's proven registration shape (continueParkedDurableRun with
-  // the harness recovery ports); registerAgentContinueRoute's own registration is exercised
-  // in-process by envResumePark.test.ts and sessionDomainHandler.envResume.test.ts. The
-  // production session-return ENTRY below is what this child is under test for.
-  registerEnvResumeContinuer(async () => fixture.continueRun(), () => () => { probeCalls++; return Promise.resolve(probeState); });
+  let probeState: 'red' | 'green' = mode === 'recover-noentry' || mode === 'recover-mail-granted' || modelRecover || toolRecover || calendar ? 'green' : 'red';
+  let continueServer: http.Server | undefined;
+  let continueUrl = '';
+  if (calendar) {
+    const [{ default: express }, { AgentContinueBodySchema }] = await Promise.all([
+      import('express'),
+      import('../../src/web/routes/agentBodySchemas'),
+    ]);
+    // Register the production waiter continuer + HTTP /api/continue using the fixture's SQLite recovery ports.
+    registerEnvResumeContinuer(
+      async ({ runId, autoRecovery }) => fixture.continueRun({ expectedRunId: runId, autoRecovery }),
+      () => () => { probeCalls++; return Promise.resolve(probeState); },
+    );
+    const app = express();
+    app.use(express.json());
+    app.post('/api/continue', async (req, res) => {
+      const parsed = AgentContinueBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) { res.status(400).json({ success: false }); return; }
+      try {
+        const result = await fixture.continueRun({ expectedRunId: parsed.data.expectedRunId });
+        res.json({ success: true, data: result });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = message.includes('already continuing') || message.includes('already running')
+          || message.includes('No parked durable run') || message.includes('Environment continuation run changed')
+          ? 409
+          : 500;
+        res.status(status).json({ success: false, error: { code: 'CONTINUE_FAILED', message } });
+      }
+    });
+    continueServer = await new Promise<http.Server>((resolve) => { const next = app.listen(0, '127.0.0.1', () => resolve(next)); });
+    const addr = continueServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('expected TCP continue server address');
+    continueUrl = `http://127.0.0.1:${addr.port}/api/continue`;
+  } else {
+    // Continuer keeps the fixture's proven registration shape (continueParkedDurableRun with
+    // the harness recovery ports); registerAgentContinueRoute's own registration is exercised
+    // in-process by envResumePark.test.ts and sessionDomainHandler.envResume.test.ts. The
+    // production session-return ENTRY below is what this child is under test for.
+    registerEnvResumeContinuer(async () => fixture.continueRun(), () => () => { probeCalls++; return Promise.resolve(probeState); });
+  }
   if (continuingCrash) {
     const [
       { runStartupMaintenance }, { hydrateApprovalGatesAtBoot }, { PendingApprovalRepository },
@@ -342,11 +402,70 @@ if (mode.startsWith('park')) {
     const draft = JSON.parse(mailDraftLine(fixture)) as { saves: number; saved: number };
     if (draft.saves !== 1 || draft.saved !== 0 || fixture.counts().resumes !== 0) throw new Error('settled tool turn issued another draft');
   } else {
-    if (mode === 'recover-domain' || mode === 'recover-mail-model-domain') await returnViaDomain(workspace, fixture.messages());
+    if (mode === 'recover-domain' || mode === 'recover-mail-model-domain' || mode === 'recover-calendar-timeout') await returnViaDomain(workspace, fixture.messages());
     else await returnViaRest(fixture, workspace);
     if (mode === 'recover-repeat') { await returnViaRest(fixture, workspace); await returnViaRest(fixture, workspace); }
 
-    if (mode === 'recover-timeout') {
+    if (mode === 'recover-calendar-fail' || mode === 'recover-calendar-timeout') {
+      const expectedReason = mode === 'recover-calendar-timeout' ? 'timeout' : 'failed';
+      const fallbackEnvelope = await waitFor(async () => {
+        const env = await fixture.repository.get('env-run');
+        const fb = env?.envBlocked && 'autoRecoveryFallback' in env.envBlocked ? env.envBlocked.autoRecoveryFallback : undefined;
+        return env?.status === 'waiting' && fb?.reason === expectedReason ? env : undefined;
+      }, 15_000);
+      if (!fallbackEnvelope) throw new Error(`expected calendar ${expectedReason} fallback envelope`);
+      const { mapDurableRunView, projectDurableRunToSessionPayload } = await import('../../src/host/app/durableRunReadService');
+      const projected = projectDurableRunToSessionPayload({ ...mapDurableRunView('session_replay', fallbackEnvelope), continuable: true });
+      console.log('AFTER_CALENDAR_FALLBACK', JSON.stringify({ envelope: fallbackEnvelope, projected }));
+      if (projected.status !== 'interrupted' || !projected.durableResume?.canContinue) {
+        throw new Error(`unexpected fallback projection: ${JSON.stringify(projected)}`);
+      }
+      if (mode === 'recover-calendar-timeout') {
+        releaseCalendarDelayed?.({ ok: true, output: 'stale delayed appointment' });
+        await sleep(150);
+        const afterDelayed = await fixture.repository.get('env-run');
+        console.log('AFTER_DELAYED_COMPLETION', JSON.stringify({ status: afterDelayed?.status, resumes: fixture.counts().resumes, toolMessages: fixture.messages().filter((m) => m.role === 'tool').length }));
+        if (afterDelayed?.status !== 'waiting' || fixture.counts().resumes !== 0 || fixture.messages().some((m) => m.role === 'tool')) {
+          throw new Error('delayed completion settled a timed-out attempt');
+        }
+      }
+      // Stale runId must be rejected with HTTP 409.
+      const staleRes = await fetch(continueUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'env-session', expectedRunId: 'stale-run' }),
+      });
+      console.log('STALE_RETRY_HTTP', staleRes.status);
+      if (staleRes.status !== 409) throw new Error(`expected 409 for stale runId, got ${staleRes.status}`);
+
+      // Trigger real HTTP POST /api/continue with expectedRunId (and exercise duplicate click on timeout mode).
+      const retryPromise = fetch(continueUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'env-session', expectedRunId: 'env-run' }),
+      });
+      if (mode === 'recover-calendar-timeout') {
+        await waitFor(() => (releaseCalendarRetry ? true : undefined), 5_000);
+        const dupRes = await fetch(continueUrl, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: 'env-session', expectedRunId: 'env-run' }),
+        });
+        const dupJson = await dupRes.json() as { success?: boolean; data?: { alreadyContinuing?: boolean } };
+        console.log('DUPLICATE_RETRY_HTTP', JSON.stringify({ status: dupRes.status, ...dupJson }));
+        if (dupRes.status !== 200 || dupJson.data?.alreadyContinuing !== true) {
+          throw new Error(`expected duplicate retry to be fenced as alreadyContinuing: ${JSON.stringify(dupJson)}`);
+        }
+        releaseCalendarRetry?.({ ok: true, output: '- [Project] Project handover' });
+      }
+      const retryRes = await retryPromise;
+      const retryJson = await retryRes.json();
+      console.log('RETRY_HTTP', JSON.stringify({ status: retryRes.status, body: retryJson }));
+      if (retryRes.status !== 200) throw new Error(`Retry HTTP failed: ${retryRes.status} ${JSON.stringify(retryJson)}`);
+      await waitFor(async () => ((await fixture.repository.get('env-run'))?.status === 'completed' ? true : undefined), 10_000);
+      const completedEnv = await fixture.repository.get('env-run');
+      console.log('AFTER_CALENDAR_RETRY', JSON.stringify(completedEnv));
+      if (completedEnv?.status !== 'completed' || fixture.counts().resumes !== 1 || userMessageCount() !== 1) {
+        throw new Error('calendar retry did not complete same run once');
+      }
+    } else if (mode === 'recover-timeout') {
       const warnLine = await waitFor(() => waiterLines.find((line) => line.includes('WARN') && line.includes('timeout')), 8_000);
       console.log('TIMEOUT_WAITER_LOG', warnLine ?? 'MISSING');
       if (!warnLine || !warnLine.includes('env-run') || !warnLine.includes('env-session')) throw new Error('timeout warn line missing run/session');
@@ -358,7 +477,7 @@ if (mode.startsWith('park')) {
       console.log('AFTER_MANUAL', JSON.stringify(await fixture.repository.get('env-run')));
       if ((await fixture.repository.get('env-run'))?.status !== 'completed') throw new Error('manual continue after timeout failed');
     } else {
-      if (mode !== 'recover-mail-granted' && !modelRecover) { // the grant is already in place there: the first probe tick resumes
+      if (mode !== 'recover-mail-granted' && mode !== 'recover-calendar-green' && !modelRecover) { // the grant is already in place there: the first probe tick resumes
         await sleep(mode === 'recover-repeat' ? 2_300 : 1_300); // red poll ticks before the environment is fixed
         if (probeCalls < 1) throw new Error('probe never polled while red');
         if ((await fixture.repository.get('env-run'))?.status !== 'waiting') throw new Error('run continued before green');
@@ -411,6 +530,7 @@ if (mode.startsWith('park')) {
   console.log('PROBE_CALLS', probeCalls);
   for (const line of waiterLines) console.log('WAITER_LOG', line);
   if (!continuingCrash) fixture.dump();
+  continueServer?.close();
   await dispatcher.shutdown(); fixture.close();
   // Some imported application services own lazy timers; this fixture owns the process.
   process.exit(0);

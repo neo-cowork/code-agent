@@ -52,7 +52,7 @@ import { buildChannelAckText } from '../../../src/host/channels/channelReplyBrev
 import { readChannelOverflowTurn } from '../../../src/host/channels/channelOverflowTurn';
 import { getChannelCloudRunPort, setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
-import { observeCloudResponse } from '../../../src/host/services/cloudRun/cloudObservation';
+import { observeCloudRequest, trackCloudRequest } from '../../../src/host/services/cloudRun/cloudObservation';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
@@ -70,6 +70,7 @@ const logger = {
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  getMessages: vi.fn(async () => []),
 }));
 
 function makeOrchestrator() {
@@ -89,6 +90,7 @@ const taskManager = vi.hoisted(() => {
   return {
     getOrchestrator: (sessionId?: string) => (sessionId ? orchestrators.get(sessionId) : undefined),
     setSessionContext: vi.fn(),
+    reconcileSessionContextIfIdle: vi.fn(() => true),
     getOrCreateCurrentOrchestrator: (sessionId?: string) => {
       const key = sessionId ?? 'default';
       if (!orchestrators.has(key)) orchestrators.set(key, makeOrchestrator());
@@ -223,6 +225,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     sessionManager.createSession.mockReset();
     sessionManager.createSession.mockImplementation(async () => ({ id: `session-${sessionManager.createSession.mock.calls.length}` }));
     sessionManager.getSession.mockReset();
+    sessionManager.getMessages.mockClear();
     sessionManager.getSession.mockImplementation(async (sessionId: string) => ({ id: sessionId, messages: [] }));
     transcribeAudioFileMock.mockReset();
   });
@@ -281,8 +284,9 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     }, sessionId);
     ledger.saveBudget('acct_a', 1);
     const web = (id: string) => runtime.admit({ sessionId: id, prompt: 'work', protocolVersion: 'environment-selection/1' });
-    const post = (id: string | undefined, outputTokens: number) => observeCloudResponse(id,
-      { provider: 'openai', model: 'gpt-4o' }, { usage: { inputTokens: 0, outputTokens } }, []);
+    const post = (id: string | undefined, outputTokens: number) => observeCloudRequest(id,
+      { provider: 'openai', model: 'gpt-4o' }, undefined, Promise.resolve({ usage: { inputTokens: 0, outputTokens } }),
+      trackCloudRequest([], undefined));
     let pending: Promise<void> | undefined;
     let bindingAtStart: unknown;
     const agent = taskManager.getOrCreateCurrentOrchestrator(sessionId);
@@ -298,7 +302,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
       }
       const first = await web('meter-web');
       runtime.bindExecutionRunId(first.record.runId, 'web-execution');
-      post('web-execution', 55000);
+      await post('web-execution', 55000);
       if (route === 'reclaimed') reconnect();
       else {
         const busy = route === 'promoted' ? occupySlot('other') : null;
@@ -313,7 +317,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
       const queued = (await web('meter-wait')).record;
       expect(queued.state).toBe('queued');
       const options = allTurns()[0][2] as { runId?: string };
-      post(options.runId, 60000);
+      await post(options.runId, 60000);
       ledger.transition(first.record.runId, 'succeeded');
       await expect(web('fresh-live')).rejects.toThrow('CLOUD_BUDGET_REACHED');
       expect(bindingAtStart).toEqual(expect.any(String));

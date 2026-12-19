@@ -128,11 +128,29 @@ const ARTIFACT_METHOD_PATTERNS: readonly RegExp[] = [
   /验收/,
 ];
 
-const ARTIFACT_CANONICAL_DESCRIPTIONS: Record<string, string> = {
-  'generating-presentation-from-outline': 'Create a reusable presentation workflow from a structured outline, including slide data, visual prompts, synthesis, and verification.',
-  'generating-presentation-from-brief': 'Create a reusable presentation workflow from a brief or topic, including structure, visual direction, synthesis, and verification.',
-  'generating-poster-from-brief': 'Create a reusable poster or infographic workflow from a brief, including layout direction, asset generation, export, and verification.',
-  'creating-interactive-html-presentation': 'Create a reusable interactive HTML presentation workflow, including page structure, responsive layout, browser delivery, and verification.',
+type ArtifactCanonicalName =
+  | 'generating-presentation-from-outline'
+  | 'generating-presentation-from-brief'
+  | 'generating-poster-from-brief'
+  | 'creating-interactive-html-presentation';
+
+const ARTIFACT_CANONICAL_DESCRIPTIONS: Record<ArtifactCanonicalName, Record<SessionTitleLanguage, string>> = {
+  'generating-presentation-from-outline': {
+    zh: '按结构化大纲制作演示稿的通用方法，含每页内容、配图提示、合成和成稿检查。',
+    en: 'Create a reusable presentation workflow from a structured outline, including slide data, visual prompts, synthesis, and verification.',
+  },
+  'generating-presentation-from-brief': {
+    zh: '按需求说明或主题制作演示稿的通用方法，含结构、视觉方向、合成和成稿检查。',
+    en: 'Create a reusable presentation workflow from a brief or topic, including structure, visual direction, synthesis, and verification.',
+  },
+  'generating-poster-from-brief': {
+    zh: '按需求说明制作海报或信息图的通用方法，含版式、素材生成、导出和成稿检查。',
+    en: 'Create a reusable poster or infographic workflow from a brief, including layout direction, asset generation, export, and verification.',
+  },
+  'creating-interactive-html-presentation': {
+    zh: '制作可交互网页演示稿的通用方法，含页面结构、自适应排版、浏览器展示和成稿检查。',
+    en: 'Create a reusable interactive HTML presentation workflow, including page structure, responsive layout, browser delivery, and verification.',
+  },
 };
 
 function detectArtifactFamily(name: string, description: string, body: string): ArtifactSkillFamily | null {
@@ -160,14 +178,14 @@ function countMethodEvidence(text: string): number {
   return ARTIFACT_METHOD_PATTERNS.reduce((score, pattern) => score + (pattern.test(text) ? 1 : 0), 0);
 }
 
-function canonicalArtifactName(family: ArtifactSkillFamily, text: string): string {
+function canonicalArtifactName(family: ArtifactSkillFamily, text: string): ArtifactCanonicalName {
   if (family === 'html-presentation') return 'creating-interactive-html-presentation';
   if (family === 'poster') return 'generating-poster-from-brief';
   if (/\boutline\b/i.test(text) || /大纲/.test(text)) return 'generating-presentation-from-outline';
   return 'generating-presentation-from-brief';
 }
 
-function refineArtifactSkillCandidate(skill: ReviewedSkill): ReviewedSkill | null {
+function refineArtifactSkillCandidate(skill: ReviewedSkill, language: SessionTitleLanguage): ReviewedSkill | null {
   const family = detectArtifactFamily(skill.name, skill.description, skill.body);
   if (!family) return skill;
 
@@ -187,10 +205,11 @@ function refineArtifactSkillCandidate(skill: ReviewedSkill): ReviewedSkill | nul
   if (topicTokens < 2) return skill;
 
   const canonicalName = canonicalArtifactName(family, text);
+  logger.info('Skill review canonicalized artifact candidate', { from: skill.name, to: canonicalName, language });
   return {
     ...skill,
     name: canonicalName,
-    description: ARTIFACT_CANONICAL_DESCRIPTIONS[canonicalName] ?? skill.description,
+    description: ARTIFACT_CANONICAL_DESCRIPTIONS[canonicalName][language],
   };
 }
 
@@ -358,7 +377,7 @@ type SkillReviewClassification =
       detail: SkillReviewClassifyDetail;
     };
 
-function classifyReviewedSkill(raw: string): SkillReviewClassification {
+function classifyReviewedSkill(raw: string, language: SessionTitleLanguage): SkillReviewClassification {
   const rawLength = raw.length;
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -433,14 +452,14 @@ function classifyReviewedSkill(raw: string): SkillReviewClassification {
     description,
     applicability,
     body: `[IF ${applicability.semantic}] 适用。\n\n${body}`,
-  });
+  }, language);
   if (!refined) {
     return { reason: 'low_value_name', detail: { rawLength, truncated: false } };
   }
   return refined;
 }
 
-function classifyReviewResult(result: QuickModelResult): SkillReviewClassification {
+function classifyReviewResult(result: QuickModelResult, language: SessionTitleLanguage): SkillReviewClassification {
   if (!result.success) {
     if (result.failureReason === 'empty_response') {
       return {
@@ -471,7 +490,7 @@ function classifyReviewResult(result: QuickModelResult): SkillReviewClassificati
       },
     };
   }
-  return classifyReviewedSkill(result.content);
+  return classifyReviewedSkill(result.content, language);
 }
 
 function logDroppedReview(
@@ -495,8 +514,8 @@ function logDroppedReview(
  * 解析复盘器返回的 JSON。任何不合格（无 JSON / 缺字段 / 名字或正文为空）都返回 null。
  * 注意：shouldCreate=false 时也返回 null —— 上层无需关心"不沉淀"的细节。
  */
-export function parseReviewedSkill(raw: string): ReviewedSkill | null {
-  const classified = classifyReviewedSkill(raw);
+export function parseReviewedSkill(raw: string, language: SessionTitleLanguage = 'zh'): ReviewedSkill | null {
+  const classified = classifyReviewedSkill(raw, language);
   return 'shouldCreate' in classified ? classified : null;
 }
 
@@ -530,7 +549,7 @@ export async function reviewConversationForSkill(input: {
         SKILL_REVIEW.TIMEOUT_MS,
         'Skill review timed out',
       );
-      classified = classifyReviewResult(result);
+      classified = classifyReviewResult(result, language);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       classified = /timed?\s*out/i.test(message)

@@ -180,7 +180,7 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
-export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string): Promise<void> {
+export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string, scheduledStart = false): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
@@ -215,6 +215,13 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
   }
 
   const { sessionId, id: executionId, status } = execution;
+  if (scheduledStart && status === 'running') {
+    try {
+      broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_STARTED, { executionId, jobId: execution.jobId });
+    } catch (error) {
+      console.warn('[CronService] Failed to notify renderer of scheduled start:', error);
+    }
+  }
   if (!sessionId || status === 'running' || status === 'pending') return;
   try {
     broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, { sessionId, executionId, status });
@@ -300,7 +307,7 @@ export function loadCronExecutionsByJob(jobId: string, limit: number): CronJobEx
       FROM cron_executions
       JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
       WHERE cron_executions.job_id = ?
-      ORDER BY cron_executions.scheduled_at DESC
+      ORDER BY cron_executions.scheduled_at DESC, cron_executions.rowid DESC
       LIMIT ?
     `).all(jobId, limit) as unknown[];
     return mapCronExecutionRows(rows.reverse());

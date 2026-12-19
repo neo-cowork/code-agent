@@ -1,14 +1,6 @@
 import type { RunCancelReason } from '../../runtime/runContext';
-// ============================================================================
-// ConversationRuntime — Main loop, step execution, plan mode, cancel/interrupt/steer
-// Extracted from AgentLoop
-// ============================================================================
-
-// ============================================================================
-// Agent Loop - Core event loop for AI agent execution
-// Enhanced with Manus-style persistent planning hooks
-// ============================================================================
-
+import { onlineVerification } from './foregroundNetworkTurn';
+// ConversationRuntime — main loop, step execution, cancellation and steering.
 import {
   HostReasonCode,
   type MessageAttachment,
@@ -41,8 +33,7 @@ import { settlePlanExitFallbackOnTextBreak } from './planExitFallbackCard';
 import { settleRoleFlowStallOnTextBreak } from './roleFlowStallExit';
 import { generateAutoContinuationPrompt as buildAutoContinuationPrompt } from './truncationPrompts';
 
-// Import refactored modules
-import { type AgentLoopConfig, WRITE_TOOLS } from '../../agent/loopTypes';
+import { type AgentLoopConfig, type ModelResponse, WRITE_TOOLS } from '../../agent/loopTypes';
 import { buildDynamicPromptV2 } from '../../prompts/builder';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
 import {
@@ -56,7 +47,7 @@ import type { ToolExecutionEngine } from './toolExecutionEngine';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer, RunTerminalInfo } from './runFinalizer';
 import type { LearningPipeline } from './learningPipeline';
-import { markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
+import { interruptedAssistantPersistence, markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
 import { MessageProcessor } from './messageProcessor';
 import { StreamHandler } from './streamHandler';
 import { goalTokensUsedWithSwarm, maybeInjectSwarmGuidance } from './swarmGoalIntegration';
@@ -80,6 +71,7 @@ import {
 import { isStartupAborted, raceStartupStep, startupStepAbandoned } from './startupAssemblyGuard';
 import { watchFirstModelRequest, noteFirstModelRequestPhase } from './firstModelRequestWatch';
 import { resolveStickyStrictSkillInvocation, resolveNaturalLanguageCreateRoleInvocation, dropDelegatedPromptAliasHit } from './conversationRuntimeStickySkill';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { buildStrictToolsetNotice } from '../../tools/skillBoundaryScope';
 import { extractUserRequest } from '../turnScaffold';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
@@ -111,9 +103,6 @@ export class SteerRejectedError extends Error {
   }
 }
 
-// ----------------------------------------------------------------------------
-// Agent Loop
-// ----------------------------------------------------------------------------
 
 /**
  * Agent Loop - AI Agent 的核心执行循环
@@ -551,106 +540,114 @@ export class ConversationRuntime {
           await this.streamHandler.injectContextualMemory(userMessage);
         }
 
-        // 1. Call model
-        logger.debug('[AgentLoop] Calling inference...');
-        const inferenceStartTime = Date.now();
-        let response = await this.contextAssembly.inference(); if (this.ctx.control.isCancelled) break;
-        const steerEmpty = takeSteerEmptyReinferenceFailure(this.ctx.control, this.ctx.turn.needsReinference, response);
-        if (steerEmpty) { terminal = { status: 'failed', error: steerEmpty }; break; }
-        if (this.ctx.cachePromptSample) {
-          this.ctx.cachePromptSample.current = sampleWithToolsFingerprint(this.ctx.cachePromptSample, {
-            prompt: getCachedDynamicSystemPrompt(this.ctx) ?? this.ctx.systemPrompt,
-            modelId: response.actualModel ?? response.fallback?.to.model ?? this.ctx.modelConfig.model,
-          });
-        }
-        const inferenceDuration = Date.now() - inferenceStartTime;
-        logger.debug('[AgentLoop] Inference response type:', response.type);
+        if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted) break;
+        const verification = iterations === 1 && !this.isPlanMode() && !resourceFinalAttempted && !this.ctx.turn.needsReinference
+          ? onlineVerification(this.ctx) : undefined;
+        let response: ModelResponse;
+        if (verification) {
+          response = { type: 'tool_use', toolCalls: [verification], content: '' };
+        } else {
+          // 1. Call model
+          logger.debug('[AgentLoop] Calling inference...');
+          const inferenceStartTime = Date.now();
+          response = await this.contextAssembly.inference(); if (this.ctx.control.isCancelled) break;
+          const steerEmpty = takeSteerEmptyReinferenceFailure(this.ctx.control, this.ctx.turn.needsReinference, response);
+          if (steerEmpty) { terminal = { status: 'failed', error: steerEmpty }; break; }
+          if (this.ctx.cachePromptSample) {
+            this.ctx.cachePromptSample.current = sampleWithToolsFingerprint(this.ctx.cachePromptSample, {
+              prompt: getCachedDynamicSystemPrompt(this.ctx) ?? this.ctx.systemPrompt,
+              modelId: response.actualModel ?? response.fallback?.to.model ?? this.ctx.modelConfig.model,
+            });
+          }
+          const inferenceDuration = Date.now() - inferenceStartTime;
+          logger.debug('[AgentLoop] Inference response type:', response.type);
 
-        // h2A 实时转向
-        if (this.ctx.turn.needsReinference) {
-          this.ctx.turn.clearReinference();
-          logger.info('[AgentLoop] Steer detected after inference — re-inferring with new user message');
-          this.ctx.onEvent({
-            type: 'interrupt_acknowledged',
-            data: { message: '已收到新指令，正在调整方向...' },
-          });
-          continue;
-        }
-
-        // Emit model_response and accumulate tokens
-        this.streamHandler.emitModelResponse(response, inferenceDuration);
-
-        langfuse.logEvent(this.ctx.stats.traceId, 'inference_complete', {
-          iteration: iterations,
-          responseType: response.type,
-          duration: inferenceDuration,
-        });
-
-        const cacheHit = this.messageProcessor.recordModelCallTelemetry(response, iterations, inferenceDuration);
-
-        recordInferenceTrace(this.ctx.turnTrace, response, inferenceDuration, cacheHit);
-
-        // Debug snapshot: 落一条 turn 快照（给设置页 / debug session 用）
-        // 在 post-inference 写入，token 字段反映本轮实际消耗（直接取 response.usage）
-        writeTurnSnapshot({
-          sessionId: this.ctx.sessionId,
-          turnId: this.ctx.turn.currentTurnId,
-          turnIndex: iterations,
-          systemPrompt: this.ctx.systemPrompt,
-          messages: turnStartMessageSnapshot,
-          inputTokens: response.usage?.inputTokens ?? 0,
-          outputTokens: response.usage?.outputTokens ?? 0,
-          inferenceDurationMs: inferenceDuration,
-          sink: this.ctx.turnSnapshotSink,
-        });
-
-        // Debug step mode: CODE_AGENT_STEP_MODE=true 时阻塞等用户回车
-        await maybePauseForStep(iterations);
-
-        // M1: Loop decision engine. Decisions are advisory here; concrete
-        // recovery paths live in the response/tool handlers where full
-        // conversation state is available.
-        {
-          const loopState: LoopState = {
-            stopReason: response.finishReason ?? (response.truncated ? 'max_tokens' : 'end_turn'),
-            tokenUsage: {
-              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0),
-              output: response.usage?.outputTokens ?? 0,
-            },
-            maxTokens: getContextWindow(this.ctx.modelConfig.model),
-            errorType: null,
-            consecutiveErrors: this.toolEngine.consecutiveErrors,
-            // budgetRemaining: budgetService 真实剩余比例（0-1）；未配预算时 usagePercentage=0 → 1.0，不误触发停止闸
-            budgetRemaining: Math.max(0, Math.min(1, 1 - getBudgetService(this.ctx.budgetScope).checkBudget().usagePercentage)),
-            iterationCount: iterations,
-            maxIterations: this.ctx.maxIterations,
-          };
-
-          const decision = decideNextAction(loopState);
-          logger.debug(`[AgentLoop] Loop decision: ${decision.action} (${decision.execution}) - ${decision.reason}`);
-
-          if (decision.execution === 'advisory') {
-            logger.info(`[AgentLoop] Advisory loop decision: ${decision.action} - ${decision.reason}`);
+          // h2A 实时转向
+          if (this.ctx.turn.needsReinference) {
+            this.ctx.turn.clearReinference();
+            logger.info('[AgentLoop] Steer detected after inference — re-inferring with new user message');
+            this.ctx.onEvent({
+              type: 'interrupt_acknowledged',
+              data: { message: '已收到新指令，正在调整方向...' },
+            });
+            continue;
           }
 
-          // G20: 把决策落进结构化 trace，不再只 log 就丢 —— 这是 G1（决策死区）
-          // 可观测化的前置：等 trace 有数据后才能判定 G1 是核心缺口还是废抽象。
-          this.ctx.turnTrace.record('loop_decision', {
-            action: decision.action,
-            execution: decision.execution,
-            reason: decision.reason,
-            stopReason: loopState.stopReason,
-            consecutiveErrors: loopState.consecutiveErrors,
-            contextRatio: Math.round(getContextRatio(loopState.tokenUsage.input, loopState.maxTokens) * 100) / 100,
+          // Emit model_response and accumulate tokens
+          this.streamHandler.emitModelResponse(response, inferenceDuration);
+
+          langfuse.logEvent(this.ctx.stats.traceId, 'inference_complete', {
+            iteration: iterations,
+            responseType: response.type,
+            duration: inferenceDuration,
           });
 
-          if (decision.action === 'compact') await this.contextAssembly.checkAndAutoCompress();
-        }
+          const cacheHit = this.messageProcessor.recordModelCallTelemetry(response, iterations, inferenceDuration);
 
-        // Exactly one final inference is allowed after resource exhaustion; no tool execution or reinference.
-        if (resourceFinalAttempted) {
-          if (response.type === 'text' && response.content) await this.messageProcessor.handleTextResponse(response, isSimpleTask, iterations, true, langfuse);
-          break;
+          recordInferenceTrace(this.ctx.turnTrace, response, inferenceDuration, cacheHit);
+
+          // Debug snapshot: 落一条 turn 快照（给设置页 / debug session 用）
+          // 在 post-inference 写入，token 字段反映本轮实际消耗（直接取 response.usage）
+          writeTurnSnapshot({
+            sessionId: this.ctx.sessionId,
+            turnId: this.ctx.turn.currentTurnId,
+            turnIndex: iterations,
+            systemPrompt: this.ctx.systemPrompt,
+            messages: turnStartMessageSnapshot,
+            inputTokens: response.usage?.inputTokens ?? 0,
+            outputTokens: response.usage?.outputTokens ?? 0,
+            inferenceDurationMs: inferenceDuration,
+            sink: this.ctx.turnSnapshotSink,
+          });
+
+          // Debug step mode: CODE_AGENT_STEP_MODE=true 时阻塞等用户回车
+          await maybePauseForStep(iterations);
+
+          // M1: Loop decision engine. Decisions are advisory here; concrete
+          // recovery paths live in the response/tool handlers where full
+          // conversation state is available.
+          {
+            const loopState: LoopState = {
+              stopReason: response.finishReason ?? (response.truncated ? 'max_tokens' : 'end_turn'),
+              tokenUsage: {
+                input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0) + (response.usage?.cacheCreationTokens ?? 0),
+                output: response.usage?.outputTokens ?? 0,
+              },
+              maxTokens: getContextWindow(this.ctx.modelConfig.model),
+              errorType: null,
+              consecutiveErrors: this.toolEngine.consecutiveErrors,
+              // budgetRemaining: budgetService 真实剩余比例（0-1）；未配预算时 usagePercentage=0 → 1.0，不误触发停止闸
+              budgetRemaining: Math.max(0, Math.min(1, 1 - getBudgetService(this.ctx.budgetScope).checkBudget().usagePercentage)),
+              iterationCount: iterations,
+              maxIterations: this.ctx.maxIterations,
+            };
+
+            const decision = decideNextAction(loopState);
+            logger.debug(`[AgentLoop] Loop decision: ${decision.action} (${decision.execution}) - ${decision.reason}`);
+
+            if (decision.execution === 'advisory') {
+              logger.info(`[AgentLoop] Advisory loop decision: ${decision.action} - ${decision.reason}`);
+            }
+
+            // G20: 把决策落进结构化 trace，不再只 log 就丢 —— 这是 G1（决策死区）
+            // 可观测化的前置：等 trace 有数据后才能判定 G1 是核心缺口还是废抽象。
+            this.ctx.turnTrace.record('loop_decision', {
+              action: decision.action,
+              execution: decision.execution,
+              reason: decision.reason,
+              stopReason: loopState.stopReason,
+              consecutiveErrors: loopState.consecutiveErrors,
+              contextRatio: Math.round(getContextRatio(loopState.tokenUsage.input, loopState.maxTokens) * 100) / 100,
+            });
+
+            if (decision.action === 'compact') await this.contextAssembly.checkAndAutoCompress();
+          }
+
+          // Exactly one final inference is allowed after resource exhaustion; no tool execution or reinference.
+          if (resourceFinalAttempted) {
+            if (response.type === 'text' && response.content) await this.messageProcessor.handleTextResponse(response, isSimpleTask, iterations, true, langfuse);
+            break;
+          }
         }
 
         // 2. Handle text response - check for text-described tool calls
@@ -729,7 +726,7 @@ export class ConversationRuntime {
             toolCalls: response.toolCalls.map((tc) => ({ name: tc.name, arguments: tc.arguments })),
             assistantText: response.content,
             inject: (text, source) => this.contextAssembly.injectSystemMessage(text, source),
-            runTools: (_, keepWatching) => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse, keepWatching),
+            runTools: (_, keepWatching) => this.messageProcessor.handleToolResponse(response, wasForceExecuted, iterations, langfuse, keepWatching, verification),
           });
           if (rails.outcome === 'retry') continue;
           if (rails.outcome === 'parked') break;
@@ -886,7 +883,9 @@ export class ConversationRuntime {
     try {
       // 委派后台轮里机器拼装提示词（带 <drafted_task_plan> 信封）的裸词别名命中不是用户意图，
       // 见 dropDelegatedPromptAliasHit；其他辅助轮文本的别名命中维持原行为。
-      const directSkillHit = await raceStartupStep(
+      // 汇报后台结果的轮，整段输入都是宿主拼的（汇报规则 + 任务自述），里面没有用户要调的技能。
+      const reportsBackgroundResult = isBackgroundWakeMessage(this.ctx.messages?.findLast((message) => message.role === 'user') ?? {});
+      const directSkillHit = reportsBackgroundResult ? null : await raceStartupStep(
         this.ctx,
         resolveSkillInvocation(userRequest, this.ctx.workingDirectory, {
           sessionId: this.ctx.sessionId,
@@ -894,7 +893,7 @@ export class ConversationRuntime {
         }),
         'skill_discovery',
       );
-      const resolvedSkill = dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
+      const resolvedSkill = reportsBackgroundResult ? null : dropDelegatedPromptAliasHit(this.ctx, directSkillHit, userRequest)
         ?? await raceStartupStep(this.ctx, resolveStickyStrictSkillInvocation(this.ctx, userRequest), 'skill_discovery')
         ?? await raceStartupStep(this.ctx, resolveNaturalLanguageCreateRoleInvocation(this.ctx, userRequest), 'skill_discovery');
       if (isStartupAborted(this.ctx)) return null;
@@ -910,6 +909,7 @@ export class ConversationRuntime {
         );
         if (startupStepAbandoned(this.ctx, skillContext)) return null;
         this.ctx.turn.activateSkill({
+          hostReply: skillContext.hostReply,
           skillName: skillInvocation.skill.name,
           source: skillInvocation.skill.source,
           basePath: skillInvocation.skill.basePath,
@@ -960,7 +960,6 @@ export class ConversationRuntime {
 
     this.ctx.turn.setSimpleTaskMode(isSimpleTask);
 
-
     this.ctx.control.resetExternalDataCalls();
     this.ctx.stats.beginRun(this.ctx.goalRecoverySnapshot && { totalInputTokens: this.ctx.goalRecoverySnapshot.inputTokensUsed, totalOutputTokens: this.ctx.goalRecoverySnapshot.outputTokensUsed, totalTokensUsed: this.ctx.goalRecoverySnapshot.tokensUsed });
 
@@ -970,6 +969,7 @@ export class ConversationRuntime {
     // 目标提取只看用户原话：包装体以注入块开头时，首句会变成注入块的第一行，
     // 之后每 3 轮把这句「假目标」重刷给模型（N-CAP-NOTICE-LEAK）。
     this.ctx.goalTracker.initialize(userRequest);
+    this.ctx.nudgeManager?.setUserPromptForRun?.(userRequest);
 
     logger.debug(` Task complexity: ${complexityAnalysis.complexity} (${Math.round(complexityAnalysis.confidence * 100)}%)`);
     if ((complexityAnalysis.targetFiles || []).length > 0) {
@@ -1172,10 +1172,11 @@ export class ConversationRuntime {
     this.ctx.control.markCancelled(reason);
     this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
     markInterruptedAssistantSnapshot(this.ctx, reason);
+    const interruptionPersistence = interruptedAssistantPersistence(reason);
     await this.preserveStreamedPartial(
-      reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
+      interruptionPersistence.suffix,
       {
-        persistMarkerWithoutText: true,
+        persistMarkerWithoutText: interruptionPersistence.persistMarkerWithoutText,
         broadcast: reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn',
         metadata: stopMarkerMetadata(this.ctx, reason),
       },

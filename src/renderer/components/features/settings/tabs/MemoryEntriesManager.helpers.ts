@@ -104,3 +104,30 @@ export function injectionPausedReasonLabel(
     default: return labels.staleUsed;
   }
 }
+
+/** 总数统计副文案：手动添加与记忆文件/应用内记忆分开计数，仅展示非零项。 */
+export function formatMemoryEntriesTotalCaption(
+  entries: ReadonlyArray<Pick<MemoryEntry, 'source'>>,
+  labels: Pick<
+    typeof zh.settings.memory.entries.stats,
+    'totalCaptionManual' | 'totalCaptionFiles' | 'totalCaptionDb'
+  >,
+): string {
+  let manualCount = 0;
+  let fileCount = 0;
+  let dbCount = 0;
+  for (const entry of entries) {
+    if (entry.source.kind === 'manual') {
+      manualCount += 1;
+    } else if (entry.source.sourceOfTruth === 'light_file') {
+      fileCount += 1;
+    } else {
+      dbCount += 1;
+    }
+  }
+  const parts: string[] = [];
+  if (manualCount > 0) parts.push(labels.totalCaptionManual.replace('{count}', String(manualCount)));
+  if (fileCount > 0) parts.push(labels.totalCaptionFiles.replace('{count}', String(fileCount)));
+  if (dbCount > 0) parts.push(labels.totalCaptionDb.replace('{count}', String(dbCount)));
+  return parts.join(' · ');
+}

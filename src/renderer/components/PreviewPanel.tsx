@@ -14,7 +14,7 @@ import { isWebMode, copyPathToClipboard } from '../utils/platform';
 import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
-import { resolveFileUrl } from '../utils/resolveFileUrl';
+import { namedPdfPreviewUrl, resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
 import { DocumentBlock } from './features/chat/MessageBubble/DocumentBlock';
 import { SpreadsheetBlock } from './features/chat/MessageBubble/SpreadsheetBlock';
@@ -611,13 +611,18 @@ export const PreviewPanel: React.FC = () => {
         if (!result) throw new Error('Excel preview extractor is unavailable');
         loaded = buildExcelPreviewSpec(filePath, result);
       } else if (isBinaryTab) {
-        // Media: fetch as base64 + mime, store the data: URL as content. It
-        // never diverges from savedContent (read-only), so isDirty stays false.
-        const binary = await invokeWorkspace<{ base64: string; mimeType: string }>(
-          'readBinary', { filePath },
-        );
-        const dataUrl = `data:${binary.mimeType};base64,${binary.base64}`;
-        loaded = dataUrl;
+        // PDF 能走同源地址就不读 base64：查看器标题栏显示文件名，大文件也不用整份塞进内存。
+        const namedPdf = tabDispatch.isPdf ? await namedPdfPreviewUrl(filePath) : null;
+        if (namedPdf) {
+          loaded = namedPdf;
+        } else {
+          // Media: fetch as base64 + mime, store the data: URL as content. It
+          // never diverges from savedContent (read-only), so isDirty stays false.
+          const binary = await invokeWorkspace<{ base64: string; mimeType: string }>(
+            'readBinary', { filePath },
+          );
+          loaded = `data:${binary.mimeType};base64,${binary.base64}`;
+        }
       } else {
         const fetched = await invokeWorkspace<string>('readFile', { filePath });
         // readFile returns '' for empty files — that's valid content, not an error.
