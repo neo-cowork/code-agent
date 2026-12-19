@@ -1,3 +1,4 @@
+import { checkPrivateReadConsent } from '../permissions/privateReadConsent';
 import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
@@ -134,6 +135,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { decorateApprovalRequest } from './approvalRequestDetails';
+import { matchUserAskRule } from './userAskRuleGate';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
@@ -152,6 +154,7 @@ import {
   directiveMemoryConfirmationFailureError,
 } from '../memory/directiveMemoryMessages';
 import { hasInteractiveUi } from '../platform/windowBridge';
+import { guardTaskMemoryWrite } from './taskMemoryWriteGuard';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import {
   assessDirectiveMemoryWrite,
@@ -1020,12 +1023,9 @@ export class ToolExecutor {
     // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
       ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
-      : evaluateToolSlotDataDirAccess(
-        executionToolName,
-        params,
-        this.executionCwd,
-        { writing: toolDef.permissionLevel === 'write' },
-      );
+      : evaluateToolSlotDataDirAccess(executionToolName, params, this.executionCwd, {
+        writing: toolDef.permissionLevel === 'write',
+      });
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
         toolName: executionToolName,
@@ -1056,6 +1056,8 @@ export class ToolExecutor {
       };
     }
 
+    const memoryDenial = guardTaskMemoryWrite(effectiveSessionId, { definition: toolDef, params, workingDirectory: this.executionCwd });
+    if (memoryDenial) return memoryDenial;
     // Hard command denials precede every approval request, including uncertain memory writes.
     const permStartTime = Date.now();
     // Security: Pre-execution validation for bash commands
@@ -2397,7 +2399,20 @@ export class ToolExecutor {
       const blockedExceptBoundary = resolvePermissionShortcut('parked', askInputs).blocked;
       const preAskBlocked = resolvePermissionShortcut('preAsk', askInputs).blocked;
       // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
-      const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
+      const sandboxOnlyCommand = isBashToolName(policyToolName) && typeof params.command === 'string'
+        && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command });
+      // Topology takes precedence over a simultaneous user ask in GuardFabric. Recheck both Bash spellings.
+      const helperSandbox = options.subagentPolicy !== undefined && topologyAsk && guardFabricTraceStep?.rule === 'topology: bash/async_agent'
+        && sandboxOnlyCommand && sessionPermissionMode === 'default'
+        && !getPermissionModeManager().isUnattendedSession(effectiveSessionId)
+        && !BASH_RULE_TOOL_SPELLINGS.some(tool => matchUserAskRule({
+          tool, level: 'execute', description: `tool: ${tool}`, command: params.command as string,
+          filePath: (params.filePath || params.file_path) as string, sessionId: effectiveSessionId,
+        }, effectiveSessionId, executionToolName));
+      // Only the sandboxed_command candidate may cross this gate. Keep all other grants and the card blocked.
+      const folderGrant = resolvePermissionShortcut('parked', {
+        ...askInputs, shouldForceConfirm: false, guardFabricForcesApproval: askInputs.guardFabricForcesApproval && !helperSandbox,
+      }).blocked ? undefined
         : isBashToolName(policyToolName)
           // 用户自己写的「先问我」（执行规则或文件规则）优先于任何免问。
           ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation
@@ -2419,8 +2434,7 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp, folderGrant,
-        sandboxOnlyCommand: isBashToolName(policyToolName) && typeof params.command === 'string'
-          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command }),
+        sandboxOnlyCommand,
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
@@ -2469,7 +2483,7 @@ export class ToolExecutor {
         options,
         cuaSensitiveStep,
         exactCommandTarget,
-        folderGrant,
+        folderGrant: helperSandbox ? undefined : folderGrant,
         standingGrantTarget,
         preAskBlocked,
         computerApp,
@@ -2799,6 +2813,8 @@ export class ToolExecutor {
       } // end needsUserApproval
     }
 
+    const refusal = !pluginOrigin && await checkPrivateReadConsent(context, sessionPermissionMode, executionToolName, params, this.ledgerOrigin);
+    if (refusal) return refusal;
     const toolCache = getToolCache();
     const toolCacheScope = {
       sessionId: effectiveSessionId,
@@ -2806,7 +2822,6 @@ export class ToolExecutor {
     };
     const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
 
-    // Check cache for cacheable tools
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
       if (cached) {
@@ -2905,7 +2920,6 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Preserve terminal approvals already recorded; connector reads retain their own gate.
       if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
