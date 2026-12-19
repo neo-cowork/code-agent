@@ -14,6 +14,7 @@ import {
   noteTurnSegmentSplit,
   recordTurnSequencedDelta,
   turnKeyForStreamEvent,
+  useTurnWatermarks,
 } from '../../../stores/streamTurnWatermark';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
 import { useStatusStore } from '../../../stores/statusStore';
@@ -662,10 +663,10 @@ export const useConversationStreamEffects = ({
   setSessionTaskComplete,
 }: AgentEffectsProps) => {
   const committedAssistantMessageIdsRef = useRef<Set<string>>(new Set());
-  // 🔴 必须挂 ref：下面四个调用点的 state 是**每次现造的对象字面量**，把 Map 挂在它身上
+  // 🔴 必须挂 ref：下面各调用点的 state 是**每次现造的对象字面量**，把 Map 挂在它身上
   // 等于每次调用都丢一次（ai-review #1696 第三轮抓到；我的单测复用了同一个 state 对象，
   // 夹具寿命与生产不一致所以照样绿——这类断言必须让夹具跟生产同寿命）。
-  const lastDeltaSeqByTurnRef = useRef<Map<string, number>>(new Map());
+  const lastDeltaSeqByTurnRef = useTurnWatermarks();
   // ADR-068 刀 4：B2 分段重定向同因挂 ref（同 lastDeltaSeqByTurn 的寿命要求）
   const segmentRedirectByTurnRef = useRef<Map<string, { segmentId: string; splitAtAttempt: number }>>(new Map());
 

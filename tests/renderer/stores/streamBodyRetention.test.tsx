@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message, Session, StreamRecoverySnapshot } from '../../../src/shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
@@ -29,7 +29,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
-import { clearAllTurnSequencedDeltaBuffers, recordTurnSequencedDelta } from '../../../src/renderer/stores/streamTurnWatermark';
+import { acceptTurnDeltaSeq, clearAllTurnSequencedDeltaBuffers, recordTurnSequencedDelta, useTurnWatermarks } from '../../../src/renderer/stores/streamTurnWatermark';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { mergeStreamSnapshotIntoMessages } from '../../../src/renderer/utils/streamRecoveryMessage';
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
@@ -117,7 +117,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     const state: Parameters<typeof applyConversationStreamEvent>[1] = {
       currentTurnMessageId: null,
       committedAssistantMessageIds: new Set(),
-      lastDeltaSeqByTurn: new Map(),
+      lastDeltaSeqByTurn: renderHook(useTurnWatermarks).result.current.current,
       segmentRedirectByTurn: new Map(),
     };
     const emit = (type: string, data: unknown) => applyConversationStreamEvent(
@@ -183,6 +183,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
 
     const loaded = mergeStreamSnapshotIntoMessages([user], persistedSnapshot, true);
     messages = mergeSnapshotWithLiveTail(loaded, messages).messages;
+    expect(state.lastDeltaSeqByTurn.get('t')).toBe(74);
 
     // Snapshot-ahead race: all batched increments (including seq 74 prefix and seq 75..76 suffix) arrive after hydration.
     for (const wireEvent of batchedWireEvents) {
@@ -229,6 +230,21 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     const repeatedBody = repeatedBodies[0].cloneNode(true) as Element;
     repeatedBody.querySelectorAll('.sr-only').forEach((n) => n.remove());
     expect(repeatedBody.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${sentence} ${sentence}`);
+  });
+
+  it('seeds a late listener from hydration and never lowers its higher live sequence', () => {
+    const user: Message = { id: 'u', role: 'user', content: 'test', timestamp: 1 };
+    const loaded = mergeStreamSnapshotIntoMessages([user], {
+      sessionId: 's', turnId: 't', deltaSeq: 74, content: 'A', reasoning: '',
+      streamStatus: 'incomplete', stableForExecution: false, incompleteToolCallIds: [],
+      toolCalls: [], estimatedTokens: 1, timestamp: 2, isFinal: false,
+    }, true);
+    const messages = mergeSnapshotWithLiveTail(loaded, [user]).messages;
+    const live = renderHook(useTurnWatermarks).result.current.current;
+    expect(live.get('t')).toBe(74);
+    expect(acceptTurnDeltaSeq(live, 't', 75)).toBe(true);
+    mergeSnapshotWithLiveTail(loaded, messages);
+    expect(live.get('t')).toBe(75);
   });
 
   it('fills a missing increment on sequence_gap and appends subsequent live deltas without a hole before final-message replacement', async () => {
@@ -1804,7 +1820,7 @@ describe('streamBodyRetention — sequence-watermarked snapshot recovery and gap
     const state: Parameters<typeof applyConversationStreamEvent>[1] = {
       currentTurnMessageId: null,
       committedAssistantMessageIds: new Set(),
-      lastDeltaSeqByTurn: new Map(),
+      lastDeltaSeqByTurn: renderHook(useTurnWatermarks).result.current.current,
       segmentRedirectByTurn: new Map(),
     };
     const emit = (type: string, data: unknown) => applyConversationStreamEvent(

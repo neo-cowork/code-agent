@@ -8,6 +8,8 @@
 // 所以同一快照重载几次结果都一样。
 // ============================================================================
 
+import { useEffect, useRef } from 'react';
+
 type StreamTextPath = 'content' | 'reasoning';
 
 interface LedgerEntry {
@@ -35,7 +37,7 @@ interface TurnLedger {
   /** 流目前把这一轮的增量送到哪条草稿（与 segmentRedirectByTurn 同步）。 */
   routeId?: string;
   /** 恢复快照已覆盖到的序号：不超过它的增量是重放。 */
-  coveredSeq: number;
+  coveredSeq?: number;
   /** 本页已持有正文的最大序号（收到的增量或快照）。 */
   heldSeq: number;
   committed: boolean;
@@ -45,6 +47,27 @@ const MAX_TRACKED_TURNS = 64;
 const MAX_ENTRIES_PER_TURN = 8192;
 
 const ledgers = new Map<string, TurnLedger>();
+
+const mountedWatermarks = new Set<Map<string, number>>();
+
+function advanceWatermark(map: Map<string, number>, turnId: string, seq: number): void {
+  const last = map.get(turnId);
+  if (last === undefined || last < seq) map.set(turnId, seq);
+}
+
+/** 监听器挂载前可能已完成恢复，先补齐水位，再同步接收后续快照。 */
+export function useTurnWatermarks() {
+  const ref = useRef(new Map<string, number>());
+  useEffect(() => {
+    const map = ref.current;
+    for (const [turnId, ledger] of ledgers) {
+      if (ledger.coveredSeq !== undefined) advanceWatermark(map, turnId, ledger.coveredSeq);
+    }
+    mountedWatermarks.add(map);
+    return () => { mountedWatermarks.delete(map); };
+  }, []);
+  return ref;
+}
 
 function ledgerFor(turnId: string): TurnLedger {
   const existing = ledgers.get(turnId);
@@ -57,7 +80,6 @@ function ledgerFor(turnId: string): TurnLedger {
     entries: [],
     spans: [],
     drafts: new Map(),
-    coveredSeq: 0,
     heldSeq: 0,
     committed: false,
   };
@@ -108,9 +130,8 @@ export function acceptTurnDeltaSeq(
   deltaSeq: unknown,
 ): boolean {
   if (!isSeq(deltaSeq) || !turnKey) return true;
-  const covered = ledgers.get(turnKey)?.coveredSeq ?? 0;
-  const last = lastDeltaSeqByTurn.get(turnKey);
-  if (covered > 0 && (last === undefined || last < covered)) lastDeltaSeqByTurn.set(turnKey, covered);
+  const covered = ledgers.get(turnKey)?.coveredSeq;
+  if (covered !== undefined) advanceWatermark(lastDeltaSeqByTurn, turnKey, covered);
   const seen = lastDeltaSeqByTurn.get(turnKey);
   if (seen !== undefined && deltaSeq <= seen) return false;
   lastDeltaSeqByTurn.set(turnKey, deltaSeq);
@@ -211,7 +232,8 @@ export function openTurnRecoveryLedger(turnId: string): TurnRecoveryLedger {
         ledger.spans = ledger.spans.filter((existing) => !(existing.from >= span.from && existing.to <= span.to));
         ledger.spans.push(span);
       }
-      ledger.coveredSeq = Math.max(ledger.coveredSeq, span.to);
+      ledger.coveredSeq = Math.max(ledger.coveredSeq ?? 0, span.to);
+      for (const map of mountedWatermarks) advanceWatermark(map, turnId, ledger.coveredSeq);
       ledger.heldSeq = Math.max(ledger.heldSeq, span.to);
     },
     text: (lo, hi) => ({ content: textBetween(ledger, lo, hi, 'content'), reasoning: textBetween(ledger, lo, hi, 'reasoning') }),
