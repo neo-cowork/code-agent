@@ -19,6 +19,7 @@ import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
 import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
+import { hasFolderPdf } from '../agent/messageHandling/folderPdf';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
@@ -274,6 +275,7 @@ export function getTextForegroundToolNamesForPrompt(
   if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
+  if (hasFolderPdf(imageTurn?.attachments)) extras.push('ReadDocument');
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
   const withholdDelegateForSchedule = isDirectScheduleTaskCreationIntent(prompt)
     && !hasUserDeclinedBackground(prompt, priorMessages)

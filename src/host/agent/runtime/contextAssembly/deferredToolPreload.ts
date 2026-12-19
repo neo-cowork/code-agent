@@ -1,3 +1,4 @@
+import { hasFolderPdf } from '../../messageHandling/folderPdf';
 import { resolveAgent } from '../../agentRegistry';
 import { resolveTurnToolFace } from '../turnToolFace';
 import type { RuntimeContext } from '../runtimeContext';
@@ -65,14 +66,14 @@ const MEETING_RECORDS_INTENT_RE = /\bmeeting_records\b|meeting-(?:tmeet|feishu|\
 // 才拿得到，模型常直接绕 Bash osascript（FB-498）。命中意图才预载，避免每轮多挂
 // 3 个连接器的 schema 打掉前缀缓存。
 
-function getLatestUserText(runtime: RuntimeForDeferredToolPreload): string {
+function getLatestUserMessage(runtime: RuntimeForDeferredToolPreload) {
   for (let index = runtime.messages.length - 1; index >= 0; index -= 1) {
     const message = runtime.messages[index];
     if (message?.role === 'user' && message.visibility !== 'rewound') {
-      return message.content || '';
+      return message;
     }
   }
-  return '';
+  return undefined;
 }
 
 export function getDeferredToolsToPreloadForTurn(
@@ -84,7 +85,14 @@ export function getDeferredToolsToPreloadForTurn(
 
   const tools = new Set<string>();
   const intent = runtime.executionIntent;
-  const userText = getLatestUserText(runtime);
+  const userMessage = getLatestUserMessage(runtime);
+  const userText = userMessage?.content || '';
+
+  // delegate_task may relay just the file path in its instruction. Foreground
+  // already preloads its per-turn allowlist below.
+  if (!runtime.foregroundToolFace && (hasFolderPdf(userMessage?.attachments) || /\.pdf\b/i.test(userText))) {
+    tools.add('ReadDocument');
+  }
 
   // Goal 模式：预加载 attempt_completion，让模型每轮都能调它申请退出（触发闸1 验证）
   if (runtime.goalMode) {

@@ -19,6 +19,8 @@ describe('processFolderAttachment', () => {
     }], '/tmp/unrelated-root');
     expect(text).toContain('2.0 KB; pdf; binary, open with a tool');
     expect(text).toContain('→ `/tmp/uploads/id/contract-bundle/scan-contract.pdf`');
+    expect(text).toContain('For PDFs use ReadDocument');
+    expect(text).toContain('If delegating, pass that same path');
     expect(text).not.toContain('%PDF');
     expect(text).not.toContain('/tmp/unrelated-root/contract-bundle');
   });
