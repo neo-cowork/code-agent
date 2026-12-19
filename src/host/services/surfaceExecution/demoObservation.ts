@@ -169,15 +169,16 @@ export class DemoObservations {
     if (!target) return pause(entry, 'sensitive-input');
     const { control, index } = target;
     if (input.kind === 'click' || index !== entry.index) commit(entry);
-    if (input.kind === 'click' || index < 0) {
+    if (index < 0 && input.kind !== 'click') return;
+    if (input.kind === 'click') {
       if (control.name) entry.steps.push({ kind: 'click', ...control });
-      return;
+      if (control.role !== 'select') return;
     }
     return async () => {
       if (!current()) return;
       const result = await page.evaluate(probeDemoTarget, { readIndex: index }).catch(() => null);
       if (!current()) return;
-      if (result?.value === undefined || result.control.name !== control.name ||
+      if (!result || !('value' in result) || result.value === undefined || result.control.name !== control.name ||
           result.control.role !== control.role) return pause(entry, 'sensitive-input');
       entry.index = index;
       entry.pending = { kind: 'field', ...control, value: result.value };
