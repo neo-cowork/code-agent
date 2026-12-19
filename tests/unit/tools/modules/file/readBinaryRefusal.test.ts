@@ -170,6 +170,19 @@ describe('Read still reads text formats normally', () => {
 });
 
 describe('Read redirects stay within the current request', () => {
+  it('nested PDF routing redirects text Read to the same file without shell fallback', async () => {
+    await fs.mkdir(path.join(tmpDir, '合同'));
+    const file = '合同/合同.pdf';
+    const result = await readIt(file, withHead(Buffer.from('%PDF-')), ['Read', 'Bash', 'ReadDocument']);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Use ReadDocument tool instead. Pass the same path below as file_path');
+      expect(result.error).toContain(`Path: ${path.join(tmpDir, file)}`);
+      expect(result.error).not.toMatch(/Bash|pdftotext|pdfinfo/);
+      expect(result.userMessage).not.toMatch(/ReadDocument|uploads|合同/);
+    }
+  });
+
   it.each(['xlsx', 'xls', 'docx', 'pdf', 'zip', 'mp4', 'wasm', 'db', 'exe'])(
     'omits unavailable tools for .%s', async (ext) => {
       const result = await readIt(`source.${ext}`, filler(), ['Read', 'ToolSearch']);
