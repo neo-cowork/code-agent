@@ -3,15 +3,25 @@ import { isPrivateOrLocalHost } from '../../security/ssrfGuard';
 
 // Match the whole request around a single link. A read verb anywhere in a
 // longer instruction is insufficient (e.g. "read it and submit the form").
+const EN_LINK = String.raw`(?:(?:this|the) )?(?:(?:web ?)?page |article |link |url |site )?@`;
+const EN_FIELD = String.raw`(?:(?:the|its|a|this page's|the page's) )?(?:(?:web ?)?page |article |site )?`
+  + '(?:title|headline|heading|author|date|summary|main points|key points|publication date)';
+const EN_FIELD_ASK = String.raw`(?:(?:tell|give|show) me|what(?: is|'s| are)|find|extract) ${EN_FIELD}`;
+const EN_ASK = String.raw`(?:${EN_FIELD_ASK}|summari[sz]e (?:it|this|the (?:page|article))`
+  + String.raw`|(?:tell me |explain )?what (?:it|this page|the page|the article) (?:says|is about))`;
+const EN_LOOK = String.raw`(?:read|fetch|open|visit|check(?: out)?|go to|(?:(?:take|have) a (?:quick )?)?look at)`;
 const EN_READ = [
   /^(?:read|fetch|summari[sz]e|explain|translate)(?: (?:this|the))?(?: (?:web ?page|article|link|url))? ?@(?: (?:for me|in (?:english|chinese)))?$/i,
-  /^(?:what does @ say|what is @ about|@ (?:what is|what's) (?:its |the )?(?:page )?title)$/i,
-  /^(?:(?:read|fetch) @ (?:and )?)?(?:(?:tell|give|show) me|what(?: is|'s)|find|extract)(?: the| its| this page's)? (?:page |article )?(?:title|headline|author|date|summary|main points|publication date)(?: (?:of|from|on|at|for) (?:this page )?@)?$/i,
+  /^(?:tell me |explain )?what (?:does @ say|is @ about|@ says|@ is about)$/i,
+  new RegExp(`^${EN_LOOK} ${EN_LINK} (?:and (?:then )?|then )?${EN_ASK}$`, 'i'),
+  new RegExp(`^${EN_FIELD_ASK} (?:of|from|on|at|for|in) ${EN_LINK}$`, 'i'),
+  new RegExp(`^${EN_LINK} ${EN_ASK}$`, 'i'),
 ];
 const ZH_READ = [
   /^(?:阅读|读一下|读读|读|看看|看一下|总结一下|总结|概括|翻译)(?:这个|这篇|该)?(?:网页|页面|链接|文章)?@(?:的)?(?:内容|主要内容|要点)?$/,
   /^(?:阅读|读一下|读|看看|看一下|总结|提取|获取|告诉我)?(?:这个|这篇|该)?(?:网页|页面|链接|文章)?@(?:的|这篇文章|这个页面)?(?:网页|页面|文章)?(?:标题|作者|摘要|要点|发布时间|主要内容|讲了什么|说了什么)(?:是什么呢?|叫什么|是多少|是啥|有哪些)?$/,
   /^(?:总结|概括|读一下|看一下|提取|告诉我)(?:这个)?(?:网页|页面|文章)?的?(?:标题|作者|内容|摘要|要点)@$/,
+  /^(?:阅读|读一下|读|看看|看一下|打开|访问)(?:这个|这篇|该)?(?:网页|页面|链接|文章)?@(?:然后|并|再)?(?:(?:告诉我|说说)(?:它|这个?页面|这篇文章)?的?(?:标题|作者|摘要|要点|发布时间|主要内容|讲了什么|说了什么)(?:是什么呢?|叫什么|是啥|有哪些)?|(?:总结|概括)(?:一下)?)$/,
 ];
 
 function isPageQuestion(request: string): boolean {
