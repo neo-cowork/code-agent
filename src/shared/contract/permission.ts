@@ -203,6 +203,8 @@ export interface PermissionRequest {
    */
   sourceMessageId?: string;
   forceConfirm?: boolean;
+  /** Host-only opening read scope. Missing mail account means all accounts. */
+  privateRead?: { category: 'mail' | 'calendar' | 'reminders' | 'meeting_records'; account?: string };
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
    * true 仅当 W3 写边界 ask（boundaryAskForcesConfirmation）是唯一成因且无 peer 触发；
