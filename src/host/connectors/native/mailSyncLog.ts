@@ -21,7 +21,7 @@ import { MAIL_APP_SYNC } from '../../../shared/constants';
 const execFileAsync = promisify(execFile);
 
 /** What Mail's sync log says about one account's inbox since the sync commands went out. */
-export type InboxSyncLogState = 'fetched' | 'offline' | 'none';
+type InboxSyncLogState = 'fetched' | 'offline' | 'none';
 
 const INBOX_LABEL = /^\[(.+?) - Inbox\] /;
 const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b/;
