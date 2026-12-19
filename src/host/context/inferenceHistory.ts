@@ -6,18 +6,64 @@ function isActive(message: HistoryRow): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
 }
 
-/** Project only at inference time. Even a superseded marker can cover earlier originals. */
-export function projectInferenceHistory<T extends HistoryRow>(messages: readonly T[]): T[] {
-  const active = messages.filter(isActive);
-  const covered = new Set<string>();
-  for (const message of active) {
-    if (message.role !== 'system' || message.compaction?.type !== 'compaction') continue;
-    const ids = message.compaction.compactedMessageIds;
-    if (Array.isArray(ids)) {
-      for (const id of ids) covered.add(id);
+/** An active marker that names the rows it compacted; one without the list covers nothing. */
+function boundaryOf(message: HistoryRow) {
+  if (!isActive(message) || message.role !== 'system' || message.compaction?.type !== 'compaction') return null;
+  return Array.isArray(message.compaction.compactedMessageIds) ? message.compaction : null;
+}
+
+/**
+ * Drop what persisted boundaries cover, keeping order. A row is covered only in front of the
+ * marker that names it: a commit that rewrites storage files its pinned survivors after the
+ * marker, and an append-only marker lists the survivors it kept. Either way they follow their
+ * marker, as they did at commit time. Rows a boundary does not name are returned untouched.
+ */
+export function applyInferenceBoundary<T extends HistoryRow>(messages: readonly T[]): T[] {
+  const boundaries: Array<{ marker: T; covered: Set<string>; survivors: Set<string>; following: T[] }> = [];
+  for (const marker of messages) {
+    const compaction = boundaryOf(marker);
+    if (!compaction) continue;
+    const survivors = new Set(compaction.survivorMessageIds);
+    boundaries.push({
+      marker,
+      covered: new Set(compaction.compactedMessageIds),
+      survivors,
+      following: [...survivors].flatMap(id => messages.filter(message => message.id === id)),
+    });
+  }
+  if (boundaries.length === 0) return [...messages];
+  const position = new Map(messages.map((message, index) => [message, index] as const));
+  // Only a later marker can cover a row; it decides again about rows an earlier one kept.
+  const isCovered = (message: T) => boundaries.some(({ marker, covered, survivors }) => {
+    const markerIndex = position.get(marker);
+    const messageIndex = position.get(message);
+    return markerIndex !== undefined && messageIndex !== undefined
+      && markerIndex > messageIndex && covered.has(message.id) && !survivors.has(message.id);
+  });
+  const projected: T[] = [];
+  const emitted = new Set<string>();
+  const emit = (message: T) => {
+    if (emitted.has(message.id)) return;
+    emitted.add(message.id);
+    projected.push(message);
+  };
+  for (const message of messages) {
+    if (isCovered(message)) continue;
+    // A named survivor follows a marker that lists it and stays, wherever it is stored.
+    if (boundaries.some(boundary => boundary.survivors.has(message.id) && !isCovered(boundary.marker))) continue;
+    emit(message);
+    for (const { marker, following } of boundaries) {
+      if (marker === message) for (const survivor of following) {
+        if (!isCovered(survivor)) emit(survivor);
+      }
     }
   }
-  return covered.size ? active.filter(message => !covered.has(message.id)) : active;
+  return projected;
+}
+
+/** Project only at inference time. Even a superseded marker can cover earlier originals. */
+export function projectInferenceHistory<T extends HistoryRow>(messages: readonly T[]): T[] {
+  return applyInferenceBoundary(messages.filter(isActive));
 }
 
 /** A claimed run continues its existing input, unlike a new turn with a fresh prompt. */

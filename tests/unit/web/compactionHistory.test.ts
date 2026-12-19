@@ -7,11 +7,12 @@ function row(id: string, role: Message['role'], fields?: Partial<Message>): Mess
   return { id, role, timestamp: 1, content: id, ...fields };
 }
 
-function marker(id: string, compactedMessageIds?: string[]): Message {
+function marker(id: string, compactedMessageIds?: string[], survivorMessageIds?: string[]): Message {
   return row(id, 'system', {
     compaction: {
       type: 'compaction', content: id, timestamp: 2, source: 'auto_threshold',
       compactedMessageCount: 12, compactedTokenCount: 600, compactedMessageIds,
+      ...(survivorMessageIds ? { survivorMessageIds } : {}),
     },
   });
 }
@@ -41,4 +42,38 @@ it('does not infer coverage from age or counts in legacy and unmarked sessions',
   const legacy = [...plain, marker('legacy')];
   expect(projectInferenceHistory(toCachedSessionMessages(plain))).toMatchObject(plain);
   expect(projectInferenceHistory(toCachedSessionMessages(legacy))).toMatchObject(legacy);
+});
+
+// Pinned plain text and a latest user instruction that the span crossed stay verbatim
+// after the marker at commit time; an append-only marker names them so a reload keeps them too.
+it('keeps the survivors a boundary names right after it and drops the rest of the span', () => {
+  const pinned = row('pinned', 'user');
+  const instruction = row('instruction', 'user');
+  const persisted = [
+    row('a', 'user'), pinned, row('b', 'assistant'), instruction, row('c', 'tool'),
+    marker('handoff', ['a', 'pinned', 'b', 'instruction', 'c'], ['pinned', 'instruction']),
+    row('tail', 'user'),
+  ];
+  expect(projectInferenceHistory(toCachedSessionMessages(persisted)).map(message => message.id))
+    .toEqual(['handoff', 'pinned', 'instruction', 'tail']);
+  expect(projectInferenceHistory(persisted).slice(1, 3)).toEqual([pinned, instruction]);
+});
+
+// A commit that rewrites storage files its survivors after the marker; older markers do not name them.
+it('keeps survivors a rewriting commit stored after the marker even when the marker does not name them', () => {
+  const rewritten = [marker('manual', ['a', 'b', 'c']), row('b', 'user'), row('tail', 'assistant')];
+  expect(projectInferenceHistory(rewritten).map(message => message.id)).toEqual(['manual', 'b', 'tail']);
+});
+
+it('lets a later boundary decide again about survivors of an earlier one', () => {
+  const superseded = [
+    row('a', 'user'), row('b', 'user'),
+    marker('first', ['a', 'b'], ['b']),
+    row('x', 'user'),
+    marker('second', ['first', 'b', 'x']),
+    row('tail', 'user'),
+  ];
+  expect(projectInferenceHistory(superseded).map(message => message.id)).toEqual(['second', 'tail']);
+  const stillKept = [...superseded.slice(0, 4), marker('second', ['first', 'b', 'x'], ['b']), superseded[5]];
+  expect(projectInferenceHistory(stillKept).map(message => message.id)).toEqual(['second', 'b', 'tail']);
 });
