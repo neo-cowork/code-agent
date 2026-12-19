@@ -1102,6 +1102,7 @@ async function streamViaAiSdk(params: {
       if (acc.usage) {
         onStream({
           type: 'usage',
+          ...(acc.usage.usageIncomplete ? { usageIncomplete: true } : {}),
           inputTokens: acc.usage.inputTokens,
           outputTokens: acc.usage.outputTokens,
           cacheReadTokens: acc.usage.cacheReadTokens,
