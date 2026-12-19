@@ -23,8 +23,20 @@ function example(): Parameters<typeof score>[0] {
 
 describe('desktop trial', () => {
   it('counts failed inputs separately from observations', () => {
-    expect(score(example())).toEqual({ pass: true, failure: null, actions: 2, observations: 2,
+    expect(score(example())).toEqual({ attempted: true, pass: true, failure: null, actions: 2, observations: 2,
       handoffs: 1, takeovers: 0, elapsedMs: 8300 });
+  });
+
+  it('excludes blocked submissions but counts linked failed desktop input', () => {
+    const t = example();
+    const [observe, failed] = t.calls;
+    for (const calls of [[], [observe], [{ ...failed, taskId: 'other' }],
+      [{ ...failed, window: 22 }], [{ ...failed, receipt: '' }]]) {
+      expect(score({ ...t, calls })).toMatchObject({ attempted: false, pass: false });
+    }
+    expect(score({ ...t, calls: [observe, failed] })).toMatchObject({
+      attempted: true, actions: 1, observations: 1, pass: false,
+    });
   });
 
   it('links desktop events in the shared chat to the delegated task', () => {

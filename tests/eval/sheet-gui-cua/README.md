@@ -27,13 +27,21 @@ driver version, provider, model, endpoint and current plan prices. Estimate
 all calls before sending anything. Use only the approved zero-cost route for
 all helpers and disable paid fallback. Stop on baseline drift. This series uses
 raw cua-driver only. Confirm plugin activation and exposed tools before starting.
-Use the assigned installed Dev 2 with auto-approval off. Start the browser once.
+Use the assigned installed Dev 8 with auto-approval off. Verify the lease and
+check the installed build worktree against the queue reaper's ownership
+decision. If the slot is reclaimed, preserve the exit and queue records and
+report the conflict. Leave cleanup and permissions unchanged.
+
+Start the browser once. Run the first copy as a disposable preflight under
+a separate root. Before creating a fresh measured series, require evidence
+of delegated input on that window and inspect the outcome. A chat response
+or a window listing alone cannot qualify the setup.
 
 ```sh
 D=tests/eval/sheet-gui-cua
 root=$(mktemp -d)
 drive() { node scripts/neo-drive/neo-drive.mjs "$@"; }
-drive browser start --dev=2
+drive browser start --dev=8
 workspace=$(node "$D/prepare.mjs" "$root" "WPS Office" insert 1)
 drive new-session
 ```
@@ -125,7 +133,9 @@ node --input-type=module -e '
 
 Log failure as element not found, wrong click, input method, unverified or over
 budget. Record handoff requests separately from actual takeovers. Keep missing
-observations and route gaps visible. Exclude unrun slots from the attempted
-denominator and show their count separately. Report each app/task with elapsed
+observations and route gaps visible. Use only attempted=true for the native
+denominator. This requires a linked input receipt on the target window,
+including a failed input. Keep preflights, retries and blocked submissions
+separate. Report zero attempts as unavailable, with the unrun count. Report each app/task with elapsed
 time, inputs, observations, handoffs and takeovers. Require three independently
 confirmed autonomous passes out of three to recommend on-screen use.

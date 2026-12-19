@@ -48,11 +48,15 @@ export function score(trial: Trial) {
   };
   const linked = parent && child && parent !== child && delegate.session === parent &&
     delegate.tool === 'delegate_task' && delegate.child === child && delegate.receipt;
-  const scoped = trial.pid > 0 && trial.window > 0 && new Set(calls.map(c => c.id)).size === calls.length &&
-    calls.every(c => c.id && c.receipt && c.session === parent && c.taskId === child &&
+  const target = trial.pid > 0 && trial.window > 0;
+  const attributable = (c: Call) => c.id && c.receipt && c.session === parent && c.taskId === child;
+  const onTarget = (c: Call) => c.pid === trial.pid && c.window === trial.window;
+  const attempted = Boolean(linked && target && actions.some(c => attributable(c) && onTarget(c)));
+  const scoped = target && new Set(calls.map(c => c.id)).size === calls.length &&
+    calls.every(c => attributable(c) &&
       (c.tool === listWindows
         ? !c.mutation && (c.pid === 0 || c.pid === trial.pid) && (c.window === 0 || c.window === trial.window)
-        : c.pid === trial.pid && c.window === trial.window && (inputs.has(c.tool) || observations.has(c.tool))));
+        : onTarget(c) && (inputs.has(c.tool) || observations.has(c.tool))));
   const mutation = actions.some(c => c.ok === true && c.mutation === true);
   const lastInput = calls.map(c => inputs.has(c.tool)).lastIndexOf(true);
   const confirmed = calls.slice(lastInput + 1).some(c => c.tool === windowState && c.ok === true);
@@ -62,5 +66,5 @@ export function score(trial: Trial) {
   const pass = Boolean(linked && scoped && mutation && confirmed && result && trial.terminalReceipt &&
     trial.takeovers === 0 && Number.isInteger(trial.handoffs) && trial.handoffs >= 0 &&
     Number.isFinite(trial.elapsedMs) && trial.elapsedMs > 0 && !trial.failure);
-  return { ...summary, pass, failure: pass ? null : trial.failure ?? 'unverified' };
+  return { ...summary, attempted, pass, failure: pass ? null : trial.failure ?? 'unverified' };
 }
