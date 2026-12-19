@@ -2,7 +2,7 @@ import type { Message } from '@shared/contract';
 import type { TraceNode, TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { StreamingMessageDelta } from '../stores/streamingMessageAccumulatorStore';
 import { remainingAssistantStreamDelta } from './assistantStreamDelta';
-import { isPersistedStreamInterruptionMessage } from './streamInterruptionPresentation';
+import { isPersistedStreamInterruptionMessage, streamInterruptionReasonFromContent } from './streamInterruptionPresentation';
 import { isStoppedPartialSuperseded } from './stoppedPartialYield';
 import { measureStreamingPerformanceTiming } from './streamingPerformanceMetrics';
 
@@ -169,7 +169,9 @@ function collectOverlaySupersededStopIds(
   });
   for (let i = 0; i < overlaid.length; i += 1) {
     const candidate = overlaid[i];
-    if (isPersistedStreamInterruptionMessage(candidate) && isStoppedPartialSuperseded(candidate, overlaid)) {
+    // 与投影同一判据（useTurnProjection 只让停止/撤回的半截让位）：B2 断点落库行是已结束的前一段，续答流着时也不让位。
+    const reason = streamInterruptionReasonFromContent(candidate.content);
+    if ((reason === 'user' || reason === 'approval-withdrawn') && isStoppedPartialSuperseded(candidate, overlaid)) {
       result.add(candidate.id);
     }
   }
