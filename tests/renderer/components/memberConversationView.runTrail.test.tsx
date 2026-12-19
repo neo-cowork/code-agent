@@ -83,8 +83,8 @@ function normalizeTimeText(value: string | null | undefined): string {
 }
 
 /**
- * \u66ff\u8eab\u300c\u6d4f\u89c8\u5668\u9ed8\u8ba4\u533a\u57df\u662f en-US\u300d\uff0c\u4e0d\u4f9d\u8d56\u8dd1\u6d4b\u8bd5\u7684\u673a\u5668\u81ea\u5df1\u7684\u533a\u57df\uff1a
- * \u65f6\u95f4\u683c\u5f0f\u5316\u82e5\u628a\u533a\u57df\u4ea4\u7ed9\u6d4f\u89c8\u5668\uff08\u4e0d\u4f20\u6216\u4f20\u7a7a\u6570\u7ec4\uff09\uff0c\u4e00\u5f8b\u6309 en-US \u51fa 12 \u5c0f\u65f6\u5236\uff1b\u663e\u5f0f\u533a\u57df\u539f\u6837\u8d70\u771f Intl\u3002
+ * 替身「浏览器默认区域是 en-US」，不依赖跑测试的机器自己的区域：
+ * 时间格式化若把区域交给浏览器（不传或传空数组），一律按 en-US 出 12 小时制；显式区域原样走真 Intl。
  */
 function stubEnUsBrowserDefaultLocale(): () => void {
   const toLocaleTimeString = Date.prototype.toLocaleTimeString;
