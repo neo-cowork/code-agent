@@ -1,6 +1,7 @@
-import { lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
+import { parseShellCommand } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
@@ -18,54 +19,74 @@ const DELETE_FAILURE_LINES = [
   /^(?:\S*\/)?(find): -delete: (?:unlink|rmdir)\((.+)\): ([^:]+)$/,
   /^(?:\S*\/)?(rm|unlink|rmdir): (.+): ([^:]+)$/,
 ];
-/** A diagnostic counts only when the command runs that program: a log printed by `cat` is not a delete. */
-const RUNS_PROGRAM: Record<string, RegExp> = {
-  rm: /\brm\b/,
-  unlink: /\bunlink\b/,
-  rmdir: /\brmdir\b/,
-  find: /\bfind\b.*\s-delete\b/s,
-};
-/** A literal `cd`/`pushd` operand; quoted forms only when nothing inside expands. */
-const DIRECTORY_CHANGE = /(?:^|[;&|(\n])\s*(?:cd|pushd)[ \t]+(?:'([^'\n]+)'|"([^"$`\\\n]+)"|([^\s;&|()'"$`\\]+))/g;
+const DELETE_PROGRAMS = new Set(['rm', 'unlink', 'rmdir', 'find']);
+const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!']);
+const NESTED_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 
-function existsNow(candidate: string): boolean {
-  try {
-    return lstatSync(candidate, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    return false;
-  }
+/** Where each delete program of the command runs; `undefined` when the walk cannot know the directory. */
+interface DeleteInvocation {
+  program: string;
+  directory: string | undefined;
 }
 
-/** Paths the delete programs of this command reported they could not remove (not the ones they found missing). */
-function reportedDeleteFailures(command: string, result: ToolResult): string[] {
+/** A literal `cd`/`pushd` target from the running directory; anything that expands is unknown. */
+function changeDirectory(from: string | undefined, target: string | undefined): string | undefined {
+  if (!from || !target) return undefined;
+  const home = /^(?:~|\$\{HOME\})(?=\/|$)/;
+  const literal = target.replace(home, () => homedir());
+  return /[$`*?{}[\]~]/.test(literal) ? undefined : path.resolve(from, literal);
+}
+
+/**
+ * Walks the command's executions in order (the same parse the approval rules read), following the
+ * top-level literal cd/pushd. A command inside `bash -c '…'` runs in a shell whose directory this walk
+ * does not follow, so its invocations get no directory and its cd never moves the outer shell.
+ */
+function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
+  const parsed = parseShellCommand(command);
+  // A structure the parser cannot follow (a subshell) leaves the order of cd and delete unknown.
+  let directory: string | undefined = parsed.parsingFailed && /\b(?:cd|pushd|popd)\b/.test(command) ? undefined : cwd;
+  const invocations: DeleteInvocation[] = [];
+  for (const execution of parsed.executions) {
+    let words = [execution.program, ...execution.args];
+    while (words.length > 1 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
+    const [program = '', ...args] = words.map((word, index) => (index === 0 ? path.posix.basename(word) : word));
+    const nested = execution.wrappers.some((wrapper) => NESTED_SHELLS.has(path.posix.basename(wrapper)));
+    if (program === 'cd' || program === 'pushd' || program === 'popd') {
+      if (!nested) directory = program === 'popd' ? undefined : changeDirectory(directory, args.find((arg) => !arg.startsWith('-')));
+      continue;
+    }
+    const runs = program === 'find'
+      ? [...(args.includes('-delete') ? ['find'] : []), ...args.filter((_, index) => ['-exec', '-ok'].includes(args[index - 1] ?? ''))]
+      : [program];
+    for (const run of runs.map((word) => path.posix.basename(word))) {
+      if (DELETE_PROGRAMS.has(run)) invocations.push({ program: run, directory: nested ? undefined : directory });
+    }
+  }
+  return invocations;
+}
+
+/**
+ * Paths the delete programs of this command reported they could not remove (not the ones they found
+ * missing). A line counts only when the command really runs that program (`cat rm.log` does not), and a
+ * relative path only when every run of that program shares one known directory; otherwise the line does
+ * not say which file it means and nothing is guessed.
+ */
+function reportedDeleteFailures(command: string, result: ToolResult, cwd: string): string[] {
+  const invocations = deleteInvocations(command, cwd);
   const text = [result.output, result.error].filter((part): part is string => typeof part === 'string').join('\n');
   const reported: string[] = [];
   for (const raw of text.split('\n')) {
     const line = raw.replace(/^\[stderr\]:? /, '').trimEnd();
     const match = DELETE_FAILURE_LINES.map((pattern) => pattern.exec(line)).find(Boolean);
-    if (!match || /^No such file or directory$/i.test(match[3]) || !RUNS_PROGRAM[match[1]].test(command)) continue;
-    reported.push(match[2]);
+    if (!match || /^No such file or directory$/i.test(match[3])) continue;
+    const directories = new Set(invocations.filter(({ program }) => program === match[1]).map(({ directory }) => directory));
+    if (directories.size === 0) continue;
+    const [directory] = directories;
+    if (path.isAbsolute(match[2])) reported.push(path.resolve(match[2]));
+    else if (directories.size === 1 && directory) reported.push(path.resolve(directory, match[2]));
   }
   return reported;
-}
-
-/**
- * A relative path in a diagnostic is relative to the shell's directory at that moment: the call's
- * directory, or one a literal cd/pushd moved to. Kept only when exactly one reading names something on
- * disk; two readings that both exist are ambiguous and left out rather than guessed.
- */
-function resolveReportedPath(reported: string, command: string, cwd: string): string | undefined {
-  if (path.isAbsolute(reported)) return path.resolve(reported);
-  const directories = new Set([cwd]);
-  let current = cwd;
-  for (const match of command.matchAll(DIRECTORY_CHANGE)) {
-    const target = match[1] ?? match[2] ?? match[3];
-    if (target === '-' || target.startsWith('~')) continue;
-    current = path.resolve(current, target);
-    directories.add(current).add(path.resolve(cwd, target));
-  }
-  const readings = [...directories].map((directory) => path.resolve(directory, reported)).filter(existsNow);
-  return readings.length === 1 ? readings[0] : undefined;
 }
 
 /**
@@ -91,7 +112,7 @@ export function recordUnfinishedRmSettlementTargets(
   const call = history.findLast((message) => message.toolCalls?.some(isCall))?.toolCalls?.find(isCall);
   const command = call?.arguments.command;
   if (!call || !isBashToolName(call.name) || typeof command !== 'string') return;
-  if (!Object.values(RUNS_PROGRAM).some((program) => program.test(command))) return;
+  if (!/\b(?:rm|unlink|rmdir|find)\b/.test(command)) return;
   const workdir = call.arguments.working_directory;
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
   if (/\brm\b/.test(command)) {
@@ -102,9 +123,7 @@ export function recordUnfinishedRmSettlementTargets(
       });
     }
   }
-  const failed = reportedDeleteFailures(command, result)
-    .map((reported) => resolveReportedPath(reported, command, cwd))
-    .filter((resolved): resolved is string => resolved !== undefined);
+  const failed = reportedDeleteFailures(command, result, cwd);
   if (failed.length) {
     recordApprovedRmSettlementTargets(sessionId, runId, failed, 'delete_failure', { includeDirectories: true });
   }
