@@ -17,7 +17,7 @@ export class CloudBudgetError extends Error {
   }
 }
 
-function price(usage: TokenUsage) {
+function price(usage: TokenUsage, live = false) {
   const { provider, model } = usage;
   const resolved = resolveModelPrice(provider, model);
   if (resolved.inputPerMTok === undefined || resolved.outputPerMTok === undefined) {
@@ -28,10 +28,13 @@ function price(usage: TokenUsage) {
   };
   const counts = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheCreationTokens ?? 0];
   const cost = computeUsageCostUsd(pricing, usage);
-  // A stop or a missing usage block is priced from what was sent and streamed. Only an
-  // estimate with nothing to estimate from cannot stand in for a paid request.
-  if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(cost)
-    || (usage.source === 'estimated' && !usage.inputTokens && !usage.outputTokens && (pricing.input || pricing.output))) {
+  if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(cost)) {
+    return { cost: null, fault: 'incomplete' };
+  }
+  // A finalized request on a paid model must carry authoritative provider usage.
+  // An estimate is only valid for live in-flight accrual while the request is still running,
+  // or on a known-free route where cost is proved zero regardless of token counts.
+  if (!live && usage.source === 'estimated' && (pricing.input || pricing.output)) {
     return { cost: null, fault: 'incomplete' };
   }
   return { cost, fault: null };
@@ -43,6 +46,7 @@ export const cloudMeters = new WeakMap<Database.Database, CloudBudget>();
 
 export class CloudBudget {
   private readonly failedExecutions = new Map<string, number>();
+  private readonly activeLiveRows = new Set<number>();
 
   constructor(private db: Database.Database, private clock: () => number) {
     cloudMeters.set(db, this);
@@ -84,43 +88,116 @@ export class CloudBudget {
     }).immediate();
   }
 
+  private markWriteFailed(executionId: string, now: number): void {
+    log.warn('[CloudRunLedger] usage write failed', { reason: 'write_failed' });
+    this.failedExecutions.set(executionId, now);
+    try {
+      this.db.prepare(`UPDATE cloud_budget SET fault='write_failed' WHERE account_id=(
+        SELECT account_id FROM cloud_runs WHERE execution_run_id=?
+      )`).run(executionId);
+    } catch { /* The execution remains fenced in memory while SQLite is unavailable. */ }
+  }
+
   record(executionId: string, usage: TokenUsage) {
     const now = this.clock();
     try {
       const run = this.db.prepare('SELECT run_id,account_id FROM cloud_runs WHERE execution_run_id=?')
         .get(executionId) as { run_id: string; account_id: string } | undefined;
       if (!run) return; // Local turn, even when the session previously ran in cloud.
-      const { cost, fault } = price(usage);
+      const { cost, fault } = price(usage, false);
       // Commit the observation count first. A crash or failed append between
       // commits leaves a durable gap, never a successful zero reading.
       this.db.transaction(() => {
         this.window(run.account_id, now);
         this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
       }).immediate();
-      const { lastInsertRowid } = this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault) VALUES(?,?,?,?)')
+      this.db.prepare('INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault,in_flight) VALUES(?,?,?,?,0)')
         .run(run.run_id, now, cost, fault);
-      // A cancellation can win the race with the provider. Only that same invocation
-      // may replace its estimate, even across a window reset.
-      if (usage.source === 'estimated') {
-        return (actual: TokenUsage) => {
-          try {
-            const final = price(actual);
-            this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?
-              WHERE id=? AND run_id=? AND recorded_ms=? AND fault IS ?`)
-              .run(final.cost, final.fault, lastInsertRowid, run.run_id, now, fault);
-          } catch {
-            log.warn('[CloudRunLedger] late usage write failed', { reason: 'write_failed' });
-          }
-        };
-      }
     } catch {
-      log.warn('[CloudRunLedger] usage write failed', { reason: 'write_failed' });
-      this.failedExecutions.set(executionId, now);
-      try {
-        this.db.prepare(`UPDATE cloud_budget SET fault='write_failed' WHERE account_id=(
-          SELECT account_id FROM cloud_runs WHERE execution_run_id=?
-        )`).run(executionId);
-      } catch { /* The execution remains fenced in memory while SQLite is unavailable. */ }
+      this.markWriteFailed(executionId, now);
+    }
+  }
+
+  beginLive(executionId: string, initial: TokenUsage) {
+    const now = this.clock();
+    try {
+      const run = this.db.prepare('SELECT run_id,account_id FROM cloud_runs WHERE execution_run_id=?')
+        .get(executionId) as { run_id: string; account_id: string } | undefined;
+      if (!run) return undefined; // Local turn, even when the session previously ran in cloud.
+      const first = price(initial, true);
+      // Commit the observation count first. A crash or failed append between
+      // commits leaves a durable gap, never a successful zero reading.
+      const start = this.db.transaction(() => {
+        const window = this.window(run.account_id, now);
+        this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
+        return window.start_ms;
+      }).immediate();
+      const insert = (at: number, cost: number | null, fault: string | null, live: boolean) => {
+        const result = this.db.prepare(
+          'INSERT INTO cloud_usage(run_id,recorded_ms,cost_usd,fault,in_flight) VALUES(?,?,?,?,?)'
+        ).run(run.run_id, at, cost, fault, Number(live));
+        if (result.changes !== 1) throw new Error('CLOUD_USAGE_INSERT_FAILED');
+        return Number(result.lastInsertRowid);
+      };
+
+      // Provider totals are cumulative for one invocation. Freeze each closed
+      // window and store only the excess over its cumulative price in the next.
+      let slice = { id: insert(now, first.cost, first.fault, true), start, at: now, prior: 0 };
+      this.activeLiveRows.add(slice.id);
+      let last = first;
+      let finalized = false;
+      const write = (usage: TokenUsage, phase: 'live' | 'finish' | 'reconcile') => {
+        const live = phase === 'live';
+        const repair = phase === 'reconcile';
+        if (repair ? !finalized || last.fault !== 'incomplete' : finalized) return;
+        const at = this.clock();
+        const next = price(usage, live);
+        // Late reports correct the terminal observation, never the day of delivery.
+        const rotate = !repair && at >= slice.start + DAY;
+        if (live && !rotate && next.cost === last.cost && next.fault === last.fault) return;
+        const prior = rotate ? Math.max(slice.prior, last.cost ?? 0) : slice.prior;
+        const cost = next.cost === null ? null : Math.max(0, next.cost - prior);
+        try {
+          if (rotate) {
+            const replacement = this.db.transaction(() => {
+              const window = this.window(run.account_id, at);
+              const closed = this.db.prepare(`UPDATE cloud_usage SET in_flight=0
+                WHERE id=? AND run_id=? AND recorded_ms=? AND in_flight=1`)
+                .run(slice.id, run.run_id, slice.at);
+              if (closed.changes !== 1) throw new Error('CLOUD_USAGE_SLICE_MISSING');
+              this.db.prepare('UPDATE cloud_budget SET expected=expected+1 WHERE account_id=?').run(run.account_id);
+              return { id: insert(at, cost, next.fault, live), start: window.start_ms, at, prior };
+            }).immediate();
+            this.activeLiveRows.delete(slice.id);
+            slice = replacement;
+            if (live) this.activeLiveRows.add(slice.id);
+          } else {
+            const updated = this.db.prepare(`UPDATE cloud_usage SET cost_usd=?, fault=?, in_flight=?
+              WHERE id=? AND run_id=? AND recorded_ms=? AND in_flight=? AND (in_flight=1 OR fault='incomplete')`)
+              .run(cost, next.fault, Number(live), slice.id, run.run_id, slice.at, Number(!repair));
+            if (updated.changes !== 1) throw new Error('CLOUD_USAGE_SLICE_MISSING');
+          }
+          if (!live && next.fault === 'incomplete') {
+            log.warn('[CloudRunLedger] incomplete stream usage', { reason: next.fault });
+          }
+          last = next;
+        } catch {
+          this.markWriteFailed(executionId, at);
+        } finally {
+          if (!live) {
+            finalized = true;
+            this.activeLiveRows.delete(slice.id);
+          }
+        }
+      };
+      return {
+        update: (usage: TokenUsage) => write(usage, 'live'),
+        finish: (usage: TokenUsage) => write(usage, 'finish'),
+        reconcile: (usage: TokenUsage) => write(usage, 'reconcile'),
+      };
+    } catch {
+      this.markWriteFailed(executionId, now);
+      return undefined;
     }
   }
 
@@ -147,6 +224,11 @@ export class CloudBudget {
         FROM cloud_usage u JOIN cloud_runs r ON r.run_id=u.run_id
         WHERE r.account_id=? AND u.recorded_ms>=?`).get(account, row.start_ms) as
           { n: number; spent: number | null; priced: number; fault: string | null; latest: number | null } | undefined;
+      const inFlight = this.db.prepare(`SELECT u.id, r.state
+        FROM cloud_usage u JOIN cloud_runs r ON r.run_id=u.run_id
+        WHERE r.account_id=? AND u.recorded_ms>=? AND u.in_flight=1`).all(account, row.start_ms) as
+          Array<{ id: number; state: string }>;
+      const hasOrphanInFlight = inFlight.some(item => item.state !== 'running' || !this.activeLiveRows.has(item.id));
       if (!totals) reason = 'missing';
       else if (now < row.start_ms || (totals.latest ?? now) > now) reason = 'stale';
       else if (this.hasFailedExecution(account, row.start_ms)) reason = 'write_failed';
@@ -154,7 +236,7 @@ export class CloudBudget {
         const fault = row.fault ?? totals.fault;
         reason = fault === 'missing' || fault === 'unpriced' || fault === 'write_failed' ? fault : 'incomplete';
       }
-      else if (totals.n !== row.expected || totals.priced !== totals.n
+      else if (hasOrphanInFlight || totals.n !== row.expected || totals.priced !== totals.n
         || (totals.n && !Number.isFinite(totals.spent))) reason = 'incomplete';
       else if (Number((totals.spent ?? 0).toPrecision(15)) >= limit) reason = 'limit_reached';
     } catch {

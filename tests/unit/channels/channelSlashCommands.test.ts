@@ -19,6 +19,7 @@ const sessionManager = vi.hoisted(() => {
       return session;
     }),
     getSession: vi.fn(async (sessionId: string) => sessions.get(sessionId) ?? null),
+    getMessages: vi.fn(async () => []),
   };
 });
 
@@ -77,6 +78,7 @@ const taskManager = vi.hoisted(() => {
     orchestrators,
     getOrchestrator: vi.fn((sessionId: string) => orchestrators.get(sessionId)),
     setSessionContext: vi.fn(),
+    reconcileSessionContextIfIdle: vi.fn(() => true),
     getOrCreateCurrentOrchestrator: vi.fn((sessionId: string) => {
       orchestrators.set(sessionId, orchestrator);
       return orchestrator;
@@ -232,6 +234,7 @@ describe('channel slash commands', () => {
     sessionManager.sessions.clear();
     sessionManager.createSession.mockClear();
     sessionManager.getSession.mockClear();
+    sessionManager.getMessages.mockClear();
     sent.length = 0;
     accounts.clear();
     accounts.set('feishu-1', { id: 'feishu-1', name: 'Feishu', type: 'feishu' });
@@ -252,6 +255,7 @@ describe('channel slash commands', () => {
     orchestrator.getMessages.mockClear();
     taskManager.orchestrators.clear();
     taskManager.getOrchestrator.mockClear();
+    taskManager.reconcileSessionContextIfIdle.mockClear();
     taskManager.getOrCreateCurrentOrchestrator.mockClear();
     runRegistry.findRecoveredWaitingRun.mockReset();
     runRegistry.findRecoveredWaitingRun.mockReturnValue(undefined);
