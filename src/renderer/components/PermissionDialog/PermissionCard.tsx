@@ -16,6 +16,7 @@ import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePermissionStore, type PermissionRequestForMemory } from '../../stores/permissionStore';
 import { DecisionCard, isEditableTarget, type DecisionOption } from '../DecisionCard';
+import { Button } from '../primitives/Button';
 import { MediaPriceNotice, RequestDetails } from './RequestDetails';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
@@ -49,16 +50,18 @@ import { logPermissionClickExit } from '../../services/permissionClickLog';
 import { normalizePermissionRequest } from './normalizePermissionRequest';
 
 // Display only the scoped account, never the mail query or other arguments.
-function mailboxLabel(account: string): string {
+function mailboxLabel(account: string, showName: boolean): string {
   const name = account.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, ' ').trim();
   return redactCredentialText(name, { redacted: '•••' })
     .replace(/(?<!\S)(?:~?\/|[A-Za-z]:\\)\S+/gu, '•••')
-    .replace(/(?<![^\s<>@])([^\s<>@]+)@/gu, (_, local: string) => {
+    .replace(/(?<![^\s<>@])([^\s<>@]+)@([^\s<>@]+)/gu, (_, local: string, domain: string) => {
+      // A second view distinguishes names differing only in the masked characters.
+      if (showName) return local + '@•••';
       const chars = Array.from(local);
       // Keep recognizable prefixes and suffixes even when addresses share initials.
       const prefix = Math.max(1, Math.floor(chars.length / 2));
-      const hidden = Math.min(3, Math.ceil(chars.length / 3));
-      return chars.slice(0, prefix).join('') + '•••' + chars.slice(prefix + hidden).join('') + '@';
+      const hidden = Math.max(1, Math.min(3, chars.length - prefix - 1));
+      return chars.slice(0, prefix).join('') + '•••' + chars.slice(prefix + hidden).join('') + '@' + domain;
     }) || '•••';
 }
 
@@ -123,6 +126,7 @@ export function PermissionCard({
   const [selectedLevel, setSelectedLevel] = useState<ApprovalLevel | 'user_did_it' | null>('once');
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
+  const [mailboxNameRequest, setMailboxNameRequest] = useState<string | null>(null);
   const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
   const isActivationClick = useActivationClickGuard();
 
@@ -440,9 +444,11 @@ export function PermissionCard({
   const scope = request.privateRead;
   const read = scope && p.privateRead[scope.category];
   const account = scope?.account;
+  const canCheckName = scope?.category === 'mail' && account && /^[^\s<>@]+@[^\s<>@]+$/u.test(account);
+  const showingName = Boolean(canCheckName && mailboxNameRequest === request.id);
   const readQuestion = scope?.category === 'mail'
     ? account
-      ? p.privateRead.mail.question.replace('{account}', () => mailboxLabel(account))
+      ? p.privateRead.mail.question.replace('{account}', () => mailboxLabel(account, showingName))
       : p.privateRead.allMail
     : read?.question;
   const allowOption: DecisionOption = { id: allowLevel, label: read ? p.privateRead.allow : allowLevel === 'always' ? p.alwaysAllow : p.allow };
@@ -637,6 +643,16 @@ export function PermissionCard({
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
+        {canCheckName && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setMailboxNameRequest(showingName ? null : request.id)}
+          >
+            {showingName ? p.privateRead.showDomain : p.privateRead.checkName}
+          </Button>
+        )}
         {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
