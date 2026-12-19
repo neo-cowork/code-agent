@@ -173,7 +173,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v215: decide defaults to a 0.85 confidence floor, matching Jev 1.16.
 // sys-v216: read named files directly, reuse verified edits and follow requested checks without redundant discovery.
 // sys-v217: an unreadable page offers the background read as one (!send) choice.
-// sys-v219: combine foreground page guidance with main's read and edit tool instructions.
+// sys-v218: combine foreground page guidance with main's read and edit tool instructions.
+// sys-v219: describe managed screenshot availability after capture and a declined copy.
 export const PROMPT_VERSION = 'sys-v219' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
