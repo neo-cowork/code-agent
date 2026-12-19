@@ -53,6 +53,12 @@ import { chatTranscriptEn, chatTranscriptZh } from '../../../src/renderer/i18n/c
 import { detectTaskFeatures, getSystemReminders } from '../../../src/host/prompts/systemReminders';
 
 describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
+  it('keeps grouping IDs internal in progress, retry and timeout updates', () => {
+    const [brain] = getSessionCommandCenterBrainContextForPrompt('Run both in the background.');
+    expect(brain).toContain('Reuse lane_key for the same goal and submission_key for retries in the same turn');
+    expect(brain).toMatch(/internal IDs.*never mention .*lane.*field names.*progress.*retry.*timeout/);
+  });
+
   it('tells the model the tool narrowing is by design, not an environment fault', () => {
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('流程设计');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('不是权限问题或环境故障');
