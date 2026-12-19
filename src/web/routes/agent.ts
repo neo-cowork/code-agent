@@ -1,3 +1,4 @@
+import { projectInferenceHistory } from '../../host/context/inferenceHistory';
 import { noteFirstModelRequestPhase, watchFirstModelRequest } from '../../host/agent/runtime/firstModelRequestWatch';
 import { expandSlashPromptForModel } from './agentSlashExpansion';
 import { Router } from 'express';
@@ -1534,31 +1535,18 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // child prompts are persisted there as meta messages, but they must never enter the
       // foreground model transcript: doing so can split an assistant tool call from its
       // tool result and make the provider reject the next user turn as malformed history.
-      const inferenceHistory = cachedHistory.filter(
-        (message) => !message.isMeta && message.visibility !== 'rewound',
-      );
+      const inferenceHistory = projectInferenceHistory(cachedHistory);
       if (commandCenterBrain) config.maxIterations = resolveForegroundBrainTurnBudget(
         prompt, inferenceHistory.slice().reverse().find(message => message.role === 'assistant')?.metadata?.stoppedByStepLimit === true,
         config.maxIterations, logger,
       );
       const history = inferenceHistory.map(({
-        id,
-        role,
-        content,
-        timestamp,
-        toolCalls,
-        toolResults,
-        attachments,
-        metadata,
+        id, role, content, timestamp, toolCalls, toolResults, attachments, metadata, compaction,
       }) => ({
-        id,
-        role,
+        id, role, timestamp, toolCalls, toolResults, metadata,
+        ...(compaction ? { compaction } : {}),
         content: stripInlineAttachmentBlocks(content),
-        timestamp,
-        toolCalls,
-        toolResults,
         attachments: sanitizeAttachmentsForPersistence(attachments),
-        metadata,
       }));
       // 能力挂载透传（web 独立 HTTP 路径补接）：composer 里选的 skills/connectors/MCP
       // 此前只被 toWorkbenchMetadata 存进消息 metadata，模型完全看不到（桌面路径经
