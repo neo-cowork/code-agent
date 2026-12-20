@@ -7,6 +7,7 @@
 // Raw session messages stay full fidelity; sinks and derived copies pass here.
 // ============================================================================
 
+import { getSensitiveDetector } from './sensitiveDetector';
 import { getLogMasker } from './logMasker';
 import {
   detectPiiEntities,
@@ -307,15 +308,83 @@ function isLikelyChinaResidentId(value: string): boolean {
   return value[17].toUpperCase() === CHINA_RESIDENT_ID_CHECK_CODES[sum % 11];
 }
 
+const FRAGMENT_WINDOW = 8;
+const MIN_SUBSTRING_LENGTH = 8;
+
+function maskOutboundSecrets(value: string): string {
+  const detector = getSensitiveDetector();
+  const { matches } = detector.detect(value);
+  const tokens = Array.from(value.matchAll(/[A-Za-z0-9_.+/-]+/g), match => ({
+    text: match[0],
+    start: match.index,
+    sensitive: detector.hasSensitive(match[0]),
+  }));
+
+  // Index candidate fragments so unrelated tokens need no scan over all secrets.
+  const fragments = new Set<string>();
+  const candidates = new Map<string, Set<string>>();
+  if (matches.length) {
+    for (const { text } of tokens) {
+      if (text.length < MIN_SUBSTRING_LENGTH) continue;
+      const prefix = text.slice(0, MIN_SUBSTRING_LENGTH);
+      const bucket = candidates.get(prefix) ?? new Set<string>();
+      bucket.add(text);
+      candidates.set(prefix, bucket);
+    }
+    for (const { original } of matches) {
+      for (let i = 0; i <= original.length - MIN_SUBSTRING_LENGTH; i++) {
+        const bucket = candidates.get(original.slice(i, i + MIN_SUBSTRING_LENGTH));
+        if (!bucket) continue;
+        for (const text of bucket) {
+          if (text !== original && original.startsWith(text, i)) fragments.add(text);
+        }
+      }
+    }
+  }
+
+  // Keep the original token positions even after a hit: one prefix can expose
+  // multiple suffixes. Only mark occurrences involved in a crossing match.
+  const hidden = new Set<number>();
+  for (const [i, left] of tokens.entries()) {
+    if (left.sensitive) continue;
+    for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
+      const right = tokens[j];
+      if (right.sensitive) continue;
+      const boundary = left.text.length;
+      const joined = left.text + right.text;
+      // The quick check avoids building results and logging every clean pair.
+      if (!detector.hasSensitive(joined)) continue;
+      if (detector.detect(joined).matches.some(
+        match => match.start < boundary && match.end > boundary,
+      )) {
+        hidden.add(left.start);
+        hidden.add(right.start);
+      }
+    }
+  }
+
+  // Apply all spans against the original input. Replacing a token first could
+  // break a contextual match (e.g. a password assignment) and expose its rest.
+  const spans = matches.map(({ start, end, masked }) => ({ start, end, masked }));
+  for (const { start, text } of tokens) {
+    if (hidden.has(start) || fragments.has(text)) {
+      spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
+    }
+  }
+  if (!spans.length) return value;
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  let cursor = 0;
+  let result = '';
+  for (const { start, end, masked } of spans) {
+    if (end <= cursor) continue;
+    result += value.slice(cursor, start) + masked;
+    cursor = end;
+  }
+  return result + value.slice(cursor);
+}
+
 export function guardOutboundText(value: string): OutboundTextGuardResult {
-  let text = getLogMasker().mask(value, {
-    maskSecrets: true,
-    // secrets-only：路径/邮箱/IP 不掩；maxLength 显式置空 = 不截断（默认 50k 截断对出站正文是破坏）。
-    maskPaths: false,
-    maskEmails: false,
-    maskIPs: false,
-    maxLength: undefined,
-  }).masked;
+  let text = maskOutboundSecrets(value);
   // 证件号先于卡号：18 位身份证也是 13–19 位数字串，先判证件避免被 Luhn 碰撞成卡号标签。
   text = text.replace(CHINA_RESIDENT_ID_PATTERN, (match) =>
     isLikelyChinaResidentId(match) ? '[id number hidden]' : match,
