@@ -42,6 +42,7 @@ import {
 } from '../../../utils/agentActivity';
 import { GuiTakeoverDisclosureRows } from '../GuiTakeoverDisclosureRows';
 import { Badge } from '../../primitives/Badge';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { keepMarkdownImageLabels } from '../chat/MessageBubble/messageContentParts';
 import { MemberOutputMarkdown } from './MemberOutputMarkdown';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
@@ -257,6 +258,8 @@ const StopMemberButton: React.FC<{
 
 export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
   const { t, language } = useI18n();
+  const displayTaskText = (value: string) =>
+    humanizeInternalText(keepMarkdownImageLabels(value), language === 'en' ? 'en' : 'zh').text;
   const text = t.expert.workRecord;
   const memberText = t.expert.memberBar;
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
@@ -506,9 +509,9 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <section data-testid="member-dispatched-task">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-              {keepMarkdownImageLabels(dispatchedTask) || text.noTask}
+              {displayTaskText(dispatchedTask) || text.noTask}
               {dispatchedGoal && dispatchedGoal !== dispatchedTask && (
-                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{keepMarkdownImageLabels(dispatchedGoal)}</p>
+                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{displayTaskText(dispatchedGoal)}</p>
               )}
             </div>
           </section>
@@ -617,7 +620,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-            {keepMarkdownImageLabels(agent.dispatchedTask ?? '') || text.noTask}
+            {displayTaskText(agent.dispatchedTask ?? '') || text.noTask}
           </div>
         </section>
 

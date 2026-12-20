@@ -6,6 +6,9 @@
   "ouId": "\\b(?:ou_[A-Za-z0-9_-]{3,}|oc_[A-Za-z0-9_-]{3,})\\b",
   "internalToolPrefix": "(?<![A-Za-z0-9_/-])mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_-]+)*(?![A-Za-z0-9_/-])",
   "internalToolNames": [
+    "ReadDocument",
+    "read_pdf",
+    "ListDirectory",
     "read_file",
     "write_file",
     "edit_file",

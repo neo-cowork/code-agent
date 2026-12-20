@@ -3,6 +3,12 @@ import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
 import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
 
 describe('humanizeInternalText', () => {
+  it('labels PDF and directory tools while preserving ordinary Read', () => {
+    const input = 'Read: ReadDocument / read_pdf / ListDirectory';
+    expect(humanizeInternalText(input, 'zh').text).toBe('Read: 读取文档 / 读取文档 / 查看目录');
+    expect(humanizeInternalText(input, 'en').text).toBe('Read: Read document / Read document / View directory');
+  });
+
   const formatCases: Array<{
     format: InternalTextFormat;
     raw: string;

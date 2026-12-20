@@ -24,6 +24,9 @@ export interface HumanizedInternalTextResult {
 }
 
 const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
+  ReadDocument: { zh: '读取文档', en: 'Read document' },
+  read_pdf: { zh: '读取文档', en: 'Read document' },
+  ListDirectory: { zh: toolUserLabel('listdirectory', 'zh'), en: toolUserLabel('listdirectory', 'en') },
   read_file: { zh: toolUserLabel('read', 'zh'), en: toolUserLabel('read', 'en') },
   write_file: { zh: toolUserLabel('write', 'zh'), en: toolUserLabel('write', 'en') },
   edit_file: { zh: toolUserLabel('edit', 'zh'), en: toolUserLabel('edit', 'en') },
