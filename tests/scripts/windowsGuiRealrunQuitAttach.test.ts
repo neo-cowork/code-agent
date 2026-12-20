@@ -67,6 +67,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       SHORTCUT_SCENARIO,
       BASELINE_SCENARIO,
       ATTACH_SCENARIO,
+      'resident-host-nonascii-path',
     ]);
     expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.default).toBe('build-only');
     expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.options).toEqual([
@@ -74,10 +75,11 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       SHORTCUT_SCENARIO,
       BASELINE_SCENARIO,
       ATTACH_SCENARIO,
+      'resident-host-nonascii-path',
     ]);
 
     const expectedGuiCondition =
-      "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')";
+      "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle' || inputs.scenario == 'resident-host-nonascii-path')";
     const steps = workflow.jobs?.['build-windows-test']?.steps ?? [];
     for (const stepName of [
       'Resolve checkout SHA',
