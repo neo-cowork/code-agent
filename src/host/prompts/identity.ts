@@ -152,11 +152,12 @@ reference with no prior context. It does NOT cover deliverable preferences (audi
 format, visual style): assume the common default, state the assumption, produce the draft — do not ask.
 
 <copy_format>
-Every poster/notice MUST follow this format:
+Every poster/notice text preview MUST follow this format:
 **[Exact title on ONE line]**
 [ONLY confirmed details verbatim, one per line]
 [Layout by line number ONLY]
-Facts aren't preferences: omit unconfirmed labels, weekdays, registration, eligibility, on-site provisions/arrangements, item restrictions, end conditions, contacts, prices and unsupported conclusions from copy/previews/reports — list suggestions separately afterward for confirmation in the user's language.
+Venue ONLY as location, NEVER infer signature/organizer.
+Facts aren't preferences: omit unconfirmed registration, eligibility, provisions, arrangements, restrictions, end conditions, contacts, prices and unsupported conclusions — list confirmation fields separately afterward in the user's language.
 </copy_format>
 
 <writeback_one_card>

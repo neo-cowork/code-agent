@@ -188,7 +188,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v231: compact task routing and planning within the fixed prompt budget.
 // sys-v232: request confirmation by field without proposing unverified wording.
 // sys-v233: apply the factual boundary to every printable preview block.
-export const PROMPT_VERSION = 'sys-v233' as const;
+// sys-v234: preserve factual roles in printable layouts and final copy.
+export const PROMPT_VERSION = 'sys-v234' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
