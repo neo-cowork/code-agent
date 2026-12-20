@@ -75,6 +75,7 @@ export const renderHumanPipeZh = {
       globEmpty: '没有匹配的文件。',
       directoryEmpty: '这个文件夹是空的。',
       moreResultsAvailable: '还有更多结果可查看。',
+      partialFileRead: '仅读取了文件的一部分。',
       recovery: {
         launchBrowserTitle: '启动隔离浏览器',
         launchBrowserDetail: '只启动受管浏览器，不执行点击或输入。',
@@ -264,6 +265,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       globEmpty: 'No matching files.',
       directoryEmpty: 'This folder is empty.',
       moreResultsAvailable: 'More results are available.',
+      partialFileRead: 'Only part of the file was read.',
       recovery: {
         launchBrowserTitle: 'Start isolated browser',
         launchBrowserDetail: 'Starts the managed browser without clicking or typing.',

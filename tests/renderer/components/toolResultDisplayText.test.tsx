@@ -47,6 +47,21 @@ describe('tool result display text', () => {
     expect(cleanToolResultDisplayText('read_file', RAW_READ_RESULT, enCopy)).toBe(READ_RESULT_BODY);
   });
 
+  it.each([
+    ['1 line remains unread and was not returned.', '', 1],
+    ['81 lines remain unread and were not returned.', ", encoding: 'gbk'", 81],
+  ] as const)('localizes only a generated continuation footer: %s', (unread, encoding, count) => {
+    const body = '    40\tRead this example: Continue with Read offset=41';
+    const footer = '\n\n[Read incomplete] Showed lines 1-40 (40 lines). ' + unread +
+      ` Continue with Read offset=41${encoding} and an explicit limit. Do not treat this result as the whole file.\n` +
+      `... (${count} more lines)`;
+    const raw = body + footer;
+    expect(cleanToolResultDisplayText('Read', raw, zhCopy)).toBe(body + '\n\n仅读取了文件的一部分。');
+    expect(cleanToolResultDisplayText('read_file', raw, enCopy)).toBe(body + '\n\nOnly part of the file was read.');
+    expect(cleanToolResultDisplayText('ReadDocument', raw, enCopy)).toBe(raw);
+    expect(cleanToolResultDisplayText('Read', raw + '\nmore text', enCopy)).toBe(raw + '\nmore text');
+  });
+
   it('localizes real-shape Glob and ListDirectory empty results', () => {
     expect(cleanToolResultDisplayText('Glob', GLOB_NO_MATCH_RESULT, enCopy)).toBe('No matching files.');
     expect(cleanToolResultDisplayText('glob', GLOB_EMPTY_PAGE_RESULT, zhCopy)).toBe('没有匹配的文件。');

@@ -6,6 +6,7 @@ interface ToolResultDisplayCopy {
   globEmpty: string;
   directoryEmpty: string;
   moreResultsAvailable: string;
+  partialFileRead: string;
 }
 
 const READ_TOOL_NAMES = new Set(['read', 'readfile', 'readdocument']);
@@ -18,6 +19,9 @@ const CALENDAR_WRITE_TOOL_NAMES = new Set(['calendarcreateevent', 'calendarupdat
 const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'explore', 'waitagent', 'collectagent', 'agentmessage']);
 
 const READ_DIGEST_LINE = /^Read version digest: [a-f0-9]+\r?\n/i;
+// Match only the two-line footer emitted by incompleteReadNotice, never numbered file lines.
+const INCOMPLETE_READ_TAIL =
+  /(?:\r?\n){2}\[Read incomplete\] Showed lines \d+-\d+ \(\d+ lines\)\. (?:1 line remains unread and was not returned|\d+ lines remain unread and were not returned)\. Continue with Read offset=\d+(?:, encoding: 'gbk')? and an explicit limit\. Do not treat this result as the whole file\.\r?\n\.\.\. \(\d+ more lines\)$/;
 const DOCUMENT_EVIDENCE_TAIL =
   /(?:\r?\n){2}<document-evidence>[^\r\n]*<\/document-evidence>[ \t]*$/;
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
@@ -244,6 +248,11 @@ export function cleanToolResultDisplayText(
 
   if (READ_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanReadText(text);
+    if (normalizedName !== 'readdocument') {
+      cleaned = cleaned.replace(INCOMPLETE_READ_TAIL, `
+
+${copy.partialFileRead}`);
+    }
   } else if (GLOB_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanPaginationText(text, copy, true);
     if (cleaned === 'No files matched the pattern' || cleaned === '(empty page)') {
