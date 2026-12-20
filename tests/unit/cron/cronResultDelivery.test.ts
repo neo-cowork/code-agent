@@ -1,3 +1,4 @@
+import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestions';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
@@ -40,14 +41,14 @@ function job(resultChannel?: string): CronJobDefinition {
 // 行为面入口：pushCronResult 是模块内私有实现细节，测试走 deliverCronResultToChannel。
 // persistence 替身模拟 CronService 的 updateJob 写回——getLatestDefinition 读同一个
 // definition，persistAction 把合并后的 action 写回去，两轮调用之间去重状态真实流转。
-function deliver(definition: CronJobDefinition, result: unknown) {
+function deliver(definition: CronJobDefinition, result: unknown, call: JevSystemOneCall = async () => ({})) {
   const persistAction = vi.fn(async (_jobId: string, action: CronJobAction) => {
     definition.action = action;
   });
   const outcome = deliverCronResultToChannel(definition, result, new Map(), undefined, {
     getLatestDefinition: () => definition,
     persistAction,
-  });
+  }, undefined, call);
   return { outcome, persistAction };
 }
 
@@ -76,7 +77,7 @@ describe('deliverCronResultToChannel', () => {
     expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', '简报内容');
     // 真推成功 → lastPushed 写回（合并进 action.context 落库）。
     expect(persistAction).toHaveBeenCalledWith('job-1', expect.objectContaining({
-      context: { lastPushedResult: '简报内容' },
+      context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: '简报内容' },
     }));
   });
 
@@ -126,7 +127,7 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
   // 字面门（免 Jev 的免费路径）：只跟「上次真推出去的」比，不是「上次跑的」。
   it('skips the push when the body is byte-identical to the last pushed body', async () => {
     const definition = job('feishu:oc_group1');
-    definition.action = { ...definition.action, context: { lastPushedResult: '简报内容' } } as typeof definition.action;
+    definition.action = { ...definition.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: '简报内容' } } as typeof definition.action;
 
     const { outcome, persistAction } = deliver(definition, '简报内容');
 
@@ -137,7 +138,7 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
 
   it('pushes when the body differs from lastPushed by even one character', async () => {
     const definition = job('feishu:oc_group1');
-    definition.action = { ...definition.action, context: { lastPushedResult: '简报内容' } } as typeof definition.action;
+    definition.action = { ...definition.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: '简报内容' } } as typeof definition.action;
 
     const result = await deliver(definition, '简报内容。').outcome;
 
@@ -173,7 +174,7 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
     const longBody = `${'长'.repeat(CRON_AGENT_SNAPSHOT.MAX_BYTES)}尾巴`;
     const truncated = truncateUtf8Snapshot(longBody).value;
     const definition = job('feishu:oc_group1');
-    definition.action = { ...definition.action, context: { lastPushedResult: truncated } } as typeof definition.action;
+    definition.action = { ...definition.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: truncated } } as typeof definition.action;
 
     const result = await deliver(definition, longBody).outcome;
 
@@ -187,6 +188,122 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
       pushedBody: truncateUtf8Snapshot(changedBody).value,
       note: 'pushed',
     });
+  });
+});
+
+describe('scheduled report change gate', () => {
+  const first = '18 passed, 6 left';
+  const rewrite = '6 remaining after 18 passed';
+  const changed = '20 passed, 4 left';
+  const unchanged = { hasNews: { choice: 'no', confidence: 0.7 } };
+  const target = 'feishu:oc_group1';
+
+  it('same facts reworded keep the last successful baseline, changed facts push', async () => {
+    const definition = job(target);
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValueOnce(unchanged)
+      .mockResolvedValueOnce({ hasNews: { choice: 'yes', confidence: 0.99 } });
+    await deliver(definition, first, judge).outcome;
+    expect(judge).not.toHaveBeenCalled();
+    const skip = deliver(definition, rewrite, judge);
+    expect(await skip.outcome).toEqual({ delivered: false, note: 'unchanged' });
+    expect(skip.persistAction).not.toHaveBeenCalled();
+    expect((await deliver(definition, changed, judge).outcome).note).toBe('pushed');
+    expect(judge.mock.calls.map(([state]) => state)).toEqual([rewrite, changed].map(current => ({
+      task: '写简报', lastPushed: first, current,
+    })));
+    expect(sendMessage.mock.calls.map(args => args[2])).toEqual([first, changed]);
+  });
+
+  it('no baseline or missing target, changed target and another job always push', async () => {
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValue(unchanged);
+    const definition = job(target);
+    if (definition.action.type !== 'agent') throw new Error('agent expected');
+    definition.action.context = { lastPushedResult: first };
+    await deliver(definition, first, judge).outcome;
+    definition.resultChannel = 'feishu:oc_group2';
+    await deliver(definition, first, judge).outcome;
+    await deliver({ ...job(target), id: 'other' }, first, judge).outcome;
+    expect(sendMessage.mock.calls.map(args => args[1])).toEqual(['oc_group1', 'oc_group2', 'oc_group1']);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('folds whitespace for free', async () => {
+    const definition = job(target);
+    const judge = vi.fn<JevSystemOneCall>();
+    await deliver(definition, first, judge).outcome;
+    expect((await deliver(definition, '18  passed,\n6\tleft', judge).outcome).note).toBe('duplicate');
+    expect(judge).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('not_done and alert bypass even literal equality', async () => {
+    const definition = job(target);
+    const judge = vi.fn<JevSystemOneCall>();
+    for (const body of [first, { stdout: first, digest: { notDone: true } }, 'outcome: not_done\n' + first, '<cron_alert>' + first + '</cron_alert>']) {
+      expect((await deliver(definition, body, judge).outcome).note).toBe('pushed');
+    }
+    expect(judge).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['unavailable', { code: 'TYPESAFE_KEY_MISSING' }],
+    ['timeout', { code: 'TYPESAFE_TIMEOUT' }],
+    ['malformed', { hasNews: { choice: 'maybe', confidence: 1 } }],
+    ['invalid confidence', { hasNews: { choice: 'no', confidence: 1.1 } }],
+    ['low confidence', { hasNews: { choice: 'no', confidence: 0.699 } }],
+  ] as const)('pushes on %s', async (_, answer) => {
+    const definition = job(target);
+    await deliver(definition, first).outcome;
+    const judge = vi.fn<JevSystemOneCall>();
+    if ('code' in answer) judge.mockRejectedValue(answer);
+    else judge.mockResolvedValue(answer);
+    expect((await deliver(definition, rewrite, judge).outcome).note).toBe('pushed');
+    expect(judge).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('guards and bounds all three fields before a single comparison', async () => {
+    const definition = job(target);
+    if (definition.action.type !== 'agent') throw new Error('agent expected');
+    const address = 'report@example.com';
+    definition.action.prompt = address + ' ' + 'x '.repeat(CRON_AGENT_SNAPSHOT.MAX_BYTES);
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValue(unchanged);
+    await deliver(definition, first + ' ' + address, judge).outcome;
+    await deliver(definition, rewrite + ' ' + address, judge).outcome;
+    expect(judge).toHaveBeenCalledOnce();
+    const [state, questions] = judge.mock.calls[0];
+    expect(Object.keys(questions)).toEqual(['hasNews']);
+    expect(Object.keys(state).sort()).toEqual(['current', 'lastPushed', 'task']);
+    for (const value of Object.values(state)) {
+      expect(value).not.toContain(address);
+      expect(Buffer.byteLength(String(value))).toBeLessThanOrEqual(CRON_AGENT_SNAPSHOT.MAX_BYTES);
+    }
+  });
+
+  it('records the actual destination even if edited while sending', async () => {
+    const definition = job(target);
+    sendMessage.mockImplementationOnce(async () => {
+      definition.resultChannel = 'feishu:oc_group2';
+      return { success: true };
+    });
+    await deliver(definition, first).outcome;
+    expect(definition.action).toMatchObject({ context: { lastPushedTarget: target } });
+    expect((await deliver(definition, first).outcome).note).toBe('pushed');
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries failed send against the previous successful body', async () => {
+    const definition = job(target);
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValue({ hasNews: { choice: 'yes', confidence: 1 } });
+    await deliver(definition, first, judge).outcome;
+    sendMessage.mockResolvedValueOnce({ success: false });
+    const failed = deliver(definition, changed, judge);
+    expect((await failed.outcome).delivered).toBe(false);
+    expect(failed.persistAction).not.toHaveBeenCalled();
+    expect((await deliver(definition, changed, judge).outcome).note).toBe('pushed');
+    expect(judge.mock.calls.map(([state]) => state.lastPushed)).toEqual([first, first]);
+    expect(sendMessage).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -357,7 +474,7 @@ describe('deliverCronResultToChannel push note on the run record', () => {
 
   it('gives each of the four silent branches a different code and never touches status/error', async () => {
     const withLast = job('feishu:oc_group1');
-    withLast.action = { ...withLast.action, context: { lastPushedResult: '旧内容' } } as typeof withLast.action;
+    withLast.action = { ...withLast.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: '旧内容' } } as typeof withLast.action;
     const cases: Array<[string, CronJobDefinition, unknown]> = [
       ['empty-result', job('feishu:oc_group1'), ''],
       ['empty-body', job('feishu:oc_group1'), `<cron_snapshot>{"a":1}</cron_snapshot>`],

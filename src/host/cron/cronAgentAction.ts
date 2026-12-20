@@ -55,7 +55,7 @@ import {
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { alignTriageSummary } from './cronTriageSummary';
-import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
@@ -545,15 +545,6 @@ export async function executeCronAgentAction(
   // 在 cronFailurePolicy.cronNotifyQuietRound）：执行仍 completed、仍进历史与收件箱。
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
-  if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
-    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
-    await host.deliverCronResult(definition, pushText || result, executionId);
-  } else {
-    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
-    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
-  }
-
   // 无新料的监听运行整成 skipped 形状：复用 isSkippedResult 门，
   // 让它不进待过目收件箱、不写会话回流（快照已在上面照常写回）。
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
@@ -565,6 +556,16 @@ export async function executeCronAgentAction(
     action.prompt,
     definition.id,
   );
+  if (!quietWatchRound && !notifyQuietRound) {
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
+    const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
+    await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);
+  } else {
+    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
+    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
+  }
+
   // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
   const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
