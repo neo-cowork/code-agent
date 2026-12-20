@@ -440,26 +440,21 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
     || isRoleBoundaryDenial(ctx, call.name)
   ));
   const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
-  if (readOnlyCheck) {
-    contextAssembly.injectSystemMessage(
-      ['<tool-run-policy>', FOREGROUND_READ_ONLY_CHECK_GUIDANCE, '</tool-run-policy>'].join('\n'),
-      'tool-policy-guard',
-    );
-  } else {
+  let guidance = FOREGROUND_READ_ONLY_CHECK_GUIDANCE;
+  if (!readOnlyCheck) {
     const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
     const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
-    contextAssembly.injectSystemMessage(
-      [
-        '<tool-run-policy>',
-        ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
-          : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-        blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
-        ...(shellDenial ? [shellDenial.guidance] : []),
-        '</tool-run-policy>',
-      ].join('\n'),
-      'tool-policy-guard',
-    );
+    guidance = [
+      ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
+        : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
+      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
+      ...(shellDenial ? [shellDenial.guidance] : []),
+    ].join('\n');
   }
+  contextAssembly.injectSystemMessage(
+    ['<tool-run-policy>', guidance, '</tool-run-policy>'].join('\n'),
+    'tool-policy-guard',
+  );
   await sealBouncedToolCalls({ ctx, contextAssembly, readOnlyCheck }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
     await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
