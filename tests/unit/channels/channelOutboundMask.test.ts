@@ -195,6 +195,39 @@ describe('ChannelManager outbound sensitive guard', () => {
     },
   );
 
+  it.each([
+    [
+      'empty annotated suffix before a new field',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
+    ],
+    [
+      'empty annotated suffix with the real suffix later',
+      `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-\nSuffix: ${'TestSynth'}VendorAudit2026Key0000000009X7Q`,
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
+    ],
+    [
+      'prose after an unpaired labeled prefix',
+      'Prefix: sk-proj- please review reconciliation notes',
+      'Prefix: sk-proj- please review reconciliation notes',
+    ],
+    [
+      'Read-redacted key with quoted segments',
+      `- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): sk-proj-\n- Suffix (40 chars): ${'TestSynth'}VendorAudit2026Key0000000009X7Q`,
+      '- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): [key fragment hidden]\n- Suffix (40 chars): [key fragment hidden]',
+    ],
+  ])('delivers the exact masked text on sendText and editMessage: %s', async (_name, original, expected) => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const message = { ...fakeMessage(), content: original };
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(expected);
+    expect(editMessage).toHaveBeenCalledWith(message.id, expected);
+    expect(message.content).toBe(original);
+  });
+
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');
     vi.spyOn(feishu, 'initialize').mockResolvedValue(undefined);

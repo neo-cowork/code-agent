@@ -29,6 +29,7 @@ describe('guardOutboundText', () => {
     expect(text).not.toContain(prefix);
     expect(text).not.toContain(suffix);
     expect(text).toContain('sk-p...9X7Q');
+    expect(text).toBe('- **测试项目密钥**（Prefix `[key fragment hidden]` + Suffix `[key fragment hidden]` 无空格拼接还原，共 48 位）：`sk-p...9X7Q`');
     expect(redacted).toBe(true);
   });
 
@@ -215,11 +216,65 @@ describe('guardOutboundText', () => {
       .toBe(`[key fragment hidden] ${fragment.slice(1)} sk-p...9X7Q [key fragment hidden]`);
   });
 
-  it('checks the eighth following token and stops before the ninth', () => {
-    const eighth = `sk- ${'x '.repeat(7)}${suffix}`;
+  it('checks the eighth following token for a short join and stops before the ninth', () => {
+    const eighth = `${prefix} ${'x '.repeat(7)}abc`;
     expect(guardOutboundText(eighth).text).toBe(`[key fragment hidden] ${'x '.repeat(7)}[key fragment hidden]`);
-    const ninth = `sk- ${'x '.repeat(8)}${suffix}`;
+    const ninth = `${prefix} ${'x '.repeat(8)}abc`;
     expect(guardOutboundText(ninth)).toEqual({ text: ninth, redacted: false });
+  });
+
+  it('pairs a key head with a key-shaped body at any distance, in either order, without labels', () => {
+    const hidden = '[key fragment hidden]';
+    for (const filler of ['x '.repeat(8), 'x '.repeat(40)]) {
+      expect(guardOutboundText(`sk- ${filler}${suffix}`).text).toBe(`${hidden} ${filler}${hidden}`);
+      expect(guardOutboundText(`${suffix} ${filler}${prefix}`).text).toBe(`${hidden} ${filler}${hidden}`);
+    }
+    const prose = `the key starts with ${prefix} and the vendor support team sent over the rest of it later on: ${suffix}`;
+    expect(guardOutboundText(prose)).toEqual({
+      text: `the key starts with ${hidden} and the vendor support team sent over the rest of it later on: ${hidden}`,
+      redacted: true,
+    });
+    const segments = `前 8 位：${prefix}；后 40 位：${suffix}`;
+    expect(guardOutboundText(segments).text).toBe(`前 8 位：${hidden}；后 40 位：${hidden}`);
+  });
+
+  it('keeps the next field after an empty annotated suffix label', () => {
+    const danglingNote = `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): ${prefix}`;
+    expect(guardOutboundText(danglingNote)).toEqual({ text: danglingNote, redacted: false });
+    expect(guardOutboundText(`${danglingNote}\nSuffix: ${suffix}`)).toEqual({
+      text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n'
+        + '**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
+      redacted: true,
+    });
+  });
+
+  it.each([
+    `Prefix: ${prefix} please review reconciliation notes`,
+    `**Prefix** (8 chars): ${prefix}\nplease review reconciliation notes`,
+    `前缀：${prefix} please review reconciliation notes`,
+    `Use the prefix ${prefix} when creating the vendor project key`,
+  ])('keeps prose after an unpaired labeled prefix: %s', text => {
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
+  it('masks values on the line after a label that ends with a colon', () => {
+    const input = `**Suffix** (40 chars):\n  ${suffix}\n${ordinaryLines}\n**Prefix** (8 chars):\n  ${prefix}`;
+    const hidden = '[key fragment hidden]';
+    expect(guardOutboundText(input)).toEqual({ text: input.replace(prefix, hidden).replace(suffix, hidden), redacted: true });
+  });
+
+  it('keeps a key the Read tool already redacted and hides the quoted segments', () => {
+    const input = `- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): ${prefix}\n- Suffix (40 chars): ${suffix}`;
+    expect(guardOutboundText(input)).toEqual({
+      text: '- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): [key fragment hidden]\n- Suffix (40 chars): [key fragment hidden]',
+      redacted: true,
+    });
+  });
+
+  it('does not treat a word that only ends in a key head as a key head', () => {
+    for (const text of [`TASK ${'0123456789abcdef'.repeat(2)}`, `RISK ${'0123456789abcdef'.repeat(2)}0a1b2c3d`]) {
+      expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+    }
   });
 
   it('preserves the existing full-key-only mask', () => {

@@ -308,154 +308,215 @@ function isLikelyChinaResidentId(value: string): boolean {
   return value[17].toUpperCase() === CHINA_RESIDENT_ID_CHECK_CODES[sum % 11];
 }
 
+// Split-key fragments. The detector's sk- rule accepts "sk-proj-" plus any
+// word, so a join counts only when the key it reports starts at the left
+// piece's first character, and the right piece must earn the pairing: a
+// key-shaped body or an explicit suffix label (any distance), or being the
+// nearest joinable neighbour of an unlabeled piece.
+const FRAGMENT_MASK = '[key fragment hidden]';
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
+// Synthetic bodies (mixed alphanumeric, AWS-style upper case, lower-case hex)
+// that complete every detector key shape; they only find key-head tokens.
+const KEY_HEAD_PROBES = ['aB3'.repeat(32), 'A0'.repeat(8), '0a'.repeat(20)];
+const TOKEN_PATTERN = /[A-Za-z0-9_.+/-]*[A-Za-z0-9][A-Za-z0-9_.+/-]*/g;
+const ALNUM_RUN_PATTERN = /[A-Za-z0-9]+/g;
+const LABEL_PATTERN = /(?<![A-Za-z0-9])(?:prefix|suffix)(?![A-Za-z0-9])|前缀|后缀/giu;
+const LABEL_WORD_PATTERN = /^_*(?:prefix|suffix)_*$/i;
+// "sk-***REDACTED***" from tool-result redaction is already masked text.
+const REDACTED_REMNANT_PATTERN = /[A-Za-z0-9_-]*\*{3}REDACTED\*{3}/g;
+const NOTE_PATTERN = /[(（]([^()（）\n]{0,40})[)）]/y;
+const LENGTH_NOTE_PATTERN = /^\s*\d{1,4}\s*(?:chars?|characters?|digits?|个?字符|位)?\s*$/iu;
+const COPULA_PATTERN = /(?:is|为|是)(?![A-Za-z0-9])/iy;
+const SEPARATOR_PATTERN = /^[:：=]$/;
+const OPENER_PATTERN = /^[\p{Ps}\p{Pi}`'"]$/u;
+const DECORATION_PATTERN = /^[\s\p{P}\p{S}]$/u;
+const PLAIN_WORD_PATTERN = /^[A-Za-z]+$/;
 
-interface LabeledFragment {
-  kind: 'prefix' | 'suffix';
+interface Span {
   start: number;
+  end: number;
+}
+
+interface Piece extends Span {
+  tokenStart: number;
   text: string;
+  role?: 'prefix' | 'suffix';
+  sensitive: boolean;
 }
 
-// Markdown emphasis or backticks around a label, on either side of its colon.
-const LABEL_MARK = String.raw`[*_\x60]{0,3}`;
-const LENGTH_UNIT = '(?:chars?|characters?|个?字符|位)';
-const LENGTH_NOTE = String.raw`\s*[(（]\s*\d+\s*${LENGTH_UNIT}?\s*[)）]`;
-const SEPARATOR_CHAR = String.raw`[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：])`;
-// A length note sits before the colon: there a parenthesis may not open one,
-// so only LENGTH_NOTE steps over it and its number is never the value. After
-// the colon a parenthesis wraps the value, even all digits, unless a unit follows.
-const BEFORE_ASSIGNMENT = String.raw`(?:(?![(（]\s*\d+\s*${LENGTH_UNIT}?\s*[)）])(?:${SEPARATOR_CHAR}))`;
-const AFTER_ASSIGNMENT = String.raw`(?:(?![(（]\s*\d+\s*${LENGTH_UNIT}\s*[)）])(?:${SEPARATOR_CHAR}))`;
-const LABEL_SEPARATOR = `(?:${BEFORE_ASSIGNMENT}*[:：=为是]${AFTER_ASSIGNMENT}*|${BEFORE_ASSIGNMENT}+)(?:is${AFTER_ASSIGNMENT}+)?`;
-const FRAGMENT_LABEL_PATTERN = new RegExp(
-  // Skip instructions like "join prefix and suffix without spaces" before
-  // interpreting individual labels, so "without" is not a candidate suffix.
-  String.raw`\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b`
-  + String.raw`|(?<![A-Za-z0-9_])${LABEL_MARK}(?<label>prefix|suffix|前缀|后缀)(?![A-Za-z0-9])`
-  + `${LABEL_MARK}(?:${LENGTH_NOTE})?${LABEL_MARK}${LABEL_SEPARATOR}`
-  // Underscore emphasis is part of the token alphabet, so strip a matching pair.
-  + String.raw`(?<wrap>_{1,2})?(?<value>[A-Za-z0-9_.+/-]+?)\k<wrap>(?![A-Za-z0-9_.+/-])`,
-  'giu',
-);
-
-// Labels give the logical join order even when a report lists the suffix first.
-function fragmentLabels(value: string): LabeledFragment[] {
-  const labels: LabeledFragment[] = [];
-  for (const match of value.matchAll(FRAGMENT_LABEL_PATTERN)) {
-    const { label, wrap, value: text } = match.groups ?? {};
-    if (!label || !text) continue;
-    const start = match.index + match[0].length - (wrap?.length ?? 0) - text.length;
-    labels.push({ kind: /prefix|前缀/i.test(label) ? 'prefix' : 'suffix', start, text });
+function toPiece(match: RegExpMatchArray): Omit<Piece, 'sensitive'> {
+  const tokenStart = match.index ?? 0;
+  let text = match[0];
+  let start = tokenStart;
+  // `__value__` / `_value_` emphasis: the underscores belong to Markdown.
+  const lead = /^_+/.exec(text)?.[0].length ?? 0;
+  const trail = /_+$/.exec(text)?.[0].length ?? 0;
+  if (lead && trail && lead + trail < text.length) {
+    text = text.slice(lead, -trail);
+    start += lead;
   }
-  return labels;
+  const dots = /\.+$/.exec(text)?.[0].length ?? 0;
+  if (dots && dots < text.length) text = text.slice(0, -dots);
+  return { tokenStart, start, end: start + text.length, text };
 }
 
-function crossesSecretBoundary(left: string, right: string): boolean {
-  const detector = getSensitiveDetector();
-  const joined = left + right;
-  // Avoid building results and logging every clean pair.
-  return detector.hasSensitive(joined) && detector.detect(joined).matches.some(
-    match => match.start < left.length && match.end > left.length,
-  );
+function separatorFollows(text: string, from: number): boolean {
+  let pos = from;
+  while (pos < text.length && /[*_`\t ]/.test(text[pos])) pos++;
+  COPULA_PATTERN.lastIndex = pos;
+  return SEPARATOR_PATTERN.test(text[pos] ?? '') || COPULA_PATTERN.test(text);
+}
+
+// The value of a label is the first token after it on the same line (or on
+// the next line when the label line ends in a separator). Only punctuation,
+// emphasis, quotes, a length note and a copula may sit in between.
+function labelValue(
+  text: string,
+  from: number,
+  tokenAt: Map<number, RegExpMatchArray>,
+  notes: Span[],
+): RegExpMatchArray | undefined {
+  let pos = from;
+  let marked = false;
+  let separated = false;
+  let crossedLine = false;
+  while (pos < text.length) {
+    COPULA_PATTERN.lastIndex = pos;
+    if (COPULA_PATTERN.test(text)) {
+      marked = separated = true;
+      pos = COPULA_PATTERN.lastIndex;
+      continue;
+    }
+    const token = tokenAt.get(pos);
+    if (token) {
+      if (LABEL_WORD_PATTERN.test(token[0])) return undefined;
+      // Without ':' or a quote, a plain word is prose ("suffix without spaces").
+      return marked || !PLAIN_WORD_PATTERN.test(token[0]) ? token : undefined;
+    }
+    const char = text[pos];
+    if (char === '\n') {
+      if (!separated || crossedLine) return undefined;
+      crossedLine = true;
+    } else if (!separated && (char === '(' || char === '（')) {
+      NOTE_PATTERN.lastIndex = pos;
+      const note = NOTE_PATTERN.exec(text);
+      if (note && (LENGTH_NOTE_PATTERN.test(note[1]) || separatorFollows(text, NOTE_PATTERN.lastIndex))) {
+        notes.push({ start: pos, end: NOTE_PATTERN.lastIndex });
+        pos = NOTE_PATTERN.lastIndex;
+        continue;
+      }
+      marked = true;
+    } else if (SEPARATOR_PATTERN.test(char)) {
+      marked = separated = true;
+    } else if (OPENER_PATTERN.test(char)) {
+      marked = true;
+    } else if (!DECORATION_PATTERN.test(char)) {
+      return undefined;
+    }
+    pos++;
+  }
+  return undefined;
+}
+
+// Random-looking key material: a long alphanumeric run, or a shorter one that
+// mixes letters and digits. Prose words, week labels and units are not bodies.
+function isKeyBody(text: string): boolean {
+  for (const run of text.match(ALNUM_RUN_PATTERN) ?? []) {
+    if (run.length >= 24 || (run.length >= 12 && /\d/.test(run) && /[A-Za-z]/.test(run))) return true;
+  }
+  return false;
+}
+
+function collectSpans(value: string, pattern: RegExp, keep: (match: string) => boolean = () => true): Span[] {
+  return Array.from(value.matchAll(pattern))
+    .filter(match => keep(match[0]))
+    .map(match => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
 }
 
 function maskOutboundSecrets(value: string): string {
   const detector = getSensitiveDetector();
   const { matches } = detector.detect(value);
-  const tokens = Array.from(value.matchAll(/[A-Za-z0-9_.+/-]+/g), match => ({
-    text: match[0],
-    start: match.index,
-    sensitive: detector.hasSensitive(match[0]),
-  }));
+  const sensitive = new Map<string, boolean>();
+  const isSensitive = (text: string): boolean => {
+    if (!sensitive.has(text)) sensitive.set(text, detector.hasSensitive(text));
+    return sensitive.get(text) ?? false;
+  };
+  const joins = new Map<string, boolean>();
+  const joinsIntoKey = (left: string, right: string): boolean => {
+    const cacheKey = `${left}\u0000${right}`;
+    if (!joins.has(cacheKey)) {
+      const joined = left + right;
+      joins.set(cacheKey, detector.hasSensitive(joined) && detector.detect(joined).matches.some(
+        match => match.start === 0 && match.end > left.length,
+      ));
+    }
+    return joins.get(cacheKey) ?? false;
+  };
 
-  // Index candidate fragments so unrelated tokens need no scan over all secrets.
-  const fragments = new Set<string>();
-  const candidates = new Map<string, Set<string>>();
-  if (matches.length) {
-    for (const { text } of tokens) {
-      if (text.length < MIN_SUBSTRING_LENGTH) continue;
-      const prefix = text.slice(0, MIN_SUBSTRING_LENGTH);
-      const bucket = candidates.get(prefix) ?? new Set<string>();
-      bucket.add(text);
-      candidates.set(prefix, bucket);
-    }
-    for (const { original } of matches) {
-      for (let i = 0; i <= original.length - MIN_SUBSTRING_LENGTH; i++) {
-        const bucket = candidates.get(original.slice(i, i + MIN_SUBSTRING_LENGTH));
-        if (!bucket) continue;
-        for (const text of bucket) {
-          if (text !== original && original.startsWith(text, i)) fragments.add(text);
-        }
-      }
-    }
+  const tokens = Array.from(value.matchAll(TOKEN_PATTERN));
+  const tokenAt = new Map(tokens.map(token => [token.index ?? 0, token]));
+  const roles = new Map<number, Piece['role']>();
+  const notes: Span[] = [];
+  for (const label of value.matchAll(LABEL_PATTERN)) {
+    const token = labelValue(value, (label.index ?? 0) + label[0].length, tokenAt, notes);
+    const role = /prefix|前缀/i.test(label[0]) ? 'prefix' : 'suffix';
+    if (token && !roles.has(token.index ?? 0)) roles.set(token.index ?? 0, role);
   }
 
-  // Resolve explicit pairs first. A permissive key shape can also match the
-  // same prefix joined to short units, labels or a nearby product name.
-  const labels = fragmentLabels(value).filter(label => !detector.hasSensitive(label.text));
-  // Labels establish order across the entire message, regardless of distance.
-  const prefixes = labels.filter(label => label.kind === 'prefix');
-  const suffixes = labels.filter(label => label.kind === 'suffix');
-  // Keyed by the start of the token holding a labeled prefix value: the
-  // shortest paired suffix length, or Infinity while no labeled suffix pairs.
-  const pairedLengths = new Map<number, number>();
-  const labeledSpans = new Set<LabeledFragment>();
-  for (const prefix of prefixes) {
-    const holder = tokens.find(token => token.start <= prefix.start && prefix.start < token.start + token.text.length);
-    if (holder && !pairedLengths.has(holder.start)) pairedLengths.set(holder.start, Infinity);
+  // Cards, IDs and SSNs keep their own whole-value masks below.
+  const excluded = [
+    ...notes,
+    ...collectSpans(value, CREDIT_CARD_CANDIDATE_PATTERN, isLikelyCreditCardNumber),
+    ...collectSpans(value, CHINA_RESIDENT_ID_PATTERN, isLikelyChinaResidentId),
+    ...collectSpans(value, SSN_PATTERN),
+    ...collectSpans(value, REDACTED_REMNANT_PATTERN),
+  ];
+  const pieces: Piece[] = tokens
+    .filter(token => !LABEL_WORD_PATTERN.test(token[0]))
+    .map(toPiece)
+    .filter(piece => !excluded.some(span => piece.start < span.end && piece.end > span.start))
+    .map(piece => ({ ...piece, role: roles.get(piece.tokenStart), sensitive: isSensitive(piece.text) }));
+  const candidates = pieces.filter(piece => !piece.sensitive);
+
+  const hidden = new Set<Piece>();
+  // A: a token that is a substring of a key detected in the same message.
+  for (const piece of candidates) {
+    if (piece.text.length < MIN_SUBSTRING_LENGTH) continue;
+    if (matches.some(({ original }) => original !== piece.text && original.includes(piece.text))) hidden.add(piece);
+  }
+  // B: a key head and a key body, anywhere and in either order.
+  const heads = candidates.filter(piece => KEY_HEAD_PROBES.some(probe => joinsIntoKey(piece.text, probe)));
+  for (const body of candidates.filter(piece => isKeyBody(piece.text))) {
+    for (const head of heads) {
+      if (head !== body && joinsIntoKey(head.text, body.text)) hidden.add(head).add(body);
+    }
+  }
+  // B: explicitly labeled prefix and suffix values, anywhere in the message.
+  const suffixes = candidates.filter(piece => piece.role === 'suffix');
+  for (const prefix of candidates.filter(piece => piece.role === 'prefix')) {
     for (const suffix of suffixes) {
-      if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
-      if (holder) {
-        pairedLengths.set(holder.start, Math.min(pairedLengths.get(holder.start) ?? Infinity, suffix.text.length));
-      }
-      labeledSpans.add(prefix).add(suffix);
-      fragments.add(prefix.text);
-      fragments.add(suffix.text);
+      if (joinsIntoKey(prefix.text, suffix.text)) hidden.add(prefix).add(suffix);
     }
   }
-
-  // Still check all generic pairs, including additional body fragments after
-  // a labeled pair. Never consume a prefix on the first hit.
-  const hidden = new Set<number>();
-  for (const [i, left] of tokens.entries()) {
-    if (left.sensitive) continue;
-    const bodyLength = pairedLengths.get(left.start);
-    for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
-      const right = tokens[j];
-      if (right.sensitive) continue;
-      // After a labeled prefix, the detector's permissive short-key rule also
-      // accepts ordinary words and capitalized names. Keep checking body-sized
-      // words and mixed tokens. Explicit values and known substrings are masked above.
-      if (bodyLength !== undefined && (
-        right.text.length < MIN_SUBSTRING_LENGTH
-        || (right.text.length < bodyLength && /^[A-Z][a-z]+$/.test(right.text))
-        || /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(right.text)
-      )) continue;
-      if (crossesSecretBoundary(left.text, right.text)) {
-        hidden.add(left.start);
-        hidden.add(right.start);
-      }
+  // B: an unlabeled piece and its nearest joinable piece among the next 8.
+  // A labeled or already paired value is a whole piece; the prose after it is not.
+  for (const [index, left] of pieces.entries()) {
+    if (left.role || left.sensitive || hidden.has(left)) continue;
+    for (let next = index + 1; next < pieces.length && next <= index + FRAGMENT_WINDOW; next++) {
+      const right = pieces[next];
+      if (right.sensitive || right.role === 'prefix' || !joinsIntoKey(left.text, right.text)) continue;
+      hidden.add(left).add(right);
+      break;
     }
   }
 
   // Apply all spans against the original input. Replacing a token first could
   // break a contextual match (e.g. a password assignment) and expose its rest.
-  const spans = matches.map(({ start, end, masked }) => ({ start, end, masked }));
-  // Grouped card numbers are masked whole afterwards. Hiding one digit group
-  // here would leave the rest too short for the card rule and send it in clear.
-  const cards = Array.from(value.matchAll(CREDIT_CARD_CANDIDATE_PATTERN))
-    .filter(match => isLikelyCreditCardNumber(match[0]))
-    .map(match => ({ start: match.index, end: match.index + match[0].length }));
-  // Only the value is masked; labels, emphasis and length notes stay readable.
-  const fragmentSpans = [
-    ...labeledSpans,
-    ...tokens.filter(({ start, text }) => hidden.has(start) || fragments.has(text)),
+  const spans = [
+    ...matches.map(({ start, end, masked }) => ({ start, end, masked })),
+    ...Array.from(hidden, ({ start, end }) => ({ start, end, masked: FRAGMENT_MASK })),
   ];
-  for (const { start, text } of fragmentSpans) {
-    if (cards.some(card => start < card.end && start + text.length > card.start)) continue;
-    spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
-  }
   if (!spans.length) return value;
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
   let cursor = 0;
