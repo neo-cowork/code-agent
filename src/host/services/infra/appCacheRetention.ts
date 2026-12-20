@@ -48,8 +48,7 @@ const APPSHOT_DIR_NAME = 'appshots';
 /**
  * 引用预筛 needle（宁可多捞，精筛在各 kind 的 isReferenced）：
  * channel-media 引用必含目录名；截图引用必含 `<基名>.png`；appshots 引用
- * （attachment id / 文件名）必含 `appshot-` 前缀；工具截图引用必含
- * `<基名>.png` 或 `<基名>.jpg`。
+ * （attachment id / 文件名）必含 `appshot-` 前缀。工具截图按扩展名单独扫描。
  */
 const SCAN_NEEDLES: readonly string[] = [CHANNEL_MEDIA_CACHE_DIRNAME, '.png', '.jpg', 'appshot-'];
 
@@ -184,12 +183,21 @@ export async function sweepAppCacheRetention(input?: {
   const summary: AppCacheRetentionSummary & RetentionFailureCounter = { deleted: 0, failed: 0 };
 
   // 删除前先完成整轮只读扫描：读不全就四个目录一个都不删
-  let referenceText: string;
+  let allReferences = '';
+  let toolScreenshotReferences = '';
   try {
     if (typeof dbPath !== 'string' || dbPath.length === 0) {
       throw new Error('database path unavailable');
     }
-    referenceText = await collectReferenceText(dbPath, SCAN_NEEDLES, { excludeDeletedSessions: true });
+    // 只有工具截图忽略已删除会话；其他缓存仍需保留会话恢复后可用的文件。
+    if (dirs.some(spec => spec.kind !== 'tool-screenshots')) {
+      allReferences = await collectReferenceText(dbPath, SCAN_NEEDLES);
+    }
+    if (dirs.some(spec => spec.kind === 'tool-screenshots')) {
+      toolScreenshotReferences = await collectReferenceText(dbPath, TOOL_SCREENSHOT_EXTENSIONS, {
+        excludeDeletedSessions: true,
+      });
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     logger.warn('[应用缓存保留] 引用扫描失败，本轮不删除任何文件', { reason });
@@ -200,6 +208,7 @@ export async function sweepAppCacheRetention(input?: {
 
   for (const spec of dirs) {
     try {
+      const referenceText = spec.kind === 'tool-screenshots' ? toolScreenshotReferences : allReferences;
       summary.deleted += await sweepCacheDir(resolvePolicy(spec), referenceText, now, summary);
     } catch (error) {
       // 单目录失败（列目录被拒等）：该目录本轮不删，记 1 次失败，其余目录继续

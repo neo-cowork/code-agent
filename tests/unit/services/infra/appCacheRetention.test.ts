@@ -112,6 +112,24 @@ afterEach(() => {
 });
 
 describe('app cache retention sweep', () => {
+  it('ignores tombstoned references only for tool screenshots in a mixed sweep', async () => {
+    const { channelMediaRoot, screenshotRoot, appshotsRoot, toolShotsRoot, db, dbPath } = fixture!;
+    const aged = { ageMs: 120 * DAY_MS };
+    const media = writeFile(path.join(channelMediaRoot, 'feishu', 'acc1', 'photo.png'), aged);
+    const browser = writeFile(path.join(screenshotRoot, 'browser.png'), aged);
+    const appshot = writeFile(path.join(appshotsRoot, 'appshot-1799999999999.png'), aged);
+    const tool = writeFile(path.join(toolShotsRoot, 's1', 'screenshot_1.png'), aged);
+    insertMessageReferencing([media, browser, appshot, tool].join('\n'));
+    db.exec("UPDATE sessions SET is_deleted = 1 WHERE id = 's1'");
+
+    const summary = await sweepAppCacheRetention({ dirs: allDirs(), dbPath, now: NOW });
+
+    expect([media, browser, appshot].map(file => fs.existsSync(file))).toEqual([true, true, true]);
+    expect(fs.existsSync(tool)).toBe(false);
+    expect(fs.existsSync(path.dirname(tool))).toBe(false);
+    expect(summary).toEqual({ deleted: 1, failed: 0 });
+  });
+
   it('超龄未引用的 channel-media 文件回收；59 天/24h 内/被消息引用的不动', async () => {
     const media = (name: string) => path.join(fixture!.channelMediaRoot, 'feishu', 'acc1', name);
     const old = writeFile(media('om_old-file_old.png'), { ageMs: 61 * DAY_MS });
