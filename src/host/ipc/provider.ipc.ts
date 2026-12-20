@@ -185,6 +185,11 @@ function normalizeDiscoveredModelId(value: string): string {
 }
 
 export function parseDiscoveredModelsResponse(payload: unknown): DiscoveredProviderModel[] {
+  return parseModelList(payload, false) ?? [];
+}
+
+// A partial parse can falsely retire models when used as authoritative membership.
+function parseModelList(payload: unknown, liveCatalog: boolean): DiscoveredProviderModel[] | undefined {
   const record = payload && typeof payload === 'object' && !Array.isArray(payload)
     ? payload as Record<string, unknown>
     : {};
@@ -192,15 +197,16 @@ export function parseDiscoveredModelsResponse(payload: unknown): DiscoveredProvi
     ? record.data
     : Array.isArray(record.models)
       ? record.models
-      : [];
+      : undefined;
+  if (!rawModels || (liveCatalog && (record.error || record.success === false))) return undefined;
 
   const seen = new Set<string>();
   const models: DiscoveredProviderModel[] = [];
 
   for (const item of rawModels) {
     const rawId = getStringField(item, 'id') || getStringField(item, 'name');
-    if (!rawId) continue;
-    const id = normalizeDiscoveredModelId(rawId);
+    const id = normalizeDiscoveredModelId(rawId ?? '');
+    if (liveCatalog && !id.trim()) return undefined;
     if (!id || seen.has(id)) continue;
     seen.add(id);
 
@@ -436,7 +442,19 @@ async function fetchDiscoveredModelsOnce(
     }
 
     const data: unknown = await response.json().catch(() => null);
-    const models = parseDiscoveredModelsResponse(data);
+    const models = payload.liveCatalog ? parseModelList(data, true) : parseDiscoveredModelsResponse(data);
+    if (!models) {
+      return {
+        success: false,
+        models: [],
+        latencyMs,
+        error: {
+          code: 'INVALID_MODEL_LIST',
+          message: 'The provider returned an invalid model list.',
+          suggestion: 'Check the provider endpoint and retry.',
+        },
+      };
+    }
     return {
       success: true,
       models: payload.includeAllModels === true
