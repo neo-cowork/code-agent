@@ -27,10 +27,17 @@ driver version, provider, model, endpoint and current plan prices. Estimate
 all calls before sending anything. Use only the approved zero-cost route for
 all helpers and disable paid fallback. Stop on baseline drift. This series uses
 raw cua-driver only. Confirm plugin activation and exposed tools before starting.
-Use the assigned installed Dev 8 with auto-approval off. Verify the lease and
-check the installed build worktree against the queue reaper's ownership
-decision. If the slot is reclaimed, preserve the exit and queue records and
-report the conflict. Leave cleanup and permissions unchanged.
+Use only the Dev slot the queue leases to this ticket (`<slot>` below). Hold the
+desktop lock for the whole series. Build and install from this worktree with
+`bash scripts/run-dev-slot.sh <slot> --background --fresh-user` so the
+installed build-info names this worktree and commit (the reaper keeps it), and
+record the fresh data directory from the running webServer environment. Pin
+that isolated profile to the approved route through the app settings
+interface and turn paid fallback off. Do not touch shared profiles, slot
+metadata, the reaper or permissions. A fresh profile keeps the product default
+of read-level auto-approval, which only an admin setting can change. Record it
+and keep write, execute, network and dev auto-approval off. If the slot is
+reclaimed, preserve the exit and queue records and report the conflict.
 
 Start the browser once. Run the first copy as a disposable preflight under
 a separate root. Before creating a fresh measured series, require evidence
@@ -41,7 +48,7 @@ or a window listing alone cannot qualify the setup.
 D=tests/eval/sheet-gui-cua
 root=$(mktemp -d)
 drive() { node scripts/neo-drive/neo-drive.mjs "$@"; }
-drive browser start --dev=8
+drive browser start --dev=<slot>
 workspace=$(node "$D/prepare.mjs" "$root" "WPS Office" insert 1)
 drive new-session
 ```
@@ -58,7 +65,27 @@ the grid is visible and unchanged. For this baseline WPS starts on Sales and
 Numbers starts on Summary. Keep the original views for comparability and
 report the extra sheet selection when comparing results. A matched-start
 experiment should open Sales in both before timing and use a separate series.
-Start the clock just before send.
+Start the clock just before send. A fresh profile starts with a blank draft
+chat, and New task reuses a blank draft, so the first chat keeps the ID and
+row label it had before the pin. Prove its model from the run's model decision
+log. Every later chat must get an unused ID whose row shows the pinned model.
+
+Decide each approval card on its own. Allow only cua-driver input or
+observation calls from the delegated child (receipt task ID) on the trial
+app's bundle, PID and window, launching that app on the exact copy, and
+read-only helpers that inspect the child's own window screenshots. Deny
+off-route scripting input and other apps. A denial can cancel the child, so a
+trial without native input does not count as an attempt and gets a retry
+suffix. Stop the child 900 seconds after send through the task stop path and
+deny any card that arrives after that point. The product also stops a child
+at 50 steps.
+
+WPS can ignore background events, and its document title switches between the
+full path and the file name. Close the WPS copy with File > Close via an AX
+press and answer Don't Save. Cancel leftover WPS dialogs first. Close the
+Numbers copy with AppleScript `close … saving no`. Numbers can show a small
+second window with the same title, so always capture the recorded window ID.
+Numbers autosaves edits into the copy.
 
 ```sh
 drive send "$(cat "$workspace.prompt")"
