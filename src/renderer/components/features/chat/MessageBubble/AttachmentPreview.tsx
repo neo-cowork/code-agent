@@ -3,6 +3,7 @@
 // ============================================================================
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { ImageFailureMessage } from './ImageFailureMessage';
 import {
   AlertCircle,
   Archive,
@@ -256,11 +257,11 @@ const AttachmentItem: React.FC<{
   const [displayAttachment, setDisplayAttachment] = useState(attachment);
   const [retrying, setRetrying] = useState(false);
   // 内联图片加载失败（如 /api/workspace/file 403）兜底：破图不裸奔，给「无法预览」+ 重试。
-  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string>();
   const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
   useEffect(() => {
     setDisplayAttachment(attachment);
-    setImageLoadFailed(false);
+    setFailedSrc(undefined);
     setPreviewRetryNonce(0);
   }, [attachment]);
 
@@ -330,7 +331,7 @@ const AttachmentItem: React.FC<{
       ));
       if (result.success) {
         // 清掉破图兜底并换 src 重新拉取——否则恢复后的图片仍被「无法预览」占位挡住。
-        setImageLoadFailed(false);
+        setFailedSrc(undefined);
         setPreviewRetryNonce((nonce) => nonce + 1);
       }
     } catch (error) {
@@ -391,7 +392,7 @@ const AttachmentItem: React.FC<{
     }
     return (
       <div className="group max-w-[220px] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900/80 shadow-lg">
-        {imageSrc && !imageLoadFailed ? (
+        {imageSrc && !failedSrc ? (
           <div
             className="relative cursor-pointer"
             onClick={() => mediaAsset && onMediaOpen(mediaAsset)}
@@ -402,24 +403,23 @@ const AttachmentItem: React.FC<{
                 : imageSrc}
               alt={screenshotName ?? getAttachmentDisplayName(displayAttachment.name)}
               className="max-h-[150px] w-full object-cover transition-colors group-hover:border-badge-accent/50"
-              onError={() => setImageLoadFailed(true)}
+              onError={(event) => setFailedSrc(event.currentTarget.src)}
             />
             <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
               <ImageIcon className="w-6 h-6 text-white" />
             </div>
             <div className="absolute bottom-1 left-1">{stateBadge}</div>
           </div>
-        ) : imageSrc ? (
+        ) : failedSrc ? (
           <div className="flex min-h-[84px] flex-col items-center justify-center gap-1.5 px-3 py-4 text-center">
             <ImageOff className="h-5 w-5 text-zinc-500" />
-            <span className="text-xs text-zinc-400">{t.attachmentPreview.imageUnavailable}</span>
-            <span className="text-2xs text-zinc-600">{t.attachmentPreview.imageUnavailableHint}</span>
+            <ImageFailureMessage key={failedSrc} src={failedSrc} />
             <button
               type="button"
               className="mt-0.5 inline-flex items-center gap-1 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
               onClick={(event) => {
                 event.stopPropagation();
-                setImageLoadFailed(false);
+                setFailedSrc(undefined);
                 setPreviewRetryNonce((nonce) => nonce + 1);
               }}
             >

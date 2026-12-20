@@ -33,6 +33,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
 import { resetDecisionHistory } from '../../../src/host/security/decisionHistory';
+import { spawnAgentSchema } from '../../../src/host/tools/modules/multiagent/spawnAgent.schema';
 import { ToolExecutor, type ToolExecutorConfig } from '../../../src/host/tools/toolExecutor';
 import { getToolLedgerSink, setToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
 
@@ -96,6 +97,28 @@ describe('default permission tier approval and subagent shell Parity', () => {
     });
     resolverState.execute.mockResolvedValue({ success: true, result: 'ok' });
     return () => setToolLedgerSink(previous);
+  });
+
+  it('logs the classifier code for detached delegation without exposing the display reason as a rule', async () => {
+    const sessionId = 'default-delegation';
+    resolverState.getDefinition.mockReturnValue({ ...spawnAgentSchema, requiresPermission: true });
+    const requestPermission = vi.fn().mockResolvedValue(false);
+    const executor = new ToolExecutor({ workingDirectory, permissionModeOverride: 'default', requestPermission });
+
+    const result = await executor.execute(
+      'spawn_agent', { task: 'Count lines in the meeting notes', run_in_background: true }, { sessionId },
+    );
+
+    expect(result.success).toBe(true);
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(resolverState.execute).toHaveBeenCalledOnce();
+    expect(autoApprovalLogs()).toEqual([
+      ['Permission auto-approved', { tool: 'spawn_agent', rule: 'PERMISSION_CLASSIFIER_ALLOWED', sessionId }],
+    ]);
+    expect(appendPermissionDecision).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId, origin: 'desktop', toolName: 'spawn_agent', historyOutcome: 'auto-approve',
+      reason: expect.stringMatching(/.+/),
+    }));
   });
 
   it('requests approval once for an outside-folder Write and executes only after approval', async () => {
