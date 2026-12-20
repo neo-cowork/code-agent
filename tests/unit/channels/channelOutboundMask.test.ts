@@ -105,6 +105,19 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
   });
 
+  it('masks quoted reverse-order fragments in both sendText and editMessage', async () => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
+    const input = `密钥后缀为『${suffix}』，前缀为『sk-proj-』，按前缀加后缀拼接`;
+    const masked = '密钥后缀为『[key fragment hidden]』，前缀为『[key fragment hidden]』，按前缀加后缀拼接';
+    await callback.sendText(input);
+    await callback.editMessage!('om_edit', input);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
+  });
+
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');
     vi.spyOn(feishu, 'initialize').mockResolvedValue(undefined);

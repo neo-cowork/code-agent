@@ -314,7 +314,7 @@ const MIN_SUBSTRING_LENGTH = 8;
 // Labels give the logical join order even when a report lists the suffix first.
 function fragmentLabels(value: string): Map<number, 'prefix' | 'suffix'> {
   const labels = new Map<number, 'prefix' | 'suffix'>();
-  const pattern = /(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s:`*：="'“”为是]+([A-Za-z0-9_.+/-]+)/gi;
+  const pattern = /(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+([A-Za-z0-9_.+/-]+)/giu;
   for (const match of value.matchAll(pattern)) {
     const start = match.index + match[0].length - match[2].length;
     labels.set(start, /prefix|前缀/i.test(match[1]) ? 'prefix' : 'suffix');
@@ -365,7 +365,7 @@ function maskOutboundSecrets(value: string): string {
   // Resolve explicit pairs first. A permissive key shape can also match the
   // same prefix joined to short units, labels or a nearby product name.
   const labels = fragmentLabels(value);
-  const paired = new Set<number>();
+  const pairedLengths = new Map<number, number>();
   for (const [i, prefix] of tokens.entries()) {
     if (prefix.sensitive || labels.get(prefix.start) !== 'prefix') continue;
     const end = Math.min(tokens.length, i + FRAGMENT_WINDOW + 1);
@@ -373,7 +373,8 @@ function maskOutboundSecrets(value: string): string {
       const suffix = tokens[j];
       if (suffix.sensitive || labels.get(suffix.start) !== 'suffix') continue;
       if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
-      paired.add(prefix.start);
+      const length = pairedLengths.get(prefix.start) ?? suffix.text.length;
+      pairedLengths.set(prefix.start, Math.min(length, suffix.text.length));
       fragments.add(prefix.text);
       fragments.add(suffix.text);
     }
@@ -384,13 +385,17 @@ function maskOutboundSecrets(value: string): string {
   const hidden = new Set<number>();
   for (const [i, left] of tokens.entries()) {
     if (left.sensitive) continue;
+    const bodyLength = pairedLengths.get(left.start);
     for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
       const right = tokens[j];
       if (right.sensitive) continue;
-      // An ISO week in the surrounding report is not a second suffix. If
-      // explicitly labeled or found in a whole secret, it is already hidden.
-      if (paired.has(left.start) && (
-        right.text.length < MIN_SUBSTRING_LENGTH || /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(right.text)
+      // Once a suffix is known, the detector's permissive short-key rule
+      // also accepts capitalized names. Keep checking body-sized words
+      // and mixed tokens. Explicit values and known substrings are masked above.
+      if (bodyLength !== undefined && (
+        right.text.length < MIN_SUBSTRING_LENGTH
+        || (right.text.length < bodyLength && /^[A-Z][a-z]+$/.test(right.text))
+        || /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(right.text)
       )) continue;
       if (crossesSecretBoundary(left.text, right.text)) {
         hidden.add(left.start);

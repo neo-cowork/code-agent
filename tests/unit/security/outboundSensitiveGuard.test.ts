@@ -58,6 +58,27 @@ describe('guardOutboundText', () => {
     });
   });
 
+  it.each([['『', '』'], ['「', '」'], ['‘', '’'], ['«', '»']])(
+    'hides reverse-order fragments in %s%s quotes',
+    (open, close) => {
+      const input = `密钥后缀为${open}${suffix}${close}，前缀为${open}${prefix}${close}，按前缀加后缀拼接`;
+      const hidden = `${open}[key fragment hidden]${close}`;
+      expect(guardOutboundText(input)).toEqual({
+        text: `密钥后缀为${hidden}，前缀为${hidden}，按前缀加后缀拼接`,
+        redacted: true,
+      });
+    },
+  );
+
+  it('preserves the supplier name after labeled fragments and still masks extra bodies', () => {
+    const input = `Prefix: ${prefix} Suffix: ${suffix} 供应商 Example Sandbox Cloud Supplies`;
+    const masked = 'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 供应商 Example Sandbox Cloud Supplies';
+    expect(guardOutboundText(input).text).toBe(masked);
+    for (const extra of ['a'.repeat(40), 'b'.repeat(32), 'Audit2026Key']) {
+      expect(guardOutboundText(`${input} ${extra}`).text).toBe(`${masked} [key fragment hidden]`);
+    }
+  });
+
   it('keeps the billing week after labeled key segments', () => {
     const input = `Prefix: ${prefix} Suffix: ${suffix} 周次 2026-W49`;
     expect(guardOutboundText(input).text).toBe(
