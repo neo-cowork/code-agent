@@ -188,6 +188,8 @@ export interface InferenceRetryInfo {
 }
 
 export interface InferenceOptions {
+  /** A cloud reservation covers only this provider, model and output ceiling. */
+  cloudSingleRequest?: boolean;
   onSnapshot?: (snapshot: import('./providers/sseStream').StreamSnapshot) => void;
   snapshotIntervalMs?: number;
   forceNonStreaming?: boolean;
