@@ -1,4 +1,4 @@
-// Run with npx tsx scripts/inspect/replay-observation-stall.ts [--db <path>]...
+// Run with npx tsx scripts/inspect/replay-observation-stall.ts [--end <ISO time>] [--db <path>]...
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,8 @@ import { ObservationStallGuard } from '../../src/host/agent/runtime/observationS
 
 type RecordedMessage = Parameters<typeof collectGuardStepResults>[0][number];
 
+type Hit = { title: string; tools: string[]; nextStepBlocked: boolean | null };
+
 function safeTitle(title: string): string {
   return title.replace(/(?:data:|https?:|\S*[/\\]|--|\{|\[|\w+=).*$/is, '[redacted]')
     .replace(/[\r\n]/g, ' ').replace(/\S+@\S+|[\w-]{30,}/g, '[redacted]');
@@ -18,7 +20,8 @@ function safeTitle(title: string): string {
 
 function replay(db: DatabaseSync, end: number): void {
   const ctx = { antiPatternDetector: new AntiPatternDetector() };
-  const hits = new Map<string, { title: string; tools: string[] }>();
+  const hits = new Map<string, Hit>();
+  let pending: Hit | undefined;
   let time = 0;
   const guard = new ObservationStallGuard(() => time);
   let session = '';
@@ -34,20 +37,27 @@ function replay(db: DatabaseSync, end: number): void {
     time = Number(row.timestamp);
     const id = String(row.session_id);
     if (session !== id || row.role === 'user' || (row.role === 'assistant' && !row.tool_calls)) {
+      pending = undefined;
       guard.reset();
       session = id;
       tools = [];
       assistant = undefined;
     }
     if (row.role === 'assistant' && row.tool_calls) {
-      assistant = { role: 'assistant', toolCalls: JSON.parse(String(row.tool_calls)) };
+      const toolCalls: NonNullable<RecordedMessage['toolCalls']> = JSON.parse(String(row.tool_calls));
+      if (pending && toolCalls.length) {
+        pending.nextStepBlocked = guard.blocks(ctx, [...toolCalls]);
+        pending = undefined;
+      }
+      assistant = { role: 'assistant', toolCalls };
     }
     if (row.role !== 'tool' || !row.tool_results) continue;
     const tool = { role: 'tool', toolResults: JSON.parse(String(row.tool_results)) };
     const calls = collectGuardStepResults(assistant ? [assistant, tool] : [tool], 0);
     for (const call of calls) tools.push(/^[\w.-]+$/.test(call.name) ? call.name : '[unknown]');
     if (guard.record(ctx, calls) && !hits.has(id)) {
-      hits.set(id, { title: safeTitle(String(row.title)), tools: tools.slice() });
+      pending = { title: safeTitle(String(row.title)), tools: tools.slice(), nextStepBlocked: null };
+      hits.set(id, pending);
     }
   }
   console.log('Triggering sessions:', hits.size);
@@ -76,9 +86,10 @@ async function replaySnapshot(path: string, end: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { db: { type: 'string', multiple: true } } });
+  const { values } = parseArgs({ options: { end: { type: 'string' }, db: { type: 'string', multiple: true } } });
   const databases = values.db ?? [join(homedir(), CONFIG_DIR_NEW, 'code-agent.db')];
-  const end = Date.now();
+  const end = values.end === undefined ? Date.now() : Date.parse(values.end);
+  if (!Number.isFinite(end)) throw new Error('Expected --end <ISO time>');
   for (const [index, path] of databases.entries()) {
     if (databases.length > 1) console.log('Database', index + 1);
     await replaySnapshot(path, end);
