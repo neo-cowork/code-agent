@@ -123,6 +123,8 @@ jobs:
           node-version: 24
           cache: 'npm'
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         # 同 swarm-ci：只许 npm ci（无锁 npm install 会重解析整棵树，N-CI-XYFLOW-DEPOPT）
         run: |
@@ -181,6 +183,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         run: npm ci --ignore-scripts

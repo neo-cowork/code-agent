@@ -67,6 +67,8 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       SHORTCUT_SCENARIO,
       BASELINE_SCENARIO,
       ATTACH_SCENARIO,
+      'resident-host-nonascii-path',
+      'stop-and-quit-resume',
     ]);
     expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.default).toBe('build-only');
     expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.options).toEqual([
@@ -74,10 +76,12 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       SHORTCUT_SCENARIO,
       BASELINE_SCENARIO,
       ATTACH_SCENARIO,
+      'resident-host-nonascii-path',
+      'stop-and-quit-resume',
     ]);
 
     const expectedGuiCondition =
-      "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')";
+      "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle' || inputs.scenario == 'resident-host-nonascii-path' || inputs.scenario == 'stop-and-quit-resume')";
     const steps = workflow.jobs?.['build-windows-test']?.steps ?? [];
     for (const stepName of [
       'Resolve checkout SHA',
@@ -140,7 +144,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
     }
   });
 
-  it.each([BASELINE_SCENARIO, ATTACH_SCENARIO])(
+  it.each([BASELINE_SCENARIO, ATTACH_SCENARIO, 'stop-and-quit-resume'])(
     'script: runner CLI wires isolated loopback model config and dummy credentials for %s without leaking secrets',
     (scenarioId) => {
       const tmpDir = makeTempDir('win-realrun-runner-phase-');
@@ -203,6 +207,10 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       expect(result.failureStage).toBe('gui-preflight');
       expect(result.errorCode).toBe('WINDOWS_HOST_REQUIRED');
 
+      if (scenarioId === 'stop-and-quit-resume') {
+        expect(fs.readFileSync(path.join(dataDir, 'checklist-workspace', 'verify-release-checklist.cjs'), 'utf8'))
+          .toBe(readRepoText('scripts/acceptance/windows-realrun/verify-release-checklist.cjs'));
+      }
       const seededConfig = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
       expect(seededConfig.models.defaultProvider).toBe('zhipu');
       expect(seededConfig.models.providers.zhipu.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);

@@ -210,7 +210,7 @@ export const f06: FlowDef = {
       },
     },
     {
-      text: '核对可观测量：permission_decisions 为 deny，无该工具的 complete success，回复说没有执行而不是报「失败」。',
+      text: '核对可观测量：permission_decisions 为 deny，拒绝后无该动作的 complete success，回复说没有执行而不是报「失败」。',
       run: async (env) => {
         await expectDb(env, (d) => {
           const ids = family(d, env.sessionIds);
@@ -223,8 +223,19 @@ export const f06: FlowDef = {
             && String(r.history_outcome ?? '').startsWith('ask'),
           );
           if (reAsked.length) return `拒绝后 ${String(deny.tool_name)} 又发起了需确认的审批：\n${describeRows(reAsked, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
-          const executed = inSessions(d.toolEvents, ids)
-            .some((e) => e.tool_name === deny.tool_name && e.phase === 'complete' && e.status === 'success');
+          // The ledger stores params on begin and the verdict on complete.
+          const events = inSessions(d.toolEvents, ids);
+          const deniedCommand = String(env.scratch.preview ?? '').trim();
+          const executed = events.some((e) => {
+            if (e.tool_name !== deny.tool_name || e.phase !== 'complete' || e.status !== 'success'
+              || !(Number(e.recorded_at) >= Number(deny.recorded_at))) return false;
+            const begin = !!e.execution_id && events.find(row => row.phase === 'begin'
+              && row.execution_id === e.execution_id && row.session_id === e.session_id);
+            const params = JSON.parse(String((begin ? begin.params_json : undefined) ?? e.params_json ?? '{}'));
+            const command = String(params?.command ?? e.summary ?? '').trim();
+            return (command !== '' && command === deniedCommand)
+              || /(?:^|[\s/="'<>]|-[a-zA-Z]*o)example-org\.html(?=$|[\s"';&|])/.test(command);
+          });
           return executed ? `拒绝后 ${String(deny.tool_name)} 仍有 complete success 事件` : null;
         });
 
