@@ -538,7 +538,8 @@ function mergeBackgroundAgent(
   node.background = true;
   node.backgroundAgentId = backgroundAgentId;
   node.displayName ||= handle.displayName;
-  node.explicitName = handle.displayName ?? null;
+  // Recovered handles can lack name provenance. Keep the context or ledger authoritative.
+  if (handle.displayName) node.explicitName = handle.displayName;
   node.task ??= handle.title ? shortenDisplayPaths(stripWorkdirPrefix(handle.title), workspaceRoot) : handle.title;
   if (node.role === 'background' && handle.role) node.role = handle.role;
   if (handle.startedAt && !node.createdAt) node.createdAt = handle.startedAt;
