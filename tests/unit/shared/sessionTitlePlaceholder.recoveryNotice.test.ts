@@ -13,6 +13,7 @@ import {
   resolveSessionTitle,
   rewriteSessionTitlePaths,
   sessionTitleSource,
+  shouldKeepLocalTitleOverCloud,
 } from '../../../src/shared/sessionTitlePlaceholder';
 
 const LEGACY_NOTICE =
@@ -285,7 +286,7 @@ describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft 
 });
 
 describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () => {
-  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development|Plan then Review Notes|Finance|Accounts to be reviewed/;
+  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|Demo and family|family account|research and development|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development|Plan then Review Notes|Finance|Accounts to be reviewed/;
 
   function expectNoPathLeak(title: string): void {
     expect(title).not.toMatch(PATH_LEAK_RE);
@@ -294,6 +295,9 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
   it.each([
     '/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt',
     '/Users/Demo Person/Documents/meeting-agenda.txt',
+    '/Users/Demo and family account/Documents/meeting-agenda.txt',
+    '/Users/Demo and family/Documents/meeting-agenda.txt',
+    '/Volumes/Team Drive/Research and development/meeting-agenda.txt',
     '/Users/dogfood/Quarterly Plans/meeting-agenda.txt',
     '/Volumes/Team Drive/Private Plans/meeting-agenda.txt',
     '/Volumes/Team Drive/Research and Development/meeting-agenda.txt',
@@ -375,16 +379,18 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     }
   });
 
+  // Owner decision 2026-12-18: everything between the root and the range's last separator is
+  // hidden; losing a clause there is accepted.
   it.each([
-    ['Open /Users/example/project and summarize docs/notes.md', 'Open project and summarize docs/notes.md', 'Open project and'],
-    ['Open /Users/example/project and inspect docs/notes.md', 'Open project and inspect docs/notes.md', 'Open project and'],
-    ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
-    ['Open /Users/example/project AND edit src/main.ts', 'Open project AND edit src/main.ts', 'Open project AND'],
-    ['Open /Users/example/project then edit src/main.ts', 'Open project then edit src/main.ts', 'Open project then'],
-    ['Check /Users/example/project then edit src/main.ts', 'Check project then edit src/main.ts', 'Check project then'],
-    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf', 'Compare 2 files'],
-    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
-  ])('preserves a new English clause after the bare directory in %s', (input, expected, summary) => {
+    ['Open /Users/example/project and summarize docs/notes.md', 'Open notes.md', 'Open notes.md'],
+    ['Open /Users/example/project and inspect docs/notes.md', 'Open notes.md', 'Open notes.md'],
+    ['Open /Users/example/project and edit src/main.ts', 'Open main.ts', 'Open main.ts'],
+    ['Open /Users/example/project AND edit src/main.ts', 'Open main.ts', 'Open main.ts'],
+    ['Open /Users/example/project then edit src/main.ts', 'Open main.ts', 'Open main.ts'],
+    ['Check /Users/example/project then edit src/main.ts', 'Check main.ts', 'Check main.ts'],
+    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files', 'Compare 2 files'],
+    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open main.ts', 'Open main.ts'],
+  ])('hides the clause before the last separator after the bare root in %s', (input, expected, summary) => {
     expect.soft(rewriteSessionTitlePaths(input)).toBe(expected);
     expect.soft(buildSessionTitle(input)).toBe(expected.length > 30 ? expected.slice(0, 30) + '...' : expected);
     expect.soft(deriveFallbackSessionTitle(input, 'en')).toBe(expected);
@@ -410,8 +416,6 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
   });
 
-  // One boundary rule: a space continues a bare path unless the next word is a connector
-  // (and/then/or/plus/please/also/并/然后/和/再, any case) followed by a lowercase or CJK word, or by nothing.
   it.each([
     // Path only: every spaced folder word stays inside the path.
     ['/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt', 'meeting-agenda.txt'],
@@ -425,34 +429,47 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     ['/Volumes/Finance please Archive/Review then Publish/meeting-agenda.txt', 'meeting-agenda.txt'],
     ['/Volumes/R AND D/Plan Then Review Notes/meeting-agenda.txt', 'meeting-agenda.txt'],
     ['/Users/Demo Person/Documents/meeting agenda.txt', 'meeting agenda.txt'],
-    // English prose: the request after the path is kept verbatim.
-    ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts'],
-    ['Open /Users/example/project AND edit src/main.ts', 'Open project AND edit src/main.ts'],
-    ['Open /Users/example/project then edit src/main.ts', 'Open project then edit src/main.ts'],
-    ['Open /Users/example/project and summarize docs/notes.md', 'Open project and summarize docs/notes.md'],
-    ['Open /Users/example/project and inspect docs/notes.md', 'Open project and inspect docs/notes.md'],
-    ['Check /Users/example/project then edit src/main.ts', 'Check project then edit src/main.ts'],
-    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts'],
-    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf'],
+    ['/Users/Demo and family/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo and family account/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Read /home/demo and family account/Documents/meeting agenda.txt carefully', 'Read meeting agenda.txt carefully'],
+    ['查看 /Volumes/Team and friends archive/meeting agenda.txt的数据', '查看 meeting agenda.txt的数据'],
+    ['Compare /Users/example/project and docs/notes.md', 'Compare notes.md'],
+    ['Compare /Users/Demo and family account/project and docs/notes.md', 'Compare notes.md'],
+    ['Compare /Volumes/Team Drive/project and docs/notes.md', 'Compare notes.md'],
+    ['Read /home/demo and family/Documents/meeting agenda.txt carefully', 'Read meeting agenda.txt carefully'],
+    ['查看 /Volumes/Team and friends/meeting agenda.txt的数据', '查看 meeting agenda.txt的数据'],
+    ['Compare /Users/example/notes without modifying /Users/other/b.pdf', 'Compare 2 files'],
+    ['Compare /Volumes/Team Drive/notes after checking ~/other/b.pdf', 'Compare 2 files'],
+    ['Compare /Users/example/meeting agenda.txt without changing /Volumes/Team Drive/b.pdf', 'Compare 2 files without changing'],
+    // English prose: a clause before the range's last separator is hidden (accepted loss).
+    ['Open /Users/example/project and edit src/main.ts', 'Open main.ts'],
+    ['Open /Users/example/project AND edit src/main.ts', 'Open main.ts'],
+    ['Open /Users/example/project then edit src/main.ts', 'Open main.ts'],
+    ['Open /Users/example/project and summarize docs/notes.md', 'Open notes.md'],
+    ['Open /Users/example/project and inspect docs/notes.md', 'Open notes.md'],
+    ['Check /Users/example/project then edit src/main.ts', 'Check main.ts'],
+    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open main.ts'],
+    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files'],
     ['Read /Users/Demo Person/Documents/meeting-agenda.txt carefully', 'Read meeting-agenda.txt carefully'],
     ['Review /Volumes/Team Drive/Private Plans/meeting-agenda.txt carefully', 'Review meeting-agenda.txt carefully'],
     ['Check /Users/Demo Person/Documents/meeting-agenda.txt please review', 'Check meeting-agenda.txt please review'],
     ['Open "/Volumes/Team Drive/Private Plans/meeting-agenda.txt" carefully', 'Open meeting-agenda.txt carefully'],
-    // `to` is not a connector: like `Accounts to be reviewed/`, `to explain docs/` stays inside the path.
+    // The clause before the range's last separator is hidden, whatever its words are.
     ['Check /Users/example/project to explain docs/architecture.md', 'Check architecture.md'],
-    // Chinese prose: particles and CJK connectors, spaced or glued, end the path.
+    // Chinese prose: particles after a file name are kept; a clause before the last separator is hidden.
     ['帮我分析 /Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt 的数据', '帮我分析 meeting-agenda.txt 的数据'],
     ['请核对 /Users/dogfood/Quarterly Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
     ['请核对 /Volumes/Team Drive/Private Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
-    ['打开 /Users/example/project 并编辑 src/main.ts', '打开 project 并编辑 src/main.ts'],
-    ['打开 /Users/example/project 然后编辑 src/main.ts', '打开 project 然后编辑 src/main.ts'],
-    ['打开 /Users/example/project 再看 docs/notes.md', '打开 project 再看 docs/notes.md'],
-    ['打开 /Users/example/project并编辑 src/main.ts', '打开 project并编辑 src/main.ts'],
+    ['打开 /Users/example/project 并编辑 src/main.ts', '打开 main.ts'],
+    ['打开 /Users/example/project 然后编辑 src/main.ts', '打开 main.ts'],
+    ['打开 /Users/example/project 再看 docs/notes.md', '打开 notes.md'],
+    ['打开 /Users/example/project并编辑 src/main.ts', '打开 main.ts'],
     // Two or more paths collapse to a count phrase.
     ['Compare /Volumes/Team Drive/Private Plans/a.pdf /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
     ['Compare /Volumes/Team Drive/Private Plans/a.pdf and /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
     ['比较 /Volumes/Team Drive/Private Plans/a.pdf和/Users/Demo Person/Documents/b.pdf', '比较 2 个文件'],
     ['汇总 /Volumes/Team Drive/Private Plans/a.pdf与/Users/Demo Person/Documents/b.pdf', '汇总 2 个文件'],
+    ['Compare /Volumes/Team Drive without modifying /Users/other/b.pdf', 'Compare 2 files'],
     ['Compare /Volumes/Team Drive /Users/example/b.pdf', 'Compare 2 files'],
     ['Compare /Volumes/Budget v2.0/Q3.pdf /Users/example/a.pdf', 'Compare 2 files'],
     // Bare roots and extension-like folder names.
@@ -466,5 +483,177 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     expect(deriveFallbackSessionTitle(input)).toBe(expected);
     expect(draft).toBe(expected.length > 30 ? `${expected.slice(0, 30)}...` : expected);
     expect(isProvisionalAutoTitle(draft, input)).toBe(true);
+  });
+});
+
+// Owner decision 2026-12-18 (acceptance ①): a bare path's range runs from its root marker to the
+// next root marker or the end of the title; nothing before the range's last separator is shown,
+// and the file name ends with the first word that has a file extension.
+describe('sessionTitlePlaceholder hides everything before the last separator of a bare path range', () => {
+  const LEAK_RE = /\/Volumes|\/Users|\/home|Team ?Drive|Demo|family|account|dogfood|Private ?Plans|Quarterly Plans|Documents|research and development|example|project|docs\//i;
+
+  it.each([
+    ['/Volumes/Team Drive/research and development/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo and family account/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/dogfood/Quarterly Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo Person/Documents/meeting-agenda.txt 里的第三条', 'meeting-agenda.txt 里的第三条'],
+    ['/Users/a/b.txt 改成 v2.0 版本', 'b.txt 改成 v2.0 版本'],
+    ['Compare /Users/example/project and docs/notes.md', 'Compare notes.md'],
+    ['Merge /Users/Demo and family account/Documents/meeting-agenda.txt into /Volumes/Team Drive/research and development/minutes.txt', 'Merge 2 files into'],
+    ['把 /Users/Demo Person/Documents/meeting-agenda.txt 合并进 /Volumes/Team Drive/research and development/minutes.txt', '把 2 个文件 合并进'],
+    ['/Users/Demo and family account/Documents/meeting-agenda.txt 和 /Volumes/Team Drive/research and development/minutes.txt', '2 个文件'],
+    ['/Users/dogfood/Quarterly Plans/meeting-agenda.txt和/Volumes/Team Drive/Private Plans/minutes.txt', '2 个文件'],
+    // A date after the file name cannot pull the last separator back into the account or volume.
+    ['/Users/Demo and family account/Documents/meeting-agenda.txt 在 12/18 前完成', 'meeting-agenda.txt 在 12/18 前完成'],
+    ['/Volumes/Team Drive/research and development/meeting-agenda.txt 在 12/18 前完成', 'meeting-agenda.txt 在 12/18 前完成'],
+  ])('shows %s as %s', (input, expected) => {
+    const draft = buildSessionTitle(input);
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(LEAK_RE);
+    }
+    expect(draft).toBe(expected.length > 30 ? `${expected.slice(0, 30)}...` : expected);
+    expect(draft).not.toMatch(LEAK_RE);
+    expect(deriveRuleSummaryTitle(input)).not.toMatch(LEAK_RE);
+    expect(isProvisionalAutoTitle(draft, input)).toBe(true);
+  });
+
+  it('keeps a range without a file name after its last separator as a directory path', () => {
+    expect(rewriteSessionTitlePaths('整理 /Users/example/work/q3/ 里的材料')).toBe('整理 q3 里的材料');
+    expect(rewriteSessionTitlePaths('/Users/a/b.txt 在 12/18 前完成')).toBe('b.txt 在 12/18 前完成');
+  });
+
+  it.each([
+    ['/Volumes/[Team Drive]/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/(Backup) Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Open /Users/[Demo Person]/(Final) report.pdf carefully', 'Open (Final) report.pdf carefully'],
+    ['核对 /home/(Demo Person)/[Final] report.pdf 的数据', '核对 [Final] report.pdf 的数据'],
+    ['~/[Team Drive]/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    [String.raw`C:\(Backup) Team Drive\Private Plans\meeting-agenda.txt`, 'meeting-agenda.txt'],
+    ['Compare /Volumes/[Team Drive]/a.txt and /Users/(Demo Person)/b.pdf', 'Compare 2 files'],
+  ])('recognizes punctuation immediately after a path root in %s', (input, expected) => {
+    const title = rewriteSessionTitlePaths(input);
+    expect(title).toBe(expected);
+    expect(title).not.toMatch(/Volumes|Backup|Team Drive|Private Plans|Demo Person/);
+  });
+
+  // Owner decision 2026-12-20: a space right after the root is as ambiguous as any other space,
+  // so the whole range is a path and only its file name is shown.
+  it.each([
+    ['/Volumes/ Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/ Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/home/ Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['~/ Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    [String.raw`C:\ Team Drive\Private Plans\meeting-agenda.txt`, 'meeting-agenda.txt'],
+    ['/Volumes/ Team and friends archive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Open /Volumes/ Team Drive/Private Plans/meeting-agenda.txt 里的第三条', 'Open meeting-agenda.txt 里的第三条'],
+    ['打开 /Volumes/ Team Drive/Private Plans/meeting-agenda.txt 里的第三条', '打开 meeting-agenda.txt 里的第三条'],
+    ['Open /Volumes/ Team Drive/Private Plans/meeting-agenda.txt and check item three', 'Open meeting-agenda.txt and check item three'],
+    ['Compare /Volumes/ Team Drive/a.txt and /Users/ Demo Person/b.pdf', 'Compare 2 files'],
+    ['比较 /Volumes/ Team Drive/a.txt和/Users/ Demo Person/b.pdf', '比较 2 个文件'],
+    // Accepted loss, as with `Compare /Users/example/project and docs/notes.md`.
+    ['Open /Users/ backup and docs/notes.md', 'Open notes.md'],
+    // A leaf without an extension is hidden the same way.
+    ['/Volumes/ Team Drive/Private Plans/README', 'README'],
+    ['/Users/ Demo Person/Documents/README', 'README'],
+    ['打开 /Users/ Demo Person/Documents/README 里的说明', '打开 README 里的说明'],
+    ['Open /Volumes/ Team Drive/Private Plans/README carefully', 'Open README carefully'],
+    // A leaf that opens with a bracket is the name, not a cue to fall back to its parent.
+    ['/Volumes/ Team Drive/[README]', '[README]'],
+    ['/Users/ Demo Person/Documents/[README]', '[README]'],
+    ['打开 /Users/ Demo Person/Documents/[README] 里的说明', '打开 [README] 里的说明'],
+  ])('hides a space after the root in %s', (input, expected) => {
+    const draft = buildSessionTitle(input);
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Volumes|Users|home|Team|Drive|Private Plans|Demo Person|Documents|friends|backup|docs|[\\/]/);
+    }
+    expect(draft).toBe(expected.length > 30 ? `${expected.slice(0, 30)}...` : expected);
+    expect(deriveRuleSummaryTitle(input)).not.toMatch(/Volumes|Users|home|Team Drive|Private Plans|Demo Person|Documents|friends/);
+    expect(isProvisionalAutoTitle(draft, input)).toBe(true);
+  });
+
+  it.each([
+    'Open /Volumes/ backup',
+    'Open /Users/ backup',
+    '打开 /Volumes/ 备份盘',
+    'Open /Volumes/ backup by 12/18',
+    '打开 /Volumes/ 备份盘 在 12/18 前完成',
+  ])('keeps a root followed by a space and no later separator verbatim in %s', (input) => {
+    expect(rewriteSessionTitlePaths(input)).toBe(input);
+  });
+
+  it.each([
+    ['/Volumes/Backup v2.0/[Final] meeting-agenda.txt', '[Final] meeting-agenda.txt'],
+    ['/Users/john.doe/(Final) report.pdf', '(Final) report.pdf'],
+    [String.raw`Open C:\Users\john.doe\(Final) report.pdf carefully`, 'Open (Final) report.pdf carefully'],
+    ['Compare /Volumes/Backup v2.0/[Final] a.txt and /Users/john.doe/(Final) b.pdf', 'Compare 2 files'],
+  ])('keeps punctuation at the start of the filename in %s', (input, expected) => {
+    const title = rewriteSessionTitlePaths(input);
+    expect(title).toBe(expected);
+    expect(title).not.toMatch(/Backup|Volumes|john\.doe/);
+  });
+
+  it.each([
+    ['/Volumes/Team Drive/[README]', '[README]'],
+    ['/Volumes/[Team Drive]/[README]', '[README]'],
+    ['Open /Users/Demo Person/Documents/(Final) notes carefully', 'Open (Final) notes carefully'],
+    [String.raw`C:\Team Drive\【README】`, '【README】'],
+  ])('keeps an extensionless leaf that opens with a bracket in %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Volumes|Users|Team Drive|Demo Person|Documents|[\\/]/);
+    }
+  });
+
+  it.each([
+    ['/Volumes/Budget v2.0/Private Plans/README', 'README'],
+    ['/Volumes/Backup 2024.01/photos/img_1234', 'img_1234'],
+    ['整理 /Users/john.doe/Projects 里的仓库', '整理 Projects 里的仓库'],
+    ['Open /Users/example/a.txt/README carefully', 'Open README carefully'],
+  ])('hides dotted parents of an extensionless leaf in %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input), buildSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Budget|Private Plans|Backup|photos|john\.doe|example|a\.txt|[\\/]/i);
+    }
+  });
+
+  it.each([
+    ['/Users/Demo and family account/Documents', 'Documents'],
+    ['/Volumes/Team Drive/research and development/Documents', 'Documents'],
+    ['整理 /Users/Demo and family account/Documents/ 里的材料', '整理 Documents 里的材料'],
+  ])('hides everything before the last separator of directory %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input), buildSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      // Documents is the expected leaf here. Any second occurrence would still be a leak.
+      expect(title.replace('Documents', '')).not.toMatch(LEAK_RE);
+    }
+  });
+
+  it('still treats drafts stored under the rule before 2026-12-18 as automatic', () => {
+    const source = 'Open /Users/example/p and src/a.ts';
+    const storedDraft = 'Open p and src/a.ts';
+    expect(buildSessionTitle(source)).toBe('Open a.ts');
+    expect(isProvisionalAutoTitle(storedDraft, source)).toBe(true);
+    expect(isProvisionalAutoTitle('Open project and summarize doc...', 'Open /Users/example/project and summarize docs/notes.md')).toBe(true);
+    expect(shouldKeepLocalTitleOverCloud('周会议程整理', storedDraft, source)).toBe(true);
+    expect(isProvisionalAutoTitle('周会议程整理', source)).toBe(false);
+  });
+
+  it('still treats a draft stored under the rule before 2026-12-18 as automatic when a later root opens with a bracket', () => {
+    // That rule never matched a root followed by punctuation, so the second path stayed in the draft.
+    const source = 'Read /Users/a/x /Users/(b)/y';
+    expect(buildSessionTitle(source)).toBe('Read 2 files');
+    expect(isProvisionalAutoTitle('Read x /Users/(b)/y', source)).toBe(true);
+    expect(isProvisionalAutoTitle('周会议程整理', source)).toBe(false);
+  });
+
+  it('ends the range at a line break, which a bare path cannot contain', () => {
+    const prompt = 'Read /Users/Demo Person/Documents/meeting-agenda.txt\nthen write docs/summary.md';
+    expect(rewriteSessionTitlePaths(prompt)).toBe('Read meeting-agenda.txt\nthen write docs/summary.md');
+    expect(deriveFallbackSessionTitle(prompt)).toBe('Read meeting-agenda.txt');
+    expect(buildSessionTitle(prompt)).not.toMatch(/Demo|Documents|\/Users/);
   });
 });

@@ -4,7 +4,8 @@
     "ctrl-p-ctrl-f-session-search",
     "resident-host-quit-cim-baseline",
     "resident-host-attach-lifecycle",
-    "resident-host-nonascii-path"
+    "resident-host-nonascii-path",
+    "stop-and-quit-resume"
   ],
   "seededConversation": {
     "sessionId": "win-realrun-meeting-notes-01",
@@ -214,6 +215,58 @@
       "installDir": "C:\\测试 目录\\Agent Neo",
       "dataLeaf": "用户 数据",
       "prompt": "Please summarize the release action items from our weekly product sync in the background"
+    },
+    "stop-and-quit-resume": {
+      "phase": "stop-resume",
+      "usesLoopbackModelStub": true,
+      "prompt": "/test Verify the keyboard shortcut action item from our weekly product sync using verify-release-checklist.cjs.",
+      "steer": "Make exactly one Bash tool call in this turn to run verify-release-checklist.cjs and write the verification progress to progress-checklist.md. Keep this step in the current turn.",
+      "command": "node verify-release-checklist.cjs",
+      "steps": [
+        {
+          "id": "skill-active",
+          "assertedScreen": "skill-active",
+          "screenshot": "screenshots/01-skill-active.png"
+        },
+        {
+          "id": "steer-current-turn",
+          "assertedScreen": "steer-current-turn",
+          "screenshot": "screenshots/02-steer-current-turn.png"
+        },
+        {
+          "id": "writer-growing",
+          "assertedScreen": "writer-growing",
+          "screenshot": "screenshots/03-writer-growing.png"
+        },
+        {
+          "id": "native-stop",
+          "assertedScreen": "native-stop",
+          "screenshot": "screenshots/04-native-stop.png"
+        },
+        {
+          "id": "stopped-notice",
+          "assertedScreen": "stopped-notice",
+          "screenshot": "screenshots/05-stopped-notice.png"
+        },
+        {
+          "id": "continued-session",
+          "assertedScreen": "continued-session",
+          "screenshot": "screenshots/06-continued-session.png"
+        }
+      ],
+      "requiredArtifacts": {
+        "resultJson": "result.json",
+        "scenarioLog": "diagnostics/scenario.log",
+        "tasklist": "diagnostics/tasklist.txt",
+        "nativeWindows": "diagnostics/native-windows.json",
+        "appLogsDir": "diagnostics/app-logs",
+        "tasklistAfterStop": "diagnostics/tasklist-after-stop.txt",
+        "timeline": "diagnostics/timeline.json",
+        "directory": "diagnostics/before-reopen.json",
+        "observations": "diagnostics/observations.json",
+        "events": "diagnostics/writer.ndjson",
+        "model": "diagnostics/loopback-model-stub.json"
+      }
     }
   }
 }

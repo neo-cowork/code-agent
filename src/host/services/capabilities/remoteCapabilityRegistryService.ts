@@ -7,6 +7,7 @@ import type {
   CapabilityCenterItem,
 } from '../../../shared/contract/capability';
 import type { ControlPlaneDiagnostic } from '../../../shared/contract/controlPlane';
+import { isNeoLoopback, isNeoProduction } from '../../../shared/constants/network';
 import { CLOUD, CLOUD_ENDPOINTS } from '../../../shared/constants';
 import {
   getControlPlanePublicKeysFromEnv,
@@ -150,7 +151,11 @@ export class RemoteCapabilityRegistryService {
         headers.Authorization = `Bearer ${accessToken}`;
       }
 
+      if (!this.options.fetchImpl && !isNeoProduction() && !isNeoLoopback(endpoint)) {
+        throw new Error('NEO_CLOUD_ENDPOINT_BLOCKED');
+      }
       const response = await (this.options.fetchImpl || fetch)(endpoint, {
+        redirect: 'error',
         headers,
         signal: controller.signal,
       });

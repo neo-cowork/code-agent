@@ -160,10 +160,10 @@ function probeEdgeDriverVersion(edgeDriverPath) {
   return { ok: true, version: parsed.full, raw };
 }
 
-async function startLoopbackStubChild(dataDir, outDir) {
+async function startLoopbackStubChild(dataDir, outDir, flags) {
   const child = spawn(
     process.execPath,
-    [loopbackStubScript, '--data-dir', dataDir, '--out-dir', outDir],
+    [loopbackStubScript, '--data-dir', dataDir, '--out-dir', outDir, ...flags],
     {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -383,13 +383,14 @@ async function main() {
     process.exit(1);
   }
   fs.mkdirSync(dataDir, { recursive: true });
+  const scenarioFlags = scenarioConfig?.phase === 'stop-resume' ? ['--stop-resume'] : [];
   let loopbackStub = null;
   let exitCode = 0;
 
   try {
     if (scenarioConfig?.usesLoopbackModelStub === true) {
       try {
-        loopbackStub = await startLoopbackStubChild(dataDir, outDir);
+        loopbackStub = await startLoopbackStubChild(dataDir, outDir, scenarioFlags);
         appendScenarioLog(outDir, `started isolated loopback model stub at ${loopbackStub.baseUrl}`);
       } catch (err) {
         const msg = `Failed starting isolated loopback model stub: ${err instanceof Error ? err.message : String(err)}`;
@@ -415,7 +416,7 @@ async function main() {
     };
     delete seedEnv.CODE_AGENT_CLI_MODE;
     delete seedEnv.NODE_OPTIONS;
-    const seedCliArgs = ['--data-dir', dataDir];
+    const seedCliArgs = ['--data-dir', dataDir, ...scenarioFlags];
     if (loopbackStub) {
       seedCliArgs.push('--loopback-base-url', loopbackStub.baseUrl);
     }
