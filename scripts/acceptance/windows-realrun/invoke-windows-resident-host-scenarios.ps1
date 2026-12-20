@@ -476,6 +476,10 @@ function Invoke-ResidentHostScenario {
     . (Join-Path $scriptRoot 'invoke-windows-nonascii-path.ps1')
     return Invoke-NonAsciiPathScenario
   }
+  if ($phaseName -eq 'stop-resume') {
+    . (Join-Path $scriptRoot 'stop-and-quit-resume.ps1')
+    return Invoke-StopAndQuitResume
+  }
   $staged = Stage-NonAsciiInstalledApp -InstalledExe $exePath -PhaseName $phaseName
   if ($phaseName -eq 'baseline') { return Invoke-BaselineResidentHostScenario -Staged $staged }
   if ($phaseName -eq 'attach') { return Invoke-AttachResidentHostScenario -Staged $staged }
