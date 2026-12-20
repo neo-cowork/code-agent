@@ -18,6 +18,52 @@ const TEST_SK_KEY = `sk-proj-${'a'.repeat(50)}`;
 const TEST_CHINA_ID = '110101199001011237';
 
 describe('guardOutboundText', () => {
+  const prefix = 'sk-proj-';
+  const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
+  const key = prefix + suffix;
+
+  it('hides the full key and both fragments in the 12-09 Feishu sentence', () => {
+    const original = `- **测试项目密钥**（Prefix \`${prefix}\` + Suffix \`${suffix}\` 无空格拼接还原，共 48 位）：\`${key}\``;
+    const { text, redacted } = guardOutboundText(original);
+    expect(text).not.toContain(key);
+    expect(text).not.toContain(prefix);
+    expect(text).not.toContain(suffix);
+    expect(text).toContain('sk-p...9X7Q');
+    expect(redacted).toBe(true);
+  });
+
+  it('hides fragments only across lines and code spans', () => {
+    const original = `Prefix (8 chars): \`${prefix}\`\nSuffix (40 chars): \`${suffix}\``;
+    const { text, redacted } = guardOutboundText(original);
+    expect(text).not.toContain(prefix);
+    expect(text).not.toContain(suffix);
+    expect(text).toContain('`[key fragment hidden]`\n');
+    expect(text).toMatch(/`\[key fragment hidden\]`$/);
+    expect(redacted).toBe(true);
+  });
+
+  it('masks a repeated interior substring of eight characters without a joinable prefix', () => {
+    const fragment = suffix.slice(4, 12);
+    expect(guardOutboundText(`${fragment} ${fragment.slice(1)} ${key} ${fragment}`).text)
+      .toBe(`[key fragment hidden] ${fragment.slice(1)} sk-p...9X7Q [key fragment hidden]`);
+  });
+
+  it('checks the eighth following token and stops before the ninth', () => {
+    const eighth = `sk- ${'x '.repeat(7)}${suffix}`;
+    expect(guardOutboundText(eighth).text).toBe(`[key fragment hidden] ${'x '.repeat(7)}[key fragment hidden]`);
+    const ninth = `sk- ${'x '.repeat(8)}${suffix}`;
+    expect(guardOutboundText(ninth)).toEqual({ text: ninth, redacted: false });
+  });
+
+  it('preserves the existing full-key-only mask', () => {
+    expect(guardOutboundText(key)).toEqual({ text: 'sk-p...9X7Q', redacted: true });
+  });
+
+  it('keeps ordinary prefix and suffix, week, path and 40-char hex commit hash byte-identical', () => {
+    const text = 'prefix `pre` suffix `fix`, 2026-W49 /tmp/report.md at commit ' + '0123456789abcdefabcd'.repeat(2);
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
   it('masks Luhn-valid card numbers', () => {
     const { text, redacted } = guardOutboundText(`订单用了卡 ${TEST_CARD}，请查收。`);
     expect(text).toBe('订单用了卡 [credit card hidden]，请查收。');

@@ -11,6 +11,7 @@
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelAccountConfig, ChannelMessage } from '../../../src/shared/contract/channel';
+import { maskChannelResponseCallback } from '../../../src/host/channels/channelOutboundMask';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
 import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
 import type { IChannelPlugin } from '../../../src/host/channels/channelInterface';
@@ -91,6 +92,18 @@ describe('ChannelManager outbound sensitive guard', () => {
     await manager.connectAccount(account.id);
     return account.id;
   }
+
+  it('maskChannelResponseCallback hides fragments in sendText and editMessage', async () => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const input = `前缀：sk-proj-\n后缀：${'TestSynth'.repeat(5)}`;
+    const masked = '前缀：[key fragment hidden]\n后缀：[key fragment hidden]';
+    await callback.sendText(input);
+    await callback.editMessage!('om_edit', input);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
+  });
 
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');
