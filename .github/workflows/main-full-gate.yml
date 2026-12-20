@@ -54,6 +54,8 @@ jobs:
           node-version: 24
           cache: 'npm'
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         # lockfile 生成于 macOS（darwin-arm64 rollup binary 已在 lockfile 内），
         # macOS runner 无需 linux binary 补装。
