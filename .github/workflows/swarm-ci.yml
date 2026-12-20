@@ -45,6 +45,7 @@ on:
       - '.github/workflows/release.yml'
       - '.github/workflows/renderer-bundle.yml'
       - '.github/workflows/swarm-ci.yml'
+      - '.github/actions/isolate-neo-cloud/**'
       # 门配置自身改动必须触发会跑 pluginGatePaths 的这条 CI（#452）：
       # 否则「删一条 path」的漏配 PR 只跑 eval-harness-gate 全绿，契约测试根本没机会跑。
       - '.github/workflows/eval-harness-gate.yml'
@@ -153,7 +154,11 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       # 非 root：测试里的 EACCES / chmod / 只读目录断言在 root 下不成立；
       # --init：PID 1 回收僵尸，否则 killProcessTree 整树退出证明会把僵尸当存活。
-      options: --user 1001 --init
+      options: >-
+        --user 1001 --init
+        --add-host=agentneo.vercel.app:127.0.0.1
+        --add-host=code-agent-beta.vercel.app:127.0.0.1
+        --add-host=xepbunahzbmexsmmiqyq.supabase.co:127.0.0.1
       # 宿主 runner 的真实家目录：HOME=/github/home 会让「/home/<用户>」形态的脱敏断言失配，
       # 且该目录不可写。挂同路径 + 下面 env.HOME，让 os.homedir() 与宿主一致。
       volumes:
@@ -187,6 +192,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         # 🔴 只许 npm ci。此前第二步 `npm install --no-save --no-package-lock @rollup/…` 是
@@ -426,7 +433,11 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       # 非 root：测试里的 EACCES / chmod / 只读目录断言在 root 下不成立；
       # --init：PID 1 回收僵尸，否则 killProcessTree 整树退出证明会把僵尸当存活。
-      options: --user 1001 --init
+      options: >-
+        --user 1001 --init
+        --add-host=agentneo.vercel.app:127.0.0.1
+        --add-host=code-agent-beta.vercel.app:127.0.0.1
+        --add-host=xepbunahzbmexsmmiqyq.supabase.co:127.0.0.1
       # 宿主 runner 的真实家目录：HOME=/github/home 会让「/home/<用户>」形态的脱敏断言失配，
       # 且该目录不可写。挂同路径 + 下面 env.HOME，让 os.homedir() 与宿主一致。
       volumes:
@@ -456,6 +467,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         # 同 smoke job：只许 npm ci（理由见 smoke job 同名步骤）
@@ -603,7 +616,11 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       # 非 root：测试里的 EACCES / chmod / 只读目录断言在 root 下不成立；
       # --init：PID 1 回收僵尸，否则 killProcessTree 整树退出证明会把僵尸当存活。
-      options: --user 1001 --init
+      options: >-
+        --user 1001 --init
+        --add-host=agentneo.vercel.app:127.0.0.1
+        --add-host=code-agent-beta.vercel.app:127.0.0.1
+        --add-host=xepbunahzbmexsmmiqyq.supabase.co:127.0.0.1
       # 宿主 runner 的真实家目录：HOME=/github/home 会让「/home/<用户>」形态的脱敏断言失配，
       # 且该目录不可写。挂同路径 + 下面 env.HOME，让 os.homedir() 与宿主一致。
       volumes:
@@ -631,6 +648,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         # 同 smoke job：只许 npm ci（见上）
@@ -746,6 +765,8 @@ jobs:
           node-version: 24
           cache: npm
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         # Post-merge gate: a transient registry ECONNRESET (run 44446906436) hung a bare
         # `npm ci` for ~11 min and turned main red with no code cause. Retry in the same
@@ -804,6 +825,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
       - name: Expose only Node.js to the sandbox
@@ -828,6 +851,8 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
