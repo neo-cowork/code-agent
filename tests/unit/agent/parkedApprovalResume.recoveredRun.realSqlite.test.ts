@@ -41,6 +41,7 @@ import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { sanitizeToolCallsForHistory } from '../../../src/host/agent/messageHandling/converter';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
 import {
   resumeSurvivingParkedApproval,
@@ -268,13 +269,17 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
   const resume = async (response: PermissionResponse, ports = buildPorts()) =>
     resumeSurvivingParkedApproval({ requestId: approvalId, response, now: 5_000, ports });
 
+  const summary = '# 云桥项目周报摘要（2026-12-07 至 2026-12-11）\n导入测试 24 条已通过 18 条、新手指南初稿完成；剩余 6 条补测与回退指引复核是灰度前置条件，灰度暂定 12 月 17 日。\n';
+
   async function parkFileChange(tool: 'Edit' | 'Write', scenario = 'unchanged') {
     const file = path.join(workspace, reportRelativePath);
     writeFileSync(file, 'pending\n');
     const args = tool === 'Write'
-      ? { file_path: file, content: 'done\n' }
+      ? { file_path: file, ...(scenario === 'derived' ? { content: summary, content_length: '162' } : { content: 'done\n' }) }
       : { file_path: file, edits: [{ old_text: 'pending', new_text: 'done' }] };
     seedParkedApprovalRow(tool, args, tool === 'Edit' ? 'file_edit' : 'file_write');
+    const parked = messages.find(m => m.id === assistantMessageId)!;
+    parked.toolCalls = sanitizeToolCallsForHistory(parked.toolCalls);
     if (scenario !== 'missing') {
       const readArgs = { file_path: reportRelativePath };
       const result = await executeRecoveredLedgerTool({
@@ -298,6 +303,27 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
     await recoverInSecondProcess();
     return file;
   }
+
+  it.each([false, true])('derived Write length at restart (changed content=%s)', async (tampered) => {
+    const file = await parkFileChange('Write', 'derived');
+    const assistant = messages.find(m => m.id === assistantMessageId)!;
+    const args = assistant.toolCalls![0].arguments;
+    expect(args.content_length).toBe(102);
+    expect(hydrateApprovalGatesAtBoot(approvals, 3_000, {
+      loadSessionMessages: () => messages, resolveWorkingDirectory: () => workspace,
+      resolveSessionOriginKind: () => 'local', durableRunRepository: runs,
+      persistToolMessage: buildPorts().persistToolMessage,
+    }).survived).toBe(1);
+    expect(approvals.getById(approvalId)?.status).toBe('pending');
+    if (tampered) args.content = summary.replace('18', '19');
+    const outcome = await resume('allow');
+    expect(outcome).toMatchObject(tampered ? { status: 'closed', reason: 'args_unavailable' } : { status: 'executed' });
+    const duplicate = await resume('allow');
+    expect(duplicate).toEqual({ handled: false });
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].toolResults?.[0]).toMatchObject({ toolCallId, success: !tampered });
+    expect(readFileSync(file, 'utf8')).toBe(tampered ? 'pending\n' : summary);
+  });
 
   it.each(['Edit', 'Write'] as const)('%s unchanged after restart executes once', async (tool) => {
     const file = await parkFileChange(tool);
