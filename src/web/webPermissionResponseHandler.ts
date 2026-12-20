@@ -22,6 +22,7 @@ import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResum
 import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
 import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
+import { deliveredAnswerKind, resolvedBroadcastFor, type CrossWindowDeliveredSource } from './crossWindowAnswerSync';
 import { broadcastSSE } from './helpers/sse';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
 import type { PermissionRequest } from '../shared/contract';
@@ -50,7 +51,20 @@ const FAILURE_CODES: Record<Exclude<PermissionDeliveryOutcome, 'delivered'>, str
 export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
   const { handlers, pendingDevPermissions, getCurrentSessionId, listPendingPermissionRequests, logger } = deps;
 
-  const deliverInner = async (_event: unknown, ...args: unknown[]) => {
+  type DeliveredAnswerData = {
+    requestId: string;
+    sessionId?: string | null;
+    source?: CrossWindowDeliveredSource;
+    decision?: 'approved' | 'rejected';
+    outcome?: PermissionDeliveryOutcome;
+    resumed?: string;
+    closed?: true;
+  };
+  type DeliverInnerResult =
+    | { success: true; data: DeliveredAnswerData }
+    | { success: false; error: { code: string; message: string } };
+
+  const deliverInner = async (_event: unknown, ...args: unknown[]): Promise<DeliverInnerResult> => {
       const [requestId, response, sessionId] = args as [string, PermissionResponse, string | undefined];
       const pending = pendingDevPermissions.get(requestId);
       if (pending) {
@@ -293,20 +307,30 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         },
       };
     };
-  // 用户在某个窗口答了审批：同会话的其他窗口还留着这张卡（和行上的「需要授权」），没有人告诉它们
-  // 已经裁决。裁决送达后补一条不带 decision 的 resolved 事件，让它们只收卡、不记存证。
+  // 用户在某个窗口答了审批：同会话的其他窗口还留着这张卡。哪些来源要补一条
+  // 不带 decision 的 resolved，由 crossWindowAnswerSync 统一决定。停车行不在内存
+  // pending 列表里，所以只带 request id。团队启动和提问走各自的通道，这里不重复发。
   const deliver = async (event: unknown, ...args: unknown[]) => {
     const requestId = args[0];
     const answered = typeof requestId === 'string'
       ? listPendingPermissionRequests?.().find((request) => request.id === requestId)
       : undefined;
     const result = await deliverInner(event, ...args);
-    const source = result.success ? (result.data as { source?: unknown } | undefined)?.source : undefined;
-    if (answered && (source === 'foreground-permission-island' || source === 'task-manager')) {
-      broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
-        sessionId: answered.sessionId ?? 'global',
-        request: { ...answered, resolved: true },
+    const data = result.success && result.data && typeof result.data === 'object'
+      ? result.data as { source?: unknown; resumed?: unknown; closed?: unknown; sessionId?: unknown; requestId?: unknown }
+      : undefined;
+    const kind = deliveredAnswerKind(data);
+    if (kind && data) {
+      const broadcast = resolvedBroadcastFor(kind, {
+        knownRequest: answered,
+        sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
+        requestId: typeof data.requestId === 'string' ? data.requestId : undefined,
       });
+      if (broadcast) {
+        broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, broadcast);
+        // 行上的「等你确认」由宿主按剩余待答重算，让每个窗口重读会话列表。
+        broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
+      }
     }
     return result;
   };
