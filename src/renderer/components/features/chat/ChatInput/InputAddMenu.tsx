@@ -308,6 +308,7 @@ export const InputAddMenu: React.FC<Props> = ({
     (activeExpert?.connectors || []).filter((connector) => connector.level === 'optional').map((connector) => connector.id),
   );
   const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => {
+    const unavailable = item.kind === 'mcp' && item.enabled === false;
     const recovery = item.kind === 'connector' && !item.connected ? getConnectorDeniedRecovery(item, t) : undefined;
     return {
       id: item.id,
@@ -320,7 +321,10 @@ export const InputAddMenu: React.FC<Props> = ({
         : item.kind === 'connector'
           ? (recovery ? t.connectorRecovery.denied : item.detail || item.capabilities.join(' · '))
           // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-          : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+          : unavailable
+            ? t.chatInput.connectorSource.hubOff
+            : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+      unavailable,
       selected: item.selected,
     };
   });
