@@ -221,6 +221,48 @@ describe('GeneralSettings Web rules for a non-admin', () => {
     expect(screen.queryByDisplayValue(rule)).toBeNull();
   });
 
+  it('updates the saved list in place for every Web edit and deletion without losing drafts', async () => {
+    render(<GeneralSettings />);
+    const saved = () => Array.from(screen.getByTestId('nl-saved-rules').querySelectorAll('code'), node => node.textContent);
+    const initial = ['Write(notes.md)', 'Read(notes.md)', 'Read(public.md)'];
+    const rules = ['Write(**/reminder.md)', 'Read(private.md)', 'Read(summary.md)'];
+    const inputs = await Promise.all(initial.map(value => screen.findByDisplayValue<HTMLTextAreaElement>(value)));
+    const sentence = await screen.findByTestId<HTMLInputElement>('nl-rule-input');
+    fireEvent.change(sentence, { target: { value: 'Ask before posting' } });
+    const success = vi.spyOn(toast, 'success');
+    await waitFor(() => expect(saved()).toEqual(initial));
+
+    for (const [index, input] of inputs.entries()) {
+      fireEvent.change(input, { target: { value: rules[index] } });
+      fireEvent.blur(input);
+      await waitFor(() => expect(success).toHaveBeenCalledTimes(index + 1));
+      expect(saved()).toEqual([...rules.slice(0, index + 1), ...initial.slice(index + 1)]);
+    }
+
+    const error = vi.spyOn(toast, 'error');
+    fireEvent.change(inputs[2], { target: { value: 'Bash(*)' } });
+    fireEvent.blur(inputs[2]);
+    expect(saved()).toEqual(rules);
+    invokeDomain.mockRejectedValueOnce(new Error('save unavailable'));
+    fireEvent.change(inputs[1], { target: { value: 'Read(other.md)' } });
+    fireEvent.blur(inputs[1]);
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(saved()).toEqual(rules);
+    expect(success).toHaveBeenCalledTimes(3);
+
+    for (const [index, input] of inputs.entries()) {
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.blur(input);
+      await waitFor(() => expect(success).toHaveBeenCalledTimes(index + 4));
+      expect(saved()).toEqual(rules.slice(index + 1));
+      if (index === 0) {
+        expect(inputs[1].value).toBe('Read(other.md)');
+        expect(inputs[2].value).toBe('Bash(*)');
+      }
+    }
+    expect(screen.getByDisplayValue('Ask before posting')).toBe(sentence);
+  });
+
   it('rejects Bash(*) inline on Web without saving or reporting success', async () => {
     render(<GeneralSettings />);
     const allow = await screen.findByDisplayValue('Read(public.md)');
