@@ -1,20 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { OAUTH_LOOPBACK_REDIRECT } from '../../../shared/constants/oauthLoopback';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('OAuthCoordinator', { lane: 'mcp' });
 
 export const OAUTH_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
 
-const LOOPBACK_HOST = '127.0.0.1';
-const CALLBACK_PATH = '/callback';
+const { host: LOOPBACK_HOST, path: CALLBACK_PATH } = OAUTH_LOOPBACK_REDIRECT;
 const FLOW_ID_BYTES = 16;
 const STATE_BYTES = 32;
 const RANDOM_LISTEN_MAX_ATTEMPTS = 2;
 
 /** 回环回调地址的唯一形状：http://127.0.0.1:<port>/callback。 */
 export function oauthLoopbackRedirectUrl(port: number): string {
-  return `http://${LOOPBACK_HOST}:${port}${CALLBACK_PATH}`;
+  return OAUTH_LOOPBACK_REDIRECT.address(port);
 }
 
 /** 是本协调器形状的回环回调地址就返回端口，否则 undefined（不带端口的也算不是）。 */

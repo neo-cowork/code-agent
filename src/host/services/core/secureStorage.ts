@@ -40,6 +40,7 @@ function parseJsonRecord(value: string): Record<string, unknown> | null {
 const KEYCHAIN_SERVICE = 'code-agent';
 const KEYCHAIN_ACCOUNT_SESSION = 'supabase-session';
 const KEYCHAIN_ACCOUNT_SETTINGS = 'user-settings';
+let loggedSessionRead = false;
 
 function getKeychainSessionAccount(bundleId = process.env.CODE_AGENT_BUNDLE_ID): string {
   const normalizedBundleId = bundleId?.trim();
@@ -580,7 +581,16 @@ class SecureStorageService {
       return null;
     }
     try {
-      const value = await keytar.getPassword(KEYCHAIN_SERVICE, getKeychainSessionAccount());
+      const account = getKeychainSessionAccount();
+      if (!loggedSessionRead) {
+        loggedSessionRead = true;
+        logger.info('First session Keychain read', {
+          account,
+          pid: process.pid,
+          bundleIdSet: Boolean(process.env.CODE_AGENT_BUNDLE_ID?.trim()),
+        });
+      }
+      const value = await keytar.getPassword(KEYCHAIN_SERVICE, account);
       if (value === null && opts?.forSessionRead) {
         // session 读每进程会走很多次：条目缺失只告警一次
         warnSessionStorageTrace('keychain_entry_missing', 'Supabase session Keychain entry missing on read');
