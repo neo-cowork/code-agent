@@ -1,3 +1,4 @@
+import { toolModelCallback } from '../../../src/host/agent/runtime/toolModelCallback';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
@@ -139,6 +140,161 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
     const rows = () => db.prepare('SELECT cost_usd, fault, in_flight FROM cloud_usage ORDER BY id').all();
     return { db, ledger, admit, start, rows };
   }
+
+  it('reserves before dispatch: concurrent $0.55 + $0.60 requests are limited to $1 including live output', async () => {
+    const { db, ledger, start, admit, rows } = open(1);
+    try {
+      const a = start('first');
+      start('second');
+      const queued = admit('waiting');
+      expect(queued.state).toBe('queued');
+      const caps: number[] = [];
+      const launch = (id: string, wanted: number) => {
+        const stream = trackCloudRequest([], () => {});
+        const pending = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+        const response = observeCloudRequest(id, { ...route, maxTokens: wanted }, undefined, cap => {
+          caps.push(cap ?? wanted);
+          return pending.promise;
+        }, stream);
+        return { response, stream, finish: (outputTokens: number) => pending.resolve({ usage: { inputTokens: 0, outputTokens } }) };
+      };
+      const first = launch('first', 55000);
+      const second = launch('second', 60000);
+      expect(caps).toEqual([55000, 45000]);
+      const holds = () => db.prepare('SELECT reserved_usd FROM cloud_usage ORDER BY id').pluck().all();
+      console.info('isolated cloud reservation', { requested: [55000, 60000], caps, holds: holds() });
+      expect(holds()).toEqual([0.55, 0.45]);
+      expect(() => admit('no-slot')).toThrow('CLOUD_BUDGET_REACHED');
+      first.stream.onStream!({ type: 'usage', inputTokens: 0, outputTokens: 30000 });
+      expect(rows()[0]).toMatchObject({ cost_usd: 0.3, in_flight: 1 });
+      first.finish(caps[0]);
+      await first.response;
+      ledger.transition(a.runId, 'succeeded');
+      expect(ledger.promoteNext('a')).toBeNull();
+      expect(holds()).toEqual([null, 0.45]);
+      second.finish(caps[1]);
+      await second.response;
+      console.info('isolated cloud settlement', { rows: rows(), holds: holds(), queued: ledger.getRun(queued.runId)?.state });
+      expect(holds()).toEqual([null, null]);
+      expect(rows()).toEqual([
+        { cost_usd: 0.55, fault: null, in_flight: 0 },
+        { cost_usd: 0.45, fault: null, in_flight: 0 },
+      ]);
+      expect(ledger.promoteNext('a')).toBeNull();
+      expect(() => admit('equality')).toThrow('CLOUD_BUDGET_REACHED');
+      ledger.saveBudget('a', 2);
+      expect(ledger.promoteNext('a')?.runId).toBe(queued.runId);
+    } finally { db.close(); }
+  });
+
+  it('carries only the unused hold across reset and releases unused capacity after a short response', async () => {
+    let now = 1000;
+    const { db, start, ledger, admit } = open(1, () => now);
+    try {
+      start('boundary');
+      const stream = trackCloudRequest([], () => {});
+      const pending = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const result = observeCloudRequest('boundary', { ...route, maxTokens: 100000 }, undefined, () => pending.promise, stream);
+      stream.onStream!({ type: 'usage', inputTokens: 0, outputTokens: 40000 });
+      expect(() => admit('before')).toThrow('CLOUD_BUDGET_REACHED');
+      now = ledger.getBudget().resetAt;
+      start('new-day');
+      const dispatch = vi.fn(async (maxTokens?: number) => ({ usage: { inputTokens: 0, outputTokens: maxTokens! } }));
+      await observeCloudRequest('new-day', { ...route, maxTokens: 100000 }, undefined, dispatch, trackCloudRequest([], undefined));
+      expect(dispatch).toHaveBeenCalledWith(40000);
+      stream.onStream!({ type: 'usage', inputTokens: 0, outputTokens: 50000 });
+      expect(() => admit('still-held')).toThrow('CLOUD_BUDGET_REACHED');
+      pending.resolve({ usage: { inputTokens: 0, outputTokens: 50000 } });
+      await result;
+      await observeCloudRequest('new-day', { ...route, maxTokens: 100000 }, undefined, dispatch, trackCloudRequest([], undefined));
+      expect(dispatch).toHaveBeenLastCalledWith(50000);
+      expect(() => admit('full')).toThrow('CLOUD_BUDGET_REACHED');
+    } finally { db.close(); }
+  });
+
+  it('fences interrupted paid requests, reconciles once, and refuses unknown prices or missing reads before dispatch', async () => {
+    const { db, start, rows, ledger } = open(1);
+    try {
+      start('bounded');
+      const send = vi.fn(async () => ({ usage: { inputTokens: 0, outputTokens: 1 } }));
+      const retry = (model = route.model) => observeCloudRequest('bounded', { ...route, model }, undefined, send,
+        trackCloudRequest([], undefined));
+      await expect(retry('unknown-no-rate')).rejects.toMatchObject({ reason: 'unpriced' });
+      const controller = new AbortController();
+      const pending = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const interrupted = observeCloudRequest('bounded', { ...route, maxTokens: 60000 }, controller.signal,
+        () => pending.promise, trackCloudRequest([], undefined));
+      controller.abort();
+      await expect(retry()).rejects.toMatchObject({ reason: 'incomplete' });
+      pending.resolve({ usage: { inputTokens: 0, outputTokens: 55000 } });
+      await interrupted;
+      expect(rows()).toEqual([{ cost_usd: 0.55, fault: null, in_flight: 0 }]);
+      await expect(observeCloudRequest('bounded', route, undefined, async () => { throw new Error('disconnect'); },
+        trackCloudRequest([], undefined))).rejects.toThrow('disconnect');
+      await expect(retry()).rejects.toMatchObject({ reason: 'incomplete' });
+      expect(rows()).toHaveLength(2);
+      db.exec('DROP TABLE cloud_usage');
+      await expect(retry()).rejects.toMatchObject({ reason: 'read_failed' });
+      expect(send).not.toHaveBeenCalled();
+      ledger.saveBudget('a', 0);
+      await retry();
+      expect(send).toHaveBeenCalledExactlyOnceWith(undefined);
+    } finally { db.close(); }
+  });
+
+  it('caps the nested tool model before invocation and resumes FIFO only when unused funds return', async () => {
+    const { db, start, admit, ledger } = open(1);
+    try {
+      const first = start('release-slot');
+      start('nested');
+      const queued = admit('queued-nested');
+      const pending = Promise.withResolvers<{ content: string; usage: { inputTokens: number; outputTokens: number } }>();
+      const config = { ...route, maxTokens: 100000 };
+      const inference = vi.fn((_messages: unknown, _tools: unknown, model: typeof config) => {
+        expect(model.maxTokens).toBeLessThan(config.maxTokens);
+        expect(model.maxTokens).toBeGreaterThan(0);
+        expect(db.inTransaction).toBe(false);
+        expect(db.prepare('SELECT reserved_usd FROM cloud_usage').pluck().get()).toBeGreaterThan(0.99);
+        return pending.promise;
+      });
+      const callback = toolModelCallback({ runId: 'nested', modelConfig: config, modelRouter: { inference } } as never);
+      const response = callback('fixture');
+      expect(inference).toHaveBeenCalledTimes(1);
+      await expect(callback('second fixture')).rejects.toMatchObject({ reason: 'limit_reached' });
+      expect(inference).toHaveBeenCalledTimes(1);
+      const resume = vi.fn((account: string) => ledger.promoteNext(account));
+      ledger.setPromotionEligibility(() => true, resume);
+      ledger.transition(first.runId, 'succeeded');
+      // The remaining fraction of a token cannot fund another request.
+      const held = db.prepare('SELECT reserved_usd FROM cloud_usage').pluck().get() as number;
+      ledger.saveBudget('a', held);
+      expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+      resume.mockClear();
+      pending.resolve({ content: 'ok', usage: { inputTokens: 4, outputTokens: 1000 } });
+      expect(await response).toBe('ok');
+      expect(resume).toHaveBeenCalledExactlyOnceWith('a');
+      expect(ledger.getRun(queued.runId)?.state).toBe('running');
+      expect(config.maxTokens).toBe(100000);
+    } finally { db.close(); }
+  });
+
+  it('refuses a lost reservation write and keeps a local turn independent of the cloud limit', async () => {
+    const { db, start, rows } = open(1);
+    try {
+      start('broken-write');
+      const send = vi.fn(async () => ({ usage: { inputTokens: 0, outputTokens: 1 } }));
+      const run = (id: string) => observeCloudRequest(id, route, undefined, send, trackCloudRequest([], undefined));
+      db.exec("CREATE TRIGGER fail BEFORE INSERT ON cloud_usage BEGIN SELECT RAISE(ABORT,'fault'); END");
+      await expect(run('broken-write')).rejects.toMatchObject({ reason: 'write_failed' });
+      expect(send).not.toHaveBeenCalled();
+      expect(rows()).toEqual([]);
+      await run('local-unbound');
+      expect(send).toHaveBeenCalledExactlyOnceWith(undefined);
+      getDatabase.mockReturnValue({ getDb: () => null });
+      await expect(run('broken-write')).rejects.toMatchObject({ reason: 'missing' });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { db.close(); }
+  });
 
   function crossing() {
     let now = 1000;
