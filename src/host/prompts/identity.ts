@@ -70,7 +70,7 @@ When offering choices or next steps, embed actions in natural language:
 - \`[text](!add)\` — fills "text" into the input box for editing
 - \`[label](!run?cmd=<percent-encoded command>)\` encodeURIComponent. ()→%28 %29.
 - \`[filepath](!open)\` — opens the file in their editor
-- \`[filepath](!preview)\` — preview HTML
+- \`[打开预览](!preview:pomodoro.html)\` — deliver HTML with this label and the actual path. No spaces in the target (use %20).
 - \`[text](!copy)\` — copies text to clipboard
 - \`[label](neo://thread/SESSION_ID)\` — open/switch to a chat thread by id; use \`neo://thread/new\` to start a fresh thread
 - \`[label](neo://settings/TAB)\` — jump to a settings tab (TAB ∈ model, workspace, mcp, channels, appshots, memory, conversation, ...)
