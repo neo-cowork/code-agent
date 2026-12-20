@@ -626,4 +626,51 @@ describe('a web run moved to background whose delete program reported a failure'
       leftoverPaths: [realpathSync(first), realpathSync(second)],
     });
   });
+
+  // The same word unquoted earlier (a listing the shell expands) does not make the quoted operand a pattern.
+  const listThenUnlink = "ls report[1].csv && unlink 'report[1].csv'";
+  const listedThenRefused = {
+    success: false,
+    output: 'report1.csv',
+    error: 'Command failed with exit code 1\n[stderr]: unlink: report[1].csv: Permission denied',
+  };
+
+  it('a quoted unlink of report[1].csv after an unquoted listing of that word settles DELETE_INCOMPLETE with only that file', async () => {
+    const target = join(workspace, 'report[1].csv');
+    await writeFile(target, 'old\n');
+    await writeFile(join(workspace, 'report1.csv'), 'keep\n');
+    const row = await runWeb(listThenUnlink, listedThenRefused, undefined, '没删掉，文件还在原处。');
+    await expectIncomplete(row, target);
+  });
+
+  it('stays completed when report[1].csv, listed unquoted and then refused, is gone before the task ends', async () => {
+    const target = join(workspace, 'report[1].csv');
+    await writeFile(target, 'old\n');
+    await writeFile(join(workspace, 'report1.csv'), 'keep\n');
+    const row = await runWeb(listThenUnlink, listedThenRefused, async () => rm(target, { force: true }));
+    expect(existsSync(target)).toBe(false);
+    expectCompleted(row);
+  });
+
+  it('an unquoted rm *.tmp after the same word in quotes still records the .tmp file it reported', async () => {
+    const first = join(workspace, 'old-a.tmp');
+    await writeFile(first, 'a\n');
+    const row = await runWeb("echo '*.tmp' && rm *.tmp", failedCommand('rm: old-a.tmp: Permission denied'));
+    await expectIncomplete(row, first);
+  });
+
+  it.each([
+    ['Python', `python3 -c "import os; os.chdir('sub'); os.unlink('cache.json')"; echo "exit=$?"`,
+      "PermissionError: [Errno 1] Operation not permitted: 'cache.json'"],
+    ['Node', `node -e "process.chdir('sub'); require('fs').unlinkSync('cache.json')"; echo "exit=$?"`,
+      "Error: EPERM: operation not permitted, unlink 'cache.json'"],
+  ])('stays completed when an inline %s delete ran in the folder its script changed to and the workspace has that name', async (_runtime, command, line) => {
+    // The script's own target sub/cache.json is removed later; the workspace cache.json is unrelated.
+    const target = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(target, '{}\n');
+    const row = await runWeb(command, maskedCommand('exit=1', line), async () => rm(target, { force: true }));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
 });

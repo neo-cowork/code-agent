@@ -51,7 +51,7 @@ interface DeleteInvocation {
   anchors: Anchor[] | 'any';
 }
 
-/** `glob`: the shell expands this word (see `globWords`); any other word is the path itself, brackets and all. */
+/** `glob`: the shell expands this word (see `shellWords`); any other word is the path itself, brackets and all. */
 function anchorFor(operand: string, directory: string | undefined, glob: boolean): Anchor | undefined {
   const literal = operand.replace(/^~(?=\/|$)/, () => homedir());
   if (/[$`]/.test(literal) || (!path.isAbsolute(literal) && !directory)) return undefined;
@@ -68,12 +68,18 @@ function anchorFor(operand: string, directory: string | undefined, glob: boolean
   return (candidate) => candidate === resolved || candidate.startsWith(`${resolved}${path.sep}`);
 }
 
+interface ShellWord {
+  value: string;
+  /** Holds a glob character outside quotes; only such a word is expanded by the shell. */
+  glob: boolean;
+}
+
 /**
- * Words of the command that hold a glob character outside quotes, which only those the shell expands
- * do: `'report[1].csv'`, `"a*"` and `\*` reach the program as typed. A `-c`/`eval` script is read as
- * its own command, as the shell running it does.
+ * The command's words in order, each marked when it holds a glob character outside quotes:
+ * `'report[1].csv'`, `"a*"` and `\*` reach the program as typed. A `-c`/`eval` script's own words
+ * follow it, as the shell running it reads them.
  */
-function globWords(command: string, found = new Set<string>()): Set<string> {
+function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
   let value = '';
   let started = false;
   let glob = false;
@@ -82,8 +88,8 @@ function globWords(command: string, found = new Set<string>()): Set<string> {
   let quote: string | undefined;
   const end = () => {
     if (!started) return;
-    if (glob) found.add(value);
-    if (script) globWords(value, found);
+    words.push({ value, glob });
+    if (script) shellWords(value, words);
     scriptNext = /^(?:-[A-Za-z]*c|eval)$/.test(value);
     value = '';
     started = false;
@@ -122,30 +128,32 @@ function globWords(command: string, found = new Set<string>()): Set<string> {
     }
   }
   end();
-  return found;
+  return words;
 }
 
 /** Operands of rm/unlink/rmdir; a variable operand (a loop's `"$f"`) can name anything. */
-function operandAnchors(args: readonly string[], directory: string | undefined, globs: ReadonlySet<string>): Anchor[] | 'any' {
+function operandAnchors(args: readonly string[], directory: string | undefined, globs: readonly boolean[]): Anchor[] | 'any' {
   const anchors: Anchor[] = [];
   let options = true;
-  for (const arg of args) {
+  for (const [index, arg] of args.entries()) {
     if (options && arg === '--') { options = false; continue; }
     if (options && arg.startsWith('-') && arg !== '-') continue;
     if (/[$`]/.test(arg)) return 'any';
-    const anchor = anchorFor(arg, directory, globs.has(arg));
+    const anchor = anchorFor(arg, directory, globs[index] === true);
     if (anchor) anchors.push(anchor);
   }
   return anchors;
 }
 
 /** find's search roots (`.` when none is given); everything it reports lies under one of them. */
-function findRootAnchors(args: readonly string[], directory: string | undefined, globs: ReadonlySet<string>): Anchor[] {
+function findRootAnchors(args: readonly string[], directory: string | undefined, globs: readonly boolean[]): Anchor[] {
   const start = args.findIndex((arg) => !/^-[HLPEXdsx]+$/.test(arg));
   const rest = start < 0 ? [] : args.slice(start);
   const end = rest.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!');
   const roots = end < 0 ? rest : rest.slice(0, end);
-  return (roots.length ? roots : ['.']).map((root) => anchorFor(root, directory, globs.has(root))).filter((anchor) => anchor !== undefined);
+  return (roots.length ? roots : ['.'])
+    .map((root, index) => anchorFor(root, directory, roots.length > 0 && globs[start + index] === true))
+    .filter((anchor) => anchor !== undefined);
 }
 
 /** Literal paths an inline script passes to a delete call; a printed example never fails, so only a real failure line can match one. */
@@ -196,19 +204,32 @@ function commandDirectory(parsed: ParsedShellCommand, cwd: string): string | und
 function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
   const parsed = parseShellCommand(command);
   const directory = commandDirectory(parsed, cwd);
-  const globs = globWords(command);
+  const typed = shellWords(command);
+  let cursor = 0;
   const invocations: DeleteInvocation[] = [];
   for (const execution of parsed.executions) {
     let words = [execution.program, ...execution.args];
-    while (words.length > 1 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
+    // Quoting is per occurrence: each word is the next typed word of that value (`ls report[1].csv &&
+    // unlink 'report[1].csv'` lists a pattern, then unlinks the file). A word the parse rewrote is read as typed.
+    let globs = words.map((word) => {
+      const index = typed.findIndex((candidate, at) => at >= cursor && candidate.value === word);
+      if (index < 0) return false;
+      cursor = index + 1;
+      return typed[index].glob;
+    });
+    while (words.length > 1 && SHELL_KEYWORDS.has(words[0])) {
+      words = words.slice(1);
+      globs = globs.slice(1);
+    }
     const program = path.posix.basename(words[0]);
     const args = words.slice(1);
+    const argGlobs = globs.slice(1);
     if (program === 'rm' || program === 'unlink' || program === 'rmdir') {
       // xargs hands over paths read from stdin: they are not in the command.
       const stdin = execution.wrappers.some((wrapper) => path.posix.basename(wrapper) === 'xargs');
-      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory, globs) });
+      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory, argGlobs) });
     } else if (program === 'find') {
-      const roots = findRootAnchors(args, directory, globs);
+      const roots = findRootAnchors(args, directory, argGlobs);
       if (args.includes('-delete')) invocations.push({ program, directory, anchors: roots });
       args.forEach((arg, index) => {
         const flag = args[index - 1] ?? '';
@@ -220,7 +241,13 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
       const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
       const node = program === 'node';
       if (script && args.some((arg) => SCRIPT_FLAGS.has(arg))) {
-        invocations.push({ program: node ? 'node' : 'python', directory, anchors: scriptAnchors(script, node ? NODE_DELETES : PYTHON_DELETES, directory) });
+        // A script that changes its own folder (`os.chdir`, `process.chdir`) names paths from there, not from the shell's.
+        const scriptDirectory = /\bf?chdir\s*\(/.test(script) ? undefined : directory;
+        invocations.push({
+          program: node ? 'node' : 'python',
+          directory: scriptDirectory,
+          anchors: scriptAnchors(script, node ? NODE_DELETES : PYTHON_DELETES, scriptDirectory),
+        });
       }
     }
   }
