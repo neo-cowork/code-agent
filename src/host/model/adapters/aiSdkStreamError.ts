@@ -1,5 +1,5 @@
 import { formatThrownError } from '../../../shared/utils/providerError';
-import { redactSecrets } from '../../security/secretRedaction';
+import { isSensitiveLogKey, redactSecrets } from '../../security/secretRedaction';
 
 function read(value: unknown, key: PropertyKey): unknown {
   try {
@@ -40,7 +40,7 @@ function toError(payload: unknown): Error {
     // A revoked proxy can throw even during instanceof.
   }
   const { code, status, statusCode } = fields(payload);
-  const text = redactSecrets(formatThrownError(payload));
+  const text = redactSecrets(formatThrownError(payload, isSensitiveLogKey));
   const suffix = code !== undefined && !text.includes(String(code)) ? ` (code=${code})` : '';
   return Object.assign(new Error(text + suffix, { cause: payload }), {
     ...(typeof code === 'number' && { [numericCode]: code }),

@@ -130,3 +130,35 @@ it.each(['code', 'error', 'error without message'])('④ preserves a 400 through
   expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: message, code: 'REJECTED', status: 400 }));
   expect(streamText).toHaveBeenCalledTimes(1);
 });
+
+it.each(['stream', 'direct'])('④ excludes cookies from %s object diagnostics', async (path) => {
+  const error = {
+    error: { message: 'Denied', code: 'DENIED' },
+    status: 400,
+    headers: { Cookie: 'sid=demo123456' },
+  };
+  if (path === 'stream') {
+    vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  } else {
+    vi.mocked(streamText).mockImplementationOnce(() => { throw error; });
+  }
+  const rejection = await infer().catch((err: unknown) => err);
+  if (path === 'stream') {
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).cause).toBe(error);
+    expect(rejection).toHaveProperty('status', 400);
+    expect(rejection).toHaveProperty('code', 'DENIED');
+    const message = (rejection as Error).message;
+    expect(message).toContain('Denied');
+    expect(message).toContain('DENIED');
+    expect(message).not.toContain(error.headers.Cookie);
+  } else {
+    expect(rejection).toBe(error);
+  }
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({
+    error: expect.stringContaining('Denied'), code: 'DENIED', status: 400,
+  }));
+  const diagnostic = logError.mock.calls.find(([label]) => label === failure)?.[1];
+  expect(JSON.stringify(diagnostic)).not.toContain(error.headers.Cookie);
+  expect(streamText).toHaveBeenCalledTimes(1);
+});
