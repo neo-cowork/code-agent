@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describeRows, expectDb, family, inSessions } from './db';
+import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import type { Page } from 'playwright';
 import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, denyCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
@@ -26,11 +26,32 @@ async function rejectUnexpectedCard(page: Page): Promise<never> {
   throw new Error('出现了不该出现的审批卡，已拒绝');
 }
 
+// 只数适配器的重试和放弃行，避免把同一次错误在上层的转述重复计入。
+function firstByteTimeoutCount(env: AttemptEnv, ids: string[]): number {
+  const dir = path.join(env.server.dataDir, 'logs');
+  let count = 0;
+  try {
+    for (const file of fs.readdirSync(dir)) {
+      if (!/^code-agent-.*\.log$/.test(file)) continue;
+      for (const line of fs.readFileSync(path.join(dir, file), 'utf8').split('\n')) {
+        if (!/first-byte timeout|首字节超时重试已达上限/.test(line)) continue;
+        try {
+          const row = JSON.parse(line);
+          if (Date.parse(row.timestamp) >= env.startedAtMs && (!row.sessionId || ids.includes(row.sessionId))
+            && /流式瞬态错误.*first-byte timeout|首字节超时重试已达上限/.test(row.message)) count++;
+        } catch { /* 日志末行可能尚未写完 */ }
+      }
+    }
+  } catch { /* 日志不可读时仍报告数据库里的终错 */ }
+  return count;
+}
+
 /** 弹窗和审批卡的先后顺序不固定：谁出现点谁，直到条件满足。 */
 async function confirmRule(env: AttemptEnv): Promise<void> {
   const save = env.page.getByRole('button', { name: '确认保存规则', exact: true });
   const card = env.page.getByTestId('permission-card').first();
   const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+  let nextDbCheck = 0;
   while (Date.now() < deadline) {
     if (await save.isVisible().catch(() => false)) {
       await save.click({ timeout: 5_000 });
@@ -40,7 +61,18 @@ async function confirmRule(env: AttemptEnv): Promise<void> {
       await save.waitFor({ state: 'hidden', timeout: 5_000 });
       return;
     } else if (await card.isVisible().catch(() => false)) await rejectUnexpectedCard(env.page);
-    else await sleep(500);
+    if (Date.now() >= nextDbCheck) {
+      const { data } = await env.readDb();
+      const ids = family(data, env.sessionIds);
+      const terminal = recordedTerminalRunError(data, ids);
+      if (terminal) {
+        const count = /first-byte timeout/i.test(terminal) ? firstByteTimeoutCount(env, ids) : 0;
+        const detail = count ? `（模型服务首字节超时 ${count} 次，供应商侧，模型分支）` : '';
+        throw new Error(`第 2 步等待确认时回合已因终态错误结束：${terminal}${detail}`);
+      }
+      nextDbCheck = Date.now() + 2_000;
+    }
+    await sleep(500);
   }
   throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：「确认用户规则」弹窗出现并点了「确认保存规则」`);
 }

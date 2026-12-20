@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pngData, stubImage } from './imageUploadFixture';
 import React, { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,9 +33,6 @@ const markdown = new File(
   'DOGFOOD-TARGETED-1114-124850-14238.prompt.md',
   { type: 'text/markdown' },
 );
-// Actual PNG bytes from the additional file used in the browser reproduction.
-const pngData = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGNQqL1DU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAHO75Ez8ERFVAAAAAElFTkSuQmCC';
-
 function UploadDraft({ incoming }: { incoming: MessageAttachment[] }) {
   const [value, setValue] = useState('');
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
@@ -72,11 +70,13 @@ async function uploadFixtures() {
 
 describe('composer drafts with actual useFileUpload results', () => {
   beforeEach(() => {
+    stubImage();
     locale = 'zh';
     sessionState.currentSessionId = 'upload-b';
     localStorage.clear();
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     cleanup();
     localStorage.clear();
     vi.useRealTimers();
