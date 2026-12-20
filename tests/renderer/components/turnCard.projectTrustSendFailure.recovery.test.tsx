@@ -25,6 +25,9 @@ vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({
   t: languages[useAppStore((s) => s.language)],
 }) }));
 
+// 通用失败句不说原因：确认失败的每条路径都不许再落到它（FB-1185/1202/1334/1388/1415）。
+const GENERIC = { zh: 'Neo 暂时没能完成这次请求', en: 'Neo could not complete the request' } as const;
+
 const messages: Message[] = [
   { id: 'original-client-id', role: 'user', content: 'Summarize notes.txt into 3 bullet points', timestamp: 1 },
   { id: 'trust-error', role: 'assistant', content: 'Folder confirmation needed', timestamp: 2,
@@ -70,7 +73,7 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
       const expected = copy.reasons[reason].replace('{name}', 'Weekly notes');
       await screen.findByText(expected);
       const card = screen.getByTestId('project-trust-confirm');
-      expect(card.textContent).not.toContain(copy.failed);
+      expect(card.textContent).not.toContain(GENERIC[language]);
       expect(card.textContent).not.toContain(reason);
       expect(card.textContent).not.toContain('/repo/');
       expect(Boolean(screen.queryByRole('button', { name: copy.reselect })))
@@ -138,25 +141,34 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     expect(screen.getByTestId('project-trust-confirm')).toBeTruthy();
   });
 
-  it.each([undefined, { confirmed: false, reason: 'unknown' }])('keeps unknown failures generic without blaming the network: %j', async (response) => {
+  it.each([
+    ['an empty result', undefined, 'server_error'],
+    ['an unknown rejection', { confirmed: false, reason: 'unknown' }, 'confirm_declined'],
+    ['a rejection without a reason', { confirmed: false }, 'confirm_declined'],
+  ] as const)('names the cause of %s instead of the generic sentence', async (_, response, reason) => {
     mocks.confirm.mockResolvedValue(response);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
     const copy = languages.en.turnCard.projectTrustConfirm;
-    await screen.findByText(copy.failed);
+    await screen.findByText(copy.reasons[reason]);
+    expect(screen.getByTestId('project-trust-confirm').textContent).not.toContain(GENERIC.en);
     expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Re-select folder' })).toBeNull();
   });
 
-  it('keeps an unrecognized thrown error generic without blaming the network', async () => {
-    mocks.confirm.mockRejectedValue(new Error('Unexpected local failure'));
+  it.each([
+    ['a local exception', () => mocks.confirm.mockRejectedValue(new Error('Unexpected local failure'))],
+    ['a missing bridge', () => mocks.confirm.mockReturnValue(undefined)],
+  ])('blames the page, not the network, for %s', async (_, arrange) => {
+    arrange();
     const send = vi.fn();
     useMessageActionStore.getState().register(send, () => messages);
     render(<ProjectTrustConfirmCard node={node} />);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and resend' }));
     const copy = languages.en.turnCard.projectTrustConfirm;
-    await screen.findByText(copy.failed);
+    await screen.findByText(copy.reasons.client_error);
+    expect(screen.getByTestId('project-trust-confirm').textContent).not.toContain(GENERIC.en);
     expect(screen.queryByText(copy.reasons.request_failed)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
     expect(send).not.toHaveBeenCalled();
@@ -171,7 +183,7 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
     const copy = languages.en.turnCard.projectTrustConfirm;
     await screen.findByText(copy.reasons.request_failed);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: copy.button }).disabled).toBe(false);
-    expect(screen.queryByText(copy.failed)).toBeNull();
+    expect(screen.getByTestId('project-trust-confirm').textContent).not.toContain(GENERIC.en);
     expect(send).not.toHaveBeenCalled();
   });
 });
