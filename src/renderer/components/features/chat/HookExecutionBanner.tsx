@@ -14,7 +14,8 @@ function HookFailureDetails({ item }: { item: HookItem }) {
   const { language } = useI18n();
   const copy = hookFailures[language];
   const lines = (item.failures ?? []).map(({ kind, name, source }) => {
-    const advice = kind === 'unknown' ? '' : kind === 'timeout' || kind === 'request_failed' ? copy.retry : copy.check;
+    const check = source === 'project' ? copy.checkProject : copy.checkGlobal;
+    const advice = kind === 'unknown' ? '' : kind === 'timeout' || kind === 'request_failed' ? copy.retry : check;
     return copy.format
       .replace('{name}', () => readableRuleName(name) ?? copy.unnamed)
       .replace('{source}', copy[source])

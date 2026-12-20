@@ -12,7 +12,8 @@ export const hookFailures = {
     request_failed: 'The service could not complete the check.',
     unknown: 'The check failed for an unknown reason.',
     retry: 'You can try again later.',
-    check: 'Retrying won’t help. Check or disable the rule in Settings → Advanced → Hooks.',
+    checkProject: 'Retrying won’t help. Ask the project maintainer to check the rule and the program it uses.',
+    checkGlobal: 'Retrying won’t help. Check or disable the rule in Settings → Advanced → Hooks.',
   },
   zh: {
     unnamed: '未命名规则',
@@ -27,6 +28,7 @@ export const hookFailures = {
     request_failed: '服务未能完成检查。',
     unknown: '检查失败，原因不明。',
     retry: '可以稍后重试。',
-    check: '重试无效。请在「设置 → 高级 → Hook」中检查或停用这条规则。',
+    checkProject: '重试无效。请联系项目维护者检查这条规则和它所用的程序。',
+    checkGlobal: '重试无效。请在「设置 → 高级 → Hook」中检查或停用这条规则。',
   },
 };

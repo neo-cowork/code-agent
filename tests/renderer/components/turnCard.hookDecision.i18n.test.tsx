@@ -166,7 +166,11 @@ describe('automatic rule failures', () => {
     expect(lines).toHaveLength(6);
     expect(lines[0]).toContain('Weekly report format check (from this project)');
     expect(lines[1]).toContain('An unnamed rule (from your global settings)');
-    for (const line of lines.slice(0, 3)) expect(line).toMatch(/Retrying won’t help.*Settings → Advanced → Hooks/);
+    for (const line of [lines[0], lines[2]]) {
+      expect(line).toMatch(/Retrying won’t help.*project maintainer.*program/);
+      expect(line).not.toContain('Settings');
+    }
+    expect(lines[1]).toMatch(/Retrying won’t help.*Settings → Advanced → Hooks/);
     for (const line of lines.slice(3, 5)) expect(line).toContain('try again later');
     expect(lines[5]).toBe('An unnamed rule (from this project) — The check failed for an unknown reason.');
     expect(document.body.innerHTML).not.toMatch(/private|exit_error|not_found|SessionEnd|request_failed/);
