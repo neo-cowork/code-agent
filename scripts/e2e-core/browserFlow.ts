@@ -377,14 +377,17 @@ export const f12: FlowDef = {
       run: async (env) => {
         const fixture = requireFixture();
         const bar = env.page.getByTestId('browser-human-takeover-bar');
-        await driveTurn(env.page, {
-          onPermissionCard: async (page) => { await approveCard(page); },
-          until: async () => bar.isVisible(),
-        }, TAKEOVER_WAIT_TIMEOUT_MS).catch(async (error: Error) => {
+        try {
+          await driveTurn(env.page, {
+            onPermissionCard: async (page) => { await approveCard(page); },
+            until: async () => bar.isVisible(),
+          }, TAKEOVER_WAIT_TIMEOUT_MS);
+        } catch (error) {
           const diagnostic = await takeoverWaitDiagnostic(env).catch(() => null);
           if (!diagnostic) throw error;
-          throw new Error(`${error.message}，接管条等待失败：${diagnostic}`, { cause: error });
-        });
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new Error(`${reason}，接管条等待失败：${diagnostic}`, { cause: error });
+        }
 
         if (!(await bar.isVisible().catch(() => false))) {
           const data = await assertNoNonBrowserTools(env);
