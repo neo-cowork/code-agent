@@ -905,6 +905,10 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        // 确认通道上没带 code/status 的只剩读回包失败（如 JSON 截断）：标成回包无效，别让卡片当成本页出错。
+        if (trustConfirmation && !(isRecord(err) && ('code' in err || 'status' in err))) {
+          throw Object.assign(new Error('Project trust confirmation unreadable response'), { code: 'INVALID_RESPONSE', cause: err });
+        }
         if (trustConfirmation || err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
         logTransportErrorThrottled(`${channel}:exception`, `[HttpTransport] ${channel} error:`, err);
         recordTransportFailure(channel, null, message);

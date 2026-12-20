@@ -16,9 +16,11 @@ import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { clearFailedSend } from '../../../stores/failedSendOutbox';
 import ipcService from '../../../services/ipcService';
+import type { projectTrustTurnCardZh } from '../../../i18n/projectTrust';
 import type { TraceNode } from '@shared/contract/trace';
 
 type ConfirmState = 'idle' | 'confirming' | 'sent' | 'failed';
+type FailureReason = keyof typeof projectTrustTurnCardZh.projectTrustConfirm.reasons;
 
 type Confirmation = {
   confirmed?: boolean;
@@ -37,10 +39,11 @@ function isNetworkFailure(error: unknown): boolean {
     && /fetch|network|load failed/i.test(message);
 }
 
-function failureReason(error: unknown, reasons: object): string | undefined {
-  if (error && typeof error === 'object') {
-    const { reason, code, status } = error as Confirmation;
-    if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason;
+// 每种失败都落到一句点名原因的话，没有通用兜底句（FB-1185/1202/1334/1388/1415 只看到通用句）。
+function failureReason(outcome: unknown, reasons: Record<FailureReason, string>, thrown: boolean): FailureReason {
+  if (outcome && typeof outcome === 'object') {
+    const { confirmed, reason, code, status } = outcome as Confirmation;
+    if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason as FailureReason;
     // projectTrust route errors, transport tags, and serverErrors middleware use distinct codes.
     switch (code) {
       case 'PROJECT_TRUST_CONFIRM_INVALID_BODY': return 'invalid_body';
@@ -61,9 +64,12 @@ function failureReason(error: unknown, reasons: object): string | undefined {
       if (status === 429) return 'rate_limited';
       if (status >= 400) return 'request_rejected';
     }
+    // 宿主明确拒绝、但原因不在这版词条里：页面比宿主旧，刷新后能看到具体原因。
+    if (!thrown && confirmed === false) return 'confirm_declined';
   }
-  if (isNetworkFailure(error)) return 'request_failed';
-  return undefined;
+  if (isNetworkFailure(outcome)) return 'request_failed';
+  // 抛错却没有 HTTP 状态：请求没发出去就在本页出了错；拿到回包却没有确认结论：按回包无效算 Neo 处理出错。
+  return thrown ? 'client_error' : 'server_error';
 }
 
 export function ProjectTrustConfirmCard({ node, sessionId }: {
@@ -76,7 +82,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     ? node.metadata.sendFailureFolderName
     : undefined;
   const [state, setState] = useState<ConfirmState>(presetMissing ? 'failed' : 'idle');
-  const [failure, setFailure] = useState<{ reason?: string; folderName?: string } | undefined>(
+  const [failure, setFailure] = useState<{ reason: FailureReason; folderName?: string } | undefined>(
     presetMissing ? { reason: 'source_missing', folderName: presetFolder } : undefined,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -93,9 +99,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
   const projectId = useSessionStore((store) => store.sessions.find((session) => session.id === anchorSessionId)?.projectId);
   const copy = t.turnCard.projectTrustConfirm;
   const reason = failure?.reason;
-  const failureText = reason && Object.hasOwn(copy.reasons, reason)
-    ? copy.reasons[reason as keyof typeof copy.reasons].replace('{name}', failure?.folderName || copy.folder)
-    : copy.failed;
+  const failureText = reason ? copy.reasons[reason].replace('{name}', failure?.folderName || copy.folder) : '';
   const canReselect = Boolean(projectId) && (reason === 'source_missing' || reason === 'identity_changed');
 
   const onConfirm = useCallback(async () => {
@@ -103,13 +107,15 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     confirming.current = true;
     setState('confirming');
     try {
-      const confirmed = await ipcService.unsafeInvoke<Confirmation>(
+      const pending = ipcService.unsafeInvoke<Confirmation>(
         'project:confirm-source-trust',
         { sessionId: anchorSessionId },
       );
+      if (!pending) throw new Error('Project trust confirmation bridge unavailable');
+      const confirmed = await pending;
       if (confirmed?.confirmed !== true) {
         setFailure({
-          reason: failureReason(confirmed, copy.reasons),
+          reason: failureReason(confirmed, copy.reasons, false),
           folderName: confirmed?.folderName,
         });
         setState('failed');
@@ -139,7 +145,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
       const folderName = error && typeof error === 'object'
         ? (error as Confirmation).folderName
         : undefined;
-      setFailure({ reason: failureReason(error, copy.reasons), folderName });
+      setFailure({ reason: failureReason(error, copy.reasons, true), folderName });
       setState('failed');
     } finally {
       confirming.current = false;
