@@ -293,6 +293,9 @@ describe('deferred tool preload', () => {
     '这份报告别打扰到客户',
     '别打扰我妈休息',
     '这份报告别打扰我们的客户',
+    '请把“别打扰我”翻译成英文',
+    '翻译一下「不要来打搅我」',
+    '「晚上十点后别打扰我」用英语怎么说？',
     '我在开会，等会儿再说',
     '打扰一下，帮我看个文件',
   ])('does not preload set_role_proactivity for unrelated daily conversation: %s', (content) => {
