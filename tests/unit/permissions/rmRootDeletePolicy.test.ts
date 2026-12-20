@@ -8,6 +8,8 @@ const ROOT_DELETE_ROWS = [
   'rm -Rf /',
   'rm -R /',
   'rm -r -f /',
+  'rm --recursive /',
+  'rm --force /',
   'rm --recursive --force /',
   'rm -r --force /',
   'RM -RF /',
@@ -121,8 +123,12 @@ describe('block-rm-rf-root rm flag spellings', () => {
     expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');
   });
 
-  it('rm -rf /tmp/x is not hard-denied by the root rule', () => {
-    const request = bashRequest('rm -rf /tmp/x');
+  it.each([
+    'rm -rf /tmp/x',
+    'rm --recursive /tmp/x',
+    'rm --force /tmp/x',
+  ])('%s is not hard-denied by the root rule', (command) => {
+    const request = bashRequest(command);
 
     expect(engine.matchHardDenyRule(request)).toBeNull();
     expect(engine.evaluate(request).matchedRule?.id).not.toBe('block-rm-rf-root');

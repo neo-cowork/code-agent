@@ -436,6 +436,8 @@ describe('buildConfigScopeSummary', () => {
     'rm -Rf /tmp/x',
     'rm -R /tmp/x',
     'rm -r -f /tmp/x',
+    'rm --recursive /tmp/x',
+    'rm --force /tmp/x',
     'rm --recursive --force /tmp/x',
     'rm -r --force /tmp/x',
     'RM -RF /tmp/x',
