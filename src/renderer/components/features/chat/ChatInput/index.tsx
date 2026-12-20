@@ -129,6 +129,7 @@ import { MountedConnectorIcons } from './MountedConnectorIcons';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
 import { ComposerRejectedUploadsNotice } from './ComposerRejectedUploadsNotice';
 import { ComposerAttachmentLimitNotice } from './ComposerAttachmentLimitNotice';
+import { useQueuedEditStatus } from './useQueuedEditStatus';
 import { QueuedInputTray } from './QueuedInputTray';
 import { composerEditModeState } from './composerEditMode';
 import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityStore';
@@ -1178,27 +1179,20 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
-  const [sendingEditId, setSendingEditId] = useState<string | null>(null);
-  const activeEdit = useRef(editingQueuedInputId);
-  React.useLayoutEffect(() => {
-    activeEdit.current = editingQueuedInputId;
-    return () => { activeEdit.current = null; };
-  }, [editingQueuedInputId]);
-
-  const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone' | 'staleUpdate') => {
-    if (!activeEdit.current) return;
-    if (reason === 'staleUpdate') return setQueuedInputRevision(current => current + 1);
-    activeEdit.current = null;
+  const finishQueuedEdit = useCallback((reason: 'withdrawn' | 'gone') => {
     setEditingQueuedInputId(null);
     clearPendingResendClientMessageId();
     inputAreaRef.current?.focus();
     if (reason !== 'withdrawn') editNotice.current = toast.info(t.waitingInputTray.editGone);
   }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
 
+  const { activeEdit, sending: editSending, recheckEdit, leaveEdit, onEditingStatus } =
+    useQueuedEditStatus(editingQueuedInputId, finishQueuedEdit, setQueuedInputRevision);
+
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
-      if (sendingEditId === editingQueuedInputId) return;
+      if (editSending) return;
       const content = (opts?.content ?? value).trim();
       if (!content) return;
       try {
@@ -1206,7 +1200,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content },
         );
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (!result.updated) return leaveQueuedEdit('staleUpdate');
+        if (!result.updated) return recheckEdit();
         activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
@@ -1215,7 +1209,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         inputAreaRef.current?.focus();
       } catch (error) {
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return leaveQueuedEdit('staleUpdate');
+        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return recheckEdit();
         toast.error(t.waitingInputTray.editFailed);
         inputAreaRef.current?.focus();
       }
@@ -1231,7 +1225,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (sent && notice) useToastStore.getState().removeToast(notice);
     if (sent && editNotice.current === notice) editNotice.current = null;
     return sent;
-  }, [editingQueuedInputId, sendingEditId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
+  }, [activeEdit, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1591,15 +1585,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           </div>
         )}
 
-        {editingQueuedInputId && sendingEditId === editingQueuedInputId && (
+        {editSending && (
           <div role="status" className="px-3 py-2 text-xs text-text-secondary">{t.waitingInputTray.editSending}</div>
         )}
         <QueuedInputTray
           sessionId={currentSessionId}
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
-          onEditingSending={setSendingEditId}
-          onEditingGone={leaveQueuedEdit}
+          onEditingStatus={onEditingStatus}
+          onEditingGone={leaveEdit}
           onEdit={(input) => {
             markUserDraftEdit();
             const mode = composerEditModeState({ kind: 'queued-edit', queuedInputId: input.id });

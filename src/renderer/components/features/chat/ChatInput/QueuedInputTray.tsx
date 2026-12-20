@@ -16,7 +16,7 @@ interface QueuedInputTrayProps {
   sessionId: string | null;
   revision: number;
   editingId: string | null;
-  onEditingSending?: (id: string | null) => void;
+  onEditingStatus?: (status: QueuedInput['status']) => void;
   onEditingGone?: (reason: 'withdrawn' | 'gone') => void;
   onEdit: (input: QueuedInput) => void;
 }
@@ -29,7 +29,7 @@ export function QueuedInputTray({
   sessionId,
   revision,
   editingId,
-  onEditingSending,
+  onEditingStatus,
   onEditingGone,
   onEdit,
 }: QueuedInputTrayProps) {
@@ -42,13 +42,13 @@ export function QueuedInputTray({
   const [collapsed, setCollapsed] = useState(false);
 
   // A list request can finish after a withdrawal, a new edit or a session switch.
-  const edit = useRef({ sessionId, editingId, onEditingGone, onEditingSending });
+  const edit = useRef({ sessionId, editingId, onEditingGone, onEditingStatus });
   const withdrawing = useRef<string | null>(null);
   const listRevision = useRef(0);
   useLayoutEffect(() => {
     const sameSession = sessionId === edit.current.sessionId;
-    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone, onEditingSending };
-  }, [sessionId, editingId, onEditingGone, onEditingSending]);
+    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone, onEditingStatus };
+  }, [sessionId, editingId, onEditingGone, onEditingStatus]);
   useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
 
   const refresh = useCallback(async () => {
@@ -69,7 +69,7 @@ export function QueuedInputTray({
     if (!current.editingId) return;
     // Sending leaves the visible count, but the host can still return the same row.
     const row = listed.find(item => item.id === current.editingId);
-    current.onEditingSending?.(row?.status === 'sending' ? row.id : null);
+    if (row) current.onEditingStatus?.(row.status);
     if (current.editingId === withdrawing.current) return;
     if (!row || row.status === 'consumed' || row.status === 'retracted') {
       current.editingId = null;
@@ -86,7 +86,7 @@ export function QueuedInputTray({
       const current = edit.current;
       if (settled.sessionId !== sessionId || current.sessionId !== sessionId) return;
       if (settled.id === current.editingId && (settled.status === 'sending' || settled.status === 'queued')) {
-        current.onEditingSending?.(settled.status === 'sending' ? settled.id : null);
+        current.onEditingStatus?.(settled.status);
       }
       void refresh();
     });

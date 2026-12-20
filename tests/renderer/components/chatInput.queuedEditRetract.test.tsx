@@ -189,6 +189,22 @@ describe('ChatInput queued edits', () => {
     await waitFor(() => expect(mutations.at(-1)).toMatchObject({ action: 'update', payload: { id: 'a' } }));
   });
 
+  it('preserves the existing rejected edit exit after retries are exhausted', async () => {
+    await editA();
+    replaceDraft('Keep after failure');
+    await transition('sending');
+    await transition('failed');
+    expect(row('a').getByText(copy.editing)).toBeTruthy();
+    expect(toasts()).toHaveLength(0);
+    update = async () => { throw new DomainInvokeError('INVALID_STATE', 'not editable'); };
+    enter();
+    await waitFor(() => expect(toasts()).toMatchObject([{ type: 'info', message: copy.editGone }]));
+    expect(editor().textContent).toBe('Keep after failure');
+    expect(row('a').queryByText(copy.editing)).toBeNull();
+    expect(mutations.map(call => call.action)).toEqual(['update']);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('withdrawing B preserves the edit of A', async () => {
     items.push({ ...items[0], id: 'b' });
     await editA();
