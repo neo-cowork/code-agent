@@ -36,6 +36,9 @@ it.each([
   const svg = await waitFor(() => {
     const element = container.querySelector('svg[viewBox^="0 0 ' + width + ' "]');
     expect(element).toBeTruthy();
+    // The SVG is inserted before React commits the fitted height over the cached placeholder.
+    const viewport = element!.parentElement!.parentElement!;
+    expect(parseFloat(viewport.style.height)).toBeCloseTo(height * expectedScale + 32);
     return element!;
   });
   const inner = svg.parentElement!;
