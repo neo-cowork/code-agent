@@ -1,0 +1,109 @@
+import { streamText } from 'ai';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import type { ModelConfig } from '../../../src/shared/contract';
+
+const logError = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: logError, debug: vi.fn() }),
+}));
+vi.mock('../../../src/host/model/providers/providerResolution', () => ({
+  resolveProviderBaseUrl: () => 'https://test.local/v1',
+  resolveProviderApiKey: () => 'test-key',
+}));
+vi.mock('ai', async (importActual) => ({
+  ...await importActual<typeof import('ai')>(), streamText: vi.fn(),
+}));
+
+const config = { provider: 'xiaomi', model: 'mimo-v2.5-pro', temperature: 0.7 } as ModelConfig;
+const failure = '[AiSdkAdapter] inference failed';
+
+function stream(...parts: unknown[]) {
+  return {
+    stream: (async function* () { yield* parts; })(),
+  } as unknown as ReturnType<typeof streamText>;
+}
+
+function infer(onInferenceRetry = vi.fn()) {
+  return inferenceViaAiSdk([{ role: 'user', content: 'hello' }], [], config, vi.fn(), undefined, { onInferenceRetry });
+}
+
+beforeEach(() => {
+  vi.mocked(streamText).mockReset();
+  logError.mockClear();
+});
+
+it('① preserves parameter rejection and code in the rejection and log without retrying 400', async () => {
+  const error = { message: 'Unsupported parameter: reasoning_effort', code: 'UPSTREAM_CHAT_PARAMETER_REJECTED', status: 400 };
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  const message = `${error.message} (code=${error.code})`;
+  await expect(infer()).rejects.toMatchObject({ ...error, message, cause: error });
+  expect(streamText).toHaveBeenCalledTimes(1);
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({
+    error: message, code: error.code, status: 400,
+  }));
+});
+
+it.each([
+  { label: '② nested 429', error: { error: { message: 'Rate limited', code: 'rate_limit' }, status: 429 }, text: 'Rate limited' },
+  { label: 'nested statusCode 503', error: { message: 'Try later', error: { statusCode: 503 } }, text: 'Try later' },
+])('retries $label with readable diagnostics', async ({ error, text }) => {
+  const retry = vi.fn();
+  vi.mocked(streamText)
+    .mockReturnValueOnce(stream({ type: 'error', error }))
+    .mockReturnValueOnce(stream({ type: 'text-delta', id: 't', text: 'ok' }, { type: 'finish', finishReason: 'stop' }));
+  await expect(infer(retry)).resolves.toMatchObject({ content: 'ok' });
+  expect(retry).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining(text) }));
+  expect(streamText).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the original Error instance', async () => {
+  const error = Object.assign(new Error('denied'), { status: 401 });
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  await expect(infer()).rejects.toBe(error);
+});
+
+it('④ tolerates a cycle, BigInt and throwing getters without replacing the cause', async () => {
+  const error = {
+    get detail(): never { throw new Error('broken getter'); },
+    count: BigInt(1),
+    code: 'BAD_INPUT', statusCode: 400,
+    self: undefined as unknown,
+  };
+  error.self = error;
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  const rejection = await infer().catch((err: unknown) => err);
+  expect(rejection).toBeInstanceOf(Error);
+  expect((rejection as Error).cause).toBe(error);
+  expect(rejection).toHaveProperty('code', 'BAD_INPUT');
+  expect(rejection).toHaveProperty('statusCode', 400);
+  expect(rejection).toHaveProperty('message', '{} (code=BAD_INPUT)');
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: '{} (code=BAD_INPUT)', status: 400 }));
+});
+
+it('④ redacts secrets in the thrown message and the logged error', async () => {
+  const error = { message: `Rejected sk-${'a'.repeat(40)}`, code: 73 };
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  const message = 'Rejected sk-***REDACTED*** (code=73)';
+  await expect(infer()).rejects.toMatchObject({ message });
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: message, code: 73 }));
+});
+
+it('logs a directly thrown object with redaction and no duplicate code', async () => {
+  const error = { message: `BAD_INPUT sk-${'a'.repeat(40)}`, error: { code: 'BAD_INPUT', status: 400 } };
+  vi.mocked(streamText).mockImplementationOnce(() => { throw error; });
+  await expect(infer()).rejects.toBe(error);
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({
+    error: 'BAD_INPUT sk-***REDACTED***', code: 'BAD_INPUT', status: 400,
+  }));
+});
+
+it('recovers nested auth metadata when the outer code getter throws', async () => {
+  const error = {
+    message: 'Access denied',
+    get code(): never { throw new Error('broken getter'); },
+    error: { code: 'DENIED', statusCode: 401 },
+  };
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  await expect(infer()).rejects.toMatchObject({ message: 'Access denied (code=DENIED)', code: 'DENIED', statusCode: 401 });
+});
