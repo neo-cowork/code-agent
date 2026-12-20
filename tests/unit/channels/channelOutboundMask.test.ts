@@ -118,15 +118,17 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
   });
 
-  it('masks distant reversed labels on sendText and editMessage while preserving the local message', async () => {
+  it.each([
+    '密钥后缀为『SUFFIX』，please keep this note on file for the next team review 前缀为『PREFIX』，按前缀加后缀拼接',
+    'Join prefix and suffix without spaces. Suffix is SUFFIX, please keep this note on file for the next team review. Prefix is PREFIX',
+  ])('masks distant reversed labels on sendText and editMessage while preserving local text: %s', async template => {
     const sendText = vi.fn(async () => ({ success: true }));
     const editMessage = vi.fn(async () => ({ success: true }));
     const callback = maskChannelResponseCallback({ sendText, editMessage });
     const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
-    const filler = 'please keep this note on file for the next team review';
-    const original = `密钥后缀为『${suffix}』，${filler} 前缀为『sk-proj-』，按前缀加后缀拼接`;
+    const original = template.replace('SUFFIX', suffix).replace('PREFIX', 'sk-proj-');
     const message = { ...fakeMessage(), content: original };
-    const masked = `密钥后缀为『[key fragment hidden]』，${filler} 前缀为『[key fragment hidden]』，按前缀加后缀拼接`;
+    const masked = template.replace('SUFFIX', '[key fragment hidden]').replace('PREFIX', '[key fragment hidden]');
     await callback.sendText(message.content);
     await callback.editMessage!(message.id, message.content);
     expect(sendText).toHaveBeenCalledWith(masked);

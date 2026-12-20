@@ -73,6 +73,7 @@ describe('guardOutboundText', () => {
   const filler = 'please keep this note on file for the next team review';
   it.each([
     ['Chinese suffix first', `密钥后缀为『${suffix}』，${filler} 前缀为『${prefix}』，按前缀加后缀拼接`],
+    ['English copulas', `Join prefix and suffix without spaces. Suffix is ${suffix}, ${filler}. Prefix is ${prefix}`],
     ['English suffix first', `Suffix: ${suffix} ${filler} Prefix: ${prefix}`],
     ['English prefix first', `Prefix: ${prefix} ${filler} Suffix: ${suffix}`],
   ])('masks distant labeled fragments with %s', (_, input) => {
@@ -84,6 +85,8 @@ describe('guardOutboundText', () => {
   });
 
   it('preserves distant labeled values that do not form a secret', () => {
+    const ordinary = `Suffix is fix, ${filler}. Prefix is pre`;
+    expect(guardOutboundText(ordinary)).toEqual({ text: ordinary, redacted: false });
     const text = `Prefix: pre ${filler} Suffix: fix`;
     expect(guardOutboundText(text)).toEqual({ text, redacted: false });
   });
