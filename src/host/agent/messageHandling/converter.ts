@@ -698,7 +698,7 @@ function processFolderAttachment(attachment: MessageAttachment): string {
       fileList += `- ${file.path} (${sizeKB} KB${kind}) → ${access}\n`;
     }
     if (hasFolderPdf([attachment])) {
-      fileList += '\nFor PDFs use ReadDocument (or read_pdf if available) directly with the exact supplied file_path. Never use text Read or shell commands for PDF extraction. If delegating, pass that same path and reading instruction. Keep internal paths and tool names out of replies.\n';
+      fileList += '\nFor PDFs use ReadDocument (or read_pdf if available) directly with the exact supplied file_path. Never use text Read or shell commands for PDF extraction. If delegating, put the exact PDF path in the task inputs and describe the work in plain words without naming any tool: read the PDF document directly, with no shell extraction. Keep internal paths and tool names out of replies.\n';
     }
     fileList += '\nThis is a file list, not file contents. Read files with appropriate tools using only the supplied absolute paths. If a file cannot be read or has no readable path, say it cannot be read and ask the user to re-attach; never guess its nature (for example, that it is scanned).';
   }

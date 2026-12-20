@@ -257,3 +257,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-19 / N-FIX-APPROVED-FILE-EDIT-RESTART-READ-TRACKING / 提取 Read 摘要解析函数，投影规则不变。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，快照无差异。
 - 2026-12-19 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Judge rework: English requests using make are no longer quoted as preview titles. Re-recorded 8 sessions and 17 turns with zero corpus diff; the recorded model requests are unchanged.
 - 2026-12-20 / N-FIX-CAPABILITY-FALLBACK-MISLABELED-UNAVAILABLE / 仅调整模型响应后的回落原因、展示和评分。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，请求快照零差异。
+- 2026-12-20 / N-FIX-FOLDER-PDF-TOOL-EXPOSURE / 文件夹 PDF 委派指令和文本读取结果已调整，npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，现有语料快照零差异。

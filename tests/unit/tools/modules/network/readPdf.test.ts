@@ -257,7 +257,8 @@ describe('readPdfModule (native)', () => {
       if (result.ok) {
         expect(result.output).toContain('DocBench selectable body');
         expect(result.output).toContain('本地文本抽取');
-        expect(result.output).toContain('prompt 未生效');
+        expect(result.output).toContain('以下是从文档中提取的全部文本，无需再次提取。');
+        expect(result.output).not.toContain('prompt');
         expect(result.meta).toMatchObject({ processingMethod: 'text' });
       }
     });

@@ -223,7 +223,7 @@ async function finishPdfResult(
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
   output += `处理方式: ${methodLabel}\n`;
   if (method === 'text') {
-    output += `说明: prompt 未生效（本地抽取不支持指令）\n`;
+    output += `说明: 以下是从文档中提取的全部文本，无需再次提取。\n`;
   }
   output += `\n`;
   output += content;
