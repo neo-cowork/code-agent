@@ -3,6 +3,7 @@
 // PreCompact: 压缩上下文前保留关键信息
 // ============================================================================
 
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import * as crypto from 'crypto';
 import { createLogger } from '../../services/infra/logger';
 import type { CompactContext, HookExecutionResult } from '../../protocol/events';
@@ -335,9 +336,10 @@ function extractUserRequirements(messages: Message[]): string[] {
     if (message.role !== 'user') continue;
     if (!message.content) continue;
     // 多轮对话中每条用户消息都可能是指令，不再用关键词过滤
-    if (message.content.length <= 10) continue;
+    const request = extractUserRequest(message.content);
+    if (request.length <= 10) continue;
 
-    const requirement = message.content.substring(0, 500);
+    const requirement = request.substring(0, 500);
     if (!requirements.includes(requirement)) {
       requirements.push(requirement);
     }
@@ -358,7 +360,7 @@ function extractWorkingContext(messages: Message[]): PreservedContext['workingCo
     .slice(-3);
 
   if (recentUserMessages.length > 0) {
-    context.currentTask = recentUserMessages[recentUserMessages.length - 1].content?.substring(0, 200);
+    context.currentTask = extractUserRequest(recentUserMessages[recentUserMessages.length - 1].content ?? '').substring(0, 200);
   }
 
   // 提取最近操作的文件
