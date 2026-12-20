@@ -1,6 +1,6 @@
 import { demoText } from '@shared/demoDraftText';
 
-export const draftCopy = {
+const draftCopy = {
   zh: {
     ...demoText.zh,
     make: '生成技能草稿', edit: '编辑步骤', badge: '来自示范', save: '保存草稿', saved: '已保存，原始记录已清除。后续修改自动保存。',
