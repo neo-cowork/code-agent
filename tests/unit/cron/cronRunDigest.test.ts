@@ -4,6 +4,43 @@ import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
 import { readableCronRunText, splitCronRunMessage } from '../../../src/shared/cronRunMessage';
+import { malformedCronReply } from './malformedCronReply';
+
+describe('cron reply boundaries', () => {
+  it('keeps the question, paired alert and delivery notice after a mismatched summary', () => {
+    expect(splitCronRunMessage(malformedCronReply)).toEqual([
+      { kind: 'text', text: expect.stringContaining('所以没有生成文件'), artifacts: [] },
+      { kind: 'summary', text: expect.stringContaining('需要你拍板的一件事'), artifacts: [] },
+      { kind: 'alert', text: '两个选题都查到了可用于通讯写作的新做法和明确启示。', artifacts: [] },
+      { kind: 'text', text: expect.stringContaining('交付物核对说明'), artifacts: [] },
+    ]);
+    const visible = readableCronRunText(malformedCronReply);
+    expect(visible).toContain('需要你拍板的一件事');
+    expect(visible).toContain('明确启示');
+    expect(visible).toContain('选题进展_2026-12-13.md（文件不存在）');
+    expect(visible).not.toMatch(/cron_|urgency|can_wait/);
+    expect(parseCronRunDigest(malformedCronReply)).toStrictEqual({ artifacts: [] });
+  });
+
+  it('uses the first closer even when a matching closer follows, and removes orphans', () => {
+    expect(splitCronRunMessage(
+      '<cron_snapshot>private</cron_summary><cron_alert>news</cron_snapshot>'
+      + '<cron_summary>urgency: can_wait\nresult\nartifact: report.md</cron_alert>after</cron_summary>ward',
+    )).toEqual([
+      { kind: 'alert', text: 'news', artifacts: [] },
+      { kind: 'summary', text: 'result', artifacts: ['report.md'] },
+      { kind: 'text', text: 'afterward', artifacts: [] },
+    ]);
+  });
+
+  it('renders paired blocks and only streams an unfinished alert body', () => {
+    const paired = '<cron_snapshot>private</cron_snapshot><cron_summary>result</cron_summary><cron_alert>news</cron_alert>';
+    expect(readableCronRunText(paired)).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_summary>draft')).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_snapshot>draft')).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_alert>draft')).toBe('result\n\nnews\n\ndraft');
+  });
+});
 
 describe('parseCronRunDigest', () => {
   it('parses the square-bracket reply from the Chinese no-folder run', () => {
