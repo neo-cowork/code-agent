@@ -363,6 +363,8 @@ export const CRON_RESULT_PUSH = {
    */
   LAST_PUSHED_CONTEXT_KEY: 'lastPushedResult',
   LAST_PUSHED_TARGET_CONTEXT_KEY: 'lastPushedTarget',
+  /** Only for truncated snapshots. Covers the entire whitespace-folded report. */
+  LAST_PUSHED_DIGEST_CONTEXT_KEY: 'lastPushedFullDigest',
 } as const;
 
 /** GAP-005: 经验沉淀管线（learningPipeline → failure journal / skill 草稿） */

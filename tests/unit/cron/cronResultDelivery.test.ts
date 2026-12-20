@@ -168,14 +168,32 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
     expect(sendMessage).toHaveBeenCalledTimes(2);
   });
 
-  // 去重键落库前按快照同一口径截断（8KB UTF-8），比较也用同一口径：
-  // 超长按截断后形态比对，≤8KB 正文则「一字不差不推」严格成立。
+  it('delivers a changed final fact beyond the same 8 KiB prefix', async () => {
+    const definition = job('feishu:oc_group1');
+    const prefix = 'x'.repeat(CRON_AGENT_SNAPSHOT.MAX_BYTES);
+    const first = prefix + ' passed 18';
+    const changed = prefix + ' passed 20';
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValue({ hasNews: { choice: 'no', confidence: 1 } });
+    expect((await deliver(definition, first, judge).outcome).note).toBe('pushed');
+    expect((await deliver(definition, changed, judge).outcome).note).toBe('pushed');
+    expect(sendMessage.mock.calls.map(args => args[2])).toEqual([first, changed]);
+    expect((await deliver(definition, prefix, judge).outcome).note).toBe('pushed');
+    expect((await deliver(definition, changed, judge).outcome).note).toBe('pushed');
+    expect(sendMessage.mock.calls.map(args => args[2])).toEqual([first, changed, prefix, changed]);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
   it('compares and stores lastPushed with the shared 8KB truncation', async () => {
     const longBody = `${'长'.repeat(CRON_AGENT_SNAPSHOT.MAX_BYTES)}尾巴`;
     const truncated = truncateUtf8Snapshot(longBody).value;
     const definition = job('feishu:oc_group1');
     definition.action = { ...definition.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: truncated } } as typeof definition.action;
 
+    // A prefix alone cannot prove equality. Establish a full baseline by actually sending.
+    expect((await deliver(definition, longBody).outcome).note).toBe('pushed');
+    expect(definition.action).toMatchObject({ context: { lastPushedResult: truncated } });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    sendMessage.mockClear();
     const result = await deliver(definition, longBody).outcome;
 
     expect(result).toEqual({ delivered: false, note: 'duplicate' });
