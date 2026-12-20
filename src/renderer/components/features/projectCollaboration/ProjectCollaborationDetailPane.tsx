@@ -79,7 +79,11 @@ const RoundItem: React.FC<{
 }> = ({ round, index, renderMarkdown, onOpenConversation }) => {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const reply = round.reply ?? '';
+  const { conversationId } = round;
+  // Models sometimes wrap the proposed file in a Markdown code fence.
+  const reply = renderMarkdown
+    ? (round.reply ?? '').replace(/^```(?:markdown|md)[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim, '$1')
+    : round.reply ?? '';
   const needsClamp = reply.length > REPLY_CLAMP_CHARS;
   const shownReply = expanded || !needsClamp ? reply : `${reply.slice(0, REPLY_CLAMP_CHARS)}…`;
   const MarkdownCore = useMarkdownCore(renderMarkdown ? shownReply : '');
@@ -93,10 +97,10 @@ const RoundItem: React.FC<{
         <span className="flex shrink-0 items-center gap-1.5">
           <span className="text-[10px] text-zinc-600">{formatTime(round.at, language)}</span>
           {/* 轮级跳转（ADR-035）：跳到该轮真正发生的会话 */}
-          {onOpenConversation && round.conversationId && (
+          {onOpenConversation && conversationId && (
             <button
               type="button"
-              onClick={() => onOpenConversation(round.conversationId!)}
+              onClick={() => onOpenConversation(conversationId)}
               className="inline-flex items-center gap-0.5 rounded border border-zinc-800 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-500 hover:border-badge-success/30 hover:text-badge-success"
               data-testid={`neo-topic-round-open-${index}`}
             >

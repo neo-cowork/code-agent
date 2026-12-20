@@ -1002,9 +1002,13 @@ describe('file consent in the work card detail', () => {
     const grantFile = vi.spyOn(tagClient, 'grantFile').mockResolvedValue(granted);
     const continueAndRun = vi.fn().mockResolvedValue({ roundTurnId: 'round-two' });
     useNeoWorkCardStore.setState({ continueAndRun, detailsById: { card: detail } });
+    const messages = { 'session-1': [
+      { id: 'request', role: 'user' as const, content: 'Pack', timestamp: 1, metadata: { neoTag: { workCardId: 'card' } } },
+      { id: 'reply', role: 'assistant' as const, content: 'Not saved.\n\n```markdown\n# Packing\n```', timestamp: 2 },
+    ] };
     function Pane() {
       const current = useNeoWorkCardStore(state => state.detailsById.card);
-      return <ProjectCollaborationDetailPane detail={current} onOpenConversation={vi.fn()} messagesByConversation={{}} />;
+      return <ProjectCollaborationDetailPane detail={current} onOpenConversation={vi.fn()} messagesByConversation={messages} />;
     }
     render(<Pane />);
     fireEvent.click(screen.getByTestId('neo-topic-detail-file-grant'));
@@ -1016,6 +1020,7 @@ describe('file consent in the work card detail', () => {
     const confirm = await screen.findByTestId('neo-topic-detail-file-grant-confirm');
     expect(screen.getByTestId('neo-topic-detail-failed').textContent).toContain('Weekend');
     expect(screen.getByTestId('neo-topic-detail-failed').textContent).toContain(path);
+    expect(await screen.findByRole('heading', { name: 'Packing' })).toBeTruthy();
     expect(grantFile).not.toHaveBeenCalled();
     fireEvent.click(confirm);
     await waitFor(() => expect(screen.queryByTestId('neo-topic-detail-failed')).toBeNull());
