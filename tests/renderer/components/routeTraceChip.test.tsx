@@ -1,10 +1,52 @@
+// @vitest-environment jsdom
 import React from 'react';
+import { cleanup, render } from '@testing-library/react';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 
+const initialLanguage = useAppStore.getState().language;
+
 afterEach(() => {
+  cleanup();
+  useAppStore.setState({ language: initialLanguage });
   vi.useRealTimers();
+});
+
+describe.each(['zh', 'en'] as const)('RouteTraceChip %s', (language) => {
+  const labels = language === 'zh'
+    ? ['能力切换', '视觉能力', '可用性降级']
+    : ['Capability switch', 'Vision needed', 'Model unavailable'];
+  it.each([
+    ['reasoning', 'capability-fallback', 'capability', 'reasoning', labels[0]],
+    ['other', 'capability-fallback', undefined, undefined, labels[0]],
+    ['legacy with kind', 'fallback-availability', 'capability', 'reasoning', labels[0]],
+    ['kind only', 'fallback-availability', 'capability', undefined, labels[0]],
+    ['capability only', 'fallback-availability', undefined, 'reasoning', labels[0]],
+    ['vision', 'capability-vision', undefined, undefined, labels[1]],
+    ['legacy vision', 'fallback-availability', 'capability', 'vision', labels[1]],
+    ['availability', 'fallback-availability', 'availability', undefined, labels[2]],
+    ['legacy without kind', 'fallback-availability', undefined, undefined, labels[2]],
+  ] as const)('%s (%s, %s, %s) → %s checks text-badge-warning and icon', (
+    _name, reason, fallbackKind, fallbackCapability, label,
+  ) => {
+    useAppStore.setState({ language });
+    const { getByTestId } = render(<RouteTraceChip decision={{
+      requestedProvider: 'openai', requestedModel: 'source',
+      resolvedProvider: 'openai', resolvedModel: 'target',
+      role: null, billingMode: 'plan', fallbackFrom: 'openai/source',
+      reason, fallbackKind, fallbackCapability,
+    }} />);
+    const chip = getByTestId('route-trace-chip');
+    const warning = label === labels[2];
+    expect(chip.textContent).toContain(label);
+    expect(chip.textContent?.includes(labels[2])).toBe(warning);
+    expect(chip.classList.contains('text-badge-warning')).toBe(warning);
+    expect(chip.classList.contains('text-zinc-400')).toBe(!warning);
+    expect(chip.querySelector('.lucide-git-branch') !== null).toBe(!warning);
+    expect(chip.querySelector('.lucide-triangle-alert, .lucide-alert-triangle') !== null).toBe(warning);
+  });
 });
 
 describe('RouteTraceChip', () => {

@@ -105,6 +105,7 @@ export class InferenceCache {
       responseFormat: config.responseFormat,
       thinkingBudget: config.thinkingBudget,
       reasoningEffort: options?.reasoningEffort ?? config.reasoningEffort,
+      disableSummaryReasoning: options?.disableSummaryReasoning,
       searchEnabled: options?.searchEnabled !== false,
       toolChoice: options?.toolChoice,
     });

@@ -398,7 +398,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   resolvedProvider: z.string(),
   resolvedModel: z.string(),
   role: z.string().nullable(),
-  reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
+  reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'capability-fallback', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
   fallbackRoute: modelFallbackRouteSchema.optional(),

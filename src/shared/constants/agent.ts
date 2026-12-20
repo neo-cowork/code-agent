@@ -183,8 +183,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v225: keep command center lane terminology internal during hand-offs.
 // sys-v226: return the app retraction receipt for redundant voice cancellation.
 // sys-v228: explain read-only calendar access on scheduled role runs.
-// sys-v229: distinguish human login fields from instructions to the assistant in Jev.
-export const PROMPT_VERSION = 'sys-v229' as const;
+// sys-v229: preserve the user request before applying PreCompact hook limits.
+// sys-v230: distinguish human login fields from instructions to the assistant in Jev.
+export const PROMPT_VERSION = 'sys-v230' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
