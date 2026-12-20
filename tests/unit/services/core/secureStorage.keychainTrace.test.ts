@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const createClient = vi.hoisted(() => vi.fn());
+vi.mock('@supabase/supabase-js', () => ({ createClient }));
+
 const keytarState = vi.hoisted(() => ({
   current: null as null | {
     setPassword: (service: string, account: string, password: string) => Promise<void>;
@@ -113,7 +116,7 @@ describe('SecureStorage Keychain degrade trace reasons (FB 03)', () => {
     process.env.CODE_AGENT_WEB_MODE = 'true';
     process.env.CODE_AGENT_BUNDLE_ID = 'com.linchen.code-agent.dev2';
     const denied = new Error('User denied access');
-    keytarMock.getPassword.mockRejectedValueOnce(denied).mockResolvedValueOnce('session-json');
+    keytarMock.getPassword.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied).mockResolvedValueOnce('session-json');
     const { getSecureStorage } = await import('../../../../src/host/services/core/secureStorage');
     const storage = getSecureStorage();
 
@@ -122,7 +125,10 @@ describe('SecureStorage Keychain degrade trace reasons (FB 03)', () => {
     expect(loggerMock.error).toHaveBeenCalledWith('Failed to get session from Keychain:', {
       reason: 'keychain_read_error', error: denied,
     });
-    await expect(storage.getItem('sb-example-auth-token')).resolves.toBe('local-session');
+    const { initSupabase } = await import('../../../../src/host/services/infra/supabaseService');
+    initSupabase('https://example.supabase.co', 'fixture');
+    const adapter = createClient.mock.calls[0][2].auth.storage;
+    await expect(adapter.getItem('sb-example-auth-token')).resolves.toBe('local-session');
     await expect(storage.getSessionFromKeychain()).resolves.toBe('session-json');
 
     const account = 'supabase-session:com.linchen.code-agent.dev2';
