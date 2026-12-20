@@ -209,7 +209,7 @@ function finalReplyText(messages: readonly Message[]): string {
  * bash/脚本产出没有 outputPath 可报，只进 nudgeManager 修改账（turnOutcomeStamp 同口径）。
  * reported 是第四处来源：命令输出/最终回复里报告、盘上核对过的本轮新文件（deliverableProducedFiles）。
  */
-function runTouchedPathValues(
+export function runTouchedPathValues(
   messages: readonly Message[],
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],

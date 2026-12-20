@@ -6,6 +6,7 @@
 // 启动时剩下的标记 = 上个进程没来得及收尾的任务，补一条与正常终态同形的失败消息。
 // 选文件而不是扩账本 store：账本 store 只认终态行，加「运行中」行要动 schema 与查询面，
 // 而这里只需要「进程死了还剩谁」一个事实；每任务一个文件也避开并发读改写。
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
@@ -35,6 +36,7 @@ const logger = createLogger('SessionCommandRestartRecovery');
 const SESSION_COMMAND_TASK_INTERRUPTED_REASON = 'session_command_task_interrupted_by_restart';
 
 interface RunningMarker {
+  requestedOutputs?: RequestedOutputs;
   taskId: string;
   sessionId: string;
   title: string;
@@ -74,6 +76,7 @@ export function markSessionCommandTaskRunning(task: {
   createdAt: number;
   permissionRoleId?: string;
   workspaceScope?: { primaryRoot?: string };
+  options?: { requestedOutputs?: RequestedOutputs };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -84,6 +87,7 @@ export function markSessionCommandTaskRunning(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: Date.now(),
+      requestedOutputs: task.options?.requestedOutputs,
       permissionRoleId: task.permissionRoleId,
       ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
@@ -127,6 +131,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   summary?: string;
   detail?: string;
   workspaceScope?: { primaryRoot?: string };
+  options?: { requestedOutputs?: RequestedOutputs };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -137,6 +142,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: task.createdAt,
+      requestedOutputs: task.options?.requestedOutputs,
       ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
     try {
@@ -267,6 +273,13 @@ async function writeInterruptedMessage(marker: RunningMarker, locale: 'zh' | 'en
   await getSessionManager().addMessageToSession(marker.sessionId, buildInterruptedMessage(marker, locale, text));
 }
 
+function recoveredMetadata(marker: RunningMarker) {
+  return {
+    shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId,
+    ...(marker.requestedOutputs && { requestedOutputs: marker.requestedOutputs }),
+  };
+}
+
 function writeInterruptedLedgerRow(
   ledger: ReturnType<typeof getBackgroundTaskLedger>,
   marker: RunningMarker,
@@ -288,7 +301,7 @@ function writeInterruptedLedgerRow(
       startedAt: marker.startedAt,
       completedAt: now,
       failure: { message: text, reason: SESSION_COMMAND_TASK_INTERRUPTED_REASON },
-      metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
+      metadata: recoveredMetadata(marker),
     });
   } catch (error) {
     logger.warn('Restart recovery could not record the ledger row', {
@@ -367,7 +380,7 @@ async function recoverDeferredTerminalResult(
         ...(!terminal.browserTakeoverWaiting && terminal.status === 'failed' && terminal.detail
           ? { failure: { message: terminal.detail, reason: 'session_command_task_failed' } }
           : {}),
-        metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
+        metadata: recoveredMetadata(marker),
       });
     }
   } catch (error) {

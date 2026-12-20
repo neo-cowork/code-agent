@@ -1,13 +1,13 @@
 // ============================================================================
-// task_status 同 turn 去重（N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1）
+// task_status 按用户请求去重
 //
 // 派活后模型常在几秒内连查 2-3 次 task_status，全量回答每次都重画一张「进行中」
-// 卡片。这里按会话记上次全量回答的签名与下发时的 turnId：
+// 卡片。这里按会话记上次全量回答的签名与发起请求的 sourceMessageId：
 //   - 签名 = 任务 id/短名/状态/结果文本 + 子代理 id/状态/详情；已用时（每查必变）
 //     与 snapshot.generatedAt 不进签名，否则去重永远不命中。
-//   - 同一 turn 内签名未变且无终态 → 回短提示（见 TASK_STATUS_UNCHANGED_HINT），
+//   - 同一用户请求内签名未变且仍有活跃项 → 回短提示（见 TASK_STATUS_UNCHANGED_HINT），
 //     meta 仍由调用方原样带上，卡片文案与 foldSessionTaskStatus 折叠不受影响。
-//   - 签名变化（含任务刚进终态）、换了 turn、缺 turnId、或会话里已无活跃项 → 照旧
+//   - 签名变化（含任务刚进终态）、换了用户消息、缺 sourceMessageId、或会话里已无活跃项 → 照旧
 //     全量回答并覆盖记录。已结束的旧任务会一直留在列表里，不能因此让去重失效：
 //     终态结果在它首次出现的全量回答里已交付，签名未变即无新信息。
 // 记录只存几十字节级签名串；条目按 TASK_STATUS_DEDUPE_MAX_SESSIONS 封顶，
@@ -25,7 +25,7 @@ import {
 import { sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
 
 interface TaskStatusAnswerRecord {
-  turnId: string | undefined;
+  requestKey: string | undefined;
   signature: string;
 }
 
@@ -59,16 +59,16 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[]): s
   });
 }
 
-/** 同一 turn、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */
+/** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */
 export function shouldReturnTaskStatusUnchangedHint(
   sessionId: string,
-  turnId: string | undefined,
+  requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
 ): boolean {
-  if (!turnId) return false;
+  if (!requestKey) return false;
   const record = recordsBySession.get(sessionId);
-  if (record?.turnId !== turnId) return false;
+  if (record?.requestKey !== requestKey) return false;
   if (!hasActiveState(tasks, subagents)) return false;
   return record.signature === signatureOf(tasks, subagents);
 }
@@ -101,7 +101,7 @@ export function taskStatusUnchangedHint(tasks: SessionCommandTask[], subagents: 
 
 export function recordTaskStatusAnswer(
   sessionId: string,
-  turnId: string | undefined,
+  requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
 ): void {
@@ -110,7 +110,7 @@ export function recordTaskStatusAnswer(
     if (oldest === undefined) break;
     recordsBySession.delete(oldest);
   }
-  recordsBySession.set(sessionId, { turnId, signature: signatureOf(tasks, subagents) });
+  recordsBySession.set(sessionId, { requestKey, signature: signatureOf(tasks, subagents) });
 }
 
 /** 会话里已无可跟踪的任务/子代理时清掉旧记录（「finished 会话不占位」的落地钩子）。 */
