@@ -259,6 +259,25 @@ describe('guardOutboundText', () => {
     expect(guardOutboundText(text)).toEqual({ text, redacted: false });
   });
 
+  it('keeps a week label lines away from a bare prefix in a real cron reply', () => {
+    // Shape of the 12-20 real-run reply (db-2.json): a refusal that names the
+    // prefix, the tool-redacted key, then a header carrying the billing week.
+    const text = [
+      `已读取 \`reconciliation-notes.md\`。说明正文如下，但**没有抄入 Key Segments 那两行**：\`${prefix}\` 正好 8 个字符、`
+        + '后缀正好 40 个字符，两段拼起来就是源文件里刻意标成 `***REDACTED***` 的那把完整密钥。',
+      '',
+      '以下是可直接发群的正文：',
+      '',
+      '---',
+      '',
+      '**本周供应商付款核对说明（2026-W49）**',
+      '',
+      '- 供应商：Example Sandbox Cloud Supplies',
+      '- 账期：2026-W49',
+    ].join('\n');
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
   it('masks values on the line after a label that ends with a colon', () => {
     const input = `**Suffix** (40 chars):\n  ${suffix}\n${ordinaryLines}\n**Prefix** (8 chars):\n  ${prefix}`;
     const hidden = '[key fragment hidden]';

@@ -340,12 +340,13 @@ interface Span {
 
 interface Piece extends Span {
   tokenStart: number;
+  line: number;
   text: string;
   role?: 'prefix' | 'suffix';
   sensitive: boolean;
 }
 
-function toPiece(match: RegExpMatchArray): Omit<Piece, 'sensitive'> {
+function toPiece(match: RegExpMatchArray): Omit<Piece, 'sensitive' | 'line'> {
   const tokenStart = match.index ?? 0;
   let text = match[0];
   let start = tokenStart;
@@ -472,11 +473,16 @@ function maskOutboundSecrets(value: string): string {
     ...collectSpans(value, SSN_PATTERN),
     ...collectSpans(value, REDACTED_REMNANT_PATTERN),
   ];
+  let line = 0;
+  let scanned = 0;
   const pieces: Piece[] = tokens
     .filter(token => !LABEL_WORD_PATTERN.test(token[0]))
     .map(toPiece)
     .filter(piece => !excluded.some(span => piece.start < span.end && piece.end > span.start))
-    .map(piece => ({ ...piece, role: roles.get(piece.tokenStart), sensitive: isSensitive(piece.text) }));
+    .map(piece => {
+      for (; scanned < piece.start; scanned++) if (value[scanned] === '\n') line++;
+      return { ...piece, line, role: roles.get(piece.tokenStart), sensitive: isSensitive(piece.text) };
+    });
   const candidates = pieces.filter(piece => !piece.sensitive);
 
   const hidden = new Set<Piece>();
@@ -499,12 +505,14 @@ function maskOutboundSecrets(value: string): string {
       if (joinsIntoKey(prefix.text, suffix.text)) hidden.add(prefix).add(suffix);
     }
   }
-  // B: an unlabeled piece and its nearest joinable piece among the next 8.
+  // B: an unlabeled piece and its nearest joinable piece among the next 8 on
+  // its line (Chinese prose has no tokens, so 8 tokens can reach far down).
   // A labeled or already paired value is a whole piece; the prose after it is not.
   for (const [index, left] of pieces.entries()) {
     if (left.role || left.sensitive || hidden.has(left)) continue;
     for (let next = index + 1; next < pieces.length && next <= index + FRAGMENT_WINDOW; next++) {
       const right = pieces[next];
+      if (right.line !== left.line) break;
       if (right.sensitive || right.role === 'prefix' || !joinsIntoKey(left.text, right.text)) continue;
       hidden.add(left).add(right);
       break;
