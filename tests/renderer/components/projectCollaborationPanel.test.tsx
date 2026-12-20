@@ -280,6 +280,70 @@ describe('ProjectCollaborationPanel = @neo topic 目录', () => {
     expect(html).toContain('data-testid="project-collaboration-page"');
   });
 
+  const openForm = () => fireEvent.click(screen.getByTestId('neo-new-work-card'));
+  const taskField = () => screen.getByTestId<HTMLTextAreaElement>('neo-new-work-card-task');
+  const fileField = () => screen.getByLabelText<HTMLInputElement>('项目内文件名（选填）');
+  const consent = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /允许 Neo/ });
+  const escape = () => fireEvent.keyDown(document, { key: 'Escape' });
+  const discardTitle = '放弃这张工作卡的内容？';
+  const panel = (projectId = 'project-1') => (
+    <ProjectCollaborationPanel projectId={projectId} details={[]} sourceMessagesByConversation={{}} />
+  );
+
+  it.each([
+    ['backdrop', () => fireEvent.click(screen.getByRole('dialog').previousElementSibling!)],
+    ['Escape', escape],
+    ['header close', () => fireEvent.click(screen.getByRole('button', { name: '关闭' }))],
+    ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: '取消' }))],
+  ] as const)('protects a draft on %s and closes directly when empty', (_, close) => {
+    render(panel());
+    openForm();
+    const draft = '整理本周进度'.repeat(12).concat('\n').repeat(20).slice(0, 1458);
+    fireEvent.change(taskField(), { target: { value: draft } });
+    close();
+    expect(screen.getByRole('dialog', { name: discardTitle })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(document.activeElement).toBe(taskField());
+    expect(taskField().value).toBe(draft);
+
+    close();
+    expect(screen.getByRole('dialog', { name: discardTitle })).toBeTruthy();
+    escape();
+    expect(screen.queryByText(discardTitle)).toBeNull();
+    expect(document.activeElement).toBe(taskField());
+    expect(taskField().value).toBe(draft);
+
+    close();
+    fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openForm();
+    expect(taskField().value).toBe('');
+    fireEvent.change(taskField(), { target: { value: '  ' } });
+    close();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('protects a file-only edit and resets the whole form when switching projects', () => {
+    const { rerender } = render(panel());
+    openForm();
+    fireEvent.change(fileField(), { target: { value: 'report.md' } });
+    fireEvent.click(consent());
+    escape();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(fileField().value).toBe('report.md');
+    expect(consent().checked).toBe(true);
+    fireEvent.change(taskField(), { target: { value: '整理周报' } });
+    escape();
+    expect(screen.getByText(discardTitle)).toBeTruthy();
+    rerender(panel('project-2'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openForm();
+    expect(taskField().value).toBe('');
+    expect(fileField().value).toBe('');
+    fireEvent.change(fileField(), { target: { value: 'report.md' } });
+    expect(consent().checked).toBe(false);
+  });
+
   it('creates a work card from the explicit project entry using the active session', async () => {
     const createAndRun = vi.fn(async (_request: CreateNeoWorkCardDraftRequest): Promise<CreateNeoWorkCardDraftResult> => ({
       detail: makeDetail({ id: 'created', title: '整理竞品' }),
@@ -327,6 +391,8 @@ describe('ProjectCollaborationPanel = @neo topic 目录', () => {
     expect(useSessionStore.getState().currentSessionId).toBe('session-other-project');
     expect(useSessionStore.getState().messages).toEqual([]);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '让 Neo 开始一件新工作' })).toBeNull());
+    openForm();
+    expect(taskField().value).toBe('');
   });
 
   it('does not expose new-card creation from the global read-only directory', () => {
@@ -459,10 +525,16 @@ describe('ProjectCollaborationPanel = @neo topic 目录', () => {
     render(<ProjectCollaborationPanel projectId="project-1" projectWorkspacePath="/project-a" details={[]} sourceMessagesByConversation={{}} />);
     fireEvent.click(screen.getByTestId('neo-new-work-card'));
     fireEvent.change(screen.getByTestId('neo-new-work-card-task'), { target: { value: '执行失败也要提示' } });
+    fireEvent.change(fileField(), { target: { value: 'report.md' } });
+    fireEvent.click(consent());
     fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
 
     await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toContain('模型配置不可用'));
     expect(deleteSession).toHaveBeenCalledWith('session-created');
+    expect(screen.getByTestId('neo-new-work-card-error').textContent).toContain('模型配置不可用');
+    expect(taskField().value).toBe('执行失败也要提示');
+    expect(fileField().value).toBe('report.md');
+    expect(consent().checked).toBe(true);
   });
 
   it('offers new-card creation for a folderless project', () => {
