@@ -26,6 +26,7 @@ import { resumeSurvivingParkedApproval, type ParkedApprovalResumePorts } from '.
 import { computeLedgerArgsSurvival, describeParkedApprovalClosure } from '../../../src/host/agent/parkedApprovalSurvival';
 import { mapDurableRunToSessionStatus } from '../../../src/host/app/durableRunReadService';
 import { LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../../src/shared/constants/pendingApproval';
+import { MAX_AUTO_RESUME_COUNT } from '../../../src/shared/contract/durableRun';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 import type { Message, Session } from '../../../src/shared/contract';
 
@@ -299,5 +300,68 @@ describe('parked approval closure → ledger denied result + run leaves waiting 
     expect((await runs.get('run-8'))?.status).toBe('cancelled');
     expect(approvals.getById('launch-fresh')?.status).toBe('pending');
     expect((await runs.get('run-9'))?.status).toBe('waiting');
+  });
+
+  // 停车审批收口只管根 run。重启后答完会话最后一张审批，不能顺手把已停靠的子 run 收成 cancelled，
+  // 否则这些子 run 的「继续」入口就没了（PR #4803 I2）。
+  it.each(['completed', 'running'] as const)('父 run 重启前 %s：答完最后一张停车审批后，已停靠的子 run 全部仍是 waiting', async (rootAtBoot) => {
+    seedSession('s16', '/work/s16');
+    seedRow('a16', 's16', 'call-s16', 1_500);
+    await registry.startDurable({ runId: 's16-root', sessionId: 's16', workspace: dir, cwd: dir }, 1_000);
+    const children = ['user_stop', 'quota_wait', 'env_blocked', 'budget_exhausted'] as const;
+    for (const [index, cause] of children.entries()) {
+      const runId = `s16-${cause}`;
+      await registry.startAuxiliaryDurableChild({ runId, sessionId: 's16', workspace: dir, cwd: dir }, 's16-root', 1_100 + index);
+      if (cause === 'budget_exhausted') {
+        // 同 durableRunKernel 的预算耗尽停靠：只写信封。
+        const envelope = (await runs.get(runId))!;
+        await runs.replaceRecoveryProjection({
+          runId, attempt: envelope.attempt, expectedOwnerEpoch: envelope.owner!.epoch, status: 'waiting',
+          pendingOperations: await runs.listPendingOperations(runId), interruptCause: cause,
+          autoResumeCount: MAX_AUTO_RESUME_COUNT, updatedAt: 1_200,
+        });
+      } else {
+        await registry.parkDurable(runId, {
+          now: 1_200, reason: cause,
+          ...(cause === 'env_blocked'
+            ? { envBlocked: { class: 'model_capability', target: 'model' }, armEnvWaiter: false }
+            : {}),
+        });
+      }
+      expect(await runs.get(runId)).toMatchObject({ status: 'waiting', interruptCause: cause });
+    }
+    if (rootAtBoot === 'completed') {
+      await registry.terminalDurable('s16-root', {
+        now: 1_300, status: 'completed',
+        event: { type: 'run_completed', payload: {}, recordedAt: 1_300 },
+      });
+    }
+
+    const counts = hydrateApprovalGatesAtBoot(approvals, 1_800, {
+      loadSessionMessages: (id) => sessions.getMessages(id),
+      resolveWorkingDirectory: () => '/work/s16',
+      durableRunRepository: runs,
+      persistToolMessage,
+    });
+    await flush();
+    expect(counts.survived).toBe(1);
+
+    const ports = {
+      repo: approvals,
+      loadMessages: (id: string) => sessions.getMessages(id),
+      resolveWorkingDirectory: () => '/work/s16',
+      executeTool: vi.fn(async () => ({ success: true, output: 'ok' })),
+      persistToolMessage,
+      now: () => 2_000,
+      durableRunRepository: runs,
+    } as unknown as ParkedApprovalResumePorts;
+    await expect(resumeSurvivingParkedApproval({ requestId: 'a16', response: 'allow', now: 2_000, ports }))
+      .resolves.toMatchObject({ handled: true, status: 'executed' });
+
+    // 父 run 已终态，或刚被这次收口收成终态。
+    expect((await runs.get('s16-root'))?.status).toBe(rootAtBoot === 'completed' ? 'completed' : 'cancelled');
+    for (const cause of children) {
+      expect((await runs.get(`s16-${cause}`))?.status, cause).toBe('waiting');
+    }
   });
 });

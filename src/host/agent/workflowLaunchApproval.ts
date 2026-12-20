@@ -10,6 +10,8 @@
 // 经构造注入（默认走 BrowserWindow + EventBus），方便单测无需 mock platform/bus。
 // ============================================================================
 
+import { parkedDecisionNotificationCopy } from '../../shared/i18n/parkedDecisionNotifications';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { hasInteractiveUi } from '../platform';
 import { holdStallClock } from './stallObserver';
 import { createLogger } from '../services/infra/logger';
@@ -129,10 +131,11 @@ export class WorkflowLaunchApprovalGate {
     const promise = this.waitForDecision(request.id, interactive);
     if (interactive) {
       this.deliver({ type: 'requested', request: { ...request } });
+      const copy = parkedDecisionNotificationCopy[getHostUiLocale()];
       notifyDecisionNeeded({
         sessionId: request.sessionId,
-        title: '工作流等待启动确认',
-        body: request.goal ?? `预计启动 ${request.estimatedAgentCalls} 个子任务`,
+        title: copy.workflowTitle,
+        body: request.goal ?? copy.workflowBodyFallback(request.estimatedAgentCalls),
       });
       logger.info(`Workflow launch requested: ${request.id} (${request.estimatedAgentCalls} agent calls)`);
     } else {

@@ -900,3 +900,5 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
   /** Wait before rechecking after a shorter or empty provider listing. */
   SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;
+
+export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
