@@ -8,7 +8,7 @@ import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { getUserConfigDir } from '../../config/configPaths';
 import { createLogger } from '../../services/infra/logger';
-import { collectReferenceText } from '../../services/infra/retentionReferenceScan';
+import { collectReferenceText, getDeletedAncestorIds } from '../../services/infra/retentionReferenceScan';
 import { TOOL_SCREENSHOTS } from '../../../shared/constants';
 
 const logger = createLogger('ToolScreenshotDir');
@@ -37,55 +37,47 @@ export function getToolScreenshotDir(sessionId: string | undefined): string {
   return path.join(getToolScreenshotsRoot(), sanitizeSessionDirName(sessionId));
 }
 
-/**
- * 会话删除后回收该会话的工具截图（N-RETENTION-APP-CACHES-REST1，rework r1 引用收口）。
- * - 目标 = getToolScreenshotDir(sessionId)，同一套清洗；dirName 只含 [A-Za-z0-9_-]，
- *   必然是 root 的严格子目录，根本身/`../` 逃逸都到不了。
- * - no-session 是无会话调用的共享桶：空/清洗为空的 id 一律拒绝，只有显式点名
- *   该 id 才动，避免一次会话删除误清别的调用的截图。
- * - 与定期清理同一条规矩「只删无引用文件」：删前扫全库引用并剔除死者自己的行
- *   （db.deleteSession 只写 tombstone，消息/工具执行行仍在库）。分叉子会话把父会话
- *   消息整行复制到自己名下（含截图绝对路径），父删后仍存活——被它们引用的文件保留，
- *   交给定期清理在引用消失后按同一判定回收；扫描失败同样整体保守保留。
- * - 全程绝不抛错：ENOENT 静默；其他失败 warn 后吞掉——会话删除绝不因截图清理失败而失败。
- */
+// 分支可能没有自己的目录，但复制的消息仍引用祖先目录中的截图。
 export async function removeToolScreenshotDir(sessionId: string | undefined): Promise<void> {
   if (!sessionId) return;
-  const dirName = sanitizeSessionDirName(sessionId);
-  if (dirName === TOOL_SCREENSHOTS.NO_SESSION_DIR_NAME && sessionId !== TOOL_SCREENSHOTS.NO_SESSION_DIR_NAME) return;
-  const root = getToolScreenshotsRoot();
-  const target = path.join(root, dirName);
-  if (!(await pathExists(target))) return;
-  let referenceText: string;
+  const dbPath = path.join(getUserConfigDir(), 'code-agent.db');
+  let ancestors: string[];
   try {
-    referenceText = await collectReferenceText(
-      path.join(getUserConfigDir(), 'code-agent.db'),
-      TOOL_SCREENSHOT_EXTENSIONS,
-      { excludeSessionId: sessionId },
-    );
+    ancestors = await getDeletedAncestorIds(dbPath, sessionId);
   } catch (error) {
-    logger.warn('[工具截图] 引用扫描失败，会话截图目录保守保留（不影响会话删除）', {
-      target,
-      reason: error instanceof Error ? error.message : String(error),
-    });
+    logger.warn('[工具截图] ancestor lookup failed', { sessionId, error });
     return;
   }
-  try {
-    await deleteUnreferencedFiles(target, referenceText);
-  } catch (error) {
-    logger.warn('[工具截图] 会话截图目录清理失败（不影响会话删除）', {
-      target,
-      reason: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
 
-async function pathExists(target: string): Promise<boolean> {
+  const targets = new Set<string>();
+  for (const id of [sessionId, ...ancestors]) {
+    const name = sanitizeSessionDirName(id);
+    if (name === TOOL_SCREENSHOTS.NO_SESSION_DIR_NAME && id !== name) continue;
+    const target = getToolScreenshotDir(id);
+    try {
+      if ((await fsp.lstat(target)).isDirectory()) targets.add(target);
+    } catch (error) {
+      if (!isNodeError(error, 'ENOENT')) logger.warn('[工具截图] directory lookup failed', { target, error });
+    }
+  }
+  if (!targets.size) return;
+
+  let referenceText: string;
   try {
-    await fsp.stat(target);
-    return true;
-  } catch {
-    return false;
+    referenceText = await collectReferenceText(dbPath, TOOL_SCREENSHOT_EXTENSIONS, {
+      excludeSessionId: sessionId,
+      excludeDeletedSessions: true,
+    });
+  } catch (error) {
+    logger.warn('[工具截图] scan failed', { sessionId, error });
+    return;
+  }
+  for (const target of targets) {
+    try {
+      await deleteUnreferencedFiles(target, referenceText);
+    } catch (error) {
+      if (!isNodeError(error, 'ENOENT')) logger.warn('[工具截图] cleanup failed', { target, error });
+    }
   }
 }
 

@@ -189,7 +189,7 @@ export async function sweepAppCacheRetention(input?: {
     if (typeof dbPath !== 'string' || dbPath.length === 0) {
       throw new Error('database path unavailable');
     }
-    referenceText = await collectReferenceText(dbPath, SCAN_NEEDLES);
+    referenceText = await collectReferenceText(dbPath, SCAN_NEEDLES, { excludeDeletedSessions: true });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     logger.warn('[应用缓存保留] 引用扫描失败，本轮不删除任何文件', { reason });
