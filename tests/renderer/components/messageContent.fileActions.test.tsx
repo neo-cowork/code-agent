@@ -83,6 +83,31 @@ describe('MessageContent file actions', () => {
     },
   );
 
+  it.each([1, 2])('resolves a bare Dockerfile only with one nested match (found %i)', async (count) => {
+    const { workingDirectory } = useAppStore.getState();
+    const paths = ['/project/docker/Dockerfile', '/project/dev/Dockerfile'];
+    const invoke = vi.fn(async (_domain, action) => action === 'findFile'
+      ? { success: true, data: paths.slice(0, count).map(path => ({ path })) }
+      : { success: false });
+    vi.stubGlobal('domainAPI', { invoke });
+    useAppStore.setState({ workingDirectory: '/project' });
+    try {
+      const view = render(<MessageContent content="[Dockerfile](!open)" isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: 'Dockerfile' }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('workspace', 'findFile', { dirPath: '/project', name: 'Dockerfile' }));
+      if (count === 1) {
+        expect(invoke).toHaveBeenCalledWith('workspace', 'openPath', expect.objectContaining({ filePath: paths[0] }));
+      } else {
+        expect(invoke).not.toHaveBeenCalledWith('workspace', 'openPath', expect.anything());
+        expect(useToastStore.getState().toasts.at(-1)?.message).toBe(zh.chat.previewTargetUnknown);
+      }
+    } finally {
+      act(() => useAppStore.setState({ workingDirectory }));
+      useToastStore.setState({ toasts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not pass an unresolved caption to openPath', async () => {
     const { workingDirectory } = useAppStore.getState();
     const invoke = vi.fn().mockRejectedValue(new Error('ENOENT'));
@@ -92,7 +117,10 @@ describe('MessageContent file actions', () => {
       const view = render(<MessageContent content="[Open file](!open)" isUser={false} />);
       fireEvent.click(await view.findByRole('button', { name: 'Open file' }));
       await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe(zh.chat.previewTargetUnknown));
-      expect(invoke).toHaveBeenCalledExactlyOnceWith('workspace', 'getFileMetadata', { filePath: '/project/Open file' });
+      expect(invoke.mock.calls).toEqual([
+        ['workspace', 'getFileMetadata', { filePath: '/project/Open file' }],
+        ['workspace', 'findFile', { dirPath: '/project', name: 'Open file' }],
+      ]);
     } finally {
       act(() => useAppStore.setState({ workingDirectory }));
       useToastStore.setState({ toasts: [] });

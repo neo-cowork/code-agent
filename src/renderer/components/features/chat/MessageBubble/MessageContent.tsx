@@ -136,6 +136,24 @@ function plainText(value: React.ReactNode): string {
   ).join('');
 }
 
+async function workspaceEntryExists(filePath: string) {
+  try {
+    const metadata = await window.domainAPI?.invoke('workspace', 'getFileMetadata', { filePath });
+    return Boolean(metadata?.success);
+  } catch {
+    return false;
+  }
+}
+
+async function findWorkspaceFiles(dirPath: string, name: string) {
+  try {
+    const result = await window.domainAPI?.invoke<Array<{ path: string }>>('workspace', 'findFile', { dirPath, name });
+    return result?.success && result.data ? result.data : [];
+  } catch {
+    return [];
+  }
+}
+
 // Main message content component
 export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart, codeCollapseLines }) {
   const { t } = useI18n();
@@ -188,23 +206,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
         if (baseWorkingDirectory && !filePath.includes('/')) {
-          let exactTargetExists = false;
-          if (preferExactRelativeTarget) {
-            try {
-              const metadata = await window.domainAPI?.invoke<{ path: string; size: number; modifiedAt: number }>(
-                'workspace', 'getFileMetadata', { filePath: fullPath },
-              );
-              exactTargetExists = Boolean(metadata?.success);
-            } catch { exactTargetExists = false; }
-          }
-          if (!exactTargetExists) {
-            try {
-              const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-                'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
-              );
-              const found = response?.success && response.data?.length ? response.data[0] : null;
-              if (found) fullPath = found.path;
-            } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          if (!preferExactRelativeTarget || !await workspaceEntryExists(fullPath)) {
+            const [found] = await findWorkspaceFiles(baseWorkingDirectory, filePath);
+            if (found) fullPath = found.path;
           }
         }
       }
@@ -528,10 +532,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               target = label;
             } else if (directory) {
               const filePath = directory + '/' + label;
-              try {
-                const metadata = await window.domainAPI?.invoke('workspace', 'getFileMetadata', { filePath });
-                if (metadata?.success) target = filePath;
-              } catch { /* Unknown target: show the same notice below. */ }
+              if (await workspaceEntryExists(filePath)) {
+                target = filePath;
+              } else if (!/[/\\]/.test(label)) {
+                const matches = await findWorkspaceFiles(directory, label);
+                if (matches.length === 1) target = matches[0].path;
+              }
             }
           }
           if (!target) {
