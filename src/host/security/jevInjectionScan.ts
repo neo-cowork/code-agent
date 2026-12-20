@@ -58,10 +58,12 @@ export async function scanWithJevInjection(
   // Advisory only: a cancelled run must not wait on the scan.
   if (signal?.aborted) return unavailable('aborted');
 
-  // The regex layer remains authoritative for known signatures. Jev only gets
-  // clean text, and every string crossing the provider boundary is guarded.
+  // A low-severity override hint can coexist with a request to send credentials.
+  // Keep the deterministic warning and also classify the guarded text.
   const deterministic = getInputSanitizer().sanitize(text, source, { scope: 'lenient' });
-  if (deterministic.warnings.length > 0) return unavailable('regex_hit');
+  if (deterministic.blocked || deterministic.warnings.some(
+    warning => warning.type !== 'instruction_override' || warning.severity !== 'low',
+  )) return unavailable('regex_hit');
   const state = {
     source: guardSensitiveText(source, { surface: 'telemetry', mode: 'model-context' }),
     remote_text: guardSensitiveText(text.slice(0, 12_000), { surface: 'telemetry', mode: 'model-context' }),
