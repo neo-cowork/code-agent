@@ -179,14 +179,16 @@ describe('foreground task-result wake', () => {
     expect(options.allowedToolNames).not.toContain('delegate_task');
   });
 
-  it('delivers the composed PPT in the user language without script output', async () => {
-    const directory = '/tmp/Q3 report';
+  it('does not let the wake claim a composed PPT the host cannot find', async () => {
+    const directory = '/tmp/Q3 report missing';
     await createForegroundWake(dependencies())({
       ...task(), resultText: `[PPTX](<${directory}/deck.pptx>)`, options: { mode: 'normal', pptSample: { stage: 'compose', directory, theme: 'minimal' } },
     }, 'completed');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
     const [prompt] = sendMessage.mock.calls[0];
-    expect(prompt).toContain("In the user's language, deliver the completed minimal deck");
-    expect(prompt).toContain('Do not mention folders, slides.json, image counts or English script output.');
+    expect(prompt).toContain(`The host found no deck written by this task at <${directory}/Q3 report missing.pptx>.`);
+    expect(prompt).toContain("In the user's language, say that the minimal deck was not delivered this time.");
+    expect(prompt).toContain('Do not describe slides, figures or files');
   });
 
   it.each(['completed', 'failed'] as const)('wakes for %s with hidden input, a read-only tool face and no foreground brain block', async (status) => {

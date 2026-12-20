@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
+import { extractPresentationSlideText } from '../../../shared/ooxml/presentationPackageIndex';
 import { quickTask } from '../../model/quickModel';
 import type { Logger } from '../../protocol/tools';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
 import { resolveWorkspacePath } from '../../runtime/workspaceScope';
+import { loadPresentationPackageIndex } from '../../tools/artifacts/presentationPackageIndex';
 import { FRONTEND_SLIDES_BUILTIN_SKILLS } from '../skills/builtinFrontendSlides';
 import { buildPptStepPrompt, parsePptStep } from './pptStepPrompt';
 import type { SessionCommandTask } from './sessionCommandCenter';
@@ -213,19 +215,58 @@ export function pptSamplePlan(job: PptSampleJob): string {
     'After Write succeeds:', ...render].join('\n');
 }
 
-/** The foreground still holds its own drafted plan; tell it what the host dispatched instead. */
+/** Slides in the deck the merge reads; undefined when slides.json is not a readable array. */
+function slideCount(dir: string): number | undefined {
+  try {
+    const slides: unknown = JSON.parse(readFileSync(path.join(dir, 'slides.json'), 'utf8'));
+    return Array.isArray(slides) && slides.length > 0 ? slides.length : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The foreground still holds its own drafted plan, and its task list may repeat it: file names, page lists and
+ * figures the packaged step never produces. Tell it what the host dispatched instead and to repeat nothing else.
+ */
 export function pptSampleReceipt(job: PptSampleJob): string {
-  return job.stage === 'compose'
-    ? `The host replaced the drafted plan with the packaged merge of this deck in the ${job.theme} theme.`
-    : 'The host replaced the drafted plan with the packaged preview: the first content slide of this deck rendered once in each of the corporate, minimal and bold-editorial themes. Refer to the samples only by these theme names.';
+  if (job.stage === 'compose') {
+    const count = slideCount(job.directory);
+    const deck = count ? `full ${count}-slide deck` : 'full deck';
+    return `The host replaced the drafted plan with the packaged merge of this deck in the ${job.theme} theme.`
+      + ` Until it reports back, say only that the ${job.theme} style is being composed into the ${deck}.`
+      + ' The file names, folders, page titles and figures in the drafted plan and the task list do not apply: name none of them.';
+  }
+  return 'The host replaced the drafted plan with the packaged preview: the first content slide of this deck rendered once in each of the corporate, minimal and bold-editorial themes. Refer to the samples only by these theme names.';
+}
+
+/**
+ * The composed deck as delivered: the merge output the host named, written after this task started and read back
+ * from the file itself, so the report states only what the user receives. Undefined when no such deck is there.
+ */
+export async function composedDeck(task: SessionCommandTask): Promise<{ file: string; theme: Theme; titles: string[] } | undefined> {
+  const job = task.options?.pptSample;
+  if (job?.stage !== 'compose') return undefined;
+  const file = outputPath(job.directory);
+  try {
+    if (statSync(file).mtimeMs < task.createdAt) return undefined;
+    const { index, zip } = await loadPresentationPackageIndex(file);
+    // The merge writes each slide's title as its first text.
+    const titles = await Promise.all(index.map(async entry =>
+      extractPresentationSlideText(await zip.files[entry.slidePartName].async('string'))[0] ?? ''));
+    return titles.every(Boolean) ? { file, theme: job.theme, titles } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function pptSampleReport(task: SessionCommandTask): string {
   const job = task.options?.pptSample;
   if (!job || task.resultDisplayText !== undefined) return '';
   if (job.stage === 'compose') {
-    return `\nIn the user's language, deliver the completed ${job.theme} deck in one or two sentences with its Markdown file link, keeping angle brackets.`
-      + ' Do not mention folders, slides.json, image counts or English script output. Do not ask again.';
+    // A delivered deck is reported by the host itself (composedDeck); reaching the model means there is none.
+    return `\nThe host found no deck written by this task at <${outputPath(job.directory)}>. In the user's language, say that the ${job.theme} deck was not delivered this time.`
+      + ' Do not describe slides, figures or files, and do not ask again.';
   }
   if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
   return [

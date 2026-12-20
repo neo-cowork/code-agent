@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -6,7 +7,8 @@ import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
-import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { getSessionCommandCenter, resetSessionCommandCenterForTest, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { createForegroundWake, type ForegroundWakeDependencies } from '../../../../src/host/services/commandCenter/foregroundWake';
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
@@ -380,3 +382,123 @@ it.each([
     expect(center.list('chat')[0].options?.pptSample).toBeUndefined();
     expect(center.list('chat')[0].prompt).toContain(args.prompt);
   });
+
+// What the preview child wrote for this request (r7 run8), and what the foreground drafted instead after the choice.
+const realTitles = ['Q3 业务回顾与 Q4 计划', '营收回顾', '用户增长', '产品进展', '风险与挑战', 'Q4 目标与重点', 'Q4 关键举措', '资源与里程碑'];
+const draftedPath = 'output/Q3_业务回顾_minimal.pptx';
+const draftedTitles = ['经营总览', '结尾页'];
+const draftedCompose = {
+  ...args, title: '按 minimal 主题合成 8 页 Q3 业务回顾 PPTX', short_name: '出成片', lane_key: 'q3-ppt', submission_key: 'q3-ppt-deck-minimal',
+  prompt: `直接按 minimal 主题合成整套 8 页 PPTX：1. 封面 2. ${draftedTitles[0]}（占位示意数据）3. 营收 4. 用户增长 5. 产品进展 6. 风险与应对 7. Q4 计划 8. ${draftedTitles[1]}。`
+    + `输出到工作区 ${draftedPath}，最终回复给出相对路径和 8 页标题清单。`,
+};
+
+/** Delegates the preview of `content`, writes the deck the preview child would, answers minimal and delegates the drafted compose. */
+async function composeAfterChoice(content: string, root: string) {
+  const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+  const scopedCtx = { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root };
+  const asked = { ...first, content, timestamp: 1 };
+  messages.getMessages.mockResolvedValue([asked]);
+  const center = getSessionCommandCenter();
+  await executeDelegateTask(args, scopedCtx, allow);
+  const preview = center.list('chat')[0];
+  const directory = preview.options?.pptSample?.directory ?? '';
+  mkdirSync(directory);
+  writeFileSync(path.join(directory, 'slides.json'), JSON.stringify(realTitles.map((title, i) => ({
+    index: i + 1, layout: i ? 'content' : 'cover', title, subtitle: '', footnote: '', bullets: i ? ['评估标准：环比与同比走势', '行动建议：拆分贡献并给出改善项'] : [],
+  }))));
+  vi.spyOn(center, 'list').mockReturnValue([{ ...preview, status: 'completed' }]);
+  const spawn = vi.spyOn(center, 'spawn');
+  const history = [asked, ...styleAnswer(directory), { id: 'next', role: 'user', content: '继续', timestamp: 4 }] as Message[];
+  messages.getMessages.mockResolvedValue(history);
+  judge.mockResolvedValue(answer('COMPOSE'));
+  const receipt = await executeDelegateTask(draftedCompose, { ...scopedCtx, sourceMessageId: 'next' }, allow);
+  const started = await spawn.mock.results[0].value;
+  const compose: SessionCommandTask = started.task;
+  // The child runs exactly the packaged command the host handed it.
+  const command = compose.prompt.split('\n').find(line => line.includes('merge-to-pptx-hybrid.mjs')) ?? '';
+  return { receipt, compose, history, file: path.join(directory, path.basename(directory) + '.pptx'), command };
+}
+
+function runMerge(command: string) {
+  const env = { ...process.env };
+  delete env.NODE_PATH;
+  return spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env });
+}
+
+/** The production wake for a completed compose task; returns what reached the foreground: host reply or model prompt. */
+async function wakeAfterCompose(task: SessionCommandTask, history: Message[]) {
+  const deliverForegroundReply = vi.fn(async (_sessionId: string, _message: Message) => undefined);
+  const sendMessage = vi.fn(async (_prompt: string) => undefined);
+  const orchestrator = { isProcessing: () => false, sendMessage };
+  const manager = {
+    getSessionState: () => ({ status: 'idle' }), getWaitingQueue: () => [], hasActivePrimaryRun: () => false,
+    getOrCreateCurrentOrchestrator: () => orchestrator, setSessionContext: vi.fn(), setWorkingDirectory: vi.fn(),
+    deliverForegroundReply, on: vi.fn(), onRunIdle: vi.fn(), emitAgentEventForSession: vi.fn(), observeAgentEvents: () => () => undefined,
+  };
+  const dependencies = {
+    getTaskManager: () => manager,
+    loadSession: async () => ({ id: 'chat', title: '会话', type: 'chat', messages: history, createdAt: 1, updatedAt: 1, todos: [], messageCount: history.length }),
+    hasQueuedUserInput: () => false, isVoiceSession: () => false, recordWakeFailureNote: vi.fn(async () => undefined),
+    recordWakeDeferredNote: vi.fn(async () => undefined), setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), logger: { info: vi.fn(), warn: vi.fn() },
+  } as unknown as ForegroundWakeDependencies;
+  await createForegroundWake(dependencies)(task, 'completed');
+  return { replies: deliverForegroundReply.mock.calls.map(([, message]) => message.content), prompts: sendMessage.mock.calls.map(([prompt]) => prompt) };
+}
+
+it.each([request, request + delegate])('reports only the delivered deck after composing the chosen style: %s', async content => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ppt-compose-report-')));
+  try {
+    const { receipt, compose, history, file, command } = await composeAfterChoice(content, root);
+    expect(compose.options?.pptSample?.stage).toBe('compose');
+    // While composing, the foreground hears the chosen style and the real slide count, and nothing it drafted.
+    const progress = JSON.stringify(receipt);
+    for (const drafted of [draftedPath, ...draftedTitles]) expect(progress).not.toContain(drafted);
+    expect(receipt.meta?.modelGuidance).toContain('say only that the minimal style is being composed into the full 8-slide deck');
+    expect(receipt.meta?.modelGuidance).toContain('do not apply: name none of them');
+    expect(command).toContain(`--text-only --theme minimal --output '${file}'`);
+    const merged = runMerge(command);
+    expect(merged.status, merged.stderr).toBe(0);
+    expect(merged.stdout).toContain(`Created (text-only): ${file}`);
+    // On completion the host reads the delivered deck and reports it itself: no model turn to repeat the draft.
+    const { replies, prompts } = await wakeAfterCompose({ ...compose, status: 'completed', resultText: `[PPTX](<${file}>)` }, history);
+    expect(prompts).toEqual([]);
+    expect(replies).toHaveLength(1);
+    const [reply] = replies;
+    expect(reply).toContain(`[PPTX](<${file}>)`);
+    expect(reply).toContain('minimal');
+    expect(reply).toContain('8 页');
+    for (const [i, title] of realTitles.entries()) expect(reply).toContain(`${i + 1}. ${title}`);
+    for (const drafted of [draftedPath, ...draftedTitles, '占位', 'slides.json', 'Created']) expect(reply).not.toContain(drafted);
+    // The same facts in the user's language.
+    const english = history.map(m => m.role === 'user' ? { ...m, content: 'Make an 8-slide quarterly deck, show three styles first. Continue.' } : m);
+    const [en] = (await wakeAfterCompose({ ...compose, status: 'completed', resultText: `[PPTX](<${file}>)` }, english)).replies;
+    expect(en).toContain('The 8-slide deck is ready in the minimal style. Slides in order:');
+    expect(en).toContain(`2. ${realTitles[1]}`);
+    expect(en).toContain(`[PPTX](<${file}>)`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('does not report a composed deck this task did not write', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ppt-compose-missing-')));
+  try {
+    const { compose, history, file, command } = await composeAfterChoice(request, root);
+    const done = { ...compose, status: 'completed' as const, resultText: `[PPTX](<${file}>)` };
+    const missing = await wakeAfterCompose(done, history);
+    expect(runMerge(command).status).toBe(0);
+    // A deck already there before this task started is an earlier one, not this delivery.
+    utimesSync(file, new Date(compose.createdAt - 60_000), new Date(compose.createdAt - 60_000));
+    const stale = await wakeAfterCompose(done, history);
+    for (const { replies, prompts } of [missing, stale]) {
+      expect(replies).toEqual([]);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(`The host found no deck written by this task at <${file}>`);
+      expect(prompts[0]).toContain('the minimal deck was not delivered this time');
+      expect(prompts[0]).not.toContain('deliver the completed');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

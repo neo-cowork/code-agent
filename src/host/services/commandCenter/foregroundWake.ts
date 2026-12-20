@@ -1,4 +1,4 @@
-import { pptSampleReport } from './pptSample';
+import { composedDeck, pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -39,6 +39,7 @@ import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBr
 import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { formatDeleteCompleteReply } from '../../../shared/i18n/deleteIncomplete';
+import { formatPptComposedReply } from '../../../shared/i18n/pptComposedReply';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -725,6 +726,21 @@ export function createForegroundWake(
           timestamp: Date.now(),
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
+      // The foreground still holds its drafted file name and page list: the host states what the delivered deck holds.
+      const deck = status === 'completed' ? await composedDeck(task) : undefined;
+      if (deck) {
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-ppt-composed-${task.id}`,
+          role: 'assistant',
+          content: formatPptComposedReply(resolveFixedReplyLocale(), deck),
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        dependencies.logger.info('Foreground wake delivered the composed PPT', { sessionId, taskId: task.id, slides: deck.titles.length });
         turnRan = true;
         noticeReason = 'wake_fixed_reply';
         return;
