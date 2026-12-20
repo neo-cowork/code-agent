@@ -76,12 +76,13 @@ type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
   /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
-const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
 const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
 const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
+const TITLE_PATH_ROOT_RE = /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
+/** First word that ends with a file extension, before trailing dots or a character a file name does not continue with. */
+const FILE_NAME_WORD_END_RE = /\S\.[A-Za-z0-9]{1,10}(?=\.*(?:$|[^A-Za-z0-9_.\\-]))/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
 /** The only words that can end a spaced bare path, matched case-insensitively (see `startsConnectorClause`). */
 const PATH_CLAUSE_CONNECTOR_RE = /^(?:and|then|or|plus|please|also|并|然后|和|再)/iu;
@@ -176,18 +177,55 @@ function consumeBarePathBody(input: string): string {
   return input.slice(0, end);
 }
 
-function trimBarePathMatch(raw: string, afterMatch = ''): string {
-  const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
-  if (!prefixMatch) return raw;
-  const prefixLen = prefixMatch[0].length;
-  const rawBody = raw.slice(prefixLen);
-  // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
-  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/.exec(`${rawBody}${afterMatch.slice(0, 12)}`);
-  const scanSource = `${rawBody}${afterMatch}`;
-  const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
-    ? gluedNextPath.index
-    : scanSource.length;
-  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
+/** Find the leaf before parsing its contents. Punctuation can start a filename. */
+function lastNamingSeparator(range: string): number {
+  let found = -1;
+  for (let i = 0; i < range.length; i += 1) {
+    if (range[i] !== '/' && range[i] !== '\\') continue;
+    if (range[i] === '\\' && range[i + 1] === ' ') continue; // Escaped space.
+    // A standalone date in trailing prose (e.g. "在 12/18 前完成") does not start another name.
+    if (range[i] === '/' && /\s\d{1,2}$/.test(range.slice(Math.max(0, i - 3), i))
+      && /^\d{1,2}(?:\s|$)/.test(range.slice(i + 1))) continue;
+    found = i;
+  }
+  return found;
+}
+
+/** A path's range runs from its root to the next root, the line end or the title end. */
+function pathRange(input: string, rootLength: number): string {
+  const nextRoot = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
+  nextRoot.lastIndex = rootLength;
+  return input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
+}
+
+/** A root followed by a space (`/Volumes/ Team Drive/…`) is a path when its range has a later naming separator. */
+function hasSeparatorAfterRoot(input: string, rootLength: number): boolean {
+  return lastNamingSeparator(pathRange(input, rootLength)) >= rootLength;
+}
+
+/**
+ * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
+ * nothing before the last naming separator of a path's range is shown. Only look for a file
+ * extension in the leaf: a dotted volume or account name can precede an extensionless leaf.
+ */
+function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
+  const range = pathRange(input, rootLength);
+  const separator = lastNamingSeparator(range);
+  const nameStart = separator + 1;
+  const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
+  if (fileName) return nameStart + fileName.index + fileName[0].length;
+  // The scan stops before a leaf that opens with a bracket (`[README]`), so take the leaf's whole word.
+  const bracketLeaf = /^[([{（【「『《<｛“‘]\S*/u.exec(range.slice(nameStart));
+  if (bracketLeaf) return nameStart + bracketLeaf[0].length;
+  if (separator < scanEnd) return scanEnd;
+  let end = separator + 1;
+  while (end < range.length && isBarePathTokenChar(range[end] ?? '')) end += 1;
+  return end;
+}
+
+/** `hidePrefixByRange: false` is the scan alone, the rule before 2026-12-18. */
+function trimBarePathMatch(root: string, afterRoot: string, hidePrefixByRange: boolean): string {
+  let body = consumeBarePathBody(afterRoot);
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
@@ -203,7 +241,10 @@ function trimBarePathMatch(raw: string, afterMatch = ''): string {
       body = body.slice(0, slashProse.index + 1);
     }
   }
-  return `${prefixMatch[0]}${body}`;
+  const scanned = root + body;
+  if (!hidePrefixByRange) return scanned;
+  const input = root + afterRoot;
+  return input.slice(0, measurePathRange(input, root.length, scanned.length));
 }
 
 function extractTitlePathBasename(rawPath: string): string {
@@ -221,6 +262,10 @@ function extractTitlePathBasename(rawPath: string): string {
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
 export function rewriteSessionTitlePaths(text: string): string {
+  return rewriteTitlePaths(text, true);
+}
+
+function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
   if (!text || !TITLE_PATH_PREFIX_ANY_RE.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
@@ -231,15 +276,23 @@ export function rewriteSessionTitlePaths(text: string): string {
     const start = match.index ?? 0;
     spans.push({ start, end: start + match[0].length, rawPath: inner });
   }
-  const bareRe = new RegExp(BARE_TITLE_PATH_START_RE.source, 'g');
+  // A name can start with punctuation. Let the range parser determine where it ends.
+  const bareRe = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = bareRe.exec(text)) !== null) {
     const start = match.index;
-    const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length));
-    const end = start + trimmedRaw.length;
-    if (trimmedRaw.length !== match[0].length && end > start) {
-      bareRe.lastIndex = end;
+    const afterRoot = text.slice(bareRe.lastIndex);
+    if (!afterRoot) continue;
+    if (hidePrefixByRange) {
+      // A root followed by prose (`Open /Volumes/ backup`) stays verbatim.
+      if (/^\s/.test(afterRoot) && !hasSeparatorAfterRoot(text.slice(start), match[0].length)) continue;
+    } else if (!isBarePathTokenChar(afterRoot[0] ?? '')) {
+      // The rule before 2026-12-18 only matched a root followed by a path character.
+      continue;
     }
+    const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
+    const end = start + trimmedRaw.length;
+    bareRe.lastIndex = end;
     if (spans.some((s) => start < s.end && end > s.start)) continue;
     spans.push({ start, end, rawPath: trimmedRaw });
   }
@@ -354,6 +407,9 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
       src,
       rewriteSessionTitlePaths(src),
       rewriteSessionTitlePaths(firstLine),
+      // Drafts already stored under the rule before 2026-12-18 (cloud rows too) are still automatic.
+      rewriteTitlePaths(src, false),
+      rewriteTitlePaths(firstLine, false),
     ];
   })));
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
