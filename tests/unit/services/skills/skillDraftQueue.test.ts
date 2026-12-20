@@ -3,6 +3,10 @@
 // 测试 skill 草稿队列：入队去重、列表、确认入库、拒绝 ledger
 // ============================================================================
 
+import { demoRoutes } from '../../../../src/host/ipc/workspaceDemo.ipc';
+import { synthesizeDemo } from '../../../../src/host/services/surfaceExecution/demoDraft';
+import { demoReadiness } from '../../../../src/shared/contract/demoDraft';
+import type { DemoStep, DemoAction, DemoState } from '../../../../src/shared/contract/demoObservation';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -94,6 +98,61 @@ describe('skillDraftQueue', () => {
   // --------------------------------------------------------------------------
   // 草稿生成
   // --------------------------------------------------------------------------
+
+  it('synthesizes only stopped events, discards dates and persists edits without granting adoption', async () => {
+    const field = (name: string, value: string): DemoStep => ({ kind: 'field', name, value, role: 'date', region: 'main' });
+    const steps: DemoStep[] = [
+      field('Start', '2026-12-08'), { kind: 'click', role: 'date', name: 'End', region: 'main' },
+      field('End', '2026-12-14'), { kind: 'field', role: 'select', region: 'main', name: 'Status', value: 'Paid' },
+      { kind: 'download', name: 'first.csv' }, { kind: 'download', name: 'report.csv' },
+    ];
+    let state: DemoState = { state: 'stopped', reason: 'done', recordingId: 'example1', steps, remainingMs: 0 };
+    const ctx = { getUserBrowserLinks: () => ({ demo: (_id: string, action: DemoAction): DemoState => {
+      if (action === 'discard') state = { state: 'idle', steps: [], remainingMs: 0 };
+      return state;
+    } }) };
+    const input = { conversationId: 'session-1', recordingId: 'example1', language: 'en' };
+    const { draft } = await demoRoutes.demoSynthesize(ctx, input);
+    expect(JSON.stringify(draft)).not.toContain('2026-12-08');
+    expect(JSON.stringify(draft)).not.toContain('2026-12-14');
+    expect(draft.steps[0]).toMatchObject({ events: [1, 2, 3], value: { type: 'period', source: null } });
+    expect(draft.success).toContain('report.csv');
+    expect(demoReadiness(draft).missing).toHaveLength(2);
+    draft.steps[0].value!.source = 'lastWeek';
+    draft.steps[1].value!.source = 'fixed';
+    draft.steps[1].cells.before.text = 'Check the shop';
+    expect(demoReadiness(draft).trialReady).toBe(true);
+    const saved = await demoRoutes.demoSave(ctx, { ...input, draft });
+    const draftId = saved.draftId!;
+    await expect(demoRoutes.demoSynthesize(ctx, input)).rejects.toThrow('DEMO_STOPPED_REQUIRED');
+    expect(await fs.readFile(path.join(getSkillDraftsDir(), draftId, 'SKILL.md'), 'utf8')).toContain('Check the shop');
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
+    expect(evidenceMocks.getDistillPositiveEvidenceCount).not.toHaveBeenCalled();
+    draft.steps[0].value!.source = null;
+    draft.steps.pop();
+    const updated = await demoRoutes.demoUpdate(ctx, { ...input, draftId, draft });
+    expect(updated.readiness).toEqual({ trialReady: false, missing: [{ source: 'Date range' }, { success: true }] });
+    await expect(demoRoutes.demoUpdate(ctx, { ...input, draftId, draft })).rejects.toThrow('DEMO_STALE');
+    await expect(demoRoutes.demoRead(ctx, { conversationId: 'other', draftId })).rejects.toThrow('DEMO_UNAVAILABLE');
+    const disk = JSON.parse(await fs.readFile(path.join(getSkillDraftsDir(), draftId, 'steps.json'), 'utf8'));
+    expect(disk.readiness).toEqual(updated.readiness);
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
+  });
+
+  it('keeps page boundaries and saves incomplete demonstrations through the queue', async () => {
+    const draft = synthesizeDemo([
+      { kind: 'field', name: '开始', role: 'text', region: '', value: '2026-12-08' },
+      { kind: 'navigation', path: '/report', title: '报表' },
+      { kind: 'field', name: '结束', role: 'date', region: '', value: '2026-12-14' },
+    ], 'zh');
+    expect(draft.steps[0].value).toEqual({ type: 'date', required: true, source: null, label: '开始' });
+    expect(JSON.stringify(draft)).not.toContain('2026-12');
+    expect(demoReadiness(draft).missing).toHaveLength(3);
+    const meta = await enqueueSkillDraft({ name: 'browser-report-example', origin: 'demonstration',
+      description: '网页操作', sessionId: 'session-1', patternKey: 'example', demonstration: draft });
+    expect(meta?.origin).toBe('demonstration');
+    expect(await confirmSkillDraft(meta!.id)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
+  });
 
   const describedBody = '[IF Comparing supplier quotes]\n\n1. Check prices and currencies.';
   const describedInput = () => makeDraftInput({
