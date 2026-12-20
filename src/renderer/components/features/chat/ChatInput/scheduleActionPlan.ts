@@ -1,10 +1,14 @@
 import type { CreateCronJobInput } from '../../../../services/cronClient';
 
-type ActionId = 'mail.read' | 'mail.draft' | 'mail.send' | 'file.note' | 'file.write';
+type ActionId = 'mail.read' | 'mail.reply' | 'mail.draft' | 'mail.send' | 'calendar.read' | 'file.note' | 'file.write';
 
 // Presentation only. Match a verb and its object together, never a connector
 // mention, task title, notification criterion or a previous conversation.
-const readMail = /\b(?:read|check|summarize|search|find|fetch|retrieve|review)\b(?:\s+(?:the|all|only|my|new|unread|test|latest|recent|matching|an?|your|from|in)){0,5}\s+(?:e-?mails?|mail|inbox|mailbox)\b|(?:读取|阅读|查阅|查看|检查|汇总|总结|搜索|查找|提取|获取)(?:我的|测试|新|未读|最新|一封|所有|指定的|今天的|合同){0,4}(?:邮件|邮箱|收件箱)/i;
+const readVerb = /\b(?:read|check|summarize|search|find|fetch|retrieve|review|triages?)\b|读取|阅读|查阅|查看|检查|汇总|总结|整理|梳理|搜索|查找|提取|获取/gi;
+const mailObject = /^(?:(?:\s+(?:the|all|only|my|new|unread|test|latest|recent|matching|an?|your|from|in)){0,5}\s+(?:e-?mails?|mail|inbox|mailbox)\b|(?:我的|当前的?|今天的?|当天的?|测试|新|未读|最新|一封|所有|指定的|合同){0,4}(?:邮件|邮箱|收件箱))/i;
+const calendarObject = /^(?:(?:\s+(?:the|my|your|today['’]s|upcoming)){0,3}\s+calendars?\b|(?:我的|当前的?|今天的?|当日的?|当天的?|近期的?){0,3}(?:日历|日程))/i;
+const coordinated = /^(?:\s+and\b|以及|和|与|及|、)/i;
+const draftReply = /(?:^|\b(?:and|then|please|to)\s+)drafts?\s+(?:(?:a|the|suggested)\s+)?repl(?:y|ies)\b|(?:起草|草拟)回复/i;
 const readMessage = /\b(?:read|find|search|fetch|retrieve)\b(?:\s+[\w-]+){0,4}\s+messages?\b/i;
 const draftMail = /(?:^|\b(?:and|then|please)\s+)draft\s+(?:(?:a|an|the)\s+)?(?:e-?mail|mail)\b|(?:^|\b(?:and|then|please)\s+)(?:create|save) (?:an? )?(?:email|reply) draft\b/i;
 const sendMail = /(?:^|\b(?:and|then|please)\s+)send\s+(?:(?:a|an|the|my)\s+)?(?:e-?mail|mail)\b/i;
@@ -39,7 +43,7 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
     /\.(?:md|txt|csv|json|pdf|docx|xlsx)[”’"」']$/i.exec(quoted)?.[0] ?? ' ');
   // Scope prohibitions before splitting coordinated actions. A comma or
   // list item need not repeat "do not", so resume only at a new sentence.
-  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|避免|如果|是否|别|勿|切忌|严防/i;
+  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|避免|如果|是否|(?<!识)别|勿|切忌|严防/i;
   const postposedBan = /不|无需|禁|排除|\b(?:is|are|was|were)(?:n['’]t|\s+(?:not|forbidden|prohibited|excluded|outside|out of scope))\b/i;
   for (const sentence of prompt.split(/[。！!？?]|\.(?=\s|$)/)) {
     // A contrast or a direct prohibition starts a new instruction. Otherwise a negative predicate
@@ -52,12 +56,26 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
     }
   }
   // Use the same group order for the review and the saved snapshot.
-  return [...ids].sort((a, b) => Number(a.startsWith('file.')) - Number(b.startsWith('file.')));
+  const groupOrder = (id: ActionId) => id.startsWith('mail.') ? 0 : id.startsWith('calendar.') ? 1 : 2;
+  return [...ids].sort((a, b) => groupOrder(a) - groupOrder(b));
 }
 
 function collectActions(clause: string, ids: Set<ActionId>) {
   const command = chineseMailCommand(clause);
-  if (readMail.test(clause) || (readMessage.test(clause) && /\b(?:mail|inbox|mailbox)\b/i.test(clause))) ids.add('mail.read');
+  // A single verb can govern both objects, but only across a direct conjunction.
+  for (const verb of clause.matchAll(readVerb)) {
+    const target = clause.slice(verb.index + verb[0].length);
+    const mail = mailObject.exec(target);
+    const calendar = calendarObject.exec(target);
+    const first = mail ?? calendar;
+    if (!first) continue;
+    const rest = target.slice(first[0].length);
+    const next = coordinated.test(rest) ? rest.replace(coordinated, '') : '';
+    if (mail || mailObject.test(next)) ids.add('mail.read');
+    if (calendar || calendarObject.test(next)) ids.add('calendar.read');
+  }
+  if (readMessage.test(clause) && /\b(?:mail|inbox|mailbox)\b/i.test(clause)) ids.add('mail.read');
+  if (draftReply.test(clause)) ids.add('mail.reply');
   if (draftMail.test(clause) || draftMailZh.test(command)) ids.add('mail.draft');
   if (sendMail.test(clause) || isChineseSendInstruction(command)) ids.add('mail.send');
   const writeAt = clause.search(saveFile);

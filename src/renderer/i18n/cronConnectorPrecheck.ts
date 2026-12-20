@@ -4,6 +4,9 @@ interface CronConnectorPrecheckCopy {
   planTitle: string;
   planHint: string;
   email: string;
+  calendar: string;
+  readCalendar: string;
+  draftReplies: string;
   files: string;
   readMessages: string;
   saveNote: string;
@@ -19,6 +22,9 @@ export const cronConnectorPrecheck: Record<Language, CronConnectorPrecheckCopy> 
     planTitle: '计划执行的操作',
     planHint: '任务运行时，实际操作可能有所不同。仍需遵守现有权限设置。',
     email: '邮件',
+    calendar: '日历',
+    readCalendar: '读取日历',
+    draftReplies: '起草回复',
     files: '文件',
     readMessages: '读取邮件',
     saveNote: '保存笔记',
@@ -32,6 +38,9 @@ export const cronConnectorPrecheck: Record<Language, CronConnectorPrecheckCopy> 
     planTitle: 'Planned actions',
     planHint: 'The actions may vary when this task runs. Existing permissions still apply.',
     email: 'Email',
+    calendar: 'Calendar',
+    readCalendar: 'Read calendar',
+    draftReplies: 'Draft replies',
     files: 'Files',
     readMessages: 'Read messages',
     saveNote: 'Save a note',
