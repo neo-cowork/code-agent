@@ -13,7 +13,7 @@
 // 在暖图里，反向注册不新增任何边；没绑定时一律拒绝创建（fail-closed）。
 // ============================================================================
 
-import { CloudBudget, CloudBudgetError } from './cloudBudget';
+import { boundCloudExecutions, CloudBudget, CloudBudgetError } from './cloudBudget';
 import type { CloudBudgetBlock } from '../../../shared/contract/cloudBudget';
 import type { TokenUsage } from '../core/budgetService';
 import { randomUUID } from 'node:crypto';
@@ -88,7 +88,9 @@ export class CloudRunLedger {
   private canPromoteForProjection: (record: CloudRunRecord) => boolean = () => true;
 
   constructor(deps: CloudRunLedgerDeps) {
-    this.budget = new CloudBudget(deps.db, deps.clock ?? Date.now);
+    this.budget = new CloudBudget(deps.db, deps.clock ?? Date.now, account => {
+      if (this.blocked.has(account)) this.reconsider(account);
+    });
     this.repository = new CloudRunRepository(deps.db, (account, operation) => this.budget.check(account, operation));
     this.accountResolver = deps.accountResolver ?? defaultAccountResolver;
     this.clock = deps.clock ?? Date.now;
@@ -225,7 +227,9 @@ export class CloudRunLedger {
   }
 
   bindExecutionRunId(runId: string, executionRunId: string): CloudRunRecord {
-    return this.repository.bindExecutionRunId(runId, executionRunId, this.clock());
+    const bound = this.repository.bindExecutionRunId(runId, executionRunId, this.clock());
+    boundCloudExecutions.add(executionRunId);
+    return bound;
   }
 
   requestCancel(runId: string): CloudRunRecord {
@@ -327,6 +331,7 @@ export class CloudRunLedger {
     this.notify(transition);
     const updated = this.repository.getRun(runId);
     if (!updated) throw new Error(`Cloud run ${runId} disappeared after transition`);
+    if (isTerminalCloudRunState(to) && updated.executionRunId) boundCloudExecutions.delete(updated.executionRunId);
     return updated;
   }
 

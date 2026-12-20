@@ -519,7 +519,9 @@ export class ClaudeProvider implements Provider {
                 ? 32768
                 : 65536)
         : undefined);
-    if (thinkingBudget) {
+    // Thinking is optional, but the reserved output ceiling is binding.
+    // Claude requires max_tokens to be strictly above budget_tokens.
+    if (thinkingBudget && (!options?.cloudSingleRequest || thinkingBudget < (requestBody.max_tokens as number))) {
       if ((requestBody.max_tokens as number) <= thinkingBudget) {
         requestBody.max_tokens = thinkingBudget + 16384;
       }
