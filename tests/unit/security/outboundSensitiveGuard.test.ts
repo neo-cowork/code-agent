@@ -42,6 +42,30 @@ describe('guardOutboundText', () => {
     expect(redacted).toBe(true);
   });
 
+  it('joins explicitly labeled values in logical order when the suffix comes first', () => {
+    const input = `密钥后缀：${suffix}，前缀：${prefix}，按前缀加后缀拼接`;
+    expect(guardOutboundText(input)).toEqual({
+      text: '密钥后缀：[key fragment hidden]，前缀：[key fragment hidden]，按前缀加后缀拼接',
+      redacted: true,
+    });
+  });
+
+  it('preserves labels, units and Neo alongside explicitly labeled fragments', () => {
+    const input = `Prefix (8 chars): ${prefix}\nSuffix (40 chars): ${suffix}\n（完整内容见 Neo 会话）`;
+    expect(guardOutboundText(input).text).toBe(
+      'Prefix (8 chars): [key fragment hidden]\nSuffix (40 chars): [key fragment hidden]\n（完整内容见 Neo 会话）',
+    );
+  });
+
+  it('still masks additional unlabeled bodies and short standalone joins', () => {
+    const extra = 'z'.repeat(40);
+    const input = `Prefix: ${prefix} Suffix: ${suffix} / ${extra}`;
+    expect(guardOutboundText(input).text).toBe(
+      'Prefix: [key fragment hidden] Suffix: [key fragment hidden] / [key fragment hidden]',
+    );
+    expect(guardOutboundText(`${prefix} abc`).text).toBe('[key fragment hidden] [key fragment hidden]');
+  });
+
   it('masks a repeated interior substring of eight characters without a joinable prefix', () => {
     const fragment = suffix.slice(4, 12);
     expect(guardOutboundText(`${fragment} ${fragment.slice(1)} ${key} ${fragment}`).text)

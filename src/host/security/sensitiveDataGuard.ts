@@ -311,6 +311,26 @@ function isLikelyChinaResidentId(value: string): boolean {
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
 
+// Labels give the logical join order even when a report lists the suffix first.
+function fragmentLabels(value: string): Map<number, 'prefix' | 'suffix'> {
+  const labels = new Map<number, 'prefix' | 'suffix'>();
+  const pattern = /(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s:`*：="'“”]+([A-Za-z0-9_.+/-]+)/gi;
+  for (const match of value.matchAll(pattern)) {
+    const start = match.index + match[0].length - match[2].length;
+    labels.set(start, /prefix|前缀/i.test(match[1]) ? 'prefix' : 'suffix');
+  }
+  return labels;
+}
+
+function crossesSecretBoundary(left: string, right: string): boolean {
+  const detector = getSensitiveDetector();
+  const joined = left + right;
+  // Avoid building results and logging every clean pair.
+  return detector.hasSensitive(joined) && detector.detect(joined).matches.some(
+    match => match.start < left.length && match.end > left.length,
+  );
+}
+
 function maskOutboundSecrets(value: string): string {
   const detector = getSensitiveDetector();
   const { matches } = detector.detect(value);
@@ -342,21 +362,33 @@ function maskOutboundSecrets(value: string): string {
     }
   }
 
-  // Keep the original token positions even after a hit: one prefix can expose
-  // multiple suffixes. Only mark occurrences involved in a crossing match.
+  // Resolve explicit pairs first. A permissive key shape can also match the
+  // same prefix joined to short units, labels or a nearby product name.
+  const labels = fragmentLabels(value);
+  const paired = new Set<number>();
+  for (const [i, prefix] of tokens.entries()) {
+    if (prefix.sensitive || labels.get(prefix.start) !== 'prefix') continue;
+    const end = Math.min(tokens.length, i + FRAGMENT_WINDOW + 1);
+    for (let j = Math.max(0, i - FRAGMENT_WINDOW); j < end; j++) {
+      const suffix = tokens[j];
+      if (suffix.sensitive || labels.get(suffix.start) !== 'suffix') continue;
+      if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
+      paired.add(prefix.start);
+      fragments.add(prefix.text);
+      fragments.add(suffix.text);
+    }
+  }
+
+  // Still check all generic pairs, including additional body fragments after
+  // a labeled pair. Never consume a prefix on the first hit.
   const hidden = new Set<number>();
   for (const [i, left] of tokens.entries()) {
     if (left.sensitive) continue;
     for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
       const right = tokens[j];
       if (right.sensitive) continue;
-      const boundary = left.text.length;
-      const joined = left.text + right.text;
-      // The quick check avoids building results and logging every clean pair.
-      if (!detector.hasSensitive(joined)) continue;
-      if (detector.detect(joined).matches.some(
-        match => match.start < boundary && match.end > boundary,
-      )) {
+      if (paired.has(left.start) && right.text.length < MIN_SUBSTRING_LENGTH) continue;
+      if (crossesSecretBoundary(left.text, right.text)) {
         hidden.add(left.start);
         hidden.add(right.start);
       }
