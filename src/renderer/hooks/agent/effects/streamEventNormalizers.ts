@@ -57,6 +57,7 @@ const MODEL_DECISION_REASONS = new Set(Object.keys({
   'strategy-deep': true,
   'strategy-vision': true,
   'capability-vision': true,
+  'capability-fallback': true,
   'fallback-availability': true,
 } satisfies Record<ModelDecisionReason, true>));
 
