@@ -187,6 +187,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     private _setCurrentSessionId: (id: string) => void,
     private readonly externalRunRegistry?: RunRegistry,
     private readonly durableRunReadService?: DurableRunReadService,
+    hasActiveRun?: (sessionId: string) => boolean,
   ) {
     this.sessionHistory = new SessionHistoryAppService(getTaskManager, durableRunReadService);
     this.sessionLifecycle = new SessionLifecycleAppService({
@@ -195,6 +196,8 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       getCurrentSessionId: _getCurrentSessionId,
       setCurrentSessionId: _setCurrentSessionId,
       getWorkingDirectory: () => this.getWorkingDirectory(),
+      hasActiveRun: hasActiveRun ?? ((id) => externalRunRegistry?.hasSession(id) ?? false),
+      durableRunReadService,
     });
   }
 
@@ -1157,6 +1160,10 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   async loadSession(sessionId: string): Promise<Session> {
     const session = await this.sessionLifecycle.loadSession(sessionId);
     return this.withDurableSessionReplayPayload(session);
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    return this.sessionLifecycle.closeSession(sessionId);
   }
 
   async deleteSession(sessionId: string): Promise<void> {

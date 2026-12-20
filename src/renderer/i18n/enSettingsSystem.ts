@@ -680,6 +680,8 @@ export const enSettingsSystem = {
         clientId: 'Client ID',
         requiresClientSecret: 'Client Secret is required to connect',
         loopbackSupport: 'Can the service return you to Neo after sign-in?',
+        loopbackRegister: 'In the service’s developer settings, enter this address in the Redirect URI field',
+        loopbackCheck: 'Neo uses a new port each time you sign in, for example {example}. Check the service’s desktop app guide. Choose “Yes” if it allows any port, or “No” if it requires a fixed port.',
         loopbackConfirmed: 'Yes, I’ve confirmed it',
         loopbackPending: 'I haven’t checked yet (can’t connect)',
         loopbackUnsupported: 'No (can’t save)',
