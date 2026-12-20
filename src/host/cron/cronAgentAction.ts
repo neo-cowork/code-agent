@@ -55,7 +55,7 @@ import {
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { alignTriageSummary } from './cronTriageSummary';
-import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
@@ -565,7 +565,8 @@ export async function executeCronAgentAction(
   if (!quietWatchRound && !notifyQuietRound) {
     const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
     const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
-    await host.deliverCronResult(definition, pushText || result, executionId);
+    const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
+    await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
     await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
