@@ -373,6 +373,7 @@ export const MemoryEntriesManager: React.FC<{
 
   /** 打开指定会话：条目来源会话与历史行唤醒会话共用（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX） */
   const openSession = async (sessionId: string, messageId: string | null) => {
+    const jump = { sessionId, ...(messageId ? { messageId } : {}), query: '', createdAt: Date.now() };
     setOpeningSourceSession(true);
     try {
       // 设置是 overlay：secondaryPages 的排除清单明确不含 showSettings，switchSession
@@ -381,16 +382,14 @@ export const MemoryEntriesManager: React.FC<{
       // 跳聊天同款；不用 closeSettings，它带 cronCenter 返回落点时会改开自动化页）。
       useAppStore.getState().setShowSettings(false);
       // 有 messageId 就落点消息（沿用聊天搜索的 pendingSearchJump 机制），否则会话顶部
-      useSessionUIStore.getState().setPendingSearchJump({
-        sessionId,
-        ...(messageId ? { messageId } : {}),
-        query: '',
-        createdAt: Date.now(),
-      });
+      useSessionUIStore.getState().setPendingSearchJump(jump);
       await useSessionStore.getState().switchSession(sessionId);
-    } finally {
-      setOpeningSourceSession(false);
-    }
+      if (useSessionStore.getState().currentSessionId === sessionId) return;
+    } catch (error) {
+      console.warn('Failed to open memory source session', error);
+    } finally { setOpeningSourceSession(false); }
+    const ui = useSessionUIStore.getState();
+    if (ui.pendingSearchJump === jump) ui.setPendingSearchJump(null);
   };
 
   const openSourceSession = async () => {

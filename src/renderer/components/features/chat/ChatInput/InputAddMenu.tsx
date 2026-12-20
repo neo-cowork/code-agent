@@ -5,6 +5,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX, Mic } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
+import { findRecommendedMcpServer } from '@shared/constants/mcpCatalog';
+import { translateCatalogText } from '../../../../utils/catalogText';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../../../../stores/appStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -308,10 +310,14 @@ export const InputAddMenu: React.FC<Props> = ({
     (activeExpert?.connectors || []).filter((connector) => connector.level === 'optional').map((connector) => connector.id),
   );
   const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => {
+    const catalogName = item.kind === 'mcp' && item.label === item.id
+      ? findRecommendedMcpServer(item.id)?.name
+      : undefined;
+    const unavailable = item.kind === 'mcp' && item.enabled === false;
     const recovery = item.kind === 'connector' && !item.connected ? getConnectorDeniedRecovery(item, t) : undefined;
     return {
       id: item.id,
-      label: recovery?.name ?? item.label,
+      label: recovery?.name ?? catalogName ?? item.label,
       sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
         ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
         : undefined,
@@ -320,7 +326,10 @@ export const InputAddMenu: React.FC<Props> = ({
         : item.kind === 'connector'
           ? (recovery ? t.connectorRecovery.denied : item.detail || item.capabilities.join(' · '))
           // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-          : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+          : unavailable
+            ? t.chatInput.connectorSource.hubOff
+            : translateCatalogText(item.description, language) || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+      unavailable,
       selected: item.selected,
     };
   });
