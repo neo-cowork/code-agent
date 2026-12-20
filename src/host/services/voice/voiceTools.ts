@@ -220,7 +220,7 @@ function toIntent(name: string, rawArguments: string, origin: VoiceToolCallOrigi
       const args = parseArgs(rawArguments);
       if (!args) return '没听清要停哪一件，什么都没停。请重说一遍。';
       const target = str(args.target);
-      return { kind: 'cancel_task', origin, ...(target ? { target } : {}) };
+      return { kind: 'cancel_task', origin, ...(target ? { target } : {}), ...(utteranceId ? { utteranceId } : {}) };
     }
     case 'end_call':
       return { kind: 'end_call' };
