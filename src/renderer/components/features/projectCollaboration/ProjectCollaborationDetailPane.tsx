@@ -24,6 +24,7 @@ import {
 } from './projectCollaborationData';
 import { useNeoWorkCardStore } from '../../../stores/neoWorkCardStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { toast } from '../../../hooks/useToast';
 import { Badge, Button } from '../../primitives';
@@ -170,7 +171,7 @@ function FileGrant({ workCard, path }: { workCard: NeoWorkCardDetail['workCard']
         <>
           <div className="break-all">{t.neoTopics.grantProject} · {projectName}</div>
           <div>{t.neoTopics.grantScope}</div>
-          <div className="break-all font-medium">{path}</div>
+          <div className="break-all font-medium">{formatPathForDisplay(path)}</div>
           <div className="flex gap-2">
             <Button size="sm" disabled={pending} data-testid="neo-topic-detail-file-grant-confirm" onClick={act}>
               {t.neoTopics.grantConfirm}
@@ -413,7 +414,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       {/* 失败 */}
       {granted && (
         <div role="status" className="mt-3 break-words rounded-md bg-emerald-500/10 px-3 py-2 text-[13px] text-badge-success">
-          <div>{t.neoTopics.fileGranted} · {requestedFile}</div>
+          <div>{t.neoTopics.fileGranted} · {formatPathForDisplay(requestedFile)}</div>
           {t.neoTopics.fileGrantedHint}
         </div>
       )}
@@ -423,7 +424,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
           data-testid="neo-topic-detail-failed"
         >
           {fileReason && requestedFile && (
-            <div className="break-all font-medium">{t.neoTopics.requestedFile} · {requestedFile}</div>
+            <div className="break-all font-medium">{t.neoTopics.requestedFile} · {formatPathForDisplay(requestedFile)}</div>
           )}
           {errors.map((error, index) => <div key={index}>{error}</div>)}
           {awaitingGrant && <FileGrant key={workCard.currentRevisionId} workCard={workCard} path={awaitingGrant} />}
@@ -475,7 +476,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
               useAppStore.getState().openPreview(deliveredFile);
             }}
           >
-            {requestedFile}
+            {requestedFile && formatPathForDisplay(requestedFile)}
           </Button>
         </div>
       )}
