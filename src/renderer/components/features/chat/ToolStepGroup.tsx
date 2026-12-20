@@ -198,9 +198,15 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         continue;
       }
       // recovered 可以让整组安静收口，但不能把未执行的步骤计入已完成次数。
-      if (terminalById.get(tc.id)?.neverRun) {
+      const terminal = terminalById.get(tc.id);
+      if (terminal?.neverRun) {
         if (classifyToolName(tc.name) === 'bash') skippedBash += 1;
         else skippedSteps += 1;
+        continue;
+      }
+      // 只有交接回执时不能声称运行过。已有后台任务记录的调用仍按任务状态汇总。
+      if (terminal?.handedOffOutcome === 'neutral') {
+        helperOutcomeLabels.push(t.toolStepHumanize.handedOffStep);
         continue;
       }
       // 自动加载重试和已恢复的失败是良性/已收尾状态：**不按失败计**，但**仍要计数**。
@@ -209,7 +215,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       //  · 仍要计数——直接 continue 会让「WebSearch 失败 → WebFetch 失败 → 模型给出答案」
       //    这种整组都被过滤的情形 label 变成空串，撞上下面 `!label` 的守卫，整个工具组
       //    从时间线上消失，用户连「搜索发生过」都不知道。
-      const benign = isAutoLoadedRetry(tc.metadata) || (tc.recovered && !terminalById.get(tc.id)?.handedOff);
+      const benign = isAutoLoadedRetry(tc.metadata) || (tc.recovered && !terminal?.handedOff);
       const preflight = benign ? null : getToolPreflightKind({ name: tc.name, result: tc.result === undefined ? undefined : {
         toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result, metadata: tc.metadata,
       } });
@@ -220,15 +226,15 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       }
       // 陈旧未完成（会话已离线）：不进进行时/未成功词表，统一用展开行同源的
       // 中断结局词收口（多步组没有逐条人话行，只报结局词，明细展开可看）。
-      if (terminalById.get(tc.id)?.state === 'interrupted') {
+      if (terminal?.state === 'interrupted') {
         if (envParkedStep?.toolCallId === tc.id) envWaiting = { target: envParkedStep.target, login: envParkedStep.login, isRuntime: envParkedStep.isRuntime };
         else staleUnfinished += 1;
         continue;
       }
       const stepStatus = benign
         ? 'completed'
-        : terminalById.get(tc.id)?.stepStatus ?? 'completed';
-      const notRun = !benign && Boolean(terminalById.get(tc.id)?.notRun);
+        : terminal?.stepStatus ?? 'completed';
+      const notRun = !benign && Boolean(terminal?.notRun);
       if (stepStatus === 'failed' && !notRun && tc.name === 'spawn_agent') {
         const helperOutcomes = readHelperOutcomes(tc.metadata);
         const helperLabel = helperOutcomes ? describeHelperOutcomes(helperOutcomes, t) : null;
@@ -463,7 +469,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const completedStepsCount = useMemo(
     () => toolCalls.filter((tc) => {
       const terminal = terminalById.get(tc.id);
-      return terminal?.state === 'completed' && !terminal.neverRun;
+      return terminal?.state === 'completed' && !terminal.neverRun && terminal.handedOffOutcome !== 'neutral';
     }).length,
     [toolCalls, terminalById],
   );

@@ -84,6 +84,10 @@ describe.each(['zh', 'en'] as const)('never-run calls after reload (%s)', langua
       { toolCallId: '6', success: false, error: 'handoff', metadata: { ...skipped, code: 'HANDED_OFF_TO_BACKGROUND' } },
     ]);
     expect(summary).toContain(count(4));
+    expect(summary).toContain(zh ? '这一步已交给后台任务去做' : 'Handed to a background task');
+    expect(summary).not.toMatch(/运行了|Ran .*command/i);
+    expect(summary).toContain(zh ? '查看了 1 次内容' : 'Looked at content 1 time');
+    expect(summary).toContain(zh ? '查看 1 次内容未成功' : 'Could not inspect content 1 time');
     for (const title of titles.slice(0, 4)) expect(title).toContain(prefix);
     expect(titles[4]).toContain(zh ? '读取了' : 'Read ');
     expect(titles[5]).toContain(zh ? '未成功' : 'Could not edit');
