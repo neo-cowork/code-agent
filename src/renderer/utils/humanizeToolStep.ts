@@ -515,17 +515,17 @@ function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | u
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
-  // 被自动收口、从未执行的步骤：用「请求…」词表加「未执行 ·」前缀，不走任何 failed 词表。
+  const skipped = args[6]?.skipped === true;
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
-  const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
+  const actionStatus = skipped && args[6]?.resultMetadata?.executionStarted === false ? 'failed' : 'pending-approval';
   const step = args[6]?.handedOff === true
     ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
       ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
       : t.toolStepHumanize.handedOffStep
-    : skippedBash
+    : skipped && classifyToolName(args[0]) === 'bash'
     ? t.toolStepHumanize.skippedCommands.one
-    : notRun
-    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], 'pending-approval', args[5], args[6])}`
+    : notRun || skipped
+    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
   return humanizeInternalText(step, language).text;
 }

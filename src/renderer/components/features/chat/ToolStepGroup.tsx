@@ -185,6 +185,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     let blockedCommands = 0;
     let blockedSteps = 0;
     let skippedBash = 0;
+    let skippedSteps = 0;
     let staleUnfinished = 0;
     const notRunNames: string[] = [];
     let envWaiting: { target: string; login: boolean; isRuntime: boolean } | undefined;
@@ -194,6 +195,12 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       const declined = declinedLabel(tc);
       if (declined) {
         helperOutcomeLabels.push(declined);
+        continue;
+      }
+      // recovered 可以让整组安静收口，但不能把未执行的步骤计入已完成次数。
+      if (terminalById.get(tc.id)?.neverRun) {
+        if (classifyToolName(tc.name) === 'bash') skippedBash += 1;
+        else skippedSteps += 1;
         continue;
       }
       // 自动加载重试和已恢复的失败是良性/已收尾状态：**不按失败计**，但**仍要计数**。
@@ -218,10 +225,6 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         else staleUnfinished += 1;
         continue;
       }
-      if (terminalById.get(tc.id)?.skipped) {
-        skippedBash += 1;
-        continue;
-      }
       const stepStatus = benign
         ? 'completed'
         : terminalById.get(tc.id)?.stepStatus ?? 'completed';
@@ -237,7 +240,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       byStatus.set(stepStatus, [...(byStatus.get(stepStatus) ?? []), tc.name]);
       if (notRun) notRunNames.push(tc.name);
     }
-    if (skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
+    if (!skippedSteps && skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
     const summarize = (names: string[], stepStatus: ToolStepStatus, notRun = false, skipped = 0) => {
       const activityNames = names.filter(name => classifyToolName(name) !== 'taskStatus');
       const query = names.find(name => classifyToolName(name) === 'taskStatus');
@@ -248,13 +251,14 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     };
     return [
       ...Array.from(byStatus, ([stepStatus, names]) => {
-        if (stepStatus === 'completed') return summarize(names, stepStatus, false, skippedBash);
+        if (stepStatus === 'completed') return summarize(names, stepStatus, false, skippedSteps ? 0 : skippedBash);
         if (stepStatus !== 'failed' || notRunNames.length === 0) return summarize(names, stepStatus);
         const rest = [...names];
         for (const name of notRunNames) rest.splice(rest.indexOf(name), 1);
         return [summarize(notRunNames, 'failed', true), summarize(rest, 'failed')]
           .filter(Boolean).join(t.deliveryExperience.labelSeparator);
       }),
+      skippedSteps ? interpolatePlural(t.toolStepHumanize.skippedCount, skippedSteps + skippedBash) : '',
       ...helperOutcomeLabels,
       staleUnfinished ? t.outcomeWords[resolveStreamInterruptionOutcomeKey(undefined)].timeline.label : '',
       envWaiting ? (envWaiting.isRuntime ? t.durableStopped.envPreparingStep.replace('{target}', envWaiting.target) : envWaitingStepText(t, envWaiting.target, envWaiting.login)) : '',
@@ -457,7 +461,10 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return null;
   }, [toolCalls, terminalById]);
   const completedStepsCount = useMemo(
-    () => toolCalls.filter((tc) => terminalById.get(tc.id)?.state === 'completed').length,
+    () => toolCalls.filter((tc) => {
+      const terminal = terminalById.get(tc.id);
+      return terminal?.state === 'completed' && !terminal.neverRun;
+    }).length,
     [toolCalls, terminalById],
   );
   const isFailureStatus = status === 'error' || status === 'partial';
@@ -520,12 +527,12 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
   }, [toolCalls]);
   // 结局优先：这组里有多少次失败已被后续成功恢复——只用于安静地标个「已恢复」，不顶红。
-  // skipped（从未执行的 Bash）和 neverRun（审批拒绝、关卡拦截或批次跳过）都会被投影层
+  // neverRun（审批拒绝、关卡拦截或批次跳过）会被投影层
   // 降级成 recovered，但都不是「失败后恢复」，不计入。已交给后台的调用另计。
   const recoveredCount = useMemo(
     () => nodes.filter((n) => {
       const terminal = n.toolCall ? terminalById.get(n.toolCall.id) : undefined;
-      return n.toolCall?.recovered && !terminal?.skipped && !terminal?.handedOff && !terminal?.neverRun;
+      return n.toolCall?.recovered && !terminal?.handedOff && !terminal?.neverRun;
     }).length,
     [nodes, terminalById],
   );
