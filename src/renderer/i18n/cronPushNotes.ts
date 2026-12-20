@@ -8,7 +8,7 @@ export const cronPushNotesZh = {
   pushNoteObserveMode: '观察模式：已拦下，未推送',
   pushNoteQuietWatchRound: '没有新内容，未推送',
   pushNoteNotifyQuietRound: '未达到通知条件，未推送',
-} as const;
+};
 
 export const cronPushNotesEn = {
   pushNoteTitle: 'Result push',
@@ -20,4 +20,4 @@ export const cronPushNotesEn = {
   pushNoteObserveMode: 'Observe mode: intercepted, not pushed',
   pushNoteQuietWatchRound: 'Nothing new this round; not pushed',
   pushNoteNotifyQuietRound: 'Notify condition not met; not pushed',
-} as const;
+};
