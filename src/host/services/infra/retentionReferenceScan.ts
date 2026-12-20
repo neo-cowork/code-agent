@@ -64,7 +64,7 @@ async function readRows(dbPath: string, sql: string): Promise<unknown[]> {
   if (!Array.isArray(rows)) {
     throw new Error(`Retention query did not return a JSON array`);
   }
-  return rows;
+  return rows as unknown[];
 }
 
 // UNION 去重防止异常环路；沿完整父链走，只返回已删除的祖先。
