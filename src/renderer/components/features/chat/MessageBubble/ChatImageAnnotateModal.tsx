@@ -237,7 +237,7 @@ export function ChatImageAnnotateModal({
     <Modal
       isOpen
       onClose={onClose}
-      title={copy.modalTitle}
+      title={decoded ? copy.modalTitle : copy.captureName}
       size="full"
       // 发送开始后不可取消：烘焙是异步的，此时关掉弹窗消息仍会发出，用户却以为取消了。
       closeOnBackdropClick={!sending}

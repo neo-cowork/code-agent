@@ -38,6 +38,7 @@ async function loadValidImage() {
   const image = await screen.findByRole('presentation');
   Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 300 } });
   fireEvent.load(image);
+  expect(screen.getByRole('dialog', { name: copy.modalTitle })).toBeTruthy();
   expect(screen.getByText(copy.hint)).toBeTruthy();
   return screen.getByTestId('chat-image-annotate-overlay');
 }
@@ -47,6 +48,8 @@ describe('ChatImageAnnotateModal 解码', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const { unmount } = render(<ChatImageAnnotateModal asset={asset} onClose={() => {}} />);
       const image = await screen.findByRole('presentation');
+      expect(screen.queryByText(copy.modalTitle)).toBeNull();
+      expect(screen.getByRole('dialog', { name: copy.captureName })).toBeTruthy();
       expect(screen.queryByText(copy.hint)).toBeNull();
       expect(screen.queryByTestId('chat-image-annotate-overlay')).toBeNull();
       if (failure === 'error') {
@@ -57,6 +60,8 @@ describe('ChatImageAnnotateModal 解码', () => {
       }
       expect(screen.getByRole('alert').textContent).toBe(copy.loadFailed);
       expect(screen.queryByRole('presentation')).toBeNull();
+      expect(screen.queryByText(copy.modalTitle)).toBeNull();
+      expect(screen.getByRole('dialog', { name: copy.captureName })).toBeTruthy();
       expect(screen.queryByText(copy.hint)).toBeNull();
       expect(screen.queryByTestId('chat-image-annotate-overlay')).toBeNull();
       expect((screen.getByTestId('chat-image-annotate-send') as HTMLButtonElement).disabled).toBe(true);
