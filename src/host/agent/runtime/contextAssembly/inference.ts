@@ -112,7 +112,8 @@ export { buildAiSdkAdaptiveFallbackInfo, runAiSdkInferenceWithProviderFallback }
 
 const ARTIFACT_REPAIR_COMPACT_WRITE_RETRY_MAX_TOKENS = 8_192;
 
-// Main chat, vision preflight and Max Mode share the same per-request gate.
+// Main chat, vision and Max Mode share this gate. Default to AI SDK, falling back to
+// modelRouter for unsupported engines or an explicit CODE_AGENT_MODEL_ENGINE=legacy.
 async function runEngineInference(
   ctx: ContextAssemblyCtx,
   messages: ModelMessage[],
@@ -144,15 +145,14 @@ async function runEngineInference(
   const { onStream: stream } = request;
   const useAiSdk = process.env.CODE_AGENT_MODEL_ENGINE !== 'legacy'
     && aiSdkSupportsProvider(effectiveConfig.provider, effectiveConfig.model);
-  return observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, maxTokens => {
+  return observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, (maxTokens, dispatchSignal = signal) => {
     if (maxTokens === undefined) return unrestricted();
     const capped = { ...effectiveConfig, maxTokens };
     const single = { ...options, ...cloudSingleRequestOptions };
     return useAiSdk
-      ? withActualModelIdentity(inferenceViaAiSdk(requestMessages, tools, capped, stream, signal, single), capped)
-      : ctx.runtime.modelRouter.inference(requestMessages, tools, capped, stream, signal, single);
+      ? withActualModelIdentity(inferenceViaAiSdk(requestMessages, tools, capped, stream, dispatchSignal, single), capped)
+      : ctx.runtime.modelRouter.inference(requestMessages, tools, capped, stream, dispatchSignal, single);
   }, request, tools);
-
   function unrestricted(): Promise<RouterModelResponse> {
     if (useAiSdk) {
       if (adaptedConfig) {

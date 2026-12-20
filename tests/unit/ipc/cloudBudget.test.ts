@@ -1,3 +1,4 @@
+import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { toolModelCallback } from '../../../src/host/agent/runtime/toolModelCallback';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -294,6 +295,100 @@ describe('live streaming cloud spend and fail-closed missing usage', () => {
       await expect(run('broken-write')).rejects.toMatchObject({ reason: 'missing' });
       expect(send).toHaveBeenCalledTimes(1);
     } finally { db.close(); }
+  });
+
+  it('keeps the remaining cloud ceiling on the Claude wire even when thinking would expand it', async () => {
+    const { db, start, rows } = open(1);
+    const bodies: Array<{ max_tokens: number; thinking?: { budget_tokens: number } }> = [];
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const part of req) raw += part;
+      const body = JSON.parse(raw);
+      bodies.push(body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'message', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 4, output_tokens: body.max_tokens } }));
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing fixture address');
+      start('holding');
+      start('claude-wire');
+      const pending = Promise.withResolvers<{ usage: { inputTokens: number; outputTokens: number } }>();
+      const first = observeCloudRequest('holding', { ...route, maxTokens: 97000 }, undefined,
+        () => pending.promise, trackCloudRequest([], undefined));
+      const modelConfig = { provider: 'claude', model: 'claude-sonnet-4-6', maxTokens: 8000,
+        baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'fixture', reasoningEffort: 'low' };
+      const callback = toolModelCallback({ runId: 'claude-wire', modelConfig, modelRouter: new ModelRouter() } as never);
+      expect(await callback('fixture')).toBe('ok');
+      expect(rows()[0]).toMatchObject({ in_flight: 1 });
+      pending.resolve({ usage: { inputTokens: 0, outputTokens: 97000 } });
+      await first;
+      const total = db.prepare('SELECT sum(cost_usd) FROM cloud_usage').pluck().get();
+      console.info('Claude wire fixture', JSON.stringify({ bodies, rows: rows(), total }));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0].max_tokens).toBeGreaterThan(0);
+      expect(bodies[0].max_tokens).toBeLessThanOrEqual(2000);
+      expect(bodies[0].thinking).toBeUndefined();
+      expect(rows()).toHaveLength(2);
+      expect(rows().every(row => (row as { fault: unknown }).fault === null)).toBe(true);
+      expect(total).toBeLessThanOrEqual(1);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      db.close();
+    }
+  });
+
+  it('reserves for image and thinking history without treating encoded bytes as text', async () => {
+    const { db, start, rows } = open(1);
+    try {
+      start('visual');
+      const stream = trackCloudRequest([{ role: 'user', content: [
+        { type: 'image', source: { data: 'A'.repeat(500000) } },
+        { type: 'thinking', text: 'prior' }, { type: 'compaction', text: 'summary' },
+      ] }], undefined);
+      const send = vi.fn(async () => ({ usage: { inputTokens: 1600, outputTokens: 100 } }));
+      await observeCloudRequest('visual', { ...route, maxTokens: 10000 }, undefined, send, stream);
+      expect(send).toHaveBeenCalledExactlyOnceWith(10000);
+      expect(rows()).toEqual([{ cost_usd: 0.005, fault: null, in_flight: 0 }]);
+    } finally { db.close(); }
+  });
+
+  it('aborts a Claude SSE socket on a failed live write without throwing from its data listener', async () => {
+    const { db, start, admit } = open(1);
+    const closed = vi.fn();
+    const server = createServer((_req, res) => {
+      res.on('close', closed);
+      db.exec("CREATE TRIGGER fail BEFORE UPDATE ON cloud_usage BEGIN SELECT RAISE(ABORT,'fault'); END");
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,"output_tokens":1}}}\n\n');
+      res.write('event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n');
+      res.write('event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fixture"}}\n\n');
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing fixture address');
+      start('socket');
+      const config = { provider: 'claude' as const, model: 'claude-sonnet-4-6', maxTokens: 2000,
+        baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'fixture' };
+      const input = [{ role: 'user' as const, content: 'fixture' }];
+      const stream = trackCloudRequest(input, () => {});
+      const response = observeCloudRequest('socket', config, undefined, (maxTokens, signal) =>
+        new ClaudeProvider().inference(input, [], { ...config, maxTokens }, stream.onStream, signal), stream);
+      await expect(response).rejects.toMatchObject({ reason: 'write_failed' });
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      expect(() => admit('blocked')).toThrow('CLOUD_USAGE_UNAVAILABLE');
+      console.info('Claude SSE fixture', { socketsClosed: closed.mock.calls.length, next: 'CLOUD_USAGE_UNAVAILABLE' });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      db.close();
+    }
   });
 
   function crossing() {

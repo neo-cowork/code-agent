@@ -4,7 +4,7 @@ import type { TokenUsage } from '../core/budgetService';
 import type { ModelResponse, StreamCallback, StreamChunk } from '../../model/types';
 import { getDatabase } from '../core/databaseService';
 import { estimateModelMessageTokens } from '../../context/tokenOptimizer';
-import { estimateTokens } from '../../context/tokenEstimator';
+import { estimateImageTokens, estimateTokens } from '../../context/tokenEstimator';
 
 export const cloudSingleRequestOptions = {
   cloudSingleRequest: true, disableProviderTransientRetry: true, disableRuntimeNetworkRetry: true,
@@ -17,6 +17,7 @@ type RequestMessages = Parameters<typeof estimateModelMessageTokens>[0];
 /** What a request sent, what has streamed back so far, and live update hooks. */
 interface CloudRequest {
   messages: RequestMessages;
+  onStream?: StreamCallback;
   streamed: () => string;
   liveOutputTokens?: () => number;
   streamUsage?: () => Partial<Usage> | undefined;
@@ -145,7 +146,7 @@ function finalTokenUsage(
 // authoritative provider usage (or marks incomplete on paid routes when provider usage is absent).
 // If cancelled mid-flight, only that same invocation's late provider usage may reconcile the row.
 export async function observeCloudRequest<T extends Observed>(
-  executionId: string | undefined, requested: Route, signal: AbortSignal | undefined, pending: Promise<T> | ((maxTokens?: number) => Promise<T>),
+  executionId: string | undefined, requested: Route, signal: AbortSignal | undefined, pending: Promise<T> | ((maxTokens?: number, dispatchSignal?: AbortSignal) => Promise<T>),
   request: CloudRequest, tools: readonly unknown[] = [],
 ): Promise<T> {
   // Already-issued observations must always settle, even over budget. All
@@ -198,16 +199,41 @@ export async function observeCloudRequest<T extends Observed>(
     // Byte fallback bounds text tokenization more conservatively than a
     // display estimate. Include serialized tool schemas and message framing.
     const bytes = (items: readonly unknown[]) => items.length ? Buffer.byteLength(JSON.stringify(items)) : 0;
-    const nonText = request.messages.some(m => Array.isArray(m.content) && m.content.some(c => c.type !== 'text'));
+    // Encoded image bytes aren't text tokens. Account for visual input
+    // separately and retain all text, thinking and compaction fields.
+    let images = 0;
+    const framed = request.messages.map(message => {
+      if (!Array.isArray(message.content)) return message;
+      return { ...message, content: message.content.map(part => {
+        if (part.type !== 'image') return part;
+        images += Math.max(estimateImageTokens({}), estimateImageTokens(
+          { data: part.source?.data }, requested.provider, requested.model));
+        return { type: part.type };
+      }) };
+    });
     return {
-      promptBound: nonText ? Infinity : Math.max(inputTokens, bytes(request.messages) + bytes(tools)),
+      promptBound: Math.max(inputTokens, bytes(framed) + images) + bytes(tools),
       requested: requested.maxTokens ?? resolveModelMaxOutputTokens(requested.model, requested.provider),
     };
   }) : undefined;
   const live = dispatch ? hold?.live : meter.beginLive(executionId, liveUsage());
   if (!live) return send();
 
-  const unsubscribe = request.subscribe?.(() => live.update(liveUsage()));
+  // A legacy provider may invoke this callback from an EventEmitter.
+  // Never throw through it. Abort its transport and reject the owning call.
+  const stop = hold?.maxTokens !== undefined && request.onStream ? new AbortController() : undefined;
+  const failure = stop && new Promise<never>((_, reject) => {
+    stop.signal.addEventListener('abort', () => reject(stop.signal.reason), { once: true });
+  });
+  const unsubscribe = request.subscribe?.(() => {
+    if (stop?.signal.aborted) return;
+    try {
+      live.update(liveUsage());
+    } catch (error) {
+      if (stop) stop.abort(error);
+      else throw error;
+    }
+  });
   const interrupted = () => {
     unsubscribe?.();
     live.finish(finalTokenUsage(requested, {}, request, inputTokens));
@@ -216,7 +242,10 @@ export async function observeCloudRequest<T extends Observed>(
   else signal?.addEventListener('abort', interrupted, { once: true });
 
   try {
-    const response = await send(hold?.maxTokens);
+    const response = stop && failure && typeof pending === 'function'
+      ? await Promise.race([failure, pending(hold?.maxTokens,
+        signal ? AbortSignal.any([signal, stop.signal]) : stop.signal)])
+      : await send(hold?.maxTokens);
     unsubscribe?.();
     const finalUsage = finalTokenUsage(requested, response, request, inputTokens);
     if (signal?.aborted) live.reconcile(finalUsage);
@@ -225,7 +254,7 @@ export async function observeCloudRequest<T extends Observed>(
   } catch (err) {
     unsubscribe?.();
     live.finish(finalTokenUsage(requested, {}, request, inputTokens));
-    throw err;
+    throw stop?.signal.reason ?? err;
   } finally {
     unsubscribe?.();
     signal?.removeEventListener('abort', interrupted);
