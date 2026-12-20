@@ -1,5 +1,5 @@
 import type { Locator } from 'playwright';
-import { describeRows, expectDb, family, inSessions } from './db';
+import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, currentPermissionCard, denyCard, driveTurn, openNewSession, RealHomeWriteError, sendMessage, settleBackground } from './ui';
 
@@ -105,7 +105,11 @@ async function askAndWaitForCard(env: AttemptEnv, prompt: string): Promise<void>
   const card = env.page.getByTestId('permission-card').first();
   await driveTurn(env.page, { until: async () => card.isVisible() }, CARD_TIMEOUT_MS);
   if (!(await card.isVisible().catch(() => false))) {
-    env.note('回合收尾了也没出现审批卡：模型换了不需要审批的做法（模型分支）');
+    const { data } = await env.readDb();
+    const terminal = recordedTerminalRunError(data, family(data, env.sessionIds));
+    env.note(terminal
+      ? `审批卡出现前，回合已因终态错误结束：${terminal}`
+      : '回合收尾了也没出现审批卡：模型换了不需要审批的做法（模型分支）');
     throw new Error('回合收尾了，没有出现审批卡 permission-card');
   }
 }
