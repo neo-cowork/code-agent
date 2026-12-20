@@ -216,8 +216,8 @@ describe('scheduled report change gate', () => {
   const unchanged = { hasNews: { choice: 'no', confidence: 0.7 } };
   const target = 'feishu:oc_group1';
 
-  it('same facts reworded keep the last successful baseline, changed facts push', async () => {
-    const definition = job(target);
+  it.each(['local', 'cloud'] as const)('%s: same facts reworded keep the last successful baseline, changed facts push', async runsOn => {
+    const definition = { ...job(target), runsOn };
     const judge = vi.fn<JevSystemOneCall>().mockResolvedValueOnce(unchanged)
       .mockResolvedValueOnce({ hasNews: { choice: 'yes', confidence: 0.99 } });
     await deliver(definition, first, judge).outcome;
@@ -232,21 +232,21 @@ describe('scheduled report change gate', () => {
     expect(sendMessage.mock.calls.map(args => args[2])).toEqual([first, changed]);
   });
 
-  it('no baseline or missing target, changed target and another job always push', async () => {
+  it.each(['local', 'cloud'] as const)('%s: no baseline or missing target, changed target and another job always push', async runsOn => {
     const judge = vi.fn<JevSystemOneCall>().mockResolvedValue(unchanged);
-    const definition = job(target);
+    const definition = { ...job(target), runsOn };
     if (definition.action.type !== 'agent') throw new Error('agent expected');
     definition.action.context = { lastPushedResult: first };
     await deliver(definition, first, judge).outcome;
     definition.resultChannel = 'feishu:oc_group2';
     await deliver(definition, first, judge).outcome;
-    await deliver({ ...job(target), id: 'other' }, first, judge).outcome;
+    await deliver({ ...job(target), runsOn, id: 'other' }, first, judge).outcome;
     expect(sendMessage.mock.calls.map(args => args[1])).toEqual(['oc_group1', 'oc_group2', 'oc_group1']);
     expect(judge).not.toHaveBeenCalled();
   });
 
-  it('folds whitespace for free', async () => {
-    const definition = job(target);
+  it.each(['local', 'cloud'] as const)('%s: folds whitespace for free', async runsOn => {
+    const definition = { ...job(target), runsOn };
     const judge = vi.fn<JevSystemOneCall>();
     await deliver(definition, first, judge).outcome;
     expect((await deliver(definition, '18  passed,\n6\tleft', judge).outcome).note).toBe('duplicate');
@@ -254,8 +254,8 @@ describe('scheduled report change gate', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it('not_done and alert bypass even literal equality', async () => {
-    const definition = job(target);
+  it.each(['local', 'cloud'] as const)('%s: not_done and alert bypass even literal equality', async runsOn => {
+    const definition = { ...job(target), runsOn };
     const judge = vi.fn<JevSystemOneCall>();
     for (const body of [first, { stdout: first, digest: { notDone: true } }, 'outcome: not_done\n' + first, '<cron_alert>' + first + '</cron_alert>']) {
       expect((await deliver(definition, body, judge).outcome).note).toBe('pushed');

@@ -501,10 +501,7 @@ async function pushCronResult(
     const target = action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY];
     const lastDigest = action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
     const jobId = definition.id;
-    // Cloud completion shares this entry point. Keep its literal comparison local to that path.
-    if (definition.runsOn === 'cloud') {
-      if (dedupBody === last) return { delivered: false, note: 'duplicate' };
-    } else if (incomplete || isIncompleteCronResult(result) || parseCronRunDigest(raw).notDone) {
+    if (incomplete || isIncompleteCronResult(result) || parseCronRunDigest(raw).notDone) {
       logger.warn('Cron comparison bypassed', { jobId, reason: 'not_done' });
     } else if (/<cron_alert\s*>/i.test(raw)) {
       logger.warn('Cron comparison bypassed', { jobId, reason: 'alert' });
@@ -564,7 +561,7 @@ async function pushCronResult(
     logger.info('Job result pushed to channel', { jobId: definition.id, executionId });
     return {
       delivered: true, pushedBody: dedupBody, note: 'pushed',
-      ...(truncated && definition.runsOn !== 'cloud' ? { fullDigest: reportDigest(body) } : {}),
+      ...(truncated ? { fullDigest: reportDigest(body) } : {}),
     };
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
@@ -628,11 +625,9 @@ async function rememberPushedBody(
   if (latest.action.type !== 'agent') return;
   try {
     const context: Record<string, unknown> = { ...latest.action.context, [CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY]: pushedBody };
-    if (definition.runsOn !== 'cloud') {
-      context[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY] = targetChannel;
-      if (fullDigest) context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY] = fullDigest;
-      else delete context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
-    }
+    context[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY] = targetChannel;
+    if (fullDigest) context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY] = fullDigest;
+    else delete context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
     await persistence.persistAction(definition.id, { ...latest.action, context });
   } catch (error) {
     console.warn(`[CronService] Failed to persist last pushed body (job=${definition.id})`, error);
