@@ -8,7 +8,7 @@ import * as path from 'path';
 import { promises as fsp } from 'fs';
 import { getUserConfigDir } from '../../config/configPaths';
 import { createLogger } from '../../services/infra/logger';
-import { collectReferenceText, getDeletedAncestorIds } from '../../services/infra/retentionReferenceScan';
+import { collectReferenceText, getDeletedAncestorIds, normalizeSeparators } from '../../services/infra/retentionReferenceScan';
 import { TOOL_SCREENSHOTS } from '../../../shared/constants';
 
 const logger = createLogger('ToolScreenshotDir');
@@ -35,6 +35,21 @@ export function getToolScreenshotsRoot(): string {
 /** 某个会话的默认截图目录：<root>/<sanitizedSessionId>/ */
 export function getToolScreenshotDir(sessionId: string | undefined): string {
   return path.join(getToolScreenshotsRoot(), sanitizeSessionDirName(sessionId));
+}
+
+// 只忽略明确指向其他托管目录的同名图。裸文件名、非标准路径仍按可能的引用保留。
+export function isToolScreenshotReferenced(text: string, relativePath: string): boolean {
+  const name = path.posix.basename(relativePath);
+  const marker = `${TOOL_SCREENSHOTS.DIR_NAME}/`;
+  const directory = relativePath.slice(0, -name.length).toLowerCase();
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + name.length)) {
+    if (text[at - 1] !== '/') return true;
+    const root = text.lastIndexOf(marker, at);
+    if (root < 0) return true;
+    const prefix = text.slice(root + marker.length, at);
+    if (!/^(?:[A-Za-z0-9_-]+\/)+$/.test(prefix) || prefix.toLowerCase() === directory) return true;
+  }
+  return false;
 }
 
 // 分支可能没有自己的目录，但复制的消息仍引用祖先目录中的截图。
@@ -94,7 +109,9 @@ async function deleteUnreferencedFiles(dir: string, referenceText: string): Prom
       continue;
     }
     if (!entry.isFile()) continue; // symlink 等非常规文件不动
-    if (TOOL_SCREENSHOT_EXTENSIONS.some((ext) => entry.name.endsWith(ext)) && !referenceText.includes(entry.name)) {
+    if (!TOOL_SCREENSHOT_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) continue;
+    const relativePath = normalizeSeparators(path.relative(getToolScreenshotsRoot(), child));
+    if (!isToolScreenshotReferenced(referenceText, relativePath)) {
       await fsp.rm(child, { force: true });
     }
   }

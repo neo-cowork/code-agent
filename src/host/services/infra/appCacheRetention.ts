@@ -12,7 +12,7 @@
 //   - 删除前先完成整轮只读引用扫描；扫描抛错/读不全（表缺失/库打不开）→
 //     本轮四个目录一个都不删，记 1 次失败。
 //   - 引用判定：channel-media = 归一文本含 `channel-media/<相对路径>`；
-//     截图 = 文本含文件基名；appshots = 文本含文件 stem（`appshot-<ms>`，
+//     工具截图区分托管目录，裸名保留；浏览器截图 = 文本含文件基名；appshots = 文本含文件 stem（`appshot-<ms>`，
 //     会话以 attachment id 引用、附件数据落库时已剥离，只剩 id 文本）。
 //   - 候选只认常规文件（symlink/目录一律跳过）；截图目录只认 *.png——
 //     storage_state_*.json（浏览器会话状态，含 cookie）永不触碰；
@@ -30,7 +30,7 @@ import { getUserConfigDir } from '../../config/configPaths';
 import { getUserDataPath } from '../../platform/appPaths';
 import { CHANNEL_MEDIA_CACHE_DIRNAME, defaultChannelMediaCacheRoot } from '../../channels/feishu/feishuMedia';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from './browser/managedBrowserHelpers';
-import { getToolScreenshotsRoot, TOOL_SCREENSHOT_EXTENSIONS } from '../../tools/utils/toolScreenshotDir';
+import { getToolScreenshotsRoot, isToolScreenshotReferenced, TOOL_SCREENSHOT_EXTENSIONS } from '../../tools/utils/toolScreenshotDir';
 import { createLogger } from './logger';
 import {
   countRetentionFailed,
@@ -144,7 +144,7 @@ function resolvePolicy(spec: AppCacheDirSpec): CacheDirPolicy {
         maxAgeMs: spec.maxAgeMs ?? APP_CACHE_RETENTION.TOOL_SCREENSHOT_MAX_AGE_MS,
         maxTotalBytes: spec.maxTotalBytes ?? APP_CACHE_RETENTION.TOOL_SCREENSHOT_MAX_TOTAL_BYTES,
         isCandidate: (baseName) => TOOL_SCREENSHOT_EXTENSIONS.some((ext) => baseName.endsWith(ext)),
-        isReferenced: (referenceText, file) => referenceText.includes(file.baseName),
+        isReferenced: (referenceText, file) => isToolScreenshotReferenced(referenceText, file.relativePath),
         pruneEmptySubdirs: true,
       };
   }

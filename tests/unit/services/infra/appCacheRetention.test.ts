@@ -323,6 +323,18 @@ describe('app cache retention sweep', () => {
 // PPT visualReview convertToScreenshots 缺省根（ppt-*/ 下 *.jpg）。
 // ============================================================================
 describe('tool-screenshots retention', () => {
+  it('sweeps a same-named aged screenshot only from the unreferenced directory', async () => {
+    const root = fixture!.toolShotsRoot;
+    const stale = writeFile(path.join(root, 'parent', 'screenshot_1.png'), { ageMs: 31 * DAY_MS });
+    const live = writeFile(path.join(root, 'third', 'screenshot_1.png'), { ageMs: 31 * DAY_MS });
+    insertMessageReferencing(live);
+    const summary = await sweepAppCacheRetention({ dirs: allDirs(), dbPath: fixture!.dbPath, now: NOW });
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(path.dirname(stale))).toBe(false);
+    expect(fs.existsSync(live)).toBe(true);
+    expect(summary).toEqual({ deleted: 1, failed: 0 });
+  });
+
   it('keeps an aged screenshot while live and removes it when only tombstoned references remain', async () => {
     const dir = path.join(fixture!.toolShotsRoot, 's1');
     const file = writeFile(path.join(dir, 'screenshot_1.png'), { ageMs: 31 * DAY_MS });

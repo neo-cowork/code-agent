@@ -142,6 +142,25 @@ describe('SessionManager.deleteSession 工具截图目录回收', () => {
     expect(state()).toEqual([true, false, true]);
   });
 
+  it('a live path in another session does not pin a same-named parent screenshot', async () => {
+    const { state } = screenshots();
+    const other = path.join(makeScreenshotDir('third'), 'screenshot_1.png');
+    reference('third', [other]);
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([false, false, false]);
+    expect(fs.existsSync(other)).toBe(true);
+  });
+
+  it('a bare name still protects the parent even after a different explicit path', async () => {
+    const { state } = screenshots();
+    const other = path.join(makeScreenshotDir('third'), 'screenshot_1.png');
+    reference('third', [other, 'screenshot_1.png']);
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, false, true]);
+  });
+
   it('(e) reclaims both screenshots and directory for an unforked session', async () => {
     const { state } = screenshots(false);
     await sessionManager.deleteSession('parent');
