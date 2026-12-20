@@ -107,3 +107,26 @@ it('recovers nested auth metadata when the outer code getter throws', async () =
   vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
   await expect(infer()).rejects.toMatchObject({ message: 'Access denied (code=DENIED)', code: 'DENIED', statusCode: 401 });
 });
+
+it.each(['code', 'error', 'error without message'])('④ preserves a 400 through health classification with a throwing %s getter', async (field) => {
+  const hasMessage = field !== 'error without message';
+  const error = {
+    status: 400,
+    ...(hasMessage && { message: `Rejected sk-${'b'.repeat(40)}` }),
+    ...(field === 'code' ? { error: { code: 'REJECTED' } } : { code: 'REJECTED' }),
+  };
+  Object.defineProperty(error, field === 'code' ? 'code' : 'error', {
+    enumerable: true,
+    get() { throw new Error('broken provider getter'); },
+  });
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  const message = `${hasMessage ? 'Rejected sk-***REDACTED***' : '{}'} (code=REJECTED)`;
+  const rejection = await infer().catch((err: unknown) => err);
+  expect(rejection).toBeInstanceOf(Error);
+  expect((rejection as Error).message).toBe(message);
+  expect((rejection as Error).cause).toBe(error);
+  expect(rejection).toHaveProperty('code', 'REJECTED');
+  expect(rejection).toHaveProperty('status', 400);
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: message, code: 'REJECTED', status: 400 }));
+  expect(streamText).toHaveBeenCalledTimes(1);
+});
