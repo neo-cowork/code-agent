@@ -20,6 +20,8 @@ let mermaidIdCounter = 0;
 const MERMAID_MIN_SCALE = 0.1;
 const MERMAID_MAX_SCALE = 4;
 const MERMAID_VIEWPORT_MAX_HEIGHT = 560;
+// 聊天列表贴底时，为图表工具栏、消息操作和列表渐隐区留出空间。
+const MERMAID_CHAT_HEIGHT_RATIO = 0.8;
 const MERMAID_VIEWPORT_PADDING = 16;
 // 异步渲染完成前 viewport 的占位高：没有它高度先塌 0 再撑开，整页跟着跳
 const MERMAID_PLACEHOLDER_HEIGHT = 240;
@@ -127,13 +129,17 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: { code: str
     const size = svgSizeRef.current;
     if (!viewport || !size || size.width <= 0 || size.height <= 0) return;
     const availableWidth = viewport.clientWidth - MERMAID_VIEWPORT_PADDING * 2;
-    const availableHeight = MERMAID_VIEWPORT_MAX_HEIGHT - MERMAID_VIEWPORT_PADDING * 2;
+    const chatHeight = viewport.closest('[role="log"]')?.clientHeight;
+    const maxHeight = chatHeight
+      ? Math.min(MERMAID_VIEWPORT_MAX_HEIGHT, chatHeight * MERMAID_CHAT_HEIGHT_RATIO)
+      : MERMAID_VIEWPORT_MAX_HEIGHT;
+    const availableHeight = Math.max(1, maxHeight - MERMAID_VIEWPORT_PADDING * 2);
     const scale = Math.min(
       1,
       availableWidth > 0 ? availableWidth / size.width : 1,
       availableHeight / size.height,
     );
-    const height = Math.min(size.height * scale + MERMAID_VIEWPORT_PADDING * 2, MERMAID_VIEWPORT_MAX_HEIGHT);
+    const height = Math.min(size.height * scale + MERMAID_VIEWPORT_PADDING * 2, maxHeight);
     rememberMermaidHeight(code, height);
     setViewportHeight(height);
     setView({

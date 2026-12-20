@@ -24,13 +24,15 @@ afterEach(() => {
 });
 
 it.each([
-  [483, 775, 528 / 775],
-  [1600, 200, 702 / 1600],
-  [300, 150, 1],
-])('fits a %dx%d SVG on first render and reset', async (width, height, expectedScale) => {
+  [483, 775, 528 / 775, 718],
+  [483, 775, (586 * 0.8 - 32) / 775, 586],
+  [1600, 200, 702 / 1600, 586],
+  [300, 150, 1, 586],
+])('fits a %dx%d SVG on first render and reset (scale %f, chat %d)', async (width, height, expectedScale, chatHeight) => {
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(734);
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(chatHeight);
   renderSvg.mockResolvedValue({ svg: `<svg viewBox="0 0 ${width} ${height}"></svg>` });
-  const { container, getByRole } = render(<MermaidDiagram code={code} />);
+  const { container, getByRole } = render(<div role="log"><MermaidDiagram code={code} /></div>);
   const svg = await waitFor(() => {
     const element = container.querySelector('svg[viewBox^="0 0 ' + width + ' "]');
     expect(element).toBeTruthy();
@@ -44,6 +46,8 @@ it.each([
   const [x, y, scale] = match!.slice(1).map(Number);
   const viewportHeight = parseFloat(viewport.style.height);
   expect(viewportHeight).toBeLessThanOrEqual(560);
+  // A bottom-aligned turn also needs room for the toolbar and message actions.
+  expect(viewportHeight + 110).toBeLessThanOrEqual(chatHeight);
   expect(x).toBeGreaterThanOrEqual(0);
   expect(y).toBeGreaterThanOrEqual(0);
   expect(x + width * scale).toBeLessThanOrEqual(viewport.clientWidth);
