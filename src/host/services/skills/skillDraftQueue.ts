@@ -5,6 +5,8 @@
 // 严禁自动入库：只有用户通过 IPC 确认后才移入 skills 目录。
 // ============================================================================
 
+import { demoReadiness, type DemoDraft } from '../../../shared/contract/demoDraft';
+import { demoBody, editDemo } from '../surfaceExecution/demoDraft';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getUserConfigDir, getSkillsDir } from '../../config/configPaths';
@@ -326,6 +328,7 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
  * 草稿入队所需的描述、来源与正文。
  */
 type SkillDraftInput = {
+  demonstration?: DemoDraft;
   name: string;
   description: string;
   patternKey: string;
@@ -344,7 +347,8 @@ type SkillDraftInput = {
 };
 
 export async function enqueueSkillDraft(input: SkillDraftInput): Promise<SkillDraftMeta | null> {
-  if (input.origin !== 'user-described') return writePendingDraft(input);
+  if (input.origin === 'demonstration' && !input.demonstration) throw new Error('DEMO_REQUIRED');
+  if (input.origin !== 'user-described' && input.origin !== 'demonstration') return writePendingDraft(input);
   if (enqueuingUserDraftKeys.has(input.patternKey)) return null;
   enqueuingUserDraftKeys.add(input.patternKey);
   try {
@@ -408,6 +412,11 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
     status: 'pending',
   };
 
+  if (origin === 'demonstration' && input.demonstration) {
+    await writeDemoFiles(draftDir, meta, input.demonstration);
+    return meta;
+  }
+
   const skillMd = generateDraftSkillMd({
     name: input.name,
     displayName,
@@ -432,6 +441,39 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
 
   logger.info('Skill draft enqueued (pending user confirmation)', { id, name: input.name, displayName });
   return meta;
+}
+
+const demoFile = 'steps.json';
+const updating = new Set<string>();
+
+async function writeDemoFiles(dir: string, meta: SkillDraftMeta, draft: DemoDraft) {
+  const skill = generateDraftSkillMd({ ...meta, body: demoBody(draft) });
+  const data = JSON.stringify({ ...draft, readiness: demoReadiness(draft) }, null, 2);
+  // Publish metadata last so the queue never lists a half-created draft.
+  await fs.writeFile(path.join(dir, demoFile + '.tmp'), data);
+  await fs.writeFile(path.join(dir, 'SKILL.md.tmp'), skill);
+  await fs.rename(path.join(dir, 'SKILL.md.tmp'), path.join(dir, 'SKILL.md'));
+  await fs.rename(path.join(dir, demoFile + '.tmp'), path.join(dir, demoFile));
+  if (draft.revision === 1) await fs.writeFile(path.join(dir, DRAFT_META_FILENAME), JSON.stringify(meta, null, 2));
+}
+
+export async function pendingDemo(id: string, sessionId: string, edits?: DemoDraft): Promise<DemoDraft> {
+  if (!/^[a-z0-9-]+$/.test(id) || updating.has(id)) throw new Error('DEMO_UNAVAILABLE');
+  updating.add(id);
+  try {
+    const dir = path.join(getSkillDraftsDir(), id);
+    const meta: SkillDraftMeta = JSON.parse(await fs.readFile(path.join(dir, DRAFT_META_FILENAME), 'utf8'));
+    if (meta.id !== id || meta.sessionId !== sessionId || meta.origin !== 'demonstration' ||
+        meta.status !== 'pending') throw new Error('DEMO_UNAVAILABLE');
+    const current: DemoDraft = JSON.parse(await fs.readFile(path.join(dir, demoFile), 'utf8'));
+    if (!edits) return current;
+    const draft = editDemo(current, edits);
+    draft.revision++;
+    await writeDemoFiles(dir, meta, draft);
+    return draft;
+  } finally {
+    updating.delete(id);
+  }
 }
 
 function deriveDisplayName(description: string): string | undefined {
@@ -479,6 +521,8 @@ export async function confirmSkillDraft(
   } catch {
     return { success: false, error: `Draft not found: ${id}` };
   }
+
+  if (meta.origin === 'demonstration') return { success: false, error: 'DEMO_TRIAL_REQUIRED' };
 
   try {
     const skillContent = await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8');
