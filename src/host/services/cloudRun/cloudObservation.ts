@@ -1,11 +1,16 @@
-import { cloudMeters } from './cloudBudget';
+import { resolveModelMaxOutputTokens } from '../../model/modelLimits';
+import { CloudBudget, cloudMeters, boundCloudExecutions } from './cloudBudget';
 import type { TokenUsage } from '../core/budgetService';
 import type { ModelResponse, StreamCallback, StreamChunk } from '../../model/types';
 import { getDatabase } from '../core/databaseService';
 import { estimateModelMessageTokens } from '../../context/tokenOptimizer';
 import { estimateTokens } from '../../context/tokenEstimator';
 
-type Route = { model: string; provider: string };
+export const cloudSingleRequestOptions = {
+  cloudSingleRequest: true, disableProviderTransientRetry: true, disableRuntimeNetworkRetry: true,
+} as const;
+
+type Route = { model: string; provider: string; maxTokens?: number };
 type Observed = Pick<ModelResponse, 'actualModel' | 'actualProvider' | 'fallback' | 'usage' | 'content' | 'toolCalls'>;
 type Usage = NonNullable<ModelResponse['usage']>;
 type RequestMessages = Parameters<typeof estimateModelMessageTokens>[0];
@@ -140,14 +145,28 @@ function finalTokenUsage(
 // authoritative provider usage (or marks incomplete on paid routes when provider usage is absent).
 // If cancelled mid-flight, only that same invocation's late provider usage may reconcile the row.
 export async function observeCloudRequest<T extends Observed>(
-  executionId: string | undefined, requested: Route, signal: AbortSignal | undefined, pending: Promise<T>,
-  request: CloudRequest,
+  executionId: string | undefined, requested: Route, signal: AbortSignal | undefined, pending: Promise<T> | ((maxTokens?: number) => Promise<T>),
+  request: CloudRequest, tools: readonly unknown[] = [],
 ): Promise<T> {
-  if (!executionId) return pending;
+  // Already-issued observations must always settle, even over budget. All
+  // production dispatchers pass a factory so no bytes leave before commit.
+  const send = (maxTokens?: number) => typeof pending === 'function' ? pending(maxTokens) : pending;
+  if (!executionId) return send();
   // Local-only hosts may expose the session port without a SQLite handle.
-  const db = getDatabase().getDb?.();
+  let db;
+  try {
+    db = getDatabase().getDb?.();
+  } catch (error) {
+    if (boundCloudExecutions.has(executionId)) CloudBudget.deny('request', 'read_failed', null, null);
+    throw error;
+  }
   const meter = db && cloudMeters.get(db);
-  if (!meter) return pending;
+  if (!meter) {
+    if (typeof pending === 'function' && boundCloudExecutions.has(executionId)) {
+      CloudBudget.deny('request', 'missing', null, null);
+    }
+    return send();
+  }
 
   const inputTokens = estimateModelMessageTokens(request.messages, requested.provider, requested.model);
   const liveUsage = (): TokenUsage => {
@@ -173,8 +192,20 @@ export async function observeCloudRequest<T extends Observed>(
     };
   };
 
-  const live = meter.beginLive(executionId, liveUsage());
-  if (!live) return pending;
+  const dispatch = typeof pending === 'function';
+  if (dispatch) signal?.throwIfAborted();
+  const hold = dispatch ? meter.reserve(executionId, liveUsage(), () => {
+    // Byte fallback bounds text tokenization more conservatively than a
+    // display estimate. Include serialized tool schemas and message framing.
+    const bytes = (items: readonly unknown[]) => items.length ? Buffer.byteLength(JSON.stringify(items)) : 0;
+    const nonText = request.messages.some(m => Array.isArray(m.content) && m.content.some(c => c.type !== 'text'));
+    return {
+      promptBound: nonText ? Infinity : Math.max(inputTokens, bytes(request.messages) + bytes(tools)),
+      requested: requested.maxTokens ?? resolveModelMaxOutputTokens(requested.model, requested.provider),
+    };
+  }) : undefined;
+  const live = dispatch ? hold?.live : meter.beginLive(executionId, liveUsage());
+  if (!live) return send();
 
   const unsubscribe = request.subscribe?.(() => live.update(liveUsage()));
   const interrupted = () => {
@@ -185,7 +216,7 @@ export async function observeCloudRequest<T extends Observed>(
   else signal?.addEventListener('abort', interrupted, { once: true });
 
   try {
-    const response = await pending;
+    const response = await send(hold?.maxTokens);
     unsubscribe?.();
     const finalUsage = finalTokenUsage(requested, response, request, inputTokens);
     if (signal?.aborted) live.reconcile(finalUsage);

@@ -1,6 +1,8 @@
+import { cloudBudgetReason } from '../../../../shared/i18n/cloudBudget';
+import { CloudBudgetError } from '../../../services/cloudRun/cloudBudget';
 import { createInferenceStream } from './inferenceStream';
 import { assertInputTokenBudget } from './inferenceInputBudget';
-import { observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
+import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
@@ -110,13 +112,7 @@ export { buildAiSdkAdaptiveFallbackInfo, runAiSdkInferenceWithProviderFallback }
 
 const ARTIFACT_REPAIR_COMPACT_WRITE_RETRY_MAX_TOKENS = 8_192;
 
-// 主 loop 推理引擎选择（flag-gated）。与子代理共用 CODE_AGENT_MODEL_ENGINE，统一所有主 loop
-// 调用点的引擎选择，避免内联复制。【默认走 AI SDK 适配器，CODE_AGENT_MODEL_ENGINE=legacy
-// 一键回退旧 modelRouter】——与子代理那侧 (!== 'legacy') 对齐。主 loop 是 HOT 路径 + 用户可见
-// 聊天，曾保持 opt-in 直到 E2E 证明（webServer 跑通 longcat 文本+工具多轮 / 纯文本 / deepseek
-// 工具，流式逐字 + reasoning + tool_call + usage 全保留，对照 legacy 零回归后才翻默认）。
-// gemini 等适配器不兼容的 provider 即便默认 aisdk 也自动留旧路径（aiSdkSupportsProvider），
-// 不引入回归。
+// Main chat, vision preflight and Max Mode share the same per-request gate.
 async function runEngineInference(
   ctx: ContextAssemblyCtx,
   messages: ModelMessage[],
@@ -144,50 +140,58 @@ async function runEngineInference(
   }
 
   signal?.throwIfAborted();
-  // Stream live cloud spend while in flight; finalize with authoritative provider usage or fail closed.
   const request = trackCloudRequest(requestMessages, onStream);
-  const stream = request.onStream;
-  const meter = (pending: Promise<RouterModelResponse>) =>
-    observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, pending, request);
+  const { onStream: stream } = request;
   const useAiSdk = process.env.CODE_AGENT_MODEL_ENGINE !== 'legacy'
     && aiSdkSupportsProvider(effectiveConfig.provider, effectiveConfig.model);
-  if (useAiSdk) {
-    if (adaptedConfig) {
-      logger.info(`[AgentLoop] inference engine = aisdk (adaptive: ${config.provider}/${config.model} → ${adaptedConfig.provider}/${adaptedConfig.model})`);
-      return meter(withActualModelIdentity(
-        inferenceViaAiSdk(requestMessages, tools, adaptedConfig, stream, signal, options),
-        adaptedConfig,
-      )
-        .catch((err: unknown) => {
-          if (isQuotaWaitSuspendError(err)) throw err;
-          if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
-          const errMsg = getErrorMessage(err);
-        // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
-        if (/401|403|unauthorized|forbidden/i.test(errMsg)) {
-          getAdaptiveRouter().disableFreeModel(errMsg.split('\n')[0]);
-        } else {
-          logger.warn(`[AdaptiveRouter] Free model failed on aisdk path, falling back to default: ${errMsg.split('\n')[0]}`);
-        }
-        return inferenceViaAiSdk(requestMessages, tools, config, stream, signal, options)
-          .then((response) => {
-            response.actualProvider = config.provider;
-            response.actualModel = config.model;
-            response.fallback = buildAiSdkAdaptiveFallbackInfo(adaptedConfig, config, err, 'selected');
-            return response;
-          })
-          .catch((fallbackErr: unknown) => {
-            if (fallbackErr instanceof Error) {
-              (fallbackErr as Error & { modelFallback?: ModelFallbackInfo }).modelFallback =
-                buildAiSdkAdaptiveFallbackInfo(adaptedConfig, config, err, 'exhausted', fallbackErr);
-            }
-            throw fallbackErr;
+  return observeCloudRequest(ctx.runtime.runId, effectiveConfig, signal, maxTokens => {
+    if (maxTokens === undefined) return unrestricted();
+    const capped = { ...effectiveConfig, maxTokens };
+    const single = { ...options, ...cloudSingleRequestOptions };
+    return useAiSdk
+      ? withActualModelIdentity(inferenceViaAiSdk(requestMessages, tools, capped, stream, signal, single), capped)
+      : ctx.runtime.modelRouter.inference(requestMessages, tools, capped, stream, signal, single);
+  }, request, tools);
+
+  function unrestricted(): Promise<RouterModelResponse> {
+    if (useAiSdk) {
+      if (adaptedConfig) {
+        logger.info(`[AgentLoop] inference engine = aisdk (adaptive: ${config.provider}/${config.model} → ${adaptedConfig.provider}/${adaptedConfig.model})`);
+        return withActualModelIdentity(
+          inferenceViaAiSdk(requestMessages, tools, adaptedConfig, stream, signal, options),
+          adaptedConfig,
+        )
+          .catch((err: unknown) => {
+            if (isQuotaWaitSuspendError(err)) throw err;
+            if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
+            const errMsg = getErrorMessage(err);
+          // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
+          if (/401|403|unauthorized|forbidden/i.test(errMsg)) {
+            getAdaptiveRouter().disableFreeModel(errMsg.split('\n')[0]);
+          } else {
+            logger.warn(`[AdaptiveRouter] Free model failed on aisdk path, falling back to default: ${errMsg.split('\n')[0]}`);
+          }
+          return inferenceViaAiSdk(requestMessages, tools, config, stream, signal, options)
+            .then((response) => {
+              response.actualProvider = config.provider;
+              response.actualModel = config.model;
+              response.fallback = buildAiSdkAdaptiveFallbackInfo(adaptedConfig, config, err, 'selected');
+              return response;
+            })
+            .catch((fallbackErr: unknown) => {
+              if (fallbackErr instanceof Error) {
+                (fallbackErr as Error & { modelFallback?: ModelFallbackInfo }).modelFallback =
+                  buildAiSdkAdaptiveFallbackInfo(adaptedConfig, config, err, 'exhausted', fallbackErr);
+              }
+              throw fallbackErr;
+            });
           });
-        }));
+      }
+      logger.debug('[AgentLoop] inference engine = aisdk', { provider: effectiveConfig.provider, model: effectiveConfig.model, streaming: typeof onStream === 'function' && options?.forceNonStreaming !== true });
+      return runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, stream, signal, options);
     }
-    logger.debug('[AgentLoop] inference engine = aisdk', { provider: effectiveConfig.provider, model: effectiveConfig.model, streaming: typeof onStream === 'function' && options?.forceNonStreaming !== true });
-    return meter(runAiSdkInferenceWithProviderFallback(requestMessages, tools, effectiveConfig, stream, signal, options));
+    return ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, stream, signal, options);
   }
-  return meter(ctx.runtime.modelRouter.inference(requestMessages, tools, effectiveConfig, stream, signal, options));
 }
 
 /**
@@ -793,6 +797,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       ctx.runtime.contextHealth.setLastTurnProviderUsage(undefined);      return { type: 'text', content: '' };
     }
 
+    if (error instanceof CloudBudgetError) throw new Error(cloudBudgetReason(error.block, getHostUiLocale()), { cause: error });
     if (settleQuotaWaitInference(error, { runId: ctx.runtime.runId, markCancelled: () => ctx.runtime.control.markCancelled() })) return { type: 'text', content: '' };
     if (await settleModelEnvBlockedInference({ ctx, error, failedConfig: requestConfigForRetry, messages: modelMessages, tools: effectiveTools })) return { type: 'text', content: '' };
 
