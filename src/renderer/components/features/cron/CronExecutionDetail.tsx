@@ -191,6 +191,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const pushNoteText = execution.pushNote && {
     pushed: cc.pushNotePushed,
     duplicate: cc.pushNoteDuplicate,
+    unchanged: cc.pushNoteUnchanged,
     'empty-body': cc.pushNoteEmptyBody,
     'empty-result': cc.pushNoteEmptyResult,
     'observe-mode': disposition,
