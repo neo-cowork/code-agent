@@ -214,6 +214,9 @@ function measurePathRange(input: string, rootLength: number, scanEnd: number): n
   const nameStart = separator + 1;
   const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
   if (fileName) return nameStart + fileName.index + fileName[0].length;
+  // The scan stops before a leaf that opens with a bracket (`[README]`), so take the leaf's whole word.
+  const bracketLeaf = /^[([{（【「『《<｛“‘]\S*/u.exec(range.slice(nameStart));
+  if (bracketLeaf) return nameStart + bracketLeaf[0].length;
   if (separator < scanEnd) return scanEnd;
   let end = separator + 1;
   while (end < range.length && isBarePathTokenChar(range[end] ?? '')) end += 1;
@@ -280,8 +283,13 @@ function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
     const start = match.index;
     const afterRoot = text.slice(bareRe.lastIndex);
     if (!afterRoot) continue;
-    // A root followed by prose (`Open /Volumes/ backup`) stays verbatim. The rule before 2026-12-18 never matched one.
-    if (/^\s/.test(afterRoot) && !(hidePrefixByRange && hasSeparatorAfterRoot(text.slice(start), match[0].length))) continue;
+    if (hidePrefixByRange) {
+      // A root followed by prose (`Open /Volumes/ backup`) stays verbatim.
+      if (/^\s/.test(afterRoot) && !hasSeparatorAfterRoot(text.slice(start), match[0].length)) continue;
+    } else if (!isBarePathTokenChar(afterRoot[0] ?? '')) {
+      // The rule before 2026-12-18 only matched a root followed by a path character.
+      continue;
+    }
     const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
     const end = start + trimmedRaw.length;
     bareRe.lastIndex = end;

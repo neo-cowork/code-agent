@@ -560,6 +560,10 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     ['/Users/ Demo Person/Documents/README', 'README'],
     ['打开 /Users/ Demo Person/Documents/README 里的说明', '打开 README 里的说明'],
     ['Open /Volumes/ Team Drive/Private Plans/README carefully', 'Open README carefully'],
+    // A leaf that opens with a bracket is the name, not a cue to fall back to its parent.
+    ['/Volumes/ Team Drive/[README]', '[README]'],
+    ['/Users/ Demo Person/Documents/[README]', '[README]'],
+    ['打开 /Users/ Demo Person/Documents/[README] 里的说明', '打开 [README] 里的说明'],
   ])('hides a space after the root in %s', (input, expected) => {
     const draft = buildSessionTitle(input);
     for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
@@ -593,6 +597,18 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
   });
 
   it.each([
+    ['/Volumes/Team Drive/[README]', '[README]'],
+    ['/Volumes/[Team Drive]/[README]', '[README]'],
+    ['Open /Users/Demo Person/Documents/(Final) notes carefully', 'Open (Final) notes carefully'],
+    [String.raw`C:\Team Drive\【README】`, '【README】'],
+  ])('keeps an extensionless leaf that opens with a bracket in %s', (input, expected) => {
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Volumes|Users|Team Drive|Demo Person|Documents|[\\/]/);
+    }
+  });
+
+  it.each([
     ['/Volumes/Budget v2.0/Private Plans/README', 'README'],
     ['/Volumes/Backup 2024.01/photos/img_1234', 'img_1234'],
     ['整理 /Users/john.doe/Projects 里的仓库', '整理 Projects 里的仓库'],
@@ -623,6 +639,14 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     expect(isProvisionalAutoTitle(storedDraft, source)).toBe(true);
     expect(isProvisionalAutoTitle('Open project and summarize doc...', 'Open /Users/example/project and summarize docs/notes.md')).toBe(true);
     expect(shouldKeepLocalTitleOverCloud('周会议程整理', storedDraft, source)).toBe(true);
+    expect(isProvisionalAutoTitle('周会议程整理', source)).toBe(false);
+  });
+
+  it('still treats a draft stored under the rule before 2026-12-18 as automatic when a later root opens with a bracket', () => {
+    // That rule never matched a root followed by punctuation, so the second path stayed in the draft.
+    const source = 'Read /Users/a/x /Users/(b)/y';
+    expect(buildSessionTitle(source)).toBe('Read 2 files');
+    expect(isProvisionalAutoTitle('Read x /Users/(b)/y', source)).toBe(true);
     expect(isProvisionalAutoTitle('周会议程整理', source)).toBe(false);
   });
 
