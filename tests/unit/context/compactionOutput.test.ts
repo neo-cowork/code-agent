@@ -18,7 +18,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function compact() {
+async function compact(sessionId = 'amber') {
   vi.stubEnv('XIAOMI_API_KEY', 'fixture');
   DEFAULT_SETTINGS.contextCompression = {
     ...settings!,
@@ -37,7 +37,7 @@ async function compact() {
     content: wrapWithTurnSystemContext(['x'.repeat(458)], question),
   });
   return compactMessagesWithSummary({
-    sessionId: 'amber', source: 'auto_threshold', messages, preserveRecentCount: 4,
+    sessionId, source: 'auto_threshold', messages, preserveRecentCount: 4,
     skipAudit: true, hookManager: new HookManager({ workingDirectory: '.' }),
   });
 }
@@ -46,7 +46,7 @@ it.each(['', 'unfinished'])('recovers from reasoning consuming the summary budge
   const transport = vi.spyOn(stream, 'openAISSEStream')
     .mockResolvedValueOnce({ type: 'text', content, thinking: 'planning', finishReason: 'length', truncated: true })
     .mockResolvedValue({ type: 'text', content: summary, finishReason: 'stop', truncated: false });
-  const result = await compact();
+  const result = await compact(content ? 'partial' : 'empty');
   expect(result.success).toBe(true);
   expect(result.summary).toBe(summary);
   expect(result.validation?.truncated).toBe(false);
@@ -56,7 +56,12 @@ it.each(['', 'unfinished'])('recovers from reasoning consuming the summary budge
     max_completion_tokens: COMPACTION_SUMMARY.MAX_TOKENS, reasoning_effort: 'none',
   });
   expect(retry[0].requestBody.max_completion_tokens).toBeGreaterThan(COMPACTION_SUMMARY.MAX_TOKENS);
-  expect(retry[0].requestBody.messages).toEqual(first[0].requestBody.messages);
+  if (content) {
+    expect(JSON.stringify(retry[0].requestBody.messages)).toContain('Repair instruction:');
+    expect(JSON.stringify(retry[0].requestBody.messages)).toContain(content);
+  } else {
+    expect(retry[0].requestBody.messages).toEqual(first[0].requestBody.messages);
+  }
 });
 
 it('keeps the full in-flight request when turn context precedes it', async () => {
@@ -64,4 +69,15 @@ it('keeps the full in-flight request when turn context precedes it', async () =>
     .mockResolvedValue({ type: 'text', content: summary, finishReason: 'stop' });
   await compact();
   expect(JSON.stringify(transport.mock.calls[0][0].requestBody.messages)).toContain(question);
+});
+
+it('rejects a second exhausted response without committing a partial handoff', async () => {
+  const transport = vi.spyOn(stream, 'openAISSEStream')
+    .mockResolvedValueOnce({ type: 'text', content: '', thinking: 'planning', finishReason: 'length' })
+    .mockResolvedValue({ type: 'text', content: 'unfinished', finishReason: 'length' });
+  const result = await compact('exhausted');
+  expect(result.success).toBe(false);
+  expect(result.block).toBeUndefined();
+  expect(result.validation?.truncated).toBe(true);
+  expect(transport).toHaveBeenCalledTimes(2);
 });
