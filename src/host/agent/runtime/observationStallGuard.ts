@@ -17,10 +17,13 @@ function observes(ctx: ReadContext, call: GuardToolCall): boolean {
   return isReadLikeToolCall(ctx, { name: call.name, arguments: call.arguments ?? {} });
 }
 
+function observationKey(call: GuardToolCall): string {
+  return call.name + ':' + stableStringify(call.arguments ?? {});
+}
+
 /** One run. Alternating observations retain independent evidence until an action or wait. */
 export class ObservationStallGuard {
   private readonly chains = new Map<string, Chain>();
-  private sealedAt?: number;
   private waiting?: 'first' | 'warned';
 
   constructor(private readonly now: () => number) {}
@@ -28,7 +31,6 @@ export class ObservationStallGuard {
   reset(keepWatching = false): void {
     this.waiting = keepWatching ? 'first' : undefined;
     this.chains.clear();
-    this.sealedAt = undefined;
   }
 
   get waitingForAction(): boolean {
@@ -47,19 +49,24 @@ export class ObservationStallGuard {
   }
 
   blocks(ctx: ReadContext, calls: GuardToolCall[]): boolean {
-    if (this.sealedAt === undefined) return false;
-    if (this.now() - this.sealedAt > POLL_STALL_WINDOW_MS) this.reset();
-    return this.sealedAt !== undefined && calls.some(call => observes(ctx, call));
+    if (!this.chains.size) return false;
+    const now = this.now();
+    return calls.some(call => {
+      const chain = this.chains.get(observationKey(call));
+      return !!chain && chain.count >= 3 && now - chain.first <= POLL_STALL_WINDOW_MS && observes(ctx, call);
+    });
   }
 
   record(ctx: ReadContext, results: GuardCallResult[]): boolean {
     const now = this.now();
+    let newlySealed = false;
     for (const call of results) {
       if (!observes(ctx, call)) {
         this.reset();
+        newlySealed = false;
         continue;
       }
-      const key = call.name + ':' + stableStringify(call.arguments ?? {});
+      const key = observationKey(call);
       if (!call.summary.trim()) {
         this.chains.delete(key);
         continue;
@@ -70,9 +77,9 @@ export class ObservationStallGuard {
       if (chain?.digest !== digest || now - chain.first > POLL_STALL_WINDOW_MS) {
         this.chains.set(key, { first: now, digest, count: 1 });
       } else if (++chain.count === 3) {
-        this.sealedAt = chain.first;
+        newlySealed = true;
       }
     }
-    return this.sealedAt !== undefined;
+    return newlySealed;
   }
 }

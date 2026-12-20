@@ -254,3 +254,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-19 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Post-merge recheck of ambiguous English preview titles. Re-recorded 8 sessions and 17 turns with no changes to the recorded model requests.
 
 - 2026-12-19 / N-FIX-APPROVED-FILE-EDIT-RESTART-READ-TRACKING / 提取 Read 摘要解析函数，投影规则不变。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，快照无差异。
+- 2026-12-19 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Judge rework: English requests using make are no longer quoted as preview titles. Re-recorded 8 sessions and 17 turns with zero corpus diff; the recorded model requests are unchanged.

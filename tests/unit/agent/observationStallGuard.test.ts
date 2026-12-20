@@ -45,7 +45,7 @@ function run(interactive = false, unattendedTurn = false, goalMode?: GoalModeCon
   async function sequence(...calls: Look[]) {
     for (const c of calls) expect((await step(c)).outcome).toBe('proceed');
   }
-  return { control, inject, executed, onEvent, step, sequence, seals, advance: () => { time += 301_000; } };
+  return { control, inject, executed, onEvent, step, sequence, seals, advance: (ms = 301_000) => { time += ms; } };
 }
 
 afterEach(() => {
@@ -67,8 +67,57 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.seals()).toHaveLength(0);
     await r.sequence(calls[calls.length - 1]);
     expect(r.seals()).toHaveLength(1);
-    expect((await r.step(read, browser('click'))).outcome).toBe('retry');
-    expect(r.executed).toHaveBeenCalledTimes(calls.length);
+    const sealingCall = calls[calls.length - 1];
+    const different = sealingCall.name !== read.name || sealingCall.arguments.action !== 'get_content';
+    if (different) {
+      await r.sequence(read);
+      expect(r.seals()).toHaveLength(1);
+    }
+    expect((await r.step(sealingCall, browser('click'))).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(calls.length + Number(different));
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('Calculator C executes the One query after three empty looks and blocks the original params', async () => {
+    const r = run(false, true);
+    const window = { pid: 17, window_id: 42, include_screenshot: false };
+    const capped = { ...state, arguments: { ...window, max_depth: 6, max_elements: 30 }, output: 'elements=0' };
+    const query = { ...state, arguments: { ...window, query: 'One' }, output: 'elements=215 AXButton One' };
+    await r.sequence(capped, capped);
+    expect(r.seals()).toHaveLength(0);
+    r.advance(78_974);
+    await r.sequence(capped);
+    expect(r.seals()).toHaveLength(1);
+    r.advance(22_271);
+    expect((await r.step(query)).outcome).toBe('proceed');
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(r.seals()).toHaveLength(1);
+    expect((await r.step(capped)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('forces final within two more alternating observations after get_content seals', async () => {
+    const r = run();
+    const shot = browser('screenshot');
+    await r.sequence(read, shot, read, shot, read);
+    expect(r.seals()).toHaveLength(1);
+    await r.sequence(shot);
+    expect(r.seals()).toHaveLength(2);
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(6);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('expires each seal from its own first observation', async () => {
+    const r = run();
+    await r.sequence(read, read, read);
+    r.advance(100_000);
+    await r.sequence(state, state, state);
+    r.advance(201_000);
+    await r.sequence(read);
+    expect(r.seals()).toHaveLength(2);
+    expect((await r.step(state)).outcome).toBe('retry');
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
   });
 
