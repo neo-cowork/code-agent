@@ -266,6 +266,14 @@ describe('deferred tool preload', () => {
   it.each([
     '以后每天只跟我说一次，别报天气',
     '少烦我',
+    '别打扰我',
+    '晚上十点后别打扰我',
+    '不要打扰我',
+    '你别来打扰我',
+    '晚上别吵我',
+    '十点以后不要打扰我',
+    '不用再来打搅我',
+    '请勿打扰我',
     'Please change this role proactivity to daily',
     'From now on only message me once a day and never bring up weather',
     'One message a day is enough',
@@ -279,11 +287,16 @@ describe('deferred tool preload', () => {
     expect(getTextForegroundToolNamesForPrompt(content)).toContain('set_role_proactivity');
   });
 
-  it('does not preload set_role_proactivity for unrelated daily conversation', () => {
+  it.each([
+    '每天早上我都会看天气',
+    '这份报告别打扰到客户',
+    '我在开会，等会儿再说',
+    '打扰一下，帮我看个文件',
+  ])('does not preload set_role_proactivity for unrelated daily conversation: %s', (content) => {
     expect(getDeferredToolsToPreloadForTurn(runtime({
-      messages: [{ id: 'm1', role: 'user', content: '每天早上我都会看天气', timestamp: 1 }],
+      messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
     }))).not.toContain('set_role_proactivity');
-    expect(getTextForegroundToolNamesForPrompt('每天早上我都会看天气'))
+    expect(getTextForegroundToolNamesForPrompt(content))
       .not.toContain('set_role_proactivity');
   });
 
