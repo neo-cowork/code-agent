@@ -323,6 +323,19 @@ describe('app cache retention sweep', () => {
 // PPT visualReview convertToScreenshots 缺省根（ppt-*/ 下 *.jpg）。
 // ============================================================================
 describe('tool-screenshots retention', () => {
+  it('keeps an aged screenshot while live and removes it when only tombstoned references remain', async () => {
+    const dir = path.join(fixture!.toolShotsRoot, 's1');
+    const file = writeFile(path.join(dir, 'screenshot_1.png'), { ageMs: 31 * DAY_MS });
+    insertMessageReferencing(file);
+    const options = { dirs: allDirs(), dbPath: fixture!.dbPath, now: NOW };
+    expect(await sweepAppCacheRetention(options)).toEqual({ deleted: 0, failed: 0 });
+    expect(fs.existsSync(file)).toBe(true);
+    fixture!.db.exec("UPDATE sessions SET is_deleted = 1 WHERE id = 's1'");
+    expect(await sweepAppCacheRetention(options)).toEqual({ deleted: 1, failed: 0 });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
   it('超龄未引用的 png/jpg 都回收；被消息引用、24h 地板内的不动；删空的会话目录连目录一起回收', async () => {
     const stalePng = writeFile(path.join(fixture!.toolShotsRoot, 'sess-a', 'screenshot_1800000000000.png'), { ageMs: 31 * DAY_MS });
     const staleJpg = writeFile(path.join(fixture!.toolShotsRoot, 'ppt-abc123', 'deck-3.jpg'), { ageMs: 31 * DAY_MS });
