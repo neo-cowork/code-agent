@@ -26,6 +26,27 @@ function runtime(overrides: Partial<RuntimeContext> = {}): RuntimeContext {
 }
 
 describe('turnQuality', () => {
+  it.each([
+    ['reasoning', 'capability-fallback', 'capability', 'reasoning', 14],
+    ['vision', 'capability-vision', 'capability', 'vision', 14],
+    ['legacy with kind', 'fallback-availability', 'capability', 'reasoning', 14],
+    ['kind only', 'fallback-availability', 'capability', undefined, 14],
+    ['capability only', 'fallback-availability', undefined, 'reasoning', 14],
+    ['availability', 'fallback-availability', 'availability', undefined, 8],
+    ['legacy without kind', 'fallback-availability', undefined, undefined, 8],
+  ] as const)('%s (%s, %s, %s) → strategy %i', (_name, reason, fallbackKind, fallbackCapability, score) => {
+    const ctx = runtime({
+      stats: RunStatsState.forTest({ turnModelDecision: {
+        requestedProvider: 'openai', requestedModel: 'source',
+        resolvedProvider: 'openai', resolvedModel: 'target',
+        role: null, billingMode: 'plan', fallbackFrom: 'openai/source',
+        reason, fallbackKind, fallbackCapability,
+      } }),
+    });
+    const { breakdown } = buildTurnQualitySummary(ctx).score;
+    expect(breakdown.find((item) => item.dimension === 'strategy')?.score).toBe(score);
+  });
+
   it('records memory-off turns and strategy metadata', () => {
     const ctx = runtime({ memoryMode: 'off' });
 

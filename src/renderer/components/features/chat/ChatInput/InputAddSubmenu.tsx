@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Pin, Search } from 'lucide-react';
+import { AlertCircle, Check, Pin, Search } from 'lucide-react';
 import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 import { useI18n } from '../../../../hooks/useI18n';
 import {
@@ -17,6 +17,7 @@ export interface InputAddSubmenuItem {
   sublabel?: string;
   description?: string;
   selected?: boolean;
+  unavailable?: boolean;
 }
 
 interface FooterAction {
@@ -130,9 +131,13 @@ export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, 
                     <span className="shrink-0 text-xs text-zinc-100">{item.label}</span>
                     {item.sublabel && <span className="min-w-0 truncate text-[10px] text-zinc-500">{item.sublabel}</span>}
                   </span>
-                  <span className="block truncate text-[10px] text-zinc-500">{item.description || t.inputAddMenu.submenuNoDescription}</span>
+                  <span className={`block text-[10px] ${item.unavailable ? 'text-badge-warning' : 'truncate text-zinc-500'}`}>
+                    {item.description || t.inputAddMenu.submenuNoDescription}
+                  </span>
                 </span>
-                {item.selected && <Check className="h-3.5 w-3.5 shrink-0 text-badge-success" aria-label={t.inputAddMenu.selectedAria} />}
+                {item.selected && (item.unavailable
+                  ? <AlertCircle className="h-3.5 w-3.5 shrink-0 text-badge-warning" aria-label={t.inputAddMenu.selectedUnavailableAria} />
+                  : <Check className="h-3.5 w-3.5 shrink-0 text-badge-success" aria-label={t.inputAddMenu.selectedAria} />)}
               </button>
               <button /* ds-allow:button: 每行 pin 是独立的状态切换，避免嵌套在选择行按钮中 */ type="button" aria-label={pinned ? t.inputAddMenu.unpinAria : t.inputAddMenu.pinAria} aria-pressed={pinned} onClick={(event) => { event.stopPropagation(); togglePin(item.id); }} className={`mr-2 shrink-0 rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-600 hover:text-zinc-200 ${pinned ? 'opacity-100 text-badge-info' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}>
                 <Pin className={`h-3.5 w-3.5 ${pinned ? 'fill-current' : ''}`} />

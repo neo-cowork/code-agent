@@ -110,7 +110,9 @@ function applyFallbackResultToModelDecision(
       : {}),
     resolvedProvider: finalProvider,
     resolvedModel: finalModel,
-    reason: isCapabilityFallback && capability === 'vision' ? 'capability-vision' : 'fallback-availability',
+    reason: isCapabilityFallback
+      ? (capability === 'vision' ? 'capability-vision' : 'capability-fallback')
+      : 'fallback-availability',
     fallbackFrom: from,
     fallbackRoute: {
       from: {

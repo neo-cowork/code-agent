@@ -57,6 +57,7 @@ export const capabilitySheetZh = {
     windows: '仅供参考，暂不支持在 Mac 上使用。',
     browser: '适合填写表单、浏览多个网页、截图和操作 Mac 桌面。',
     office: '适合制作办公文档和整理数据，生成后请核对内容。',
+    web: '适合搜索网页、查找最新的公开信息。',
     files: '适合读取、查找和总结文件内容。',
   },
   skill: {
@@ -144,6 +145,7 @@ export const capabilitySheetEn = {
     windows: 'For reference only. Currently unavailable on Mac.',
     browser: 'Use for forms, multi-page browsing, screenshots and Mac desktop tasks.',
     office: 'Use to create documents and organize data. Check the results when finished.',
+    web: 'Use to search the web and find up-to-date public information.',
     files: 'Use to read, search and summarize files.',
   },
   skill: {
