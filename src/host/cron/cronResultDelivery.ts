@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { JevSystemOneCall } from '../../shared/constants/jevQuestions';
-import { isCronPushUnchanged } from './cronPushChangeGate';
+import { guardLongReport, isCronPushUnchanged } from './cronPushChangeGate';
 import { Cron } from 'croner';
 import type { ChannelAccount, ChannelAccountStatus } from '../../shared/contract/channel';
 import type { CronJobAction, CronJobDefinition, CronJobExecution, CronPushNote } from '../../shared/contract/cron';
@@ -483,7 +483,7 @@ async function pushCronResult(
   targetChannel: string | undefined,
   incomplete: boolean,
   call?: JevSystemOneCall,
-): Promise<CronResultDeliveryOutcome & { fullDigest?: string }> {
+): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
   if (!targetChannel) return { delivered: false };
   if (!result) return { delivered: false, note: 'empty-result' };
 
@@ -507,19 +507,19 @@ async function pushCronResult(
       logger.warn('Cron comparison bypassed', { jobId, reason: 'alert' });
     } else if (typeof last !== 'string' || !last.trim() || target !== targetChannel) {
       logger.warn('Cron comparison bypassed', { jobId, reason: target && target !== targetChannel ? 'target-changed' : 'no-baseline' });
-    } else if (truncated || lastDigest !== undefined) {
-      // A matching prefix cannot prove equality. Never ask Jev to judge partial reports.
-      if (lastDigest === reportDigest(body)) {
+    } else {
+      const longReport = truncated || lastDigest !== undefined;
+      const previous = lastDigest === undefined ? last : action.context?.[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY];
+      if (lastDigest === undefined ? foldWhitespace(body) === foldWhitespace(last) : lastDigest === reportDigest(body)) {
         logger.info('Cron duplicate push skipped', { jobId });
         return { delivered: false, note: 'duplicate' };
       }
-      logger.warn('Cron comparison bypassed', { jobId, reason: 'truncated' });
-    } else if (foldWhitespace(body) === foldWhitespace(last)) {
-      logger.info('Cron duplicate push skipped', { jobId });
-      return { delivered: false, note: 'duplicate' };
-    } else if (!isCronObserveMode(definition) && await isCronPushUnchanged(jobId, action.prompt, last, body, call)) {
-      logger.info('Cron unchanged push skipped', { jobId });
-      return { delivered: false, note: 'unchanged' };
+      if (typeof previous !== 'string' || !previous) {
+        logger.warn('Cron comparison bypassed', { jobId, reason: 'missing-long-report' });
+      } else if (!isCronObserveMode(definition) && await isCronPushUnchanged(jobId, action.prompt, previous, body, call, longReport)) {
+        logger.info('Cron unchanged push skipped', { jobId });
+        return { delivered: false, note: 'unchanged' };
+      }
     }
   }
 
@@ -561,7 +561,7 @@ async function pushCronResult(
     logger.info('Job result pushed to channel', { jobId: definition.id, executionId });
     return {
       delivered: true, pushedBody: dedupBody, note: 'pushed',
-      ...(truncated ? { fullDigest: reportDigest(body) } : {}),
+      ...(truncated ? { longBody: body } : {}),
     };
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
@@ -595,11 +595,11 @@ export async function deliverCronResultToChannel(
     : undefined;
   // Capture the actual destination before asynchronous comparison and send.
   const targetChannel = resolveTargetChannel(definition);
-  const { fullDigest, ...outcome }: CronResultDeliveryOutcome & { fullDigest?: string } = gate && 'skip' in gate
+  const { longBody, ...outcome }: CronResultDeliveryOutcome & { longBody?: string } = gate && 'skip' in gate
     ? { delivered: false, ...(targetChannel ? { note: gate.skip } : {}) }
     : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call);
   if (outcome.delivered) {
-    await rememberPushedBody(definition, targetChannel, outcome.pushedBody, fullDigest, persistence);
+    await rememberPushedBody(definition, targetChannel, outcome.pushedBody, longBody, persistence);
   }
   if ((!outcome.reason && !outcome.note) || !execution) return outcome;
   if (outcome.note) execution.pushNote = outcome.note;
@@ -617,7 +617,7 @@ async function rememberPushedBody(
   definition: CronJobDefinition,
   targetChannel: string | undefined,
   pushedBody: string | undefined,
-  fullDigest: string | undefined,
+  longBody: string | undefined,
   persistence: CronResultDeliveryPersistence,
 ): Promise<void> {
   if (pushedBody === undefined) return;
@@ -626,8 +626,14 @@ async function rememberPushedBody(
   try {
     const context: Record<string, unknown> = { ...latest.action.context, [CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY]: pushedBody };
     context[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY] = targetChannel;
-    if (fullDigest) context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY] = fullDigest;
-    else delete context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
+    delete context[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY];
+    if (longBody) {
+      context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY] = reportDigest(longBody);
+      const guarded = guardLongReport(longBody);
+      if (guarded) context[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY] = guarded;
+    } else {
+      delete context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
+    }
     await persistence.persistAction(definition.id, { ...latest.action, context });
   } catch (error) {
     console.warn(`[CronService] Failed to persist last pushed body (job=${definition.id})`, error);

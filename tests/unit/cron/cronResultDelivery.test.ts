@@ -168,8 +168,8 @@ describe('deliverCronResultToChannel literal dedup against lastPushed (FB-239)',
     expect(sendMessage).toHaveBeenCalledTimes(2);
   });
 
-  it('delivers a changed final fact beyond the same 8 KiB prefix', async () => {
-    const definition = job('feishu:oc_group1');
+  it.each(['local', 'cloud'] as const)('%s: delivers a changed final fact beyond the same 8 KiB prefix', async runsOn => {
+    const definition = { ...job('feishu:oc_group1'), runsOn };
     const prefix = 'x'.repeat(CRON_AGENT_SNAPSHOT.MAX_BYTES);
     const first = prefix + ' passed 18';
     const changed = prefix + ' passed 20';
@@ -215,6 +215,39 @@ describe('scheduled report change gate', () => {
   const changed = '20 passed, 4 left';
   const unchanged = { hasNews: { choice: 'no', confidence: 0.7 } };
   const target = 'feishu:oc_group1';
+
+  it.each(['local', 'cloud'] as const)('%s: long rewording keeps the baseline and retries a changed blocker', async runsOn => {
+    const definition = { ...job(target), runsOn };
+    const middle = '检查通过。'.repeat(700);
+    const original = first + middle + 'waiting for review';
+    const reworded = rewrite + middle + 'review pending';
+    const update = rewrite + middle + 'review approved';
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValueOnce(unchanged)
+      .mockResolvedValue({ hasNews: { choice: 'yes', confidence: 0.99 } });
+    expect((await deliver(definition, original, judge).outcome).note).toBe('pushed');
+    expect((await deliver(definition, reworded, judge).outcome).note).toBe('unchanged');
+    sendMessage.mockResolvedValueOnce({ success: false });
+    const failed = deliver(definition, update, judge);
+    expect((await failed.outcome).delivered).toBe(false);
+    expect(failed.persistAction).not.toHaveBeenCalled();
+    expect((await deliver(definition, update, judge).outcome).note).toBe('pushed');
+    expect((await deliver(definition, update, judge).outcome).note).toBe('duplicate');
+    expect(sendMessage.mock.calls.map(args => args[2])).toEqual([original, update, update]);
+    expect(judge.mock.calls.map(([state]) => state.current)).toEqual(['review pending', 'review approved', 'review approved'].map(end => expect.stringContaining(end)));
+    for (const [state] of judge.mock.calls) {
+      expect(state.lastPushed).toContain(first);
+      expect(state.lastPushed).toContain('waiting for review');
+      expect(Buffer.byteLength(String(state.current))).toBeLessThanOrEqual(CRON_AGENT_SNAPSHOT.MAX_BYTES);
+    }
+  });
+
+  it('pushes when changed text cannot fit in one comparison', async () => {
+    const definition = job(target);
+    const judge = vi.fn<JevSystemOneCall>().mockResolvedValue(unchanged);
+    await deliver(definition, '检查通过。'.repeat(700), judge).outcome;
+    expect((await deliver(definition, '审核失败。'.repeat(700), judge).outcome).note).toBe('pushed');
+    expect(judge).not.toHaveBeenCalled();
+  });
 
   it.each(['local', 'cloud'] as const)('%s: same facts reworded keep the last successful baseline, changed facts push', async runsOn => {
     const definition = { ...job(target), runsOn };
