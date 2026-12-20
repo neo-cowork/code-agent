@@ -259,6 +259,26 @@ describe('buildVendorCompatSettings — neohorse-1.5-flash-preview singleSystemM
     ]);
   });
 
+  it('collapses create-role system messages after the user turn on the AI SDK wire', () => {
+    const model = 'neohorse-1.5-flash-preview';
+    const settings = buildVendorCompatSettings(xiaomi({ model }));
+    const request = '帮我建一个每天早上看日历、告诉我今天安排的专家';
+    const body = settings.transformRequestBody!({
+      model,
+      messages: [
+        { role: 'system', content: 'root prompt' },
+        { role: 'user', content: request },
+        { role: 'system', content: 'create-role skill block' },
+        { role: 'system', content: 'strict-toolset notice' },
+      ],
+    });
+
+    expect(body.messages).toEqual([
+      { role: 'system', content: 'root prompt\n\ncreate-role skill block\n\nstrict-toolset notice' },
+      { role: 'user', content: request },
+    ]);
+  });
+
   it('preserves multiple system messages for the same model on other providers', () => {
     for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-relay-slot']) {
       const model = 'neohorse-1.5-flash-preview';
