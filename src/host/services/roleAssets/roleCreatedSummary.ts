@@ -1,10 +1,15 @@
 import type { RoleDraftMeta } from './roleDraftQueue';
 
-const CALENDAR_WRITE_TOOLS = new Set([
+const CALENDAR_WRITE_TOOLS = [
   'calendar_create_event',
   'calendar_update_event',
   'calendar_delete_event',
-]);
+];
+
+export function hasReadOnlyCalendar(tools: readonly string[]): boolean {
+  const names = new Set(tools.map((name) => name.trim().toLowerCase()));
+  return names.has('calendar') && !CALENDAR_WRITE_TOOLS.some((name) => names.has(name));
+}
 
 /** Created-card copy derived only from the installed draft, never from a model flag. */
 export function buildRoleCreatedSummary(
@@ -15,7 +20,7 @@ export function buildRoleCreatedSummary(
     || draft.userExpectation?.trim()
     || '按你的要求完成这位专家负责的工作';
 
-  if (tools.has('calendar') && ![...CALENDAR_WRITE_TOOLS].some((name) => tools.has(name))) {
+  if (hasReadOnlyCalendar(draft.tools)) {
     return { canDo, willNotDo: '新建、修改或删除日历事件' };
   }
   if (tools.has('mail') && !tools.has('mail_send')) {

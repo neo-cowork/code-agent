@@ -27,10 +27,14 @@ const brokenImage: MessageAttachment = {
 } as MessageAttachment;
 
 beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 403 })));
   useAppStore.setState({ language: 'zh' });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('AttachmentDisplay 图片加载失败兜底（N-ATTACH-PREVIEW-403）', () => {
   it('img onError 后显示「无法预览」与重试，点重试重新渲染 img 并加 cache-busting', () => {
@@ -86,5 +90,47 @@ describe('AttachmentDisplay 图片加载失败兜底（N-ATTACH-PREVIEW-403）',
     });
     expect(container.querySelector('img')!.src).toContain('_r=1');
     expect(screen.queryByText('无法预览此图片')).toBeNull();
+  });
+});
+
+describe('image failure cause', () => {
+  const unavailable = '文件可能已被移动或暂时没有访问权限';
+  const corrupt = /图片可能已损坏/;
+
+  it('reports corrupt inline bytes on both attempts without fetching', () => {
+    const { container } = render(<AttachmentDisplay attachments={[{
+      ...brokenImage, path: undefined, data: 'data:image/png;base64,YmFk',
+    }]} />);
+    fireEvent.error(container.querySelector('img')!);
+    expect(screen.getByText(corrupt)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }));
+    fireEvent.error(container.querySelector('img')!);
+    expect(screen.getByText(corrupt)).toBeTruthy();
+    expect(screen.queryByText(unavailable)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('classifies each failed attempt by its own response, including a later deletion', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('broken'))
+      .mockResolvedValueOnce(new Response('broken'))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const { container } = render(<AttachmentDisplay attachments={[brokenImage]} />);
+    for (const hint of [corrupt, corrupt, unavailable]) {
+      const img = container.querySelector('img')!;
+      fireEvent.error(img);
+      expect(screen.queryByText(unavailable)).toBeNull();
+      expect(await screen.findByText(hint)).toBeTruthy();
+      expect(fetch).toHaveBeenLastCalledWith(img.src, expect.objectContaining({ mode: 'same-origin' }));
+      fireEvent.click(screen.getByRole('button', { name: /重试/ }));
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['forbidden', 'offline'])('keeps access guidance when %s', async (error) => {
+    if (error === 'offline') vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+    const { container } = render(<AttachmentDisplay attachments={[brokenImage]} />);
+    fireEvent.error(container.querySelector('img')!);
+    expect(await screen.findByText(unavailable)).toBeTruthy();
+    expect(screen.queryByText(corrupt)).toBeNull();
   });
 });

@@ -157,6 +157,49 @@ describe('cloud run HTTP contract', () => {
     });
   }
 
+  it('refuses fresh HTTP and queued promotion after recorded fixture spend, then resumes on save', async () => {
+    ledger.saveBudget('acct_a', 1);
+    await postRun('completed', 'first');
+    await postRun('active', 'second');
+    const charge = (sessionId: string, outputTokens: number) => {
+      const run = ledger.listInFlightRuns().find(row => row.sessionId === sessionId)!;
+      ledger.recordUsage(run.executionRunId!, {
+        provider: 'openai', model: 'gpt-4o', inputTokens: 0, outputTokens, timestamp: Date.now(),
+      });
+    };
+    charge('completed', 55000);
+    const queued = await postRun('waiting', 'third');
+    const receipt = await queued.text();
+    console.info('fixture POST /api/run', queued.status, receipt);
+    expect(queued.status).toBe(202);
+    const { runId } = JSON.parse(receipt);
+    charge('active', 60000);
+    gates.get('first')!.resolve();
+    await vi.waitFor(() => expect(ledger.queuedSnapshot()).toMatchObject([
+      { budgetBlock: { code: 'CLOUD_BUDGET_REACHED' } },
+    ]));
+    const request = cloudBody('fresh', 'fourth');
+    request.prompt = 'Summarize the risks and next steps in 项目周报.md';
+    request.environmentSelection!.environmentId = 'cloud-budget-proof';
+    const denied = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+    });
+    const raw = await denied.text();
+    const transitions = ledger.listTransitions().filter(row => row.runId === runId);
+    const fresh = db.prepare("SELECT count(*) FROM cloud_runs WHERE session_id='fresh'").pluck().get();
+    console.info('fixture refusal', denied.status, raw);
+    console.info('fixture queue', JSON.stringify({ started, fresh, transitions, queue: ledger.queuedSnapshot() }));
+    expect(denied.status).toBe(429);
+    expect(JSON.parse(raw)).toMatchObject({ code: 'CLOUD_BUDGET_REACHED', limit: 1 });
+    expect(fresh).toBe(0);
+    expect(started).toEqual(['first', 'second']);
+    expect(transitions.some(row => row.toState === 'running')).toBe(false);
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    ledger.saveBudget('acct_a', 2);
+    await vi.waitFor(() => expect(started).toEqual(['first', 'second', 'third']));
+    expect(ledger.getRun(runId)?.state).toBe('running');
+  });
+
   it('returns the same persisted queue position from the third POST and GET, then promotes it', async () => {
     await postRun('session_1', 'message_1');
     await postRun('session_2', 'message_2');
