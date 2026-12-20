@@ -15,8 +15,8 @@ const END_TIME_REPLY_RE =
 
 function hasDirectQuietRequest(text: string): boolean {
   const unquoted = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, ' ');
-  // A translation instruction can introduce unquoted source text after a colon.
-  const direct = unquoted.replace(/(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:]\s*[^。！？!?；;\n]*/gi, ' ');
+  // A translation instruction can introduce unquoted source text after a colon, space or newline.
+  const direct = unquoted.replace(/(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:\s]\s*[^。！？!?；;\n]*/gi, ' ');
   return DO_NOT_DISTURB_RE.test(direct);
 }
 
