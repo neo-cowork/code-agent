@@ -1603,6 +1603,7 @@
             "strategy-deep",
             "strategy-vision",
             "capability-vision",
+            "capability-fallback",
             "fallback-availability"
           ]
         },
