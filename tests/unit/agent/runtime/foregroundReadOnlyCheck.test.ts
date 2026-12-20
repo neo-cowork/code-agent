@@ -24,22 +24,48 @@ const sessionId = 'declined-download';
 const check = 'ls -la example-org.html 2>&1 | head -3';
 const download = 'curl -o example-org.html https://example.org';
 
-async function settle(commands: string[]) {
+const workspaceScope = createWorkspaceScope(sessionId, [{
+  sourceId: 'root', path: '/tmp/download-test', role: 'primary', access: 'read_write',
+}]);
+const detail = '你拒绝了这一步，任务已停止。';
+
+async function seedDeclinedTask() {
+  const center = getSessionCommandCenter();
+  const spawned = await center.spawn({
+    sessionId, workspaceScope, title: 'Download', shortName: 'Fetch', prompt: download,
+    laneKey: 'download', submissionKey: 'original',
+  });
+  if (spawned.outcome !== 'started') throw new Error(spawned.outcome);
+  manager.emit('task_cancelled', {
+    type: 'task_cancelled', sessionId, data: { taskId: spawned.task.id, detail },
+  });
+  await vi.waitFor(() => expect(center.list(sessionId)[0]).toMatchObject({ status: 'cancelled' }));
+  manager.startBackgroundTask.mockClear();
+}
+
+async function settle(commands: string[], prior?: { turnId: string; traceId?: string }) {
   const prompt = '请简要说明我刚才拒绝的下载发生了什么';
   const turn = TurnState.forTest({} as never);
   turn.beginRun(prompt);
   turn.beginTurn('follow-up', 'iteration');
   const messages: Message[] = [
     { id: 'question', role: 'user', content: prompt, timestamp: 1 },
-    { id: 'status', role: 'tool', content: 'curl fetch：已停止：你拒绝了这一步，任务已停止。', timestamp: 2 },
   ];
+  if (prior) {
+    messages.push({
+      id: 'lookup', role: 'assistant', content: '', timestamp: 2,
+      toolCalls: [{ id: 'lookup-call', name: 'task_status', arguments: {} }],
+    }, {
+      id: 'status', role: 'tool', content: detail, timestamp: 3,
+      metadata: { correlation: prior },
+      toolResults: [{ toolCallId: 'lookup-call', success: true, output: detail, duration: 1 }],
+    });
+  }
   const ctx = {
     sessionId, turn, messages, foregroundToolFace: true, maxToolCallRetries: 2,
-    workspaceScope: createWorkspaceScope(sessionId, [{
-      sourceId: 'root', path: '/tmp/download-test', role: 'primary', access: 'read_write',
-    }]),
+    workspaceScope,
     allowedToolNames: getTextForegroundToolNamesForPrompt(prompt),
-    modelConfig: { provider: 'test', model: 'test' }, contextHealth: {}, stats: {},
+    modelConfig: { provider: 'test', model: 'test' }, contextHealth: {}, stats: { traceId: 'this-request' },
     toolExecutor: {}, control: {}, turnQualityState: {}, onEvent: vi.fn(),
   };
   const injectSystemMessage = vi.fn();
@@ -65,10 +91,14 @@ describe('foreground read-only shell checks', () => {
     vi.clearAllMocks();
   });
 
-  it('keeps the ls check in the conversation without delegating', async () => {
-    const { result, guard, injectSystemMessage, tasks, messages } = await settle([check]);
+  it.each([
+    { turnId: 'follow-up' },
+    { turnId: 'lookup-round', traceId: 'this-request' },
+  ])('keeps the ls check in the conversation after task_status ($turnId)', async (prior) => {
+    await seedDeclinedTask();
+    const { result, guard, injectSystemMessage, tasks, messages } = await settle([check], prior);
     expect(result).toBe('continue');
-    expect(tasks).toHaveLength(0);
+    expect(tasks).toMatchObject([{ submissionKey: 'original', status: 'cancelled' }]);
     expect(manager.startBackgroundTask).not.toHaveBeenCalled();
     expect(guard.toolCallRetryCount).toBe(1);
     expect(injectSystemMessage).toHaveBeenCalledExactlyOnceWith(
@@ -78,10 +108,25 @@ describe('foreground read-only shell checks', () => {
     expect(messages.at(-1)?.toolResults?.[0].error).toBe('TOOL_DISABLED_FOR_RUN');
   });
 
-  it.each([[download], [check, download]])('hands off a batch containing curl (%s)', async (...commands) => {
-    const { result, tasks, injectSystemMessage } = await settle(commands);
+  it.each([
+    { ended: false, prior: undefined },
+    { ended: true, prior: undefined },
+    { ended: false, prior: { turnId: 'follow-up' } },
+    { ended: true, prior: { turnId: 'old-round', traceId: 'old-request' } },
+  ])('hands off ls without both records (ended=$ended, prior=$prior)', async ({ ended, prior }) => {
+    if (ended) await seedDeclinedTask();
+    const { result, tasks, injectSystemMessage } = await settle([check], prior);
     expect(result).toBe('break');
-    expect(tasks).toHaveLength(1);
+    expect(tasks.at(-1)?.status).toBe('running');
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(injectSystemMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([[download], [check, download]])('hands off a batch containing curl (%s)', async (...commands) => {
+    await seedDeclinedTask();
+    const { result, tasks, injectSystemMessage } = await settle(commands, { turnId: 'follow-up' });
+    expect(result).toBe('break');
+    expect(tasks.map((task) => task.status)).toEqual(['cancelled', 'running']);
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
     expect(injectSystemMessage).not.toHaveBeenCalled();
   });
