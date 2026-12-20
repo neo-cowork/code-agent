@@ -4,6 +4,8 @@ import type { DemoState, DemoStep } from '@shared/contract/demoObservation';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useI18n } from '../../hooks/useI18n';
 import { demoRecordingEn, demoRecordingZh } from '../../i18n/demoRecording';
+import { DemoDraftEditor } from './DemoDraftEditor';
+import { demoCopy } from '../../i18n/demoDraft';
 import { Button } from '../primitives';
 
 type Command = 'demoStart' | 'demoPause' | 'demoResume' | 'demoFinish' | 'demoDiscard' | 'demoState';
@@ -22,6 +24,7 @@ export function DemoRecordingBar({ conversationId, running, afterInputs }: {
   const { language } = useI18n();
   const copy = language === 'en' ? demoRecordingEn : demoRecordingZh;
   const [snapshot, setSnapshot] = useState<DemoState>();
+  const [editing, setEditing] = useState<string>();
   const [notice, setNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -60,7 +63,7 @@ export function DemoRecordingBar({ conversationId, running, afterInputs }: {
     return () => clearInterval(timer);
   }, [active, busy, send]);
 
-  if (!running && (!snapshot || snapshot.state === 'idle')) return null;
+  if (!editing && !running && (!snapshot || snapshot.state === 'idle')) return null;
   const control = (command: Command) => {
     if (command === 'demoStart' || command === 'demoResume' || command === 'demoFinish') {
       setBusy(true);
@@ -75,6 +78,8 @@ export function DemoRecordingBar({ conversationId, running, afterInputs }: {
   );
   return (
     <div data-testid="demo-recording" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-700/30 px-3 py-1.5 text-xs">
+      {editing && <DemoDraftEditor conversationId={conversationId} recordingId={editing}
+        onSaved={() => setSnapshot({ state: 'idle', steps: [], remainingMs: 0 })} onClose={() => setEditing(undefined)} />}
       {failed && <><span role="alert">{copy.error}</span>{button(copy.retry, 'demoState')}</>}
       {snapshot?.state === 'idle' && (notice ? <>
         <div className="w-full space-y-1 leading-relaxed">
@@ -91,6 +96,9 @@ export function DemoRecordingBar({ conversationId, running, afterInputs }: {
       </>}
       {snapshot?.state === 'stopped' && <>
         <strong role="status" className="mr-auto">{copy[snapshot.reason]}</strong>
+        {!!snapshot.steps.length && <Button size="sm" disabled={busy} onClick={() => setEditing(snapshot.recordingId)}>
+          {demoCopy(language).make}
+        </Button>}
         {button(copy.close, 'demoDiscard')}
         <ol className="max-h-40 w-full list-decimal space-y-1 overflow-auto break-words pl-5">
           {snapshot.steps.map((step, i) => <li key={i}>{describe(step, copy)}</li>)}

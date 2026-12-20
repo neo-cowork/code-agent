@@ -8,6 +8,8 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useComposerNoticeStore } from '../../../../stores/composerNoticeStore';
 import { FlaskConical, Check, X } from 'lucide-react';
 import { SKILL_CHANNELS } from '@shared/ipc';
+import { DemoDraftEditor } from '../../../workbench/DemoDraftEditor';
+import { demoCopy } from '../../../../i18n/demoDraft';
 import { Button } from '../../../primitives/Button';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import ipcService from '../../../../services/ipcService';
@@ -67,12 +69,15 @@ function SessionSkillDraftNotifications({ sessionId }: { sessionId: string }) {
       if (event.type !== 'skill_draft_pending' || event.data.sessionId !== sessionId) return;
       merge(event.data.drafts);
     });
-    void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
+    const refresh = () => void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
       if (active && listed) merge(listed.filter((draft) => draft.sessionId === sessionId));
     }).catch(() => {
       // Live draft notifications remain available if the queue cannot be listed.
     });
+    refresh();
+    window.addEventListener('demo-draft-saved', refresh);
     return () => {
+      window.removeEventListener('demo-draft-saved', refresh);
       active = false;
       unsubscribe?.();
     };
@@ -113,7 +118,10 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   onResolved,
   onDismiss,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const copy = demoCopy(language);
+  const sessionId = useSessionStore(state => state.currentSessionId);
+  const [editing, setEditing] = useState<string>();
   const s = t.skillDraft;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -143,7 +151,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
         onResolved(draftId);
         toast.success(s.savedToast);
       } else {
-        toast.error(s.acceptFailedToast);
+        toast.error(result?.error === 'DEMO_TRIAL_REQUIRED' ? copy.trial : s.acceptFailedToast);
       }
     } catch {
       toast.error(s.acceptFailedToast);
@@ -183,7 +191,9 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
         </Button>
       </div>
 
+      {editing && sessionId && <DemoDraftEditor conversationId={sessionId} draftId={editing} onClose={() => setEditing(undefined)} />}
       {drafts.map((draft) => {
+        const demonstration = draft.origin === 'demonstration';
         const badge = originBadge(t, draft.origin);
         const display = splitSkillDraftDescription(draft.description);
         // 旧草稿的 displayName 由队列回退成 slug，等于 name 时不算可读标题
@@ -202,7 +212,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className={`px-1.5 py-px text-[10px] rounded flex-shrink-0 ${badge.className}`}>
-                    {badge.label}
+                    {demonstration ? copy.badge : badge.label}
                   </span>
                   <span
                     data-testid="skill-draft-title"
@@ -222,9 +232,11 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
                   </div>
                 )}
               </div>
-              <Button type="button" size="sm" variant="secondary" aria-expanded={expanded} onClick={() => void togglePreview(draft.id)}>
+              {demonstration ? <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(draft.id)}>
+                {copy.edit}
+              </Button> : <Button type="button" size="sm" variant="secondary" aria-expanded={expanded} onClick={() => void togglePreview(draft.id)}>
                 {expanded ? s.hidePreview : s.preview}
-              </Button>
+              </Button>}
               <Button
                 type="button"
                 size="sm"
