@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
-import { parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
+import { listTerminatorAfter, parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
@@ -32,8 +32,10 @@ const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'un
 const DIRECTORY_CHANGES = new Set(['cd', 'pushd', 'popd']);
 const EXEC_FLAGS = new Set(['-exec', '-ok', '-execdir', '-okdir']);
 const SCRIPT_FLAGS = new Set(['-c', '-e', '--eval', '-p', '--print']);
-const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtree)\s*\(\s*r?(['"])([^'"\n]+)\1|\bPath\s*\(\s*r?(['"])([^'"\n]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/g;
-const NODE_DELETES = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(\s*(['"`])([^'"`\n]+)\1/g;
+const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtree)\s*\(\s*r?(['"])([^'"\n]+)\1|\bPath\s*\(\s*r?(['"])([^'"\n]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/dg;
+const NODE_DELETES = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(\s*(['"`])([^'"`\n]+)\1/dg;
+/** Every folder change of a script; the path is read only when it is one literal (`os.chdir('sub')`, `process.chdir('sub')`). */
+const SCRIPT_CHDIRS = /\bf?chdir\s*\((?:\s*r?(['"`])([^'"`\n]+)\1\s*\))?/dg;
 
 interface Failure {
   program: string;
@@ -156,10 +158,63 @@ function findRootAnchors(args: readonly string[], directory: string | undefined,
     .filter((anchor) => anchor !== undefined);
 }
 
+/**
+ * The script with its comments and the insides of its string literals blanked, same length: a delete
+ * or chdir call counts only where the script really makes one (`# os.unlink('x')` and
+ * `print('os.unlink("x")')` make none), and the literal it passes is read back at the same position.
+ */
+function scriptCode(script: string, node: boolean): string {
+  const [comments, quotes] = node ? [/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y, /['"`]/y] : [/#[^\n]*/y, /'''|"""|['"]/y];
+  const at = (pattern: RegExp, index: number) => {
+    pattern.lastIndex = index;
+    return pattern.exec(script)?.[0];
+  };
+  let code = '';
+  let index = 0;
+  while (index < script.length) {
+    const comment = at(comments, index);
+    const quote = at(quotes, index);
+    if (comment) {
+      code += ' '.repeat(comment.length);
+      index += comment.length;
+    } else if (quote) {
+      let end = index + quote.length;
+      while (end < script.length && !script.startsWith(quote, end)) end += script[end] === '\\' ? 2 : 1;
+      end = Math.min(end, script.length);
+      code += quote + ' '.repeat(end - index - quote.length) + script.slice(end, end + quote.length);
+      index = end + quote.length;
+    } else {
+      code += script[index];
+      index += 1;
+    }
+  }
+  return code;
+}
+
+/** The literal a call match passes (its first quoted group that took part), read from the original script. */
+function callLiteral(script: string, call: RegExpExecArray): string | undefined {
+  const span = call.indices?.[2] ?? call.indices?.[4];
+  return span && script.slice(span[0], span[1]);
+}
+
+/**
+ * Where an inline script's deletes run: the shell's folder when it never changes folder, or the one
+ * literal folder it changes to before its first delete. A variable, a second change, or a change
+ * after a delete leaves the folder unknown, and its relative paths are never guessed.
+ */
+function scriptDirectory(script: string, code: string, deletes: readonly RegExpExecArray[], directory: string | undefined): string | undefined {
+  const changes = [...code.matchAll(SCRIPT_CHDIRS)];
+  if (changes.length === 0) return directory;
+  const [change] = changes;
+  const target = callLiteral(script, change);
+  if (changes.length > 1 || !target || !directory || deletes.some((call) => call.index < change.index)) return undefined;
+  return /[$`~]/.test(target) ? undefined : path.resolve(directory, target);
+}
+
 /** Literal paths an inline script passes to a delete call; a printed example never fails, so only a real failure line can match one. */
-function scriptAnchors(script: string, pattern: RegExp, directory: string | undefined): Anchor[] {
-  return [...script.matchAll(pattern)]
-    .map((match) => match[2] ?? match[4])
+function scriptAnchors(script: string, deletes: readonly RegExpExecArray[], directory: string | undefined): Anchor[] {
+  return deletes
+    .map((call) => callLiteral(script, call))
     .filter((literal): literal is string => literal !== undefined)
     // A string literal of the script is never expanded: `os.unlink('report[1].csv')` names that file.
     .map((literal) => anchorFor(literal, directory, false))
@@ -195,7 +250,9 @@ function commandDirectory(parsed: ParsedShellCommand, cwd: string): string | und
   const changes = parsed.executions.filter(changesDirectory).length;
   if (changes === 0) return cwd;
   const [first] = parsed.segments;
-  const opens = changes === 1 && !parsed.parsingFailed && first?.words.length === 2 && first.words[0] === 'cd'
+  // A list ending in `&` (`cd sub && true &`) runs in a background subshell: its cd never reaches the rest.
+  const background = listTerminatorAfter(parsed.segments.map((segment) => segment.terminator), 0) === '&';
+  const opens = changes === 1 && !parsed.parsingFailed && !background && first?.words.length === 2 && first.words[0] === 'cd'
     && (first.terminator === '&&' || first.terminator === ';' || first.terminator === '\n');
   return opens ? changeDirectory(cwd, first.words[1]) : undefined;
 }
@@ -241,13 +298,11 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
       const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
       const node = program === 'node';
       if (script && args.some((arg) => SCRIPT_FLAGS.has(arg))) {
+        const code = scriptCode(script, node);
+        const deletes = [...code.matchAll(node ? NODE_DELETES : PYTHON_DELETES)];
         // A script that changes its own folder (`os.chdir`, `process.chdir`) names paths from there, not from the shell's.
-        const scriptDirectory = /\bf?chdir\s*\(/.test(script) ? undefined : directory;
-        invocations.push({
-          program: node ? 'node' : 'python',
-          directory: scriptDirectory,
-          anchors: scriptAnchors(script, node ? NODE_DELETES : PYTHON_DELETES, scriptDirectory),
-        });
+        const where = scriptDirectory(script, code, deletes, directory);
+        invocations.push({ program: node ? 'node' : 'python', directory: where, anchors: scriptAnchors(script, deletes, where) });
       }
     }
   }

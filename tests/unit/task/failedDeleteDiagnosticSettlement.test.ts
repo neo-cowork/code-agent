@@ -659,18 +659,48 @@ describe('a web run moved to background whose delete program reported a failure'
     await expectIncomplete(row, first);
   });
 
-  it.each([
+  const chdirScripts = [
     ['Python', `python3 -c "import os; os.chdir('sub'); os.unlink('cache.json')"; echo "exit=$?"`,
       "PermissionError: [Errno 1] Operation not permitted: 'cache.json'"],
     ['Node', `node -e "process.chdir('sub'); require('fs').unlinkSync('cache.json')"; echo "exit=$?"`,
       "Error: EPERM: operation not permitted, unlink 'cache.json'"],
-  ])('stays completed when an inline %s delete ran in the folder its script changed to and the workspace has that name', async (_runtime, command, line) => {
+  ];
+
+  it.each(chdirScripts)('an inline %s delete refused in the folder its script changed to settles DELETE_INCOMPLETE with that file only', async (_runtime, command, line) => {
+    // Both files stay: the refused one is sub/cache.json; the workspace cache.json is its unrelated namesake.
+    const target = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(target, '{}\n');
+    const row = await runWeb(command, maskedCommand('exit=1', line), undefined, '没删掉，文件还在原处。');
+    expect(existsSync(cache)).toBe(true);
+    await expectIncomplete(row, target);
+  });
+
+  it.each(chdirScripts)('stays completed when an inline %s delete ran in the folder its script changed to and the workspace has that name', async (_runtime, command, line) => {
     // The script's own target sub/cache.json is removed later; the workspace cache.json is unrelated.
     const target = join(workspace, 'sub', 'cache.json');
     await mkdir(join(workspace, 'sub'));
     await writeFile(target, '{}\n');
     const row = await runWeb(command, maskedCommand('exit=1', line), async () => rm(target, { force: true }));
     expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['a comment', `python3 -c "open('cache.json', 'w').write('{}')  # os.unlink('cache.json')"`],
+    ['a printed string', `python3 -c "print('os.unlink(\\"cache.json\\")'); open('cache.json', 'w').write('{}')"`],
+  ])('stays completed when an inline Python script only rewrote a file named by a delete call in %s and the write was refused', async (_shape, command) => {
+    const row = await runWeb(command, failedCommand("PermissionError: [Errno 13] Permission denied: 'cache.json'"));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('stays completed when a cd ran in a background list and the delete in the shell folder was finished later', async () => {
+    // `cd sub && true &` runs in a background subshell: rmdir and rm -rf ran in the workspace; sub/cache is unrelated.
+    await mkdir(join(workspace, 'sub', 'cache'), { recursive: true });
+    await writeFile(join(workspace, 'sub', 'cache', 'keep.csv'), 'keep\n');
+    const row = await runWeb('cd sub && true & wait; rmdir cache; rm -rf cache', completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
+    expect(existsSync(join(workspace, 'sub', 'cache'))).toBe(true);
     expectCompleted(row);
   });
 });
