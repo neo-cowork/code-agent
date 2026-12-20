@@ -15,7 +15,9 @@ const END_TIME_REPLY_RE =
 
 function hasDirectQuietRequest(text: string): boolean {
   const unquoted = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, ' ');
-  return DO_NOT_DISTURB_RE.test(unquoted);
+  // A translation instruction can introduce unquoted source text after a colon.
+  const direct = unquoted.replace(/(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:]\s*[^。！？!?；;\n]*/gi, ' ');
+  return DO_NOT_DISTURB_RE.test(direct);
 }
 
 export function isRoleProactivityChatIntent(
