@@ -198,11 +198,9 @@ function pathRange(input: string, rootLength: number): string {
   return input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
 }
 
-/** A root followed by a space (`/Volumes/ Team Drive/…`) is a path when a later separator in its range starts a file name. */
-function namesFileAfterRoot(input: string, rootLength: number): boolean {
-  const range = pathRange(input, rootLength);
-  const separator = lastNamingSeparator(range);
-  return separator >= rootLength && FILE_NAME_WORD_END_RE.test(range.slice(separator + 1));
+/** A root followed by a space (`/Volumes/ Team Drive/…`) is a path when its range has a later naming separator. */
+function hasSeparatorAfterRoot(input: string, rootLength: number): boolean {
+  return lastNamingSeparator(pathRange(input, rootLength)) >= rootLength;
 }
 
 /**
@@ -283,7 +281,7 @@ function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
     const afterRoot = text.slice(bareRe.lastIndex);
     if (!afterRoot) continue;
     // A root followed by prose (`Open /Volumes/ backup`) stays verbatim. The rule before 2026-12-18 never matched one.
-    if (/^\s/.test(afterRoot) && !(hidePrefixByRange && namesFileAfterRoot(text.slice(start), match[0].length))) continue;
+    if (/^\s/.test(afterRoot) && !(hidePrefixByRange && hasSeparatorAfterRoot(text.slice(start), match[0].length))) continue;
     const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
     const end = start + trimmedRaw.length;
     bareRe.lastIndex = end;

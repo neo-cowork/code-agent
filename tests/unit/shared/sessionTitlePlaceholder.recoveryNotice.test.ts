@@ -555,6 +555,11 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     ['比较 /Volumes/ Team Drive/a.txt和/Users/ Demo Person/b.pdf', '比较 2 个文件'],
     // Accepted loss, as with `Compare /Users/example/project and docs/notes.md`.
     ['Open /Users/ backup and docs/notes.md', 'Open notes.md'],
+    // A leaf without an extension is hidden the same way.
+    ['/Volumes/ Team Drive/Private Plans/README', 'README'],
+    ['/Users/ Demo Person/Documents/README', 'README'],
+    ['打开 /Users/ Demo Person/Documents/README 里的说明', '打开 README 里的说明'],
+    ['Open /Volumes/ Team Drive/Private Plans/README carefully', 'Open README carefully'],
   ])('hides a space after the root in %s', (input, expected) => {
     const draft = buildSessionTitle(input);
     for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
@@ -572,7 +577,7 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     '打开 /Volumes/ 备份盘',
     'Open /Volumes/ backup by 12/18',
     '打开 /Volumes/ 备份盘 在 12/18 前完成',
-  ])('keeps a root followed by a space and no file name verbatim in %s', (input) => {
+  ])('keeps a root followed by a space and no later separator verbatim in %s', (input) => {
     expect(rewriteSessionTitlePaths(input)).toBe(input);
   });
 
