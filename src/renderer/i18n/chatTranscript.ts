@@ -14,6 +14,7 @@ export const chatTranscriptZh = {
   ...turnRailZh,
 chat: {
   previewFile: '预览文件',
+  previewTargetUnknown: '没能确定要预览哪个文件，请让 Neo 重新给一次预览链接。',
   inlineImageUnavailable: '无法显示这张图片',
   inlineImageTooLarge: '图片太大，无法在这里预览',
   inlineImageZoom: '放大查看',
@@ -496,13 +497,13 @@ toolDisplay: {
   clickToExpand: '点击展开',
   open: '打开',
   preview: '预览',
-}
-};
+}};
 
 export const chatTranscriptEn: typeof chatTranscriptZh = {
   ...turnRailEn,
 chat: {
   previewFile: 'Preview file',
+  previewTargetUnknown: "Couldn't tell which file to preview. Ask Neo to share the preview link again.",
   inlineImageUnavailable: 'This image could not be displayed',
   inlineImageTooLarge: 'This image is too large to preview here',
   inlineImageZoom: 'Enlarge image',
@@ -995,5 +996,4 @@ toolDisplay: {
   clickToExpand: 'Click to expand',
   open: 'Open',
   preview: 'Preview',
-}
-};
+}};

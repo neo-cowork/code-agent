@@ -2,6 +2,7 @@
 // MessageContent - Markdown rendering using react-markdown
 // ============================================================================
 
+import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import React, { useMemo, useCallback, memo, useEffect, useRef } from 'react';
 import { Send, PenLine, Eye, ExternalLink, Play } from 'lucide-react';
@@ -515,12 +516,22 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
         const fileAction = parseFileActionHref(href);
+        const followFileAction = () => {
+          if (!fileAction) return;
+          const label = plainText(children).trim();
+          const target = fileAction.target?.trim() || (/[^/\\.\s]\.[^/\\.\s]+$/.test(label) ? label : null);
+          if (!target) {
+            toast.warning(t.chat.previewTargetUnknown);
+            return;
+          }
+          if (fileAction.action === 'open') void handleOpenFile(target);
+          else openPreview(target);
+        };
         if (fileAction?.action === 'open') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => void handleOpenFile(target)}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-blue-500/10 text-badge-info hover:bg-blue-500/20 hover:text-badge-info border border-badge-info/20 hover:border-badge-info/40 transition-all cursor-pointer text-sm font-medium"
               title={t.deliverable.openFile}
             >
@@ -532,13 +543,10 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!preview) — click to preview in PreviewPanel
         if (fileAction?.action === 'preview') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => {
-                useAppStore.getState().openPreview(target);
-              }}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-violet-500/10 text-badge-accent hover:bg-violet-500/20 hover:text-badge-accent border border-badge-accent/20 hover:border-badge-accent/40 transition-all cursor-pointer text-sm font-medium"
               title={t.chat.previewFile}
             >
@@ -657,7 +665,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
+    [t, openPreview, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)

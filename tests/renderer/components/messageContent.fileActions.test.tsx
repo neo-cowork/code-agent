@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
@@ -21,6 +22,48 @@ function renderHtml(content: string): string {
 }
 
 describe('MessageContent file actions', () => {
+  it.each([
+    ['S1', '番茄钟做好了，单文件直接打开就能用：[pomodoro.html](!preview)\n\n- 大圆环倒计时 + 开始/暂停按钮，空格键也能切换\n- 已补上 `prefers-reduced-motion` 降级，减少动效偏好下不会闪动', 'pomodoro.html', 'pomodoro.html'],
+    ['S2', '[打开预览](!preview pomodoro.html)', '打开预览', 'pomodoro.html'],
+    ['spaces', '[打开预览](!preview my timer.html)', '打开预览', 'my timer.html'],
+    ['open', '[打开](!open  out/my timer (1).html)', '打开', 'out/my timer (1).html'],
+    ['encoded', '[打开预览](!preview my%20timer.html)', '打开预览', 'my timer.html'],
+    ['normal', '[a.html](!preview)', 'a.html', 'a.html'],
+  ])('%s opens the delivered file', async (_, content, label, target) => {
+    const { openPreview, workingDirectory } = useAppStore.getState();
+    const preview = vi.fn();
+    useAppStore.setState({ openPreview: preview, workingDirectory: '' });
+    try {
+      const view = render(<MessageContent content={content} isUser={false} />);
+      const chip = await view.findByRole('button', { name: label });
+      expect(view.container.textContent).not.toMatch(/!preview|!open/);
+      fireEvent.click(chip);
+      expect(preview).toHaveBeenCalledExactlyOnceWith(target);
+    } finally {
+      act(() => useAppStore.setState({ openPreview, workingDirectory }));
+    }
+  });
+
+  it.each(['!open', '!preview'])('warns without opening a label-only %s', async (action) => {
+    const { openPreview } = useAppStore.getState();
+    const preview = vi.fn();
+    useAppStore.setState({ openPreview: preview });
+    try {
+      const view = render(<MessageContent content={'[打开预览](' + action + ')'} isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: '打开预览' }));
+      expect(preview).not.toHaveBeenCalled();
+      expect(useToastStore.getState().toasts.at(-1)?.message).toBe('没能确定要预览哪个文件，请让 Neo 重新给一次预览链接。');
+    } finally {
+      useToastStore.setState({ toasts: [] });
+      act(() => useAppStore.setState({ openPreview }));
+    }
+  });
+
+  it('keeps spaced action examples literal in code', () => {
+    const example = '[打开预览](!preview my timer.html)';
+    expect(renderHtml('`' + example + '`')).toContain(example);
+  });
+
   it.each([
     ['!open:a.html', '打开文件'],
     ['!open?path=a.html', '打开文件'],
