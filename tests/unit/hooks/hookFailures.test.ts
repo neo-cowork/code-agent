@@ -1,0 +1,35 @@
+import { describe, expect, it, vi } from 'vitest';
+import { HookManager, type TriggerHistoryEntry } from '../../../src/host/hooks/hookManager';
+import { loadAllHooksConfig } from '../../../src/host/hooks/configParser';
+
+vi.mock('../../../src/host/hooks/configParser', () => ({ loadAllHooksConfig: vi.fn() }));
+vi.mock('../../../src/host/hooks/builtinHookExecutor', () => ({
+  getBuiltinHookExecutor: () => ({ executeForEvent: async () => [] }),
+}));
+
+describe('HookManager failure details', () => {
+  it.each([true, false])('pairs only failed checks with their original source (parallel=%s)', async (parallel) => {
+    const group = { event: 'SessionEnd', matcher: null, parallel, hookType: 'observer' } as const;
+    vi.mocked(loadAllHooksConfig).mockResolvedValueOnce([
+      { ...group, source: 'project', hooks: [
+        { type: 'command', command: '/nonexistent/neo-check.sh' },
+        { type: 'command', command: 'exec sleep 1', timeout: 40, name: 'private.sh' },
+      ] },
+      { ...group, source: 'global', hooks: [
+        { type: 'command', command: 'true', name: 'Weekly report format check' },
+        { type: 'command', command: "echo private-stderr >&2; exit 3", name: 'Weekly report format check' },
+      ] },
+    ]);
+    const entries: TriggerHistoryEntry[] = [];
+    const manager = new HookManager({ workingDirectory: process.cwd(), onTrigger: entry => entries.push(entry) });
+    await manager.initialize();
+    await manager.triggerSessionEnd('example');
+    expect(entries[0].errorCount).toBe(3);
+    expect(entries[0].failures).toStrictEqual([
+      { kind: 'exit_error', source: 'global', name: 'Weekly report format check' },
+      { kind: 'not_found', source: 'project' },
+      { kind: 'timeout', source: 'project' },
+    ]);
+    expect(JSON.stringify(entries[0].failures)).not.toMatch(/private|nonexistent|sleep|neo-check|exit 3/);
+  });
+});

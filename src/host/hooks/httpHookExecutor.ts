@@ -67,9 +67,9 @@ export async function executeHttpHook(
     resolvedHeaders[key] = interpolateEnvVars(value, allowedEnvVars);
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
 
     const response = await fetch(url, {
       method: 'POST',
@@ -86,6 +86,7 @@ export async function executeHttpHook(
     if (!response.ok) {
       return {
         action: 'error',
+        failureKind: 'request_failed',
         error: `HTTP hook returned ${response.status}: ${response.statusText}`,
         duration: Date.now() - startTime,
       };
@@ -97,6 +98,7 @@ export async function executeHttpHook(
     if (result) {
       return {
         action: result.action,
+        ...(result.action === 'error' && { failureKind: 'unknown' as const }),
         message: result.message,
         modifiedInput: result.modifiedInput,
         duration: Date.now() - startTime,
@@ -114,9 +116,12 @@ export async function executeHttpHook(
     logger.warn(`HTTP hook failed: ${url} — ${msg}`);
     return {
       action: 'error',
+      failureKind: controller.signal.aborted ? 'timeout' : 'request_failed',
       error: `HTTP hook error: ${msg}`,
       duration: Date.now() - startTime,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

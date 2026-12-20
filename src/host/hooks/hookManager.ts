@@ -92,6 +92,7 @@ export interface TriggerHistoryEntry {
   /** 触发的 hook 各自的名字（配置里的 name，没写就退回脚本名）。给会话里那行 Hooks 用。 */
   names?: string[];
   errorCount?: number;
+  failures?: import('../../shared/contract/agent').HookFailure[];
   message?: string;
   /**
    * block/modify 的决策原因摘要（message 首个非空行、截 120 字、已脱敏）。
@@ -139,7 +140,7 @@ interface HookActivityMetadata {
  * 配它的人知道，系统不从命令内容去猜。没写就退回可执行文件名，再退回类型。
  */
 function hookDisplayName(hook: HookDefinition): string {
-  if (hook.name?.trim()) return hook.name.trim();
+  if (typeof hook.name === 'string' && hook.name.trim()) return hook.name.trim();
   const token = hook.command?.trim().split(/\s+/).find((part) => part.includes('/') || part.includes('.'));
   const basename = token?.split('/').pop();
   if (basename) return basename;
@@ -741,6 +742,7 @@ export class HookManager {
     result: HookTriggerResult,
     metadata?: HookActivityMetadata,
   ): void {
+    const failures = result.results.flatMap(entry => entry.failure ?? []);
     const errorCount = result.results.filter((entry) => entry.action === 'error' || entry.error).length;
     const reason = summarizeHookDecisionReason(result);
     const entry: TriggerHistoryEntry = {
@@ -753,6 +755,7 @@ export class HookManager {
       sources: metadata?.sources || [],
       hookType: metadata?.hookType || 'observer',
       ...(metadata?.names?.length ? { names: metadata.names } : {}),
+      ...(failures.length ? { failures } : {}),
       ...(errorCount > 0 ? { errorCount } : {}),
       // GAP-015: trigger history 是观测日志（UI/导出可见），message 必须脱敏；
       // HookTriggerResult.message 本身（注入上下文用）不脱敏，保持功能不变

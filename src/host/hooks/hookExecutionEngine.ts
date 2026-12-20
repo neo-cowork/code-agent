@@ -9,6 +9,7 @@ import type {
   HookExecutionResult,
   ToolHookContext,
 } from '../protocol/events';
+import { readableRuleName } from '../../shared/contract/hookFailures';
 import type { HookDefinition } from './configParser';
 import type { MergedHookConfig } from './merger';
 import type { AICompletionFn } from './promptHook';
@@ -131,6 +132,7 @@ export async function executeHookCore(
       );
       return {
         action: result.success ? 'continue' : 'error',
+        ...(!result.success && { failureKind: 'invalid_config' as const }),
         message: result.output,
         duration: Date.now() - startTime,
       };
@@ -138,9 +140,9 @@ export async function executeHookCore(
 
     if (hook.type === 'http') {
       if (!hook.url) {
-        return { action: 'error', error: 'HTTP hook missing url', duration: 0 };
+        return { action: 'error', failureKind: 'invalid_config', error: 'HTTP hook missing url', duration: 0 };
       }
-      return executeHttpHook(
+      return await executeHttpHook(
         { url: hook.url, headers: hook.headers, timeout: hook.timeout, allowedEnvVars: hook.allowedEnvVars },
         context,
       );
@@ -148,6 +150,7 @@ export async function executeHookCore(
 
     return {
       action: 'error',
+      failureKind: 'invalid_config',
       error: 'Invalid hook configuration',
       duration: 0,
     };
@@ -155,10 +158,26 @@ export async function executeHookCore(
     const message = error instanceof Error ? error.message : String(error);
     return {
       action: 'error',
+      failureKind: hook.type === 'agent' ? 'request_failed' : 'unknown',
       error: message || 'Hook execution failed',
       duration: 0,
     };
   }
+}
+
+async function executeConfiguredHook(
+  hook: MergedHookConfig['hooks'][number],
+  context: AnyHookContext,
+  env: HookExecutionEnv,
+): Promise<HookExecutionResult> {
+  const result = await executeHook(hook, context, env);
+  if (result.action !== 'error' || !hook.source) return result;
+  const name = readableRuleName(hook.name);
+  const safeName = name && name !== hook.command?.trim() && maskSensitiveData(name) === name ? name : undefined;
+  return {
+    ...result,
+    failure: { kind: result.failureKind ?? 'unknown', source: hook.source, ...(safeName ? { name: safeName } : {}) },
+  };
 }
 
 /**
@@ -171,14 +190,14 @@ async function executeHooksParallel(
 ): Promise<HookTriggerResult> {
   const startTime = Date.now();
 
-  const allHooks: Array<{ config: MergedHookConfig; hook: HookDefinition }> = [];
+  const allHooks: Array<{ config: MergedHookConfig; hook: MergedHookConfig['hooks'][number] }> = [];
   for (const config of hookConfigs) {
     for (const hook of config.hooks) {
       allHooks.push({ config, hook });
     }
   }
 
-  const resultPromises = allHooks.map(({ hook }) => executeHook(hook, context, env));
+  const resultPromises = allHooks.map(({ hook }) => executeConfiguredHook(hook, context, env));
   const results = await Promise.all(resultPromises);
 
   let shouldProceed = true;
@@ -278,7 +297,7 @@ export async function executeHooks(
     const isObserver = config.hookType === 'observer';
 
     for (const hook of config.hooks) {
-      const result = await executeHook(hook, context, env);
+      const result = await executeConfiguredHook(hook, context, env);
       results.push(result);
 
       if (isObserver) {

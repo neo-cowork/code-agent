@@ -329,6 +329,8 @@ export type AnyHookContext =
  * Result returned by a hook execution
  */
 export interface HookExecutionResult {
+  failureKind?: import('../../../shared/contract/agent').HookFailureKind;
+  failure?: import('../../../shared/contract/agent').HookFailure;
   /** Whether the action should proceed */
   action: HookActionResult;
   /** Optional message to inject into context */
