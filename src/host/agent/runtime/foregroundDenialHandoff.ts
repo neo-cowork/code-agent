@@ -408,7 +408,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const deniedIds = new Set(deniedToolCalls.map((call) => call.id));
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   // Preserve explicit delegation refusals, unattended runs and role/plan boundaries.
-  const readOnlyCheck = eligible.length === deniedToolCalls.length && deniedToolCalls.every(isReadOnlyShellCheck);
+  const readOnlyCheck = eligible.length === deniedToolCalls.length && await isReadOnlyShellCheck(ctx, deniedToolCalls);
   if (readOnlyCheck) {
     logger.info('Foreground read-only shell check not handed off', {
       sessionId: ctx.sessionId,
