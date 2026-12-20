@@ -70,7 +70,14 @@ describe('project trust confirmation over HTTP', () => {
   });
 
   it.each([
-    ['unknown rejection', () => Response.json({ confirmed: false, reason: 'unknown' }), copy.failed],
+    ['unknown rejection', () => Response.json({ confirmed: false, reason: 'unknown' }),
+      "Neo declined to confirm this folder, and this version of the page can't show why. Refresh the page and click again."],
+    ['rejection without a reason', () => Response.json({ confirmed: false }),
+      "Neo declined to confirm this folder, and this version of the page can't show why. Refresh the page and click again."],
+    ['empty JSON 200', () => Response.json(null), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
+    ['malformed JSON 200', () => new Response('{"confirmed":', {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }), 'Neo ran into an error while confirming this folder. Try again in a moment.'],
     ['known rejection', () => Response.json({ confirmed: false, reason: 'not_trusted' }), copy.reasons.not_trusted],
     ['missing session ID', () => Response.json({
       error: 'sessionId is required', code: 'PROJECT_TRUST_CONFIRM_INVALID_BODY',
@@ -103,6 +110,7 @@ describe('project trust confirmation over HTTP', () => {
     fireEvent.click(button());
     await screen.findByText(expected);
     expect(screen.getByTestId('project-trust-confirm').textContent).toBe(expected + copy.button);
+    expect(document.body.textContent).not.toContain('Neo could not complete the request');
     expect(button().disabled).toBe(false);
     expect(requests).toEqual([confirmRequest]);
     confirmResponse = success;
