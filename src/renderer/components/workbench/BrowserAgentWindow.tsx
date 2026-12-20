@@ -1,3 +1,4 @@
+import { DemoRecordingBar } from './DemoRecordingBar';
 import { selectBrowserEndedSession } from './browserEndedSession';
 import { BrowserPageOverflowHint } from './BrowserPageOverflowHint';
 import { resolveBrowserEmptyText } from './browserAgentWindowEmptyText';
@@ -699,6 +700,7 @@ export const BrowserAgentWindow: React.FC = () => {
           onImportNotice={(message, kind) => setCookieImportNotice({ message, kind })}
         />
       </div>
+      {currentSessionId && ownedByCurrentSession && <DemoRecordingBar key={currentSessionId} conversationId={currentSessionId} running={running} afterInputs={stageInput.afterInputs} />}
       {cookieImportNotice && (
         <div
           data-testid="browser-agent-window-cookie-import-notice"

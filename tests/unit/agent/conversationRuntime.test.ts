@@ -1972,7 +1972,7 @@ describe('ConversationRuntime', () => {
       modules.runFinalizer.checkAndEmitBudgetStatus.mockReturnValue(true);
       modules.contextAssembly.inference.mockImplementation(async () => {
         expect(ctx.control.forceFinalResponsePrompt).toContain('Resource handoff: Budget exhausted');
-        expect(ctx.control.forceFinalResponsePrompt).toContain('remaining tasks');
+        expect(ctx.control.forceFinalResponsePrompt).toContain('确实还剩下的事');
         return { type: 'text', content: 'Completed: partial work. Remaining: verification. Next: resume later.' };
       });
       await runtime.run('budget task');
@@ -2083,7 +2083,7 @@ describe('ConversationRuntime', () => {
         .mockImplementationOnce(async () => {
           // 最后一轮：max-steps 兜底应已激活（禁用工具走 forceFinalResponseReason 通道）
           expect(ctx.control.forceFinalResponseReason).toBeTruthy();
-          expect(ctx.control.forceFinalResponsePrompt).toContain('CURRENT WORK HANDOFF');
+          expect(ctx.control.forceFinalResponsePrompt).toContain('当前工作交接');
           return { type: 'text', content: 'Maximum steps reached. Summary of work done.' };
         });
 

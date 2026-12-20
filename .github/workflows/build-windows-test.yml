@@ -69,6 +69,8 @@ jobs:
           node-version: 24
           cache: npm
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:

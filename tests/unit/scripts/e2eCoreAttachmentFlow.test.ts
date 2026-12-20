@@ -18,7 +18,7 @@ vi.mock('../../../scripts/e2e-core/ui', () => ({
 import { f10 } from '../../../scripts/e2e-core/attachmentFlow';
 
 function createStepEnv(
-  messages: Array<{ session_id: string; role: string; content: string }>,
+  messages: Array<{ session_id: string; role: string; content: string; metadata?: string }>,
   toolEvents: Array<{ session_id: string; tool_name: string; phase: string; status: string }> = [],
 ): AttemptEnv {
   return {
@@ -61,6 +61,32 @@ describe('e2e-core F10 attachmentFlow', () => {
     expect(sentPrompt).toContain('哪个区域哪个月卖得最好');
     expect(sentPrompt).toContain('各区域一季度的合计');
     expect(f10.steps[0].text).toContain(sentPrompt);
+  });
+
+  it('names the recorded first-byte timeout without blaming the model in step 3', async () => {
+    const env = createStepEnv([
+      { session_id: 'session-f10', role: 'user', content: '分析 q1-sales.xlsx' },
+      {
+        session_id: 'session-f10',
+        role: 'assistant',
+        content: '',
+        metadata: JSON.stringify({
+          agentError: { code: 'RUN_FAILED', rawMessage: 'first-byte timeout', category: 'network' },
+        }),
+      },
+    ]);
+
+    await expect(f10.steps[2].run(env)).rejects.toThrow('回复前回合已以终态错误结束：RUN_FAILED first-byte timeout');
+    expect(env.note).not.toHaveBeenCalledWith(expect.stringContaining('模型分支'));
+  });
+
+  it('keeps the model branch note when the assistant asks back without reading in step 3', async () => {
+    const env = createStepEnv([
+      { session_id: 'session-f10', role: 'assistant', content: '请问要分析哪个文件？' },
+    ]);
+
+    await expect(f10.steps[2].run(env)).rejects.toThrow('回复没有给出「华东区 3 月」');
+    expect(env.note).toHaveBeenCalledWith('模型没有去读表，只回了反问/说明（模型分支）');
   });
 
   it('requires East March, 150,000, and quarterly total 405,000 in step 3', async () => {

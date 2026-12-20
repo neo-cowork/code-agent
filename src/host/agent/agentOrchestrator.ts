@@ -17,7 +17,7 @@ import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
 import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
-import { SYSTEM_PROMPT } from '../prompts/builder';
+import { getPromptForTask } from '../prompts/builder';
 import { applyProviderVariant } from '../prompts/providerVariants';
 import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
@@ -975,7 +975,7 @@ export class AgentOrchestrator {
     }
 
     const baseSystemPrompt = routingResolution?.agent?.systemPrompt
-      || applyProviderVariant(SYSTEM_PROMPT, effectiveModelConfig.provider, effectiveModelConfig.model);
+      || applyProviderVariant(getPromptForTask(sessionMemoryMode), effectiveModelConfig.provider, effectiveModelConfig.model);
     const systemPrompt = options?.neoTag?.promptLayer
       ? `${baseSystemPrompt}\n\n${options.neoTag.promptLayer}`
       : baseSystemPrompt;

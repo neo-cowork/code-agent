@@ -158,7 +158,7 @@ export function buildDynamicPromptCacheKey(
 ): string {
   return [
     ctx.runtime.sessionId,
-    ctx.runtime.agentId || '',
+    ctx.runtime.agentId || '', ctx.runtime.memoryMode ?? 'auto',
     ctx.runtime.systemPrompt || '',
     ctx.runtime.workingDirectory || '',
     String(ctx.runtime.isDefaultWorkingDirectory),
@@ -257,7 +257,7 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx, retryOnRo
     });
   } else {
     // Keep the entry point's existing identity/routing instructions when rebuilding requests.
-    systemPrompt = ctx.runtime.systemPrompt || getPromptForTask();
+    systemPrompt = ctx.runtime.systemPrompt || getPromptForTask(ctx.runtime.memoryMode);
     if (ctx.runtime.foregroundToolFace) {
       systemPrompt = systemPrompt.toString()
         .replace(`${GUI_TOOL_ROUTING}\n`, '')
