@@ -214,7 +214,14 @@ describe('view_settings', () => {
     expect(alerts).toContain(desktop);
     expect(alerts).toContain(web);
     const { title, openSettings } = labels.general.notifications;
-    expect(alerts).toContain([labels.title, labels.tabs.general, title, openSettings].join(' → '));
+    expect(alerts).toContain([labels.title, labels.tabs.general, title].join(' → '));
+    if (language === 'zh') {
+      expect(alerts).toContain(`通知已获授权时不显示「${openSettings}」按钮`);
+      expect(alerts).toContain('系统设置 → 通知 → Agent Neo');
+    } else {
+      expect(alerts).toContain(`The “${openSettings}” button is hidden when notifications are allowed`);
+      expect(alerts).toContain('System Settings → Notifications → Agent Neo');
+    }
     expect(limit).toContain('current system notification status, cannot be read from chat');
     expect(limit).toContain('Do not name a Settings page or switch not shown here');
     expect(limit).toContain('Tell the user you cannot verify it');

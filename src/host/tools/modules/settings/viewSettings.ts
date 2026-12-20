@@ -7,11 +7,11 @@ const SHORTCUT_PREFIX = 'keybindings.';
 
 // Keep these paths aligned with the desktop notification status row (tested against renderer i18n).
 const taskAlerts = {
-  zh: '任务完成通知没有应用内开关。仅 macOS 桌面版可通过「设置 → 权限与安全 → 系统通知 → 打开系统设置」进入 macOS 通知设置，关闭 Agent Neo 的所有通知。网页版不显示这一行。',
-  en: 'Task completion notifications have no in-app switch. On macOS desktop only, go to Settings → Permissions & security → System notifications → Open system settings to turn off all Agent Neo notifications in macOS. The web version does not show this row.',
+  zh: '任务完成通知没有应用内开关。仅 macOS 桌面版在「设置 → 权限与安全 → 系统通知」显示状态，网页版不显示这一行。通知已获授权时不显示「打开系统设置」按钮。要关闭 Agent Neo 的所有系统通知，请直接前往 macOS「系统设置 → 通知 → Agent Neo」。',
+  en: 'Task completion notifications have no in-app switch. On macOS desktop only, Settings → Permissions & security → System notifications shows the status. The web version does not show this row. The “Open system settings” button is hidden when notifications are allowed. To turn off all Agent Neo system notifications, go directly to macOS System Settings → Notifications → Agent Neo.',
 };
 
-const lookupLimit = 'Settings not listed here, including the current system notification status, cannot be read from chat. Do not name a Settings page or switch not shown here. Tell the user you cannot verify it.';
+const lookupLimit = 'For task alerts, give the verified macOS route above as plain text without links even though the current status is unknown. Settings not listed here, including the current system notification status, cannot be read from chat. Do not name a Settings page or switch not shown here. Tell the user you cannot verify it.';
 
 export const viewSettingsModule: ToolModule<Record<string, unknown>, string> = {
   schema,
