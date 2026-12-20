@@ -6,6 +6,7 @@ import { installReportDelivery } from '../services/roleAssets/roleReportRouting'
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import { getTaskManager } from '../task';
 import type { ConfigService } from '../services/core/configService';
+import { backfillSessionChatName, withSessionChatName } from './channelSessionName';
 import { getSessionManager } from '../services';
 import { channelOverflowOptions, originalChannelSender } from './channelOverflowTurn';
 import { getChannelManager } from './channelManager';
@@ -816,11 +817,13 @@ export class ChannelAgentBridge {
   ): Promise<string> {
     const sessionManager = getSessionManager();
     const bindingKey = this.getSessionBindingKey(accountId, message);
+    const account = this.channelManager.getAccount(accountId);
     const mappedSessionId = this.channelSessions.get(sessionKey);
 
     if (mappedSessionId) {
       const existingSession = await sessionManager.getSession(mappedSessionId, 1);
       if (existingSession) {
+        void backfillSessionChatName(sessionManager, existingSession, accountId, account?.type, message);
         return mappedSessionId;
       }
       this.channelSessions.delete(sessionKey);
@@ -831,6 +834,7 @@ export class ChannelAgentBridge {
     if (persistedSessionId) {
       const existingSession = await sessionManager.getSession(persistedSessionId, 1);
       if (existingSession) {
+        void backfillSessionChatName(sessionManager, existingSession, accountId, account?.type, message);
         this.channelSessions.set(sessionKey, persistedSessionId);
         logger.info('Restored dedicated channel session', {
           sessionKey,
@@ -844,7 +848,7 @@ export class ChannelAgentBridge {
       this.bindingStore.delete(bindingKey);
     }
 
-    const account = this.channelManager.getAccount(accountId);
+    message = await withSessionChatName(accountId, account?.type, message);
     const session = await sessionManager.createSession({
       title: this.buildChannelSessionTitle(accountId, message),
       modelConfig: this.getChannelModelConfig(),

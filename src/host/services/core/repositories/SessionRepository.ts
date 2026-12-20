@@ -355,6 +355,18 @@ export class SessionRepository {
     return rows.map((row) => rowToSession(row));
   }
 
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): boolean {
+    const result = this.db.prepare(`
+      UPDATE sessions
+      SET origin = json_set(origin, '$.metadata.chatName', ?), updated_at = ?
+      WHERE id = ? AND json_extract(origin, '$.kind') = 'channel'
+        AND json_extract(origin, '$.id') = ?
+        AND json_extract(origin, '$.metadata.chatId') = ?
+        AND trim(coalesce(json_extract(origin, '$.metadata.chatName'), '')) = ''
+    `).run(name, updatedAt ?? Date.now(), sessionId, accountId, chatId);
+    return result.changes > 0;
+  }
+
   updateSession(
     sessionId: string,
     updates: Partial<Session>,

@@ -3,6 +3,11 @@ import { toolUserLabel } from '@shared/utils/toolUserLabel';
 export const automationPresentationZh = {
   automationPresentation: {
     channel: '渠道',
+    feishu: '飞书',
+    lark: 'Lark',
+    telegram: 'Telegram',
+    groupChat: '群聊',
+    directChat: '私聊',
     browseFiles: '查看了文件夹里的文件',
     findExtension: '查找了 .{extension} 文件',
     runCommand: toolUserLabel('bash', 'zh'),
@@ -14,6 +19,11 @@ export const automationPresentationZh = {
 export const automationPresentationEn = {
   automationPresentation: {
     channel: 'Channel',
+    feishu: 'Feishu',
+    lark: 'Lark',
+    telegram: 'Telegram',
+    groupChat: 'Group chat',
+    directChat: 'Direct chat',
     browseFiles: 'Viewed files in the folder',
     findExtension: 'Looked for .{extension} files',
     runCommand: toolUserLabel('bash', 'en'),

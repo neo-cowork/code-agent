@@ -1439,6 +1439,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     if (!db) throw new Error('DatabaseService: db is null after ensureDb');
     return findLatestExpertThreadSession(db, roleId, userId);
   }
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): boolean {
+    this.ensureWritable();
+    return this.sessionRepo.backfillChannelChatName(sessionId, accountId, chatId, name, updatedAt);
+  }
   updateSession(sessionId: string, updates: Partial<Session>, options?: { syncOrigin?: 'local' | 'remote'; isDeleted?: boolean }): void {
     this.ensureWritable();
     this.sessionRepo.updateSession(sessionId, updates, options);
