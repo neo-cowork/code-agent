@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { zhSettings } from '../../../../src/renderer/i18n/zhSettings';
+import { enSettings } from '../../../../src/renderer/i18n/enSettings';
 
 const state = vi.hoisted(() => ({ refreshVoice: vi.fn(), syncMemory: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/logger', () => ({
@@ -194,6 +196,37 @@ describe('撤销回到名单外的旧值', () => {
 });
 
 describe('view_settings', () => {
+  it.each([
+    ['zh', zhSettings, '任务完成通知没有应用内开关', '仅 macOS 桌面版', '网页版不显示这一行'],
+    ['en', enSettings, 'Task completion notifications have no in-app switch', 'macOS desktop only', 'The web version does not show this row'],
+  ] as const)('%s task alerts match renderer labels and leave settings untouched', async (language, labels, fact, desktop, web) => {
+    await mods.config.getConfigService().updateSettings({ ui: { ...settings().ui, language, theme: 'dark' } });
+    const before = await onDisk();
+    const write = vi.spyOn(mods.change.changeSettingModule, 'createHandler');
+    events.length = 0;
+    const { output } = await view() as { output: string };
+    expect(output).toContain(`ui.language = "${language}"`);
+    expect(output).toContain('ui.theme = "dark"');
+    const shortcuts = mods.list.AGENT_SETTINGS.filter(({ key }) => key.startsWith('keybindings.'));
+    expect(output).toContain(`Shortcuts: call view_settings with prefix "keybindings" (${shortcuts.length} keys).`);
+    const [alerts, limit] = output.split('\n').slice(-2);
+    expect(alerts).toContain(fact);
+    expect(alerts).toContain(desktop);
+    expect(alerts).toContain(web);
+    const { title, openSettings } = labels.general.notifications;
+    expect(alerts).toContain([labels.title, labels.tabs.general, title, openSettings].join(' → '));
+    expect(limit).toContain('current system notification status, cannot be read from chat');
+    expect(limit).toContain('Do not name a Settings page or switch not shown here');
+    expect(limit).toContain('Tell the user you cannot verify it');
+    expect(await view({ prefix: 'ui.language' })).toMatchObject({ ok: true, output: expect.stringContaining(alerts) });
+    expect(await view({ prefix: 'notifications' })).toMatchObject({
+      ok: false, code: 'NOT_FOUND', error: expect.stringContaining(`${alerts}\n${limit}`),
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    expect(await onDisk()).toEqual(before);
+  });
+
   it('列出的每一项都能用当前值原样写回，且不含密钥或名单外内容', async () => {
     const { output } = await view() as { output: string };
     expect(output).toContain('ui.theme = ');
