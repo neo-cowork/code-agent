@@ -250,7 +250,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     && busySignal === 'text-caret' && !lastNodeIsStreamingText && thinkingSegments.length === 0
     && !displayNodes.some((d) => d.kind === 'tool_group')
     ? turn.startTime : undefined;
-  const streamingIndicator = showProgress && pendingThinkingSince === undefined ? (
+  const streamingIndicator = !folded && showProgress && pendingThinkingSince === undefined ? (
     <StreamingIndicator
       startTime={turn.startTime}
       runningToolStartTime={!waitingForApproval && busySignal === 'text-caret' ? runningToolStartTime : undefined}
@@ -476,7 +476,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             })}
             {/* 忙信号永远跟在最后一个已渲染时间线节点后；空时间线时它自然成为首节点。
                 正文流式时这里只留下唯一的文本尾光标。 */}
-            {!folded && streamingIndicator}
+            {streamingIndicator}
           </>
         )}
         {waitingForAnswer && (
