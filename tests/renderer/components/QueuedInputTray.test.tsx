@@ -253,6 +253,10 @@ describe('QueuedInputTray', () => {
     await act(async () => {
       ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'sending' });
     });
+    expect(onEditingGone).not.toHaveBeenCalled();
+    expect(screen.getByText('排队中 · 1')).toBeTruthy();
+    items = [input('a', { status: 'consumed' }), input('b')];
+    await act(async () => ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'consumed' }));
     expect(onEditingGone.mock.calls).toEqual([['gone']]);
     expect(screen.getByText('排队中 · 1')).toBeTruthy();
   });

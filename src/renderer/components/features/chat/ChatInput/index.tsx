@@ -1178,6 +1178,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
+  const [sendingEditId, setSendingEditId] = useState<string | null>(null);
   const activeEdit = useRef(editingQueuedInputId);
   React.useLayoutEffect(() => {
     activeEdit.current = editingQueuedInputId;
@@ -1186,17 +1187,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
   const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone' | 'staleUpdate') => {
     if (!activeEdit.current) return;
+    if (reason === 'staleUpdate') return setQueuedInputRevision(current => current + 1);
     activeEdit.current = null;
     setEditingQueuedInputId(null);
     clearPendingResendClientMessageId();
     inputAreaRef.current?.focus();
-    if (reason === 'staleUpdate') setQueuedInputRevision(current => current + 1);
     if (reason !== 'withdrawn') editNotice.current = toast.info(t.waitingInputTray.editGone);
   }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
 
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
+      if (sendingEditId === editingQueuedInputId) return;
       const content = (opts?.content ?? value).trim();
       if (!content) return;
       try {
@@ -1229,7 +1231,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (sent && notice) useToastStore.getState().removeToast(notice);
     if (sent && editNotice.current === notice) editNotice.current = null;
     return sent;
-  }, [editingQueuedInputId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
+  }, [editingQueuedInputId, sendingEditId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1589,10 +1591,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           </div>
         )}
 
+        {editingQueuedInputId && sendingEditId === editingQueuedInputId && (
+          <div role="status" className="px-3 py-2 text-xs text-text-secondary">{t.waitingInputTray.editSending}</div>
+        )}
         <QueuedInputTray
           sessionId={currentSessionId}
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
+          onEditingSending={setSendingEditId}
           onEditingGone={leaveQueuedEdit}
           onEdit={(input) => {
             markUserDraftEdit();
