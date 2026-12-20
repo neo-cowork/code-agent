@@ -7,7 +7,8 @@
 // the model boundary scripted. The named file is written strictly after that startup probe.
 // ============================================================================
 
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +55,8 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       ...host.toolMessages,
       { id: 'assistant-final', role: 'assistant', content: host.replies.shift() ?? '', timestamp: Date.now() },
     ];
-    sendMessage = vi.fn(async () => {
+    sendMessage = vi.fn(async (prompt: string) => {
+      this.messages[0].content = prompt;
       host.duringRun?.();
       host.final = this.messages.at(-1);
     });
@@ -81,7 +83,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 }));
 
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => ({ addMessageToSession: host.addMessage }),
+  getSessionManager: () => ({ addMessageToSession: host.addMessage, getMessages: () => host.toolMessages.slice(0, 1) }),
 }));
 
 vi.mock('../../../src/host/services/core/configService', () => ({
@@ -120,10 +122,13 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+import { markSessionCommandTaskRunning, recoverInterruptedSessionCommandTasks } from '../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { buildDelegatedTaskPrompt } from '../../../src/host/services/commandCenter/delegationGuidance';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import * as commandCenter from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
@@ -181,7 +186,7 @@ function renderParentChat(task: Task, rows: Message[]): { text: string; headline
   return text;
 }
 
-async function project(expectedStatus: 'completed' | 'failed'): Promise<Projection> {
+async function project(expectedStatus: 'completed' | 'failed', args?: Record<string, unknown>): Promise<Projection> {
   host.replies = [''];
   host.wake.mockReset();
   const manager = new TaskManager({ maxConcurrentTasks: 1 });
@@ -195,25 +200,42 @@ async function project(expectedStatus: 'completed' | 'failed'): Promise<Projecti
     persistMemberInput: vi.fn(),
     wakeForegroundBrain: host.wake,
   });
-  const spawned = await center.spawn({
-    sessionId: SESSION_ID,
-    title: '整理会议行动项',
-    shortName: SHORT_NAME,
-    laneKey: 'meeting-actions',
-    submissionKey: `meeting-actions-${Date.now()}`,
-    prompt: host.toolMessages[0].content,
-    workspaceScope: createWorkspaceScope('project-1', [{
-      sourceId: 'primary', path: host.workspace, role: 'primary', access: 'read_write',
-    }]),
-    toolCallId: TOOL_CALL_ID,
-  });
-  if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
-  const taskId = spawned.task.id;
+  const workspaceScope = createWorkspaceScope('project-1', [{
+    sourceId: 'primary', path: host.workspace, role: 'primary', access: 'read_write',
+  }]);
+  let taskId: string;
+  if (args) {
+    const access = vi.spyOn(commandCenter, 'getSessionCommandCenter').mockReturnValue(center);
+    try {
+      const result = await executeDelegateTask({
+        title: '整理会议行动项', short_name: SHORT_NAME, lane_key: 'meeting-actions',
+        submission_key: TOOL_CALL_ID, prompt: host.toolMessages[0].content, ...args,
+      }, {
+        sessionId: SESSION_ID, currentToolCallId: TOOL_CALL_ID, sourceMessageId: 'request',
+        workspaceScope, workingDir: host.workspace, logger: host.logger, emit: vi.fn(), abortSignal: new AbortController().signal,
+      }, async () => ({ allow: true }));
+      expect(result.ok).toBe(true);
+      taskId = center.list(SESSION_ID)[0].id;
+    } finally {
+      access.mockRestore();
+    }
+  } else {
+    const spawned = await center.spawn({
+      sessionId: SESSION_ID, title: '整理会议行动项', shortName: SHORT_NAME,
+      laneKey: 'meeting-actions', submissionKey: `meeting-actions-${Date.now()}`,
+      prompt: host.toolMessages[0].content, workspaceScope, toolCallId: TOOL_CALL_ID,
+    });
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    taskId = spawned.task.id;
+  }
   const settled = { timeout: 5000, interval: 25 };
-  await vi.waitFor(() => expect(center.list(SESSION_ID)[0]?.status).toBe(expectedStatus), settled);
+  if (!args) await vi.waitFor(() => expect(center.list(SESSION_ID)[0]?.status).toBe(expectedStatus), settled);
   await vi.waitFor(() => expect(persistedRows().some((message) => message.metadata?.backgroundTaskResult || message.metadata?.backgroundTaskStopped)).toBe(true), settled);
   await vi.waitFor(() => expect(terminal).toHaveLength(1), settled);
 
+  if (center.list(SESSION_ID)[0].status === 'failed') {
+    await vi.waitFor(() => expect(persistedRows().some(message => message.metadata?.backgroundTaskStopped)).toBe(true), settled);
+  }
   const event = terminal[0];
   const rows = persistedRows();
   center.dispose();
@@ -425,4 +447,121 @@ describe('bounded run-start evidence for a delegated empty-final CSV receipt', (
 
     expectFailedReceipt(projection);
   });
+});
+
+const camera = 'camera.jpg';
+const notes = 'notes.csv';
+const meeting = 'meeting-actions.csv';
+const actions = 'actions.csv';
+const pdf = 'report.pdf';
+const convert = 'Convert notes.csv into meeting-actions.csv and keep the source unchanged.';
+const both = 'Create a CSV action list and a PDF action list. Save the CSV as actions.csv.';
+const csv = (file: string) => ({ format: 'csv', file });
+const pair = [csv(actions), { format: 'pdf' }];
+const cases = [
+  { leg: 'separate', request: 'Use camera.jpg to make a separate product showcase image',
+    inputs: [camera], outputs: [{ format: 'jpg' }], writes: [camera], expected: [] },
+  { leg: 'edit', request: 'Resize camera.jpg in place and save over camera.jpg.',
+    inputs: [camera], outputs: [{ format: 'jpg', file: camera, edit: true }], writes: [camera], expected: [camera] },
+  { leg: 'dual', request: 'Create notes.csv and meeting-actions.csv as separate deliverables',
+    inputs: [], outputs: [csv(notes), csv(meeting)], writes: [meeting], expected: [] },
+  { leg: 'convert', request: convert, inputs: [notes], outputs: [csv(meeting)], writes: [meeting], expected: [meeting] },
+  { leg: 'stale', request: convert, inputs: [notes], outputs: [csv(meeting)], writes: [notes], expected: [] },
+  { leg: 'missing', request: both, inputs: [], outputs: pair, writes: [actions], expected: [] },
+  { leg: 'complete', request: both, inputs: [], outputs: pair, writes: [actions, pdf], expected: [actions, pdf] },
+];
+const originalCsv = 'owner,action\nAlex,Send draft\n';
+const changedCsv = 'action,owner\nSend draft,Alex\n';
+const oldCsv = 'action,owner\nOld task,Avery\n';
+const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+describe.each([true, false])('delegate_task empty final bound=%s', bound => {
+  it.each(cases)('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'intent-'));
+    const pathOf = (name: string) => join(host.workspace, name);
+    const photo = writes.includes(camera);
+    const names = photo ? [camera] : request === both ? [actions, pdf] : [notes, meeting];
+    const hashes = () => Object.fromEntries(names.map(name => [name,
+      existsSync(pathOf(name)) ? digest(readFileSync(pathOf(name))) : null]));
+    if (photo) writeFileSync(pathOf(camera), readFileSync('tests/fixtures/background-output/camera.jpg'));
+    else if (request !== both) writeFileSync(pathOf(notes), originalCsv);
+    if (leg === 'stale') writeFileSync(pathOf(meeting), oldCsv);
+    const before = hashes();
+    expect(before).toEqual(photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
+      : request === both ? { [actions]: null, [pdf]: null }
+        : { [notes]: digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
+
+    const timestamp = Date.now() - 1;
+    host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
+    for (const name of writes) {
+      const path = pathOf(name);
+      const tool = name === pdf ? 'pdf_generate' : photo ? 'image_generate' : 'Write';
+      const metadata = name === pdf ? { filePath: path } : photo
+        ? { outputPath: path, artifact: { kind: 'image', sourceTool: tool, name, path, mimeType: 'image/jpeg' } }
+        : { outputPath: path };
+      host.toolMessages.push(
+        { id: 'c' + name, role: 'assistant', content: '', timestamp,
+          toolCalls: [{ id: name, name: tool, arguments: tool === 'Write' ? { file_path: path } : { output_path: name } }] },
+        { id: 'r' + name, role: 'tool', content: '', timestamp, toolResults: [{ toolCallId: name, success: true, metadata }] },
+      );
+    }
+    host.duringRun = () => {
+      writeFileSync(pathOf(writes[0]), photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
+        : request === both ? originalCsv : changedCsv);
+      if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
+      // Linux can stamp a synchronous write with the previous clock tick.
+      // Stamp only the simulated producer writes, never the pre-staged source or stale target.
+      const writtenAt = new Date();
+      for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
+    };
+    const files = bound ? expected : leg === 'stale' ? [] : writes.slice(0, 1);
+    const status = files.length ? 'completed' : 'failed';
+    const result = await project(status, bound ? { outputs, inputs } : {});
+    const after = hashes();
+    expect(after).toEqual(photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
+      : request === both ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
+        ? '62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b' : null }
+        : { ...before, [writes[0]]: digest(changedCsv) });
+    expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(request, request));
+    expect(host.final?.content).toBe('');
+    expect(result.event.type).toBe('task_completed');
+    expect(result.row.status, leg).toBe(status);
+    expect(result.stored.status).toBe(status);
+    const loaded = new SqliteBackgroundTaskStore(db).loadTerminalTask(result.stored.id);
+    expect(loaded?.metadata?.requestedOutputs).toEqual(bound ? { outputs, inputs } : undefined);
+    const paths = files.map(pathOf);
+    if (files.length) {
+      expect(result.event.data).toMatchObject({ requestedWrite: { outcome: 'written_this_run', files: paths.map(path => ({ path })) } });
+    } else expect(result.event.data).not.toHaveProperty('requestedWrite');
+    expect(result.stored.outputRefs.map(ref => ref.path)).toEqual(paths);
+    expect(result.headline).toContain(files.length ? '已完成' : '没有完成');
+    expect(result.parentChat.includes('重试')).toBe(!files.length);
+    for (const name of names) expect(result.parentChat.includes(name)).toBe(files.includes(name));
+    const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
+    expect(checks).toHaveLength(bound ? outputs.length : 0);
+    if (!bound) expect(host.logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, bound, before, after, checks, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)),
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), card: result.parentChat }) + '\n');
+  });
+});
+
+it('retains requested outputs on the interrupted task row after marker recovery', async () => {
+  host.workspace = mkdtempSync(join(tmpdir(), 'intent-recovery-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', host.workspace);
+  try {
+    const requestedOutputs = { inputs: [notes], outputs: [csv(meeting)] };
+    markSessionCommandTaskRunning({
+      id: 'export-task', sessionId: SESSION_ID, title: 'Export', shortName: 'Export',
+      createdAt: Date.now(), options: { requestedOutputs },
+    });
+    resetBackgroundTaskLedgerForTest();
+    getBackgroundTaskLedger().setStore(new SqliteBackgroundTaskStore(db));
+    expect(await recoverInterruptedSessionCommandTasks()).toBe(1);
+    expect(new SqliteBackgroundTaskStore(db).loadTerminalTask('export-task')).toMatchObject({
+      status: 'failed', metadata: { requestedOutputs },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

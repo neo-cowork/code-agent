@@ -121,6 +121,7 @@ describe('control-plane audit ledger', () => {
         headers: {
           authorization: 'Bearer secret-token',
           'user-agent': 'vitest',
+          'x-vercel-forwarded-for': '192.0.2.1',
           'x-vercel-id': 'iad1::request-id',
         },
       },
@@ -166,6 +167,8 @@ describe('control-plane audit ledger', () => {
       subject_id: 'user-1',
       subject_source: 'supabase_auth',
       user_agent: 'vitest',
+      source_ip: null,
+      shared_key_count: 0,
     });
     expect(JSON.stringify(body)).not.toContain('secret-token');
     expect(JSON.stringify(body)).not.toContain('signature');
@@ -206,13 +209,48 @@ describe('control-plane audit ledger', () => {
     expect(body.content_hash).toBeUndefined();
   });
 
+  it.each([
+    ['served', 200, 3],
+    ['not_modified', 304, 0],
+    ['head', 200, 0],
+  ] as const)('audits config %s even with sampling disabled', async (outcome, statusCode, expected) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 201 }));
+    const entry = { apiKey: 'fixture-do-not-log' };
+    const result = await recordControlPlaneAuditEvent({
+      headers: { 'x-vercel-forwarded-for': '2001:db8::1', 'x-vercel-ip-country': 'SG' },
+    }, {
+      envelope: {
+        ...makeEnvelope(),
+        payload: { sharedProviders: [entry], sharedServiceKeys: [entry], sharedProviderKeys: [entry] },
+      },
+      statusCode,
+      outcome,
+      env: {
+        VERCEL: '1',
+        CONTROL_PLANE_AUDIT_ENABLED: 'true',
+        CONTROL_PLANE_AUDIT_SAMPLE_RATE: '0',
+        CONTROL_PLANE_AUDIT_SUPABASE_URL: 'https://project.supabase.co',
+        CONTROL_PLANE_AUDIT_SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      },
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    const body = String(fetchImpl.mock.calls[0][1]?.body);
+    expect(JSON.parse(body)).toMatchObject({
+      source_ip: '2001:db8::1',
+      source_country: 'SG',
+      shared_key_count: expected,
+    });
+    expect(body).not.toContain(entry.apiKey);
+  });
+
   it('supports sampling out audit writes without calling Supabase', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
 
     const result = await recordControlPlaneAuditEvent(
       { method: 'GET', headers: { 'x-vercel-id': 'iad1::sampled-out' } },
       {
-        envelope: makeEnvelope(),
+        envelope: { ...makeEnvelope(), kind: 'capability_registry' },
         statusCode: 200,
         outcome: 'served',
         env: {

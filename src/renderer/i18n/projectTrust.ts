@@ -5,7 +5,7 @@
 // 小模块里，由 chatTranscript 在对应块内 spread 进去（zh/en 相邻维护、键集对称）：
 //   turnRun.replyGenerated / awaitingOutput —— TurnCard 轮头阶段兜底（原硬编码中文）；
 //   turnCard.projectTrustConfirm —— 旧项目 Source 快照缺失时失败气泡上的
-//   「确认并重发」入口与确认失败句。
+//   「确认并重发」入口与确认失败句（每种失败各一句原因，不设通用兜底句）。
 // ============================================================================
 
 export const projectTrustTurnRunZh = {
@@ -51,9 +51,9 @@ export const projectTrustTurnCardZh = {
       rate_limited: '操作太频繁了，请稍等片刻后再试。',
       request_failed: '没能连上 Neo 确认这个文件夹，请检查网络后再点一次。',
       nothing_to_confirm: '此项目没有需要确认的文件夹，请检查项目设置。',
+      confirm_declined: 'Neo 没有通过这次文件夹确认，当前页面版本显示不了具体原因，请刷新页面后再点一次。',
+      client_error: '页面在确认文件夹时出错了，请刷新页面后再点一次。',
     },
-
-    failed: 'Neo 暂时没能完成这次请求，请稍后再试。',
   },
 };
 
@@ -83,8 +83,8 @@ export const projectTrustTurnCardEn = {
       rate_limited: 'Too many requests in a short time. Wait a moment and try again.',
       request_failed: "Couldn't reach Neo to confirm this folder. Check the connection and click again.",
       nothing_to_confirm: 'This project has no folders to confirm. Check project settings.',
+      confirm_declined: "Neo declined to confirm this folder, and this version of the page can't show why. Refresh the page and click again.",
+      client_error: 'This page ran into an error while confirming the folder. Refresh the page and click again.',
     },
-
-    failed: 'Neo could not complete the request; please try again in a moment.',
   },
 };

@@ -7,7 +7,7 @@ import type { SurfaceConversationSnapshotV1 } from '../../../src/shared/contract
 
 type UserBrowserLinks = Pick<
   UserBrowserLinkService,
-  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState'
+  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
 >;
 
 function snapshot(conversationId: string): SurfaceConversationSnapshotV1 {
@@ -51,6 +51,7 @@ describe('workspace openLinkInRail wiring', () => {
       dispatchUserInput,
       setViewport,
       adopt,
+      demo: vi.fn<UserBrowserLinkService['demo']>(),
       keptState,
     };
 
@@ -116,6 +117,7 @@ describe('workspace openLinkInRail wiring', () => {
       dispatchUserInput,
       setViewport,
       adopt,
+      demo: vi.fn<UserBrowserLinkService['demo']>(),
       keptState,
     };
 
@@ -181,6 +183,7 @@ describe('workspace openLinkInRail wiring', () => {
         surfaceSessionId: 'surface-user',
         snapshot: snapshot('conversation-a'),
       })),
+      demo: vi.fn<UserBrowserLinkService['demo']>(),
       keptState: vi.fn(() => ({
         state: 'kept' as const,
         url: 'https://example.test/result',

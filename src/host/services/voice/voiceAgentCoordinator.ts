@@ -745,8 +745,15 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
       return retractEarlyFirstStepIntent(state, intent);
     case 'steer_task':
       return steerTask(state, intent.instruction, intent.target);
-    case 'cancel_task':
+    case 'cancel_task': {
+      // Only the originating correction owns this stop. Resolving an empty target
+      // against the live ledger would pick unrelated work after the app opened.
+      if (!intent.target && intent.utteranceId) {
+        const receipt = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
+        if (receipt?.appStop && receipt.speech) return receipt.speech;
+      }
       return cancelTask(state, intent.target);
+    }
     case 'end_call':
       return endCall(state);
     case 'current_time':

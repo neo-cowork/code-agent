@@ -144,7 +144,7 @@ export interface PermissionRequestDetails {
 }
 
 // 权限请求
-export interface PermissionRequest extends Pick<ContractPermissionRequest, 'backgroundTask' | 'backgroundLane'> {
+export interface PermissionRequest extends Pick<ContractPermissionRequest, 'backgroundTask' | 'backgroundLane' | 'privateRead'> {
   id: string;
   sessionId?: string;
   agentId?: string;

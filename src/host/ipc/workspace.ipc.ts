@@ -1,3 +1,4 @@
+import { demoRoutes } from './workspaceDemo.ipc';
 // ============================================================================
 // Workspace IPC Handlers - workspace:* 通道
 // ============================================================================
@@ -765,7 +766,7 @@ interface WorkspaceRouteCtx {
   getConfigService: () => ConfigService | null;
   getUserBrowserLinks: () => Pick<
     UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState'
+    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
   >;
 }
 
@@ -958,6 +959,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
       action: historyPayload.action,
     });
   },
+  ...demoRoutes,
   dispatchUserBrowserInput: async ({ getUserBrowserLinks }, payload) => {
     // 与 openLinkInRail 同兜底：画面透传不能要求用户先绑工作区
     // （R2 真机：stage 可交互但 client/host 因空 workspace 零 dispatch）。
@@ -1121,7 +1123,7 @@ export function registerWorkspaceHandlers(
   getConfigService: () => ConfigService | null,
   getUserBrowserLinks: () => Pick<
     UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState'
+    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
   > = getUserBrowserLinkService,
 ): void {
   installDomainRoutes(ipcMain, workspaceRoutes, { getMainWindow, getAppService, getConfigService, getUserBrowserLinks });
