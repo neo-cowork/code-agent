@@ -141,10 +141,10 @@ function Start-IsolatedNeoShell {
   }
   $launched = [System.Diagnostics.Process]::Start($psi)
   $Invocations.Add([ordered]@{
-    shellPid = [int]$launched.Id; dataDir = $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR']
+    shellPid = [int]$launched.Id; exePath = $psi.FileName; dataDir = $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR']
     launchedAt = [DateTime]::UtcNow.ToString('o')
   })
-  Write-ScenarioLog "Launched staged Agent Neo pid=$($launched.Id) exe=$LaunchExePath dataDir=$DataDir debugPort=$DebugPort"
+  Write-ScenarioLog "Launched Agent Neo pid=$($launched.Id) exe=$LaunchExePath dataDir=$DataDir debugPort=$DebugPort"
   return $launched
 }
 
@@ -326,7 +326,12 @@ function Audit-StepUserScreenHygiene {
       if (-not [string]::IsNullOrWhiteSpace($visibleDomText)) {
         $surfaces.Add(@{ Surface = 'renderer-dom'; Text = $visibleDomText })
       }
-    } catch {}
+    } catch {
+      if ($Scenario -eq 'resident-host-nonascii-path') { throw }
+    }
+    if ($Scenario -eq 'resident-host-nonascii-path' -and [string]::IsNullOrWhiteSpace($visibleDomText)) {
+      throw 'Empty visible DOM during screen audit'
+    }
   }
   foreach ($surf in $surfaces) {
     foreach ($rule in $script:HYGIENE_LEAK_PATTERNS) {
@@ -470,6 +475,9 @@ function Invoke-ProductionCimProbe {
     $proc.Dispose()
   }
 
+  if ($Scenario -eq 'resident-host-nonascii-path') {
+    [IO.File]::AppendAllText($scenarioLogPath, "$Capture pid=$TargetPid stdout:`n$rawStdout", $utf8NoBom)
+  }
   $trimmed = $rawStdout.Trim()
   $match = [regex]::Match($trimmed, '^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)\s+(\S.*)$')
   $nonAsciiPreserved = $trimmed.Contains($NonAsciiMarker) -and (-not $trimmed.Contains([char]0xFFFD))
@@ -667,7 +675,7 @@ function Start-StandalonePackagedDaemon {
     $ready = $false
     try { $ready = Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2 } catch {}
     if ($ready) {
-      $cim = Invoke-ProductionCimProbe -TargetPid $proc.Id -NonAsciiMarker (Split-Path -Leaf $StageDir) -Capture cim-standalone
+      $cim = Invoke-ProductionCimProbe -TargetPid $proc.Id -NonAsciiMarker $StageDir -Capture cim-standalone
       [void](Get-CheckedDaemonLock -ExpectedPid $proc.Id -Cim $cim)
       return $cim
     }
