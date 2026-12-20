@@ -14,7 +14,7 @@ describe('unconfirmed facts in copy-ready previews', () => {
     expect(block).toContain('start with the copy: the exact title on one line');
     expect(block).toContain('each user detail verbatim per line, never reworded or extended');
     expect(block).toContain('Layouts add no other lines (headers, footers, notes, tips, blanks)');
-    expect(block).toContain('No part of the venue name appears outside the location.');
+    expect(block).toContain('Never add any part of the venue name elsewhere.');
     expect(block).toContain("omit weekdays the user didn't write");
     expect(block).toContain('even if disclosed');
   });
@@ -22,7 +22,7 @@ describe('unconfirmed facts in copy-ready previews', () => {
   it('limits design placeholders to visuals right after the placeholder sentence', () => {
     const prompt = getPromptDetail('designClarification')?.defaultText ?? '';
     expect(prompt).toContain('Tell the user which placeholders you used.\nPlaceholders are for visuals only.');
-    expect(prompt).toContain('or reuse any part of the venue name in a title, label or signature; leave it out and name it after the draft.');
+    expect(prompt).toContain('or add any part of the venue name to a title, label or signature the user did not write; leave it out and name it after the draft.');
     expect(prompt).toContain('The copy keeps the exact title on one line and every user phrase character for character');
   });
 });
