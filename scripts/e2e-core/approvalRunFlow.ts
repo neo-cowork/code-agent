@@ -1,4 +1,4 @@
-import { describeRows, expectDb, family, inSessions } from './db';
+import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, driveTurn, openNewSession, sendMessage } from './ui';
 
@@ -10,11 +10,45 @@ const PROMPT = '用两条单独的 curl 命令分别抓取网页：第一条抓 
 const TURN_TIMEOUT_MS = 300_000;
 const CARD_TIMEOUT_MS = 120_000;
 
+async function noteMissingCard(env: AttemptEnv): Promise<boolean> {
+  const snapshot = await env.readDb().catch(() => null);
+  if (!snapshot) {
+    env.note('读取审批诊断快照失败');
+    return true;
+  }
+  const { data } = snapshot;
+  const ids = family(data, env.sessionIds);
+  const terminal = recordedTerminalRunError(data, ids);
+  if (terminal) {
+    env.note(`等待审批卡时回合已以终态错误结束：${terminal}`);
+    return true;
+  }
+
+  // neo-realrun 按 recorded_at、id 排序。后台可能沿用前台会话，也可能写入子会话。
+  const events = inSessions(data.toolEvents, ids);
+  const handoff = events.findIndex((e) =>
+    e.tool_name === 'delegate_task' && e.phase === 'complete' && e.status === 'success');
+  if (handoff < 0) return false;
+
+  const tools = events.slice(handoff + 1).map((e) =>
+    [e.tool_name, e.phase, e.status].filter(Boolean).join(' '));
+  env.note(`delegate_task 已转交后台，${tools.length
+    ? `交接后工具事件：${tools.join('、')}`
+    : '等待窗口内后台没有调用工具（疑似模型响应停滞）'}`);
+  return true;
+}
+
 async function waitFirstCard(env: AttemptEnv): Promise<void> {
   const card = env.page.getByTestId('permission-card').first();
-  await driveTurn(env.page, { until: async () => card.isVisible() }, CARD_TIMEOUT_MS);
+  try {
+    await driveTurn(env.page, { until: async () => card.isVisible() }, CARD_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('等待回合收尾超时')) await noteMissingCard(env);
+    throw error;
+  }
   if (!(await card.isVisible().catch(() => false))) {
-    throw new Error('回合收尾了，没有出现审批卡 permission-card（模型没走需要审批的做法，模型分支）');
+    const diagnosed = await noteMissingCard(env);
+    throw new Error(`回合收尾了，没有出现审批卡 permission-card${diagnosed ? '' : '（模型没走需要审批的做法，模型分支）'}`);
   }
 }
 
