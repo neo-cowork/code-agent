@@ -1,4 +1,4 @@
-import { describeRows, expectDb, family, inSessions } from './db';
+import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import { writeSalesXlsx } from './fixtures';
 import type { FlowDef } from './types';
 import { approveCard, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
@@ -36,6 +36,8 @@ export const f10: FlowDef = {
       run: async (env) => {
         const { data } = await env.readDb();
         const ids = family(data, env.sessionIds);
+        const terminal = recordedTerminalRunError(data, ids);
+        if (terminal) throw new Error(`回复前回合已以终态错误结束：${terminal}`);
         const reply = inSessions(data.messages, ids).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n').replace(/\s+/g, ' ').trim();
         if (/审批请求超时|超时了，重新发起/.test(reply)) throw new Error(`回复是审批超时：${reply.slice(0, 100)}`);
         const read = inSessions(data.toolEvents, ids).some((e) => e.phase === 'complete' && e.status === 'success' && READ_TOOLS.includes(String(e.tool_name)));

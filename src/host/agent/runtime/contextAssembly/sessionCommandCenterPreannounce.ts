@@ -29,26 +29,31 @@ const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|apple
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
 const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
-const POLITE_PREFIX_PATTERN = /^\s*(?:please|pls|kindly|(?:can|could|would|will)\s+you(?:\s+please)?)\s+/i;
-const PROSE_TASK_VERBS = new Set([
-  'add', 'analyze', 'check', 'compare', 'create', 'delete', 'draft', 'edit', 'explain',
-  'find', 'fix', 'list', 'make', 'organize', 'plan', 'prepare', 'read', 'research',
-  'review', 'rewrite', 'sort', 'summarize', 'translate', 'update', 'write',
-]);
 const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
 // Any command, by shape rather than by name: a lowercase ASCII word followed by another
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
 // mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
 const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
-// Quote only a complete noun phrase after a task verb. A plausible opening or a
-// trailing instruction cannot establish that the intervening words are prose.
-const DETERMINER = /^(?:a|an|the|my|our|this|these|all) /;
-const PROSE_OBJECT = /^(?:(?:daily|weekly|monthly|meeting|project|test|new|old|short|final) )?(?:notes?|files?|reports?|lists?|titles?|digits?|documents?|drafts?|emails?|plans?|data|summary|results?)$/;
-const PROSE_TOPIC = /^[A-Z][a-zA-Z]* (?:notes|syntax|branching|basics|concepts)(?: to me)?$/;
-// Bare make targets are ambiguous. Require a determiner, a descriptive
-// mass noun phrase, or an object with its requested property.
-const MAKE_MASS_OBJECT = /^(?:test|sample|mock|training) data$/;
-const MAKE_PROPERTY = /^(?:all|the|these|my) (?:titles?|headings?|labels?|text) (?:bold|italic|larger|smaller|clearer)$/;
+// A custom executable and its arguments can also be ordinary English words.
+// Only quote complete requests explicitly supported as prose. Stripping polite
+// prefixes or combining verbs and objects would implicitly approve new commands.
+const NAMED_ENGLISH_REQUESTS = new Set([
+  'Compare notes',
+  'Please compare digits',
+  'please compare digits',
+  'Please delete the test file',
+  'Summarize my notes',
+  'Explain Git branching to me',
+  'Explain Python syntax',
+  'Review CRM notes',
+  'Kindly Review CRM notes',
+  'Draft a short report',
+  'Please make a weekly plan',
+  'Please make a list',
+  'can you please make a list',
+  'Please make all titles bold',
+  'Please make test data',
+]);
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
 const RUN_VERB_COMMAND_PATTERN = /(?:(?:执行|运行|跑|调用)\p{Script=Han}{0,2}|\b(?:[Rr]un|[Ee]xecute|[Ii]nvoke)[ \t])[ \t]*[a-z][a-z0-9_-]*(?![\w-])/u;
@@ -66,25 +71,10 @@ const SHELL_OPERATOR_PATTERN = /[|>~=]|&&/;
 // A dotted file or host name with a letter-led extension (`main.py`, `notes.md`, `example.com`).
 const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
 
-function isEnglishProseRequest(request: string): boolean {
-  const phrase = request.trim().replace(POLITE_PREFIX_PATTERN, '').replace(/[.!?]$/, '');
-  const match = /^([A-Z]?[a-z]+) (.+)$/.exec(phrase);
-  if (!match) return false;
-  const verb = match[1].toLowerCase();
-  const object = match[2];
-  if (!PROSE_TASK_VERBS.has(verb)) return false;
-  const nounPhrase = object.replace(DETERMINER, '');
-  if (verb === 'make') {
-    return MAKE_PROPERTY.test(object) || MAKE_MASS_OBJECT.test(object)
-      || (nounPhrase !== object && PROSE_OBJECT.test(nounPhrase));
-  }
-  return PROSE_OBJECT.test(nounPhrase) || PROSE_TOPIC.test(object);
-}
-
 function looksLikeCommandInvocation(request: string): boolean {
   if (RUN_VERB_COMMAND_PATTERN.test(request) || SINGLE_ASCII_TOKEN_PATTERN.test(request)) return true;
   if (CJK_TEXT_PATTERN.test(request)) return COMMAND_WORD_PAIR_PATTERN.test(request);
-  return !isEnglishProseRequest(request);
+  return !NAMED_ENGLISH_REQUESTS.has(request.trim());
 }
 
 function looksLikeToolOrCommandText(request: string): boolean {
