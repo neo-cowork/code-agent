@@ -64,7 +64,7 @@ export interface VoiceEarlyFirstStepLedger {
   currentUtteranceId: string | null;
   recordsByUtterance: Map<string, EarlyFirstStepRecord>;
   utteranceByWorkItem: Map<string, string>;
-  retractedUtterances: Map<string, { mode: EarlyFirstStepRetractionKind; speech?: string }>;
+  retractedUtterances: Map<string, { mode: EarlyFirstStepRetractionKind; speech?: string; appStop?: boolean }>;
   speechStoppedAtByUtterance: Map<string, number>;
 }
 
@@ -472,12 +472,16 @@ export async function retractEarlyFirstStepIntent(
       record.suppressFinalDelegate = true;
       record.retractionAcknowledged = true;
       state.earlyFirstStep.retractedUtterances.set(record.utteranceId, {
-        mode: 'stop', speech: record === anchor ? speech : stopSpeech(record),
+        mode: 'stop', appStop: record.action.kind === 'open_application',
+        speech: record === anchor ? speech : stopSpeech(record),
       });
     }
   }
-  if (intent.mode === 'stop') {
-    state.earlyFirstStep.retractedUtterances.set(intent.utteranceId, { mode: 'stop', speech });
+  // A follow-up stop also needs a receipt under its own utterance ID.
+  if (intent.mode === 'stop' && !direct) {
+    state.earlyFirstStep.retractedUtterances.set(intent.utteranceId, {
+      mode: 'stop', speech, appStop: targets.some(record => record.action.kind === 'open_application'),
+    });
   }
   for (const record of targets) await cancelPendingOpen(state, record);
   if (intent.mode === 'stop') {

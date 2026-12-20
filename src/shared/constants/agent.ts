@@ -181,7 +181,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v223: omit memory instructions for tasks with memory disabled.
 // sys-v224: bind source files and requested outputs when delegating background work.
 // sys-v225: keep command center lane terminology internal during hand-offs.
-export const PROMPT_VERSION = 'sys-v225' as const;
+// sys-v226: return the app retraction receipt for redundant voice cancellation.
+export const PROMPT_VERSION = 'sys-v226' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
