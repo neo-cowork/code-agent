@@ -27,7 +27,21 @@ export type ModelDecisionReason =
   | 'strategy-deep'
   | 'strategy-vision'
   | 'capability-vision'
+  | 'capability-fallback'
   | 'fallback-availability';
+
+// Older capability switches shared the availability reason. Prefer structured evidence when present.
+export function resolveModelDecisionReason({
+  reason, fallbackKind, fallbackCapability,
+}: Pick<ModelDecisionEventData, 'reason' | 'fallbackKind' | 'fallbackCapability'>): ModelDecisionReason {
+  if (fallbackKind === 'availability') return 'fallback-availability';
+  if (fallbackKind === 'capability' || fallbackCapability) {
+    return (fallbackCapability ? fallbackCapability === 'vision' : reason === 'capability-vision')
+      ? 'capability-vision'
+      : 'capability-fallback';
+  }
+  return reason;
+}
 
 /** 当前轮主要任务形态，供会话页解释"为什么这个模型合适" */
 export type ModelTaskClass =

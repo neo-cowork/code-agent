@@ -161,7 +161,7 @@ export const ChatView: React.FC = () => {
   const durableResume = currentSession?.durableResume;
   const isDurableAutoResuming = durableResume?.mode === 'auto-resuming';
   const isDurableResumeQueued = durableResume?.mode === 'queued';
-  const channelSessionSource = formatChannelSessionSource(currentSession);
+  const channelSessionSource = formatChannelSessionSource(currentSession, t.automationPresentation);
   const launchRequests = useSwarmStore((state) => state.launchRequests);
   // 订阅节流快照而非原始 entries：原始 entries 每 token 变一次，会把投影重算推到 token 频率
   const streamingMessageEntries = useStreamingMessageAccumulatorStore((state) => state.visibleEntries);

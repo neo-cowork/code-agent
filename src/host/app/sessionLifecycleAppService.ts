@@ -1,3 +1,7 @@
+import { isTerminalTaskStatus } from '../../shared/contract/backgroundTask';
+import { getBackgroundTaskLedger } from '../task/backgroundTaskLedger';
+import { releaseLspOwnerBestEffort } from '../services/infra/lspSessionOwnerRelease';
+import type { DurableRunReadService } from './durableRunReadService';
 import type { Session } from '../../shared/contract';
 import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
@@ -22,6 +26,8 @@ const logger = createLogger('SessionLifecycleAppService');
 
 type SessionLifecycleDependencies = {
   getTaskManager: () => TaskManager;
+  hasActiveRun?: (sessionId: string) => boolean;
+  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'>;
   getConfigService: () => ConfigService | null;
   getCurrentSessionId: () => string | null;
   setCurrentSessionId: (id: string) => void;
@@ -151,6 +157,23 @@ export class SessionLifecycleAppService {
     return streamSnapshot?.sessionId === session.id
       ? { ...session, streamSnapshot }
       : session;
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    // Owner-scoped lookup without restoring the chat or changing the active session.
+    if (!getSessionManager().sessionExists(sessionId)) {
+      throw Object.assign(new Error('SESSION_NOT_FOUND'), { code: 'SESSION_NOT_FOUND' });
+    }
+    // Waiting roots survive restarts. Check live state last, immediately before invalidation.
+    const activeRoot = await this.deps.durableRunReadService?.hasActiveSessionRoot(sessionId);
+    const tasks = this.deps.getTaskManager();
+    const { status } = tasks.getSessionState(sessionId);
+    if (activeRoot || this.deps.hasActiveRun?.(sessionId) || tasks.hasActivePrimaryRun(sessionId)
+      || (status !== 'idle' && status !== 'error')
+      || getBackgroundTaskLedger().listTasks({ sessionId }).some(task => !isTerminalTaskStatus(task.status))) {
+      throw Object.assign(new Error('SESSION_BUSY'), { code: 'SESSION_BUSY' });
+    }
+    await releaseLspOwnerBestEffort(sessionId, 'session-close');
   }
 
   async deleteSession(sessionId: string): Promise<void> {
