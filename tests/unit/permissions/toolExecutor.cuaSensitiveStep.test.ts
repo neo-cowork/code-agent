@@ -187,6 +187,23 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
     };
   }
 
+  it.each([
+    ['AXSecureTextField', 'Account password'],
+    ['AXTextField', '账号密码'],
+    ['AXSecureTextField', 'Login'],
+  ])('preserves password hand-back for %s labelled %s', async (role, label) => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('type_text'));
+    mintAppGrantSession('s1', SHOP);
+    const { executor, requestPermission } = makeExecutor(false);
+    const { tool, params, options } = typeIntoPasswordField();
+    recordCuaResult('get_window_state', { pid: SHOP_PID, window_id: SHOP_WINDOW_ID },
+      LOGIN_WINDOW.replace('AXSecureTextField "Password"', `${role} "${label}"`));
+    const result = await executor.execute(tool, params, options);
+    expect(result.metadata).toMatchObject({ code: 'SENSITIVE_STEP_HANDBACK', sensitiveStepKind: 'password' });
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(resolverState.execute).not.toHaveBeenCalled();
+  });
+
   it('keeps guesses out of diagnostics and preserves secure hand-back for a subsequently supplied email', async () => {
     resolverState.getDefinition.mockReturnValue(cuaActionDefinition('type_text'));
     mintAppGrantSession('s1', SHOP);

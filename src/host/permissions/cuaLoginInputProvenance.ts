@@ -37,6 +37,8 @@ export async function refuseUnprovidedLoginInput(
   if (!tool || !CUA_TEXT_INPUT_TOOLS.has(tool) || typeof params.element_index !== 'number') return null;
   const target = readCuaClickTargets(params)?.target;
   if (!target?.label || !identifier.test(target.label)) return null;
+  // A password target can itself contain an account word, e.g. "Account password".
+  if (/^AXSecureTextField$/i.test(target.role) || matchesCuaPasswordLabel(target.label)) return null;
   const fields = readCuaInputFields(params) ?? [];
   if (!fields.some(field => field.role === target.role && field.label === target.label)) return null;
   if (!readCuaWindowSecureField(params)?.secure && !fields.some(field => matchesCuaPasswordLabel(field.label))) return null;
