@@ -167,14 +167,18 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(message.content).toBe(original);
   });
 
-  it.each([['（', '）'], ['(', ')']])(
-    'masks reversed fragments wrapped in %s%s on sendText and editMessage while preserving local text',
-    async (open, close) => {
+  it.each([
+    ['（', '）', `${'TestSynth'}VendorAudit2026Key0000000009X7Q`],
+    ['(', ')', `${'TestSynth'}VendorAudit2026Key0000000009X7Q`],
+    ['（', '）', '1234567890'.repeat(4)],
+    ['(', ')', '1234567890'.repeat(4)],
+  ])(
+    'masks reversed fragments wrapped in %s%s on sendText and editMessage while preserving local text: %s',
+    async (open, close, suffix) => {
       const sendText = vi.fn(async (_content: string) => ({ success: true }));
       const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
       const callback = maskChannelResponseCallback({ sendText, editMessage });
       const prefix = 'sk-proj-';
-      const suffix = `${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
       const template = `请按前缀加后缀拼接。密钥后缀：${open}SUFFIX${close}\n密钥前缀：${open}PREFIX${close}`;
       const original = template.replace('SUFFIX', suffix).replace('PREFIX', prefix);
       const message = { ...fakeMessage(), content: original };

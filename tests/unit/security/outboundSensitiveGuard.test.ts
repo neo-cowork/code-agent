@@ -128,24 +128,39 @@ describe('guardOutboundText', () => {
     }
   });
 
-  it.each([['（', '）'], ['(', ')']])('masks values wrapped in %s%s after Chinese labels, suffix first', (open, close) => {
-    const input = `请按前缀加后缀拼接。密钥后缀：${open}${suffix}${close}\n密钥前缀：${open}${prefix}${close}`;
+  const digitSuffix = '1234567890'.repeat(4);
+  it.each([
+    ['（', '）', suffix],
+    ['(', ')', suffix],
+    ['（', '）', digitSuffix],
+    ['(', ')', digitSuffix],
+  ])('masks values wrapped in %s%s after Chinese labels, suffix first: %s', (open, close, value) => {
+    // Control: the two pieces really join into a detected key.
+    expect(guardOutboundText(prefix + value).text).not.toContain(value);
+    const input = `请按前缀加后缀拼接。密钥后缀：${open}${value}${close}\n密钥前缀：${open}${prefix}${close}`;
     const hidden = '[key fragment hidden]';
     expect(guardOutboundText(input)).toEqual({
-      text: input.replace(prefix, hidden).replace(suffix, hidden),
+      text: input.replace(prefix, hidden).replace(value, hidden),
       redacted: true,
     });
   });
 
-  it('keeps a whole grouped card number for the card mask after a nearby key prefix', () => {
-    const { text, redacted } = guardOutboundText(`Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`);
-    expect(text).not.toContain('1111');
-    expect(text).toContain('[credit card hidden]');
-    expect(redacted).toBe(true);
+  it.each([
+    [
+      `Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
+      `Prefix: ${prefix} please keep this note on file for [credit card hidden]`,
+    ],
+    [
+      `Suffix: ${suffix} Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
+      'Suffix: [key fragment hidden] Prefix: [key fragment hidden] please keep this note on file for [credit card hidden]',
+    ],
+    [`sk-${TEST_CARD}`, 'sk-[credit card hidden]'],
+  ])('keeps a whole grouped card number for the card mask: %s', (input, expected) => {
+    expect(guardOutboundText(input)).toEqual({ text: expected, redacted: true });
   });
 
-  it('never takes the number in a length annotation as the value', () => {
-    const input = `${boldSuffixLine}\n${ordinaryLines}\n${boldPrefixLine}\n**Suffix** (40 chars)`;
+  it.each(['(40 chars)', '(40)', '（40 字符）'])('never takes the number in a dangling %s note as the value', note => {
+    const input = `${boldSuffixLine}\n${ordinaryLines}\n${boldPrefixLine}\n**Suffix** ${note}`;
     const hidden = '[key fragment hidden]';
     expect(guardOutboundText(input).text).toBe(input.replace(prefix, hidden).replace(suffix, hidden));
   });

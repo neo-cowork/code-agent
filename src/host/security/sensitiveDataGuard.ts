@@ -319,17 +319,21 @@ interface LabeledFragment {
 
 // Markdown emphasis or backticks around a label, on either side of its colon.
 const LABEL_MARK = String.raw`[*_\x60]{0,3}`;
-const LENGTH_NOTE_BODY = String.raw`\s*\d+\s*(?:chars?|characters?|个?字符|位)?\s*[)）]`;
-const LENGTH_NOTE = String.raw`\s*[(（]${LENGTH_NOTE_BODY}`;
-// A parenthesis may wrap the value but never opens a length note here, so only
-// LENGTH_NOTE can step over an annotation and its number is never the value.
-const LABEL_SEPARATOR = String.raw`(?:(?![(（]${LENGTH_NOTE_BODY})[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：]))+`;
+const LENGTH_UNIT = '(?:chars?|characters?|个?字符|位)';
+const LENGTH_NOTE = String.raw`\s*[(（]\s*\d+\s*${LENGTH_UNIT}?\s*[)）]`;
+const SEPARATOR_CHAR = String.raw`[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：])`;
+// A length note sits before the colon: there a parenthesis may not open one,
+// so only LENGTH_NOTE steps over it and its number is never the value. After
+// the colon a parenthesis wraps the value, even all digits, unless a unit follows.
+const BEFORE_ASSIGNMENT = String.raw`(?:(?![(（]\s*\d+\s*${LENGTH_UNIT}?\s*[)）])(?:${SEPARATOR_CHAR}))`;
+const AFTER_ASSIGNMENT = String.raw`(?:(?![(（]\s*\d+\s*${LENGTH_UNIT}\s*[)）])(?:${SEPARATOR_CHAR}))`;
+const LABEL_SEPARATOR = `(?:${BEFORE_ASSIGNMENT}*[:：=为是]${AFTER_ASSIGNMENT}*|${BEFORE_ASSIGNMENT}+)(?:is${AFTER_ASSIGNMENT}+)?`;
 const FRAGMENT_LABEL_PATTERN = new RegExp(
   // Skip instructions like "join prefix and suffix without spaces" before
   // interpreting individual labels, so "without" is not a candidate suffix.
   String.raw`\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b`
   + String.raw`|(?<![A-Za-z0-9_])${LABEL_MARK}(?<label>prefix|suffix|前缀|后缀)(?![A-Za-z0-9])`
-  + `${LABEL_MARK}(?:${LENGTH_NOTE})?${LABEL_MARK}${LABEL_SEPARATOR}(?:is${LABEL_SEPARATOR})?`
+  + `${LABEL_MARK}(?:${LENGTH_NOTE})?${LABEL_MARK}${LABEL_SEPARATOR}`
   // Underscore emphasis is part of the token alphabet, so strip a matching pair.
   + String.raw`(?<wrap>_{1,2})?(?<value>[A-Za-z0-9_.+/-]+?)\k<wrap>(?![A-Za-z0-9_.+/-])`,
   'giu',
@@ -393,16 +397,17 @@ function maskOutboundSecrets(value: string): string {
   // Labels establish order across the entire message, regardless of distance.
   const prefixes = labels.filter(label => label.kind === 'prefix');
   const suffixes = labels.filter(label => label.kind === 'suffix');
-  // Keyed by the start of the token holding a paired prefix value.
+  // Keyed by the start of the token holding a labeled prefix value: the
+  // shortest paired suffix length, or Infinity while no labeled suffix pairs.
   const pairedLengths = new Map<number, number>();
   const labeledSpans = new Set<LabeledFragment>();
   for (const prefix of prefixes) {
     const holder = tokens.find(token => token.start <= prefix.start && prefix.start < token.start + token.text.length);
+    if (holder && !pairedLengths.has(holder.start)) pairedLengths.set(holder.start, Infinity);
     for (const suffix of suffixes) {
       if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
       if (holder) {
-        const length = pairedLengths.get(holder.start) ?? suffix.text.length;
-        pairedLengths.set(holder.start, Math.min(length, suffix.text.length));
+        pairedLengths.set(holder.start, Math.min(pairedLengths.get(holder.start) ?? Infinity, suffix.text.length));
       }
       labeledSpans.add(prefix).add(suffix);
       fragments.add(prefix.text);
@@ -419,9 +424,9 @@ function maskOutboundSecrets(value: string): string {
     for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
       const right = tokens[j];
       if (right.sensitive) continue;
-      // Once a suffix is known, the detector's permissive short-key rule
-      // also accepts capitalized names. Keep checking body-sized words
-      // and mixed tokens. Explicit values and known substrings are masked above.
+      // After a labeled prefix, the detector's permissive short-key rule also
+      // accepts ordinary words and capitalized names. Keep checking body-sized
+      // words and mixed tokens. Explicit values and known substrings are masked above.
       if (bodyLength !== undefined && (
         right.text.length < MIN_SUBSTRING_LENGTH
         || (right.text.length < bodyLength && /^[A-Z][a-z]+$/.test(right.text))
@@ -448,7 +453,7 @@ function maskOutboundSecrets(value: string): string {
     ...tokens.filter(({ start, text }) => hidden.has(start) || fragments.has(text)),
   ];
   for (const { start, text } of fragmentSpans) {
-    if (cards.some(card => start >= card.start && start < card.end)) continue;
+    if (cards.some(card => start < card.end && start + text.length > card.start)) continue;
     spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
   }
   if (!spans.length) return value;
