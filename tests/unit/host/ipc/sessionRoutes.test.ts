@@ -22,6 +22,10 @@ import {
 } from '../../../../src/host/ipc/domainRoutes/sessionRoutes';
 import type { SessionCommandContext } from '../../../../src/host/ipc/domainRoutes/sessionRoutes';
 
+vi.mock('../../../../src/host/services', () => ({
+  getSessionManager: () => ({ sessionExists: (id: string) => ['A', 'B'].includes(id) }),
+}));
+
 type Invoke = (event: unknown, raw: unknown) => Promise<unknown>;
 
 function createTarget() {
@@ -59,10 +63,74 @@ function createDummyContext(): SessionCommandContext {
 }
 
 describe('defineSessionRoutes 表面差异', () => {
-  it('全量表 50 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
-    expect(Object.keys(sessionRoutes.actions)).toHaveLength(50);
+  it('全量表 51 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
+    expect(Object.keys(sessionRoutes.actions)).toHaveLength(51);
     expect(Object.keys(defineSessionRoutes('web').actions).sort())
       .toEqual(Object.keys(sessionRoutes.actions).sort());
+  });
+
+  it('releases the final workspace owner on session close', async () => {
+    const { SessionLifecycleAppService } = await import('../../../../src/host/app/sessionLifecycleAppService');
+    const { LSPServerManager, initializeLSPManager, getLSPManager, shutdownLSPManager } =
+      await import('../../../../src/host/lsp/manager');
+    const { initializeLSP } = await import('../../../../src/host/agent/orchestrator/workspaceServices');
+    const root = process.cwd();
+    const init = vi.spyOn(LSPServerManager.prototype, 'initialize').mockResolvedValue();
+    const retry = vi.spyOn(LSPServerManager.prototype, 'retryFailedServers').mockImplementation(() => {});
+    const { registered, target } = createTarget();
+    let active = true;
+    let waiting = false;
+    let status = 'idle';
+    const lifecycle = new SessionLifecycleAppService({
+      getTaskManager: () => ({
+        getSessionState: () => ({ status }),
+        hasActivePrimaryRun: () => false,
+      }) as unknown as import('../../../../src/host/task').TaskManager,
+      getConfigService: () => null,
+      getCurrentSessionId: () => 'B',
+      setCurrentSessionId: vi.fn(),
+      getWorkingDirectory: () => root,
+      hasActiveRun: () => active,
+      durableRunReadService: { hasActiveSessionRoot: async () => waiting },
+    });
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => lifecycle,
+    } as unknown as SessionCommandContext);
+    const close = (sessionId: string) => registered.get('domain:session')!(undefined, { action: 'close', payload: { sessionId } });
+    const busy = { success: false, error: { code: 'SESSION_BUSY' } };
+    try {
+      const manager = await initializeLSPManager(root, [root], { ownerId: 'session:A' });
+      await initializeLSPManager(root, [root], { ownerId: 'session:B' });
+      await expect(close(' ')).resolves.toMatchObject({ success: false, error: { code: 'INVALID_PAYLOAD' } });
+      await expect(close('missing')).resolves.toMatchObject({ success: false, error: { code: 'SESSION_NOT_FOUND' } });
+      await expect(close('B')).resolves.toMatchObject(busy);
+      active = false;
+      waiting = true;
+      await expect(close('B')).resolves.toMatchObject(busy);
+      waiting = false;
+      status = 'queued';
+      await expect(close('B')).resolves.toMatchObject(busy);
+      status = 'idle';
+      const gate = Promise.withResolvers<void>();
+      const queued = initializeLSP(root, [root], 'A', gate.promise);
+      await expect(close('A')).resolves.toEqual({ success: true, data: null });
+      await expect(close('A')).resolves.toMatchObject({ success: true });
+      gate.resolve();
+      await queued;
+      expect(getLSPManager(root)).toBe(manager);
+      expect(manager.isShutdown()).toBe(false);
+      await expect(close('B')).resolves.toEqual({ success: true, data: null });
+      expect(manager.isShutdown()).toBe(true);
+      expect(getLSPManager(root)).toBeNull();
+      await initializeLSP(root, [root], 'A');
+      expect(getLSPManager(root)).not.toBeNull();
+      expect(getLSPManager(root)).not.toBe(manager);
+    } finally {
+      await shutdownLSPManager();
+      init.mockRestore();
+      retry.mockRestore();
+    }
   });
 
   it('刀 3 补齐的 4 个 service 型 gap action 在 web 形态分发到 sessions() 并透传响应', async () => {
