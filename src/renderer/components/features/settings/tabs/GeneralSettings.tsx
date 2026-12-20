@@ -315,7 +315,7 @@ export const GeneralSettings: React.FC = () => {
   const isAdmin = useAuthStore((state) => state.user?.isAdmin === true);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [inheritance, setInheritance] = useState<InheritanceMode>('strict-inherit');
-  const [savedRules, setSavedRules] = useState<Record<PermissionRuleList, string[]>>({ deny: [], ask: [], allow: [] });
+  const [savedRules, setSavedRules] = useState<Record<PermissionRuleList, string[]>>();
   const [drafts, setDrafts] = useState<Partial<Record<PermissionRuleList, string>>>({});
   const [ruleErrors, setRuleErrors] = useState<Partial<Record<PermissionRuleList, string>>>({});
   const [showMigrationBanner, setShowMigrationBanner] = useState<boolean>(false);
@@ -336,9 +336,9 @@ export const GeneralSettings: React.FC = () => {
     [generalText, inheritance],
   );
   const ruleSummary = useMemo(() => buildPermissionRuleSummary({
-    denyRules: savedRules.deny.join('\n'),
-    askRules: savedRules.ask.join('\n'),
-    allowRules: savedRules.allow.join('\n'),
+    denyRules: savedRules?.deny.join('\n') ?? '',
+    askRules: savedRules?.ask.join('\n') ?? '',
+    allowRules: savedRules?.allow.join('\n') ?? '',
   }, generalText), [savedRules, generalText]);
   const activeModeRow = permissionModeRows.find((row) => row.selected) ?? permissionModeRows[0];
   const activeInheritanceRow = inheritanceRows.find((row) => row.selected) ?? inheritanceRows[0];
@@ -358,7 +358,8 @@ export const GeneralSettings: React.FC = () => {
           .invokeDomain<BudgetStatusResponse | undefined>(IPC_DOMAINS.SETTINGS, 'getBudgetStatus')
           .catch(() => undefined),
       ]);
-      const persistedMode = settings?.permissions?.permissionMode;
+      if (!settings) throw new Error(generalText.unknownError);
+      const persistedMode = settings.permissions?.permissionMode;
       if (isPermissionMode(currentMode)) {
         setPermissionMode(currentMode);
       } else if (isPermissionMode(persistedMode)) {
@@ -371,7 +372,6 @@ export const GeneralSettings: React.FC = () => {
         setInheritance(perms.inheritance);
       }
       setSavedRules({ deny: perms?.deny ?? [], ask: perms?.ask ?? [], allow: perms?.allow ?? [] });
-      setDrafts({});
 
       if (perms?._legacyPermissions && !perms?.inheritanceMigrationAcked) {
         setShowMigrationBanner(true);
@@ -386,10 +386,10 @@ export const GeneralSettings: React.FC = () => {
       ));
       setUnattendedCurrentCost(budgetStatus?.scopes?.unattended?.currentCost ?? 0);
     } catch (error) {
-      toast.error(
-        generalText.loadFailedPrefix + getErrorMessage(error, generalText.unknownError),
-        { label: t.common.retry, onClick: () => void load() },
-      );
+      setSavedRules(undefined);
+      toast.error(generalText.loadFailedPrefix + getErrorMessage(error, generalText.unknownError), {
+        label: t.common.retry, onClick: () => void load(),
+      });
     } finally {
       setIsLoading(false);
     }
@@ -455,7 +455,6 @@ export const GeneralSettings: React.FC = () => {
   };
 
   const handleRulesBlur = async (kind: PermissionRuleList, text: string) => {
-    // deny/ask/allow 对所有登录用户开放，其他权限字段仍由 host 门控。
     const decision = resolvePermissionRulesBlur(kind, text, generalText.userRules.invalid);
     if (!decision.ok) {
       setRuleErrors((current) => ({ ...current, [kind]: decision.message }));
@@ -464,11 +463,10 @@ export const GeneralSettings: React.FC = () => {
     setRuleErrors((current) => ({ ...current, [kind]: undefined }));
     try {
       await persistPermissions({ [kind]: decision.rules });
-      setSavedRules(current => ({ ...current, [kind]: decision.rules }));
+      setSavedRules(current => current && { ...current, [kind]: decision.rules });
+      setDrafts(current => current[kind] === text ? { ...current, [kind]: undefined } : current);
       toast.success(`${generalText.userRules.savedKindLabels[kind]}${generalText.ruleSavedPrefix}${decision.rules.length}${generalText.ruleSavedSuffix}`);
-    } catch {
-      // persistPermissions already showed the save error.
-    }
+    } catch { /* persistPermissions already showed the save error. */ }
   };
 
   const handleAckMigration = async () => {
@@ -877,8 +875,8 @@ export const GeneralSettings: React.FC = () => {
       <SettingsDetails
         title={generalText.userRules.title}
         description={generalText.userRules.description}
-        defaultOpen={ruleSummary.totalCount > 0 || Object.keys(drafts).length > 0}
-        actions={(
+        defaultOpen={(!isLoading && !savedRules) || ruleSummary.totalCount > 0 || Object.keys(drafts).length > 0}
+        actions={savedRules && (
           <span className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs text-zinc-300">
             <ListChecks className="h-3 w-3" />
             {ruleSummary.totalCount}{generalText.ruleCountSuffix}
@@ -887,6 +885,8 @@ export const GeneralSettings: React.FC = () => {
       >
         {isLoading ? (
           <div className="text-xs text-zinc-500">{t.common.loading}</div>
+        ) : !savedRules ? (
+          <Button type="button" size="sm" onClick={() => void load()}>{t.common.retry}</Button>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-2 md:grid-cols-3">

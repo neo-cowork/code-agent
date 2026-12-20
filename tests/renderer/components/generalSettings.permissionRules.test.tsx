@@ -221,6 +221,39 @@ describe('GeneralSettings Web rules for a non-admin', () => {
     expect(screen.queryByDisplayValue(rule)).toBeNull();
   });
 
+  it('keeps both editors unavailable on a failed settings read and restores existing rules on retry', async () => {
+    const original = invokeDomain.getMockImplementation()!;
+    invokeDomain.mockImplementation(async (domain, action, patch) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') throw new Error('settings unavailable');
+      return original(domain, action, patch);
+    });
+    render(<GeneralSettings />);
+    const retry = await screen.findByRole('button', { name: zh.common.retry, hidden: true });
+    expect(screen.queryByTestId('nl-rule-input')).toBeNull();
+    expect(document.querySelector('textarea')).toBeNull();
+    expect(setCalls()).toEqual([]);
+    invokeDomain.mockImplementation(original);
+    fireEvent.click(retry);
+    await screen.findByDisplayValue('Write(notes.md)');
+    expect(screen.getByTestId('nl-saved-rules').textContent).toContain('Write(notes.md)');
+  });
+
+  it('normalizes a committed edit and retains a newer draft while a save is pending', async () => {
+    render(<GeneralSettings />);
+    const deny = await screen.findByDisplayValue<HTMLTextAreaElement>('Write(notes.md)');
+    fireEvent.change(deny, { target: { value: '  Write(summary.md)\n' } });
+    fireEvent.blur(deny);
+    await waitFor(() => expect(deny.value).toBe('Write(summary.md)'));
+    let finish!: () => void;
+    invokeDomain.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    fireEvent.change(deny, { target: { value: 'Write(private.md)' } });
+    fireEvent.blur(deny);
+    fireEvent.change(deny, { target: { value: 'Write(next.md)' } });
+    finish();
+    await waitFor(() => expect(screen.getByTestId('nl-saved-rules').textContent).toContain('Write(private.md)'));
+    expect(deny.value).toBe('Write(next.md)');
+  });
+
   it('updates the saved list in place for every Web edit and deletion without losing drafts', async () => {
     render(<GeneralSettings />);
     const saved = () => Array.from(screen.getByTestId('nl-saved-rules').querySelectorAll('code'), node => node.textContent);
