@@ -2255,7 +2255,11 @@ export class ToolExecutor {
               }
               trace = approveTrace.build('allow');
             }
-            recordDecision(executionToolName, params, 'auto-approve', classification.reason || 'classifier', permStartTime, trace, effectiveSessionId, this.ledgerOrigin);
+            const approvalReason = createHostReason(
+              classification.hostReason?.code ?? HostReasonCode.PermissionClassifierAllowed,
+              classification.reason || 'classifier',
+            );
+            recordDecision(executionToolName, params, 'auto-approve', approvalReason, permStartTime, trace, effectiveSessionId, this.ledgerOrigin);
           } else if (classification.decision === 'deny') {
             const hostReason = classification.hostReason ?? createHostReason(
               HostReasonCode.PermissionClassifierDenied,
