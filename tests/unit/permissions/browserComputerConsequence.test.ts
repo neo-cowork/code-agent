@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from 'playwright';
 import type { ToolDefinition } from '../../../src/shared/contract';
 
@@ -27,6 +27,8 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => loggerState,
 }));
 
+import { browserPool } from '../../../src/host/services/infra/browserPool';
+import { BROWSER_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
@@ -60,6 +62,151 @@ describe('browser/computer consequence approval tier', () => {
         return true;
       },
       workingDirectory: '/test/workspace',
+    });
+  });
+
+  async function classify(
+    params: Record<string, unknown>,
+    options: Pick<Parameters<typeof resolveToolPermissionClassification>[0], 'browserSubmitProbe' | 'onFormSubmitAsk'> = {},
+  ) {
+    return await resolveToolPermissionClassification({
+      executionToolName: 'browser_action',
+      policyToolName: 'browser_action',
+      params,
+      ...options,
+      policyForcesConfirmation: false,
+      boundaryViolation: undefined,
+      workingDirectory: '/test/workspace',
+      permissionLevel: 'execute',
+      permStartTime: 0,
+      readOnlyForcesConfirmation: false,
+      sessionPermissionMode: 'default',
+    });
+  }
+
+  describe('submit probe deadline', () => {
+    const budget = BROWSER_TIMEOUTS.APPROVAL_SUBMIT_PROBE;
+    const click = { action: 'click', selector: '#go' };
+    const next = { action: 'click_text', text: 'Next' };
+    const post = {
+      status: 'known', isSubmit: true, method: 'POST', actionCrossOrigin: false, targetHost: 'forms.example.test',
+    } as const;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      loggerState.warn.mockClear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      { params: click, stage: 'resolver' },
+      { params: next, stage: 'resolver' },
+      { params: click, stage: 'probe' },
+      { params: next, stage: 'probe' },
+    ])('bounds $params.action with a hung $stage', async ({ params, stage }) => {
+      const probeSubmitClick = vi.fn(() => new Promise<never>(() => {}));
+      const resolver = vi.fn(() => stage === 'resolver'
+        ? new Promise<never>(() => {})
+        : { probeSubmitClick });
+      const onFormSubmitAsk = vi.fn();
+      const pending = classify(params, { browserSubmitProbe: resolver, onFormSubmitAsk });
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(probeSubmitClick).toHaveBeenCalledTimes(stage === 'probe' ? 1 : 0);
+      expect(loggerState.warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({
+        decision: 'ask', reason: expect.stringContaining('The page did not respond'),
+      });
+      expect(onFormSubmitAsk).not.toHaveBeenCalled();
+      expect(loggerState.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        failureKind: 'timeout', heuristicMatched: false,
+      }));
+    }, 2000);
+
+    it.each(['resolve', 'reject'])('ignores a late probe %s after a slow resolver', async (outcome) => {
+      const deferred = Promise.withResolvers<typeof post>();
+      const probeSubmitClick = vi.fn(() => deferred.promise);
+      const onFormSubmitAsk = vi.fn();
+      const pending = classify(click, {
+        browserSubmitProbe: async () => {
+          await new Promise(resolve => setTimeout(resolve, budget / 2));
+          return { probeSubmitClick };
+        },
+        onFormSubmitAsk,
+      });
+      await vi.advanceTimersByTimeAsync(budget);
+      const result = await pending;
+      const snapshot = structuredClone(result);
+      expect(result.decision).toBe('ask');
+      if (outcome === 'resolve') deferred.resolve(post);
+      else deferred.reject(new Error('late failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result).toEqual(snapshot);
+      expect(probeSubmitClick).toHaveBeenCalledOnce();
+      expect(onFormSubmitAsk).not.toHaveBeenCalled();
+      expect(loggerState.warn).toHaveBeenCalledTimes(1);
+      expect(resolverState.execute).not.toHaveBeenCalled();
+    });
+
+    it('marks submit wording on timeout and skips inspection if the service arrives late', async () => {
+      const probeSubmitClick = vi.fn(async () => post);
+      const service = Promise.withResolvers<{ probeSubmitClick: typeof probeSubmitClick }>();
+      const onFormSubmitAsk = vi.fn();
+      const pending = classify({ action: 'click_text', text: 'Submit' }, {
+        browserSubmitProbe: () => service.promise, onFormSubmitAsk,
+      });
+      await vi.advanceTimersByTimeAsync(budget);
+      expect((await pending).decision).toBe('ask');
+      service.resolve({ probeSubmitClick });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onFormSubmitAsk).toHaveBeenCalledOnce();
+      expect(probeSubmitClick).not.toHaveBeenCalled();
+    });
+
+    it('keeps the argument heuristic for thrown probe errors', async () => {
+      const browserSubmitProbe = () => ({
+        probeSubmitClick: async () => { throw new Error('page closed'); },
+      });
+      expect((await classify(click, { browserSubmitProbe })).decision).toBe('approve');
+      expect((await classify({ ...next, text: 'Send' }, { browserSubmitProbe })).decision).toBe('ask');
+      expect(loggerState.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        failureKind: 'error', cause: 'page closed',
+      }));
+    });
+
+    it('ToolExecutor holds the timed-out click until approval even after a late GET result', async () => {
+      setSurfaceTool('browser_action');
+      const started = Promise.withResolvers<void>();
+      const deferred = Promise.withResolvers<Awaited<ReturnType<typeof browserService.probeSubmitClick>>>();
+      vi.spyOn(browserPool, 'peek').mockReturnValue(browserService);
+      vi.spyOn(browserService, 'probeSubmitClick').mockImplementation(() => {
+        started.resolve();
+        return deferred.promise;
+      });
+      const approval = Promise.withResolvers<boolean>();
+      const requested = Promise.withResolvers<void>();
+      const requestPermission = vi.fn(() => {
+        requested.resolve();
+        return approval.promise;
+      });
+      const gated = new ToolExecutor({ requestPermission, workingDirectory: '/test/workspace' });
+      const execution = gated.execute('browser_action', click, {});
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(budget);
+      await requested.promise;
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      deferred.resolve({ ...post, method: 'GET' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      approval.resolve(true);
+      expect((await execution).success).toBe(true);
+      expect(requestPermission).toHaveBeenCalledOnce();
+      expect(resolverState.execute).toHaveBeenCalledOnce();
     });
   });
 
@@ -97,21 +244,6 @@ describe('managed-browser submit click classification', () => {
   async function setPageContent(html: string): Promise<void> {
     await page.goto(`https://forms.example.test/classification?case=${Date.now()}`);
     await page.setContent(html);
-  }
-
-  async function classify(params: Record<string, unknown>) {
-    return await resolveToolPermissionClassification({
-      executionToolName: 'browser_action',
-      policyToolName: 'browser_action',
-      params,
-      policyForcesConfirmation: false,
-      boundaryViolation: undefined,
-      workingDirectory: '/test/workspace',
-      permissionLevel: 'execute',
-      permStartTime: 0,
-      readOnlyForcesConfirmation: false,
-      sessionPermissionMode: 'default',
-    });
   }
 
   it('fill_form then click on a POST form submit control returns ask with the target host', async () => {

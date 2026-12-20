@@ -84,7 +84,7 @@ export function createSubagentEventScope(input: {
     },
     emitToolCallEnd(
       toolCallId: string,
-      result: { success: boolean; userMessage?: string; output?: string; error?: string },
+      result: { success: boolean; userMessage?: string; output?: string; error?: string; metadata?: Record<string, unknown> },
       duration: number,
     ): void {
       input.events.emit('tool_call_end', {
@@ -93,6 +93,9 @@ export function createSubagentEventScope(input: {
         output: result.output,
         error: result.error,
         ...(result.userMessage !== undefined ? { userMessage: result.userMessage } : {}),
+        ...(result.metadata?.denialSource !== undefined ? {
+          metadata: { denialSource: result.metadata.denialSource, executionStarted: result.metadata.executionStarted },
+        } : {}),
         duration,
         ...identity,
       });
