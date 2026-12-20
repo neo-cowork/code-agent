@@ -79,6 +79,36 @@ describe('processFile image validation', () => {
     expect(show).toHaveBeenCalledWith('error', expect.stringContaining('could not read the image'));
   });
 
+  it.each([
+    ['jp2', 'image/jp2', '\0\0\0\x0cjP  \r\n\x87\n'],
+    ['cr3', 'image/x-canon-cr3', '\0\0\0\x10ftypcrx \0\0\0\0'],
+    ['raf', 'image/x-fuji-raf', 'FUJIFILMCCD-RAW '],
+    ['orf', 'image/x-olympus-orf', 'IIRO\x08\0\0\0'],
+    ['rw2', 'image/x-panasonic-rw2', 'IIU\0\x18\0\0\0'],
+    ['tga', 'image/x-tga', '\0\0\x02' + '\0'.repeat(9) + '\x01\0\x01\0\x18\0\xff\0\0'],
+    ['exr', 'image/x-exr', '\x76\x2f\x31\x01\x02\0\0\0'],
+  ])('preserves %s outside the supported validators', async (ext, type, bytes) => {
+    const decode = stubImage();
+    const name = 'camera.' + ext;
+    expect(await upload(bytes, name, type)).toMatchObject({
+      name, type: 'image', mimeType: type, data: 'data:' + type + ';base64,' + btoa(bytes),
+    });
+    expect(getPathForFile).toHaveBeenCalledOnce();
+    expect(decode).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['notes.png', 'image/x-unknown'],
+    ['notes.bin', 'image/png'],
+    ['notes.heic', 'image/heic'],
+    ['notes.tif', 'image/tiff'],
+  ])('keeps checking %s even when only the name or MIME identifies it', async (name, type) => {
+    expect(await upload('not an image', name, type)).toBeNull();
+    expect(getPathForFile).not.toHaveBeenCalled();
+    expect(show).toHaveBeenCalledWith('error', expect.stringContaining('damaged'));
+  });
+
   it.each([['heic', '\0\0\0\x10ftypheic\0\0\0\0'], ['tiff', 'II*\0']])('accepts %s without browser support', async (ext, bytes) => {
     const decode = stubImage();
     expect(await upload(bytes, 'photo.' + ext, 'image/' + ext)).toMatchObject({ type: 'image' });

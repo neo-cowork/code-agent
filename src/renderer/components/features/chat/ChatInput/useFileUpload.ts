@@ -70,7 +70,7 @@ export function useFileUpload() {
     let filePath: string | undefined;
     // On the web getPathForFile uploads a temporary copy. Validate before that request.
     const imageData = category === 'image' ? await readFileAsDataUrl(file) : null;
-    if (category === 'image' && (!imageData || !await validateImage(imageData))) {
+    if (category === 'image' && (!imageData || !await validateImage(file, imageData))) {
       const message = imageData ? t.chatInput.uploadImageInvalid : t.chatInput.uploadImageFailed;
       showToast('error', message.replace('{name}', () => file.name));
       discardRejectedUpload(filePath);
