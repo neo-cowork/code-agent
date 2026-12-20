@@ -387,6 +387,13 @@ export const SessionActionsMenu: React.FC = () => {
     icon: <ScrollText className="h-3.5 w-3.5" />,
     onClick: () => { void handleExportDiagnostics(); },
   });
+  items.push({
+    key: 'close',
+    label: sam.closeLabel,
+    icon: <X className="h-3.5 w-3.5" />,
+    disabled: navigating,
+    onClick: handleCloseSession,
+  });
   if (showReopenWorkspace) {
     items.push({
       key: 'reopen',
@@ -395,14 +402,6 @@ export const SessionActionsMenu: React.FC = () => {
       onClick: handleReopenWorkspace,
     });
   }
-
-  items.push({
-    key: 'close',
-    label: sam.closeLabel,
-    icon: <X className="h-3.5 w-3.5" />,
-    disabled: navigating,
-    onClick: handleCloseSession,
-  });
 
   return (
     <div ref={wrapperRef} className="relative">
