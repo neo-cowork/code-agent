@@ -220,14 +220,17 @@ export function validateControlPlaneEnvelope({ artifact, endpoint, status, body,
   };
 }
 
+export function deploySmokeUserAgent() {
+  const run = process.env.NEO_DEPLOY_SMOKE_RUN;
+  return run && /^\d+$/.test(run) ? `NeoDeploySmoke/${run}` : undefined;
+}
+
 async function fetchJson(fetchImpl, url, token) {
   const headers = {
     Accept: 'application/json',
   };
-  const run = process.env.NEO_DEPLOY_SMOKE_RUN;
-  if (run && /^\d+$/.test(run)) {
-    headers['User-Agent'] = `NeoDeploySmoke/${run}`;
-  }
+  const agent = deploySmokeUserAgent();
+  if (agent) headers['User-Agent'] = agent;
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }

@@ -31,7 +31,7 @@ it('isolates ordinary tests before execution, including all Swarm containers', (
   }
 });
 
-it('only runs tagged production smoke after deployment', () => {
+it('keeps config smoke after deployment and checks deployed rollout policy before publication', () => {
   for (const [file, job, deploy] of [
     ['vercel-control-plane.yml', 'deploy', 'Deploy Vercel control-plane'],
     ['renderer-bundle.yml', 'publish-renderer-bundle', 'Upload renderer bundle to Aliyun OSS'],
@@ -42,7 +42,13 @@ it('only runs tagged production smoke after deployment', () => {
     const checks = steps.filter(s => /renderer:verify-production|node scripts\/control-plane-smoke/.test(s.run ?? ''));
     expect(checks.length).toBeGreaterThan(0);
     for (const step of checks) {
-      expect(steps.indexOf(step)).toBeGreaterThan(deployed);
+      if (step.name === 'Verify production renderer rollout control plane') {
+        expect(steps.indexOf(step)).toBeLessThan(deployed);
+        expect(step.run).toContain('--skip-renderer-bundle');
+        expect(step.run).not.toContain('--full-control-plane-smoke');
+      } else {
+        expect(steps.indexOf(step)).toBeGreaterThan(deployed);
+      }
       expect(step.env?.NEO_DEPLOY_SMOKE_RUN).toBe('${{ github.run_id }}');
     }
   }

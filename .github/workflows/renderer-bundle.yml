@@ -434,6 +434,19 @@ jobs:
         if: ${{ (env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '') || env.RENDERER_BUNDLE_DRY_RUN == 'true' }}
         run: npm run acceptance:renderer-hot-update
 
+      - name: End test isolation for real renderer publication
+        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' }}
+        run: |
+          sudo sed -i '/# neo-ci-isolation$/d' /etc/hosts
+          echo 'CLOUD_API_URL=' >> "$GITHUB_ENV"
+
+      # Probe only the already-deployed rollout policy before replacing a manifest.
+      - name: Verify production renderer rollout control plane
+        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' }}
+        env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
+        run: npm run renderer:verify-production -- --skip-renderer-bundle --retry-attempts 12 --retry-delay-ms 30000
+
       - name: Install ossutil (Aliyun OSS CLI)
         if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
         run: |
@@ -483,18 +496,6 @@ jobs:
             ossutil cp -f dist/renderer-bundle/manifest.json "${CHANNEL_TARGET}/manifest.json"
             echo "::notice::Published renderer bundle v${VERSION} to ${CHANNEL_TARGET}"
           fi
-
-      - name: End test isolation for real renderer publication
-        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
-        run: |
-          sudo sed -i '/# neo-ci-isolation$/d' /etc/hosts
-          echo 'CLOUD_API_URL=' >> "$GITHUB_ENV"
-
-      - name: Verify production renderer rollout control plane
-        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
-        env:
-          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
-        run: npm run renderer:verify-production -- --skip-renderer-bundle --retry-attempts 12 --retry-delay-ms 30000
 
       - name: Verify published renderer bundle
         if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
