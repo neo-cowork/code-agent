@@ -191,7 +191,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v234: preserve factual roles in printable layouts and final copy.
 // sys-v235: omit inferred weekdays and venue branding throughout previews.
 // sys-v236: lead previews with verbatim copy and forbid disclosed additions.
-export const PROMPT_VERSION = 'sys-v236' as const;
+// sys-v237: limit design placeholders to visuals and keep the exact title line.
+export const PROMPT_VERSION = 'sys-v237' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

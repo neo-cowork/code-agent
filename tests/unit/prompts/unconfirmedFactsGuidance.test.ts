@@ -1,0 +1,28 @@
+// 海报/通知照排稿不写用户没给的事实（N-FIX-POSTER-UNCONFIRMED-EVENT-RULES）。
+// 常驻规则在 identity 的 <copy_format>；按设计意图注入的 designClarification 那句
+// 「Tell the user which placeholders you used.」会让模型把自己补的落款、须知叫成「占位」
+// 再声明可删，所以紧跟着限定占位只指视觉元素。真跑评测是 .claude/test-cases/21-unconfirmed-facts-tests.yaml。
+
+import { describe, expect, it } from 'vitest';
+import '../../../src/host/prompts/promptIndex';
+import { getPromptDetail } from '../../../src/host/prompts/registry';
+
+describe('unconfirmed facts in copy-ready previews', () => {
+  it('keeps the always-on copy rule verbatim-first and venue-bound', () => {
+    const prompt = getPromptDetail('identity.taskGuidelines')?.defaultText ?? '';
+    const block = prompt.slice(prompt.indexOf('<copy_format>'), prompt.indexOf('</copy_format>'));
+    expect(block).toContain('start with the copy: the exact title on one line');
+    expect(block).toContain('verbatim on its own line, never reworded or extended');
+    expect(block).toContain('Layouts add no other lines (headers, footers, notes, tips, blanks)');
+    expect(block).toContain('The venue is only the location.');
+    expect(block).toContain("omit weekdays the user didn't write");
+    expect(block).toContain('even with a disclaimer');
+  });
+
+  it('limits design placeholders to visuals right after the placeholder sentence', () => {
+    const prompt = getPromptDetail('designClarification')?.defaultText ?? '';
+    expect(prompt).toContain('Tell the user which placeholders you used.\nPlaceholders are for visuals only.');
+    expect(prompt).toContain('or reuse the venue as a label or signature; leave it out and name it after the draft.');
+    expect(prompt).toContain('The copy keeps the exact title on one line even if the layout stacks it.');
+  });
+});

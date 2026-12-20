@@ -12,7 +12,7 @@
     },
     {
       "kind": "content",
-      "contentHash": "a9659df8c2a0221b7fa9d3653e6ae766191e29998ae34c77c2361d8005d0f7eb",
+      "contentHash": "415c263afd1c952360abab14bfcb904dbaf87d40a69e30681abf6f0a5abd3809",
       "reason": "dynamic_tail",
       "blocks": [
         {
@@ -28,8 +28,8 @@
           "bytes": 4
         },
         {
-          "contentHash": "04aaf20957e7e7a8b77757aaf7aa464731dc9b82fa0fc7fe70a6d00a60602842",
-          "bytes": 281
+          "contentHash": "2716817958e64cf486e933a86ff742e42bc79ff63499923ea536cc245e8f8b68",
+          "bytes": 574
         },
         {
           "contentHash": "4321bbd880e301948c0b880c24a5ffdfe73f103e23585e37904da5434cfdd520",
