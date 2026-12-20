@@ -59,6 +59,20 @@ describe('MessageContent file actions', () => {
     }
   });
 
+  it('opens an explicit extensionless file without guessing from its label', async () => {
+    const invoke = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(window, 'domainAPI');
+    Object.defineProperty(window, 'domainAPI', { configurable: true, value: { invoke } });
+    try {
+      const view = render(<MessageContent content="[Open](!open:Makefile)" isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: 'Open' }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('workspace', 'openPath', expect.objectContaining({ filePath: 'Makefile' })));
+    } finally {
+      if (original) Object.defineProperty(window, 'domainAPI', original);
+      else Reflect.deleteProperty(window, 'domainAPI');
+    }
+  });
+
   it('keeps spaced action examples literal in code', () => {
     const example = '[打开预览](!preview my timer.html)';
     expect(renderHtml('`' + example + '`')).toContain(example);
@@ -81,6 +95,8 @@ describe('MessageContent file actions', () => {
     ['!open:sub/quarter%20one.html', '打开文件', 'sub/quarter one.html'],
     ['!open?path=sub%2Fa%2Bb.html', '打开文件', 'sub/a+b.html'],
     ['!open?path=notes/C++.html', '打开文件', 'notes/C++.html'],
+    ['!preview:Makefile', '预览文件', 'Makefile'],
+    ['!preview:%20report.html%20', '预览文件', ' report.html '],
     ['!preview:report%20draft.html', '预览文件', 'report draft.html'],
     ['!preview?unused=wrong&path=report%2Bdraft.html', '预览文件', 'report+draft.html'],
     ['!preview?path=q3+final.html', '预览文件', 'q3+final.html'],

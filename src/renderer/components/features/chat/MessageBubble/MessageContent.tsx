@@ -519,7 +519,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         const followFileAction = () => {
           if (!fileAction) return;
           const label = plainText(children).trim();
-          const target = fileAction.target?.trim() || (/[^/\\.\s]\.[^/\\.\s]+$/.test(label) ? label : null);
+          const target = fileAction.target?.trim() ? fileAction.target : (/[^/\\.\s]\.[^/\\.\s]+$/.test(label) ? label : null);
           if (!target) {
             toast.warning(t.chat.previewTargetUnknown);
             return;

@@ -478,12 +478,10 @@ livePreview: {
 turnSections: { outputs: '产物', sources: '来源', executed: '操作记录', skills: '技能' },
 // 分叉子会话首段用户输入上方的轻量来源提示（取代原顶部分支导航栏）。
 forkSourceHint: { source: '由此分支 · {parentTitle}', imported: '续接自 {source} 导入的对话 · {parentTitle}', originalChat: '原对话' },
-
 // 定时任务运行记录会话（origin cron/heartbeat）：首气泡上方的来源小标 + 气泡下方的
 // 状态行（N-UI-CRON-RUN-RECORD-CLEAR）。四种状态一眼可分：运行中（呼吸点+流逝时间）、
 // 等批准（带批准/拒绝）、已中断（带再跑一次）、已完成（带用时）。
 cronRunRecord: cronRunRecordZh,
-
 // 工具调用展示（LiveToolOutput / ToolDetails / ToolResultMediaDisplays / CodeBlock / AbilityMenu）的零碎 UI 文案。
 toolDisplay: {
   liveOutput: '实时输出',
@@ -497,7 +495,8 @@ toolDisplay: {
   clickToExpand: '点击展开',
   open: '打开',
   preview: '预览',
-}};
+}
+};
 
 export const chatTranscriptEn: typeof chatTranscriptZh = {
   ...turnRailEn,
@@ -996,4 +995,5 @@ toolDisplay: {
   clickToExpand: 'Click to expand',
   open: 'Open',
   preview: 'Preview',
-}};
+}
+};

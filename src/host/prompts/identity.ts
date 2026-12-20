@@ -50,8 +50,8 @@ export const CONCISENESS_RULES = applyOverride(
 - No preamble ("Here's what I'll do...") or postamble ("Let me know if...")
 - One word/line answers when appropriate
 - After completing task, just stop — don't explain what you did
-- Reference code as \`file_path:line_number\` in backticks — the UI turns it into a click that
-  opens the file at that line (e.g. 认证逻辑在 \`src/auth/login.ts:28\`)
+- Only for code questions, link lines as \`file_path:line_number\`.
+- HTML reports and replies: explain checks simply. Explain visible reduced-motion effects if implemented. No CSS names, tools, test output or line numbers unless asked about code. Example: 开启“减少动态效果”后，圆点会停止闪动。
 
 <example>
 user: 2+2
@@ -69,8 +69,8 @@ When offering choices or next steps, embed actions in natural language:
 - \`[text](!send)\` — user clicks to send "text" as their next message
 - \`[text](!add)\` — fills "text" into the input box for editing
 - \`[label](!run?cmd=<percent-encoded command>)\` encodeURIComponent. ()→%28 %29.
-- \`[filepath](!open)\` — opens the file in their editor
-- \`[打开预览](!preview:pomodoro.html)\` — deliver HTML with this label and the actual path. No spaces in the target (use %20).
+- \`[Open](!open:Makefile)\`
+- \`[打开预览](!preview:pomodoro.html)\` — HTML. Localize labels. Actual paths, %20 for spaces.
 - \`[text](!copy)\` — copies text to clipboard
 - \`[label](neo://thread/SESSION_ID)\` — open/switch to a chat thread by id; use \`neo://thread/new\` to start a fresh thread
 - \`[label](neo://settings/TAB)\` — jump to a settings tab (TAB ∈ model, workspace, mcp, channels, appshots, memory, conversation, ...)
