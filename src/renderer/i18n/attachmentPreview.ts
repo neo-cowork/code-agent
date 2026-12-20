@@ -5,6 +5,8 @@
 
 export const attachmentPreviewZh = {
   attachmentPreview: {
+    imageCorrupt: '无法解析此图片',
+    imageCorruptHint: '图片可能已损坏，或内容与扩展名不符。请检查原图后重新发送。',
     imageUnavailable: '无法预览此图片',
     imageUnavailableHint: '文件可能已被移动或暂时没有访问权限',
     imageTooLarge: '图片过大，已跳过内联预览',
@@ -55,6 +57,8 @@ export const attachmentPreviewZh = {
 
 export const attachmentPreviewEn: typeof attachmentPreviewZh = {
   attachmentPreview: {
+    imageCorrupt: 'Could not decode this image',
+    imageCorruptHint: 'The image may be damaged or its contents may not match the file extension. Check the original and send it again.',
     imageUnavailable: 'Unable to preview this image',
     imageUnavailableHint: 'The file may have been moved or is temporarily inaccessible',
     imageTooLarge: 'Image too large; inline preview skipped',

@@ -500,7 +500,8 @@ export async function executeCronAgentAction(
   leftNoResult &&= !finalAssistantText.trim(); // 邮箱汇总由宿主补写正文的，算有结果
   if (leftNoResult) logger.warn('Cron run ended without any reply or change', { jobId: definition.id, executionId, sessionId: cronSession.id });
 
-  if (action.roleId) {
+  const appendRoleReceipt = async (notDone: boolean) => {
+    if (!action.roleId) return;
     try {
       const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
         definition,
@@ -509,6 +510,7 @@ export async function executeCronAgentAction(
         executionId,
         startedAt: runStartedAt,
         succeeded: !runFailed && !leftNoResult,
+        notDone,
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
@@ -523,8 +525,9 @@ export async function executeCronAgentAction(
         receiptError,
       );
     }
-  }
+  };
   if (runFailed) {
+    await appendRoleReceipt(false);
     // 失败也把 cron 会话带出去（挂在 error 上）：失败告警（去重+冷却后）要能
     // 点击跳到这个半成品会话，执行台账也能关联到它。成功路径走 result.sessionId。
     if (runError instanceof Error && !('cronSessionId' in runError)) {
@@ -556,6 +559,9 @@ export async function executeCronAgentAction(
     action.prompt,
     definition.id,
   );
+  // 运行完成不代表请求已完成。回执与历史共用归一化后的摘要，保留原有运行状态。
+  await appendRoleReceipt(actionResult.digest?.notDone === true);
+
   if (!quietWatchRound && !notifyQuietRound) {
     const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
     const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-20T11:03:47.228Z",
-  "gitHead": "74c8807e7d4ab95846994a0fd6315a1c31f59029",
-  "promptVersion": "sys-v228",
+  "generatedAt": "2026-12-20T12:01:16.547Z",
+  "gitHead": "6feeb3e1dfb1bd32f8b697991515710931445c67",
+  "promptVersion": "sys-v229",
   "promptInputsHash": "23b4fd4c41f8fabd1f868a44378f19cfc1f657751be413ef3c8490512695f484",
   "passed": true,
   "steps": {

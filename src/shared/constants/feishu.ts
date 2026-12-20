@@ -70,3 +70,6 @@ export interface ExternalWatchConfig {
   baseAppToken?: string;
   tableId?: string;
 }
+
+/** Limit time spent waiting for the group directory before starting a reply. */
+export const FEISHU_CHAT_NAME_LOOKUP_TIMEOUT_MS = 1500;

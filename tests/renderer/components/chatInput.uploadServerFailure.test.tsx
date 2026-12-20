@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 附件上传到服务端失败：PDF/Word/Excel 没有本地兜底 → 一句人话 toast + 不产出附件；其余类别静默走本地读取。
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { pngData, stubImage } from './imageUploadFixture';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 const showToast = vi.hoisted(() => vi.fn());
@@ -41,7 +42,9 @@ async function processFile(file: File) {
 const REASON = { zh: '上传太频繁了，请约 45 秒后再试。', en: 'Too many uploads in a short time. Try again in about 45 seconds.' };
 
 describe.each(['zh', 'en'] as const)('processFile when the server upload fails (%s)', (lang) => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   beforeEach(() => {
+    stubImage();
     vi.clearAllMocks();
     useAppStore.setState({ language: lang });
     ipc.getPathForFile.mockRejectedValue(new UploadFailureError(REASON[lang]));
@@ -62,7 +65,11 @@ describe.each(['zh', 'en'] as const)('processFile when the server upload fails (
     ['bundle.zip', 'archive'],
     ['voice.mp3', 'audio'],
   ])('%s → no toast, attachment still produced', async (name, category) => {
-    const attachment = await processFile(new File(['hello'], name, name.endsWith('.png') ? { type: 'image/png' } : {}));
+    const file = category === 'image'
+      ? new File([Uint8Array.from(atob(pngData), c => c.charCodeAt(0))], name, { type: 'image/png' })
+      : new File(['hello'], name);
+    const attachment = await processFile(file);
+    expect(ipc.getPathForFile).toHaveBeenCalledWith(file);
     expect(showToast).not.toHaveBeenCalled();
     expect(attachment).not.toBeNull();
     expect(attachment!.name).toBe(name);
