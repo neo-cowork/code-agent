@@ -365,13 +365,12 @@ function maskOutboundSecrets(value: string): string {
   // Resolve explicit pairs first. A permissive key shape can also match the
   // same prefix joined to short units, labels or a nearby product name.
   const labels = fragmentLabels(value);
+  // Labels establish order across the entire message, regardless of distance.
+  const prefixes = tokens.filter(token => !token.sensitive && labels.get(token.start) === 'prefix');
+  const suffixes = tokens.filter(token => !token.sensitive && labels.get(token.start) === 'suffix');
   const pairedLengths = new Map<number, number>();
-  for (const [i, prefix] of tokens.entries()) {
-    if (prefix.sensitive || labels.get(prefix.start) !== 'prefix') continue;
-    const end = Math.min(tokens.length, i + FRAGMENT_WINDOW + 1);
-    for (let j = Math.max(0, i - FRAGMENT_WINDOW); j < end; j++) {
-      const suffix = tokens[j];
-      if (suffix.sensitive || labels.get(suffix.start) !== 'suffix') continue;
+  for (const prefix of prefixes) {
+    for (const suffix of suffixes) {
       if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
       const length = pairedLengths.get(prefix.start) ?? suffix.text.length;
       pairedLengths.set(prefix.start, Math.min(length, suffix.text.length));

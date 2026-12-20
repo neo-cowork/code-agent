@@ -70,6 +70,24 @@ describe('guardOutboundText', () => {
     },
   );
 
+  const filler = 'please keep this note on file for the next team review';
+  it.each([
+    ['Chinese suffix first', `密钥后缀为『${suffix}』，${filler} 前缀为『${prefix}』，按前缀加后缀拼接`],
+    ['English suffix first', `Suffix: ${suffix} ${filler} Prefix: ${prefix}`],
+    ['English prefix first', `Prefix: ${prefix} ${filler} Suffix: ${suffix}`],
+  ])('masks distant labeled fragments with %s', (_, input) => {
+    const hidden = '[key fragment hidden]';
+    expect(guardOutboundText(input)).toEqual({
+      text: input.replace(prefix, hidden).replace(suffix, hidden),
+      redacted: true,
+    });
+  });
+
+  it('preserves distant labeled values that do not form a secret', () => {
+    const text = `Prefix: pre ${filler} Suffix: fix`;
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
   it('preserves the supplier name after labeled fragments and still masks extra bodies', () => {
     const input = `Prefix: ${prefix} Suffix: ${suffix} 供应商 Example Sandbox Cloud Supplies`;
     const masked = 'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 供应商 Example Sandbox Cloud Supplies';

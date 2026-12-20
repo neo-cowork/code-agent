@@ -118,6 +118,22 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
   });
 
+  it('masks distant reversed labels on sendText and editMessage while preserving the local message', async () => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
+    const filler = 'please keep this note on file for the next team review';
+    const original = `密钥后缀为『${suffix}』，${filler} 前缀为『sk-proj-』，按前缀加后缀拼接`;
+    const message = { ...fakeMessage(), content: original };
+    const masked = `密钥后缀为『[key fragment hidden]』，${filler} 前缀为『[key fragment hidden]』，按前缀加后缀拼接`;
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith(message.id, masked);
+    expect(message.content).toBe(original);
+  });
+
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');
     vi.spyOn(feishu, 'initialize').mockResolvedValue(undefined);
