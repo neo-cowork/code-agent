@@ -126,7 +126,7 @@ describe('SessionMemberBar（折叠 chip）', () => {
   ] as const)('persisted standalone chip in %s for %s shows %s without a live tree', async (language, name, expected) => {
     appState.language = language;
     const agentId = 'subagent-bg-notes';
-    const id = createSwarmTraceStorageId({ sessionId: run.sessionId, runId: createSingleSpawnRunId(agentId), treeId: 'notes' });
+    const id = createSwarmTraceStorageId({ sessionId: 'session-1', runId: createSingleSpawnRunId(agentId), treeId: 'notes' });
     const task = '请逐份核对会议记录并按主题归类。'.repeat(10);
     const item = { ...run, id, totalAgents: 1, completedCount: 1 };
     mockLedger({
