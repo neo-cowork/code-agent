@@ -99,12 +99,13 @@ function closePendingQuestion(
   clearTimeout(entry.reminder);
   pending.delete(request.id);
   entry.unbind?.();
-  if (request.backgroundTaskOverflow || request.agentId || request.requesterTaskId) {
-    AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
-      id: request.id,
-      sessionId: request.sessionId,
-    });
-  }
+  // 前台提问没有 agentId / requesterTaskId，已经开着的其他窗口也要收卡。
+  AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
+    id: request.id,
+    sessionId: request.sessionId,
+  });
+  // 会话行上的「等你确认」由宿主按剩余待答重算，让每个窗口重读会话列表。
+  AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
 }
 
 function questionSettlement(response: UserQuestionResponse) {

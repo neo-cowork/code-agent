@@ -490,7 +490,7 @@ try {
 
   $failureStage = 'gui-preflight'
   Initialize-GuiAutomation
-  if ($Scenario -in @('resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'stop-and-quit-resume')) {
+  if ($Scenario -in @('resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'resident-host-nonascii-path', 'stop-and-quit-resume')) {
     . (Join-Path $scriptRoot 'invoke-windows-resident-host-scenarios.ps1')
     $residentExtraPayload = Invoke-ResidentHostScenario
   } else {

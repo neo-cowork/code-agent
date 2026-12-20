@@ -1,3 +1,5 @@
+import type { DemoAction } from '../../../shared/contract/demoObservation';
+import { DemoObservations } from './demoObservation';
 import { randomUUID } from 'node:crypto';
 import type { SurfaceConversationSnapshotV1 } from '../../../shared/contract/surfaceExecution';
 import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../shared/contract/surfaceExecution';
@@ -32,6 +34,7 @@ import {
 const logger = createLogger('UserBrowserLinkService');
 
 interface UserBrowserRun {
+  browser?: BrowserService;
   inputTail: Promise<void>;
   handle: RunHandle;
   identity: SurfaceRuntimeIdentityV1;
@@ -114,6 +117,13 @@ function noteUserActivity(browserService: BrowserService): void {
 }
 
 export class UserBrowserLinkService {
+  private readonly demos = new DemoObservations();
+
+  demo(conversationId: string, action: DemoAction) {
+    const id = conversationId.trim();
+    return this.demos.control(id, action, this.runs.get(id)?.browser);
+  }
+
   private readonly runs = new Map<string, UserBrowserRun>();
   private shellExitCleanup?: Promise<void>;
 
@@ -163,6 +173,7 @@ export class UserBrowserLinkService {
         action: 'navigate',
         params: { action: 'navigate', url },
         async executeProvider(_signal, browserService) {
+          run.browser = browserService;
           const activeTab = browserService.getActiveTab();
           if (activeTab) await browserService.navigate(url, activeTab.id);
           else await browserService.newTab(url);
@@ -255,6 +266,7 @@ export class UserBrowserLinkService {
         action: 'list_tabs',
         params: { action: 'list_tabs' },
         async executeProvider(_signal, browserService) {
+          run.browser = browserService;
           const tabs = browserService.listTabs();
           noteUserActivity(browserService);
           return {
@@ -350,6 +362,9 @@ export class UserBrowserLinkService {
 
     // Serialize per-run input so concurrent Surface operations do not supersede keystrokes,
     // and drop queued input once the run ends or is replaced.
+    const demos = this.demos;
+    const observe = demos.inputObserver(conversationId);
+    const current = () => this.runs.get(conversationId) === run;
     const pending = run.inputTail.then(async () => {
       if (this.runs.get(conversationId) !== run) throw new Error('USER_BROWSER_RUN_ENDED');
       const result = await this.adapter.execute({
@@ -359,6 +374,7 @@ export class UserBrowserLinkService {
         // 只传白名单字段摘要给 runtime 记账；真正执行走 dispatch 白名单实现，无 CDP 方法字段。
         params: { action, kind: payload.kind },
         async executeProvider(_signal, browserService) {
+          run.browser = browserService;
           const activeTab = browserService.getActiveTab();
           if (!activeTab) throw new Error('No active browser tab.');
           const viewport = browserService.getSessionState().viewport;
@@ -368,7 +384,9 @@ export class UserBrowserLinkService {
             viewportHeight: viewport?.height,
           });
           if (!again.ok) throw new Error(again.error);
+          const after = current() ? await observe?.(activeTab.page, again.payload) : undefined;
           await dispatchUserBrowserInputOnPage(activeTab.page, again.payload);
+          await after?.();
           noteUserActivity(browserService);
           return { success: true, output: `User browser ${payload.kind}` };
         },
@@ -379,7 +397,11 @@ export class UserBrowserLinkService {
       }
       return this.runtime.snapshotConversation(conversationId);
     });
-    run.inputTail = pending.then(() => undefined, () => undefined);
+    run.inputTail = pending.then(() => undefined, (error: unknown) => {
+      if (current() && error instanceof Error && error.message.includes('USER_BROWSER_RUN_ENDED')) {
+        demos.interrupt(conversationId);
+      }
+    });
     return pending;
   }
 
@@ -412,6 +434,7 @@ export class UserBrowserLinkService {
     reason: 'user' | 'session-switch' | 'shell-exit',
   ): Promise<void> {
     if (this.runs.get(conversationId) !== run) return;
+    this.demos.interrupt(conversationId);
     this.runs.delete(conversationId);
     let cancellationError: unknown;
     try {

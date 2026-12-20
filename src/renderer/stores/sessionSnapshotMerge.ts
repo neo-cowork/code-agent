@@ -3,6 +3,7 @@ import { hydrateToolCallResults } from '../utils/messageHydration';
 import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
+import { reconcileNumberedRecoveryDrafts } from './streamTurnRecovery';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
 const STREAMING_COUNTERPART_MIN_PREFIX = 32;
@@ -202,7 +203,7 @@ function pickContentParts(
   return best;
 }
 
-function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Partial<Message> {
+function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message, mergedContent: string): Partial<Message> {
   const out: Record<string, unknown> = {};
   const keys = new Set([...Object.keys(snapshotMessage), ...Object.keys(liveMessage)]);
   for (const key of keys) {
@@ -213,7 +214,7 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
       out[key] = pickContentParts(
         a as ContentPart[] | undefined,
         b as ContentPart[] | undefined,
-        mergedContentOf(snapshotMessage, liveMessage),
+        mergedContent,
       );
       continue;
     }
@@ -222,23 +223,29 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
   return out as Partial<Message>;
 }
 
-function mergeAssistantPair(snapshotMessage: Message, liveMessage: Message): Message {
+/** sequencedText：带序号的恢复快照已按序号算好正文与思考（streamTurnRecovery），不再取较长的一份。 */
+function mergeAssistantPair(
+  snapshotMessage: Message,
+  liveMessage: Message,
+  sequencedText?: { content: string; reasoning: string },
+): Message {
   const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
     && isPersistedStreamInterruptionMessage(snapshotMessage);
+  const content = sequencedText?.content ?? mergedContentOf(snapshotMessage, liveMessage);
   return {
     ...snapshotMessage,
     ...liveMessage,
     ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
-    content: mergedContentOf(snapshotMessage, liveMessage),
+    content,
     // live 草稿的时间戳是开轮时刻，落库那条是写入时刻；取晚的，轮次用时才覆盖到最终回复。
     timestamp: Math.max(snapshotMessage.timestamp, liveMessage.timestamp),
-    reasoning: pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
+    reasoning: sequencedText ? sequencedText.reasoning : pickBody(snapshotMessage.reasoning, liveMessage.reasoning),
     // live 草稿的 metadata 可能只有 correlation 一个键（turn_start 建的草稿就是），
     // 整体铺开会把 snapshot 落库的 agentError / turnQuality 等键抹掉——按键合并，
     // live 提供的键赢，snapshot 独有的键保留（ai-review #1706）。
     metadata: mergeMetadata(snapshotMessage, liveMessage),
     // 所有数组载荷统一处理，不逐个点名（见 mergeArrayPayloads 的注释）。
-    ...mergeArrayPayloads(snapshotMessage, liveMessage),
+    ...mergeArrayPayloads(snapshotMessage, liveMessage, content),
   };
 }
 
@@ -330,9 +337,17 @@ export function withBufferedStreamDeltas(live: Message[]): Message[] {
   });
 }
 
-export function mergeSnapshotWithLiveTail(snapshot: Message[], live: Message[]) {
+/** 不与 live 合并的加载（打开会话）：带序号的恢复快照照样登记本轮水位与草稿归属。 */
+export function hydrateSequencedStreamRecovery(snapshot: Message[]): Message[] {
+  return reconcileNumberedRecoveryDrafts(snapshot, [], mergeAssistantPair).snapshot;
+}
+
+export function mergeSnapshotWithLiveTail(loadedSnapshot: Message[], loadedLive: Message[]) {
+  const loadedById = new Map(loadedSnapshot.map((message) => [message.id, message]));
+  const hasLiveTail = loadedLive.some((message) => liveMessageExtendsSnapshot(loadedById.get(message.id), message));
+  // 活跃 run 的带序号快照按序号重建它那一轮，那一轮的草稿不再参与下面按正文的配对。
+  const { snapshot, live } = reconcileNumberedRecoveryDrafts(loadedSnapshot, loadedLive, mergeAssistantPair);
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
-  const hasLiveTail = live.some((message) => liveMessageExtendsSnapshot(snapshotById.get(message.id), message));
   const liveById = new Map(live.map((message) => [message.id, message]));
   const merged = snapshot.map((message) => {
     const sameIdLive = liveById.get(message.id);

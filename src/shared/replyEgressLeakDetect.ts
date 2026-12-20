@@ -26,7 +26,12 @@ const MIN_ENGLISH_NARRATION_WORDS = 4;
 const MAX_TOKEN_SAMPLE_CHARS = 60;
 const ENGLISH_SAMPLE_WORD_LIMIT = 5;
 
+const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|chained|step\s+\d+\b.{0,50}\brunning)\b/i;
+const REFERENCED_LANE_RE = /\b(?:this|that|the|a)\s+lane\b/i;
+const QUEUE_LANE_RE = /\b(?:one|same|single|its own|separate|shared|dedicated|task|job|background|queue|project|work|processing|execution)\s+lane\b/i;
+
 const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
+  /\blane_key\b/gi,
   /(?:本轮|这一轮|本回合|这一回合|当前回合|当前轮次?).{0,12}(?:不可用|没有可用|被禁用|未开放|没有.{0,6}工具)/gi,
   /(?:工具|能力).{0,6}(?:本轮|这一轮|本回合|这一回合|当前回合|当前轮次?).{0,6}(?:不可用|没有)/gi,
   /(?:shell|终端|命令|Bash)[^，。！？\n]{0,8}(?:被禁用|不可用|跑不了|不能运行|无法运行)/gi,
@@ -185,6 +190,14 @@ export function detectReplyEgressLeaks(
 
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.
   for (const sentence of outsideFences.split(/[。！？\n]|(?<=[.!?])\s+/)) {
+    // A generic reference can also describe a road in the background of a picture.
+    const queueLane = QUEUE_LANE_RE.test(sentence);
+    if ((queueLane && /\bbackground\b/i.test(sentence))
+      || ((queueLane || REFERENCED_LANE_RE.test(sentence)) && TASK_CONTEXT_RE.test(sentence))) {
+      addCategory('mechanism_talk');
+      addToken('lane');
+    }
+
     if (PERMISSION_SETTINGS_QUESTION_RE.test(userText) && !/我|这边|刚才|\b(?:I|we|my|our)\b/i.test(sentence)) continue;
     if (!OWN_ACTION_RE.test(sentence) && !/^\s*(?:被.{0,16}(?:拦下|拦住)|permission denied|not allowed|blocked by)/i.test(sentence)) continue;
     for (const regex of INVENTED_CAUSE_REGEXES) {

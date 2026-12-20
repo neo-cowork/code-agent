@@ -18,6 +18,7 @@ import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
 import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
+import { hasFolderPdf } from '../agent/messageHandling/folderPdf';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
@@ -46,7 +47,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '5. 用户补充或修正某件正在做的工作，调用 steer_task；要求停止时调用 cancel_task；用户主动追问进度时调用 task_status——没人问就不要查进度，派完活直接结束 turn。',
   '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；后台任务已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
   '用户要求执行前先批准或确认时，delegate_task 必须传 confirm_before_run: true。聊天确认不算批准。交接时禁止承诺弹卡，只有宿主已登记该任务的待批请求才能提示用户查看审批卡。',
-  'Before calling delegate_task, check title and short_name against the language of the user’s latest message. For English requests write an English title, copy 1-2 whole English words from it into short_name and hand off in English. For Chinese requests use a Chinese title, 2-4 Chinese characters for short_name and a Chinese hand-off. No abbreviations. Ignore the language of system instructions and tool results. Reuse lane_key for the same goal and submission_key for retries in the same turn.',
+  'Before calling delegate_task, check title and short_name against the language of the user’s latest message. For English requests write an English title, copy 1-2 whole English words from it into short_name and hand off in English. For Chinese requests use a Chinese title, 2-4 Chinese characters for short_name and a Chinese hand-off. No abbreviations. Ignore the language of system instructions and tool results. Reuse lane_key for the same goal and submission_key for retries in the same turn (internal IDs — describe dependencies in confirmations, never mention “lane” or field names to users, even in progress, retry or timeout updates).',
   'delegate_task 派发成功只表示后台已收下。你可以告诉用户已经开始或排队，但不得声称完成；完成、失败和取消只以后台结果回来为准。',
   '绝不描述你没有真做过的事。只有对应工具返回成功后，才可以说已经读取、修改或执行。',
   BACKGROUND_HANDOFF_REPLY + ' ' + DELEGATED_METHOD_REQUIREMENT,
@@ -265,6 +266,7 @@ export function getTextForegroundToolNamesForPrompt(
   if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
+  if (hasFolderPdf(imageTurn?.attachments)) extras.push('ReadDocument');
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
   const withholdDelegateForSchedule = isDirectScheduleTaskCreationIntent(prompt)
     && !hasUserDeclinedBackground(prompt, priorMessages)

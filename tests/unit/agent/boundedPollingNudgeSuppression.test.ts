@@ -284,7 +284,13 @@ describe('bounded polling suppresses premature non-guard nudges before guard thr
       inject.mock.calls.some(([msg]) => typeof msg === 'string' && msg.includes('Stop observing')),
     ).toBe(true);
 
-    // Step 7: next observation is blocked by ObservationStallGuard (does not run tool; forces final response).
+    // Step 7: the third screenshot runs and seals independently.
+    const beforeScreenshot = messages.length;
+    expect((await step('screenshot', 'Screenshot saved')).outcome).toBe('proceed');
+    expect(messages.length).toBe(beforeScreenshot + 2);
+    expect(inject.mock.calls.filter(([msg]) => String(msg).includes('Stop observing'))).toHaveLength(2);
+
+    // Step 8: repeating the sealed screenshot forces final without execution.
     const beforeBlocked = messages.length;
     expect((await step('screenshot', 'Screenshot saved')).outcome).toBe('retry');
     expect(messages.length).toBe(beforeBlocked);

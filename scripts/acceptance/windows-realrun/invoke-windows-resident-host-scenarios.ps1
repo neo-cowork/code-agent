@@ -215,7 +215,7 @@ function Invoke-BaselineResidentHostScenario {
 }
 
 function Invoke-AttachResidentHostScenario {
-  param($Staged)
+  param($Staged, $InstalledDaemon, $Installation)
   $scenarioSpec = $spec.scenarios.$Scenario
   $shellInvocations = [System.Collections.Generic.List[object]]::new()
   $hygieneFindings = [System.Collections.Generic.List[object]]::new()
@@ -224,14 +224,22 @@ function Invoke-AttachResidentHostScenario {
 
   [void](Start-AndAttachNeoShell -LaunchExePath $Staged.exePath -Invocations $shellInvocations)
   $firstShellPid = [int]$script:appProcess.Id
-  $daemonPid1 = Get-LatestOwnedHostPidForShell -ShellPid $firstShellPid
+  $daemonPid1 = if ($InstalledDaemon) { $InstalledDaemon.targetPid } else { Get-LatestOwnedHostPidForShell -ShellPid $firstShellPid }
   $cimBefore = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-before-reopen
   $lockBeforeRaw = Get-CheckedDaemonLock -ExpectedPid $daemonPid1 -Cim $cimBefore
   Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'daemon-pid-before-reopen.json') -Content $lockBeforeRaw
   $lockBefore = $lockBeforeRaw | ConvertFrom-Json
 
   $script:failureStage = 'step-execution'
-  $task1 = Start-ControlledMeetingNotesTask -PromptText ([string]$spec.controlledTask.attachPrompts.backgroundContinue) -KnownRunIds $knownRunIds
+  $prompts = $spec.controlledTask.attachPrompts
+  $prompt = if ($InstalledDaemon) { $scenarioSpec.prompt } else { $prompts.backgroundContinue }
+  $task1 = Start-ControlledMeetingNotesTask -PromptText $prompt -KnownRunIds $knownRunIds
+  if ($InstalledDaemon) {
+    $csv = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw 'Before-reopen tasklist failed' }
+    Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'tasklist-before-reopen.txt') -Content $csv
+    $before = Save-UnicodeObservation $task1 'pre-reopen' $daemonPid1 $firstShellPid $csv
+  }
 
   # Step 1: Three-button dialog + Continue in Background
   $s1Spec = $scenarioSpec.steps[0]
@@ -276,6 +284,9 @@ function Invoke-AttachResidentHostScenario {
   $tlContinuing = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
   $script:tasklistExitCode = $LASTEXITCODE
   Write-Utf8NoBom -Path $tasklistOutPath -Content $tlContinuing
+  if ($InstalledDaemon) {
+    $after = Save-UnicodeObservation $task1 'post-reopen' $daemonPid1 $relaunch.shellPid $tlContinuing
+  }
 
   $visibleSessionId = Invoke-DomScript -Script 'return document.querySelector("[data-current-session-id]")?.getAttribute("data-current-session-id");'
   $dom2 = [ordered]@{ activeSessionId = $visibleSessionId; taskStillRunning = [bool]$stillRunningAfterReopen }
@@ -313,6 +324,42 @@ function Invoke-AttachResidentHostScenario {
     nativeWindow         = $native3
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
+
+  $payload = [ordered]@{
+    phase            = 'attach'
+    dataDir          = $DataDir
+    attach           = [ordered]@{
+      cimBeforeReopen  = $cimBefore
+      cimAfterReopen   = $cimAfter
+      reopenIdentity   = [ordered]@{
+        preReopen  = [ordered]@{ daemonPid = $daemonPid1; lockStartTime = [string]$lockBefore.startTime; cimStartTime = $cimBefore.parsedTimestamp }
+        postReopen = [ordered]@{ daemonPid = [int]$lockAfter.pid; lockStartTime = [string]$lockAfter.startTime; cimStartTime = $cimAfter.parsedTimestamp }
+      }
+      tasks            = [ordered]@{
+        continuingTask   = [ordered]@{
+          sessionId = $task1.sessionId; preReopenRunId = $task1.runId; postReopenRunId = $task1.runId; completedRunId = $task1.runId
+          activeAtQuitDecision = $true; quitGuardActiveRunsBeforeQuit = $task1.quitGuardActiveRuns; loopbackActiveRequestsBeforeQuit = $task1.loopbackActiveRequests
+          activeAfterReopen = [bool]$stillRunningAfterReopen; quitGuardActiveRunsAfterReopen = [int]$qgAfterReopen.activeRuns
+          terminalStatus = 'completed'; completionMarkerObserved = $true
+        }
+      }
+    }
+    extraArtifacts   = [ordered]@{
+      tasklistAfterStop      = 'diagnostics/tasklist-after-stop.txt'
+      cimBeforeReopenStdout  = 'diagnostics/cim-probe-before-reopen-stdout.txt'
+      cimBeforeReopenStderr  = 'diagnostics/cim-probe-before-reopen-stderr.txt'
+      cimBeforeReopenExit    = 'diagnostics/cim-probe-before-reopen-exit.txt'
+      cimAfterReopenStdout   = 'diagnostics/cim-probe-after-reopen-stdout.txt'
+      cimAfterReopenStderr   = 'diagnostics/cim-probe-after-reopen-stderr.txt'
+      cimAfterReopenExit     = 'diagnostics/cim-probe-after-reopen-exit.txt'
+      daemonLockBeforeReopen = 'diagnostics/daemon-pid-before-reopen.json'
+      daemonLockAfterReopen  = 'diagnostics/daemon-pid-after-reopen.json'
+    }
+  }
+  if ($InstalledDaemon) {
+    Add-AttachObservations $payload $shellInvocations $hygieneFindings
+    return Complete-NonAsciiPathScenario $payload $Installation $before $after $task1
+  }
 
   # Ensure an attached shell (desktop-shell-attached-daemon) for Step 4 Stop and Exit
   $currentShellPid = [int]$script:appProcess.Id
@@ -397,59 +444,38 @@ function Invoke-AttachResidentHostScenario {
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
 
-  return [ordered]@{
-    phase            = 'attach'
-    dataDir          = $DataDir
-    shellInvocations = $shellInvocations.ToArray()
-    screenHygiene    = [ordered]@{
-      checkedStepIds = @($scenarioSpec.steps | ForEach-Object { $_.id })
-      clean          = ($hygieneFindings.Count -eq 0)
-      findings       = $hygieneFindings.ToArray()
-    }
-    attach           = [ordered]@{
-      cimBeforeReopen  = $cimBefore
-      cimAfterReopen   = $cimAfter
-      reopenIdentity   = [ordered]@{
-        preReopen  = [ordered]@{ daemonPid = $daemonPid1; lockStartTime = [string]$lockBefore.startTime; cimStartTime = $cimBefore.parsedTimestamp }
-        postReopen = [ordered]@{ daemonPid = [int]$lockAfter.pid; lockStartTime = [string]$lockAfter.startTime; cimStartTime = $cimAfter.parsedTimestamp }
-      }
-      tasks            = [ordered]@{
-        continuingTask   = [ordered]@{
-          sessionId = $task1.sessionId; preReopenRunId = $task1.runId; postReopenRunId = $task1.runId; completedRunId = $task1.runId
-          activeAtQuitDecision = $true; quitGuardActiveRunsBeforeQuit = $task1.quitGuardActiveRuns; loopbackActiveRequestsBeforeQuit = $task1.loopbackActiveRequests
-          activeAfterReopen = [bool]$stillRunningAfterReopen; quitGuardActiveRunsAfterReopen = [int]$qgAfterReopen.activeRuns
-          terminalStatus = 'completed'; completionMarkerObserved = $true
-        }
-        attachedStopTask = [ordered]@{
-          sessionId = $task2.sessionId; runId = $task2.runId; prompt = $task2.prompt; activeAtQuitDecision = $true
-          quitGuardActiveRuns = $task2.quitGuardActiveRuns; terminalOutcome = $attachedStopRequest.terminalOutcome; requestId = $task2.requestId
-        }
-      }
-      attachedCleanup  = [ordered]@{
-        attachedShellPid = $attachedShellPid; attachedDaemonPid = $attachedDaemonPid; attachedDaemonStartTime = $attachedDaemonStart
-        exitReason = $exitReason; usedTaskkill = $exitReason.Contains('taskkill'); daemonExitedByProduct = [bool]$daemonExitedByProduct
-      }
-      daemonPidCleanup = [ordered]@{
-        lockPath = $lockPath; cleanupMechanism = $cleanupMechanism
-        cleanedByProduct = (-not $existsAfterProductCleanup); existsAfterProductCleanup = [bool]$existsAfterProductCleanup
-      }
-    }
-    extraArtifacts   = [ordered]@{
-      tasklistAfterStop      = 'diagnostics/tasklist-after-stop.txt'
-      cimBeforeReopenStdout  = 'diagnostics/cim-probe-before-reopen-stdout.txt'
-      cimBeforeReopenStderr  = 'diagnostics/cim-probe-before-reopen-stderr.txt'
-      cimBeforeReopenExit    = 'diagnostics/cim-probe-before-reopen-exit.txt'
-      cimAfterReopenStdout   = 'diagnostics/cim-probe-after-reopen-stdout.txt'
-      cimAfterReopenStderr   = 'diagnostics/cim-probe-after-reopen-stderr.txt'
-      cimAfterReopenExit     = 'diagnostics/cim-probe-after-reopen-exit.txt'
-      daemonLockBeforeReopen = 'diagnostics/daemon-pid-before-reopen.json'
-      daemonLockAfterReopen  = 'diagnostics/daemon-pid-after-reopen.json'
-    }
+  $payload.attach.tasks.attachedStopTask = [ordered]@{
+    sessionId = $task2.sessionId; runId = $task2.runId; prompt = $task2.prompt; activeAtQuitDecision = $true
+    quitGuardActiveRuns = $task2.quitGuardActiveRuns; terminalOutcome = $attachedStopRequest.terminalOutcome; requestId = $task2.requestId
+  }
+  $payload.attach.attachedCleanup = [ordered]@{
+    attachedShellPid = $attachedShellPid; attachedDaemonPid = $attachedDaemonPid; attachedDaemonStartTime = $attachedDaemonStart
+    exitReason = $exitReason; usedTaskkill = $exitReason.Contains('taskkill'); daemonExitedByProduct = [bool]$daemonExitedByProduct
+  }
+  $payload.attach.daemonPidCleanup = [ordered]@{
+    lockPath = $lockPath; cleanupMechanism = $cleanupMechanism
+    cleanedByProduct = (-not $existsAfterProductCleanup); existsAfterProductCleanup = [bool]$existsAfterProductCleanup
+  }
+  Add-AttachObservations $payload $shellInvocations $hygieneFindings
+  return $payload
+}
+
+function Add-AttachObservations {
+  param($Payload, $Invocations, $Findings)
+  $Payload.shellInvocations = $Invocations.ToArray()
+  $Payload.screenHygiene = [ordered]@{
+    checkedStepIds = @($spec.scenarios.$Scenario.steps | ForEach-Object { $_.id })
+    clean = ($Findings.Count -eq 0)
+    findings = $Findings.ToArray()
   }
 }
 
 function Invoke-ResidentHostScenario {
   $phaseName = [string]$spec.scenarios.$Scenario.phase
+  if ($Scenario -eq 'resident-host-nonascii-path') {
+    . (Join-Path $scriptRoot 'invoke-windows-nonascii-path.ps1')
+    return Invoke-NonAsciiPathScenario
+  }
   if ($phaseName -eq 'stop-resume') {
     . (Join-Path $scriptRoot 'stop-and-quit-resume.ps1')
     return Invoke-StopAndQuitResume

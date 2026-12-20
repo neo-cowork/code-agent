@@ -368,8 +368,21 @@ async function main() {
   }
 
   const dataDir = path.resolve(opts.dataDir);
-  fs.mkdirSync(dataDir, { recursive: true });
   const scenarioConfig = SCENARIO_SPEC.scenarios[opts.scenario];
+  if (scenarioConfig.installDir && (
+    path.win32.dirname(opts.installedExePath) !== scenarioConfig.installDir
+    || !fs.existsSync(opts.installedExePath)
+    || path.basename(dataDir) !== scenarioConfig.dataLeaf
+    || fs.existsSync(dataDir)
+  )) {
+    const msg = 'Unicode install requires --installed-exe under the NSIS target and a fresh Unicode data directory';
+    appendScenarioLog(outDir, msg);
+    writeDiagnosticResult(outDir, {
+      ...opts, failureStage: 'installer-verification', errorCode: 'INVALID_INSTALL_LAYOUT', errorMessage: msg,
+    });
+    process.exit(1);
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
   const scenarioFlags = scenarioConfig?.phase === 'stop-resume' ? ['--stop-resume'] : [];
   let loopbackStub = null;
   let exitCode = 0;

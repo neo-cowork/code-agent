@@ -17,7 +17,7 @@ const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs
 
 const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
 const BUILD_ONLY = "inputs.scenario == 'build-only'";
-const GUI_ONLY = "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle' || inputs.scenario == 'stop-and-quit-resume')";
+const GUI_ONLY = "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle' || inputs.scenario == 'resident-host-nonascii-path' || inputs.scenario == 'stop-and-quit-resume')";
 const SPEC_REL = 'scripts/acceptance/windows-realrun/scenario-spec.json';
 const OVERLAY_SCRIPT_REL = 'scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs';
 const SEED_SCRIPT_REL = 'scripts/acceptance/windows-realrun/seed-meeting-notes-session.ts';
@@ -119,6 +119,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
       'ctrl-p-ctrl-f-session-search',
       'resident-host-quit-cim-baseline',
       'resident-host-attach-lifecycle',
+      'resident-host-nonascii-path',
       'stop-and-quit-resume',
     ]);
 
