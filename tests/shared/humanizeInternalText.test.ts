@@ -9,6 +9,16 @@ describe('humanizeInternalText', () => {
     expect(humanizeInternalText(input, 'en').text).toBe('Read: Read document / Read document / View directory');
   });
 
+  it('keeps generated task paths relative without rewriting user directories or URLs', () => {
+    const root = '/home/example/workspace/Neo';
+    const relative = 'Task_1220_Contract review/terms.md';
+    expect(humanizeInternalText(`Read ${root}/${relative}`, 'en').text).toBe(`Read ${relative}`);
+    expect(humanizeInternalText(`保存到${root}/任务_1220_合同`).text).toBe('保存到任务_1220_合同');
+    for (const value of [`${root}/Contracts/a.pdf`, `https://example.org${root}/${relative}`]) {
+      expect(humanizeInternalText(value).text).toBe(value);
+    }
+  });
+
   const formatCases: Array<{
     format: InternalTextFormat;
     raw: string;

@@ -145,6 +145,9 @@ const INTERNAL_DIRECTORY_IN_TEXT_RE = new RegExp(
   `${UUID_SEGMENT_RE.source.slice(1, -1)}|${PROJECT_ID_DIRECTORY_RE.source}`,
   'gi',
 );
+// Keep the task title and any relative file path. Match the generated folder
+// shape from sessionWorkDirectory, not arbitrary home paths or URL components.
+const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/)+Neo(?:-[\w-]+)?\/(?=(?:任务|Task)_\d{4}_)/g;
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
@@ -298,6 +301,7 @@ export function humanizeInternalText(
     return humanizeInternalText(cleanName, lang);
   }
 
+  input = input.replace(TASK_WORKSPACE_PREFIX, '');
   const leaks = detectInternalTextLeaks(input);
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };
