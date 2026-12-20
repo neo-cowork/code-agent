@@ -10,6 +10,7 @@ import { getLocale } from '../platform/appPaths';
 // Tool Executor - Executes tools with permission handling
 // ============================================================================
 
+import { refuseUnprovidedLoginInput } from '../permissions/cuaLoginInputProvenance';
 import type { ToolContext, ToolExecutionResult, PermissionRequestData } from './types';
 import * as nodePath from 'path';
 import * as nodeOs from 'node:os';
@@ -2360,6 +2361,8 @@ export class ToolExecutor {
 
       // ADR-088 一期：密码框输入交回用户。敏感判定必须早于 resolvePreAskGrant 消费——
       // 已记住的应用授权压不掉交回卡；未命中才进入既有按应用审批链（规格 §2 判定顺序）。
+      const loginRefusal = await refuseUnprovidedLoginInput(executionToolName, params, effectiveSessionId);
+      if (loginRefusal) return loginRefusal;
       const cuaSensitiveStep = classifyCuaSensitiveStep(executionToolName, params);
       // E2 必须先于已记住授权消费：确认门是独立硬门，授权命中不能跳过它。
       // buildPreview / assessRiskLevel / shouldConfirm 都是纯读；失败时沿用原有

@@ -1,0 +1,58 @@
+import { CUA_LOGIN_IDENTIFIER_WORDS, CUA_SENSITIVE_BUTTON_WORDS, CUA_TEXT_INPUT_TOOLS } from '../../shared/constants';
+import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
+import { createLogger } from '../services/infra/logger';
+import type { ToolExecutionResult } from '../tools/types';
+import { parseCuaToolName } from './cuaAppTarget';
+import { cuaLabelMatcher } from './cuaSensitiveStep';
+
+const logger = createLogger('CuaLoginInputProvenance');
+const identifier = cuaLabelMatcher(CUA_LOGIN_IDENTIFIER_WORDS);
+const password = cuaLabelMatcher(CUA_SENSITIVE_BUTTON_WORDS.find(words => words.kind === 'password')!);
+
+async function appearedInSession(sessionId: string | undefined, value: string): Promise<boolean> {
+  if (!sessionId || !value) return false;
+  try {
+    const { getSessionManager } = await import('../services/infra/sessionManager');
+    const messages = await getSessionManager().getMessages(sessionId);
+    const contains = (text?: string) => text?.toLowerCase().includes(value);
+    return messages.some(message => {
+      if (message.role === 'user') {
+        return !message.isMeta && (!message.source || message.source === 'user') && contains(message.content);
+      }
+      if (message.role !== 'tool') return false;
+      // Structured results keep model-proposed arguments and call IDs out of the search.
+      return message.toolResults?.length
+        ? message.toolResults.some(result => contains(result.output))
+        : contains(message.content);
+    });
+  } catch {
+    logger.warn('CUA login history unavailable');
+    return false;
+  }
+}
+
+export async function refuseUnprovidedLoginInput(
+  toolName: string, params: Record<string, unknown>, sessionId?: string,
+): Promise<ToolExecutionResult | null> {
+  const tool = parseCuaToolName(toolName);
+  if (!tool || !CUA_TEXT_INPUT_TOOLS.has(tool) || typeof params.element_index !== 'number') return null;
+  const target = readCuaClickTargets(params)?.target;
+  if (!target?.label || !identifier.test(target.label)) return null;
+  const fields = readCuaInputFields(params) ?? [];
+  if (!fields.some(field => field.role === target.role && field.label === target.label)) return null;
+  if (!readCuaWindowSecureField(params)?.secure && !fields.some(field => password.test(field.label))) return null;
+
+  const raw = tool === 'set_value' ? params.value : params.text;
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const provided = await appearedInSession(sessionId, value);
+  const label = value && target.label.toLowerCase().includes(value) ? 'account identifier' : target.label;
+  logger.info('CUA login input', { tool, label, decision: provided ? 'provided' : 'refused' });
+  if (provided) return null;
+
+  const code = 'CUA_INPUT_NOT_PROVIDED_BY_USER';
+  return {
+    success: false,
+    error: `${code} — I did NOT type anything. The user never provided this value for "${label}". Never invent account details or retry with another value. Do not call a question tool. In the final reply say plainly that login did not happen and name the missing information, including "${label}" and any skipped password step.`,
+    metadata: { code },
+  };
+}

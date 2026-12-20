@@ -25,6 +25,14 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
   { kind: 'irreversible', cjk: irreversibleButtonWordsZh, latin: ['send', 'delete', 'submit'] },
 ];
 
+// type_text_chars is the driver's invoke-time alias, absent from tools/list.
+export const CUA_TEXT_INPUT_TOOLS: ReadonlySet<string> = new Set(['type_text', 'set_value', 'type_text_chars']);
+
+export const CUA_LOGIN_IDENTIFIER_WORDS = {
+  latin: ['email', 'e-mail', 'username', 'user name', 'account', 'login', 'phone'],
+  cjk: ['邮箱', '电子邮件', '用户名', '账号', '帐号', '手机号'],
+} as const;
+
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
 const SENSITIVE_STEP_REPORTS = {

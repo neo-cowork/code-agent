@@ -18,14 +18,11 @@ import type { ComputerTargetApp } from './computerAppTarget';
 import type { PermissionRequestData } from '../tools/types';
 import { PermissionRequestReason } from '../../shared/contract/permission';
 import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
-import { CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
+import { CUA_TEXT_INPUT_TOOLS, CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
 import { parseCuaToolName } from './cuaAppTarget';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CuaSensitiveStep');
-
-/** 一期覆盖的文本输入工具；type_text_chars 是驱动 invoke 期别名（不进 tools/list，mod.rs:698-706）。 */
-const SENSITIVE_INPUT_CUA_TOOLS = new Set(['type_text', 'set_value', 'type_text_chars']);
 
 /** 二期点击类工具（element_index 路径 + 像素窗口级兜底）。 */
 const SENSITIVE_CLICK_CUA_TOOLS = new Set(['click', 'double_click', 'right_click']);
@@ -33,15 +30,19 @@ const SENSITIVE_CLICK_CUA_TOOLS = new Set(['click', 'double_click', 'right_click
 const escapeRegExp = (w: string): string => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 词表编译一次：cjk 子串 + latin 单词边界（repay / payload 不命中），大小写不敏感。 */
-const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(({ kind, cjk, latin }) => ({
-  kind,
-  re: new RegExp(
+export function cuaLabelMatcher({ cjk, latin }: { cjk: readonly string[]; latin: readonly string[] }): RegExp {
+  return new RegExp(
     [
       ...cjk.map(escapeRegExp),
       ...latin.map((w) => `(?<![A-Za-z0-9])${escapeRegExp(w)}(?![A-Za-z0-9])`),
     ].join('|'),
     'i',
-  ),
+  );
+}
+
+const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(words => ({
+  kind: words.kind,
+  re: cuaLabelMatcher(words),
 }));
 
 function matchSensitiveButtonKind(label: string): CuaSensitiveButtonKind | null {
@@ -138,7 +139,7 @@ function isSensitiveCandidateCuaCall(
   bareTool: string,
   params: Record<string, unknown> | null | undefined,
 ): boolean {
-  if (SENSITIVE_INPUT_CUA_TOOLS.has(bareTool)) return true;
+  if (CUA_TEXT_INPUT_TOOLS.has(bareTool)) return true;
   if (bareTool === 'press_key') return isCharacterProducingPressKey(params) || isPastePressKey(params);
   if (bareTool === 'hotkey') return isPasteHotkey(params);
   return false;
