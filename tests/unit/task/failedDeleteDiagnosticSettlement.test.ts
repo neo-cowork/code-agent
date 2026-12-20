@@ -314,7 +314,7 @@ describe('a web run moved to background whose delete program reported a failure'
   });
 
   /** The loop records the Bash call, reports its result, then ends after the session went to background. */
-  async function runWeb(command: string, result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>) {
+  async function runWeb(command: string, result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>, selfReport?: string) {
     const backgrounded = Promise.withResolvers<void>();
     const call: ToolCall = { id: CALL_ID, name: 'Bash', arguments: { command } };
     vi.mocked(createAgentLoop).mockImplementation((_config, onEvent, messages) => ({
@@ -325,6 +325,11 @@ describe('a web run moved to background whose delete program reported a failure'
         onEvent({ type: 'tool_call_end', data: { toolCallId: CALL_ID, ...result } });
         await backgrounded.promise;
         await beforeEnd?.();
+        if (selfReport) {
+          const reply: Message = { id: randomUUID(), role: 'assistant', content: selfReport, timestamp: Date.now() };
+          messages?.push(reply);
+          onEvent({ type: 'message', data: reply });
+        }
       },
       cancel: vi.fn(),
       steer: vi.fn(),
@@ -576,5 +581,49 @@ describe('a web run moved to background whose delete program reported a failure'
     const row = await runWeb('cd sub && rmdir cache; rm -rf cache', completedCommand('\n[stderr]: rmdir: cache: Directory not empty'));
     expect(existsSync(join(workspace, 'cache'))).toBe(true);
     expectCompleted(row);
+  });
+
+  // A quoted name is the file itself: its brackets are no pattern, and a "cd" inside it changes no folder.
+  // The refusal is stubbed because CI runs as root, where a chmod would not refuse the unlink.
+  const quotedNames = ['report[1].csv', 'report[1.csv', 'report-cd.csv'];
+
+  it.each(quotedNames)('a refused unlink of the quoted file %s settles DELETE_INCOMPLETE with only that file', async (name) => {
+    const target = join(workspace, name);
+    await writeFile(target, 'old\n');
+    await writeFile(join(workspace, 'report1.csv'), 'keep\n');
+    const row = await runWeb(`unlink '${name}'`, failedCommand(`unlink: ${name}: Permission denied`), undefined, '没删掉，文件还在原处。');
+    await expectIncomplete(row, target);
+  });
+
+  it.each(quotedNames)('stays completed when the quoted file %s whose unlink was refused is gone before the task ends', async (name) => {
+    const target = join(workspace, name);
+    await writeFile(target, 'old\n');
+    const row = await runWeb(`unlink '${name}'`, failedCommand(`unlink: ${name}: Permission denied`),
+      async () => rm(target, { force: true }));
+    expect(existsSync(target)).toBe(false);
+    expectCompleted(row);
+  });
+
+  it('stays completed when a printed log names report1.csv and the quoted unlink was given report[1].csv', async () => {
+    const sibling = join(workspace, 'report1.csv');
+    await writeFile(sibling, 'keep\n');
+    const row = await runWeb("cat unlink.log; unlink 'report[1].csv'", completedCommand('unlink: report1.csv: Permission denied'));
+    expect(existsSync(sibling)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('an unquoted rm *.tmp still records the .tmp files it reported and no file the pattern does not match', async () => {
+    const first = join(workspace, 'old-a.tmp');
+    const second = join(workspace, 'old-b.tmp');
+    const keep = join(workspace, 'keep.csv');
+    await Promise.all([writeFile(first, 'a\n'), writeFile(second, 'b\n'), writeFile(keep, 'keep\n')]);
+    const row = await runWeb('rm *.tmp', failedCommand(
+      ['rm: old-a.tmp: Permission denied', 'rm: old-b.tmp: Permission denied', 'rm: keep.csv: Permission denied'].join('\n'),
+    ));
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [realpathSync(first), realpathSync(second)],
+    });
   });
 });

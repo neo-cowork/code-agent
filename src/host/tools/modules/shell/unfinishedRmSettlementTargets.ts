@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
-import { parseShellCommand, type ParsedShellCommand } from '../../../security/commandParse';
+import { parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
@@ -29,6 +29,7 @@ const FAILURE_LINES: ReadonlyArray<{ pattern: RegExp; read: (match: RegExpExecAr
   { pattern: /^\w+Error: \[Errno \d+\] ([^:]+): '(.+)'$/, read: ([, reason, reported]) => ({ program: 'python', reported, reason }) },
 ];
 const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time']);
+const DIRECTORY_CHANGES = new Set(['cd', 'pushd', 'popd']);
 const EXEC_FLAGS = new Set(['-exec', '-ok', '-execdir', '-okdir']);
 const SCRIPT_FLAGS = new Set(['-c', '-e', '--eval', '-p', '--print']);
 const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtree)\s*\(\s*r?(['"])([^'"\n]+)\1|\bPath\s*\(\s*r?(['"])([^'"\n]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/g;
@@ -50,39 +51,101 @@ interface DeleteInvocation {
   anchors: Anchor[] | 'any';
 }
 
-function anchorFor(operand: string, directory: string | undefined): Anchor | undefined {
+/** `glob`: the shell expands this word (see `globWords`); any other word is the path itself, brackets and all. */
+function anchorFor(operand: string, directory: string | undefined, glob: boolean): Anchor | undefined {
   const literal = operand.replace(/^~(?=\/|$)/, () => homedir());
   if (/[$`]/.test(literal) || (!path.isAbsolute(literal) && !directory)) return undefined;
   const resolved = path.resolve(directory ?? path.sep, literal);
-  if (/[*?[]/.test(literal)) {
-    const glob = resolved.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\[!/g, '[^');
-    const pattern = new RegExp(`^${glob}(?:/.*)?$`);
-    return (candidate) => pattern.test(candidate);
+  if (glob && /[*?[]/.test(literal)) {
+    const source = resolved.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\[!/g, '[^');
+    try {
+      const pattern = new RegExp(`^${source}(?:/.*)?$`);
+      return (candidate) => pattern.test(candidate);
+    } catch {
+      // Not a pattern the shell can match either (an unmatched `[`): it passes the word on as typed.
+    }
   }
   return (candidate) => candidate === resolved || candidate.startsWith(`${resolved}${path.sep}`);
 }
 
+/**
+ * Words of the command that hold a glob character outside quotes, which only those the shell expands
+ * do: `'report[1].csv'`, `"a*"` and `\*` reach the program as typed. A `-c`/`eval` script is read as
+ * its own command, as the shell running it does.
+ */
+function globWords(command: string, found = new Set<string>()): Set<string> {
+  let value = '';
+  let started = false;
+  let glob = false;
+  let script = false;
+  let scriptNext = false;
+  let quote: string | undefined;
+  const end = () => {
+    if (!started) return;
+    if (glob) found.add(value);
+    if (script) globWords(value, found);
+    scriptNext = /^(?:-[A-Za-z]*c|eval)$/.test(value);
+    value = '';
+    started = false;
+    glob = false;
+  };
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    // A backslash-newline outside single quotes is a line continuation: the shell drops both.
+    if (quote !== "'" && char === '\\' && command[index + 1] === '\n') {
+      index += 1;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else value += quote === '"' && char === '\\' && /[$`"\\]/.test(command[index + 1] ?? '') ? command[++index] : char;
+      continue;
+    }
+    if (!started && char === '#') {
+      const newline = command.indexOf('\n', index);
+      index = newline < 0 ? command.length : newline - 1;
+      continue;
+    }
+    if (/[\s;&|()<>]/.test(char)) {
+      end();
+      continue;
+    }
+    if (!started) {
+      started = true;
+      script = scriptNext;
+    }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === '\\') value += command[++index] ?? '';
+    else {
+      glob ||= /[*?[]/.test(char);
+      value += char;
+    }
+  }
+  end();
+  return found;
+}
+
 /** Operands of rm/unlink/rmdir; a variable operand (a loop's `"$f"`) can name anything. */
-function operandAnchors(args: readonly string[], directory: string | undefined): Anchor[] | 'any' {
+function operandAnchors(args: readonly string[], directory: string | undefined, globs: ReadonlySet<string>): Anchor[] | 'any' {
   const anchors: Anchor[] = [];
   let options = true;
   for (const arg of args) {
     if (options && arg === '--') { options = false; continue; }
     if (options && arg.startsWith('-') && arg !== '-') continue;
     if (/[$`]/.test(arg)) return 'any';
-    const anchor = anchorFor(arg, directory);
+    const anchor = anchorFor(arg, directory, globs.has(arg));
     if (anchor) anchors.push(anchor);
   }
   return anchors;
 }
 
 /** find's search roots (`.` when none is given); everything it reports lies under one of them. */
-function findRootAnchors(args: readonly string[], directory: string | undefined): Anchor[] {
+function findRootAnchors(args: readonly string[], directory: string | undefined, globs: ReadonlySet<string>): Anchor[] {
   const start = args.findIndex((arg) => !/^-[HLPEXdsx]+$/.test(arg));
   const rest = start < 0 ? [] : args.slice(start);
   const end = rest.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!');
   const roots = end < 0 ? rest : rest.slice(0, end);
-  return (roots.length ? roots : ['.']).map((root) => anchorFor(root, directory)).filter((anchor) => anchor !== undefined);
+  return (roots.length ? roots : ['.']).map((root) => anchorFor(root, directory, globs.has(root))).filter((anchor) => anchor !== undefined);
 }
 
 /** Literal paths an inline script passes to a delete call; a printed example never fails, so only a real failure line can match one. */
@@ -90,7 +153,8 @@ function scriptAnchors(script: string, pattern: RegExp, directory: string | unde
   return [...script.matchAll(pattern)]
     .map((match) => match[2] ?? match[4])
     .filter((literal): literal is string => literal !== undefined)
-    .map((literal) => anchorFor(literal, directory))
+    // A string literal of the script is never expanded: `os.unlink('report[1].csv')` names that file.
+    .map((literal) => anchorFor(literal, directory, false))
     .filter((anchor) => anchor !== undefined);
 }
 
@@ -101,13 +165,26 @@ function changeDirectory(from: string, target: string): string | undefined {
 }
 
 /**
+ * A simple command that changes directory: its command word, past reserved words (`then cd`, `{ cd`)
+ * and `builtin`, is cd/pushd/popd. A word in an operand (`report-cd.csv`) or a quoted argument
+ * (`echo 'cd'`) is no command word; a `-c`/`eval` script's own commands are executions too.
+ */
+function changesDirectory(execution: ShellExecution): boolean {
+  let words = [execution.program, ...execution.args];
+  while (words.length > 1 && (SHELL_KEYWORDS.has(words[0]) || words[0] === '{' || words[0] === 'builtin' || words[0] === 'command')) {
+    words = words.slice(1);
+  }
+  return DIRECTORY_CHANGES.has(path.posix.basename(words[0]));
+}
+
+/**
  * The directory every program of the command runs in, or `undefined` when that is not certain. Certain
  * only without any cd/pushd/popd, or when the command opens with one literal `cd <dir>` joined by `&&`
  * or `;` and changes directory nowhere else. A cd behind a condition, in a pipeline, a loop, a subshell
  * or `bash -c '…'` could leave a program in either directory, and a path is never guessed between them.
  */
-function commandDirectory(command: string, parsed: ParsedShellCommand, cwd: string): string | undefined {
-  const changes = command.match(/\b(?:cd|pushd|popd)\b/g)?.length ?? 0;
+function commandDirectory(parsed: ParsedShellCommand, cwd: string): string | undefined {
+  const changes = parsed.executions.filter(changesDirectory).length;
   if (changes === 0) return cwd;
   const [first] = parsed.segments;
   const opens = changes === 1 && !parsed.parsingFailed && first?.words.length === 2 && first.words[0] === 'cd'
@@ -118,7 +195,8 @@ function commandDirectory(command: string, parsed: ParsedShellCommand, cwd: stri
 /** Every run of a delete program in the command, read from the same parse the approval rules use. */
 function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
   const parsed = parseShellCommand(command);
-  const directory = commandDirectory(command, parsed, cwd);
+  const directory = commandDirectory(parsed, cwd);
+  const globs = globWords(command);
   const invocations: DeleteInvocation[] = [];
   for (const execution of parsed.executions) {
     let words = [execution.program, ...execution.args];
@@ -128,9 +206,9 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
     if (program === 'rm' || program === 'unlink' || program === 'rmdir') {
       // xargs hands over paths read from stdin: they are not in the command.
       const stdin = execution.wrappers.some((wrapper) => path.posix.basename(wrapper) === 'xargs');
-      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory) });
+      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory, globs) });
     } else if (program === 'find') {
-      const roots = findRootAnchors(args, directory);
+      const roots = findRootAnchors(args, directory, globs);
       if (args.includes('-delete')) invocations.push({ program, directory, anchors: roots });
       args.forEach((arg, index) => {
         const flag = args[index - 1] ?? '';
