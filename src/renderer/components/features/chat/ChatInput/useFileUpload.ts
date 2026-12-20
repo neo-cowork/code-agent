@@ -18,6 +18,7 @@ import ipcService from '../../../../services/ipcService';
 import { buildArchiveManifest, buildPresentationSummary } from './attachmentSummaries';
 import { UploadFailureError, uploadFailureMessage } from '../../../../utils/httpFailureMessage';
 import { useI18n } from '../../../../hooks/useI18n';
+import { validateImage } from './validateImage';
 import { formatFileSize } from './formatFileSize';
 import { useComposerRejectedUploadsStore } from '../../../../stores/composerRejectedUploadsStore';
 import { interpolatePlural } from '../../../../i18n/interpolate';
@@ -67,12 +68,28 @@ export function useFileUpload() {
     }
 
     let filePath: string | undefined;
+    // On the web getPathForFile uploads a temporary copy. Validate before that request.
+    const imageData = category === 'image' ? await readFileAsDataUrl(file) : null;
+    if (category === 'image' && (!imageData || !await validateImage(imageData))) {
+      const message = imageData ? t.chatInput.uploadImageInvalid : t.chatInput.uploadImageFailed;
+      showToast('error', message.replace('{name}', () => file.name));
+      discardRejectedUpload(filePath);
+      return null;
+    }
+
     let pathFailure: unknown;
     try {
       filePath = await ipcService.getPathForFile(file);
     } catch (e) {
       pathFailure = e;
       logger.warn('processFile - failed to get path', { error: e });
+    }
+
+    if (imageData) {
+      return {
+        id, type: 'image', category: 'image', name: displayName, size: file.size,
+        mimeType: file.type, data: imageData, thumbnail: imageData, path: filePath,
+      };
     }
 
     // PDF / Word / Excel 只能靠服务端路径抽正文；没有路径又没有本地兜底，直说原因，不塞乱码附件
@@ -204,25 +221,6 @@ export function useFileUpload() {
       showToast('warning', t.chatInput.uploadUnsupported.replace('{name}', file.name));
       discardRejectedUpload(filePath);
       return null;
-    }
-
-    if (category === 'image') {
-      return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const data = e.target?.result as string;
-          resolve({
-            id, type: 'image', category: 'image', name: displayName, size: file.size,
-            mimeType: file.type, data, thumbnail: data, path: filePath,
-          });
-        };
-        reader.onerror = () => {
-          showToast('error', t.chatInput.uploadImageFailed.replace('{name}', file.name));
-          discardRejectedUpload(filePath);
-          resolve(null);
-        };
-        reader.readAsDataURL(file);
-      });
     }
 
     if (category === 'audio' || category === 'video') {
