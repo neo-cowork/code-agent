@@ -11,7 +11,8 @@
 // 委派、插件激活、预载、工具表收窄、未加载工具自愈、执行链全部走生产代码。
 // ============================================================================
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,10 +92,14 @@ import { reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClo
 import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
+import * as foregroundWake from '../../../src/host/services/commandCenter/foregroundWake';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
 import { executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import { TelemetryCollector, TelemetryStorage } from '../../../src/host/telemetry';
+import { LSPServer, lspOwnerIdForSession, releaseLSPWorkspaceOwner } from '../../../src/host/lsp';
+import * as workspaceServices from '../../../src/host/agent/orchestrator/workspaceServices';
 import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { PluginRegistry } from '../../../src/host/plugins/pluginRegistry';
@@ -253,7 +258,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   const live: Message[] = [];
   let driverFixture = false;
   let pendingCall: { match: (request: SeenRequest) => boolean; call: ToolCall } | undefined;
-  const builtOrchestrators: AgentOrchestrator[] = [];
+  let mainRun: AgentOrchestrator | undefined;
+  let waitForWake: () => Promise<void>;
+  let drainRuns: () => Promise<void>;
+  let schema: Buffer | undefined;
   const messageRowExists = (id: string): boolean =>
     db.prepare('select 1 as present from messages where id = ?').get(id) !== undefined;
   const sessionShots = (): string[] => {
@@ -278,15 +286,27 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     mkdirSync(dataDir);
     mkdirSync(workspace);
     vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    vi.stubEnv('HOME', root);
     osCapture.commands.length = 0;
 
-    db = new Database(path.join(dataDir, 'code-agent.db'));
+    // Reuse only the empty migrated schema. Each run owns its DB, WAL and session.
+    const dbPath = path.join(dataDir, 'code-agent.db');
+    if (schema) writeFileSync(dbPath, schema);
+    db = new Database(dbPath);
     db.pragma('journal_mode = WAL');
-    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    applySchema(db, logger as never);
-    applySessionsMigrations(db, logger as never);
-    applyTelemetryTurnsMigrations(db, logger as never);
-    applyConversationBranchSchema(db, { backfillLegacy: false });
+    if (!schema) {
+      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      applySchema(db, logger as never);
+      applySessionsMigrations(db, logger as never);
+      applyTelemetryTurnsMigrations(db, logger as never);
+      applyConversationBranchSchema(db, { backfillLegacy: false });
+      schema = db.serialize();
+    }
+    // Prepared statements must never survive the connection that owns them.
+    const storage = new TelemetryStorage(db);
+    const collector = new TelemetryCollector(storage);
+    vi.spyOn(TelemetryStorage, 'getInstance').mockReturnValue(storage);
+    vi.spyOn(TelemetryCollector, 'getInstance').mockReturnValue(collector);
     store.db = db;
     store.sessions = new SessionRepository(db);
     repo().createSession({
@@ -315,6 +335,15 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     config = { getSettings: () => settings, getApiKey: () => 'fixture-key', getServiceApiKey: () => '', isDevModeAutoApproveEnabled: () => false } as unknown as ConfigService;
     resetTaskManager();
     resetSessionCommandCenterForTest();
+    // A projected result can still be followed by a foreground reply. Keep its
+    // promise so the capture cases cannot delete the session under that writer.
+    const wake = vi.fn(foregroundWake.createForegroundWake());
+    vi.spyOn(foregroundWake, 'createForegroundWake').mockReturnValue(wake);
+    waitForWake = async () => {
+      await vi.waitFor(() => expect(wake).toHaveBeenCalled(), { timeout: SETTLE_TIMEOUT_MS });
+      await Promise.all(wake.mock.results.map(result => result.value));
+      await getTaskManager().whenAgentEventsSettled(SESSION_ID);
+    };
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
     getTaskManager().initialize({ configService: config, onAgentEvent: (session, event) => {
@@ -323,6 +352,29 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         setImmediate(() => getTaskManager().handlePermissionResponse(session, event.data.id, 'allow'));
       }
     } });
+
+    // A foreground turn starts LSP outside drainWorkspaceServices. Keep the
+    // workspace lifecycle, but never install or spawn language servers for TextEdit.
+    vi.spyOn(LSPServer.prototype, 'start').mockResolvedValue(undefined);
+    const lsp = vi.spyOn(workspaceServices, 'initializeLSP');
+    const watcher = vi.spyOn(workspaceServices, 'updateSkillWatcher');
+    // TaskManager releases the auxiliary orchestrator before result projection.
+    // Keep both the real send promise and its receiver until post-terminal work ends.
+    const sends = vi.spyOn(AgentOrchestrator.prototype, 'sendMessage');
+    drainRuns = async () => {
+      await Promise.all(wake.mock.results.map(result => result.value));
+      await Promise.all(sends.mock.results.map(result => result.value));
+      const runs = new Set<AgentOrchestrator>(sends.mock.contexts as AgentOrchestrator[]);
+      const foreground = getTaskManager().getOrchestrator(SESSION_ID);
+      if (foreground) runs.add(foreground);
+      for (const run of runs) {
+        await run.drainWorkspaceServices();
+        await run.drainPostTerminalWork();
+      }
+      await Promise.all([...lsp.mock.results, ...watcher.mock.results].map(result => result.value));
+      await releaseLSPWorkspaceOwner(lspOwnerIdForSession(SESSION_ID), 'session-close');
+      mainRun = undefined;
+    };
 
     // 插件页确认安装 = 落安装状态 + PluginRegistry.installBuiltinCapability 激活（同一个入口）
     resetProtocolRegistry();
@@ -352,15 +404,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     }, { timeout: SETTLE_TIMEOUT_MS, interval: 25 });
     await vi.dynamicImportSettled();
     await manager.whenAgentEventsSettled(SESSION_ID);
-    const foreground = manager.getOrchestrator(SESSION_ID);
-    const toDrain = builtOrchestrators.splice(0);
-    if (foreground) toDrain.push(foreground);
-    for (const orchestrator of toDrain) {
-      await orchestrator.drainWorkspaceServices();
-      await orchestrator.drainPostTerminalWork();
-    }
-    await vi.dynamicImportSettled();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await drainRuns();
+    await manager.whenAgentEventsSettled(SESSION_ID);
     await plugins.removeBuiltinCapability(COMPUTER_USE_CAPABILITY_ID);
     resetProtocolRegistry();
     resetToolSearchService();
@@ -368,9 +413,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     resetSessionTaskConcurrencyPoolForTest();
     resetTaskManager();
     resetBackgroundTaskLedgerForTest();
+    await TelemetryCollector.getInstance().dispose();
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     if (driverFixture) bindToolGrantDatabase(null, true);
-    db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    db.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }, RUN_TIMEOUT_MS);
 
   async function runMainTurn(prompt: string): Promise<void> {
@@ -380,7 +427,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         queueMicrotask(() => orchestrator.handlePermissionResponse(event.data.id, 'allow'));
       }
     } });
-    builtOrchestrators.push(orchestrator);
+    mainRun = orchestrator;
     orchestrator.setSessionId(SESSION_ID);
     orchestrator.setWorkingDirectory(workspace, { syncWorkspaceServices: false });
     await orchestrator.sendMessage(prompt, undefined, { mode: 'normal', disableAutoAgent: true });
@@ -395,11 +442,16 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     } as unknown as ToolContext;
     const allow = vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true });
     // delegate_task 工具的真 handler：前台模型「交给后台」走的就是它（主机同轮交接也调它）
+    const manager = getTaskManager();
+    const launch = vi.spyOn(manager, 'startBackgroundTask');
     const result = await executeDelegateTask({
       title: sourceMessageId === 'text-user' ? 'Center the line' : '看看开着哪些应用',
       short_name: sourceMessageId === 'text-user' ? (getConfigService().getSettings().ui.language === 'en' ? 'Line' : '居中') : '截屏', lane_key: 'screen', submission_key: `screen-${sourceMessageId}`, prompt,
     }, ctx, allow);
     expect(result.ok).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(1);
+    await launch.mock.results[0].value;
+    await manager.whenAgentEventsSettled(SESSION_ID);
   }
 
   const followUpAfter = (issuedTool: string): SeenRequest | undefined => {
@@ -543,7 +595,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         expect(request).toContain('neo-look:readId|confirmed|');
         expect(request).toContain('neo-look:readId|unconfirmed');
       }
-      if (scenario === 'cancel' && calls === 2) void builtOrchestrators.at(-1)?.cancel();
+      if (scenario === 'cancel' && calls === 2) void mainRun?.cancel();
       calls++;
       const step = steps.shift() ?? 'Finished.';
       if (typeof step === 'string') return { type: 'text', content: step, finishReason: 'stop' } as never;
@@ -599,7 +651,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();
         expect(replies.map(m => m.content).join('')).not.toContain(confirm);
         if (!bg) {
-          const conclusion = resolveRunTerminalConclusion(transcript === live ? builtOrchestrators.at(-1)!.getMessages() : messages);
+          const conclusion = resolveRunTerminalConclusion(transcript === live ? mainRun!.getMessages() : messages);
           expect(conclusion).toMatchObject({ status: 'completed', desktopVerification: 'unverified' });
           const card = formatSessionTaskOutput({ sessionTask: {
             outcome: 'status', tasks: [{ ...conclusion, shortName: language === 'en' ? 'Line' : '居中' }],
@@ -729,6 +781,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       path: capturePath, kind: 'image', role: 'deliverable',
     }));
 
+    await waitForWake();
     const { SessionManager } = await vi.importActual<typeof import('../../../src/host/services/infra/sessionManager')>(
       '../../../src/host/services/infra/sessionManager',
     );
