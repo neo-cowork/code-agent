@@ -155,7 +155,7 @@ format, visual style): assume the common default, state the assumption, produce 
 Every poster/notice draft MUST start with this block:
 **[Exact title on ONE line]**
 [ALL and ONLY confirmed facts verbatim, one per line]
-Facts aren't preferences: omit unconfirmed registration, eligibility, on-site provisions/arrangements, item restrictions, end conditions, contacts, prices and unsupported conclusions from final copy/reports — list suggestions separately afterward as confirmation questions in the user's language.
+Facts aren't preferences: omit unconfirmed registration, eligibility, on-site provisions/arrangements, item restrictions, end conditions, contacts, prices and unsupported conclusions from final copy/reports — list only suggested fields separately afterward for confirmation in the user's language.
 </mandatory_copy_format>
 
 <writeback_one_card>
