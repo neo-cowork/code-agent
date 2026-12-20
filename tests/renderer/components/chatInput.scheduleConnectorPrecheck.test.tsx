@@ -41,6 +41,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+import { scheduleActionPlan } from '../../../src/renderer/components/features/chat/ChatInput/scheduleActionPlan';
 import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
 
 function emitConnectorEvent(statuses: ConnectorStatusSummary[]): void {
@@ -108,6 +109,49 @@ describe('ScheduleConfirmCard — connector precheck readiness', () => {
 
   afterEach(() => {
     useScheduleSettingsDraftStore.getState().clearDraft();
+  });
+
+  it.each([
+    ['zh', '汇总当前未读邮件和日历，生成简洁摘要；针对需要回复的邮件起草回复草稿，保留收件人、主题和正文建议，但不要发送邮件。'],
+    ['en', 'Review my unread mail and upcoming calendar items, then triage what needs attention and draft reply suggestions where appropriate. Never send any email or create scheduled sends; only prepare drafts and summarize what was found.'],
+    ['zh', '汇总当前未读邮件和日历安排，识别需要回复的邮件并起草回复内容；只生成草稿，不要发送任何邮件。'],
+    ['en', 'Triage my unread email and upcoming calendar events. Summarize what needs attention, identify scheduling context relevant to email threads, draft reply messages for emails that appear to need a response, and do not send anything. Leave all replies as drafts only.'],
+    ['en', 'Review the unread mail and the calendar, triage anything that needs attention, and draft replies where appropriate. Never send anything.'],
+    ['zh', '汇总未读邮件和日历，起草回复但不要发出去'],
+    ['zh', '每个工作日 8:30 帮我汇总未读邮件和日历，起草回复但不要发出去'],
+    ['en', 'Triage my unread mail and calendar, and draft replies when appropriate. Never send any emails or messages automatically.'],
+    ['en', 'Create a scheduled task every weekday 8:30 that triages my unread mail and calendar, drafts replies but never sends'],
+  ] as const)('shows only the reviewed triage actions in %s for %s', (lang, prompt) => {
+    mocks.language = lang;
+    stubConnectorIpc();
+    const draft = makeDraft(prompt);
+    render(<ScheduleConfirmCard draft={draft} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
+    const zh = lang === 'zh';
+    const plan = screen.getByRole('region', { name: zh ? '计划执行的操作' : 'Planned actions' });
+    expect(Array.from(plan.querySelectorAll('dt'), el => el.textContent))
+      .toEqual(zh ? ['邮件', '日历'] : ['Email', 'Calendar']);
+    const actions = Array.from(plan.querySelectorAll('[data-schedule-action]'));
+    expect(actions.map(el => el.getAttribute('data-schedule-action')))
+      .toEqual(['mail.read', 'mail.reply', 'calendar.read']);
+    expect(actions.map(el => el.textContent)).toEqual(zh
+      ? ['读取邮件', '起草回复', '读取日历']
+      : ['Read messages', 'Draft replies', 'Read calendar']);
+    expect(plan.textContent).toContain(zh
+      ? '任务运行时，实际操作可能有所不同。仍需遵守现有权限设置。'
+      : 'The actions may vary when this task runs. Existing permissions still apply.');
+  });
+
+  it.each([
+    ['do not read the calendar', []],
+    ['识别紧急邮件，别起草回复。', []],
+    ['never send', []],
+    ['notify me about calendar conflicts', []],
+    ['Do not read calendar, draft replies or send email.', []],
+    ['不要整理日程，也不要起草回复。', []],
+    ['Save a note. Review the calendar and my inbox.', ['mail.read', 'calendar.read', 'file.note']],
+    ['梳理今天的日程。', ['calendar.read']],
+  ] as const)('scopes calendar reads and replies in %s', (prompt, expected) => {
+    expect(scheduleActionPlan(makeDraft(prompt).input.action)).toEqual(expected);
   });
 
   it.each([
