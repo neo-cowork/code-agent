@@ -1,5 +1,5 @@
 import { resolveExcelWriteTargets } from '../../../src/host/tools/modules/excel/resolveExcelWriteTargets';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +39,7 @@ import { CronService } from '../../../src/host/cron/cronService';
 import { createCronAgentSession } from '../../../src/host/cron/cronAgentSession';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
-import { mintToolRunGrant } from '../../../src/host/permissions/toolGrantStore';
+import { bindToolGrantDatabase, mintToolRunGrant } from '../../../src/host/permissions/toolGrantStore';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { resolveSessionDefaultModelConfig } from '../../../src/host/services/core/sessionDefaults';
 import { calendarCreateEventSchema } from '../../../src/host/tools/modules/connectors/calendarCreateEvent.schema';
@@ -48,6 +48,7 @@ import { getAllToolDefinitions } from '../../../src/host/tools/dispatch/toolDefi
 import { getPermissionClassifier } from '../../../src/host/tools/permissionClassifier';
 import { getPermissionModeManager } from '../../../src/host/permissions/modes';
 import { resolveToolWriteTargets } from '../../../src/host/tools/writeTargets';
+import { getMemoryDir } from '../../../src/host/lightMemory/indexLoader';
 import { getToolCache } from '../../../src/host/services/infra/toolCache';
 
 afterAll(() => {
@@ -64,6 +65,8 @@ beforeEach(async () => {
   folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'schedule-write-enforcement-')));
   state.db = new Database(folder);
   await state.db.initialize();
+  // Each case owns a new SQLite connection, including the grant store's prepared statements.
+  bindToolGrantDatabase(state.db.getDb());
   state.sessions = new Sessions();
   sourceId = (await state.sessions.createSession({ title: 'Daily notes', workingDirectory: folder, modelConfig: resolveSessionDefaultModelConfig() })).id;
   cron = new CronService();
@@ -82,6 +85,7 @@ afterEach(async () => {
   for (const row of state.db!.getPendingApprovalRepo().listByKindAndStatus('tool_approval', 'pending')) island.resolveParkedApproval(row.id, 'deny');
   await cron.dispose();
   await state.sessions!.dispose();
+  bindToolGrantDatabase(null);
   state.db!.close();
   resetPermissionModeManager();
   rmSync(folder, { recursive: true, force: true });
@@ -383,4 +387,62 @@ it('connector write tool with an in-folder path still parks under a folder grant
   } finally {
     resetProtocolRegistry();
   }
+});
+
+describe('task memory policy at the native writer', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(folder, 'slot'));
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['ordinary', 'cron'])('denies off creates and overwrites before grants, preserves auto and workspace writes (%s)', async route => {
+    const memory = getMemoryDir();
+    expect(memory).toBe(path.join(folder, 'slot', 'memory'));
+    mkdirSync(memory, { recursive: true });
+    const existing = path.join(memory, 'memory-off-existing.md');
+    const fresh = path.join(memory, 'memory-off-new.md');
+    const alias = path.join(folder, 'link');
+    symlinkSync(memory, alias, 'dir');
+    writeFileSync(existing, 'original\n');
+    for (const memoryMode of ['off', 'auto'] as const) {
+      const source = await state.sessions!.createSession({
+        title: 'Checklist', workingDirectory: folder, memoryMode, modelConfig: resolveSessionDefaultModelConfig(),
+      });
+      sourceId = source.id;
+      const task = await job();
+      await cron.grantWriteScope(task.id);
+      const definition = cron.getJob(task.id)!;
+      const session = route === 'cron' ? await createCronAgentSession(definition, definition.action) : source;
+      expect(state.db!.getSession(session.id)?.memoryMode).toBe(memoryMode);
+      const confirmMemory = vi.fn(async () => true);
+      const executor = new ToolExecutor({
+        workingDirectory: folder,
+        requestPermission: request => request.tool === 'Write' && request.details.path === memory
+          ? confirmMemory() : island.requestPermission(request),
+      });
+      executor.setAuditEnabled(false);
+      const options = { sessionId: session.id, preApprovedTools: new Set(['Read', 'Write']) };
+      const write = (file: string) => executor.execute('Write', { file_path: file, content: 'updated\n' }, options);
+      expect((await executor.execute('Read', { file_path: existing }, options)).success).toBe(true);
+      if (memoryMode === 'off') {
+        for (const target of [fresh, existing, 'link/nested/new.md', 'slot/temp/../memory/normalized.md', 'link/..inside.md']) {
+          expect(await write(target)).toMatchObject({ success: false, metadata: { code: 'TASK_MEMORY_OFF' } });
+        }
+        expect(confirmMemory).not.toHaveBeenCalled();
+        expect(existsSync(fresh)).toBe(false);
+        expect(readFileSync(existing, 'utf8')).toBe('original\n');
+        for (const name of ['nested', 'normalized.md', '..inside.md']) expect(existsSync(path.join(memory, name))).toBe(false);
+        for (const name of ['checklist-control.md', 'slot/memory-other/file.md']) {
+          expect(await write(name)).toMatchObject({ success: true });
+          expect(readFileSync(path.join(folder, name), 'utf8')).toBe('updated\n');
+        }
+      } else {
+        for (const file of [fresh, existing]) {
+          const result = await write(file);
+          expect(result.success, result.error).toBe(true);
+          expect(readFileSync(file, 'utf8')).toBe('updated\n');
+        }
+      }
+    }
+  }, 30000);
 });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { MCPElicitationResponse } from '../../../src/shared/contract';
 import {
@@ -12,6 +13,7 @@ const platformMocks = vi.hoisted(() => ({
   getAllWindows: vi.fn(),
   hasInteractiveUi: vi.fn(),
 }));
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn() }));
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/host/platform', () => ({
@@ -56,6 +58,7 @@ const request = () => ({
 });
 
 beforeEach(() => {
+  vi.mocked(getHostUiLocale).mockReturnValue('zh');
   vi.useRealTimers();
   vi.clearAllMocks();
   platformMocks.getAllWindows.mockReturnValue([{ webContents: { send: platformMocks.send } }]);
@@ -68,6 +71,27 @@ afterEach(() => {
 });
 
 describe('MCP elicitation interaction policy', () => {
+  it.each(['en', 'zh'] as const)('localizes the elicitation title and preserves the message (%s)', async (locale) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
+    platformMocks.hasInteractiveUi.mockReturnValue(true);
+    const { getRequestHandler, getResponseHandler } = await loadSubject();
+    const input = request();
+    const expectedBody = locale === 'en' ? 'Choose a workspace' : '请选择工作区';
+    input.params.message = expectedBody;
+    const pending = getRequestHandler()!(input);
+    await getResponseHandler()!({}, { requestId: platformMocks.send.mock.calls[0][1].id, action: 'decline' });
+    await pending;
+    await vi.dynamicImportSettled();
+    const expectedTitle = locale === 'en' ? 'External tool needs your input' : '外部工具需要输入';
+    expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1);
+    const [{ title, body }] = notifyNeedsInputMock.mock.calls[0];
+    if (locale === 'en') {
+      expect(title).not.toMatch(/\p{Script=Han}/u);
+      expect(body).not.toMatch(/\p{Script=Han}/u);
+    }
+    expect({ title, body }).toEqual({ title: expectedTitle, body: expectedBody });
+  });
+
   it('有交互 UI 时挂过原 60 秒仍 pending，应答后成功', async () => {
     vi.useFakeTimers();
     setBrowserWindowInteractionProbe(() => true);

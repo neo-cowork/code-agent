@@ -17,7 +17,7 @@ import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
 import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
-import { SYSTEM_PROMPT } from '../prompts/builder';
+import { getPromptForTask } from '../prompts/builder';
 import { applyProviderVariant } from '../prompts/providerVariants';
 import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
@@ -51,6 +51,7 @@ import { buildRoutingResolvedEventData } from './routingResolvedEvent';
 import { assembleTurnDenylist } from './routingToolPolicy';
 import { queuePendingSteerMessagesOrWarn, steerOrQueue, type SteerOrQueueOutcome } from '../runtime/steerQueueFence';
 import { adoptExistingDurableRun, startRunPreferringDurable } from './orchestrator/durableRunStart';
+import { observeSpawnDenial } from './orchestrator/spawnDenialTimeout';
 import { createTerminalEventTracker, finalizeOrParkDurableRun } from './orchestrator/durableRunTerminal';
 import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
@@ -668,29 +669,22 @@ export class AgentOrchestrator {
   // Private Methods
   // --------------------------------------------------------------------------
 
-  private addMessage(message: Message): void {
-    this.messageHistory.addMessage(message);
-  }
+  private addMessage(message: Message): void { this.messageHistory.addMessage(message); }
 
   private applyHistoryVisibility(message: Message, options?: AgentRunOptions): Message {
     return this.messageHistory.applyHistoryVisibility(message, options);
   }
 
+  private generateId(): string { return generateMessageId(); }
+
   private async resolveSessionId(): Promise<string | null> {
-    if (this.sessionId) {
-      return this.sessionId;
-    }
-    const currentSession = await getSessionManager().getCurrentSession();
-    return currentSession?.id || null;
+    if (this.sessionId) return this.sessionId;
+    return (await getSessionManager().getCurrentSession())?.id || null;
   }
 
   /** Delegates to extracted resolveModelConfig */
   private getModelConfig(settings: ReturnType<ConfigService['getSettings']>): ModelConfig {
     return resolveModelConfig(this.configService, settings);
-  }
-
-  private generateId(): string {
-    return generateMessageId();
   }
 
   /** Delegates to extracted runDeepResearch */
@@ -709,11 +703,12 @@ export class AgentOrchestrator {
 
   private async runNormalMode(
     content: string,
-    onEvent: (event: AgentEvent) => void,
+    deliver: (event: AgentEvent) => void,
     modelConfig: ModelConfig,
     sessionId?: string,
     options?: AgentRunOptions,
   ): Promise<void> {
+    const { onEvent, finish } = observeSpawnDenial(deliver);
     const sessionStateManager = getSessionStateManager();
     if (sessionId) {
       sessionStateManager.updateStatus(sessionId, 'running');
@@ -818,6 +813,11 @@ export class AgentOrchestrator {
       }
     }
 
+    if (await finish(async message => {
+      const visible = this.applyHistoryVisibility(message, options);
+      if (sessionId) await getSessionManager().addMessageToSession(sessionId, visible);
+      this.addMessage(visible);
+    })) return;
     if (terminalError) throw terminalError;
   }
 
@@ -975,7 +975,7 @@ export class AgentOrchestrator {
     }
 
     const baseSystemPrompt = routingResolution?.agent?.systemPrompt
-      || applyProviderVariant(SYSTEM_PROMPT, effectiveModelConfig.provider, effectiveModelConfig.model);
+      || applyProviderVariant(getPromptForTask(sessionMemoryMode), effectiveModelConfig.provider, effectiveModelConfig.model);
     const systemPrompt = options?.neoTag?.promptLayer
       ? `${baseSystemPrompt}\n\n${options.neoTag.promptLayer}`
       : baseSystemPrompt;

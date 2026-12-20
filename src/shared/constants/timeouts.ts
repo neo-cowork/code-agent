@@ -297,6 +297,8 @@ export const LIBRARY_TIMEOUTS = {
 /** 浏览器操作超时 */
 export const BROWSER_TIMEOUTS = {
   APPROVAL_TARGET_LOOKUP: 1_500,
+  /** Allow two preview lookup intervals for service resolution and DOM inspection together. */
+  APPROVAL_SUBMIT_PROBE: 3_000,
   /** Minimum age before crash-leftover isolated profiles may be reclaimed. */
   ISOLATED_PROFILE_SWEEP_GRACE: 10 * 60_000,
   /** Longer grace for pre-marker (no owner file) profiles, whose liveness can only be inferred. */
@@ -900,3 +902,5 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
   /** Wait before rechecking after a shorter or empty provider listing. */
   SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;
+
+export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;

@@ -2,6 +2,7 @@
 // UpdateService - Client-side update check and download management
 // ============================================================================
 
+import { isNeoProduction, isNeoLoopback } from '../../../shared/constants/network';
 import { app, shell } from '../../platform';
 import https from 'https';
 import http from 'http';
@@ -564,6 +565,8 @@ export class UpdateService implements Disposable {
         // Invalid response, try OSS release manifest fallback
         throw new Error('Invalid Vercel API response');
       } catch (serverError) {
+        // Never retry a failed fixture against the production OSS manifest.
+        if (!isNeoProduction()) throw serverError;
         logger.info('Vercel API failed, trying OSS release manifest...', serverError);
       }
 
@@ -842,6 +845,7 @@ export class UpdateService implements Disposable {
    * hash. The contract is: cloud → main → main-side state → main-side check.
    */
   async downloadUpdate(downloadUrl: string): Promise<string> {
+    if (!isNeoProduction()) throw new Error('NEO_PRODUCTION_UPDATES_DISABLED');
     if (this.isDownloading) {
       throw new Error('Download already in progress');
     }
@@ -903,6 +907,7 @@ export class UpdateService implements Disposable {
    * Open the download URL in the default browser
    */
   async openDownloadUrl(url: string): Promise<void> {
+    if (!isNeoProduction()) throw new Error('NEO_PRODUCTION_UPDATES_DISABLED');
     logger.info(` Opening URL in browser: ${url}`);
     await shell.openExternal(url);
   }
@@ -981,6 +986,9 @@ export class UpdateService implements Disposable {
   // ----------------------------------------------------------------------------
 
   private httpGet(url: string): Promise<string> {
+    if (!isNeoProduction() && !isNeoLoopback(url)) {
+      return Promise.reject(new Error('NEO_UPDATE_ENDPOINT_BLOCKED'));
+    }
     // URL 解析提到 executor 外，避免畸形 URL throw 时绕过 listener 注册
     let parsedUrl: URL;
     try {
@@ -1044,6 +1052,7 @@ export class UpdateService implements Disposable {
    * Returns the hex digest of the downloaded bytes for caller-side verification.
    */
   private downloadFile(url: string, destPath: string, onProgress?: ProgressCallback): Promise<string> {
+    if (!isNeoProduction()) return Promise.reject(new Error('NEO_PRODUCTION_UPDATES_DISABLED'));
     // URL 解析提到 executor 外；createWriteStream 留在 executor 内但用 try-catch
     // 兜底（早期失败可立即 reject，无需先创建空文件）
     let parsedUrl: URL;

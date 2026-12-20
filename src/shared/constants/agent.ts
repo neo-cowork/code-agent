@@ -176,8 +176,14 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v218: combine foreground page guidance with main's read and edit tool instructions.
 // sys-v219: restore persisted compaction boundaries in model history.
 // sys-v220: route folder PDFs through the document reader in chat and delegated work.
-// sys-v221: chat lists existing scheduled tasks via the read-only list_scheduled_tasks tool (additive to schedule_task).
-export const PROMPT_VERSION = 'sys-v221' as const;
+// sys-v221: describe managed screenshot availability after capture and a declined copy.
+// sys-v222: localize limit handoffs and distinguish pending work from confirmed file state.
+// sys-v223: omit memory instructions for tasks with memory disabled.
+// sys-v224: bind source files and requested outputs when delegating background work.
+// sys-v225: keep command center lane terminology internal during hand-offs.
+// sys-v226: return the app retraction receipt for redundant voice cancellation.
+// sys-v228: chat lists existing scheduled tasks via the read-only list_scheduled_tasks tool (additive to schedule_task).
+export const PROMPT_VERSION = 'sys-v228' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

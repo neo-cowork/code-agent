@@ -1191,6 +1191,22 @@ fn token_fingerprint(token: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+fn production_cloud_allowed(identifier: &str, debug: bool) -> bool {
+    !debug && identifier == "com.linchen.code-agent"
+}
+
+fn production_updates_enabled(app: &tauri::AppHandle) -> bool {
+    production_cloud_allowed(&app.config().identifier, cfg!(any(debug_assertions, test)))
+        && !env::var("CODE_AGENT_DATA_DIR").unwrap_or_default()
+            .to_ascii_lowercase().contains(".code-agent-dev")
+        && ["CI", "GITHUB_ACTIONS", "VITEST", "NEO_SLOT", "CODE_AGENT_FRESH_USER"]
+            .iter().all(|key| env::var_os(key).is_none())
+        && ["CODE_AGENT_CHANNEL", "NEO_CHANNEL", "NODE_ENV"].iter().all(|key| {
+            let value = env::var(key).unwrap_or_default().to_ascii_lowercase();
+            !value.starts_with("dev") && !value.starts_with("test")
+        })
+}
+
 fn desktop_shell_channel(bundle_id: Option<&str>, is_debug: bool) -> &'static str {
     if is_debug || bundle_id.is_some_and(|id| dev_slot(id).is_some()) {
         "dev"
@@ -1772,9 +1788,10 @@ fn health_url() -> String {
 /// - `CODE_AGENT_BUNDLE_ID`：暴露真实 bundle id，让麦克风 / 截图逻辑不误读生产包的授权。
 fn apply_channel_env(app: &tauri::AppHandle) {
     let identifier = app.config().identifier.clone();
-    if env::var_os("CODE_AGENT_BUNDLE_ID").is_none() {
-        env::set_var("CODE_AGENT_BUNDLE_ID", &identifier);
-    }
+    // Never trust an inherited identity when opening a dev slot from another app.
+    env::set_var("CODE_AGENT_BUNDLE_ID", &identifier);
+    let production = production_updates_enabled(app);
+    env::set_var("CODE_AGENT_CLOUD_CHANNEL", if production { "production" } else { "isolated" });
     if env::var_os("CODE_AGENT_WEB_PORT").is_none() {
         env::set_var(
             "CODE_AGENT_WEB_PORT",
@@ -3240,6 +3257,9 @@ async fn check_native_update(
 #[tauri::command]
 async fn check_for_update(app: tauri::AppHandle) -> Result<TauriUpdateInfo, String> {
     let current_version = get_app_version(app.clone());
+    if !production_updates_enabled(&app) {
+        return Ok(check_failed_info(current_version));
+    }
     // native 成功且确认有更新 → 直接返回（权威）。
     // native 成功但无更新 → 它已权威确认"已是最新"，即便后面 cloud 失败也不算检查失败。
     // native 失败 → 记 native_failed，只有当 cloud 也失败时才报"检查失败"。
@@ -3368,6 +3388,9 @@ fn warm_compile_cache_before_restart(app: &tauri::AppHandle) {
 
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    if !production_updates_enabled(&app) {
+        return Err("NEO_PRODUCTION_UPDATES_DISABLED".into());
+    }
     use tauri_plugin_updater::UpdaterExt;
 
     let update = app
@@ -3482,7 +3505,10 @@ fn normalize_manual_update_url(url: &str) -> Option<String> {
 }
 
 #[tauri::command]
-fn open_update_url(url: String) -> Result<(), String> {
+fn open_update_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !production_updates_enabled(&app) {
+        return Err("NEO_PRODUCTION_UPDATES_DISABLED".into());
+    }
     validate_update_url(&url)?;
     tauri_plugin_opener::open_url(url, None::<&str>)
         .map_err(|error| format!("Failed to open update URL: {error}"))
@@ -3669,6 +3695,15 @@ mod runtime_env_tests {
         );
         // 注意：端口不按 debug 切——cargo tauri dev 用生产 identifier，仍走 8180
         // 以匹配 devUrl 与 beforeDevCommand 起的 webServer，避免白屏。
+    }
+
+    #[test]
+    fn production_cloud_requires_release_identity() {
+        assert!(super::production_cloud_allowed("com.linchen.code-agent", false));
+        assert!(!super::production_cloud_allowed("com.linchen.code-agent", true));
+        for suffix in ["dev", "dev1", "dev2", "dev3", "dev4", "dev5", "dev6", "dev7", "dev8", "dev9", "test"] {
+            assert!(!super::production_cloud_allowed(&format!("com.linchen.code-agent.{suffix}"), false));
+        }
     }
 
     #[test]
@@ -4700,7 +4735,6 @@ fn main() {
                 eprintln!("Failed to recreate main window: {error}");
             }
         }))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -4769,6 +4803,9 @@ fn main() {
             native_notification::install_notification_delegate(app.handle().clone(), request_main_window_focus);
             // 必须在 spawn webServer 之前：决定本进程（含 node 子进程）的数据目录通道。
             apply_channel_env(&app.handle());
+            if production_updates_enabled(app.handle()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             let mut boot_diagnostics = new_boot_diagnostics(&app.handle());
             write_boot_diagnostics(&app.handle(), &boot_diagnostics);
 

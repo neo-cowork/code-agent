@@ -10,6 +10,8 @@ import type { Client } from '@modelcontextprotocol/client';
 // 2. Translates the MCP form schema into a UI prompt sent via IPC
 // 3. Waits for the user response and returns it as an ElicitResult
 // ============================================================================
+import { parkedDecisionNotificationCopy } from '../../shared/i18n/parkedDecisionNotifications';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { AppWindow, hasInteractiveUi, ipcHost } from '../platform';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants';
@@ -126,8 +128,9 @@ export function registerElicitationHandler(
 
     mainWindow.webContents.send(IPC_CHANNELS.MCP_ELICITATION_REQUEST, elicitationRequest);
 
+    const copy = parkedDecisionNotificationCopy[getHostUiLocale()];
     notifyDecisionNeeded({
-      title: '外部工具需要输入',
+      title: copy.elicitationTitle,
       body: formParams.message,
     });
 
